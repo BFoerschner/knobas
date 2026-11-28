@@ -138,6 +138,8 @@ fn inside(path: &Path) -> Option<PathBuf> {
 /// one and renamed into place, so an unpack cut short leaves no version
 /// directory. An install already there, or one another process renames into
 /// place first, is left as it is and nothing is answered.
+// The registry's `ExtractFn` takes `&Vec<u8>`; a slice would not register.
+#[allow(clippy::ptr_arg)]
 fn extract(
     bytes: &Vec<u8>,
     directories: &postgresql_archive::extractor::ExtractDirectories,
@@ -396,7 +398,12 @@ mod tests {
     async fn the_jit_is_left_out_of_the_unpack() {
         let dir = tempfile::tempdir().unwrap();
         let archive = archive_of(dir.path(), |tar| {
-            for directory in ["top/", "top/lib/", "top/lib/bitcode/", "top/lib/bitcode/postgres/"] {
+            for directory in [
+                "top/",
+                "top/lib/",
+                "top/lib/bitcode/",
+                "top/lib/bitcode/postgres/",
+            ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_entry_type(tar::EntryType::Directory);
                 header.set_size(0);
@@ -438,16 +445,27 @@ mod tests {
         assert!(unpack(&archive, &into).await.unwrap());
 
         let lib = into.join("lib");
-        for gone in ["libLLVM.dylib", "llvmjit.dylib", "llvmjit_types.bc", "bitcode"] {
+        for gone in [
+            "libLLVM.dylib",
+            "llvmjit.dylib",
+            "llvmjit_types.bc",
+            "bitcode",
+        ] {
             assert!(!lib.join(gone).exists(), "lib/{gone} was unpacked");
         }
         assert_eq!(std::fs::read(lib.join("libpq.5.dylib")).unwrap(), b"body");
         assert_eq!(std::fs::read(lib.join("llvm-notes.txt")).unwrap(), b"body");
-        assert_eq!(std::fs::read(into.join("share").join("bitcode")).unwrap(), b"body");
+        assert_eq!(
+            std::fs::read(into.join("share").join("bitcode")).unwrap(),
+            b"body"
+        );
         #[cfg(unix)]
         assert_eq!(std::fs::read(lib.join("libpq.dylib")).unwrap(), b"body");
         for refused in ["away", "rooted"] {
-            assert!(lib.join(refused).symlink_metadata().is_err(), "lib/{refused} was made");
+            assert!(
+                lib.join(refused).symlink_metadata().is_err(),
+                "lib/{refused} was made"
+            );
         }
     }
 
