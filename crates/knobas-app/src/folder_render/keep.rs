@@ -945,7 +945,14 @@ mod tests {
             ..m.clone()
         };
         assert_eq!(unstamped(&renamed.manifest), unstamped(&copied.manifest));
-        assert!(renamed.manifest.stamps.iter().chain(&copied.manifest.stamps).all(Option::is_some));
+        assert!(
+            renamed
+                .manifest
+                .stamps
+                .iter()
+                .chain(&copied.manifest.stamps)
+                .all(Option::is_some)
+        );
         assert_eq!(copied.manifest.stamps.len(), 4);
         // Sorted by path bytes: `a.txt` before `a/b/c.md`.
         assert_eq!(

@@ -612,9 +612,19 @@ mod compare_tests {
         let tmp = tempfile::tempdir().unwrap();
         let before = made(tmp.path(), "before", &[("a.md", b"a")]);
         let after = made(tmp.path(), "after", &[("a.md", b"b")]);
-        assert_eq!(compared(Some(&before), Some(&after), false).unwrap().files.len(), 1);
+        assert_eq!(
+            compared(Some(&before), Some(&after), false)
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
         std::fs::write(after.dir.join("a.md"), b"edited").unwrap();
-        for (old, new) in [(Some(&before), Some(&after)), (Some(&after), None), (None, Some(&after))] {
+        for (old, new) in [
+            (Some(&before), Some(&after)),
+            (Some(&after), None),
+            (None, Some(&after)),
+        ] {
             let refused = compared(old, new, false).expect_err("refused");
             assert_eq!(
                 refused.message,

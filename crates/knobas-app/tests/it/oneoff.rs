@@ -727,8 +727,7 @@ fn kept(dir: &Path, files: &[(&str, &str)]) -> Arc<knobas_app::folder_render::ke
         Manifest {
             files: list,
             bytes: 0,
-            left_out: Vec::new(),
-            left_out_total: 0,
+            ..Manifest::default()
         },
     ))
 }
