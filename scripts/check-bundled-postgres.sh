@@ -207,7 +207,7 @@ if [ "$checked" -eq 0 ]; then
   exit 1
 fi
 if [ "$failed" -ne 0 ]; then
-  echo "error: $failed of the checks above failed. Run scripts/fetch-postgres.sh before tauri build." >&2
+  echo "error: $failed of the checks above failed. A missing or wrong archive: run scripts/fetch-postgres.sh before tauri build. A program linking OpenSSL: cargo tree -i openssl-sys --target x86_64-unknown-linux-gnu names the crate." >&2
   exit 1
 fi
 echo "check-bundled-postgres: $checked checks passed: every bundle carries $asset"

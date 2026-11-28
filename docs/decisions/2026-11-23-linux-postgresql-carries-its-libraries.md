@@ -95,8 +95,8 @@ will drop the compat package one day.
   server start, about 30 s, standard runners, no cargo.
 - **`release.yml`** runs it through `scripts/check-bundled-postgres.sh` on the archive inside each Linux bundle (`.deb`,
   `.rpm`, `.AppImage`) before anything is uploaded. The same script failed an `.rpm` that didn't require
-  `libssl.so.3()(64bit)`, until #2512 turned that check around. A hotfix gets no separate boot check, so the release run is where the Linux bundles prove
-  they can start their database.
+  `libssl.so.3()(64bit)`, until #2512 turned that check around. A hotfix gets no separate boot check, so the release
+  run is where the Linux bundles prove they can start their database.
 - **`install::tests::a_hard_link_in_the_archive_is_unpacked_with_it`** packs an archive with a hard-linked `UTC` and
   unpacks it through knobas's path. It fails without `keep_hard_links`. The shell check above unpacks with `tar`,
   which keeps hard links, so only this Rust test guards the extractor.
