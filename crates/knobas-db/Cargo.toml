@@ -48,12 +48,6 @@ postgresql_embedded = { version = "0.21", default-features = false, features = [
     "theseus",
     "tokio",
 ] }
-# Not used directly: present to give the downloader a TLS backend without
-# dragging TLS into sqlx.
-postgresql_archive = { version = "0.21", default-features = false, features = [
-    "theseus",
-    "tls-native-tls",
-] }
 # `install::keep_hard_links` reads an archive's hard links back out of it,
 # which `postgresql_archive` 0.21 skips (theseus's 18.6.1 keeps `UTC` as one);
 # `install`'s tests pack an archive the way upstream's is laid out. Both are
@@ -75,6 +69,35 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "sync"] }
 tracing = "0.1"
 url = "2"
+
+# `postgresql_archive`: not used directly, present to give the downloader
+# (dev builds and CI fetch PostgreSQL; a bundle carries it) a TLS backend
+# without dragging TLS into sqlx. Which backend depends on the target (#2512):
+#
+# * Linux: rustls, through the `reqwest/rustls` the workspace already builds
+#   (the platform verifier, so a root the system trusts is trusted). native-tls
+#   is OpenSSL there, and `knobas-app` linked the host's `libssl.so.3`, which
+#   Fedora 45 no longer ships (`docs/decisions/2026-11-28-knobas-app-links-no-openssl-on-linux.md`).
+#   `scripts/check-bundled-postgres.sh` fails a Linux bundle whose `knobas-app`
+#   links `libssl` or `libcrypto` again.
+# * macOS and Windows: native-tls (Security.framework, SChannel), as before;
+#   ruled to stay so, since nothing there is broken. It is also what makes
+#   reqwest's default backend native-tls on those two, which is why every
+#   client of knobas's own says `.use_rustls_tls()` (`knobas-http`).
+#
+# Resolver 2 keeps each block's features to its own target, so the Linux tree
+# has no `native-tls` and the other two keep theirs.
+[target.'cfg(target_os = "linux")'.dependencies]
+postgresql_archive = { version = "0.21", default-features = false, features = [
+    "theseus",
+    "tls-rustls-aws-lc-rs",
+] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+postgresql_archive = { version = "0.21", default-features = false, features = [
+    "theseus",
+    "tls-native-tls",
+] }
 
 # A plain `fsync` for the flush after `initdb --no-sync` (the ux12 Windows
 # pass, `embedded::flush_data_dir`): std's `sync_all` is `F_FULLFSYNC` on
