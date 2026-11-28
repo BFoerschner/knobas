@@ -151,6 +151,7 @@
   import TfHeldNote from "../TfHeldNote.svelte";
   import TfNothingHere from "../TfNothingHere.svelte";
   import { pageVisible } from "../kept-pages.svelte";
+  import { onFocusWhileShown } from "../while-shown.svelte";
   import { waitPhase } from "../waiting";
   import { inTextField } from "../../shell/keys";
   import { flipZen, zen } from "../zen.svelte";
@@ -1625,6 +1626,12 @@
    * at its end. A re-read of the same file, and a link to a line (the effect below), leave the scroll be.
    */
   const shownPage = pageVisible();
+  // A generated folder's files are the person's to open (*Open in…*), and an editor outside knobas may save one
+  // (#2513): back in the window, or the page shown again, its run looks again (a look starts nothing), so the backend
+  // holds them to what it kept and the made bar says they changed.
+  onFocusWhileShown(shownPage, () => {
+    if (madeRun.view?.drawn?.kind.kind === "folder") madeRun.look();
+  });
   let fileview = $state<HTMLElement | null>(null);
   let openedPath: string | null = null;
   $effect(() => {

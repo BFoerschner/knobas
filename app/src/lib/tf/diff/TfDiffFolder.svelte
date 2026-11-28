@@ -3,8 +3,8 @@
   the-working-tree.md` ruling 8; the decision list's section 9, the mock's tags 9 and 10): the made bar (`.tf-madebar`),
   one row of at least 42 px that never wraps, whose words and tone change with the two runs and never its box. Left to
   right: the folder's path (at most 40 % of the row), the status (one line, whole in its title), *Render with* where
-  more than one renderer takes the folder, *Run* / *Run again* / *Stop* (one button: *Run* runs the sides that want it,
-  *Run again* both anew), *Real files*.
+  more than one renderer takes the folder, *Run* / *Run again* / *Render again* / *Stop* (one button: *Run* runs the
+  sides that want it, *Run again* both anew, *Render again* a side changed outside knobas, #2513), *Real files*.
 
   Under it, inset with the info rail, until the cards of what the two made stand there: a note box of exactly 96 px. A
   side that failed says why under the bar, its stderr whole, when the failure is the answer to a press of *Run* here (it
@@ -65,6 +65,8 @@
         return "asking";
       case "none":
         return "not rendered";
+      case "outside":
+        return "changed outside knobas";
       case "stale":
         return "made from an earlier state";
       case "failed":
@@ -126,6 +128,11 @@
         if (compare.compareFailed !== null) return { text: `What it made could not be compared: ${compare.compareFailed}`, tone: "err" };
         return { text: failures.map((f) => `${SIDE[f.side]}: ${lowerFirst(f.line)}`).join(" ") || `${name} could not make this folder.`, tone: "err" };
       }
+      case "outside": {
+        // Its files are not what the renderer made (#2513): held, never compared, until *Render again*.
+        const both = sides.old === "outside" && sides.new === "outside";
+        return { text: `${both ? "Both sides" : SIDE[sides.old === "outside" ? "old" : "new"]}: changed outside knobas, so ${both ? "they are" : "it is"} not compared.`, tone: "warn" };
+      }
       case "stale": {
         // A side made from an earlier state is never compared (2026-11-24): with what was compared still drawn, the
         // bar warns it is out of date; with nothing drawn, it says why the box is empty. The working tree's words only
@@ -153,6 +160,14 @@
   const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
   const running = $derived(phase === "running");
+  /** *Render again*: a side changed outside knobas is made anew, its files replaced (#2513). */
+  const renderAgain = $derived(
+    phase === "outside"
+      ? sides.old === "outside" && sides.new === "outside"
+        ? `Run ${name} again on both sides, changed outside knobas. Their files are replaced with what it makes.`
+        : `Run ${name} again on the side changed outside knobas. Its files are replaced with what it makes.`
+      : null,
+  );
   /** A press runs what is missing (*Run*), not both sides anew (*Run again*). */
   const fresh = $derived(compare.wants || !compare.anyKept);
   /** The stderr under the bar: opened by *What it said*, or by a failure that answers a press of *Run* here. */
@@ -208,7 +223,8 @@
     class="tf-btn tf-sm tf-trail tf-madebar-run"
     class:tf-primary={!running && fresh}
     disabled={phase === "asking"}
-    onclick={press}>{running ? "Stop" : fresh ? "Run" : "Run again"}</button
+    title={renderAgain}
+    onclick={press}>{running ? "Stop" : renderAgain !== null ? "Render again" : fresh ? "Run" : "Run again"}</button
   >
   <button type="button" class="tf-btn tf-sm tf-ghost tf-trail" onclick={onreal}>Real files</button>
 </div>

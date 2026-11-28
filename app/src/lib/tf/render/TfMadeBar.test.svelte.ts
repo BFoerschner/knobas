@@ -111,3 +111,27 @@ test("N left out opens the list with each reason, and What it said the tool's st
   flushSync();
   expect(target.querySelector(".tf-madebar-more pre")?.textContent).toBe("no project file");
 });
+
+test("a folder changed outside knobas says so in the bar's row, and its button renders it again (#2513)", () => {
+  draw({ view: view({ drawn: DRAWN, current: true, changed_outside: 2 }), made: MADE });
+  expect(status()).toBe("Changed outside knobas: 2 files are not what Low-code preview made.");
+  expect(tone()).toBe("warn");
+  const again = target.querySelector<HTMLButtonElement>(".tf-madebar-run")!;
+  expect(again.textContent).toBe("Render again");
+  expect(again.title).toBe("Run Low-code preview again. The 2 files changed outside knobas are replaced with what it makes.");
+  again.click();
+  expect(pressed).toBe(1);
+  unmount(app!);
+  draw({ view: view({ drawn: DRAWN, current: true, changed_outside: 1 }), made: MADE });
+  expect(status()).toBe("Changed outside knobas: 1 file is not what Low-code preview made.");
+  expect(target.querySelector<HTMLButtonElement>(".tf-madebar-run")!.title).toBe("Run Low-code preview again. The file changed outside knobas is replaced with what it makes.");
+  unmount(app!);
+  // Unmarked, the button is *Run again* with no word of a change.
+  draw({ view: view({ drawn: DRAWN, current: true }), made: MADE });
+  expect(target.querySelector<HTMLButtonElement>(".tf-madebar-run")!.textContent).toBe("Run again");
+  expect(target.querySelector<HTMLButtonElement>(".tf-madebar-run")!.title).toBe("");
+  // A run says where it is: the mark waits for its answer.
+  unmount(app!);
+  draw({ view: view({ drawn: DRAWN, current: true, changed_outside: 2, running: { state: "queued" } }), made: MADE });
+  expect(target.querySelector<HTMLButtonElement>(".tf-madebar-run")!.textContent).toBe("Stop");
+});

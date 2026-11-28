@@ -606,6 +606,8 @@
         return `${name} is running…`;
       case "failed":
         return `${name} made nothing`;
+      case "outside":
+        return "Changed outside knobas";
       case "stale":
         // A side made from an earlier state is held, not compared (2026-11-24): nothing of it is listed yet.
         return group.made === null ? "Not rendered yet" : `Made by ${name}`;

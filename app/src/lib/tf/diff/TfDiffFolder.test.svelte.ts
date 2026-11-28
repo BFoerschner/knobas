@@ -121,6 +121,23 @@ test("a side made from an earlier state is held, not compared: the bar says why 
   expect(run().classList.contains("tf-primary")).toBe(true);
 });
 
+test("a side changed outside knobas is held, not compared: the bar says which, in the warn tone, and Render again makes it anew (#2513)", async () => {
+  const { fake } = draw((fake) => {
+    fake.keep(laneOf(SHA), "a", true, "flows/card-capture");
+    fake.keep(laneOf(WT), "edited", true, "flows/card-capture");
+    fake.slot(laneOf(WT), "flows/card-capture").changed_outside = 1;
+  });
+  await settle();
+  expect(status()).toBe("After: changed outside knobas, so it is not compared.");
+  expect(bar().classList.contains("tf-warn")).toBe(true);
+  expect(run().textContent).toBe("Render again");
+  expect(run().title).toBe("Run Low-code docs again on the side changed outside knobas. Its files are replaced with what it makes.");
+  expect(fake.compared).toEqual([]);
+  run().click();
+  await settle();
+  expect(fake.asked.filter((a) => a.ask === "again").map((a) => a.lane)).toEqual([laneOf(WT)]);
+});
+
 test("a commit's side made before the tool changed says so: held, or warned under what was compared", async () => {
   const { fake, compare } = draw((fake) => {
     fake.keep(laneOf(SHA), "a-old-tool", false, "flows/card-capture");

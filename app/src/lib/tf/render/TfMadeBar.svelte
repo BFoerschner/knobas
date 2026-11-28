@@ -6,8 +6,9 @@
   warn, err) in place, never its box. On the right, fixed widths: *Render
   with* (only when more than one renderer takes the folder; it takes its room
   from the status), *Open in…* (its room held until a folder is kept), *Run
-  again* or *Stop* (one button, as wide as the longer word), *Show the real
-  files*.
+  again*, *Render again* or *Stop* (one button, as wide as the longest word),
+  *Show the real files*. A folder something outside knobas changed (#2513) says
+  so in the status, in the warn tone, and its button is *Render again*.
 
   *What it said* and *N left out* open a panel under the bar on the person's
   press: the failure's line and what the tool wrote on stderr, or the paths
@@ -85,6 +86,14 @@
   const failed = $derived(failure === null || failure.why === "stopped" ? null : failureLines(failure));
   /** The folder is read from the working tree on disk now (ux29): the bar says so, never a commit. */
   const onDisk = $derived(working !== null && view?.from === "working_tree");
+  /** How many of the shown folder's files something outside knobas changed (#2513): an editor saved one. */
+  const outside = $derived(view?.changed_outside ?? 0);
+  /** *Render again* replaces them: the button says so while the folder is marked and no run goes. */
+  const renderAgain = $derived(
+    outside > 0 && running === null
+      ? `Run ${name} again. ${outside === 1 ? "The file changed outside knobas is" : `The ${thousands(outside)} files changed outside knobas are`} replaced with what it makes.`
+      : null,
+  );
   /** Where a drawing was made: from the working tree, or at its commit. */
   const madeAt = (d: { from: string; commit: string | null }) => (d.from === "working_tree" ? "from your working tree" : `at ${short(d.commit) ?? "an earlier commit"}`);
 
@@ -95,6 +104,9 @@
     if (running !== null) {
       if (running.state === "running") return { text: `Running ${name}… ${tookLabel(elapsed)}`, tone: "info" };
       return { text: runningLine(name, running, view.from), tone: "info" };
+    }
+    if (drawn !== null && outside > 0 && failed === null) {
+      return { text: `Changed outside knobas: ${outside === 1 ? "1 file is" : `${thousands(outside)} files are`} not what ${name} made.`, tone: "warn" };
     }
     if (failed !== null) {
       return drawn !== null
@@ -127,7 +139,7 @@
     return { text: `${name} has not made this folder yet.`, tone: "info" };
   });
   /** The checkout's changes are said in the made line's own slot. */
-  const changedNote = $derived(changedInside && drawn !== null && view?.current && running === null && failed === null ? ". Your checkout's changes here are not in it." : "");
+  const changedNote = $derived(changedInside && outside === 0 && drawn !== null && view?.current && running === null && failed === null ? ". Your checkout's changes here are not in it." : "");
   const others = $derived(renderers.filter((r) => r.id !== renderer));
   const leftOut = $derived(made !== null && made.leftOutTotal > 0 && running === null && failed === null ? made.leftOutTotal : 0);
 
@@ -175,7 +187,9 @@
     </label>
   {/if}
   <span class="tf-trail tf-madebar-open">{@render openIn?.()}</span>
-  <button type="button" class="tf-btn tf-sm tf-trail tf-madebar-run" disabled={view === null && refused === null} onclick={onpress}>{running !== null ? "Stop" : "Run again"}</button>
+  <button type="button" class="tf-btn tf-sm tf-trail tf-madebar-run" disabled={view === null && refused === null} title={renderAgain} onclick={onpress}
+    >{running !== null ? "Stop" : renderAgain !== null ? "Render again" : "Run again"}</button
+  >
   <button type="button" class="tf-btn tf-sm tf-trail" onclick={onreal}>Show the real files</button>
 </div>
 {#if panel === "said" && failed !== null}

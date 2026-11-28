@@ -5,7 +5,8 @@
  *
  * - **Only a press runs.** Each side is a `FolderRun` asked with `look` always: what is kept for the folder as it is at
  *   that end draws at once, and nothing starts on a look. `press` runs the sides that want a run (*Run*: not rendered,
- *   made from an earlier state or failed), else both sides anew (*Run again*), or stops every side that runs (*Stop*).
+ *   made from an earlier state, changed outside knobas or failed), else both sides anew (*Run again*), or stops every
+ *   side that runs (*Stop*).
  * - A side with no folder (`no_folder`: added or deleted with the change, or a root commit's before) is compared as
  *   nothing: every generated file of the other side is added or deleted.
  * - Once neither side runs and each is kept (or has no folder), the two are compared once per pair of tokens:
@@ -43,10 +44,10 @@ export interface FolderCompareAt {
 }
 
 /** How one side stands. */
-export type SideState = "asking" | "none" | "running" | "kept" | "stale" | "failed" | "absent";
+export type SideState = "asking" | "none" | "running" | "kept" | "outside" | "stale" | "failed" | "absent";
 
 /** How the folder's generated compare stands, as its bar says it. */
-export type CompareState = "asking" | "idle" | "running" | "comparing" | "made" | "same" | "failed" | "stale";
+export type CompareState = "asking" | "idle" | "running" | "comparing" | "made" | "same" | "failed" | "outside" | "stale";
 
 /** What the two made, compared: the generated files that differ, or a single output's two drawings. */
 export type Compared =
@@ -169,6 +170,8 @@ export class FolderCompare {
     if (view === null) return "asking";
     if (view.running !== null) return "running";
     if (view.failure?.why === "no_folder") return "absent";
+    // Its files are not what the renderer made (#2513): held, never compared, until *Render again* makes it anew.
+    if (view.drawn !== null && view.current && (view.changed_outside ?? 0) > 0 && view.failure === null) return "outside";
     if (view.drawn !== null && view.current) return "kept";
     if (view.failure !== null && view.failure.why !== "stopped") return "failed";
     if (view.drawn !== null) return "stale";
@@ -183,6 +186,7 @@ export class FolderCompare {
     if (sides.includes("asking")) return "asking";
     if (sides.every((s) => s === "absent")) return "idle";
     if (sides.includes("none")) return "idle";
+    if (sides.includes("outside")) return "outside";
     if (sides.includes("stale")) return "stale";
     const made = this.made;
     if (made === null) return "comparing";
@@ -202,15 +206,21 @@ export class FolderCompare {
     return [this.before, this.after].some((run) => run.view?.drawn != null);
   }
 
-  /** Whether a side wants a run: not rendered, made from an earlier state, or failed. A press runs just those (*Run*). */
+  /**
+   * Whether a side wants a run: not rendered, changed outside knobas, made from an earlier state, or failed. A press runs
+   * just those (*Run*, *Render again*).
+   */
   get wants(): boolean {
-    return [this.sideOf("old"), this.sideOf("new")].some((s) => s === "none" || s === "stale" || s === "failed");
+    return [this.sideOf("old"), this.sideOf("new")].some((s) => s === "none" || s === "outside" || s === "stale" || s === "failed");
   }
 
-  /** Whether a press of *Run N folder renders* takes it: nothing kept for a side, or a side made from an earlier state. */
+  /**
+   * Whether a press of *Run N folder renders* takes it: nothing kept for a side, a side changed outside knobas, or one
+   * made from an earlier state.
+   */
   get runnable(): boolean {
     const now = this.state;
-    return now === "idle" || now === "stale";
+    return now === "idle" || now === "stale" || now === "outside";
   }
 
   /**
@@ -226,7 +236,7 @@ export class FolderCompare {
       for (const r of runs) if (r.state === "running") r.run.press();
       return;
     }
-    const wants = (s: SideState) => s === "none" || s === "stale" || s === "failed";
+    const wants = (s: SideState) => s === "none" || s === "outside" || s === "stale" || s === "failed";
     const some = runs.some((r) => wants(r.state));
     for (const r of runs) if (some ? wants(r.state) : r.state === "kept") r.run.press();
   }

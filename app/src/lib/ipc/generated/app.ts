@@ -230,7 +230,12 @@ from: ReadFrom | null,
 /**
  * The commit the folder is read at now.
  */
-commit: string | null, };
+commit: string | null, 
+/**
+ * How many of the shown generated folder's files changed outside knobas since it kept them (#2513): an editor
+ * saved one through *Open in…*. Absent when none did; a folder a command of knobas's runs in is never counted.
+ */
+changed_outside?: number, };
 
 /**
  * One saved folder renderer, Settings › Renderers › *Folder renderers*.
