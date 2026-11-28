@@ -6,6 +6,7 @@ mod docs_writes;
 mod host;
 mod limits;
 mod network;
+mod parity;
 mod reads;
 mod refresh;
 mod tickets;
