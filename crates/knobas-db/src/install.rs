@@ -95,27 +95,48 @@ pub(crate) fn register_extractor() {
     });
 }
 
-/// What an unpack leaves out: the LLVM that PostgreSQL's JIT loads, which of
-/// theseus's 18.6.1 builds only the Mac's carries (`lib/libLLVM.dylib`,
-/// 118 MB, its provider `lib/llvmjit.dylib`, and the `lib/bitcode/` it
-/// inlines from). Without the provider PostgreSQL plans and runs every query
-/// without JIT and says nothing, as the Linux and Windows builds and the
-/// Mac's 18.6.0 always have; knobas also starts it with `jit=off` (#2640),
-/// and [`remove_left_out`] clears an install made before. The Mac's unpack is
-/// 115 MB rather than 260, and 1.2 s rather than 2.0. The archive itself is
-/// upstream's bytes under the pinned hash, as before
-/// (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
-const LEFT_OUT: [&str; 3] = ["libLLVM", "llvmjit", "bitcode"];
+/// What an unpack leaves out, one install-relative path prefix per line of
+/// `left-out.txt`, which `scripts/repack-postgres.py` reads too: an
+/// installer carries an archive already without them, and a download of
+/// upstream's archive is unpacked without them here.
+///
+/// - The LLVM that PostgreSQL's JIT loads, which of theseus's 18.6.1 builds
+///   only the Mac's carries (`lib/libLLVM.dylib`, 118 MB, its provider
+///   `lib/llvmjit.dylib`, and the `lib/bitcode/` it inlines from). Without
+///   the provider PostgreSQL plans and runs every query without JIT and says
+///   nothing, as the Linux and Windows builds and the Mac's 18.6.0 always
+///   have; knobas also starts it with `jit=off` (#2640). The Mac's unpack is
+///   115 MB rather than 260, and 1.2 s rather than 2.0
+///   (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
+/// - Every GPL and GNU file (#2642): `psql` and GNU readline, and on Linux
+///   GCC's runtime, libkeyutils, libxcrypt and libnsl, which the host
+///   provides or nothing knobas runs loads
+///   (`docs/decisions/2026-11-14-knobas-ships-its-postgresql.md`).
+///
+/// [`remove_left_out`] takes them out of an install unpacked before.
+const LEFT_OUT: &str = include_str!("../left-out.txt");
 
-/// Whether the install-relative `path` is one of [`LEFT_OUT`]: a name in
-/// `lib/` that starts with one of them, or anything under such a directory.
+/// The prefixes in [`LEFT_OUT`]: its lines less blanks and `#` comments.
+fn left_out_prefixes() -> impl Iterator<Item = &'static str> {
+    LEFT_OUT
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// Whether the install-relative `path` is left out: its names joined with
+/// `/` start with one of [`LEFT_OUT`]'s prefixes, so a prefix naming a
+/// directory covers everything under it.
 fn left_out(path: &Path) -> bool {
-    let mut parts = path.iter();
-    parts.next() == Some(std::ffi::OsStr::new("lib"))
-        && parts
-            .next()
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|name| LEFT_OUT.iter().any(|out| name.starts_with(out)))
+    let Some(names) = path
+        .iter()
+        .map(std::ffi::OsStr::to_str)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let joined = names.join("/");
+    left_out_prefixes().any(|prefix| joined.starts_with(prefix))
 }
 
 /// Take [`LEFT_OUT`] out of an install already in `version_dir`, which an
@@ -606,6 +627,62 @@ mod tests {
             b"theirs"
         );
         assert!(outside.join("bitcode").join("main.bc").is_file());
+    }
+
+    /// No GPL or GNU file of theseus's archives is unpacked (#2642): `psql`
+    /// and GNU readline with its licence text, GCC's runtime, libkeyutils,
+    /// libxcrypt and libnsl with the Python modules that load them, and
+    /// Windows' unused libcharset. Names that merely start alike stay:
+    /// `libcrypto` is not `libcrypt`, and `psqlrc.sample` is no program.
+    #[tokio::test]
+    async fn no_gpl_file_is_unpacked() {
+        let gone = [
+            "bin/psql",
+            "bin/psql.exe",
+            "bin/charset-1.dll",
+            "lib/libreadline.8.dylib",
+            "lib/libreadline.so.8",
+            "lib/libstdc++.so.6",
+            "lib/libgcc_s.so.1",
+            "lib/libkeyutils.so.1",
+            "lib/libcrypt.so.1",
+            "lib/libnsl.so.2",
+            "lib/python3.11/lib-dynload/readline.cpython-311-x86_64-linux-gnu.so",
+            "lib/python3.11/lib-dynload/_crypt.cpython-311-x86_64-linux-gnu.so",
+            "lib/python3.11/lib-dynload/nis.cpython-311-x86_64-linux-gnu.so",
+            "dependency-notices/readline/0-COPYING",
+            "dependency-notices/libreadline8_amd64/0-copyright",
+            "dependency-notices/libstdc++6_amd64/0-copyright",
+        ];
+        let kept = [
+            "bin/pg_dump",
+            "lib/libcrypto.so.3",
+            "lib/libpq.so.5",
+            "lib/python3.13/lib-dynload/readline.cpython-313-darwin.so",
+            "share/psqlrc.sample",
+            "dependency-notices/libxml2/0-COPYING",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let archive = archive_of(dir.path(), |tar| {
+            for file in gone.iter().chain(&kept) {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(4);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, format!("top/{file}"), &b"body"[..])
+                    .unwrap();
+            }
+        });
+        let into = dir.path().join("install").join(pinned_version());
+
+        assert!(unpack(&archive, &into).await.unwrap());
+
+        for file in gone {
+            assert!(!into.join(file).exists(), "{file} was unpacked");
+        }
+        for file in kept {
+            assert_eq!(std::fs::read(into.join(file)).unwrap(), b"body", "{file}");
+        }
     }
 
     /// The archive's own top-level directory is not part of the install, and

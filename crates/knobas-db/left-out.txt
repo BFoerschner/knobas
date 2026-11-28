@@ -1,0 +1,52 @@
+# What knobas leaves out of theseus's PostgreSQL archives: neither carried in
+# an installer nor unpacked. One install-relative path prefix per line; a path
+# is left out when it starts with one ("bin/psql" covers `bin/psql.exe`).
+#
+# Two readers, so the two can't drift apart:
+#   - `scripts/repack-postgres.py`, which `scripts/fetch-postgres.sh` runs to
+#     make the archive a release installer carries from the pinned upstream
+#     one (pinned again in `crates/knobas-app/postgresql/bundled.sha256`);
+#   - `knobas_db::install`'s extractor, for a first start that downloads
+#     upstream's archive instead (`just dev`, the tests).
+# A line changed here changes every bundled archive's hash: run
+# `scripts/fetch-postgres.sh` for each target and re-pin `bundled.sha256`.
+# docs/decisions/2026-11-14-knobas-ships-its-postgresql.md, *No GPL or GNU
+# file (2026-11-28)*, says why each line is here.
+
+# The Mac build's JIT (LLVM, Apache-2.0): knobas never loads it (#2632).
+lib/libLLVM
+lib/llvmjit
+lib/bitcode
+
+# psql and GNU readline (GPL-3.0), Mac and Linux, with readline's licence
+# text and Linux's Python readline module, the one other thing that loads it.
+# knobas never runs psql; Windows' psql.exe goes too, so every platform
+# carries the same programs.
+bin/psql
+lib/libreadline
+lib/python3.11/lib-dynload/readline.
+dependency-notices/readline
+dependency-notices/libreadline8_amd64
+
+# Linux: GCC's runtime (GPL-3.0 with the GCC Runtime Library Exception) and
+# libkeyutils (LGPL-2.1). The host's copies load instead: knobas-app itself
+# links libgcc_s, and its WebKitGTK pulls in libstdc++ and libkeyutils; the
+# .deb and .rpm name all three (`tauri.conf.json`).
+lib/libstdc++
+lib/libgcc_s
+lib/libkeyutils
+dependency-notices/libstdc++6_amd64
+dependency-notices/libgcc-s1_amd64
+dependency-notices/libkeyutils1_amd64
+
+# Linux: libxcrypt and libnsl (LGPL-2.1), and the two Python modules that
+# load them (`crypt` and `nis`, gone from Python 3.13). Nothing else does.
+lib/libcrypt.so
+lib/libnsl.so
+lib/python3.11/lib-dynload/_crypt.
+lib/python3.11/lib-dynload/nis.
+dependency-notices/libcrypt1_amd64
+dependency-notices/libnsl2_amd64
+
+# Windows: GNU libcharset (LGPL-2.1), which no program or library imports.
+bin/charset-1.dll
