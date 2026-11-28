@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-const SOURCE: Lists = Lists {
+const SOURCE: Lists<'static> = Lists {
     carried: &[
         "descriptor",
         "test_connection",
@@ -64,7 +64,7 @@ const SOURCE: Lists = Lists {
     excepted: &[],
 };
 
-const SINK: Lists = Lists {
+const SINK: Lists<'static> = Lists {
     carried: &["item", "walked"],
     open: &["walked_whole", "otp_key", "left_out"],
     excepted: &[],
@@ -77,11 +77,11 @@ const THE_LISTS: &str = "the three lists in crates/knobas-wasm-host/tests/it/par
      Carry a new method across the WIT in the same PR, or record an exception in an ADR \
      and list it as excepted (docs/contract.md §10.8)";
 
-struct Lists {
-    carried: &'static [&'static str],
-    open: &'static [&'static str],
+struct Lists<'a> {
+    carried: &'a [&'a str],
+    open: &'a [&'a str],
     /// `(method, "ADR-NNNN")`.
-    excepted: &'static [(&'static str, &'static str)],
+    excepted: &'a [(&'a str, &'a str)],
 }
 
 /// The text of the item whose first line starts with `header` (followed by
@@ -224,7 +224,8 @@ fn every_source_and_sink_method_reaches_an_external_adapter_or_is_listed() {
     assert!(breaches.is_empty(), "\n{}\n", breaches.join("\n\n"));
 }
 
-// The guard itself, on a trait and a host written here.
+// The guard itself, on a trait written here: `descriptor` and `sync`, the
+// host forwarding `forwarded`, and ADR-0028 the one ADR there is.
 
 const TRAIT: &str = "\
 pub trait Source: Send + Sync {
@@ -238,116 +239,93 @@ pub trait Source: Send + Sync {
 }
 ";
 
-fn methods() -> Vec<String> {
-    fns(&block(TRAIT, "pub trait Source").expect("the trait"))
+fn guard(
+    carried: &[&str],
+    open: &[&str],
+    excepted: &[(&str, &str)],
+    forwarded: &[&str],
+) -> Vec<String> {
+    let methods = fns(&block(TRAIT, "pub trait Source").expect("the trait"));
+    let forwarded: Vec<String> = forwarded.iter().map(|m| (*m).to_owned()).collect();
+    let lists = Lists {
+        carried,
+        open,
+        excepted,
+    };
+    check("Source", &methods, &forwarded, &lists, &["0028".to_owned()])
 }
 
-fn owned(names: &[&str]) -> Vec<String> {
-    names.iter().map(|n| (*n).to_owned()).collect()
+/// The one breach, which says `says`.
+fn one(breaches: &[String], says: &str) {
+    assert_eq!(breaches.len(), 1, "{breaches:?}");
+    assert!(breaches[0].contains(says), "{says:?} in {}", breaches[0]);
 }
+
+const BOTH: &[&str] = &["descriptor", "sync"];
+const FIRST: &[&str] = &["descriptor"];
 
 #[test]
 fn the_reader_finds_a_traits_methods_and_nothing_in_their_docs_or_bodies() {
-    assert_eq!(methods(), owned(&["descriptor", "sync"]));
+    let methods = fns(&block(TRAIT, "pub trait Source").expect("the trait"));
+    assert_eq!(methods, BOTH);
     assert!(block(TRAIT, "pub trait Sour").is_none());
+    assert!(guard(BOTH, &[], &[], BOTH).is_empty());
 }
 
 #[test]
 fn a_method_in_no_list_fails_naming_it_and_the_three_lists() {
-    let lists = Lists {
-        carried: &["descriptor"],
-        open: &[],
-        excepted: &[],
-    };
-    let breaches = check("Source", &methods(), &owned(&["descriptor"]), &lists, &[]);
-    assert_eq!(breaches.len(), 1, "{breaches:?}");
-    for named in ["`Source::sync`", "carried (", "open (", "excepted ("] {
-        assert!(breaches[0].contains(named), "{named} in {}", breaches[0]);
+    let b = guard(FIRST, &[], &[], FIRST);
+    one(&b, "`Source::sync` stands in none of the three lists");
+    for list in ["carried (", "open (", "excepted ("] {
+        assert!(b[0].contains(list), "{list} in {}", b[0]);
     }
 }
 
 #[test]
 fn a_carried_method_the_host_does_not_forward_fails() {
-    let lists = Lists {
-        carried: &["descriptor", "sync"],
-        open: &[],
-        excepted: &[],
-    };
-    let breaches = check("Source", &methods(), &owned(&["descriptor"]), &lists, &[]);
-    assert_eq!(breaches.len(), 1, "{breaches:?}");
-    assert!(
-        breaches[0]
-            .contains("`Source::sync` is listed as carried but the host does not forward it")
+    let b = guard(BOTH, &[], &[], FIRST);
+    one(
+        &b,
+        "`Source::sync` is listed as carried but the host does not forward it",
     );
 }
 
 #[test]
 fn an_open_method_the_host_forwards_fails() {
-    let lists = Lists {
-        carried: &["descriptor"],
-        open: &["sync"],
-        excepted: &[],
-    };
-    let breaches = check(
-        "Source",
-        &methods(),
-        &owned(&["descriptor", "sync"]),
-        &lists,
-        &[],
+    let b = guard(FIRST, &["sync"], &[], BOTH);
+    one(
+        &b,
+        "`Source::sync` is listed as open but the host forwards it",
     );
-    assert_eq!(breaches.len(), 1, "{breaches:?}");
-    assert!(breaches[0].contains("`Source::sync` is listed as open but the host forwards it"));
 }
 
 #[test]
 fn a_method_listed_twice_fails() {
-    let lists = Lists {
-        carried: &["descriptor"],
-        open: &["sync", "sync"],
-        excepted: &[],
-    };
-    let breaches = check("Source", &methods(), &owned(&["descriptor"]), &lists, &[]);
-    assert_eq!(breaches.len(), 1, "{breaches:?}");
-    assert!(breaches[0].contains("`Source::sync` is listed more than once (open, open)"));
+    let b = guard(FIRST, &["sync", "sync"], &[], FIRST);
+    one(&b, "`Source::sync` is listed more than once (open, open)");
+    let b = guard(BOTH, &["sync"], &[], BOTH);
+    one(
+        &b,
+        "`Source::sync` is listed more than once (carried, open)",
+    );
 }
 
 #[test]
 fn a_listed_name_the_trait_no_longer_has_fails() {
-    let lists = Lists {
-        carried: &["descriptor"],
-        open: &["sync", "gone"],
-        excepted: &[],
-    };
-    let breaches = check("Source", &methods(), &owned(&["descriptor"]), &lists, &[]);
-    assert_eq!(breaches.len(), 1, "{breaches:?}");
-    assert!(
-        breaches[0].contains("`Source::gone` is listed as open but the trait has no such method")
+    let b = guard(FIRST, &["sync", "gone"], &[], FIRST);
+    one(
+        &b,
+        "`Source::gone` is listed as open but the trait has no such method",
     );
 }
 
 #[test]
 fn an_excepted_entry_without_an_adr_number_fails() {
-    let adrs = owned(&["0028"]);
     for adr in ["", "ADR-28", "ADR-0099", "see ADR-0028"] {
-        let excepted: &'static [(&'static str, &'static str)] =
-            Box::leak(Box::new([("sync", adr)]));
-        let lists = Lists {
-            carried: &["descriptor"],
-            open: &[],
-            excepted,
-        };
-        let breaches = check("Source", &methods(), &owned(&["descriptor"]), &lists, &adrs);
-        assert_eq!(breaches.len(), 1, "{adr:?}: {breaches:?}");
-        assert!(
-            breaches[0].contains("`Source::sync` is excepted under"),
-            "{}",
-            breaches[0]
+        one(
+            &guard(FIRST, &[], &[("sync", adr)], FIRST),
+            "`Source::sync` is excepted under",
         );
     }
-    let lists = Lists {
-        carried: &["descriptor"],
-        open: &[],
-        excepted: &[("sync", "ADR-0028")],
-    };
-    assert!(check("Source", &methods(), &owned(&["descriptor"]), &lists, &adrs).is_empty());
+    assert!(guard(FIRST, &[], &[("sync", "ADR-0028")], FIRST).is_empty());
 }
