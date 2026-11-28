@@ -205,6 +205,9 @@ const PLACES = [
   { name: "rerender-graft", fixture: true, fake: "fake-rerender", answer: RUN_ANSWER, start: `#/repo/${REPO}`, press: `${shown} .tf-fdir[data-path="docs"] + .tf-frmark a`, hash: `#/repo/${REPO}/rendered/`, away: `#/repo/${REPO}` },
   { name: "rerender-file", fixture: true, fake: "fake-rerender", start: `#/repo/${REPO}/rendered/site/docs`, press: `${shown} .tf-ftree a[data-made][href$="/files/page.html"]`, hash: `#/repo/${REPO}/rendered/site/docs/files/`, away: `#/repo/${REPO}/rendered/site/docs` },
   { name: "rerender-again", fixture: true, fake: "fake-rerender", answer: RUN_ANSWER, start: `#/repo/${REPO}/rendered/site/docs`, press: `${shown} .tf-madebar-run`, hash: `#/repo/${REPO}/rendered/`, away: `#/repo/${REPO}/rendered/site/docs` },
+  // A kept folder an editor changed outside knobas (#2513): the made bar's mark, and *Render again* in the run button's
+  // held room, which turns *Stop* and then *Run again* as the mark goes.
+  { name: "rerender-outside", fixture: true, fake: "fake-rerender&fake-rerender-kept=docs&fake-rerender-outside", answer: RUN_ANSWER, start: `#/repo/${REPO}/rendered/site/docs`, press: `${shown} .tf-madebar-run`, hash: `#/repo/${REPO}/rendered/`, away: `#/repo/${REPO}/rendered/site/docs` },
   // The same on the working tree (ux29; Björn: "when I have the working tree selected, it tries to render the folder from
   // the head and not from my local changes"): the glyph runs the renderer on the working tree on disk, the made bar saying
   // "from your working tree, N files changed" where it said the commit, and the run's answer still lands in one frame.
@@ -289,6 +292,11 @@ const PLACES = [
     ["junit", "junit.xml"],
     ["json", "psp-409-response.json"],
   ].map(([which, name]) => ({ name: `viewer-${which}`, fixture: true, late: "attachment_bytes:300", start: ATTACHED, setup: `${shown} section[aria-labelledby="tf-tkatt"] summary`, setupOnce: true, press: `${shown} .tf-tkatt .tf-r .tf-t`, text: name, starts: true, hash: null, ready: ".tf-vdoc .tf-xv-caret", away: "Escape" })),
+  // A written item's page while knobas reads it again (#2615): *Looking for changes…* comes 400 ms after the page drew,
+  // in the room the header held for it, and moves nothing beside it.
+  { name: "ticket-looking-late", fixture: true, fake: "fake-looking", late: "looking_again:400", start: "#/time", go: MOVE_TICKET, hash: MOVE_TICKET, away: "#/time" },
+  { name: "page-looking-late", fixture: true, fake: "fake-looking", late: "looking_again:400", start: "#/time", go: OTHER_PAGE, hash: OTHER_PAGE, away: "#/time" },
+  { name: "pr-looking-late", fixture: true, fake: "fake-looking", late: "looking_again:400", start: "#/time", go: "#/pr/mock%3Apayout-service%23142", hash: "#/pr/mock%3Apayout-service%23142", away: "#/time" },
   { name: "monitors", start: "#/time", nav: "monitors", hash: "#/monitors", away: "time", tabs: true },
   // A row opens its monitor beside the roster on the page, with no address of its own (the monitors-page pass, 2026-11-19).
   { name: "monitor", start: "#/monitors", press: `${shown} .tf-mon-row .tf-mon-state`, hash: null, ready: ".tf-mon-panel h2", away: "Escape" },

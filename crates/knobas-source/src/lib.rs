@@ -460,15 +460,21 @@ pub struct KindInfo {
     /// it without knowing the remote corpus, so the adapter's own integration
     /// tests are what hold it honest.
     pub full_sync_exhaustive: bool,
-    /// Whether [`Source::refresh`] reads an item **of this kind** by id
-    /// (#2146, ADR-0031). Read only under [`Capability::Refresh`], through
-    /// [`SourceDescriptor::refreshes_kind`]: the capability says the adapter
-    /// reads one item at all, this says which of its kinds. `false` for a
-    /// kind its refresh answers [`RefreshAnswer::NotOffered`] for, such as
-    /// TeamCity's build configuration or Gitea's repository, branch and
-    /// commit, so their detail draws *Sync now* from the start rather than
-    /// *Refresh* until the first press. [`contract::battery`] clause 13
-    /// holds it to the answers, kind by kind.
+    /// Whether the adapter reads one item **of this kind** outside a run: by
+    /// id ([`Source::refresh`], #2146, ADR-0031) or with what stands under it
+    /// ([`Source::refresh_under`], ADR-0047). Read only under
+    /// [`Capability::Refresh`], through [`SourceDescriptor::refreshes_kind`]:
+    /// the capability says the adapter reads one item at all, this says which
+    /// of its kinds. `false` for a kind both answer
+    /// [`RefreshAnswer::NotOffered`] / [`UnderAnswer::NotOffered`] for, so
+    /// its detail draws *Sync now* from the start rather than *Refresh* until
+    /// the first press. Every kind of every adapter here that declares the
+    /// capability is `true`, those read only by the walk included: TeamCity's
+    /// build configuration (#2564), Gitea's repository, branch and commit,
+    /// Jira's board and filter view (#2593). The Passwords role's kinds
+    /// ([`passwords::kind_infos`]) say `false`, under adapters that declare no
+    /// refresh. [`contract::battery`] clause 13 holds it to the answers, kind
+    /// by kind.
     ///
     /// **Per kind, not per adapter**, as [`Self::full_sync_exhaustive`] is.
     ///
@@ -1948,13 +1954,16 @@ impl WriteOp {
             | WriteOp::CreatePullRequest { .. }
             | WriteOp::DeleteBranch { .. }
             | WriteOp::CommitFile { .. } => &[Effect::Parent],
-            // Each moves only the item it is read back by, as ADR-0064's
-            // audit finds, or moves what no effect names yet: a ticket's
-            // boards (#2593), a build's chain (#2594), an adapter's own action
-            // (rule 3, #2596).
-            WriteOp::Comment { .. }
-            | WriteOp::Transition { .. }
+            // A status, an assignee, a label or a field, or a new ticket, can
+            // take the ticket into or out of a board's query, a Kanban
+            // sub-filter, a sprint or a saved filter (#2593).
+            WriteOp::Transition { .. }
             | WriteOp::CreateTicket { .. }
+            | WriteOp::EditTicket { .. } => &[Effect::SavedViews],
+            // Each moves only the item it is read back by, as ADR-0064's
+            // audit finds, or moves what no effect names yet: a build's chain
+            // (#2594), an adapter's own action (rule 3, #2596).
+            WriteOp::Comment { .. }
             | WriteOp::Approve { .. }
             | WriteOp::TriggerBuild { .. }
             | WriteOp::RerunBuild { .. }
@@ -1971,8 +1980,7 @@ impl WriteOp {
             | WriteOp::SourceAction { .. }
             | WriteOp::ReplyToThread { .. }
             | WriteOp::ResolveThread { .. }
-            | WriteOp::RequestReviewers { .. }
-            | WriteOp::EditTicket { .. } => &[],
+            | WriteOp::RequestReviewers { .. } => &[],
         }
     }
 
@@ -4063,7 +4071,7 @@ mod tests {
     /// #2593, #2595) adds its rows here. The answer is the delivery's, so
     /// whoever reads one reads the other.
     #[test]
-    fn the_writes_that_move_a_branch_declare_what_they_move_and_nothing_else_does() {
+    fn the_writes_that_move_a_branch_or_a_ticket_declare_what_they_move_and_nothing_else_does() {
         use knobas_spi_types::delivery::Effect;
         for op in every_write_op() {
             let expected: &[Effect] = match op.identifier() {
@@ -4073,6 +4081,7 @@ mod tests {
                 | "create_pull_request"
                 | "delete_branch"
                 | "commit_file" => &[Effect::Parent],
+                "transition" | "create_ticket" | "edit_ticket" => &[Effect::SavedViews],
                 _ => &[],
             };
             assert_eq!(op.delivery().effects, expected, "{}", op.identifier());

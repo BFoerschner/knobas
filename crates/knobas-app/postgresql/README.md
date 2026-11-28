@@ -13,11 +13,10 @@ release build refuses one that does not match.
 ## Licenses
 
 PostgreSQL is released under the PostgreSQL License, below. The archive holds
-the license texts of everything in it (`COPYRIGHT` and `LICENSE`; on Windows
-`server_license.txt` and `commandlinetools_3rd_party_licenses.txt`), and they
-are unpacked beside the programs. The macOS and Windows builds include
-OpenSSL 3, which is under the Apache License 2.0
-(<https://www.openssl.org/source/license.html>).
+the license texts of everything in it (`COPYRIGHT` and `LICENSE`, and each
+bundled library's own in `dependency-notices/`), and they are unpacked beside
+the programs. Every platform's build includes OpenSSL 3, which is under the
+Apache License 2.0 (<https://www.openssl.org/source/license.html>).
 
     PostgreSQL Database Management System
     (also known as Postgres, formerly known as Postgres95)

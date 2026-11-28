@@ -23,6 +23,8 @@
  * line endings; two commits' lanes make the same. `folder_render_compare` compares two generated folders as the backend
  * does. `?fake-rerender-same` makes the working tree's the same too, `?fake-rerender-fail` fails the working tree's
  * lane, and `?fake-rerender-two` adds a second renderer on `docs`, *Docs diagram*, so the folder's pick has a choice.
+ * `?fake-rerender-outside` with `?fake-rerender-kept=<folder>` marks that kept folder as changed outside knobas (#2513)
+ * until *Render again* runs it.
  */
 import type { FolderAsk, FolderDrawn, FolderRenderer, FolderRendererDraft, FolderRenderView, MadeStore, MadeTree } from "../../../ipc/app";
 import type { ViewBlock } from "../../../ipc/generated/entity";
@@ -43,6 +45,8 @@ const running = new Map<string, ReturnType<typeof setTimeout>>();
 const made = new Map<string, { files: Map<string, Uint8Array>; tree: MadeTree }>();
 /** How many runs each slot of a folder kind has made: the second and later answer the re-run's tree. */
 const runsOf = new Map<string, number>();
+/** `?fake-rerender-outside` (#2513): the slots whose kept folder an editor outside knobas changed, until *Render again*. */
+const outside = new Set<string>();
 let tokens = 0;
 let storeSet: string | null = null;
 /** `?fake-long-paths` with `?fake-rerender`: the long renderer name and path. */
@@ -194,7 +198,7 @@ function settle(drafts: FolderRendererDraft[]): FolderRenderer[] {
 /** The list the page's query started with. */
 let seeded: FolderRenderer[] = [];
 
-keepSeed(drawn, bytes, failed, running, made, runsOf);
+keepSeed(drawn, bytes, failed, running, made, runsOf, outside);
 const atLoad = seedOf({ bridge, saved, seeded, tokens, storeSet, longMade, bulkFiles, laneSame, laneFails, laneShort });
 onFakeReset(() => {
   ({ bridge, saved, seeded, tokens, storeSet, longMade, bulkFiles, laneSame, laneFails, laneShort } = atLoad());
@@ -233,6 +237,8 @@ export function seed(params: URLSearchParams): void {
       took_ms: 3200,
       drawn_at: new Date().toISOString(),
     });
+    // `?fake-rerender-outside` (#2513): an editor saved two of its files through *Open in…*.
+    if (params.has("fake-rerender-outside")) outside.add(`mock:tidewater/payout-service\u0000site\u0000${kept}\u0000`);
   }
   saved = seeded.map((r) => ({ ...r }));
 }
@@ -342,12 +348,24 @@ export function handlers(): Handlers {
       const slot = slotOf(at);
       // Where the copy is read from, as the backend says it: the working tree's at `~working-tree` (ux29).
       const from = at.commit === "~working-tree" ? "working_tree" : "clone";
-      const view: FolderRenderView = { renderer: at.renderer, folder: at.folder, drawn: drawn.get(slot) ?? null, current: drawn.has(slot), running: null, failure: null, from, commit: at.commit };
+      const view: FolderRenderView = {
+        renderer: at.renderer,
+        folder: at.folder,
+        drawn: drawn.get(slot) ?? null,
+        current: drawn.has(slot),
+        running: null,
+        failure: null,
+        from,
+        commit: at.commit,
+        ...(outside.has(slot) ? { changed_outside: 2 } : {}),
+      };
       if (running.has(slot)) return { ...view, running: { state: "running", elapsed_ms: 0 } };
       const fault = failed.get(slot);
       const starts = at.ask === "again" || (at.ask === "open" && !drawn.has(slot) && !fault);
       if (!starts) return fault ? { ...view, failure: { why: "failed", status: fault.status, stderr: fault.stderr } } : view;
       failed.delete(slot);
+      // *Render again* replaces the edited copy.
+      outside.delete(slot);
       setTimeout(() => tell(at, { state: "copying", done: 0, total: 3 }), 20);
       setTimeout(() => tell(at, { state: "running", elapsed_ms: 0 }), 60);
       if (renderer.output === "folder") setTimeout(() => tell(at, { state: "keeping", done: 1200, total: 3008 }), 1200);

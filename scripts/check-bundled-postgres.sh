@@ -9,16 +9,21 @@
 #
 # Each bundle is opened with its own format's tool and the file inside is
 # hashed against `crates/knobas-app/postgresql/archives.sha256`:
-#   macOS  the `.app`, and the `.app` inside the mounted `.dmg`
+#   macOS  the `.app`, and the `.app` inside the mounted `.dmg`; the `.app`'s
+#          copy must also start with nothing from the host but macOS's own
+#          libraries (`scripts/check-postgres-starts.sh`: theseus's 18.6.1
+#          copies Homebrew's libraries into its Mac build)
 #   Linux  the `.deb` (dpkg-deb), the `.rpm` (rpm2cpio) and the `.AppImage`
 #          (its own `--appimage-extract`); a package's copy must also be
 #          readable by every user, since root owns it once installed, and
 #          must start with nothing but glibc from the host
 #          (`scripts/check-postgres-starts.sh`; 18.6.0 needed the host's
 #          libxml2.so.2, which Ubuntu 26.04 and Fedora 45 no longer ship).
-#          The `.rpm` must also require `libssl.so.3()(64bit)`, which
-#          knobas-app links: Fedora 45's own OpenSSL is 4, and only that
-#          requirement brings in its `openssl3-libs`.
+#          The programs in each package's `usr/bin` must not link the
+#          host's `libssl` or `libcrypto`, and the `.rpm` must not require
+#          them: Fedora 45's own OpenSSL is 4, and `knobas-app` linked
+#          `libssl.so.3` through native-tls until it took rustls on Linux
+#          (#2512).
 # Windows is `scripts/check-bundled-postgres.ps1`: `msiexec` and 7-Zip are at
 # home in PowerShell, and a `/a` put through Git Bash arrives as a path.
 #
@@ -67,7 +72,8 @@ checked=0
 failed=0
 # verdict <bundle> <sha256 of the archive in it, or empty> [ls-style mode of it]
 # A package's copy is root's once installed, so every user must be able to
-# read it: the mode is given for a `.deb` and an `.rpm`.
+# read it: the mode is given for a `.deb` and an `.rpm`. Returns non-zero on a
+# FAIL, so a caller starts only an archive that matched the pin.
 verdict() {
   local mode=${3:-}
   checked=$((checked + 1))
@@ -82,13 +88,38 @@ verdict() {
     return 0
   fi
   failed=$((failed + 1))
+  return 1
 }
 # of_file <path>: the file's sha256, empty when it is not there.
 of_file() {
   if [ -f "$1" ]; then sha256 < "$1"; fi
 }
+# no_openssl <bundle> <dir the package's files were unpacked into>: no ELF
+# file under its `usr/bin` names `libssl` or `libcrypto` as NEEDED. `readelf`
+# is binutils', on every runner that builds a bundle.
+no_openssl() {
+  local bins=() bin needed bad=""
+  checked=$((checked + 1))
+  while IFS= read -r bin; do bins+=("$bin"); done < <(find "$2" -path '*/usr/bin/*' -type f)
+  if [ "${#bins[@]}" -eq 0 ]; then
+    echo "FAIL $1: no program under usr/bin to check"
+    failed=$((failed + 1))
+    return
+  fi
+  for bin in "${bins[@]}"; do
+    needed=$(readelf -d "$bin" 2>/dev/null | grep 'NEEDED' | grep -oE '\[lib(ssl|crypto)\.so[^]]*\]' | tr '\n' ' ' || true)
+    [ -z "$needed" ] || bad+="${bin##*/usr/bin/}: $needed"
+  done
+  if [ -z "$bad" ]; then
+    echo "ok   $1: links no libssl or libcrypto (${#bins[@]} programs)"
+  else
+    echo "FAIL $1: links the host's OpenSSL: $bad"
+    failed=$((failed + 1))
+  fi
+}
 # starts <bundle> <the archive taken out of it>: the PostgreSQL in it starts
-# on this machine with only glibc from the host. Run once the hash matched.
+# on this machine with only the OS's own libraries from the host. Run once the
+# hash matched.
 starts() {
   checked=$((checked + 1))
   if "$root/scripts/check-postgres-starts.sh" "$2"; then
@@ -103,7 +134,8 @@ shopt -s nullglob
 case "$target" in
   aarch64-apple-darwin)
     for app in "$bundles"/macos/*.app; do
-      verdict "$app" "$(of_file "$app/Contents/Resources/postgresql/$name")"
+      carried="$app/Contents/Resources/postgresql/$name"
+      if verdict "$app" "$(of_file "$carried")"; then starts "$app" "$carried"; fi
     done
     for dmg in "$bundles"/dmg/*.dmg; do
       mounted="$scratch/dmg"
@@ -115,7 +147,7 @@ case "$target" in
       done
       hdiutil detach -quiet "$mounted"
       mounted=""
-      verdict "$dmg" "$inside"
+      verdict "$dmg" "$inside" || true
     done
     ;;
   x86_64-unknown-linux-gnu)
@@ -128,28 +160,34 @@ case "$target" in
         dpkg-deb --fsys-tarfile "$deb" | tar -xOf - "$member" > "$scratch/deb-$name"
         inside=$(of_file "$scratch/deb-$name")
       fi
-      verdict "$deb" "$inside" "${entry%% *}" && starts "$deb" "$scratch/deb-$name"
+      if verdict "$deb" "$inside" "${entry%% *}"; then starts "$deb" "$scratch/deb-$name"; fi
       rm -f "$scratch/deb-$name"
+      mkdir -p "$scratch/deb"
+      dpkg-deb --fsys-tarfile "$deb" | tar -xf - -C "$scratch/deb" --wildcards '*usr/bin/*'
+      no_openssl "$deb" "$scratch/deb"
+      rm -rf "$scratch/deb"
     done
     for rpm in "$bundles"/rpm/*.rpm; do
       entry=$(rpm -qlvp "$rpm" 2>/dev/null | grep -- "/postgresql/$name\$" || true)
       inside=""
       if [ -n "$entry" ]; then
         mkdir -p "$scratch/rpm"
-        (cd "$scratch/rpm" && rpm2cpio "$rpm" | cpio --quiet -idm "*/postgresql/$name")
+        (cd "$scratch/rpm" && rpm2cpio "$rpm" | cpio --quiet -idm "*/postgresql/$name" "*usr/bin/*")
         found=$(find "$scratch/rpm" -type f -name "$name" | sed -n 1p)
         inside=$(of_file "$found")
         if verdict "$rpm" "$inside" "${entry%% *}"; then starts "$rpm" "$found"; fi
+        no_openssl "$rpm" "$scratch/rpm"
         checked=$((checked + 1))
-        if rpm -qpR "$rpm" 2>/dev/null | grep -qxF 'libssl.so.3()(64bit)'; then
-          echo "ok   $rpm: requires libssl.so.3"
+        requires=$(rpm -qpR "$rpm" 2>/dev/null | grep -E '^lib(ssl|crypto)\.so' || true)
+        if [ -z "$requires" ]; then
+          echo "ok   $rpm: requires no libssl or libcrypto"
         else
-          echo "FAIL $rpm: does not require libssl.so.3()(64bit) (tauri.conf.json bundle.linux.rpm.depends)"
+          echo "FAIL $rpm: requires $(printf '%s\n' "$requires" | tr '\n' ' ')(tauri.conf.json bundle.linux.rpm.depends)"
           failed=$((failed + 1))
         fi
         rm -rf "$scratch/rpm"
       else
-        verdict "$rpm" "" "${entry%% *}"
+        verdict "$rpm" "" "${entry%% *}" || true
       fi
     done
     for appimage in "$bundles"/appimage/*.AppImage; do
@@ -160,6 +198,10 @@ case "$target" in
       found=$(find "$scratch/appimage" -type f -name "$name" | sed -n 1p)
       inside=$(of_file "$found")
       if verdict "$appimage" "$inside"; then starts "$appimage" "$found"; fi
+      # Only its programs: what the AppImage's own `usr/lib` carries is for
+      # those libraries' sake, not knobas's.
+      (cd "$scratch/appimage" && "$appimage" --appimage-extract "usr/bin/*" >/dev/null 2>&1) || true
+      no_openssl "$appimage" "$scratch/appimage"
       rm -rf "$scratch/appimage"
     done
     ;;
@@ -170,7 +212,7 @@ if [ "$checked" -eq 0 ]; then
   exit 1
 fi
 if [ "$failed" -ne 0 ]; then
-  echo "error: $failed of the checks above failed. Run scripts/fetch-postgres.sh before tauri build." >&2
+  echo "error: $failed of the checks above failed. A missing or wrong archive: run scripts/fetch-postgres.sh before tauri build. A program linking OpenSSL: cargo tree -i openssl-sys --target x86_64-unknown-linux-gnu names the crate." >&2
   exit 1
 fi
 echo "check-bundled-postgres: $checked checks passed: every bundle carries $asset"

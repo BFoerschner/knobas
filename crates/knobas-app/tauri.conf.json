@@ -50,11 +50,6 @@
       "wix": {
         "version": "3.3.1"
       }
-    },
-    "linux": {
-      "rpm": {
-        "depends": ["libssl.so.3()(64bit)"]
-      }
     }
   },
   "plugins": {

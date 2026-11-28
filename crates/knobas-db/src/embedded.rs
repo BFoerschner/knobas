@@ -31,17 +31,12 @@ use crate::report::{Found, StartReport, Step};
 /// ranged: PG 18 changed generated-column defaults, and the schema depends on
 /// `GENERATED ALWAYS AS (...) STORED` behaving the way 18.6 does.
 ///
-/// Every platform runs PostgreSQL 18.6; the third number is theseus's build of
-/// it. Linux takes `18.6.1`, the build that carries its libraries in `lib/`:
-/// `18.6.0` linked the host's `libxml2.so.2`, which Ubuntu 26.04 and Fedora 45
-/// no longer have, so the database could not start there
+/// The third number is theseus's build of PostgreSQL 18.6. Every platform
+/// runs `18.6.1`, the build that carries its libraries in its own `lib/` (or
+/// `bin/` on Windows): `18.6.0` linked the host's `libxml2.so.2` on Linux,
+/// which Ubuntu 26.04 and Fedora 45 no longer have
 /// (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
-/// macOS and Windows stay on `18.6.0` until their `18.6.1` is tried.
-pub const PG_VERSION_REQ: &str = if cfg!(target_os = "linux") {
-    "=18.6.1"
-} else {
-    "=18.6.0"
-};
+pub const PG_VERSION_REQ: &str = "=18.6.1";
 
 /// Name of the application database inside the server.
 pub const DATABASE_NAME: &str = "knobas";
@@ -1913,7 +1908,7 @@ fn provably_different(left: &Path, right: &Path) -> bool {
 /// exactly the safety check we want.
 fn fresh_settings() -> Settings {
     // Every path to an install (a download, `install`'s unpack) starts here.
-    crate::install::keep_hard_links();
+    crate::install::register_extractor();
     let settings = Settings::new();
 
     let _ = std::fs::remove_dir(&settings.data_dir);

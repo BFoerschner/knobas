@@ -96,7 +96,15 @@ pub struct Manifest {
     /// The first [`LEFT_OUT_SHOWN`].
     pub left_out: Vec<LeftOut>,
     pub left_out_total: u32,
+    /// Each file as knobas left it, in `files`' order ([`recorded`]): what [`changed_outside`] holds the disk to
+    /// (#2513). Empty in a manifest written before it, which tells no change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stamps: Vec<Recorded>,
 }
+
+/// One kept file's size and modified time (seconds and nanoseconds after the epoch) as written down, `None` where it
+/// was no plain file.
+pub type Recorded = Option<(u64, u64, u32)>;
 
 /// A generated folder: where it is kept and what it holds.
 #[derive(Clone, Debug)]
@@ -236,7 +244,12 @@ pub fn keep_with(
         .map_err(|e| KeepError::Io(format!("{} could not be made: {e}", into.display())))?;
     let written = write(out, into, &mut walked, progress, cancel, caps, copy_only);
     match written {
-        Ok(manifest) => Ok(Made::new(into.to_path_buf(), manifest)),
+        Ok(manifest) => {
+            // As knobas left them (#2513): a move into the leaf keeps each file's size and modified time.
+            let mut made = Made::new(into.to_path_buf(), manifest);
+            made.manifest.stamps = recorded(&made);
+            Ok(made)
+        }
         Err(error) => {
             let _ = std::fs::remove_dir_all(into);
             Err(error)
@@ -514,6 +527,7 @@ fn write(
         bytes,
         left_out: std::mem::take(&mut walked.left_out),
         left_out_total: walked.left_out_total,
+        stamps: Vec::new(),
     })
 }
 
@@ -652,6 +666,38 @@ pub fn changed_since(made: &Made, before: &Stamp) -> Vec<String> {
     stamp(made)
         .iter()
         .zip(before)
+        .zip(&made.manifest.files)
+        .filter(|((now, was), _)| now != was)
+        .map(|(_, file)| file.path.clone())
+        .collect()
+}
+
+/// The manifest's files as they are on disk now, in the form [`Manifest::stamps`] keeps.
+#[must_use]
+pub fn recorded(made: &Made) -> Vec<Recorded> {
+    stamp(made)
+        .into_iter()
+        .map(|now| {
+            now.map(|(size, at)| {
+                let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                (size, since.as_secs(), since.subsec_nanos())
+            })
+        })
+        .collect()
+}
+
+/// The manifest's files whose size or modified time is not what knobas wrote down when it kept them (#2513): changed,
+/// gone or swapped by something outside knobas. A file added beside them is no change, as for [`changed_since`]; a
+/// manifest with no stamps tells none.
+#[must_use]
+pub fn changed_outside(made: &Made) -> Vec<String> {
+    let kept = &made.manifest.stamps;
+    if kept.len() != made.manifest.files.len() {
+        return Vec::new();
+    }
+    recorded(made)
+        .iter()
+        .zip(kept)
         .zip(&made.manifest.files)
         .filter(|((now, was), _)| now != was)
         .map(|(_, file)| file.path.clone())
@@ -870,6 +916,57 @@ mod tests {
         assert!(!into.exists());
     }
 
+    /// What the stamps see (#2513, merge-manager's ruling): a kept file saved, gone or swapped for a folder; never a
+    /// file added beside them (never drawn, compared or run as the renderer's: Finder's `.DS_Store` and an editor's swap
+    /// file land there before any save), and never a save that keeps both the size and the modified time, which no
+    /// editor's save does.
+    #[test]
+    fn changed_outside_sees_a_save_a_removal_and_a_swap_but_no_file_added() {
+        let (_d, out, into) = place();
+        put(&out, "a.md", b"abc");
+        put(&out, "b.md", b"b");
+        put(&out, "c.md", b"c");
+        let made = keep_it(&out, &into).unwrap();
+        assert!(changed_outside(&made).is_empty(), "what knobas kept");
+        put(&into, ".DS_Store", b"finder");
+        put(&into, ".a.md.swp", b"vim");
+        assert!(
+            changed_outside(&made).is_empty(),
+            "a file added beside them"
+        );
+        let was = std::fs::metadata(into.join("a.md"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::fs::write(into.join("a.md"), b"abd").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(into.join("a.md"))
+            .unwrap()
+            .set_modified(was)
+            .unwrap();
+        assert!(
+            changed_outside(&made).is_empty(),
+            "the same size and modified time is no change seen"
+        );
+        std::fs::write(into.join("a.md"), b"abde").unwrap();
+        std::fs::remove_file(into.join("b.md")).unwrap();
+        std::fs::remove_file(into.join("c.md")).unwrap();
+        std::fs::create_dir(into.join("c.md")).unwrap();
+        assert_eq!(changed_outside(&made), ["a.md", "b.md", "c.md"]);
+        let unstamped = Made::new(
+            made.dir.clone(),
+            Manifest {
+                stamps: Vec::new(),
+                ..made.manifest.clone()
+            },
+        );
+        assert!(
+            changed_outside(&unstamped).is_empty(),
+            "a manifest written before #2513 tells no change"
+        );
+    }
+
     #[test]
     fn the_copy_path_keeps_the_same_tree_as_the_rename_path() {
         let build = |out: &Path| {
@@ -893,7 +990,21 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(renamed.manifest, copied.manifest);
+        // The same but for when each file was written, which each kept file has written down (#2513).
+        let unstamped = |m: &Manifest| Manifest {
+            stamps: Vec::new(),
+            ..m.clone()
+        };
+        assert_eq!(unstamped(&renamed.manifest), unstamped(&copied.manifest));
+        assert!(
+            renamed
+                .manifest
+                .stamps
+                .iter()
+                .chain(&copied.manifest.stamps)
+                .all(Option::is_some)
+        );
+        assert_eq!(copied.manifest.stamps.len(), 4);
         // Sorted by path bytes: `a.txt` before `a/b/c.md`.
         assert_eq!(
             paths(&renamed),

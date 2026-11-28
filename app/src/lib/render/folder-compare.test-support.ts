@@ -11,6 +11,8 @@ export interface FakeSlot {
   current: boolean;
   running: FolderRunState | null;
   failure: FolderFailure | null;
+  /** How many of its files something outside knobas changed (#2513). */
+  changed_outside?: number;
 }
 
 export function drawnFolder(token: string, files = 13): FolderDrawn {
@@ -43,6 +45,7 @@ export function fakeCompareBackend() {
     failure: slot.failure,
     from: "clone",
     commit: at.commit,
+    ...(slot.changed_outside ? { changed_outside: slot.changed_outside } : {}),
   });
   const tell = (folder: string, lane: string, running: FolderRunState | null) => {
     for (const heard of listeners) heard({ payload: { entity_id: "repo", renderer: "site", folder, running, lane } });
@@ -90,7 +93,7 @@ export function fakeCompareBackend() {
     },
     /** Ends `lane`'s run with what it made, told as the backend tells it. */
     land(lane: string, token = `t${++tokens}`, folder = "docs") {
-      Object.assign(slotOf(lane, folder), { drawn: drawnFolder(token), current: true, running: null, failure: null });
+      Object.assign(slotOf(lane, folder), { drawn: drawnFolder(token), current: true, running: null, failure: null, changed_outside: 0 });
       tell(folder, lane, null);
       return token;
     },

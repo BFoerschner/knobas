@@ -856,14 +856,14 @@ entry: PayloadPath, };
 
 /**
  * The payload of the shell's `looking:again` event (ADR-0064 rule 2,
- * #2585): what a scope's bounded schedule is still looking for. Told when
- * the schedule starts, each time one of its sides stops, and once it ends
- * (both `false`).
+ * #2585, #2595): what a scope's bounded schedule is still looking for. Told
+ * when the schedule starts, each time one of its sides stops, and once it
+ * ends (all `false`, no items).
  */
 export type LookingAgain = { 
 /**
  * The item the schedule looks around: a repository, for a branch that
- * moved.
+ * moved; the item a landed write made or touched, for any other write.
  */
 scope: string, 
 /**
@@ -874,7 +874,13 @@ code: boolean,
 /**
  * Whether its builds are still looked for.
  */
-builds: boolean, };
+builds: boolean, 
+/**
+ * The items still read again for what their source does after a landed
+ * write (#2595), by entity id: the one the write made or touched and
+ * those linked to it, so a page drawing one can say so.
+ */
+items: Array<string>, };
 
 /**
  * How a source writes a kind's prose (#2308): `text` (drawn as it is),
@@ -1970,6 +1976,52 @@ value: string,
 trigger: Trigger, };
 
 /**
+ * One thing a landed write moved that knobas did not read back
+ * ([`WriteUnread`]).
+ */
+export type Unread = { 
+/**
+ * The item not read, or `None` for what else the write moved, unnamed:
+ * a source that syncs by hand, a source's own action, the saved views
+ * past the read's cap.
+ */
+entity_id: string | null, 
+/**
+ * The item's title, or its id where the mirror holds none; for the
+ * views past the cap, the item they would hold.
+ */
+title: string, 
+/**
+ * The source the next run of which brings it.
+ */
+source_id: string, 
+/**
+ * That source's name, as Settings shows it.
+ */
+source_name: string, 
+/**
+ * Whether that source syncs only by hand (ADR-0056): what brings it is
+ * a press of *Sync now*, not a run of its own.
+ */
+by_hand: boolean, 
+/**
+ * Why it was not read.
+ */
+why: UnreadWhy, 
+/**
+ * When the scheduler runs that source next, where that is what brings
+ * it: a scheduled source other than the write's. `None` for the
+ * write's own source, whose run follows the write at once (ADR-0031),
+ * and for one that syncs by hand, is turned off or runs now.
+ */
+next_run_at: string | null, };
+
+/**
+ * Why something a landed write moved was not read back ([`Unread`]).
+ */
+export type UnreadWhy = "not_offered" | "run_in_flight" | "turned_off" | "failed" | "left_out" | "by_hand" | "unknown";
+
+/**
  * What the last update check of an installed adapter found (#1209).
  *
  * - `current`: the installed release is the latest.
@@ -2495,3 +2547,29 @@ reviewers: Array<string>, } };
  * type's and a field's doc but not a variant's (#1325).
  */
 export type WriteState = "pending" | "held" | "refused" | "sent" | "discarded";
+
+/**
+ * The payload of the shell's `write:unread` event (ADR-0064 rule 3,
+ * #2596): what a landed write moved that knobas could not read back, said
+ * rather than waited on in silence. Told once per landed write, after its
+ * effects are read and before the run that follows it. A write whose item
+ * and effects were all read tells nothing.
+ */
+export type WriteUnread = { 
+/**
+ * The queued write that landed.
+ */
+write_id: number, 
+/**
+ * The item it was read back by: the one it made, or the one it was made
+ * against.
+ */
+entity_id: string, 
+/**
+ * That item's title, or its id where the mirror holds none.
+ */
+title: string, 
+/**
+ * What was not read, each item once, in the order found.
+ */
+unread: Array<Unread>, };
