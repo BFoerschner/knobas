@@ -758,8 +758,12 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 .tf-madebar .tf-madebar-as > span { min-width: 0; flex-shrink: 1000; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-madebar .tf-madebar-as .tf-select { flex: 0 1 14rem; min-width: 6rem; max-width: 14rem; text-overflow: ellipsis; }
 .tf-madebar .tf-madebar-open { display: flex; min-width: 92px; }
-/* As wide as its longest word, *Render again* (#2513): a folder marked as changed outside knobas moves nothing. */
-.tf-madebar .tf-madebar-run { min-width: 96px; justify-content: center; }
+/* As wide as its longest word, whichever it says (#2513): *Render again* stands hidden in its one cell, so a folder marked
+   as changed outside knobas moves nothing, at any text size. Hidden from assistive technology too (its alt text is
+   empty); the button's words are its span's. */
+.tf-madebar .tf-madebar-run { display: inline-grid; justify-items: center; align-items: center; min-width: 84px; }
+.tf-madebar .tf-madebar-run > span, .tf-madebar .tf-madebar-run::after { grid-area: 1 / 1; }
+.tf-madebar .tf-madebar-run::after { content: "Render again" / ""; visibility: hidden; }
 /* A narrow bar: *Run…* is a play glyph with its caret, by the bar's width and never the run's state; its name and title
    stay. The width is where, with the word, the select is at 6rem and the path at 12rem with *What it said* standing:
    938 px at the bar's 13 px, measured on 2026-11-25 with a 60-character renderer and *2 left out*. */

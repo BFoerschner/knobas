@@ -224,7 +224,7 @@
     class:tf-primary={!running && fresh}
     disabled={phase === "asking"}
     title={renderAgain}
-    onclick={press}>{running ? "Stop" : renderAgain !== null ? "Render again" : fresh ? "Run" : "Run again"}</button
+    onclick={press}><span>{running ? "Stop" : renderAgain !== null ? "Render again" : fresh ? "Run" : "Run again"}</span></button
   >
   <button type="button" class="tf-btn tf-sm tf-ghost tf-trail" onclick={onreal}>Real files</button>
 </div>

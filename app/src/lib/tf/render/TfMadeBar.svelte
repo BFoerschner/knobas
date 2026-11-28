@@ -188,7 +188,7 @@
   {/if}
   <span class="tf-trail tf-madebar-open">{@render openIn?.()}</span>
   <button type="button" class="tf-btn tf-sm tf-trail tf-madebar-run" disabled={view === null && refused === null} title={renderAgain} onclick={onpress}
-    >{running !== null ? "Stop" : renderAgain !== null ? "Render again" : "Run again"}</button
+    ><span>{running !== null ? "Stop" : renderAgain !== null ? "Render again" : "Run again"}</span></button
   >
   <button type="button" class="tf-btn tf-sm tf-trail" onclick={onreal}>Show the real files</button>
 </div>
