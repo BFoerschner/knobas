@@ -90,6 +90,17 @@ what the page does:
 
 ## Timing
 
-*Mark all as read* at *All pipelines*, on the bar, against the saved scale database (`testenv/perf/runs-read.mjs`,
-real presses, medians at 1x / 4x / 6x), in the lines of the 2026-11-17 table: see the spec's PR (#2575's notes) for
-the run.
+*Mark all as read* at *All pipelines*, the bar's control, on the Mac: headless Chrome at 1440x868@1, the release
+windowless backend over the saved scale database (91 pipelines, 2,620 runs; 513 red and blue rows written), real
+presses, 7 each, medians at 1x / 4x / 6x (`testenv/perf/runs-read.mjs`, 2026-11-28). The lines are the 2026-11-17
+table's; the probe holds the Mac to half of them.
+
+| Press, to the frame that shows it | ms | Line |
+|---|---|---|
+| *Mark all as read* (no number in the rail or the top bar, no dot on a run listed) | 33 / 40 / 56 | 100 / 100 / 200 |
+| its toast, after the backend's write | 66 / 82 / 85 | 100 / 200 / 300 |
+| *Undo* (the rail's numbers back) | 33 / 41 / 57 | 100 / 100 / 200 |
+
+The toast at 1x is over the Mac's half line (50 ms). It waits on the backend: `mark_runs_read` of everything wrote 513
+rows in a median of 27 ms (22 to 38), `move_seen` 0.7 ms. *Undo* drew its numbers only when its writes and the next
+count had answered (66 / 100 / 104 ms) until it drew back the counts the press took, at once.
