@@ -634,7 +634,11 @@ mod tests {
         }
         assert!(!install.join("dependency-notices/readline").exists());
         for file in kept {
-            assert_eq!(std::fs::read(install.join(file)).unwrap(), b"body", "{file}");
+            assert_eq!(
+                std::fs::read(install.join(file)).unwrap(),
+                b"body",
+                "{file}"
+            );
         }
     }
 
