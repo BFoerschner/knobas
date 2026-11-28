@@ -100,7 +100,8 @@ pub(crate) fn register_extractor() {
 /// 118 MB, its provider `lib/llvmjit.dylib`, and the `lib/bitcode/` it
 /// inlines from). Without the provider PostgreSQL plans and runs every query
 /// without JIT and says nothing, as the Linux and Windows builds and the
-/// Mac's 18.6.0 always have, and knobas sets no `jit`. The Mac's unpack is
+/// Mac's 18.6.0 always have; knobas also starts it with `jit=off` (#2640),
+/// and [`remove_left_out`] clears an install made before. The Mac's unpack is
 /// 115 MB rather than 260, and 1.2 s rather than 2.0. The archive itself is
 /// upstream's bytes under the pinned hash, as before
 /// (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
@@ -115,6 +116,50 @@ fn left_out(path: &Path) -> bool {
             .next()
             .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|name| LEFT_OUT.iter().any(|out| name.starts_with(out)))
+}
+
+/// Take [`LEFT_OUT`] out of an install already in `version_dir`, which an
+/// unpack before knobas left the JIT out still holds (#2640): the unpack is
+/// a no-op once the version's directory exists, so nothing else ever would.
+/// Every server knobas starts runs with `jit=off` anyway (`build_settings`);
+/// this gives the 143 MB back, and a server an older build left running
+/// (adopted as it is) finds no provider to load either.
+///
+/// Inside the install only: a `version_dir` or `lib` that is a symlink is
+/// not entered, and a left-out name that is a symlink loses the link, never
+/// what it points at. Best-effort: a failure is logged, and the start goes
+/// on.
+pub(crate) fn remove_left_out(version_dir: &Path) {
+    let real_dir = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+    let lib = version_dir.join("lib");
+    if !real_dir(version_dir) || !real_dir(&lib) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&lib) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !left_out(&Path::new("lib").join(entry.file_name())) {
+            continue;
+        }
+        let path = entry.path();
+        // `file_type` does not follow a symlink, and `remove_dir_all` removes
+        // the links it meets rather than what they point at.
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "removed the JIT an older unpack left")
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "could not remove the JIT an older unpack left");
+            }
+        }
+    }
 }
 
 /// `top/a/b` as `a/b`, or `None` for anything that is not plain names: the
@@ -469,6 +514,100 @@ mod tests {
         }
     }
 
+    /// An install unpacked before knobas left the JIT out (#2640) loses it:
+    /// the LLVM, its provider and the bitcode go, what sits beside them in
+    /// `lib/` stays, and so does a `bitcode` outside `lib/`.
+    #[test]
+    fn an_old_install_loses_its_jit() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join(pinned_version());
+        let lib = install.join("lib");
+        std::fs::create_dir_all(lib.join("bitcode").join("postgres")).unwrap();
+        std::fs::create_dir_all(install.join("share")).unwrap();
+        for file in [
+            "lib/libLLVM.dylib",
+            "lib/llvmjit.dylib",
+            "lib/llvmjit_types.bc",
+            "lib/bitcode/postgres.index.bc",
+            "lib/bitcode/postgres/main.bc",
+            "lib/libpq.5.dylib",
+            "lib/llvm-notes.txt",
+            "share/bitcode",
+        ] {
+            std::fs::write(install.join(file), b"body").unwrap();
+        }
+
+        remove_left_out(&install);
+
+        for gone in [
+            "libLLVM.dylib",
+            "llvmjit.dylib",
+            "llvmjit_types.bc",
+            "bitcode",
+        ] {
+            assert!(
+                lib.join(gone).symlink_metadata().is_err(),
+                "lib/{gone} is still there"
+            );
+        }
+        for kept in ["lib/libpq.5.dylib", "lib/llvm-notes.txt", "share/bitcode"] {
+            assert_eq!(
+                std::fs::read(install.join(kept)).unwrap(),
+                b"body",
+                "{kept}"
+            );
+        }
+        // Nothing else to do on the next start, and no complaint.
+        remove_left_out(&install);
+        remove_left_out(&dir.path().join("not-installed"));
+    }
+
+    /// The sweep stays inside the install: a left-out name that is a symlink
+    /// loses the link and never what it points at, and a `lib` that is a
+    /// symlink is not entered at all.
+    #[cfg(unix)]
+    #[test]
+    fn the_jit_sweep_never_follows_a_symlink_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("bitcode")).unwrap();
+        std::fs::write(outside.join("bitcode").join("main.bc"), b"theirs").unwrap();
+        std::fs::write(outside.join("libLLVM.dylib"), b"theirs").unwrap();
+
+        let install = dir.path().join("linked").join(pinned_version());
+        let lib = install.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::os::unix::fs::symlink(outside.join("bitcode"), lib.join("bitcode")).unwrap();
+        std::os::unix::fs::symlink(outside.join("libLLVM.dylib"), lib.join("libLLVM.dylib"))
+            .unwrap();
+
+        remove_left_out(&install);
+
+        assert!(lib.join("bitcode").symlink_metadata().is_err());
+        assert!(lib.join("libLLVM.dylib").symlink_metadata().is_err());
+        assert_eq!(
+            std::fs::read(outside.join("bitcode").join("main.bc")).unwrap(),
+            b"theirs"
+        );
+        assert_eq!(
+            std::fs::read(outside.join("libLLVM.dylib")).unwrap(),
+            b"theirs"
+        );
+
+        // `lib` itself a link out of the install: nothing in it is touched.
+        let elsewhere = dir.path().join("elsewhere").join(pinned_version());
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&outside, elsewhere.join("lib")).unwrap();
+
+        remove_left_out(&elsewhere);
+
+        assert_eq!(
+            std::fs::read(outside.join("libLLVM.dylib")).unwrap(),
+            b"theirs"
+        );
+        assert!(outside.join("bitcode").join("main.bc").is_file());
+    }
+
     /// The archive's own top-level directory is not part of the install, and
     /// a program in it is still one after the unpack.
     #[tokio::test]
@@ -566,8 +705,56 @@ mod tests {
     async fn a_first_start_from_the_archive_needs_no_network() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("db");
-        let install = dir.path().join("install");
+        let install = this_machines_install_unpacked(dir.path()).await;
 
+        let db = launch(&root, settings_without_a_network(&root, &install))
+            .await
+            .expect("a start on the unpacked archive downloads nothing");
+        let version: (String,) = sqlx::query_as("show server_version")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert!(pinned_version().starts_with(&version.0), "{}", version.0);
+        db.stop().await.unwrap();
+    }
+
+    /// A start on an install unpacked before knobas left the JIT out (#2640)
+    /// takes the JIT out of it first, and its server runs with JIT off.
+    #[tokio::test]
+    async fn a_start_takes_the_jit_out_of_an_old_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("db");
+        let install = this_machines_install_unpacked(dir.path()).await;
+        let lib = install.join(pinned_version()).join("lib");
+        std::fs::create_dir_all(lib.join("bitcode")).unwrap();
+        for file in [
+            "libLLVM.dylib",
+            "llvmjit.dylib",
+            "bitcode/postgres.index.bc",
+        ] {
+            std::fs::write(lib.join(file), b"left by an older unpack").unwrap();
+        }
+
+        let db = launch(&root, settings_without_a_network(&root, &install))
+            .await
+            .expect("the old install starts");
+        let jit: (String,) = sqlx::query_as("select current_setting('jit')")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        db.stop().await.unwrap();
+
+        for gone in ["libLLVM.dylib", "llvmjit.dylib", "bitcode"] {
+            assert!(!lib.join(gone).exists(), "lib/{gone} outlived the start");
+        }
+        assert_eq!(jit.0, "off");
+    }
+
+    /// This machine's own install, packed again and unpacked through the
+    /// extractor under `dir/install`, which is answered: an installation
+    /// directory for [`settings_without_a_network`].
+    async fn this_machines_install_unpacked(dir: &Path) -> PathBuf {
+        let install = dir.join("install");
         // This machine's install, present after any embedded start.
         let warm = tempfile::tempdir().unwrap();
         crate::EmbeddedDb::start(crate::DbConfig {
@@ -580,7 +767,7 @@ mod tests {
         .await
         .unwrap();
         let installed = version_dir();
-        let archive = archive_of(dir.path(), |tar| {
+        let archive = archive_of(dir, |tar| {
             tar.append_dir_all("postgresql-18.6.0-this-machine", &installed)
                 .unwrap();
         });
@@ -590,15 +777,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let db = launch(&root, settings_without_a_network(&root, &install))
-            .await
-            .expect("a start on the unpacked archive downloads nothing");
-        let version: (String,) = sqlx::query_as("show server_version")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-        assert!(pinned_version().starts_with(&version.0), "{}", version.0);
-        db.stop().await.unwrap();
+        install
     }
 
     /// Without the archive the same start has nothing to install from, and

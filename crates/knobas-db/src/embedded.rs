@@ -1196,6 +1196,14 @@ async fn launch_reporting(
     report: &mut StartReport,
 ) -> Result<EmbeddedDb, DbError> {
     let data_dir = settings.data_dir.clone();
+    // Before anything runs from the install, adopted or started (#2640).
+    let version_dir = settings
+        .installation_dir
+        .join(crate::install::pinned_version());
+    off_runtime(&version_dir.clone(), move || {
+        crate::install::remove_left_out(&version_dir);
+    })
+    .await?;
 
     let mut db = match start_managed(root_dir, settings.clone(), report).await? {
         Started::Ready(db) => *db,
@@ -2045,6 +2053,14 @@ pub(crate) fn build_settings(root_dir: &Path) -> Result<Settings, DbError> {
     settings
         .configuration
         .insert("lc_messages".to_owned(), MESSAGES_LOCALE.to_owned());
+    // No JIT, whatever the install holds (#2640). theseus's Mac 18.6.1
+    // carries LLVM, an install unpacked before knobas left it out keeps it,
+    // and PostgreSQL's default `jit=on` then compiles every query over
+    // `jit_above_cost`: `run_counts` took 2.2 s instead of 23 ms. knobas's
+    // reads are short; none gains from a compile.
+    settings
+        .configuration
+        .insert("jit".to_owned(), "off".to_owned());
     settings.timeout = Some(COMMAND_TIMEOUT);
 
     // The password `Settings::new()` invented is left in place here. Reading
