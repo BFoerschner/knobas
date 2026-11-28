@@ -145,7 +145,9 @@ mod tests {
             let target = name
                 .strip_prefix(&format!("postgresql-{version}-"))
                 .and_then(|rest| rest.strip_suffix(".tar.gz"))
-                .unwrap_or_else(|| panic!("{name} is not an archive of {version}, which knobas runs"));
+                .unwrap_or_else(|| {
+                    panic!("{name} is not an archive of {version}, which knobas runs")
+                });
             targets.push(target);
         }
         targets.sort_unstable();
