@@ -140,44 +140,56 @@ fn left_out(path: &Path) -> bool {
 }
 
 /// Take [`LEFT_OUT`] out of an install already in `version_dir`, which an
-/// unpack before knobas left the JIT out still holds (#2640): the unpack is
-/// a no-op once the version's directory exists, so nothing else ever would.
-/// Every server knobas starts runs with `jit=off` anyway (`build_settings`);
-/// this gives the 143 MB back, and a server an older build left running
-/// (adopted as it is) finds no provider to load either.
+/// unpack from before knobas left it out still holds: the unpack is a no-op
+/// once the version's directory exists, so nothing else ever would. That is
+/// the JIT (#2640: every server knobas starts runs with `jit=off` anyway;
+/// this gives the 143 MB back, and a server an older build left running,
+/// adopted as it is, finds no provider to load either) and the GPL and GNU
+/// files (#2642: `psql` and its readline, wherever in the install they sit).
 ///
-/// Inside the install only: a `version_dir` or `lib` that is a symlink is
-/// not entered, and a left-out name that is a symlink loses the link, never
-/// what it points at. Best-effort: a failure is logged, and the start goes
-/// on.
+/// Inside the install only: a `version_dir`, or a directory on the way to a
+/// left-out name, that is a symlink is not entered, and a left-out name that
+/// is a symlink loses the link, never what it points at. Best-effort: a
+/// failure is logged, and the start goes on.
 pub(crate) fn remove_left_out(version_dir: &Path) {
     let real_dir = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-    let lib = version_dir.join("lib");
-    if !real_dir(version_dir) || !real_dir(&lib) {
+    if !real_dir(version_dir) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(&lib) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if !left_out(&Path::new("lib").join(entry.file_name())) {
+    for prefix in left_out_prefixes() {
+        let (parent, _) = prefix.rsplit_once('/').unwrap_or(("", prefix));
+        let mut dir = version_dir.to_path_buf();
+        let mut inside_only = true;
+        for name in parent.split('/').filter(|name| !name.is_empty()) {
+            dir.push(name);
+            inside_only &= real_dir(&dir);
+        }
+        if !inside_only {
             continue;
         }
-        let path = entry.path();
-        // `file_type` does not follow a symlink, and `remove_dir_all` removes
-        // the links it meets rather than what they point at.
-        let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-            Ok(_) => std::fs::remove_file(&path),
-            Err(error) => Err(error),
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
         };
-        match removed {
-            Ok(()) => {
-                tracing::info!(path = %path.display(), "removed the JIT an older unpack left")
+        for entry in entries.flatten() {
+            if !left_out(&Path::new(parent).join(entry.file_name())) {
+                continue;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "could not remove the JIT an older unpack left");
+            let path = entry.path();
+            // `file_type` does not follow a symlink, and `remove_dir_all`
+            // removes the links it meets rather than what they point at.
+            let removed = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(error) => Err(error),
+            };
+            match removed {
+                Ok(()) => {
+                    tracing::info!(path = %path.display(), "removed what knobas leaves out of an older unpack")
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "could not remove what knobas leaves out of an older unpack");
+                }
             }
         }
     }
@@ -581,6 +593,49 @@ mod tests {
         // Nothing else to do on the next start, and no complaint.
         remove_left_out(&install);
         remove_left_out(&dir.path().join("not-installed"));
+    }
+
+    /// An install unpacked before knobas left its GPL files out (#2642) loses
+    /// every one of them, wherever it sits, not only in `lib/`: a `psql`
+    /// left without its readline would be a program that can't start. What
+    /// only starts alike stays.
+    #[test]
+    fn an_old_install_loses_its_gpl_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join(pinned_version());
+        let gone = [
+            "bin/psql",
+            "lib/libreadline.so.8",
+            "lib/libstdc++.so.6",
+            "lib/python3.11/lib-dynload/readline.cpython-311-x86_64-linux-gnu.so",
+            "lib/python3.11/lib-dynload/_crypt.cpython-311-x86_64-linux-gnu.so",
+            "dependency-notices/readline/0-COPYING",
+        ];
+        let kept = [
+            "bin/pg_dump",
+            "lib/libcrypto.so.3",
+            "lib/python3.11/lib-dynload/_ssl.cpython-311-x86_64-linux-gnu.so",
+            "share/psqlrc.sample",
+            "dependency-notices/libxml2/0-COPYING",
+        ];
+        for file in gone.iter().chain(&kept) {
+            let path = install.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"body").unwrap();
+        }
+
+        remove_left_out(&install);
+
+        for file in gone {
+            assert!(
+                install.join(file).symlink_metadata().is_err(),
+                "{file} is still there"
+            );
+        }
+        assert!(!install.join("dependency-notices/readline").exists());
+        for file in kept {
+            assert_eq!(std::fs::read(install.join(file)).unwrap(), b"body", "{file}");
+        }
     }
 
     /// The sweep stays inside the install: a left-out name that is a symlink
