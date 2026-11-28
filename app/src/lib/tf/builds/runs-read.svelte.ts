@@ -46,7 +46,7 @@ import {
 import { coalesce } from "../../shell/coalesce";
 import { push, undoable } from "../../shell/toasts.svelte";
 import { counted } from "../counted";
-import { markableRun, runBubble, unreadRun, type Bubble } from "./builds";
+import { markableRun, noCounts, plusCounts, runBubble, runningRun, unreadRun, type Bubble } from "./builds";
 
 /** What the marks are read and written by. */
 export interface RunsReadPorts {
@@ -78,16 +78,6 @@ const REAL: RunsReadPorts = {
   putBackSeen: async (seen) => putBackSeen(seen),
   inFront: async (front) => buildsInFront(front),
 };
-
-/** The five counts, all zero. */
-export function noCounts(): BubbleCounts {
-  return { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
-}
-
-/** `a` and `b` summed. */
-function plus(a: BubbleCounts, b: BubbleCounts): BubbleCounts {
-  return { blue: a.blue + b.blue, green: a.green + b.green, yellow: a.yellow + b.yellow, red: a.red + b.red, grey: a.grey + b.grey };
-}
 
 /** The runs green, yellow and grey count, of `counts`: what moving an instant clears. */
 function seenCount(counts: BubbleCounts): number {
@@ -196,7 +186,7 @@ export class RunsRead {
 
   /** Whether `run` is in the blue: started, not finished, and no mark of any kind. Queued is not blue. */
   inBlue(run: Pick<RunRow, "entity_id" | "started" | "finished">): boolean {
-    return run.started !== null && run.finished === null && !(this.#read?.has(run.entity_id) ?? false) && !this.#whileRunning.has(run.entity_id);
+    return runningRun(run) && !(this.#read?.has(run.entity_id) ?? false) && !this.#whileRunning.has(run.entity_id);
   }
 
   /** Every pipeline's unread runs by bubble, `null` until read. */
@@ -206,7 +196,7 @@ export class RunsRead {
 
   /** One pipeline's unread runs by bubble, or a folder's (its pipelines summed): zero where none. */
   countsOf(...pipelines: readonly string[]): BubbleCounts {
-    return pipelines.reduce((sum, id) => plus(sum, this.#byPipeline.get(id) ?? noCounts()), noCounts());
+    return pipelines.reduce((sum, id) => plusCounts(sum, this.#byPipeline.get(id) ?? noCounts()), noCounts());
   }
 
   /**
@@ -451,6 +441,7 @@ export class RunsRead {
     } catch (cause) {
       this.#with([], drawn, wasRunning);
       if (this.#counts !== null && countsBefore !== null) this.#counts = countsBefore;
+      this.#fresh = freshBefore;
       push({ text: `Could not mark the runs as read: ${ipcErrorMessage(cause)}`, tone: "err" });
       return [];
     }
@@ -478,18 +469,22 @@ export class RunsRead {
     void this.readCounts();
   }
 
-  /** A scope's counts drawn cleared at once, `null` for every pipeline: the read after the mark says the rest. */
+  /**
+   * A scope's counts drawn cleared at once, `null` for every pipeline: the read after the mark says the rest. The rows'
+   * green, yellow and grey dots go with them, every one (a fresh run's pipeline is not known here): the table lists only
+   * the scope's runs, and the read after the mark draws the others' again.
+   */
   #cleared(pipelines: readonly string[] | null): void {
     const counts = this.#counts;
     if (counts === null) return;
+    this.#fresh = new Set();
     if (pipelines === null) {
       this.#counts = { ...counts, pipelines: [], total: noCounts(), fresh: [] };
-      this.#fresh = new Set();
       return;
     }
     const gone = new Set(pipelines);
     const kept = counts.pipelines.filter((p) => !gone.has(p.pipeline));
-    this.#counts = { ...counts, pipelines: kept, total: kept.reduce((sum, p) => plus(sum, p.counts), noCounts()) };
+    this.#counts = { ...counts, pipelines: kept, total: kept.reduce((sum, p) => plusCounts(sum, p.counts), noCounts()) };
   }
 
   /** Back to nothing read and the real IPC, for a test. */

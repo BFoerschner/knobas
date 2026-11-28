@@ -29,7 +29,6 @@ import type {
   PipelineSettings,
   RecentCursor,
   RecentFilter,
-  BubbleCounts,
   RunCounts,
   RunMarks,
   SeenMove,
@@ -48,7 +47,7 @@ import { fakeRoleScope } from "./corpus";
 import { payoutBranchPulls } from "./views/repos";
 import { keyOf } from "../../../time/format";
 import { recentOrder } from "../../../tf/builds/recent";
-import { railOf, runBubble } from "../../../tf/builds/builds";
+import { failedRun, markableRun, noCounts, plusCounts, railOf, runBubble } from "../../../tf/builds/builds";
 import { dayKey } from "../../../time/day";
 
 /** The role `pipelines` is read for, as `knobas_source::role::CI` spells it. */
@@ -143,11 +142,6 @@ const seen: { at: string; pipelines: Map<string, string>; visit: string | null }
   visit: null,
 };
 
-/** The five counts, all zero. */
-function noCounts(): BubbleCounts {
-  return { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
-}
-
 /**
  * `run_counts` over `pipelines`' runs (the backend's `RUN_COUNTS`), or the five numbers `fake-counts=b,g,y,r,x` names
  * for the whole, on one pipeline: what a shot of each colour draws.
@@ -181,7 +175,7 @@ function fakeRunCounts(pipelines: readonly { id: string; runs: readonly RunRow[]
     }
     if (Object.values(counts).some((n) => n > 0)) {
       answer.pipelines.push({ pipeline: id, counts });
-      for (const key of Object.keys(counts) as (keyof BubbleCounts)[]) answer.total[key] += counts[key];
+      answer.total = plusCounts(answer.total, counts);
     }
   }
   return answer;
@@ -226,11 +220,6 @@ function fakeBuildsInFront(front: boolean): boolean {
   seen.at = new Date().toISOString();
   seen.pipelines.clear();
   return true;
-}
-
-/** Whether a fixture run is a finished failure, the only kind that can be unread. */
-function failedFake(run: RunRow): boolean {
-  return run.finished !== null && run.state?.tone === "err";
 }
 
 /**
@@ -522,7 +511,7 @@ function buildHistory(now: Date): Map<string, RunRow[]> {
 
 /** The unread failures among `runs`: what a pipeline row's `unread` names. */
 function unreadOf(runs: readonly RunRow[]): string[] {
-  return runs.filter((run) => failedFake(run) && !readRuns.has(run.entity_id)).map((run) => run.entity_id);
+  return runs.filter((run) => failedRun(run) && !readRuns.has(run.entity_id)).map((run) => run.entity_id);
 }
 
 /** `pipelines`: every configuration by name, each with its last twelve runs and its unread failures (#2543). */
@@ -1035,7 +1024,7 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
       const every = [...all.values()].flat().concat(bulk.flatMap((p) => p.recent));
       const runsOf = (id: string) => [...(all.get(configOf(id)) ?? []), ...(bulkById.get(id)?.recent ?? [])];
       const inScope = scope.everything === true ? every : (scope.pipelines ?? []).flatMap(runsOf);
-      const scoped = inScope.filter((run) => failedFake(run) || (run.started !== null && run.finished === null));
+      const scoped = inScope.filter(markableRun);
       const known = new Map(every.map((run) => [run.entity_id, run]));
       const wrote: RunMarks = { read: [], while_running: [] };
       const named = (scope.runs ?? []).map((id) => known.get(id) ?? { entity_id: id, finished: "", started: null });

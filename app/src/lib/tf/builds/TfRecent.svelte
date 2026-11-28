@@ -6,7 +6,7 @@
   The newest runs of every pipeline, or of a folder's pipelines (`pipelines`, by id, asked of the backend), newest first
   by when each started or, not started, was queued, read from the mirror a page at a time (`recent_runs`, 60 first, then
   200 a page, at most 2,000 held), with no folds: each row is a pipeline's run row (`TfRunRow`) with a cell naming its
-  pipeline, the run's number after it and the folders it sits in as quiet text. Day groups with clock times, as a
+  pipeline, the run's number after it and, on its left, the folders it sits in as a link to that folder (#2572). Day groups with clock times, as a
   pipeline's runs. Its header names the scope (`title`) beside *Sync now*; `TfBuilds` owns the rail and the scope.
 
   - **Filter**: the bar's scope (*This job* with a job, *Mine*, *All*), *Result* and, with two or more CI sources
@@ -16,8 +16,9 @@
     once in 5 s, `runs-in-flight.ts`); while it is shown and the window has focus, each CI source is asked for its run
     once its last ended a minute ago. New runs wait behind *Show N new runs* while the pointer rests on the list
     (`HeldOrder`), and are lit once as they draw.
-  - **Back**: what it held, its scroll and the run you opened are kept for the session, so `Esc` from a run lands on the
-    same rows with that run's number focused, at the scope it was opened from.
+  - **Back**: what it held, its scroll and the run you opened are kept for the session. `Esc` from a run goes to its
+    pipeline (#2559); ⌘[ or selecting the scope again draws the kept rows with that run's number focused, at the scope
+    and filter they were kept at only.
   - **Keys**: Up and Down step the runs, Enter opens one, `m` marks a failure read or unread and takes a running run out
     of the blue or puts it back (#2574); a passed run has nothing to mark.
 -->
@@ -166,7 +167,9 @@
   );
   /** Waiting for the job's branches, or a folder's pipelines: nothing is read until they are known. */
   const waiting = $derived((scope === "job" && jobBranches === null) || scoped === null);
-  const basis = $derived(JSON.stringify(asked));
+  // A folder still read has no basis a read or a kept list matches: with `scoped ?? []` it was *All pipelines*', so the
+  // folder's header was drawn over the rows kept from there (the #2566 whole-branch review).
+  const basis = $derived(scoped === null ? "waiting" : JSON.stringify(asked));
 
   // -- the reads ---------------------------------------------------------------
   const back = kept;
@@ -499,6 +502,19 @@
   function scrollerOf(): HTMLElement | null {
     return runsBox?.closest<HTMLElement>(".tf-scroller") ?? null;
   }
+  /**
+   * The scroller's offset, followed as it scrolls: what is kept on the way out. Read at the end it was always 0, since
+   * Svelte takes the page out of the document before its `onDestroy` runs, so `scrollerOf` finds nothing.
+   */
+  let scrolledTo = 0;
+  $effect(() => {
+    const scroller = runsBox === null ? null : scrollerOf();
+    if (scroller === null) return;
+    scrolledTo = scroller.scrollTop;
+    const follow = () => (scrolledTo = scroller.scrollTop);
+    scroller.addEventListener("scroll", follow, { passive: true });
+    return () => scroller.removeEventListener("scroll", follow);
+  });
   function openRow(event: MouseEvent, one: RecentRun) {
     opened = one.run.entity_id;
     if ((event.target as Element | null)?.closest("a, button, input, select, label")) return;
@@ -537,10 +553,12 @@
   $effect(() => {
     if (restored || runsBox === null || placed.rows.length === 0) return;
     restored = true;
-    const at = back?.scroll ?? 0;
-    const was = back?.opened ?? null;
+    // Only at the scope and filter it was kept at: elsewhere its scroll and its run mean nothing.
+    if (back?.basis !== basis) return;
+    const at = back.scroll;
+    const was = back.opened;
     const scroller = scrollerOf();
-    if (scroller !== null) scroller.scrollTop = at;
+    if (scroller !== null) scroller.scrollTop = scrolledTo = at;
     let tries = 0;
     const focus = () => {
       const row = [...(runsBox?.querySelectorAll<HTMLElement>("tr[data-run]") ?? [])].find((one) => one.dataset["run"] === was);
@@ -570,7 +588,7 @@
     clearTimeout(headSoon);
     clearTimeout(inFlightTimer);
     reads += 1;
-    kept = held === null ? null : { basis: heldFor, runs: held, pipelines, next, scroll: scrollerOf()?.scrollTop ?? 0, opened };
+    kept = held === null ? null : { basis: heldFor, runs: held, pipelines, next, scroll: scrolledTo, opened };
   });
 </script>
 

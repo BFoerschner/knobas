@@ -83,17 +83,24 @@ export function isFailing(pipeline: PipelineRow): boolean {
   return pipeline.recent[0]?.state?.tone === "err";
 }
 
-/** Whether `run` finished failed: the only kind of run that can be unread (ux18). */
+/** Whether `run` finished failed, `runBubble`'s red: the only kind of run that can be unread (ux18). */
 export function failedRun(run: Pick<RunRow, "finished" | "state">): boolean {
-  return run.finished !== null && run.state?.tone === "err";
+  return run.finished !== null && endBubble(run.state) === "red";
+}
+
+/** Whether `run` started and has not finished, `runBubble`'s blue whatever its marks. Queued is not running. */
+export function runningRun(run: Pick<RunRow, "started" | "finished">): boolean {
+  return run.started !== null && run.finished === null;
 }
 
 /**
  * Whether `m` and the row's *Mark as read* have anything to do on `run` (#2574): a finished failure (read or unread) or a
- * run running (in the blue or out of it). A passed, cancelled or queued run has nothing to mark.
+ * run running (in the blue or out of it), `runBubble`'s red and blue. A passed, cancelled or queued run has nothing to
+ * mark.
  */
 export function markableRun(run: Pick<RunRow, "started" | "finished" | "state">): boolean {
-  return failedRun(run) || (run.started !== null && run.finished === null);
+  const bubble = runBubble(run);
+  return bubble === "red" || bubble === "blue";
 }
 
 /** The five bubbles a run can count in (ADR-0063, #2567's ruling), most critical first after blue. */
@@ -104,12 +111,18 @@ export type Bubble = "blue" | "green" | "yellow" | "red" | "grey";
  * `warn` yellow, `err` red, any other tone or none grey. Started and not finished: blue. Neither (queued): none.
  */
 export function runBubble(run: Pick<RunRow, "started" | "finished" | "state">): Bubble | null {
-  if (run.finished !== null) {
-    const tone = run.state?.tone;
-    return tone === "ok" ? "green" : tone === "warn" ? "yellow" : tone === "err" ? "red" : "grey";
-  }
-  return run.started !== null ? "blue" : null;
+  if (run.finished !== null) return endBubble(run.state);
+  return runningRun(run) ? "blue" : null;
 }
+
+/** A finished run's bubble by its state's tone: the one place a tone becomes a colour (ADR-0063). */
+function endBubble(state: RunRow["state"]): Bubble {
+  const tone = state?.tone;
+  return tone === "ok" ? "green" : tone === "warn" ? "yellow" : tone === "err" ? "red" : "grey";
+}
+
+/** Each bubble's tone class, as the theme's tones name them (`.tf-count.tf-err`, chrome.css); grey is the plain count. */
+export const BUBBLE_TONE: Readonly<Record<Bubble, string>> = { red: "tf-err", yellow: "tf-warn", green: "tf-ok", grey: "", blue: "tf-info" };
 
 /**
  * Whose runs Builds' table lists (#2570), as its *Mark all as read* reads it: every pipeline, a folder's (`null` while
@@ -452,6 +465,16 @@ export function foldHolds(f: Fold, id: string | null): boolean {
   return f.pipelines.some((p) => p.entity_id === id) || f.folds.some((kid) => foldHolds(kid, id));
 }
 
+/** The five counts, all zero. */
+export function noCounts(): BubbleCounts {
+  return { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
+}
+
+/** `a` and `b` summed, bubble by bubble. */
+export function plusCounts(a: BubbleCounts, b: BubbleCounts): BubbleCounts {
+  return { blue: a.blue + b.blue, green: a.green + b.green, yellow: a.yellow + b.yellow, red: a.red + b.red, grey: a.grey + b.grey };
+}
+
 /**
  * Each fold's bubbles by its key (#2573): the sums of `countsOf` over every pipeline beneath it, at any depth, each fold
  * walked once. What a folder's columns in the rail draw.
@@ -459,12 +482,9 @@ export function foldHolds(f: Fold, id: string | null): boolean {
 export function foldSums(trees: readonly SourceTree[], countsOf: (id: string) => BubbleCounts): Map<string, BubbleCounts> {
   const sums = new Map<string, BubbleCounts>();
   const walk = (f: Fold): BubbleCounts => {
-    const sum = { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
-    const add = (c: BubbleCounts) => {
-      for (const bubble of RAIL_COLUMNS) sum[bubble] += c[bubble];
-    };
-    for (const p of f.pipelines) add(countsOf(p.entity_id));
-    for (const kid of f.folds) add(walk(kid));
+    let sum = noCounts();
+    for (const p of f.pipelines) sum = plusCounts(sum, countsOf(p.entity_id));
+    for (const kid of f.folds) sum = plusCounts(sum, walk(kid));
     sums.set(f.key, sum);
     return sum;
   };

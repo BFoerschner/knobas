@@ -3,7 +3,8 @@ import { beforeEach, expect, test, vi } from "vitest";
 
 import type { BubbleCounts, MarkScope, RunCounts, RunMarks, RunRow, SeenMove } from "../../ipc/entity";
 import { reset as resetToasts, toasts } from "../../shell/toasts.svelte";
-import { noCounts, RunsRead, type RunsReadPorts } from "./runs-read.svelte";
+import { noCounts } from "./builds";
+import { RunsRead, type RunsReadPorts } from "./runs-read.svelte";
 
 /** `run_counts`' answer over `by`, each pipeline's counts. */
 function countsOf(by: Record<string, Partial<BubbleCounts>>, extra: Partial<RunCounts> = {}): RunCounts {
@@ -310,6 +311,30 @@ test("Undo of Mark all as read puts the numbers back at once, before its writes 
   expect(runs.countsOf(TESTS)).toEqual({ ...noCounts(), green: 2, red: 1 });
   unmarked();
   await vi.waitFor(() => expect(runs.counts?.total).toEqual(before.total));
+});
+
+test("a scope's Mark all as read takes the rows' green out at once, and a press that fails puts it back (#2566 review)", async () => {
+  const pass = { entity_id: "r:pass", started: "2026-08-22T10:00:00Z", finished: "2026-08-22T10:04:00Z", state: { text: "ok", tone: "ok" as const } };
+  let fail = false;
+  const mark = vi.fn(async (scope: MarkScope) => {
+    if (fail) throw new Error("db gone");
+    return reading(scope.runs);
+  });
+  let answer: () => void = () => {};
+  const counts = vi.fn(() => new Promise<RunCounts>((resolve) => (answer = () => resolve(countsOf({ [TESTS]: { green: 1 } }, { visiting: true, fresh: ["r:pass"] })))));
+  const runs = store({ mark, counts });
+  const first = runs.readCounts();
+  answer();
+  await first;
+  expect(runs.bubble(pass)).toBe("green");
+  const pressed = runs.markAll({ runs: [], pipelines: [TESTS] });
+  expect(runs.bubble(pass), "with the scope's counts, before the read after the mark").toBeNull();
+  await pressed;
+  answer();
+  fail = true;
+  await vi.waitFor(() => expect(runs.bubble(pass)).toBe("green"));
+  await runs.markAll({ runs: [], pipelines: [], everything: true });
+  expect(runs.bubble(pass), "a failed press leaves the green as it was").toBe("green");
 });
 
 test("a folder's Mark all as read clears its pipelines' counts and no other's", async () => {
