@@ -112,9 +112,9 @@ test("the list holds the machine's families, monospace first under their heading
   expect(target.querySelector('[role="listbox"]')).toBeNull();
   open();
   expect(target.querySelector('[role="listbox"]')?.getAttribute("aria-label")).toBe("Installed fonts");
-  // Code's list starts with the faces that come with knobas (2026-11-21).
+  // Code's list starts with the faces that come with knobas: Maple Mono's two sets (2026-11-28), then the Cascadias.
   expect(heads()).toEqual(["Comes with knobas", "Monospace", "Other fonts"]);
-  expect(options()).toEqual(["Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures", "Fira Code", "Menlo", "Arial", "Avenir Next Condensed", "Georgia"]);
+  expect(options()).toEqual(["Maple Mono for screens above 1080p", "Maple Mono Hinted for screens at 1080p and below", "Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures", "Fira Code", "Menlo", "Arial", "Avenir Next Condensed", "Georgia"]);
   unmount(view!);
   view = null;
   const again = await draw();
@@ -135,8 +135,8 @@ test.each([
 
 test("the option under the keys draws in the specimen before it is chosen; Enter chooses it for the whole app", async () => {
   await draw();
-  expect(caption()).toBe("Cascadia Code 2009.22, 100 %");
-  for (let i = 0; i < 6; i++) key("ArrowDown");
+  expect(caption()).toBe("Maple Mono, 100 %");
+  for (let i = 0; i < 8; i++) key("ArrowDown");
   expect(specimen().style.getPropertyValue("--mono")).toMatch(/^"Menlo"/);
   expect(caption()).toBe("Menlo, 100 %");
   expect(fonts.family("code")).toBeNull();
@@ -162,33 +162,40 @@ test.each([
   expect(specimen().style.getPropertyValue(property)).toMatch(new RegExp(`^"${pick}"`));
 });
 
-test("the faces that come with knobas are the switch's two places: picking one sets it, and the selected row follows it", async () => {
+test("the faces that come with knobas: a Maple set leaves the switch, a Cascadia is one of its places, and the selected row follows", async () => {
   await draw();
   open();
   const selected = () => [...target.querySelectorAll('[role="option"][aria-selected="true"]')].map((el) => el.textContent!.trim());
-  expect(selected()).toEqual(["Cascadia Code 2009.22 older release, with ligatures"]);
+  expect(selected()).toEqual(["Maple Mono for screens above 1080p"]);
   key("ArrowDown");
   key("ArrowDown");
-  // Under the keys, the specimen draws the bundled Cascadia Code by its own name.
-  expect(specimen().style.getPropertyValue("--mono")).toMatch(/^"knobas Cascadia Code"/);
-  expect(caption()).toBe("Cascadia Code, 100 %");
+  // Under the keys, the specimen draws the bundled hinted set by its own name.
+  expect(specimen().style.getPropertyValue("--mono")).toMatch(/^"knobas Maple Mono Hinted"/);
+  expect(caption()).toBe("Maple Mono Hinted, 100 %");
   key("Enter");
   expect(fonts.family("code")).toBeNull();
+  expect(fonts.codeSet).toBe("maple-hinted");
   expect(fonts.ligatures).toBe(true);
   expect(field().value).toBe("");
   open();
-  expect(selected()).toEqual(["Cascadia Code with ligatures"]);
-  // The switch turned by hand moves the selected row back.
-  fonts.setLigatures(false);
-  flushSync();
+  expect(selected()).toEqual(["Maple Mono Hinted for screens at 1080p and below"]);
+  for (let i = 0; i < 3; i++) key("ArrowDown");
+  expect(caption()).toBe("Cascadia Mono, 100 %");
+  key("Enter");
+  expect(fonts.ligatures).toBe(false);
+  open();
   expect(selected()).toEqual(["Cascadia Mono"]);
+  // The switch turned by hand moves the selected row to Cascadia Code.
+  fonts.setLigatures(true);
+  flushSync();
+  expect(selected()).toEqual(["Cascadia Code with ligatures"]);
 });
 
 test("an installed Cascadia reads (installed) with its version, is chosen as the machine's copy, and stays chosen when the field is left", async () => {
   await draw("code", () => Promise.resolve([font("Cascadia Mono", { monospace: true, x_height: 0.518, version: "2407.024" }), ...FONTS]));
   open();
-  expect(options()).toEqual(["Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures", "Cascadia Mono (installed) 2407.024", "Fira Code", "Menlo", "Arial", "Avenir Next Condensed", "Georgia"]);
-  for (let i = 0; i < 5; i++) key("ArrowDown");
+  expect(options()).toEqual(["Maple Mono for screens above 1080p", "Maple Mono Hinted for screens at 1080p and below", "Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures", "Cascadia Mono (installed) 2407.024", "Fira Code", "Menlo", "Arial", "Avenir Next Condensed", "Georgia"]);
+  for (let i = 0; i < 7; i++) key("ArrowDown");
   expect(specimen().style.getPropertyValue("--mono")).toMatch(/^"Cascadia Mono"/);
   expect(caption()).toBe("Cascadia Mono (installed), 100 %");
   key("Enter");
@@ -209,7 +216,7 @@ test("a Cascadia the webview draws but the read missed (Windows Terminal's) is l
   await draw("code", () => Promise.resolve(FONTS), (family) => (asked.push(family), family === "Cascadia Code"));
   open();
   expect(asked).toEqual(["Cascadia Mono", "Cascadia Code"]);
-  expect(options()).toEqual(["Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures", "Cascadia Code (installed)", "Fira Code", "Menlo", "Arial", "Avenir Next Condensed", "Georgia"]);
+  expect(options()).toEqual(["Maple Mono for screens above 1080p", "Maple Mono Hinted for screens at 1080p and below", "Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures", "Cascadia Code (installed)", "Fira Code", "Menlo", "Arial", "Avenir Next Condensed", "Georgia"]);
   unmount(view!);
   view = null;
   // Interface's list is the read alone.
@@ -286,7 +293,7 @@ test("the list failing to read leaves a field that still takes a name", async ()
   await draw("code", () => Promise.reject(new Error("no fonts")));
   open();
   // The faces that come with knobas are listed whatever the read did.
-  expect(options()).toEqual(["Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures"]);
+  expect(options()).toEqual(["Maple Mono for screens above 1080p", "Maple Mono Hinted for screens at 1080p and below", "Cascadia Mono", "Cascadia Code with ligatures", "Cascadia Mono 2009.22 older release", "Cascadia Code 2009.22 older release, with ligatures"]);
   field().value = "Menlo";
   field().dispatchEvent(new Event("input", { bubbles: true }));
   key("Enter");
@@ -324,7 +331,7 @@ test("a notch clicked sets its size, and Back to 100 % shows only off 100", asyn
   flushSync();
   expect(fonts.size("code")).toBe(115);
   expect(target.querySelector(".tf-fr-on")).toBe(target.querySelectorAll(".tf-fr-notch")[6]);
-  expect(caption()).toBe("Cascadia Code 2009.22, 115 %");
+  expect(caption()).toBe("Maple Mono, 115 %");
   button("Back to 100 %")!.click();
   flushSync();
   expect(fonts.size("code")).toBe(100);
@@ -346,7 +353,7 @@ test("the step that evens the chosen face out is ringed and named, and nothing s
   expect(target.querySelector(".tf-fr-hint")).toBeNull();
 });
 
-test("Ligatures in code is a switch under Code alone, on until turned off, and off draws Cascadia Mono for all code at once (#2516)", async () => {
+test("Ligatures in code is a switch under Code alone, on until turned off, and off draws Maple Mono without them for all code at once", async () => {
   await draw("read");
   expect(target.querySelector('[role="switch"]')).toBeNull();
   unmount(view!);
@@ -355,20 +362,24 @@ test("Ligatures in code is a switch under Code alone, on until turned off, and o
   const sw = target.querySelector<HTMLButtonElement>('[role="switch"]')!;
   expect(sw.getAttribute("aria-label")).toBe("Ligatures in code");
   expect(sw.getAttribute("aria-checked")).toBe("true");
-  expect(caption()).toBe("Cascadia Code 2009.22, 100 %");
+  expect(caption()).toBe("Maple Mono, 100 %");
   sw.click();
   flushSync();
   expect(sw.getAttribute("aria-checked")).toBe("false");
-  expect(style.props.get("--mono-ligatures")).toBe("none");
-  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Mono 2009"');
-  // The row names the face drawn: the caption, the field's placeholder.
-  expect(caption()).toBe("Cascadia Mono 2009.22, 100 %");
-  expect(target.querySelector<HTMLInputElement>('[role="combobox"]')!.placeholder).toBe("Cascadia Mono 2009.22 (comes with knobas)");
+  expect(Object.fromEntries(style.props)).toEqual({ "--mono-ligatures": "none" });
+  expect(caption()).toBe("Maple Mono, 100 %");
   sw.click();
   flushSync();
-  expect(style.props.has("--mono-ligatures")).toBe(false);
-  expect(style.props.has("--mono-bundled")).toBe(false);
-  expect(caption()).toBe("Cascadia Code 2009.22, 100 %");
+  expect([...style.props]).toEqual([]);
+  // With a Cascadia the switch is Mono or Code, and the row names the face drawn: the caption, the field's placeholder.
+  fonts.setFamily("code", "Cascadia Mono");
+  flushSync();
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  sw.click();
+  flushSync();
+  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Code"');
+  expect(caption()).toBe("Cascadia Code, 100 %");
+  expect(target.querySelector<HTMLInputElement>('[role="combobox"]')!.placeholder).toBe("Cascadia Code (comes with knobas)");
 });
 
 test("the Fonts section is the proof line and the four roles in order, one read of the fonts for all", async () => {
@@ -408,17 +419,24 @@ test("the faces that come with knobas are listed with their licences, each text 
   const rows = [...section.querySelectorAll<HTMLDetailsElement>("details.tf-fr-lic")];
   expect(rows.map((row) => row.querySelector("summary")!.textContent!.replace(/\s+/g, " ").trim())).toEqual([
     "Inter 4.1Interface, Headings, Reading© The Inter Project Authors",
+    "Maple Mono 7.9, knobas's buildCode, hinted and unhinted© The Maple Mono Project Authors",
     "Cascadia Mono 2407.24Code© Microsoft Corporation",
     "Cascadia Code 2407.24Code, with ligatures on© Microsoft Corporation",
     "Cascadia Mono and Cascadia Code 2009.22Code, the older release© Microsoft Corporation",
   ]);
-  const text = rows[1]!.querySelector("pre")!;
+  const text = rows[2]!.querySelector("pre")!;
   expect(text.textContent).toBe("");
-  rows[1]!.open = true;
-  rows[1]!.dispatchEvent(new Event("toggle"));
+  rows[2]!.open = true;
+  rows[2]!.dispatchEvent(new Event("toggle"));
   await vi.waitFor(() => expect(text.textContent).toContain("with Reserved Font Name Cascadia Code."));
   expect(text.textContent).toContain("SIL OPEN FONT LICENSE Version 1.1");
   expect(rows[0]!.querySelector("pre")!.textContent).toBe("");
+  // Maple Mono's licence names its authors and reserves no name, so knobas's build keeps it.
+  const maple = rows[1]!.querySelector("pre")!;
+  rows[1]!.open = true;
+  rows[1]!.dispatchEvent(new Event("toggle"));
+  await vi.waitFor(() => expect(maple.textContent).toContain("Copyright 2022 The Maple Mono Project Authors"));
+  expect(maple.textContent!.split("This Font Software is licensed")[0]).not.toContain("Reserved Font Name");
 });
 
 test("each knob is a line of notches with its figure, the arrows step it, 0 goes home, and Back to shows off home", async () => {
@@ -453,62 +471,58 @@ test("each knob is a line of notches with its figure, the arrows step it, 0 goes
   expect(style.props.get("--wt-read")).toBe("450");
 });
 
-test("code's line spacing is 1.60 until changed, Joined or Open, or a notch; the ring marks where boxes still join, and its note says what is drawn (#2516)", async () => {
+test("code's line spacing is Joined or Open, or a notch; the ring marks where boxes still join, and its note says what is drawn", async () => {
   await draw("code");
   const note = () => target.querySelector(".tf-fr-linesnote")!.textContent;
   const pressed = () => [...target.querySelectorAll('.tf-fr-seg button[aria-pressed="true"]')].map((el) => el.textContent);
-  const lines = slider("Code line spacing");
-  // The default: the 1.60 notch filled and home, the ring on it too (2009.22's │ joins up to 1.60), no preset pressed.
-  expect(pressed()).toEqual([]);
-  expect(fonts.lines).toBe(160);
-  expect(lines.querySelector(".tf-fr-on")).toBe(notches("Code line spacing")[10]);
-  expect(lines.querySelector(".tf-fr-home")).toBe(notches("Code line spacing")[10]);
-  expect(lines.querySelector(".tf-fr-even")).toBe(notches("Code line spacing")[10]);
-  expect(target.querySelector(".tf-fr-lines .tf-fr-fig")!.textContent).toBe("1.60");
-  expect(note()).toBe("1.60 times the size. Cascadia Code 2009.22's box lines join up to the ring at 1.60.");
-  expect(button("Back to 1.60")).toBeUndefined();
-  button("Joined")!.click();
-  flushSync();
-  expect(fonts.lines).toBe("joined");
   expect(pressed()).toEqual(["Joined"]);
-  expect(note()).toBe("Rows are as tall as Cascadia Code 2009.22 itself, 1.22 times the size. Box lines and trees join.");
-  // An arrow steps from the drawn 1.22 to the next notch that way.
+  expect(note()).toBe("Rows are as tall as Maple Mono itself, 1.32 times the size. Box lines and trees join.");
+  const lines = slider("Code line spacing");
+  // No notch filled with a preset pressed, none drawn taller, the ring at 1.45.
+  expect(lines.querySelector(".tf-fr-on")).toBeNull();
+  expect(lines.querySelector(".tf-fr-home")).toBeNull();
+  expect(lines.querySelector(".tf-fr-even")).toBe(notches("Code line spacing")[7]);
+  // An arrow steps from the drawn 1.32 to the next notch that way.
   key("ArrowRight", lines);
-  expect(fonts.lines).toBe(125);
+  expect(fonts.lines).toBe(135);
   expect(pressed()).toEqual([]);
-  expect(target.querySelector(".tf-fr-lines .tf-fr-fig")!.textContent).toBe("1.25");
-  // 0 goes home: 1.60.
+  expect(note()).toBe("1.35 times the size. Maple Mono's box lines join up to the ring at 1.45.");
+  expect(target.querySelector(".tf-fr-lines .tf-fr-fig")!.textContent).toBe("1.35");
   key("0", lines);
-  expect(fonts.lines).toBe(160);
+  expect(fonts.lines).toBe("joined");
   button("Open")!.click();
   flushSync();
   expect(fonts.lines).toBe("open");
   expect(style.props.get("--code-lh")).toBe("initial");
   expect(target.querySelector(".tf-fr-lines .tf-fr-fig")!.textContent).toBe("1.5 to 1.6");
-  expect(note()).toBe("The spacing before: 1.6 in files and diffs, 1.55 in logs, 1.5 in short logs.");
+  expect(note()).toBe("The spacing before: 1.6 in files and diffs, 1.55 in logs, 1.5 in short logs. Maple Mono's box lines leave gaps.");
   key("ArrowLeft", lines);
   expect(fonts.lines).toBe(155);
-  button("Back to 1.60")!.click();
+  button("Back to Joined")!.click();
   flushSync();
-  expect(fonts.lines).toBe(160);
-  // The newer release's │ is shorter: the ring moves to 1.20, and the same spacing is kept.
-  fonts.setFamily("code", "Cascadia Mono");
+  expect(fonts.lines).toBe("joined");
+  // Maple Mono's one weight says the weight draws elsewhere.
+  const hints = () => [...target.querySelectorAll(".tf-fr-hint")].map((el) => el.textContent);
+  const ONE_WEIGHT = "Maple Mono comes in one regular weight, 550, so this draws only in a Cascadia or a font you chose.";
+  expect(hints()).toContain(ONE_WEIGHT);
+  // The older release's │ is taller: the ring moves to 1.60, and the same spacing is kept.
+  fonts.setFamily("code", "Cascadia Mono 2009.22");
   flushSync();
-  expect(lines.querySelector(".tf-fr-even")).toBe(notches("Code line spacing")[2]);
-  expect(fonts.lines).toBe(160);
-  expect(note()).toBe("1.60 times the size. Cascadia Mono's box lines join up to the ring at 1.20.");
+  expect(lines.querySelector(".tf-fr-even")).toBe(notches("Code line spacing")[10]);
+  expect(fonts.lines).toBe("joined");
+  expect(hints()).not.toContain(ONE_WEIGHT);
   // Code's letter spacing says what it costs.
-  expect([...target.querySelectorAll(".tf-fr-hint")].map((el) => el.textContent)).toContain("Ligatures draw only at 0. Above 0, box lines show gaps.");
+  expect(hints()).toContain("Ligatures draw only at 0. Above 0, box lines show gaps.");
 });
 
 test("the older Cascadia is two rows that come with knobas, and picking one sets the release and the switch", async () => {
   await draw("code");
   open();
-  for (let i = 0; i < 4; i++) key("ArrowDown");
+  for (let i = 0; i < 6; i++) key("ArrowDown");
   expect(specimen().style.getPropertyValue("--mono")).toMatch(/^"knobas Cascadia Code 2009"/);
   expect(caption()).toBe("Cascadia Code 2009.22, 100 %");
   key("Enter");
-  expect(fonts.release).toBe("2009.22");
+  expect(fonts.codeSet).toBe("2009.22");
   expect(fonts.ligatures).toBe(true);
   expect(fonts.family("code")).toBeNull();
   expect(target.querySelector<HTMLInputElement>('[role="combobox"]')!.placeholder).toBe("Cascadia Code 2009.22 (comes with knobas)");

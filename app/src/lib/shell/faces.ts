@@ -10,8 +10,8 @@
  *
  * The faces are the app's own files (`tf/fonts/fonts.css`), so loading the ones no page uses yet costs a few local
  * reads and no network. The interface's latin face is not among them: `index.html` preloads it, so it has landed
- * before the first draw (2026-11-20). Nor are the bundled Cascadias the release and the ligature switch do not draw
- * (2026-11-21, `unusedCodeFaces`): turning to one loads it then.
+ * before the first draw (2026-11-20). Nor are the bundled code faces the set and the ligature switch do not draw
+ * (2026-11-21, `unusedCodeFaces`; the Maple Mono set not picked since 2026-11-28): turning to one loads it then.
  */
 import { unusedCodeFaces } from "../tf/fonts.svelte";
 

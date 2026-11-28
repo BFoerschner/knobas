@@ -5,6 +5,9 @@ like Cascadia Mono looks better with like, esquito [ASCII] and boxes, for exampl
 nicer fun to look at. So, and make it like 105%, I think. Because the public [default] is at 105%. So I guess it's
 like meant to be, yeah."
 
+**Superseded for code's default face on 2026-11-28** by `2026-11-28-code-is-maple-mono.md`: code is knobas's
+build of Maple Mono with ligatures on; the Cascadias below stay, offered in Settings › Fonts.
+
 Amends `2026-11-20-the-faces-knobas-brings.md` for code. Two calls went to Fable (xhigh), whose rulings are below.
 
 **Amended 2026-11-26** by #2516 (spec #2514: "The default code font and line height are not `Cascadia Code 2009.22`

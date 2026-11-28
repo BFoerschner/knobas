@@ -345,8 +345,8 @@ test("the faces are the app's own files, each beside its licence, as SOURCE.md s
   const faces = readFileSync(join(fonts, "fonts.css"), "utf8");
   expect(faces).not.toMatch(/https?:/);
   const files = [...faces.matchAll(/url\("\.\/([\w-]+)\/([\w-]+\.woff2)"\)/g)].map(([, folder, file]) => ({ folder: folder!, file: file! }));
-  expect(files.map(({ folder }) => folder).filter((folder, i, all) => all.indexOf(folder) === i)).toEqual(["inter", "cascadia-mono", "cascadia-code", "cascadia-2009"]);
-  expect(files).toHaveLength(13);
+  expect(files.map(({ folder }) => folder).filter((folder, i, all) => all.indexOf(folder) === i)).toEqual(["inter", "maple-mono", "cascadia-mono", "cascadia-code", "cascadia-2009"]);
+  expect(files).toHaveLength(21);
   for (const { folder, file } of files) {
     const bytes = readFileSync(join(fonts, folder, file));
     expect(bytes.subarray(0, 4).toString("latin1"), file).toBe("wOF2");
@@ -361,6 +361,8 @@ test("the faces are the app's own files, each beside its licence, as SOURCE.md s
   expect(notice("cascadia-code")).toMatch(/Microsoft Corporation,\s+with Reserved Font Name Cascadia Code\./);
   expect(notice("cascadia-mono")).toMatch(/Microsoft Corporation,\s+with Reserved Font Name Cascadia Code\./);
   expect(notice("cascadia-2009")).toMatch(/Microsoft Corporation,\s+with Reserved Font Name Cascadia Code\./);
+  expect(notice("maple-mono")).toMatch(/Copyright 2022 The Maple Mono Project Authors/);
+  expect(notice("maple-mono")).not.toMatch(/Reserved Font Name/);
   expect(notice("inter")).toMatch(/The Inter Project Authors/);
   expect(notice("inter")).not.toMatch(/Reserved Font Name/);
 });
@@ -369,8 +371,7 @@ test("the faces are the app's own files, each beside its licence, as SOURCE.md s
  * The axes are in the font files, not synthesised: Inter's `opsz` (14 to 32), which draws headings in its display cut
  * by itself, and its `wght`; Cascadia Mono's and Code's `wght` (200 to 700), which code's 400 and 600 take.
  *
- * WOFF2 keeps its table data in one Brotli stream after a variable-length table directory; an `fvar` axis record is
- * the tag followed by min, default and max as 16.16 fixed.
+ * Read from the WOFF2 file's own `fvar` table (`woff2Tables`).
  */
 test("the bundled Inter has its optical size and weight axes, Cascadia Mono and Code their weight axis", () => {
   const font = (path: string) => readFileSync(join(APP, "src/lib/tf/fonts", path));
@@ -386,8 +387,40 @@ test("the bundled Inter has its optical size and weight axes, Cascadia Mono and 
   expect(axes(font("cascadia-2009/CascadiaCode.woff2"), "wght")).toContainEqual({ tag: "wght", min: 200, max: 700 });
 });
 
-function axes(woff2: Buffer, tag: string): { tag: string; min: number; max: number }[] {
-  const tables = woff2.readUInt16BE(12);
+/**
+ * Maple Mono (2026-11-28, issue #2639) is knobas's own build, re-wrapped from TTF in WOFF2: what `fonts.css` and
+ * `fonts.svelte.ts` say of it is what the files say. Both sets: a regular and italic cut at 550 that say so (so the
+ * `@font-face` names the weight it stands for), bold at 700, an em of 1000, an advance of 600, ascent 1020 and descent
+ * −300 (a line of 1.32), x-height 550, and a `head` box from −400 to 1120 that holds the box-drawing bar, which a
+ * re-wrap that recomputes the box would cut at paint tile edges.
+ */
+test.each(["MapleMono", "MapleMono-Hinted"])("%s's files say the weight, metrics and head box knobas draws them by", (stem) => {
+  for (const [style, weight] of [["Regular", 550], ["Italic", 550], ["Bold", 700], ["BoldItalic", 700]] as const) {
+    const font = woff2Tables(readFileSync(join(APP, "src/lib/tf/fonts/maple-mono", `${stem}-${style}.woff2`)));
+    const head = font.get("head")!;
+    expect(head.readUInt32BE(12), style).toBe(0x5f0f3cf5);
+    expect(head.readUInt16BE(18), style).toBe(1000);
+    expect([head.readInt16BE(38), head.readInt16BE(42)], `${style}'s head box`).toEqual([-400, 1120]);
+    const hhea = font.get("hhea")!;
+    expect([hhea.readInt16BE(4), hhea.readInt16BE(6), hhea.readInt16BE(8)], style).toEqual([1020, -300, 0]);
+    const os2 = font.get("OS/2")!;
+    expect(os2.readUInt16BE(4), style).toBe(weight);
+    expect(os2.readInt16BE(86), `${style}'s x-height`).toBe(550);
+    expect(os2.readUInt16BE(8), `${style}'s fsType`).toBe(0);
+    expect(font.get("hmtx")!.readUInt16BE(0), style).toBe(600);
+  }
+});
+
+/**
+ * A WOFF2 file's tables by tag, as its one Brotli stream holds them, after a variable-length table directory: a flags
+ * byte (a known tag's index, or 63 and the tag), the original length in base 128 and, for a transformed table, its
+ * transformed length. glyf (10) and loca (11) are transformed at version 0, every other table at a non-zero one; a
+ * transformed table is left out (`hmtx` only where it is not). An `fvar` axis record is the tag followed by min,
+ * default and max as 16.16 fixed.
+ */
+function woff2Tables(woff2: Buffer): Map<string, Buffer> {
+  const KNOWN = ["cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "cvt ", "fpgm", "glyf", "loca", "prep", "CFF ", "VORG", "EBDT", "EBLC", "gasp", "hdmx", "kern", "LTSH", "PCLT", "VDMX", "vhea", "vmtx", "BASE", "GDEF", "GPOS", "GSUB", "EBSC", "JSTF", "MATH", "CBDT", "CBLC", "COLR", "CPAL", "SVG ", "sbix", "acnt", "avar", "bdat", "bloc", "bsln", "cvar", "fdsc", "feat", "fmtx", "fvar", "gvar", "hsty", "just", "lcar", "mort", "morx", "opbd", "prop", "trak", "Zapf", "Silf", "Glat", "Gloc", "Feat", "Sill"];
+  const count = woff2.readUInt16BE(12);
   const compressed = woff2.readUInt32BE(20);
   let at = 48;
   const base128 = () => {
@@ -398,17 +431,29 @@ function axes(woff2: Buffer, tag: string): { tag: string; min: number; max: numb
       if ((byte & 0x80) === 0) return value;
     }
   };
-  for (let index = 0; index < tables; index += 1) {
+  const entries: { tag: string; length: number; transformed: boolean }[] = [];
+  for (let index = 0; index < count; index += 1) {
     const flags = woff2[at++]!;
     const known = flags & 0x3f;
-    if (known === 63) at += 4;
-    base128();
+    const tag = known === 63 ? woff2.subarray(at, (at += 4)).toString("latin1") : KNOWN[known]!;
+    const original = base128();
     const version = flags >> 6;
-    // glyf (10) and loca (11) are transformed at version 0; every other table at a non-zero one.
     const transformed = known === 10 || known === 11 ? version === 0 : version !== 0;
-    if (transformed) base128();
+    entries.push({ tag, length: transformed ? base128() : original, transformed });
   }
   const data = brotliDecompressSync(woff2.subarray(at, at + compressed));
+  const tables = new Map<string, Buffer>();
+  let offset = 0;
+  for (const { tag, length, transformed } of entries) {
+    if (!transformed) tables.set(tag, data.subarray(offset, offset + length));
+    offset += length;
+  }
+  expect(offset, "the tables fill the stream").toBe(data.length);
+  return tables;
+}
+
+function axes(woff2: Buffer, tag: string): { tag: string; min: number; max: number }[] {
+  const data = woff2Tables(woff2).get("fvar")!;
   const found: { tag: string; min: number; max: number }[] = [];
   for (let index = data.indexOf(tag); index !== -1; index = data.indexOf(tag, index + 1)) {
     if (index + 16 <= data.length) found.push({ tag, min: data.readInt32BE(index + 4) / 65536, max: data.readInt32BE(index + 12) / 65536 });

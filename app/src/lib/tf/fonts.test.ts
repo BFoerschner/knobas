@@ -23,7 +23,7 @@ import {
   knobSteps,
   LINES_KEY,
   MEASURE_KEY,
-  RELEASE_KEY,
+  SET_KEY,
   ROLES,
   sizeKey,
   sizeStep,
@@ -31,6 +31,8 @@ import {
   unusedCodeFaces,
   CASCADIA_CODE_CSS,
   CASCADIA_MONO_CSS,
+  MAPLE_KEY,
+  hintingFits,
   shownName,
   type RootStyle,
 } from "./fonts.svelte";
@@ -98,11 +100,11 @@ test("a size is one of the ten steps, 85 to 130 in fives, the nearest one, 100 f
 });
 
 test("the even step draws a face's lower case as tall as the bundled face's, when that is on the scale", () => {
-  // Inter's .546 (1118 of 2048) for the first three; Cascadia's .518 at its 105 % for Code.
-  expect(BUNDLED_X_HEIGHT).toEqual({ ui: 1118 / 2048, head: 1118 / 2048, read: 1118 / 2048, code: (1060 / 2048) * 1.05 });
+  // Inter's .546 (1118 of 2048) for the first three; Maple Mono's .55 (550 of 1000) for Code (2026-11-28).
+  expect(BUNDLED_X_HEIGHT).toEqual({ ui: 1118 / 2048, head: 1118 / 2048, read: 1118 / 2048, code: 0.55 });
   // Georgia (.481) for Interface: .546 / .481 = 113 %.
   expect(evenStep("ui", 0.481)).toBe(115);
-  // Courier New (.423) for Code: Cascadia's .518 at its 105 % is .544, and .544 / .423 = 129 %.
+  // Courier New (.423) for Code: .55 / .423 = 130 %.
   expect(evenStep("code", 0.423)).toBe(130);
   // A face as tall as the bundled one: 100 (Archivo's .526 is 104 % off Inter's, on the scale at 105).
   expect(evenStep("read", 0.546)).toBe(100);
@@ -114,7 +116,7 @@ test("the even step draws a face's lower case as tall as the bundled face's, whe
   expect(evenStep("ui", 0)).toBeNull();
 });
 
-test("nothing kept: the bundled faces at 100 %, code in Cascadia Code 2009.22 with ligatures on at 1.60, drawn by the sheet's own values (#2516)", () => {
+test("nothing kept: the bundled faces at 100 %, Maple Mono with ligatures on, and nothing written on <html>", () => {
   const style = rootStyle();
   const fonts = createFonts(() => storage(), () => style);
   for (const role of ROLES) {
@@ -122,56 +124,97 @@ test("nothing kept: the bundled faces at 100 %, code in Cascadia Code 2009.22 wi
     expect(fonts.size(role)).toBe(100);
   }
   expect(fonts.ligatures).toBe(true);
-  expect(fonts.bundled("code")).toBe("Cascadia Code 2009.22");
-  expect(fonts.bundledCss("code")).toBe("knobas Cascadia Code 2009");
-  expect(fonts.lines).toBe(160);
-  expect(fonts.codeRow(13, 1.6)).toBe(Math.round(13 * 1.6));
+  expect(fonts.codeSet).toBe("maple");
+  expect(fonts.bundled("code")).toBe("Maple Mono");
+  expect(fonts.bundledCss("code")).toBe("knobas Maple Mono");
+  expect(fonts.faceLine).toBe(1.32);
   expect(fonts.bundled("ui")).toBe("Inter");
   // Nothing on <html>: the sheet's own values are the defaults, so the first draw is in them.
   expect([...style.props]).toEqual([]);
   const tokens = source("lib/tf/css/tokens.css");
-  expect(tokens).toMatch(/--mono-bundled: "knobas Cascadia Code 2009";/);
+  expect(tokens).toMatch(/--mono-bundled: "knobas Maple Mono";/);
   expect(tokens).toMatch(/--mono-ligatures: normal;/);
-  expect(tokens).toMatch(/--mono-synth: none;/);
-  expect(tokens).toMatch(/--code-lh-face: 1\.6;/);
+  // Maple Mono has its own italics: comments slant (`code.css` falls back to `auto`); the store stands them upright in 2009.22.
+  expect(tokens).not.toMatch(/--mono-synth:/);
+  expect(tokens).toMatch(/--code-lh-face: 1\.32;/);
 });
 
-test("a kept choice stays as it was: the newer release, ligatures off, Joined and a notch are read back, and are now kept as such (#2516)", () => {
+test("a kept choice stays as it was: the newer release, ligatures off and a notch are read back, and are now kept as such (#2516, 2026-11-28)", () => {
   const kept = storage();
   kept.items.set(MONO_KEY, "1");
-  kept.items.set(RELEASE_KEY, "2407.24");
+  kept.items.set(MAPLE_KEY, "1");
+  kept.items.set(SET_KEY, "2407.24");
   kept.items.set(LIGATURES_KEY, "off");
   kept.items.set(LINES_KEY, "joined");
   const style = rootStyle();
   const fonts = createFonts(() => kept, () => style);
   expect(fonts.bundled("code")).toBe("Cascadia Mono");
   expect(fonts.ligatures).toBe(false);
+  // `joined`, kept by a build of #2516's, is Joined, the default again.
   expect(fonts.lines).toBe("joined");
   expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Mono"');
   expect(style.props.get("--mono-ligatures")).toBe("none");
-  expect(style.props.get("--mono-synth")).toBe("auto");
+  expect(style.props.has("--mono-synth")).toBe(false);
   expect(style.props.get("--code-lh-face")).toBe("1.2202");
   // A notch and an on kept before stay.
   const notch = storage();
   notch.items.set(MONO_KEY, "1");
+  notch.items.set(MAPLE_KEY, "1");
   notch.items.set(LINES_KEY, "130");
   notch.items.set(LIGATURES_KEY, "on");
   const noted = createFonts(() => notch, () => rootStyle());
   expect(noted.lines).toBe(130);
   expect(noted.ligatures).toBe(true);
-  // The old defaults are kept when chosen, the new ones are nothing.
+  // What is not the default is kept, the defaults are nothing.
   const fresh = storage();
   const chosen = createFonts(() => fresh, () => rootStyle());
   chosen.setFamily("code", "Cascadia Mono");
-  expect(fresh.items.get(RELEASE_KEY)).toBe("2407.24");
+  expect(fresh.items.get(SET_KEY)).toBe("2407.24");
   expect(fresh.items.get(LIGATURES_KEY)).toBe("off");
-  chosen.setLines("joined");
-  expect(fresh.items.get(LINES_KEY)).toBe("joined");
   chosen.setLines(160);
+  expect(fresh.items.get(LINES_KEY)).toBe("160");
+  chosen.setLines("joined");
   expect(fresh.items.has(LINES_KEY)).toBe(false);
   chosen.setFamily("code", "Cascadia Code 2009.22");
-  expect(fresh.items.has(RELEASE_KEY)).toBe(false);
+  expect(fresh.items.get(SET_KEY)).toBe("2009.22");
   expect(fresh.items.has(LIGATURES_KEY)).toBe(false);
+});
+
+test.each([
+  // A 1080p screen at 100 %, and a laptop's 1080p at 125 % (864 CSS px tall): hinted, where hints are drawn.
+  [1920, 1080, 1, "Win32", true],
+  [1536, 864, 1.25, "Win32", true],
+  [1366, 768, 1, "Linux x86_64", true],
+  // A 1080p screen stood on its side is as dense as one lying down.
+  [1080, 1920, 1, "Win32", true],
+  // 1440p and up, and every Retina screen: unhinted, the picture Björn chose.
+  [2560, 1440, 1, "Win32", false],
+  [2048, 1152, 1.25, "Win32", false],
+  [3840, 2160, 1.5, "Linux x86_64", false],
+  [1440, 900, 2, "MacIntel", false],
+  // macOS draws no TrueType hints: a Mac on a 1080p screen would get the hinted set's fixed arrows and nothing for them.
+  [1920, 1080, 1, "MacIntel", false],
+])("a %s x %s screen at %s on %s wants the hinted set: %s", (width, height, scale, platform, hinted) => {
+  expect(hintingFits(width, height, scale, platform)).toBe(hinted);
+});
+
+test("the first start picks the hinted set on a screen of 1080p or below, and keeps it whatever screen comes after", () => {
+  const kept = storage();
+  const style = rootStyle();
+  const fonts = createFonts(() => kept, () => style, undefined, undefined, undefined, undefined, () => true);
+  expect(fonts.codeSet).toBe("maple-hinted");
+  expect(fonts.bundled("code")).toBe("Maple Mono Hinted");
+  expect(kept.items.get(SET_KEY)).toBe("maple-hinted");
+  expect(kept.items.get(MAPLE_KEY)).toBe("1");
+  expect(Object.fromEntries(style.props)).toEqual({ "--mono-bundled": '"knobas Maple Mono Hinted"' });
+  // The next start, on a sharper screen: still what the first picked.
+  const after = rootStyle();
+  expect(createFonts(() => kept, () => after, undefined, undefined, undefined, undefined, () => false).codeSet).toBe("maple-hinted");
+  expect(after.props.get("--mono-bundled")).toBe('"knobas Maple Mono Hinted"');
+  // A sharp screen's first start keeps nothing: the unhinted set is the default.
+  const sharp = storage();
+  createFonts(() => sharp, () => rootStyle(), undefined, undefined, undefined, undefined, () => false);
+  expect(sharp.items.has(SET_KEY)).toBe(false);
 });
 
 test("every role's family and size are kept across a restart and written on <html> before anything draws", () => {
@@ -186,7 +229,7 @@ test("every role's family and size are kept across a restart and written on <htm
   fonts.setSize("head", 90);
   fonts.setSize("read", 125);
   fonts.setSize("code", 112);
-  fonts.setLigatures(true);
+  fonts.setLigatures(false);
   const written = {
     "--ui-chosen": '"Helvetica Neue"',
     "--head-chosen": '"Avenir Next Condensed"',
@@ -196,8 +239,7 @@ test("every role's family and size are kept across a restart and written on <htm
     "--size-head": "0.9",
     "--size-read": "1.25",
     "--size-code": "1.1",
-    // A chosen face slants its comments as it may: only the bundled 2009.22 stands them upright.
-    "--mono-synth": "auto",
+    "--mono-ligatures": "none",
   };
   expect(Object.fromEntries(style.props)).toEqual(written);
   expect(Object.fromEntries(kept.items)).toEqual({
@@ -209,9 +251,11 @@ test("every role's family and size are kept across a restart and written on <htm
     "knobas.head.size": "90",
     "knobas.read.size": "125",
     "knobas.code.size": "110",
+    "knobas.code.ligatures": "off",
     "knobas.code.mono": "1",
-    // The chosen code face as measured when picked; jsdom lays nothing out, so it stands at Cascadia's line.
-    "knobas.code.measure": '{"family":"Fira Code","line":1.2202,"bar":null}',
+    "knobas.code.maple": "1",
+    // The chosen code face as measured when picked; jsdom lays nothing out, so it stands at Maple Mono's line.
+    "knobas.code.measure": '{"family":"Fira Code","line":1.32,"bar":null}',
   });
 
   // The next run: written as the module loads, so the first draw is already in it.
@@ -219,15 +263,16 @@ test("every role's family and size are kept across a restart and written on <htm
   const again = createFonts(() => kept, () => after);
   expect(again.family("read")).toBe("Georgia");
   expect(again.size("read")).toBe(125);
-  expect(again.ligatures).toBe(true);
+  expect(again.ligatures).toBe(false);
   expect(Object.fromEntries(after.props)).toEqual(written);
 
   for (const role of ROLES) {
     again.setFamily(role, null);
     again.setSize(role, 100);
   }
+  again.setLigatures(true);
   expect([...after.props]).toEqual([]);
-  expect([...kept.items]).toEqual([[MONO_KEY, "1"]]);
+  expect([...kept.items]).toEqual([[MONO_KEY, "1"], [MAPLE_KEY, "1"]]);
 });
 
 test("the code font kept before Settings › Fonts is still read under its key", () => {
@@ -240,76 +285,112 @@ test("the code font kept before Settings › Fonts is still read under its key",
   const fonts = createFonts(() => kept, () => style);
   expect(fonts.family("code")).toBe("Menlo");
   expect(style.props.get("--mono-chosen")).toBe('"Menlo"');
-  // A chosen face keeps its ligatures as they drew: on, which is the default and so nothing kept (#2516).
+  // A chosen face keeps its ligatures as they drew (2026-11-21): on, which is nothing kept since 2026-11-28.
   expect(fonts.ligatures).toBe(true);
   expect(style.props.has("--mono-ligatures")).toBe(false);
   expect(kept.items.has(LIGATURES_KEY)).toBe(false);
 });
 
-test("ligatures are on until turned off, kept as off, and off draws the release's Cascadia Mono (#2516)", () => {
+test("ligatures are on until turned off, kept as off, and off leaves Maple Mono drawn without them (2026-11-28)", () => {
   const kept = storage();
   const style = rootStyle();
-  const fonts = createFonts(() => kept, () => style);
+  const loads: string[] = [];
+  const fonts = createFonts(() => kept, () => style, (family) => (loads.push(family), null));
   expect(fonts.ligatures).toBe(true);
   fonts.setLigatures(false);
   expect(fonts.ligatures).toBe(false);
-  expect(fonts.bundled("code")).toBe("Cascadia Mono 2009.22");
+  expect(fonts.bundled("code")).toBe("Maple Mono");
   expect(kept.items.get(LIGATURES_KEY)).toBe("off");
-  expect(Object.fromEntries(style.props)).toEqual({ "--mono-bundled": '"knobas Cascadia Mono 2009"', "--mono-ligatures": "none" });
+  expect(Object.fromEntries(style.props)).toEqual({ "--mono-ligatures": "none" });
+  // The face is the one already drawn: nothing to load.
+  expect(loads).toEqual([]);
   // The next start keeps it off.
   const after = rootStyle();
   expect(createFonts(() => kept, () => after).ligatures).toBe(false);
-  expect(Object.fromEntries(after.props)).toEqual({ "--mono-bundled": '"knobas Cascadia Mono 2009"', "--mono-ligatures": "none" });
+  expect(Object.fromEntries(after.props)).toEqual({ "--mono-ligatures": "none" });
   fonts.setLigatures(true);
   expect(kept.items.has(LIGATURES_KEY)).toBe(false);
   expect([...style.props]).toEqual([]);
-  expect(fonts.bundled("code")).toBe("Cascadia Code 2009.22");
 });
 
 test.each([
-  // What earlier builds kept, read once on the first start since 2026-11-21: ligatures are on unless turned off
-  // (#2516), for the bundled face and a chosen one alike, and an "on" is the default, so nothing is kept.
-  [null, null, true],
-  [null, "off", false],
-  [null, "on", true],
-  ["Fira Code", null, true],
-  ["Fira Code", "on", true],
-  ["Fira Code", "off", false],
-  // A chosen Cascadia becomes the bundled face.
-  ["Cascadia Code", null, true],
-])("a kept face %s with ligatures kept %s draws ligatures: %s, and the next start reads what the first left", (family, was, on) => {
-  const kept = storage();
-  if (family !== null) kept.items.set(fontKey("code"), family);
-  if (was !== null) kept.items.set(LIGATURES_KEY, was);
-  const fonts = createFonts(() => kept, () => rootStyle());
-  expect(fonts.ligatures).toBe(on);
-  expect(kept.items.get(LIGATURES_KEY) ?? null).toBe(on ? null : "off");
-  expect(kept.items.get(MONO_KEY)).toBe("1");
-  expect(createFonts(() => kept, () => rootStyle()).ligatures).toBe(on);
-});
-
-test("after the first start an off kept stays off, and an on kept by an earlier build reads on and stays", () => {
+  // What earlier builds kept, read once on the first start since 2026-11-28 (`MAPLE_KEY`). The bundled face, whatever
+  // release or switch was kept, becomes Maple Mono with ligatures on: Björn's look.
+  [null, null, null, true],
+  [null, "on", null, true],
+  [null, null, "2009.22", true],
+  [null, "on", "2009.22", true],
+  // A chosen face keeps its ligatures as #2516 reads them: on unless kept off, an earlier `on` now nothing.
+  ["Fira Code", "on", null, true],
+  ["Fira Code", null, null, true],
+  ["Fira Code", "off", null, false],
+  // The bundled face is on whatever was kept.
+  [null, "off", null, true],
+])("a kept face %s with ligatures kept %s and release %s draws ligatures: %s, and the next start reads what the first left", (family, was, release, on) => {
   const kept = storage();
   kept.items.set(MONO_KEY, "1");
-  kept.items.set(LIGATURES_KEY, "off");
-  expect(createFonts(() => kept, () => rootStyle()).ligatures).toBe(false);
-  kept.items.set(LIGATURES_KEY, "on");
-  expect(createFonts(() => kept, () => rootStyle()).ligatures).toBe(true);
-  // Done once: a bundled face's `on` is not taken away again.
-  expect(kept.items.get(LIGATURES_KEY)).toBe("on");
+  if (family !== null) kept.items.set(fontKey("code"), family);
+  if (was !== null) kept.items.set(LIGATURES_KEY, was);
+  if (release !== null) kept.items.set(SET_KEY, release);
+  const fonts = createFonts(() => kept, () => rootStyle());
+  expect(fonts.ligatures).toBe(on);
+  expect(fonts.codeSet).toBe("maple");
+  expect(fonts.family("code")).toBe(family);
+  expect(kept.items.get(LIGATURES_KEY) ?? null).toBe(on ? null : "off");
+  expect(kept.items.has(SET_KEY)).toBe(false);
+  expect(kept.items.get(MAPLE_KEY)).toBe("1");
+  const again = createFonts(() => kept, () => rootStyle());
+  expect(again.ligatures).toBe(on);
+  expect(again.codeSet).toBe("maple");
 });
 
-test("choosing Cascadia Code or Cascadia Mono by name is the bundled face, and sets the switch", () => {
+test("a machine that never ran the Cascadia carry-over runs both, in order: a chosen Cascadia ends as Maple Mono, ligatures on", () => {
+  const kept = storage();
+  kept.items.set(fontKey("code"), "Cascadia Code");
+  kept.items.set(LIGATURES_KEY, "off");
+  const fonts = createFonts(() => kept, () => rootStyle());
+  expect(fonts.family("code")).toBeNull();
+  expect(fonts.bundled("code")).toBe("Maple Mono");
+  expect(fonts.ligatures).toBe(true);
+  expect(kept.items.get(MONO_KEY)).toBe("1");
+  expect(kept.items.get(MAPLE_KEY)).toBe("1");
+});
+
+test("after the first start only off is off, and a release picked since stays picked", () => {
+  const kept = storage();
+  kept.items.set(MONO_KEY, "1");
+  kept.items.set(MAPLE_KEY, "1");
+  kept.items.set(LIGATURES_KEY, "off");
+  kept.items.set(SET_KEY, "2407.24");
+  const fonts = createFonts(() => kept, () => rootStyle());
+  expect(fonts.ligatures).toBe(false);
+  expect(fonts.bundled("code")).toBe("Cascadia Mono");
+  kept.items.set(LIGATURES_KEY, "on");
+  expect(createFonts(() => kept, () => rootStyle()).ligatures).toBe(true);
+  expect(kept.items.get(SET_KEY)).toBe("2407.24");
+});
+
+test("choosing a bundled face by name is that face: a Cascadia sets the switch, a Maple set leaves it", () => {
   const kept = storage();
   const style = rootStyle();
   const fonts = createFonts(() => kept, () => style);
   fonts.setFamily("code", "Cascadia Code");
   expect(fonts.family("code")).toBeNull();
   expect(fonts.ligatures).toBe(true);
+  expect(fonts.codeSet).toBe("2407.24");
+  expect(kept.items.get(SET_KEY)).toBe("2407.24");
   expect(style.props.has("--mono-chosen")).toBe(false);
   fonts.setFamily("code", '"cascadia mono"');
   expect(fonts.family("code")).toBeNull();
   expect(fonts.ligatures).toBe(false);
+  // A Maple set by name keeps the switch where it is.
+  fonts.setFamily("code", "Maple Mono Hinted");
+  expect(fonts.codeSet).toBe("maple-hinted");
+  expect(fonts.ligatures).toBe(false);
+  expect(fonts.bundled("code")).toBe("Maple Mono Hinted");
+  fonts.setFamily("code", "knobas Maple Mono");
+  expect(fonts.codeSet).toBe("maple");
+  expect(kept.items.has(SET_KEY)).toBe(false);
   // Going back to the bundled face (an empty name) leaves the switch alone, and another role's Cascadia is a choice.
   fonts.setLigatures(true);
   fonts.setFamily("code", null);
@@ -317,6 +398,31 @@ test("choosing Cascadia Code or Cascadia Mono by name is the bundled face, and s
   fonts.setFamily("ui", "Cascadia Mono");
   expect(fonts.ligatures).toBe(true);
   expect(fonts.family("ui")).toBe("Cascadia Mono");
+});
+
+test("a bundled face of another line height redraws code rows once it has landed", async () => {
+  const style = rootStyle();
+  const fonts = createFonts(() => storage(), () => style, () => Promise.resolve());
+  const heard = vi.fn();
+  fonts.onCodeRows(heard);
+  fonts.setFamily("code", "Cascadia Mono");
+  // Not before it has landed: Maple's rows stand until Cascadia draws.
+  expect(style.props.has("--code-lh-face")).toBe(false);
+  expect(heard).not.toHaveBeenCalled();
+  await Promise.resolve();
+  expect(fonts.faceLine).toBe(1.2202);
+  expect(style.props.get("--code-lh-face")).toBe("1.2202");
+  expect(fonts.codeRow(13, 1.6)).toBe(16);
+  expect(heard).toHaveBeenCalledExactlyOnceWith("rows");
+  // The older release has the same line: nothing to redraw.
+  fonts.setFamily("code", "Cascadia Code 2009.22");
+  await Promise.resolve();
+  expect(heard).toHaveBeenCalledOnce();
+  fonts.setFamily("code", "Maple Mono");
+  await Promise.resolve();
+  expect(style.props.has("--code-lh-face")).toBe(false);
+  expect(fonts.codeRow(13, 1.6)).toBe(17);
+  expect(heard).toHaveBeenCalledTimes(2);
 });
 
 test("an installed Cascadia is its own choice: a stored plain name, or the name with (installed) after it (2026-11-21)", () => {
@@ -346,6 +452,7 @@ test("an installed Cascadia is its own choice: a stored plain name, or the name 
 });
 
 test.each([
+  ["Maple Mono", "Maple Mono (installed)"],
   ["Cascadia Mono", "Cascadia Mono (installed)"],
   ["cascadia code", "cascadia code (installed)"],
   ["Fira Code", "Fira Code"],
@@ -358,8 +465,13 @@ test.each([
 test("the switch turns to a face once it has landed, and the last press wins", async () => {
   const landed: Record<string, (() => void)[]> = {};
   const asked: string[] = [];
+  const kept = storage();
+  kept.items.set(MONO_KEY, "1");
+  kept.items.set(MAPLE_KEY, "1");
+  kept.items.set(SET_KEY, "2407.24");
+  kept.items.set(LIGATURES_KEY, "off");
   const style = rootStyle();
-  const fonts = createFonts(() => storage(), () => style, (family) => {
+  const fonts = createFonts(() => kept, () => style, (family) => {
     asked.push(family);
     return new Promise<void>((done) => (landed[family] ??= []).push(done));
   });
@@ -368,40 +480,47 @@ test("the switch turns to a face once it has landed, and the last press wins", a
     await Promise.resolve();
     await Promise.resolve();
   };
+  const mono = { "--mono-bundled": '"knobas Cascadia Mono"', "--mono-ligatures": "none", "--code-lh-face": "1.2202" };
+  expect(Object.fromEntries(style.props)).toEqual(mono);
+  fonts.setLigatures(true);
+  // The switch reads on at once; code turns to Cascadia Code when its files have loaded.
+  expect(fonts.ligatures).toBe(true);
+  expect(asked).toEqual(["knobas Cascadia Code"]);
+  expect(Object.fromEntries(style.props)).toEqual(mono);
+  await land("knobas Cascadia Code");
+  expect(Object.fromEntries(style.props)).toEqual({ "--mono-bundled": '"knobas Cascadia Code"', "--code-lh-face": "1.2202" });
+  // Off, on and off again before either lands: Mono lands, then Code, which changes nothing.
   fonts.setLigatures(false);
-  // The switch reads off at once; code turns to Cascadia Mono 2009.22 when its files have loaded.
-  expect(fonts.ligatures).toBe(false);
-  expect(asked).toEqual(["knobas Cascadia Mono 2009"]);
-  expect([...style.props]).toEqual([]);
-  await land("knobas Cascadia Mono 2009");
-  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Mono 2009"');
-  // On, off and on again before either lands: Code lands, then Mono, which changes nothing.
   fonts.setLigatures(true);
   fonts.setLigatures(false);
-  fonts.setLigatures(true);
-  await land("knobas Cascadia Code 2009");
-  expect([...style.props]).toEqual([]);
-  await land("knobas Cascadia Mono 2009");
-  expect([...style.props]).toEqual([]);
+  await land("knobas Cascadia Mono");
+  expect(Object.fromEntries(style.props)).toEqual(mono);
+  await land("knobas Cascadia Code");
+  expect(Object.fromEntries(style.props)).toEqual(mono);
 });
 
 test("a face that fails to load still turns code to it, drawn in its stand-ins", async () => {
   const style = rootStyle();
   const fonts = createFonts(() => storage(), () => style, () => Promise.reject(new Error("gone")));
-  fonts.setLigatures(false);
+  fonts.setFamily("code", "Cascadia Code");
   await Promise.resolve();
   await Promise.resolve();
-  expect(style.props.get("--mono-ligatures")).toBe("none");
+  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Code"');
 });
 
-test("the idle loader leaves the bundled Cascadias the release and the switch do not draw", () => {
+test("the idle loader leaves the bundled faces the set and the switch do not draw", () => {
   const fonts = createFonts(() => storage(), () => rootStyle());
-  expect(unusedCodeFaces(fonts)).toEqual(["knobas Cascadia Mono", "knobas Cascadia Code", "knobas Cascadia Mono 2009"]);
+  const all = ["knobas Maple Mono", "knobas Maple Mono Hinted", "knobas Cascadia Mono", "knobas Cascadia Code", "knobas Cascadia Mono 2009", "knobas Cascadia Code 2009"];
+  expect(unusedCodeFaces(fonts)).toEqual(all.filter((css) => css !== "knobas Maple Mono"));
+  // Maple's switch changes no file.
   fonts.setLigatures(false);
-  expect(unusedCodeFaces(fonts)).toEqual(["knobas Cascadia Mono", "knobas Cascadia Code", "knobas Cascadia Code 2009"]);
-  fonts.setFamily("code", "Cascadia Mono");
-  expect(unusedCodeFaces(fonts)).toEqual(["knobas Cascadia Code", "knobas Cascadia Mono 2009", "knobas Cascadia Code 2009"]);
+  expect(unusedCodeFaces(fonts)).toEqual(all.filter((css) => css !== "knobas Maple Mono"));
+  fonts.setFamily("code", "Cascadia Mono 2009.22");
+  expect(unusedCodeFaces(fonts)).toEqual(all.filter((css) => css !== "knobas Cascadia Mono 2009"));
+  fonts.setFamily("code", "Maple Mono Hinted");
+  expect(unusedCodeFaces(fonts)).toEqual(all.filter((css) => css !== "knobas Maple Mono Hinted"));
 });
+
 test.each([
   // Björn's: Cascadia installed and set to 105 % is the bundled Cascadia at its 100 % (and an installed Cascadia Mono at
   // 105 %, which Settings marked as the even step, is the bundled Mono at 100 %).
@@ -508,14 +627,13 @@ test("reset is the bundled faces at 100 % with nothing kept and nobody listening
   fonts.onSize(heard);
   fonts.setFamily("ui", "Avenir");
   fonts.setSize("read", 120);
-  fonts.setLigatures(false);
-  fonts.setLines("joined");
+  fonts.setFamily("code", "Cascadia Mono 2009.22");
   heard.mockClear();
   fonts.reset();
   expect(fonts.ligatures).toBe(true);
-  expect(fonts.lines).toBe(160);
+  expect(fonts.codeSet).toBe("maple");
   expect([...style.props]).toEqual([]);
-  expect([...kept.items]).toEqual([[MONO_KEY, "1"]]);
+  expect([...kept.items]).toEqual([[MONO_KEY, "1"], [MAPLE_KEY, "1"]]);
   fonts.setSize("read", 110);
   expect(heard).not.toHaveBeenCalled();
 });
@@ -547,9 +665,9 @@ test("a list of code's lines hears its rows' height change with the new height o
   const fonts = createFonts(() => storage(), () => rootStyle());
   const file = codeRows(13, 1.6, fonts);
   const log = codeRows(12, 1.55, fonts);
-  // 1.60, the default (#2516), rounded to whole pixels: 21 px at 13 px, 19 at 12.
-  expect(file.estimate).toBe(21);
-  expect(log.estimate).toBe(19);
+  // Joined: Maple Mono's own line (1.32), rounded to whole pixels: 17 px at 13 px, 16 at 12.
+  expect(file.estimate).toBe(17);
+  expect(log.estimate).toBe(16);
   const heardFile = vi.fn();
   const heardLog = vi.fn();
   const stop = file.textSize(heardFile);
@@ -559,8 +677,8 @@ test("a list of code's lines hears its rows' height change with the new height o
   expect(heardFile).not.toHaveBeenCalled();
   // Open: each area's own number, 20.8 and 18.6, unrounded.
   fonts.setLines("open");
-  expect(heardFile).toHaveBeenLastCalledWith(20.8 / 21);
-  expect(heardLog).toHaveBeenLastCalledWith(18.6 / 19);
+  expect(heardFile).toHaveBeenLastCalledWith(20.8 / 17);
+  expect(heardLog).toHaveBeenLastCalledWith(18.6 / 16);
   fonts.setSize("code", 125);
   expect(heardFile).toHaveBeenLastCalledWith(1.25);
   // A notch is one ratio in every area, rounded: 1.40 at 16.25 px is 22.75, 23 px.
@@ -574,8 +692,9 @@ test("a list of code's lines hears its rows' height change with the new height o
   stop();
   fonts.setLines("joined");
   expect(heardFile).toHaveBeenCalledTimes(1);
-  expect(heardLog).toHaveBeenLastCalledWith(Math.round(15 * 1.2202) / Math.round(15 * 1.4));
+  expect(heardLog).toHaveBeenLastCalledWith(Math.round(15 * 1.32) / Math.round(15 * 1.4));
 });
+
 test("main.ts loads the fonts before it mounts, so the first draw is in the kept faces and sizes", () => {
   const main = source("main.ts");
   const loaded = main.indexOf('import "./lib/tf/fonts.svelte";');
@@ -631,11 +750,11 @@ test("each role's knobs are kept as whole numbers, written on <html> off their d
   expect([...style.props.keys()].filter((key) => /^--(ls|wt|lh)-/.test(key))).toEqual([]);
 });
 
-test("code's line spacing is 1.60 until chosen, kept as joined, open or hundredths, and written as the line height drawn (#2516)", () => {
+test("code's line spacing is Joined until chosen, kept as open or hundredths, and written as the line height drawn", () => {
   const kept = storage();
   const style = rootStyle();
   const fonts = createFonts(() => kept, () => style);
-  expect(fonts.lines).toBe(160);
+  expect(fonts.lines).toBe("joined");
   expect(style.props.has("--code-lh")).toBe(false);
   expect(style.props.has("--code-lh-face")).toBe(false);
   fonts.setLines("open");
@@ -649,15 +768,11 @@ test("code's line spacing is 1.60 until chosen, kept as joined, open or hundredt
   expect(CODE_LINES).toEqual([110, 115, 120, 125, 130, 135, 140, 145, 150, 155, 160, 165, 170, 175, 180]);
   expect(createFonts(() => kept, () => rootStyle()).lines).toBe(145);
   fonts.setLines("joined");
-  expect(kept.items.get(LINES_KEY)).toBe("joined");
-  expect(style.props.get("--code-lh-face")).toBe("1.2202");
-  expect(createFonts(() => kept, () => rootStyle()).lines).toBe("joined");
-  fonts.setLines(160);
   expect(kept.items.has(LINES_KEY)).toBe(false);
   expect(style.props.has("--code-lh-face")).toBe(false);
-  // Anything else kept is the default.
+  // Anything else kept is Joined.
   kept.items.set(LINES_KEY, "tall");
-  expect(createFonts(() => kept, () => rootStyle()).lines).toBe(160);
+  expect(createFonts(() => kept, () => rootStyle()).lines).toBe("joined");
 });
 
 test("an installed code face is measured once as it is picked, and Joined is its own line from then on", () => {
@@ -685,24 +800,30 @@ test("an installed code face is measured once as it is picked, and Joined is its
   idle.forEach((go) => go());
   expect(again.faceLine).toBe(1.17);
   expect(JSON.parse(kept.items.get(MEASURE_KEY)!).line).toBe(1.2);
-  // Another role's choice measures nothing; the bundled face is Cascadia's line, and its measure is gone.
+  // Another role's choice measures nothing; the bundled face is Maple Mono's line, and its measure is gone.
   fonts.setFamily("ui", "Menlo");
   expect(measured).toEqual(["Menlo"]);
   fonts.setFamily("code", null);
-  expect(fonts.faceLine).toBe(1.2202);
-  expect(style.props.get("--code-lh-face")).toBe("1.2202");
+  expect(fonts.faceLine).toBe(1.32);
+  expect(style.props.has("--code-lh-face")).toBe(false);
   expect(kept.items.has(MEASURE_KEY)).toBe(false);
-  // A face that cannot be measured stands at Cascadia's line.
+  // A face that cannot be measured stands at Maple Mono's line.
   fonts.setFamily("code", "Iosevka");
-  expect(fonts.faceLine).toBe(1.2202);
+  expect(fonts.faceLine).toBe(1.32);
   // A measure kept for another family is not this one's.
   kept.items.set(fontKey("code"), "Fira Code");
-  expect(createFonts(() => kept, () => rootStyle(), () => null, () => null).faceLine).toBe(1.2202);
+  expect(createFonts(() => kept, () => rootStyle(), () => null, () => null).faceLine).toBe(1.32);
 });
 
 test("the ring is the tallest notch at which the drawn face's │ still joins, on this screen", () => {
   const fonts = createFonts(() => storage(), () => rootStyle());
-  // 2009.22's │ is 1.64 of the size: it joins up to 1.60, the default line (#2516).
+  // Maple Mono's │ is 1.52 of the size: 1.45 joins at 12, 13 and 14 px (17, 19 and 20 px rows); 1.50 makes 13 px a
+  // row of 20, past its 19.76.
+  expect(fonts.joinsUpTo).toBe(145);
+  // 2407.24's │ is 1.246 of the size: 1.20 joins at 12, 13 and 14 px; 1.25 leaves 12 px a row of 15.
+  fonts.setFamily("code", "Cascadia Mono");
+  expect(fonts.joinsUpTo).toBe(120);
+  fonts.setFamily("code", "Cascadia Code 2009.22");
   expect(fonts.joinsUpTo).toBe(160);
   // 2407.24's │ is 1.246 of the size: 1.20 joins at 12, 13 and 14 px; 1.25 leaves 12 px a row of 15.
   fonts.setFamily("code", "Cascadia Mono");
@@ -723,54 +844,57 @@ test("the device scale rounds code rows to its pixels, written on <html> off 1",
   const rows = vi.fn();
   fonts.onCodeRows(rows);
   expect(style.props.has("--dpr")).toBe(false);
-  // 12 px at 1.2202 is 14.64: 15 px at 1x, 18 device pixels (14.4 px) at 1.25.
-  expect(fonts.codeRow(12, 1.55)).toBe(15);
+  // 13 px at 1.32 is 17.16: 17 px at 1x, 21 device pixels (16.8 px) at 1.25.
+  expect(fonts.codeRow(13, 1.6)).toBe(17);
   now = 1.25;
   heard.forEach((go) => go());
   expect(style.props.get("--dpr")).toBe("1.25");
-  expect(fonts.codeRow(12, 1.55)).toBe(14.4);
+  expect(fonts.codeRow(13, 1.6)).toBe(16.8);
   expect(rows).toHaveBeenCalledExactlyOnceWith("scale");
 });
 
-test("the newer Cascadia is picked by name: its release is kept, it loads alone, and comments slant in it; 2009.22 stands them upright", async () => {
+test("the older Cascadia is picked by name: its release is kept, it loads alone, and comments stand upright in it", async () => {
   const kept = storage();
   const style = rootStyle();
   const loads: string[] = [];
   const fonts = createFonts(() => kept, () => style, (family) => (loads.push(family), Promise.resolve()));
-  expect(BUNDLED_CODE.map((face) => face.name)).toEqual(["Cascadia Mono", "Cascadia Code", "Cascadia Mono 2009.22", "Cascadia Code 2009.22"]);
+  expect(BUNDLED_CODE.map((face) => face.name)).toEqual(["Maple Mono", "Maple Mono Hinted", "Cascadia Mono", "Cascadia Code", "Cascadia Mono 2009.22", "Cascadia Code 2009.22"]);
   expect(familyName("Cascadia Mono 2009.22")).toBeNull();
   expect(familyName("knobas cascadia code 2009")).toBeNull();
-  expect(fonts.release).toBe("2009.22");
-  fonts.setFamily("code", "Cascadia Mono");
-  expect(fonts.release).toBe("2407.24");
+  fonts.setFamily("code", "Cascadia Mono 2009.22");
+  expect(fonts.codeSet).toBe("2009.22");
   expect(fonts.ligatures).toBe(false);
   expect(fonts.family("code")).toBeNull();
-  expect(fonts.bundled("code")).toBe("Cascadia Mono");
-  expect(loads).toEqual(["knobas Cascadia Mono"]);
-  expect(kept.items.get(RELEASE_KEY)).toBe("2407.24");
+  expect(fonts.bundled("code")).toBe("Cascadia Mono 2009.22");
+  expect(loads).toEqual(["knobas Cascadia Mono 2009"]);
+  expect(kept.items.get(SET_KEY)).toBe("2009.22");
   // Drawn once it has landed.
   expect(style.props.has("--mono-bundled")).toBe(false);
   await Promise.resolve();
-  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Mono"');
-  expect(style.props.get("--mono-synth")).toBe("auto");
+  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Mono 2009"');
+  expect(style.props.get("--mono-synth")).toBe("none");
   // The switch flips Mono and Code within the release.
   fonts.setLigatures(true);
   await Promise.resolve();
-  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Code"');
+  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Code 2009"');
   expect(style.props.has("--mono-ligatures")).toBe(false);
   // The next start draws it at once.
   const after = rootStyle();
   createFonts(() => kept, () => after);
-  expect(after.props.get("--mono-bundled")).toBe('"knobas Cascadia Code"');
-  expect(after.props.get("--mono-synth")).toBe("auto");
-  // 2009.22 is picked back by name: nothing kept, nothing written, comments upright (the sheet's own).
-  fonts.setFamily("code", "Cascadia Mono 2009.22");
-  await Promise.resolve();
-  expect(fonts.release).toBe("2009.22");
-  expect(kept.items.has(RELEASE_KEY)).toBe(false);
-  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Mono 2009"');
-  expect(style.props.has("--mono-synth")).toBe(false);
-  // An installed face chosen over it draws its own slant.
+  expect(after.props.get("--mono-bundled")).toBe('"knobas Cascadia Code 2009"');
+  expect(after.props.get("--mono-synth")).toBe("none");
+  // An installed face chosen over it draws its own slant; the current release and Maple are picked back by name.
   fonts.setFamily("code", "Menlo");
-  expect(style.props.get("--mono-synth")).toBe("auto");
+  expect(style.props.has("--mono-synth")).toBe(false);
+  fonts.setFamily("code", "Cascadia Mono");
+  await Promise.resolve();
+  expect(fonts.codeSet).toBe("2407.24");
+  expect(kept.items.get(SET_KEY)).toBe("2407.24");
+  expect(style.props.get("--mono-bundled")).toBe('"knobas Cascadia Mono"');
+  expect(style.props.has("--mono-synth")).toBe(false);
+  fonts.setFamily("code", "Maple Mono");
+  await Promise.resolve();
+  expect(fonts.codeSet).toBe("maple");
+  expect(kept.items.has(SET_KEY)).toBe(false);
+  expect(style.props.has("--mono-bundled")).toBe(false);
 });
