@@ -15,12 +15,18 @@ pipeline's run row with one more cell naming its pipeline, its number, and its f
 1. **Way in: a switch, an address.** *Pipelines / Recent* heads the rail; in *Recent* the same switch heads the filter
    bar where the rail stood. `recent` is a reserved word under `#/builds/`: every pipeline's id names its source
    (`tc:buildType:…`), so none can be it (`recent.test.ts`).
+   - *Superseded 2026-11-27 ([2026-11-27-one-builds-page.md](2026-11-27-one-builds-page.md), spec #2566):* there is no switch. Builds is one page with the rail at every
+     scope; `#/builds/recent` is its first row, *All pipelines*, and still the launcher's *Recent runs*.
 2. **Kept across restarts**, in the webview's `localStorage` (`knobas.builds.view`), written only by a press on the
    switch. A bare `#/builds` with *Recent* kept takes `#/builds/recent`; a link to a pipeline opens it and changes
    nothing; *Pipelines* goes to the last pipeline.
+   - *Superseded 2026-11-27 ([2026-11-27-one-builds-page.md](2026-11-27-one-builds-page.md)):* nothing is kept across restarts and `knobas.builds.view` is gone. A bare
+     `#/builds` draws the last place stood on this session, *All pipelines* the first time.
 3. **One run page.** A row opens `#/build/<pipeline>/<run>` as before, rail included. `Esc` and the crumb say *Back to
    Recent* and land on the same rows and scroll, the opened run's number focused (what *Recent* held is kept for the
    session).
+   - *Superseded 2026-11-27 ([2026-11-27-one-builds-page.md](2026-11-27-one-builds-page.md); #2559, "`Esc` is not Back"):* the run page keeps its rail, and `Esc` goes up to
+     the run's pipeline. `⌘[` and the top bar's *Builds* go back to the scope it was opened from.
 4. **The row** is a pipeline's run row (`TfRunRow.svelte`, now shared by both lists) with the number moved into a
    pipeline cell: the name in ink (never under 12 characters), `#number` (never cut), then the folders dim, cut at
    their start so the folder nearest the pipeline stays; with two or more CI sources listing runs, the source's name
@@ -48,6 +54,9 @@ pipeline's run row with one more cell naming its pipeline, its number, and its f
    source's own run is its unit (ADR-0047's rejection was of a read per configuration).
 8. ***Mark all as read*** at the bar's end: unfiltered, every failed run of every pipeline (the rail's act); narrowed,
    the failed runs listed, its tip saying how many are unread.
+   - *Superseded 2026-11-27 ([2026-11-27-one-builds-page.md](2026-11-27-one-builds-page.md), #2575):* the one *Mark all as read*, the bar's last control at every scope,
+     marks what the table lists: everything, a folder's pipelines, a pipeline, or with a filter on the runs listed
+     that are in any of the five bubbles.
 9. **Keys and menu.** Up and Down step the runs by their numbers, Enter opens one, `m` marks a failure read or
    unread. A run's right-click menu offers *Open pipeline* (everywhere a run is right-clicked). The shell's section
    memory keeps `#/builds/recent` as a place of Builds.
