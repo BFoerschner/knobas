@@ -56,7 +56,7 @@ real_home=$(cd "$HOME" && pwd -P)
 [ "$home" != "$real_home" ] || die "<home> is your own HOME: give a scratch directory"
 case "$home/" in "$real_home/Library/Application Support/"*) die "<home> is inside your own profile" ;; esac
 
-pg=$HOME/.theseus/postgresql/18.6.0/bin
+pg=$HOME/.theseus/postgresql/18.6.1/bin
 [ -x "$pg/pg_ctl" ] || die "no PostgreSQL 18.6 at $pg: start any knobas once, which installs it"
 for f in seed-state.json seed-state-forgejo.json kuma-api-key; do
     [ -r "$here/$f" ] || die "no testenv/$f in this checkout: copy it from the root checkout (CLAUDE.md, Showing Björn the app)"

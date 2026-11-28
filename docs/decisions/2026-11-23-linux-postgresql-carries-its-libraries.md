@@ -135,6 +135,86 @@ its AppImage reaches Ready on 26.04.
 
 ## Left for later
 
-- **macOS and Windows are on 18.6.0** until their 18.6.1 builds have been through a Windows pass (#2511).
+- ~~**macOS and Windows are on 18.6.0** until their 18.6.1 builds have been through a Windows pass (#2511).~~ Done:
+  see *Every platform on 18.6.1* below.
 - **The AppImage leaves fribidi to the host.** On a bare 26.04 it stops on a missing `libfribidi.so.0`. Every GTK
   desktop has it, so nothing is needed there.
+
+## Every platform on 18.6.1 (2026-11-28, #2511)
+
+The split ended. `PG_VERSION_REQ` is `=18.6.1` everywhere, and `archives.sha256` pins 18.6.1 for all three targets. Each
+hash matches theseus's asset digest and its published `.sha256`. Björn accepted the size growth on macOS, and the
+Windows checks moved to #2631, the ticket for everything only a Windows machine can witness.
+
+| archive | 18.6.0 | 18.6.1 | unpacked, 18.6.0 → 18.6.1 |
+|---|---|---|---|
+| macOS arm64 | 13.1 MB | 88.8 MB | 42 → 263 MB |
+| Windows x64 | 54.1 MB | 48.7 MB | 164 → 125 MB |
+| Linux x64 | 12.1 MB | 40.5 MB | 38 → 116 MB |
+
+The `.dmg` went from 63.0 MB (v3.3.0-rc1) to 139.1 MB. 118 MB of the Mac unpack is `libLLVM.dylib` for the JIT. A
+trimmed archive is still not taken (`2026-11-14-knobas-ships-its-postgresql.md`, *Not taken: a trimmed archive*).
+
+**What changed in the archives:**
+- **macOS:** the build now carries Homebrew's libraries (ICU 78, OpenSSL 3, libxml2 2.15, zstd, lz4, readline, a
+  Python 3.13) in its `lib/` and loads them through `@loader_path`. From the host it needs only `/usr/lib` and
+  `/System`. Like Linux, it stores 257 time zones as hard links, `UTC` among them, so `keep_hard_links` now matters on
+  the Mac too. It was already registered on every platform.
+- **Windows:** the new build is compiled with MSVC and vcpkg, not repackaged from EDB. The programs keep their names
+  and places (`bin/postgres.exe`, `pg_ctl.exe`, `pg_dump.exe`, `pg_restore.exe`), and the DLLs sit beside them in
+  `bin/`. `share/timezone/UTC` is a plain file, and the archive has no hard links. StackBuilder, wxWidgets and EDB's
+  licence files are gone; the licence texts are `COPYRIGHT`, `LICENSE` and `dependency-notices/`. No knobas code named
+  anything that changed.
+
+**`scripts/check-postgres-starts.sh` runs on macOS too.** It fails unless every Mach-O load command names a library
+relative to the archive or one in `/usr/lib` or `/System`, and then runs initdb, a start, an XML query, pg_dump and a
+stop. `check-bundled-postgres.sh` runs it on the archive in the `.app`. On 18.6.1 it passes in about 7 s. On 18.6.0's
+Mac archive it fails: three pgxs test tools load `libpq` from theseus's build folder. A copy of 18.6.1 with
+`bin/postgres` repointed at `/opt/homebrew` fails too.
+
+**Measured on the Mac (M2 Pro, macOS 27.0.1),** with a release `.dmg` built from the branch. The image was quarantined
+the way a download is, and the `.app` copied out of it with quarantine on every file. Each start ran on a scratch
+HOME, with a dead proxy (so nothing could download) and `KNOBAS_UPDATE=off`:
+
+| | launch to Ready | unpack | initdb |
+|---|---|---|---|
+| first start, long scratch HOME | 3.39 s | 2.06 s | 0.49 s |
+| first start, short HOME | 3.12 s | 1.96 s | 0.45 s |
+| second start, same profile | 0.27 s | none | none |
+
+- The unpack went from 0.27 s (2026-11-14, 44 MB) to about 2 s (263 MB), once per machine. A first start now takes
+  about 3.3 s where it took 1.3 s.
+- Nothing knobas unpacked carries `com.apple.quarantine`. `UTC` arrived hard-linked.
+- On the short HOME the server made its socket in the data folder. With `KNOBAS_DB_LINK=socket` the app connected
+  over it (`route=unix …`). The long scratch path (175 bytes) fell back to TCP alone, as designed.
+- The nightly backup 30 s after Ready wrote its archive with the unpacked `pg_dump`. `knobas_db::backup::restore` put
+  that archive into a fresh 18.6.1 database, and its rows came back. `cargo test -p knobas-db` passed all 227 tests on
+  18.6.1.
+- A machine that ran 18.6.0 unpacks 18.6.1 beside it on its first start after the update, and the data directory
+  carries over, as on Linux (both are PostgreSQL 18.6).
+
+## The Mac's JIT is left out of the unpack (merge-manager, PR #2632)
+
+Of theseus's 18.6.1 builds, only the Mac's carries LLVM for PostgreSQL's JIT: `lib/libLLVM.dylib` (118 MB), the
+provider `lib/llvmjit.dylib`, and the `lib/bitcode/` it inlines from. Linux, Windows and the Mac's 18.6.0 carry none of
+it. With LLVM unpacked, PostgreSQL 18's defaults (`jit=on`, provider `llvmjit`) switch JIT on for Mac users for the
+first time. knobas sets no server-wide `jit`, and its one search statement that sets it turns it off.
+
+knobas now unpacks theseus's archive with its own extractor (`knobas_db::install::register_extractor`, which replaces
+`keep_hard_links`), and that extractor leaves those three names in `lib/` out. The archive is still upstream's bytes
+under the pinned hash, so this is not the trimmed archive `2026-11-14-knobas-ships-its-postgresql.md` rules out. The
+download path goes through the same extractor, so the test runs see the same tree. The extractor unpacks in one pass,
+lays hard links as it meets them, refuses a path or symlink target that would leave the install, and renames a scratch
+directory into place.
+
+- **Without the provider,** the server starts and says nothing. `pg_jit_available()` is false, and a statement with
+  `jit=on` and `jit_above_cost=0` runs without JIT. initdb, `TimeZone=UTC` (hard-linked), and `pg_dump` all worked on
+  the unpacked tree.
+- **Measured on the Mac (M2 Pro), release build of `install::unpack` on the real archive, three runs each:** 1.97 to
+  2.03 s and 260 MB before, 1.20 to 1.49 s and 115 MB after. A first start saves about 0.7 s.
+- A machine that already unpacked the full 18.6.1 keeps its copy, LLVM included, until the next version.
+
+`psql` stays in. knobas never runs it, but `testenv/scale-sync.sh` and `scale-db-restore.sh` run the installed one, and
+leaving it out would save about 1 MB. Skipping it would not change the readline licence question either, because the
+`.dmg` ships the archive whole. That question is Björn's: the Mac and Linux archives carry GNU readline 8 (GPLv3) for
+`psql`, under `dependency-notices/`.

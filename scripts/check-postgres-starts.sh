@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fail unless the Linux PostgreSQL archive knobas carries starts on this
-# machine with nothing but glibc from the host
+# Fail unless the PostgreSQL archive knobas carries starts on this machine
+# with nothing but the operating system's own libraries from the host: glibc
+# on Linux, `/usr/lib` and `/System` on macOS
 # (docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md).
 #
 # theseus's 18.6.0 Linux build linked the host's libxml2.so.2, which Ubuntu
@@ -12,19 +13,29 @@
 #   1. Every shared library a program or library in the archive needs is in
 #      the archive's own `lib/`, or is part of glibc itself. That holds on any
 #      host, so it fails on a runner that happens to have the library too.
+#      On macOS: every library is named relative to the archive (`@rpath`,
+#      `@loader_path`, `@executable_path`) or lives in `/usr/lib` or
+#      `/System`. theseus's 18.6.1 Mac build copies Homebrew's libraries in;
+#      one left pointing at `/opt/homebrew` would start on its build machine
+#      and on no user's Mac.
 #   2. The server starts: initdb, a start, a query that goes through libxml2,
 #      pg_dump (what the nightly backup runs), and a stop.
 #
-# `light.yml` runs it on the pinned archive at every push, and
-# `scripts/check-bundled-postgres.sh` on the copy inside each Linux bundle
-# `release.yml` makes. Run it as a user other than root (initdb refuses root).
+# `light.yml` runs it on the pinned Linux archive at every push, and
+# `scripts/check-bundled-postgres.sh` on the copy inside each Linux and macOS
+# bundle `release.yml` makes. Run it as a user other than root (initdb refuses
+# root).
 #
 # Usage: scripts/check-postgres-starts.sh <postgresql-*.tar.gz>
 set -euo pipefail
 
 archive=${1:?usage: check-postgres-starts.sh <postgresql-*.tar.gz>}
 [ -f "$archive" ] || { echo "error: no archive at $archive" >&2; exit 2; }
-[ "$(uname -s)" = Linux ] || { echo "error: the Linux archive is checked on Linux" >&2; exit 2; }
+os=$(uname -s)
+case "$os" in
+  Linux | Darwin) ;;
+  *) echo "error: no check for $os here; the Linux archive is checked on Linux, the Mac's on macOS" >&2; exit 2 ;;
+esac
 
 # glibc's own libraries: every Linux knobas runs on has them, and an archive
 # that carried them would be wrong. Anything else must come with the archive.
@@ -47,22 +58,42 @@ tar -xzf "$archive" -C "$pg" --strip-components=1
 
 # 1. What the archive's binaries need, against what it carries.
 missing=0
-while IFS= read -r -d '' file; do
-  # Not an ELF file (a script, a header, data): nothing to load.
-  needed=$(readelf -d "$file" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p') || continue
-  for lib in $needed; do
-    case "$host_ok" in *" $lib "*) continue ;; esac
-    if [ ! -e "$pg/lib/$lib" ]; then
-      echo "FAIL ${file#"$pg"/} needs $lib, which the archive does not carry and glibc does not provide"
+if [ "$os" = Linux ]; then
+  while IFS= read -r -d '' file; do
+    # Not an ELF file (a script, a header, data): nothing to load.
+    needed=$(readelf -d "$file" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p') || continue
+    for lib in $needed; do
+      case "$host_ok" in *" $lib "*) continue ;; esac
+      if [ ! -e "$pg/lib/$lib" ]; then
+        echo "FAIL ${file#"$pg"/} needs $lib, which the archive does not carry and glibc does not provide"
+        missing=$((missing + 1))
+      fi
+    done
+  done < <(find "$pg/bin" "$pg/lib" -type f -print0)
+  from_host="glibc"
+else
+  while IFS= read -r -d '' file; do
+    # The libraries its load commands name (`otool -L` would add a
+    # library's own install name, which loads nothing). Not Mach-O: otool
+    # fails, and there is nothing to load.
+    needed=$(otool -l "$file" 2>/dev/null | awk '
+      $1 == "cmd" { load = ($2 ~ /^LC_(LOAD|LOAD_WEAK|REEXPORT|LAZY_LOAD|LOAD_UPWARD)_DYLIB$/) }
+      $1 == "name" && load { print $2; load = 0 }') || continue
+    for lib in $needed; do
+      case "$lib" in
+        @rpath/* | @loader_path/* | @executable_path/* | /usr/lib/* | /System/*) continue ;;
+      esac
+      echo "FAIL ${file#"$pg"/} needs $lib, which is neither in the archive nor part of macOS"
       missing=$((missing + 1))
-    fi
-  done
-done < <(find "$pg/bin" "$pg/lib" -type f -print0)
+    done
+  done < <(find "$pg/bin" "$pg/lib" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0)
+  from_host="macOS"
+fi
 if [ "$missing" -ne 0 ]; then
-  echo "error: $(basename "$archive") leans on $missing host libraries a fresh Ubuntu or Fedora may not have" >&2
+  echo "error: $(basename "$archive") leans on $missing host libraries a fresh $os machine may not have" >&2
   exit 1
 fi
-echo "ok   every library the archive's programs need is in its lib/ or in glibc"
+echo "ok   every library the archive's programs need is in it or in $from_host"
 
 # 2. A server from it, the way the app runs one: a data directory of its own,
 # a socket in the scratch folder and no TCP.

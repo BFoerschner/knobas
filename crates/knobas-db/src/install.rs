@@ -18,15 +18,15 @@ use std::path::{Path, PathBuf};
 
 use crate::embedded::{DbError, PG_VERSION_REQ, installation_dir};
 
-/// The pinned PostgreSQL version alone, `18.6.0`: [`PG_VERSION_REQ`] is a
-/// semver requirement (`=18.6.0`), and a directory or a file is named after
+/// The pinned PostgreSQL version alone, `18.6.1`: [`PG_VERSION_REQ`] is a
+/// semver requirement (`=18.6.1`), and a directory or a file is named after
 /// the version.
 #[must_use]
 pub fn pinned_version() -> &'static str {
     PG_VERSION_REQ.trim_start_matches(['=', '^', '~', ' '])
 }
 
-/// File name of the archive a release build carries, `postgresql-18.6.0.tar.gz`.
+/// File name of the archive a release build carries, `postgresql-18.6.1.tar.gz`.
 ///
 /// The version is in the name, so a build whose pin moved never unpacks an
 /// archive staged for the version before: it does not find one.
@@ -35,7 +35,7 @@ pub fn archive_name() -> String {
     format!("postgresql-{}.tar.gz", pinned_version())
 }
 
-/// Where the pinned version is installed: `~/.theseus/postgresql/18.6.0`.
+/// Where the pinned version is installed: `~/.theseus/postgresql/18.6.1`.
 fn version_dir() -> PathBuf {
     installation_dir().join(pinned_version())
 }
@@ -67,101 +67,181 @@ pub async fn install_from(archive: &Path) -> Result<bool, DbError> {
     unpack(archive, &version_dir()).await
 }
 
-/// Make every unpack of a theseus archive keep the archive's hard links,
-/// whether it is [`install_from`]'s or the download `EmbeddedDb::start` falls
-/// back to. Called before either can run; registering twice is harmless, and
-/// this registers once.
+/// Make every unpack of a theseus archive go through [`extract`], whether it
+/// is [`install_from`]'s or the download `EmbeddedDb::start` falls back to.
+/// Called before either can run; registering twice is harmless, and this
+/// registers once.
 ///
-/// `postgresql_archive` 0.21's extractor writes files, directories and
-/// symlinks, and skips hard links. theseus's 18.6.1 Linux build, which knobas
-/// runs there (`PG_VERSION_REQ`), stores 257 of its time zones as hard links,
-/// `UTC` among them, so without this the server refuses knobas's
-/// `TimeZone=UTC` ("invalid value for parameter"). 0.22 keeps them, and also
-/// rewrites the command builders knobas's start depends on (the `-F` before
-/// `-c fsync=on`, see `Cargo.toml`), so it waits for its own change.
-pub(crate) fn keep_hard_links() {
+/// `postgresql_archive` 0.21's own extractor writes files, directories and
+/// symlinks, and skips hard links. theseus's 18.6.1 builds for Linux and macOS
+/// (`PG_VERSION_REQ`) each store 257 of their time zones as hard links,
+/// `UTC` among them, so with it the server refuses knobas's `TimeZone=UTC`
+/// ("invalid value for parameter"). 0.22 keeps them, and also rewrites the
+/// command builders knobas's start depends on (the `-F` before
+/// `-c fsync=on`, see `Cargo.toml`), so it waits for its own change. Nor can
+/// it leave anything out, and knobas leaves out [`LEFT_OUT`].
+pub(crate) fn register_extractor() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // Newer registrations are tried first, so this one wins for theseus's
         // URL. The registry's lock is only poisoned by a panic inside it.
         let registered = postgresql_archive::extractor::registry::register(
             |url| Ok(url.starts_with(postgresql_archive::configuration::theseus::URL)),
-            extract_keeping_hard_links,
+            extract,
         );
         if let Err(error) = registered {
-            tracing::warn!(%error, "could not register the extractor that keeps hard links");
+            tracing::warn!(%error, "could not register knobas's extractor");
         }
     });
 }
 
-/// The crate's own theseus extractor, then the archive's hard links laid next
-/// to it.
-/// It has the registry's `ExtractFn` shape, `&Vec<u8>` and all.
-fn extract_keeping_hard_links(
+/// What an unpack leaves out: the LLVM that PostgreSQL's JIT loads, which of
+/// theseus's 18.6.1 builds only the Mac's carries (`lib/libLLVM.dylib`,
+/// 118 MB, its provider `lib/llvmjit.dylib`, and the `lib/bitcode/` it
+/// inlines from). Without the provider PostgreSQL plans and runs every query
+/// without JIT and says nothing, as the Linux and Windows builds and the
+/// Mac's 18.6.0 always have, and knobas sets no `jit`. The Mac's unpack is
+/// 115 MB rather than 260, and 1.2 s rather than 2.0. The archive itself is
+/// upstream's bytes under the pinned hash, as before
+/// (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
+const LEFT_OUT: [&str; 3] = ["libLLVM", "llvmjit", "bitcode"];
+
+/// Whether the install-relative `path` is one of [`LEFT_OUT`]: a name in
+/// `lib/` that starts with one of them, or anything under such a directory.
+fn left_out(path: &Path) -> bool {
+    let mut parts = path.iter();
+    parts.next() == Some(std::ffi::OsStr::new("lib"))
+        && parts
+            .next()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| LEFT_OUT.iter().any(|out| name.starts_with(out)))
+}
+
+/// `top/a/b` as `a/b`, or `None` for anything that is not plain names: the
+/// archive's own top-level directory is not part of the install, and a name
+/// that would leave it is not unpacked.
+fn inside(path: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    parts.next()?;
+    let rest: PathBuf = parts
+        .map(|part| match part {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!rest.as_os_str().is_empty()).then_some(rest)
+}
+
+/// The theseus `.tar.gz` `bytes` unpacked into the directory `directories`
+/// names for `.`, less [`LEFT_OUT`], with the registry's `ExtractFn` shape,
+/// `&Vec<u8>` and all. It is unpacked into a scratch directory beside that
+/// one and renamed into place, so an unpack cut short leaves no version
+/// directory. An install already there, or one another process renames into
+/// place first, is left as it is and nothing is answered.
+// The registry's `ExtractFn` takes `&Vec<u8>`; a slice would not register.
+#[allow(clippy::ptr_arg)]
+fn extract(
     bytes: &Vec<u8>,
     directories: &postgresql_archive::extractor::ExtractDirectories,
 ) -> postgresql_archive::Result<Vec<PathBuf>> {
-    let mut files = postgresql_archive::configuration::theseus::extract(bytes, directories)?;
-    // The directory the theseus extractor renamed the unpack to.
     let into = directories.get_path(".")?;
-    files.extend(link_hard_links(bytes, &into)?);
-    Ok(files)
+    let parent = into.parent().ok_or_else(|| {
+        postgresql_archive::Error::Unexpected(format!("{} has no parent", into.display()))
+    })?;
+    std::fs::create_dir_all(parent)?;
+    if into.exists() {
+        return Ok(Vec::new());
+    }
+    let scratch = tempfile::tempdir_in(parent)?;
+    let written = unpack_entries(bytes, scratch.path())?;
+    match std::fs::rename(scratch.path(), &into) {
+        Ok(()) => {
+            // Renamed away: nothing is left for its drop to remove.
+            let _ = scratch.keep();
+            Ok(written.into_iter().map(|path| into.join(path)).collect())
+        }
+        Err(_) if into.exists() => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
 }
 
-/// Lay each hard link in the `.tar.gz` `bytes` into `into`, which holds the
-/// archive already unpacked without them: a link to the file it names, or a
-/// copy where the filesystem has no hard links. The top-level directory is
-/// stripped as the extractor strips it. A link that is there already, whose
-/// file is not, or whose path leaves `into` is passed over.
-fn link_hard_links(bytes: &[u8], into: &Path) -> std::io::Result<Vec<PathBuf>> {
-    /// `top/a/b` as `a/b`, or `None` for anything that is not plain names.
-    fn inside(path: &Path) -> Option<PathBuf> {
-        let mut parts = path.components();
-        parts.next()?;
-        let rest: PathBuf = parts
-            .map(|part| match part {
-                std::path::Component::Normal(name) => Some(name),
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
-        (!rest.as_os_str().is_empty()).then_some(rest)
-    }
-
-    let mut made = Vec::new();
+/// Each entry of the `.tar.gz` `bytes` that is plain names under its
+/// top-level directory and not [`LEFT_OUT`], written into `into` with that
+/// directory stripped: directories; files with their permissions; symlinks
+/// whose target is plain names, so it stays inside (on Unix, as upstream's
+/// extractor; theseus's Windows archive has none); and hard links to a file
+/// already written, or a copy where the filesystem has no hard links. Answers
+/// the paths written, relative to `into`.
+fn unpack_entries(bytes: &[u8], into: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut written = Vec::new();
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
     for entry in archive.entries()? {
-        let entry = entry?;
-        if entry.header().entry_type() != tar::EntryType::Link {
-            continue;
-        }
-        let Some(link) = inside(&entry.path()?) else {
+        let mut entry = entry?;
+        let Some(path) = inside(&entry.path()?) else {
             continue;
         };
-        let Some(original) = entry.link_name()?.and_then(|name| inside(&name)) else {
-            continue;
-        };
-        let (link, original) = (into.join(link), into.join(original));
-        if link.symlink_metadata().is_ok() || !original.is_file() {
+        if left_out(&path) {
             continue;
         }
-        if let Some(parent) = link.parent() {
+        let to = into.join(&path);
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            std::fs::create_dir_all(&to)?;
+            continue;
+        }
+        if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if std::fs::hard_link(&original, &link).is_err() {
-            std::fs::copy(&original, &link)?;
+        if kind.is_file() {
+            #[cfg(unix)]
+            let mode = entry.header().mode()? & 0o777;
+            let mut file = std::fs::File::create(&to)?;
+            std::io::copy(&mut entry, &mut file)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+        } else if kind.is_symlink() {
+            let Some(target) = entry.link_name()? else {
+                continue;
+            };
+            let plain = target
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+            if !plain {
+                continue;
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &to)?;
+            #[cfg(not(unix))]
+            continue;
+        } else if kind.is_hard_link() {
+            let Some(original) = entry.link_name()?.and_then(|name| inside(&name)) else {
+                continue;
+            };
+            let original = into.join(original);
+            if !original.is_file() {
+                continue;
+            }
+            if std::fs::hard_link(&original, &to).is_err() {
+                std::fs::copy(&original, &to)?;
+            }
+        } else {
+            continue;
         }
-        made.push(link);
+        written.push(path);
     }
-    Ok(made)
+    Ok(written)
 }
 
 /// [`install_from`], into `version_dir`.
 async fn unpack(archive: &Path, version_dir: &Path) -> Result<bool, DbError> {
-    keep_hard_links();
+    register_extractor();
     let started = std::time::Instant::now();
     let (from, into) = (archive.to_path_buf(), version_dir.to_path_buf());
     // The extractor is synchronous under its `async fn`: it inflates and
-    // writes every file before it answers, 156 MB on Windows. So the whole of
+    // writes every file before it answers, 125 MB on Windows. So the whole of
     // it runs on a blocking thread, which drives the future itself.
     let runtime = tokio::runtime::Handle::current();
     let unpacked = tokio::task::spawn_blocking(move || {
@@ -253,13 +333,8 @@ mod tests {
 
     #[test]
     fn the_archive_is_named_after_the_pinned_version() {
-        // theseus's 18.6.1 carries its libraries on Linux; macOS and Windows
-        // are still on 18.6.0 (`PG_VERSION_REQ`).
-        let want = if cfg!(target_os = "linux") {
-            "18.6.1"
-        } else {
-            "18.6.0"
-        };
+        // Every platform runs theseus's 18.6.1 (`PG_VERSION_REQ`).
+        let want = "18.6.1";
         assert_eq!(pinned_version(), want);
         assert_eq!(archive_name(), format!("postgresql-{want}.tar.gz"));
         assert!(version_dir().ends_with(format!("postgresql/{want}")));
@@ -313,6 +388,85 @@ mod tests {
         );
         assert!(!zones.join("away").exists());
         assert!(!dir.path().join("outside").exists());
+    }
+
+    /// The JIT's LLVM, which theseus's Mac build carries and knobas never
+    /// loads, is not unpacked; what sits beside it in `lib/` is, a symlink
+    /// to a name beside it included. A symlink whose target leaves the
+    /// install is not made.
+    #[tokio::test]
+    async fn the_jit_is_left_out_of_the_unpack() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = archive_of(dir.path(), |tar| {
+            for directory in [
+                "top/",
+                "top/lib/",
+                "top/lib/bitcode/",
+                "top/lib/bitcode/postgres/",
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_size(0);
+                header.set_mode(0o755);
+                header.set_cksum();
+                tar.append_data(&mut header, directory, std::io::empty())
+                    .unwrap();
+            }
+            for file in [
+                "top/lib/libLLVM.dylib",
+                "top/lib/llvmjit.dylib",
+                "top/lib/llvmjit_types.bc",
+                "top/lib/bitcode/postgres.index.bc",
+                "top/lib/bitcode/postgres/main.bc",
+                "top/lib/libpq.5.dylib",
+                "top/lib/llvm-notes.txt",
+                "top/share/bitcode",
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(4);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, file, &b"body"[..]).unwrap();
+            }
+            for (link, to) in [
+                ("top/lib/libpq.dylib", "libpq.5.dylib"),
+                ("top/lib/away", "../../outside"),
+                ("top/lib/rooted", "/etc"),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_mode(0o777);
+                tar.append_link(&mut header, link, to).unwrap();
+            }
+        });
+        let into = dir.path().join("install").join(pinned_version());
+
+        assert!(unpack(&archive, &into).await.unwrap());
+
+        let lib = into.join("lib");
+        for gone in [
+            "libLLVM.dylib",
+            "llvmjit.dylib",
+            "llvmjit_types.bc",
+            "bitcode",
+        ] {
+            assert!(!lib.join(gone).exists(), "lib/{gone} was unpacked");
+        }
+        assert_eq!(std::fs::read(lib.join("libpq.5.dylib")).unwrap(), b"body");
+        assert_eq!(std::fs::read(lib.join("llvm-notes.txt")).unwrap(), b"body");
+        assert_eq!(
+            std::fs::read(into.join("share").join("bitcode")).unwrap(),
+            b"body"
+        );
+        #[cfg(unix)]
+        assert_eq!(std::fs::read(lib.join("libpq.dylib")).unwrap(), b"body");
+        for refused in ["away", "rooted"] {
+            assert!(
+                lib.join(refused).symlink_metadata().is_err(),
+                "lib/{refused} was made"
+            );
+        }
     }
 
     /// The archive's own top-level directory is not part of the install, and

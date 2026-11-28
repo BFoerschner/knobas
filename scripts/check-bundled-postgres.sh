@@ -9,7 +9,10 @@
 #
 # Each bundle is opened with its own format's tool and the file inside is
 # hashed against `crates/knobas-app/postgresql/archives.sha256`:
-#   macOS  the `.app`, and the `.app` inside the mounted `.dmg`
+#   macOS  the `.app`, and the `.app` inside the mounted `.dmg`; the `.app`'s
+#          copy must also start with nothing from the host but macOS's own
+#          libraries (`scripts/check-postgres-starts.sh`: theseus's 18.6.1
+#          copies Homebrew's libraries into its Mac build)
 #   Linux  the `.deb` (dpkg-deb), the `.rpm` (rpm2cpio) and the `.AppImage`
 #          (its own `--appimage-extract`); a package's copy must also be
 #          readable by every user, since root owns it once installed, and
@@ -115,7 +118,8 @@ no_openssl() {
   fi
 }
 # starts <bundle> <the archive taken out of it>: the PostgreSQL in it starts
-# on this machine with only glibc from the host. Run once the hash matched.
+# on this machine with only the OS's own libraries from the host. Run once the
+# hash matched.
 starts() {
   checked=$((checked + 1))
   if "$root/scripts/check-postgres-starts.sh" "$2"; then
@@ -130,7 +134,8 @@ shopt -s nullglob
 case "$target" in
   aarch64-apple-darwin)
     for app in "$bundles"/macos/*.app; do
-      verdict "$app" "$(of_file "$app/Contents/Resources/postgresql/$name")" || true
+      carried="$app/Contents/Resources/postgresql/$name"
+      if verdict "$app" "$(of_file "$carried")"; then starts "$app" "$carried"; fi
     done
     for dmg in "$bundles"/dmg/*.dmg; do
       mounted="$scratch/dmg"

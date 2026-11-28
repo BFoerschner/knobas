@@ -39,7 +39,7 @@ root=$(cd "$root" && pwd)
 [ -e "$root/.theseus" ] || ln -s "$HOME/.theseus" "$root/.theseus"
 data="$root/Library/Application Support/dev.knobas.desktop"
 db="$data/demo/db"
-pg=$HOME/.theseus/postgresql/18.6.0/bin
+pg=$HOME/.theseus/postgresql/18.6.1/bin
 [ -x "$pg/psql" ] || die "no $pg/psql: run the app once so postgresql_embedded installs it"
 
 say "building target/debug/knobas-app"
