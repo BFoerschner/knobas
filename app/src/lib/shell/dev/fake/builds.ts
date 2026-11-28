@@ -47,7 +47,7 @@ import { fakeRoleScope } from "./corpus";
 import { payoutBranchPulls } from "./views/repos";
 import { keyOf } from "../../../time/format";
 import { recentOrder } from "../../../tf/builds/recent";
-import { failedRun, noCounts, plusCounts, railOf, runBubble } from "../../../tf/builds/builds";
+import { failedRun, markableRun, noCounts, plusCounts, railOf, runBubble } from "../../../tf/builds/builds";
 import { dayKey } from "../../../time/day";
 
 /** The role `pipelines` is read for, as `knobas_source::role::CI` spells it. */
@@ -222,7 +222,6 @@ function fakeBuildsInFront(front: boolean): boolean {
   return true;
 }
 
-/** Whether a fixture run is a finished failure, the only kind that can be unread. */
 /**
  * prototype-6's `realCfg[...].job`: the configurations each job's pull
  * requests are checked by (#850), and the job's branches, from its `code`.
@@ -1025,7 +1024,7 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
       const every = [...all.values()].flat().concat(bulk.flatMap((p) => p.recent));
       const runsOf = (id: string) => [...(all.get(configOf(id)) ?? []), ...(bulkById.get(id)?.recent ?? [])];
       const inScope = scope.everything === true ? every : (scope.pipelines ?? []).flatMap(runsOf);
-      const scoped = inScope.filter((run) => failedRun(run) || (run.started !== null && run.finished === null));
+      const scoped = inScope.filter(markableRun);
       const known = new Map(every.map((run) => [run.entity_id, run]));
       const wrote: RunMarks = { read: [], while_running: [] };
       const named = (scope.runs ?? []).map((id) => known.get(id) ?? { entity_id: id, finished: "", started: null });

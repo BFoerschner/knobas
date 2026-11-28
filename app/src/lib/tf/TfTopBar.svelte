@@ -74,7 +74,6 @@
     return { n, err: section === "monitors" };
   }
 
-
   const bubble = $derived(buildsBubble(badges.builds));
   /** The counts in words, most critical first: the hidden text and the title. */
   const bubbleWords = $derived(bubble === null ? "" : bubble.parts.map((part) => `${part.n} ${part.word}`).join(", "));
