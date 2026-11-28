@@ -1,0 +1,16 @@
+# The PostgreSQL archive each release installer carries, one per target
+# `release.yml` builds: `<sha256>  <name>.tar`, the SHA-256 of the tar inside
+# the `.tar.gz` that `scripts/repack-postgres.py` makes from the archive
+# `archives.sha256` pins, less every path `crates/knobas-db/left-out.txt`
+# names (no GPL or GNU file, and not the Mac's JIT). The tar, not the gzip:
+# zlib's output may differ between builds of it, the tar's bytes can't.
+# `scripts/fetch-postgres.sh` refuses a repack that doesn't match, and
+# `scripts/check-bundled-postgres.sh` (`.ps1` on Windows) each installer's
+# copy. Anyone can rebuild an archive from upstream's and the list and get
+# these hashes (docs/decisions/2026-11-14-knobas-ships-its-postgresql.md,
+# *No GPL or GNU file*). A change to `left-out.txt` or to `archives.sha256`
+# changes them: run `scripts/fetch-postgres.sh <target>`, which prints the new
+# hash, and pin it here.
+56a6595156f9d984be344a2ad37f0709f905967a7700c3cb359dd0a98437e901  postgresql-18.6.1-aarch64-apple-darwin.tar
+d86d1edc42c4e94f5cda473819d5a0fdb1ed5952240bb99e110ba8f4f08c21f3  postgresql-18.6.1-x86_64-pc-windows-msvc.tar
+3aac561323dfeb741623e750191b048e16dfc8e307177cce9966468f922defd6  postgresql-18.6.1-x86_64-unknown-linux-gnu.tar

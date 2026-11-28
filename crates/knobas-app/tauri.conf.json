@@ -46,6 +46,18 @@
       "postgresql/": "postgresql/",
       "decompiler/": "decompiler/"
     },
+    "linux": {
+      "deb": {
+        "depends": ["libkeyutils1", "libstdc++6", "libgcc-s1"]
+      },
+      "rpm": {
+        "depends": [
+          "libkeyutils.so.1()(64bit)",
+          "libstdc++.so.6()(64bit)",
+          "libgcc_s.so.1()(64bit)"
+        ]
+      }
+    },
     "windows": {
       "wix": {
         "version": "3.3.1"

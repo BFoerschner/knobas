@@ -9,7 +9,8 @@
 # <root> is a scratch HOME: the profile lands in
 # <root>/Library/Application Support/dev.knobas.desktop/demo (database in db/),
 # the app's log in <root>/Library/Logs/dev.knobas.desktop. The PostgreSQL
-# binaries are the machine's (~/.theseus, linked in). Run it again with the
+# binaries are the machine's (~/.theseus, linked in); the psql that reads the
+# results is too (`testenv/psql.sh`: knobas carries none). Run it again with the
 # next JVM product up: the sources are updated in place, and the run waits for
 # a finished sync of each <source id> (default: every source the product list
 # added) that started after the app did, then prints per source how long it
@@ -40,7 +41,7 @@ root=$(cd "$root" && pwd)
 data="$root/Library/Application Support/dev.knobas.desktop"
 db="$data/demo/db"
 pg=$HOME/.theseus/postgresql/18.6.1/bin
-[ -x "$pg/psql" ] || die "no $pg/psql: run the app once so postgresql_embedded installs it"
+[ -x "$pg/pg_ctl" ] || die "no $pg/pg_ctl: run the app once so it installs PostgreSQL"
 
 say "building target/debug/knobas-app"
 env -C "$repo" env -u RUSTUP_TOOLCHAIN cargo build -p knobas-app --bin knobas-app --quiet
@@ -66,7 +67,7 @@ psql_() {
   local port
   port=$(sed -n 4p "$db/data/postmaster.pid" 2>/dev/null) || return 1
   [ -n "$port" ] || return 1
-  PGPASSWORD=$(cat "$db/.pgpass") "$pg/psql" -h 127.0.0.1 -p "$port" -U postgres -d knobas -X -q -t -A -F ' ' "$@"
+  PGPASSWORD=$(cat "$db/.pgpass") "$here/psql.sh" -h 127.0.0.1 -p "$port" -U postgres -d knobas -X -q -t -A -F ' ' "$@"
 }
 until psql_ -c 'select 1' >/dev/null 2>&1; do
   kill -0 "$app" 2>/dev/null || die "the app exited before its database answered; $log"

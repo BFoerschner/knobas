@@ -5,10 +5,18 @@ holds that server as one file in this folder, `postgresql-<version>.tar.gz`,
 and knobas unpacks it into `~/.theseus/postgresql/<version>` the first time it
 starts on a machine, so a first start needs no network.
 
-The archive is the unmodified build published at
+The archive is the build published at
 <https://github.com/theseus-rs/postgresql-binaries/releases> for this
-platform. `archives.sha256` lists the SHA-256 of each platform's archive; the
-release build refuses one that does not match.
+platform, less the files knobas leaves out: `psql` and GNU readline, the
+other GPL and LGPL libraries in it (on Linux GCC's runtime, libkeyutils,
+libxcrypt and libnsl, which the system provides or nothing knobas runs
+loads; on Windows libcharset), and the Mac build's JIT. `archives.sha256`
+lists the SHA-256 of each platform's upstream archive, which the release
+build checks before it repacks it, and `bundled.sha256` the SHA-256 of the
+tar inside the archive it carries; the release build refuses either that does
+not match. The list of what is left out is `crates/knobas-db/left-out.txt` in
+knobas's source, and `scripts/repack-postgres.py` remakes the archive from
+upstream's.
 
 ## Licenses
 
@@ -17,6 +25,11 @@ the license texts of everything in it (`COPYRIGHT` and `LICENSE`, and each
 bundled library's own in `dependency-notices/`), and they are unpacked beside
 the programs. Every platform's build includes OpenSSL 3, which is under the
 Apache License 2.0 (<https://www.openssl.org/source/license.html>).
+
+On Windows, the archive's `bin/iconv-2.dll` is GNU libiconv, under the GNU
+Lesser General Public License 2.1: the libxml2 that the server loads at its
+start imports it, so it cannot be left out. It is a separate library the
+server loads, and its license text is in `dependency-notices/vcpkg/libiconv`.
 
     PostgreSQL Database Management System
     (also known as Postgres, formerly known as Postgres95)

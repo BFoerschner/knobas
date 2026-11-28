@@ -14,7 +14,7 @@ that carries none.
 
 - **The upstream archive, as one file.** Each installer holds `postgresql/postgresql-18.6.0.tar.gz` in its
   resources. It is the unmodified build for its platform from `theseus-rs/postgresql-binaries`, the same bytes the app
-  downloaded before.
+  downloaded before. *Amended 2026-11-28: the build less its GPL and GNU files, see the last section.*
 - **Pinned by hash.** `crates/knobas-app/postgresql/archives.sha256` lists the SHA-256 of the three archives.
   `scripts/fetch-postgres.sh` downloads the one for its target before `tauri build` and refuses a file that does not
   match.
@@ -112,6 +112,8 @@ The 85 migrations from scratch cost 0.2 s and the background fills find nothing 
 
 ## Not taken: a trimmed archive
 
+*Superseded 2026-11-28 for the GPL and GNU files and the Mac's JIT: see the last section.*
+
 The Windows archive unpacks to 164 MB in 2,973 files, and the server uses perhaps half of it. ICU's data is 32 MB, and
 StackBuilder's wxWidgets libraries, the C headers, the import libraries and 24 MB of message catalogues come along
 unused. An archive repacked without them would shrink both Windows installers and the 1.6 s unpack. I kept upstream's
@@ -133,3 +135,74 @@ programs. `postgresql/README.md` ships next to the archive with the PostgreSQL L
 
 Remove the `resources` entry from `tauri.conf.json` and the fetch and check steps from `release.yml`. The app then
 finds no archive and downloads, as before; nothing in a profile changes either way.
+
+## No GPL or GNU file (2026-11-28, #2642)
+
+**Ruled (Björn):** "I do not want gpl/gnu stuff in my codebase." Move it out of the bundle. This overrides *The upstream
+archive, as one file* and *Not taken: a trimmed archive* as far as needed.
+
+**What ships now.** `scripts/fetch-postgres.sh` downloads the pinned upstream archive and checks it against
+`archives.sha256`, as before. It then repacks it with `scripts/repack-postgres.py`, leaving out every path
+`crates/knobas-db/left-out.txt` names, and checks the result against a second pin,
+`crates/knobas-app/postgresql/bundled.sha256`. That pin is the SHA-256 of the tar inside the `.tar.gz`, not of the gzip,
+because zlib's output differs between builds while the tar can't. The repack keeps upstream's order, names, modes,
+owners and times, and its gzip header carries no time or name. Anyone can remake each pinned archive from upstream's
+bytes and the list: Python 3.12 (musl) and 3.15 (macOS) produce the same three hashes. `knobas_db::install`'s
+extractor reads the same list, so a first start that downloads upstream's archive (`just dev`, the tests) unpacks the
+same tree. `scripts/check-bundled-postgres.sh` (and `.ps1`) hashes each installer's copy against `bundled.sha256` and
+lists it for any left-out path.
+
+**What is left out:**
+
+| platform | left out | licence | why it can go |
+|---|---|---|---|
+| macOS, Linux | `bin/psql`, `lib/libreadline*`, readline's notices | GPL-3.0 | knobas never runs psql; nothing else loads readline (Linux's Python `readline` module goes with it) |
+| Windows | `bin/psql.exe` | PostgreSQL | not GPL; left out so every platform carries the same programs |
+| Linux | `lib/libstdc++.so.6`, `lib/libgcc_s.so.1` | GPL-3.0 with the GCC Runtime Library Exception | the host's load instead: `knobas-app` links `libgcc_s` itself and its WebKitGTK needs `libstdc++` |
+| Linux | `lib/libkeyutils.so.1` | LGPL-2.1 | the host's loads instead: libsoup pulls in krb5 and with it libkeyutils wherever WebKitGTK is installed |
+| Linux | `lib/libcrypt.so.1`, `lib/libnsl.so.2`, Python's `_crypt` and `nis` modules | LGPL-2.1 | only those two Python modules load them, and knobas runs no PL/Python |
+| Windows | `bin/charset-1.dll` (GNU libcharset) | LGPL-2.1 | no program or library in the archive imports it |
+| macOS | `lib/libLLVM*`, `lib/llvmjit*`, `lib/bitcode/` | Apache-2.0 | not GPL: the JIT knobas already left out of the unpack (#2632), now out of the `.dmg` too |
+
+The `.deb` and the `.rpm` name the three host libraries (`tauri.conf.json`: `libkeyutils1`, `libstdc++6`, `libgcc-s1`;
+the `.rpm` by soname). Ubuntu 24.04 and 26.04 and Fedora 45 have `libstdc++` and `libgcc_s` in their base images, and
+`libkeyutils` comes with `libwebkit2gtk-4.1-0` on Ubuntu and is in Fedora's base. `scripts/check-postgres-starts.sh`
+now counts on the host for those three beside glibc, and runs its XML query in the server's single-user mode, since no
+psql is carried. In bare amd64 containers, with `libkeyutils` installed, the repacked Linux archive ran initdb, the XML
+query, a start, pg_dump and a stop on Ubuntu 26.04.1, Ubuntu 24.04.5 and Fedora 45. On 26.04 without `libkeyutils`,
+initdb stops on the missing library, which is why the packages name it.
+
+The AppImage names no dependencies, and its own `usr/lib/libkeyutils.so.1` doesn't reach the server: linuxdeploy's
+`AppRun` sets no `LD_LIBRARY_PATH` (read in the v3.3.0-rc1 AppImage), and PostgreSQL runs from the unpacked
+`~/.theseus/postgresql/<version>`, not from inside the AppImage. So an AppImage host needs the three libraries from its
+own distribution. `libstdc++` and `libgcc_s` are in every glibc desktop. `libkeyutils` comes with krb5, which nearly
+every desktop has (Fedora's base, Ubuntu's and Debian's GSSAPI libraries, Arch's curl). On a host without it, the first
+start fails at initdb naming `libkeyutils.so.1`, and installing the distribution's package fixes it. Not witnessed: an
+AppImage start on such a host (merge-manager on Opus, 2026-11-28).
+
+**Sizes:** the Mac archive goes from 88.8 MB to 37.8 MB (most of it the JIT), so the `.dmg` shrinks by about 50 MB.
+The Linux archive goes from 40.5 to 38.7 MB, and the Windows one from 48.7 to 48.2 MB.
+
+**What stays, and why:**
+
+- **Windows: `bin/iconv-2.dll`, GNU libiconv, LGPL-2.1.** `postgres.exe` imports `libxml2.dll` at its start, and
+  theseus's vcpkg libxml2 imports `iconv-2.dll`. Leaving it out stops the server from starting at all. It is a
+  separate DLL the server loads, with its licence text in `dependency-notices/vcpkg/libiconv`. Taking it out means a
+  PostgreSQL built with a libxml2 without iconv (libxml2 can use ICU or Windows' code pages): a build of knobas's own.
+  For Björn to rule.
+- **The Linux AppImage carries GTK 3, WebKitGTK, GLib, libsoup, GnuTLS, libgcrypt, GStreamer and the rest of their
+  stack**, nearly all LGPL, with some GPL-or-LGPL dual-licensed libraries (nettle, libunistring, libidn2). An AppImage
+  exists to carry the libraries a desktop may lack, and Tauri needs GTK and WebKitGTK on Linux. Only dropping the
+  AppImage format takes them out, and the AppImage is how a Linux knobas updates itself
+  (`2026-11-21-knobas-updates-itself.md`). The `.deb` and the `.rpm` carry none of them: they depend on the
+  distribution's packages. For Björn to rule.
+- **The platform's own:** glibc on Linux, `/usr/lib` and `/System` on macOS (Apple's `libiconv` among them, which
+  libxml2 loads), and Windows with its Visual C++ runtime. None ships with knobas.
+
+**Guarded:** `just licences` (`scripts/licence-guard.py`) fails `just check` on a GPL, LGPL or AGPL licence among the
+Cargo and npm dependencies, with the exceptions in `scripts/licence-allow.txt`. The bundled PostgreSQL's GPL files are
+guarded by `left-out.txt`, the extractor's test `install::tests::no_gpl_file_is_unpacked`, and the release run's bundle
+check.
+
+**What reversing costs:** a line taken out of `left-out.txt` and the three hashes in `bundled.sha256` re-pinned.
+`scripts/fetch-postgres.sh` prints the new hash when a pin doesn't match.

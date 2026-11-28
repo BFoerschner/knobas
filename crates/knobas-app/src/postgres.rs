@@ -162,6 +162,38 @@ mod tests {
         );
     }
 
+    /// `bundled.sha256` pins the repack of every target's archive, of the
+    /// version knobas runs: `fetch-postgres.sh` refuses to stage an archive
+    /// it has no pin for, so a missing line would only show in a release run.
+    #[test]
+    fn every_targets_repack_is_pinned_for_the_version_knobas_runs() {
+        let pins = include_str!("../postgresql/bundled.sha256");
+        let version = knobas_db::install::pinned_version();
+        let mut targets = Vec::new();
+        for line in pins.lines().filter(|line| !line.starts_with('#')) {
+            let (hash, name) = line.split_once("  ").expect("`<sha256>  <file>` per line");
+            assert_eq!(hash.len(), 64, "{line}");
+            assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+            let target = name
+                .strip_prefix(&format!("postgresql-{version}-"))
+                .and_then(|rest| rest.strip_suffix(".tar"))
+                .unwrap_or_else(|| {
+                    panic!("{name} is not the repack of an archive of {version}, which knobas runs")
+                });
+            targets.push(target);
+        }
+        targets.sort_unstable();
+        assert_eq!(
+            targets,
+            [
+                "aarch64-apple-darwin",
+                "x86_64-pc-windows-msvc",
+                "x86_64-unknown-linux-gnu"
+            ],
+            "one pinned repack per target `release.yml` builds"
+        );
+    }
+
     #[test]
     fn a_build_carries_the_archive_only_under_the_pinned_versions_name() {
         let resources = tempfile::tempdir().unwrap();

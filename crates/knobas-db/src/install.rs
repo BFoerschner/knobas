@@ -95,68 +95,101 @@ pub(crate) fn register_extractor() {
     });
 }
 
-/// What an unpack leaves out: the LLVM that PostgreSQL's JIT loads, which of
-/// theseus's 18.6.1 builds only the Mac's carries (`lib/libLLVM.dylib`,
-/// 118 MB, its provider `lib/llvmjit.dylib`, and the `lib/bitcode/` it
-/// inlines from). Without the provider PostgreSQL plans and runs every query
-/// without JIT and says nothing, as the Linux and Windows builds and the
-/// Mac's 18.6.0 always have; knobas also starts it with `jit=off` (#2640),
-/// and [`remove_left_out`] clears an install made before. The Mac's unpack is
-/// 115 MB rather than 260, and 1.2 s rather than 2.0. The archive itself is
-/// upstream's bytes under the pinned hash, as before
-/// (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
-const LEFT_OUT: [&str; 3] = ["libLLVM", "llvmjit", "bitcode"];
+/// What an unpack leaves out, one install-relative path prefix per line of
+/// `left-out.txt`, which `scripts/repack-postgres.py` reads too: an
+/// installer carries an archive already without them, and a download of
+/// upstream's archive is unpacked without them here.
+///
+/// - The LLVM that PostgreSQL's JIT loads, which of theseus's 18.6.1 builds
+///   only the Mac's carries (`lib/libLLVM.dylib`, 118 MB, its provider
+///   `lib/llvmjit.dylib`, and the `lib/bitcode/` it inlines from). Without
+///   the provider PostgreSQL plans and runs every query without JIT and says
+///   nothing, as the Linux and Windows builds and the Mac's 18.6.0 always
+///   have; knobas also starts it with `jit=off` (#2640). The Mac's unpack is
+///   115 MB rather than 260, and 1.2 s rather than 2.0
+///   (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
+/// - Every GPL and GNU file (#2642): `psql` and GNU readline, and on Linux
+///   GCC's runtime, libkeyutils, libxcrypt and libnsl, which the host
+///   provides or nothing knobas runs loads
+///   (`docs/decisions/2026-11-14-knobas-ships-its-postgresql.md`).
+///
+/// [`remove_left_out`] takes them out of an install unpacked before.
+const LEFT_OUT: &str = include_str!("../left-out.txt");
 
-/// Whether the install-relative `path` is one of [`LEFT_OUT`]: a name in
-/// `lib/` that starts with one of them, or anything under such a directory.
+/// The prefixes in [`LEFT_OUT`]: its lines less blanks and `#` comments.
+fn left_out_prefixes() -> impl Iterator<Item = &'static str> {
+    LEFT_OUT
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// Whether the install-relative `path` is left out: its names joined with
+/// `/` start with one of [`LEFT_OUT`]'s prefixes, so a prefix naming a
+/// directory covers everything under it.
 fn left_out(path: &Path) -> bool {
-    let mut parts = path.iter();
-    parts.next() == Some(std::ffi::OsStr::new("lib"))
-        && parts
-            .next()
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|name| LEFT_OUT.iter().any(|out| name.starts_with(out)))
+    let Some(names) = path
+        .iter()
+        .map(std::ffi::OsStr::to_str)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let joined = names.join("/");
+    left_out_prefixes().any(|prefix| joined.starts_with(prefix))
 }
 
 /// Take [`LEFT_OUT`] out of an install already in `version_dir`, which an
-/// unpack before knobas left the JIT out still holds (#2640): the unpack is
-/// a no-op once the version's directory exists, so nothing else ever would.
-/// Every server knobas starts runs with `jit=off` anyway (`build_settings`);
-/// this gives the 143 MB back, and a server an older build left running
-/// (adopted as it is) finds no provider to load either.
+/// unpack from before knobas left it out still holds: the unpack is a no-op
+/// once the version's directory exists, so nothing else ever would. That is
+/// the JIT (#2640: every server knobas starts runs with `jit=off` anyway;
+/// this gives the 143 MB back, and a server an older build left running,
+/// adopted as it is, finds no provider to load either) and the GPL and GNU
+/// files (#2642: `psql` and its readline, wherever in the install they sit).
 ///
-/// Inside the install only: a `version_dir` or `lib` that is a symlink is
-/// not entered, and a left-out name that is a symlink loses the link, never
-/// what it points at. Best-effort: a failure is logged, and the start goes
-/// on.
+/// Inside the install only: a `version_dir`, or a directory on the way to a
+/// left-out name, that is a symlink is not entered, and a left-out name that
+/// is a symlink loses the link, never what it points at. Best-effort: a
+/// failure is logged, and the start goes on.
 pub(crate) fn remove_left_out(version_dir: &Path) {
     let real_dir = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-    let lib = version_dir.join("lib");
-    if !real_dir(version_dir) || !real_dir(&lib) {
+    if !real_dir(version_dir) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(&lib) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if !left_out(&Path::new("lib").join(entry.file_name())) {
+    for prefix in left_out_prefixes() {
+        let (parent, _) = prefix.rsplit_once('/').unwrap_or(("", prefix));
+        let mut dir = version_dir.to_path_buf();
+        let mut inside_only = true;
+        for name in parent.split('/').filter(|name| !name.is_empty()) {
+            dir.push(name);
+            inside_only &= real_dir(&dir);
+        }
+        if !inside_only {
             continue;
         }
-        let path = entry.path();
-        // `file_type` does not follow a symlink, and `remove_dir_all` removes
-        // the links it meets rather than what they point at.
-        let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-            Ok(_) => std::fs::remove_file(&path),
-            Err(error) => Err(error),
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
         };
-        match removed {
-            Ok(()) => {
-                tracing::info!(path = %path.display(), "removed the JIT an older unpack left")
+        for entry in entries.flatten() {
+            if !left_out(&Path::new(parent).join(entry.file_name())) {
+                continue;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "could not remove the JIT an older unpack left");
+            let path = entry.path();
+            // `file_type` does not follow a symlink, and `remove_dir_all`
+            // removes the links it meets rather than what they point at.
+            let removed = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(error) => Err(error),
+            };
+            match removed {
+                Ok(()) => {
+                    tracing::info!(path = %path.display(), "removed what knobas leaves out of an older unpack")
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "could not remove what knobas leaves out of an older unpack");
+                }
             }
         }
     }
@@ -562,6 +595,53 @@ mod tests {
         remove_left_out(&dir.path().join("not-installed"));
     }
 
+    /// An install unpacked before knobas left its GPL files out (#2642) loses
+    /// every one of them, wherever it sits, not only in `lib/`: a `psql`
+    /// left without its readline would be a program that can't start. What
+    /// only starts alike stays.
+    #[test]
+    fn an_old_install_loses_its_gpl_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join(pinned_version());
+        let gone = [
+            "bin/psql",
+            "lib/libreadline.so.8",
+            "lib/libstdc++.so.6",
+            "lib/python3.11/lib-dynload/readline.cpython-311-x86_64-linux-gnu.so",
+            "lib/python3.11/lib-dynload/_crypt.cpython-311-x86_64-linux-gnu.so",
+            "dependency-notices/readline/0-COPYING",
+        ];
+        let kept = [
+            "bin/pg_dump",
+            "lib/libcrypto.so.3",
+            "lib/python3.11/lib-dynload/_ssl.cpython-311-x86_64-linux-gnu.so",
+            "share/psqlrc.sample",
+            "dependency-notices/libxml2/0-COPYING",
+        ];
+        for file in gone.iter().chain(&kept) {
+            let path = install.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"body").unwrap();
+        }
+
+        remove_left_out(&install);
+
+        for file in gone {
+            assert!(
+                install.join(file).symlink_metadata().is_err(),
+                "{file} is still there"
+            );
+        }
+        assert!(!install.join("dependency-notices/readline").exists());
+        for file in kept {
+            assert_eq!(
+                std::fs::read(install.join(file)).unwrap(),
+                b"body",
+                "{file}"
+            );
+        }
+    }
+
     /// The sweep stays inside the install: a left-out name that is a symlink
     /// loses the link and never what it points at, and a `lib` that is a
     /// symlink is not entered at all.
@@ -606,6 +686,62 @@ mod tests {
             b"theirs"
         );
         assert!(outside.join("bitcode").join("main.bc").is_file());
+    }
+
+    /// No GPL or GNU file of theseus's archives is unpacked (#2642): `psql`
+    /// and GNU readline with its licence text, GCC's runtime, libkeyutils,
+    /// libxcrypt and libnsl with the Python modules that load them, and
+    /// Windows' unused libcharset. Names that merely start alike stay:
+    /// `libcrypto` is not `libcrypt`, and `psqlrc.sample` is no program.
+    #[tokio::test]
+    async fn no_gpl_file_is_unpacked() {
+        let gone = [
+            "bin/psql",
+            "bin/psql.exe",
+            "bin/charset-1.dll",
+            "lib/libreadline.8.dylib",
+            "lib/libreadline.so.8",
+            "lib/libstdc++.so.6",
+            "lib/libgcc_s.so.1",
+            "lib/libkeyutils.so.1",
+            "lib/libcrypt.so.1",
+            "lib/libnsl.so.2",
+            "lib/python3.11/lib-dynload/readline.cpython-311-x86_64-linux-gnu.so",
+            "lib/python3.11/lib-dynload/_crypt.cpython-311-x86_64-linux-gnu.so",
+            "lib/python3.11/lib-dynload/nis.cpython-311-x86_64-linux-gnu.so",
+            "dependency-notices/readline/0-COPYING",
+            "dependency-notices/libreadline8_amd64/0-copyright",
+            "dependency-notices/libstdc++6_amd64/0-copyright",
+        ];
+        let kept = [
+            "bin/pg_dump",
+            "lib/libcrypto.so.3",
+            "lib/libpq.so.5",
+            "lib/python3.13/lib-dynload/readline.cpython-313-darwin.so",
+            "share/psqlrc.sample",
+            "dependency-notices/libxml2/0-COPYING",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let archive = archive_of(dir.path(), |tar| {
+            for file in gone.iter().chain(&kept) {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(4);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, format!("top/{file}"), &b"body"[..])
+                    .unwrap();
+            }
+        });
+        let into = dir.path().join("install").join(pinned_version());
+
+        assert!(unpack(&archive, &into).await.unwrap());
+
+        for file in gone {
+            assert!(!into.join(file).exists(), "{file} was unpacked");
+        }
+        for file in kept {
+            assert_eq!(std::fs::read(into.join(file)).unwrap(), b"body", "{file}");
+        }
     }
 
     /// The archive's own top-level directory is not part of the install, and
