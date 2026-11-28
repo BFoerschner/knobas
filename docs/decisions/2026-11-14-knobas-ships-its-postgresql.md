@@ -172,6 +172,14 @@ psql is carried. In bare amd64 containers, with `libkeyutils` installed, the rep
 query, a start, pg_dump and a stop on Ubuntu 26.04.1, Ubuntu 24.04.5 and Fedora 45. On 26.04 without `libkeyutils`,
 initdb stops on the missing library, which is why the packages name it.
 
+The AppImage names no dependencies, and its own `usr/lib/libkeyutils.so.1` doesn't reach the server: linuxdeploy's
+`AppRun` sets no `LD_LIBRARY_PATH` (read in the v3.3.0-rc1 AppImage), and PostgreSQL runs from the unpacked
+`~/.theseus/postgresql/<version>`, not from inside the AppImage. So an AppImage host needs the three libraries from its
+own distribution. `libstdc++` and `libgcc_s` are in every glibc desktop. `libkeyutils` comes with krb5, which nearly
+every desktop has (Fedora's base, Ubuntu's and Debian's GSSAPI libraries, Arch's curl). On a host without it, the first
+start fails at initdb naming `libkeyutils.so.1`, and installing the distribution's package fixes it. Not witnessed: an
+AppImage start on such a host (merge-manager on Opus, 2026-11-28).
+
 **Sizes:** the Mac archive goes from 88.8 MB to 37.8 MB (most of it the JIT), so the `.dmg` shrinks by about 50 MB.
 The Linux archive goes from 40.5 to 38.7 MB, and the Windows one from 48.7 to 48.2 MB.
 
