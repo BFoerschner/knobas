@@ -168,7 +168,8 @@ async fn pipelines_carry_their_name_group_and_last_twelve_runs() {
 
 /// **The rail reads no strip** (#2571): the same pipelines as the list, by
 /// name, each with its latest run and the runs it has in flight, never the
-/// twelve; what the rail's right-click counts stays.
+/// twelve. What the rail's right-click counts is the counts' (#2630), not
+/// the rail's: no row names its unread failures.
 #[tokio::test]
 async fn the_rail_reads_no_strip() {
     let pool = pool().await;
@@ -227,12 +228,16 @@ async fn the_rail_reads_no_strip() {
         [Some("1013")],
         "the latest alone: nothing of its twelve runs"
     );
-    let unread = &listed.iter().find(|p| p.entity_id == tests).unwrap().unread;
-    assert!(!unread.is_empty(), "the failure is unread");
-    assert_eq!(
-        &it.unread, unread,
-        "the right-click's runs, as the list names them"
+    let answer = serde_json::to_value(&rail).unwrap();
+    assert!(
+        answer
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("unread").is_none()),
+        "no row names its unread failures (#2630)"
     );
+    assert!(listed.iter().any(|p| p.entity_id == tests));
 
     let lint_row = mine[1];
     let numbers: Vec<_> = lint_row

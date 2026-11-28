@@ -3884,14 +3884,7 @@ path: Array<string>,
  * Whether the reader pinned it (#849): knobas-local, never the
  * source's ([`PINS_SETTING`]).
  */
-pinned: boolean, web_url: string | null, recent: Array<RunRow>, 
-/**
- * Its unread failed runs over its whole history (#2543), by id, newest
- * first: every finished failed run with no mark (`crate::run_read`),
- * whether `recent` draws it or not. What the Builds rail's right-click
- * counts, and what a mark of the pipeline writes as the list was read.
- */
-unread: Array<string>, };
+pinned: boolean, web_url: string | null, recent: Array<RunRow>, };
 
 /**
  * A pipeline's own instant before a mark moved it.
@@ -4175,14 +4168,14 @@ export type PullRequestWorktree = { repo_entity_id: string, number: number, path
  * of its last [`PIPELINE_RECENT`] (its glyph, its time, *Failing*), then
  * every other one of them still in flight (*Running*). `commits` is the
  * mirrored commits those twelve built, each once, newest first: what *By
- * repository* groups it by. `unread` is [`PipelineRow::unread`], what the
- * rail's right-click counts.
+ * repository* groups it by. What the rail's right-click counts is the
+ * counts' (`crate::run_read::RUN_COUNTS`, #2630), not the list's.
  */
 export type RailPipeline = { entity_id: string, source_id: string, source_name: string, name: string, group: string | null, 
 /**
  * The chain of groups it sits in, outermost first, as [`PipelineRow::path`].
  */
-path: Array<string>, pinned: boolean, web_url: string | null, recent: Array<RunRow>, commits: Array<string>, unread: Array<string>, };
+path: Array<string>, pinned: boolean, web_url: string | null, recent: Array<RunRow>, commits: Array<string>, };
 
 /**
  * One commit of a [`DiffRange`]: its whole sha, its subject and a quiet

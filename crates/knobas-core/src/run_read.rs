@@ -153,24 +153,6 @@ macro_rules! runs_of {
     };
 }
 
-/// [`runs_of!`] kept to the red ones ([`run_bubble!`]): the finished runs
-/// whose state reads `err`. One definition for what a scope's mark reads ([`MARK_READ`]) and
-/// for the unread failures the Builds list names
-/// (`crate::builds::PIPELINES`, #2543), so the rail's count is what its press
-/// marks.
-#[macro_export]
-macro_rules! failed_runs_of {
-    ($pipelines:literal) => {
-        concat!(
-            $crate::runs_of!($pipelines),
-            "
-     and ",
-            $crate::run_bubble!(),
-            " = 'red'"
-        )
-    };
-}
-
 /// Which bubble a run stands in (ADR-0063), over `i` and `ru` as
 /// [`runs_of!`] joins them and the declarations `$1`: the one place a run's
 /// state becomes one of five, as `'blue'`, `'green'`, `'yellow'`, `'red'` or

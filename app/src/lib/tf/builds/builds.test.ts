@@ -34,7 +34,6 @@ import {
   asksAttention,
   failedRun,
   unreadRun,
-  unreadRunsOf,
   foldSums,
   railCells,
   railTitle,
@@ -76,7 +75,6 @@ function pipeline(name: string, recent: RunRow[], extra: Partial<PipelineRow> = 
     pinned: false,
     web_url: null,
     recent,
-    unread: [],
     ...extra,
   };
 }
@@ -314,25 +312,24 @@ test("the twin holds to the Rust: the shared cases of rail-twin.json (#2571)", (
   }
 });
 
-test("a run's refresh lays the rail's runs into the row and keeps its failures for the right-click (#2571)", () => {
+test("a run's refresh lays the rail's runs into the row and keeps the rest of it (#2571)", () => {
   const at = (h: number) => `2026-08-22T${String(h).padStart(2, "0")}:00:00Z`;
   const listed = railOf(
     pipeline("P", [
       run({ entity_id: "newer", started: at(11), finished: at(11), updated_at: at(11) }),
       run({ entity_id: "stuck", started: at(9), finished: null, updated_at: at(9), state: { text: "running", tone: "info" } }),
-    ], { unread: ["old-failure"] }),
+    ], { pinned: true }),
   );
-  // The run in flight failed after the list was read, under a newer pass: no longer the latest, still unread.
+  expect(listed.recent.map((r) => r.entity_id)).toEqual(["newer", "stuck"]);
+  // The run in flight failed under a newer pass: no longer in flight, so the rail reads the latest alone.
   const reread = [
-    run({ entity_id: "newer", started: at(11), finished: at(11), updated_at: at(11) }),
-    run({ entity_id: "stuck", started: at(9), finished: at(10), updated_at: at(10), state: { text: "FAILURE", tone: "err" } }),
+    run({ entity_id: "newer", started: at(11), finished: at(11), updated_at: at(11), commit_id: "c2" }),
+    run({ entity_id: "stuck", started: at(9), finished: at(10), updated_at: at(10), state: { text: "FAILURE", tone: "err" }, commit_id: "c1" }),
   ];
   const row = relaid(listed, reread);
   expect(row.recent.map((r) => r.entity_id)).toEqual(["newer"]);
-  expect(row.unread).toEqual(["stuck", "old-failure"]);
-  expect(unreadRunsOf([row], new Set())).toEqual(["stuck", "old-failure"]);
-  expect(unreadRunsOf([row], new Set(["stuck"])), "a mark keeps it out").toEqual(["old-failure"]);
-  expect(relaid(row, reread).unread, "read again, each once").toEqual(["stuck", "old-failure"]);
+  expect(row.commits).toEqual(["c2", "c1"]);
+  expect(row.pinned).toBe(true);
 });
 
 test("a folder's pipelines share the prefix they all start with, cut at a separator, never a whole name", () => {

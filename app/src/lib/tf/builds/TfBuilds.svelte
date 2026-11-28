@@ -89,7 +89,7 @@
   import { sideWidth } from "../side-width.svelte";
   import TfScope from "../filter/TfScope.svelte";
   import TfNothingHere from "../TfNothingHere.svelte";
-  import { menuThing, type RailUnread } from "../context/thing";
+  import { menuThing } from "../context/thing";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
   import { afterLayout } from "../../shell/after-layout";
@@ -136,8 +136,7 @@
     recentNewestFirst,
     relaid,
     asksAttention,
-    unreadRunsOf,
-    namesEvery,
+    failedRun,
     foldPipelines,
     foldSums,
     keptPipelines,
@@ -248,20 +247,15 @@
   }
 
   /**
-   * A failure marked unread that the list names nowhere (#2543): it was read when the list was read, so no pipeline's
-   * `unread` holds it, and the rail's count would miss it. The list is read again once the mark's write answered, so the
-   * read sees it. A mark the list names (*Undo* of a press, a run the rail reads) moves the count through `read`
-   * alone.
+   * The failures the rail draws (each row's latest), held for *Mark all as read* (#2630): a rail row's right-click, or a
+   * scope's bar, draws its pipelines' names ink in the press's own frame, before the mark answers.
    */
-  let readBefore = untrack(() => read);
-  $effect(() => {
-    const now = read;
-    const before = readBefore;
-    readBefore = now;
-    if (before === null || now === null || before === now) return;
-    const back = [...before].filter((id) => !now.has(id));
-    if (back.length > 0 && untrack(() => all !== null && !namesEvery(all, back))) void runsRead.settled().then(rereadPipelines);
-  });
+  $effect(() =>
+    runsRead.hold(
+      "rail",
+      (all ?? []).flatMap((p) => p.recent.filter(failedRun).map((run) => ({ id: run.entity_id, pipeline: p.entity_id }))),
+    ),
+  );
 
   /**
    * A pipeline's row read again when a run it draws moved, or a run queued on it here was read back (the TeamCity run
@@ -512,12 +506,13 @@
   }
 
   /**
-   * What a rail row's right-click *Mark N runs as read* says and draws (#2527, #2543, #2575): N the red and blue of
-   * `pipelines` over their whole history (the counts, `null`-safe), and their unread failures, drawn read at once.
+   * The N of a rail row's right-click *Mark N runs as read* (#2527, #2543, #2575): the red and blue of `pipelines` over
+   * their whole history (the counts, `null`-safe). Its press marks the pipelines; what the pages draw of them turns at
+   * once through what they hold (`runsRead.hold`, #2630).
    */
-  function railUnread(pipelines: readonly PipelineRow[]): RailUnread {
+  function railUnread(pipelines: readonly PipelineRow[]): number {
     const counts = runsRead.countsOf(...pipelines.map((p) => p.entity_id));
-    return { count: counts.red + counts.blue, runs: unreadRunsOf(pipelines, read) };
+    return counts.red + counts.blue;
   }
   /** Whether anything narrows the list, which opens every fold. */
   const narrowed = $derived(chips.length > 0 || scope === "job");

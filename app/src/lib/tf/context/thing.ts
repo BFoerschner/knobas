@@ -23,26 +23,20 @@ import { parseTfHash } from "../route";
 import { placeOf, spaceAt, spaceId, spaceTitle } from "../docs/docs";
 import { heldTree } from "../docs/tree-store";
 
-/** What a Builds rail row's *Mark N runs as read* says and draws (#2575): N, its red and blue, and its failures unread. */
-export interface RailUnread {
-  count: number;
-  runs: readonly string[];
-}
-
 export type Thing =
   /** An item of a source, opened at its address. `kind` is the address's kind, not the source's word. */
   | { kind: "ticket" | "pr" | "repo" | "branch" | "page" | "asset" | "note" | "set" | "item"; id: string; hash: string }
   /**
-   * A pipeline. `unread` where the Builds rail draws it (#2527, #2543, #2575), read when the menu opens: how many runs
-   * the menu's *Mark N runs as read* marks, its red and blue over its whole history (the counts), and its unread failed
-   * runs, drawn read at once; the press marks the pipeline. A link elsewhere has none.
+   * A pipeline. `unread` where the Builds rail draws it (#2527, #2543, #2575), read when the menu opens: the N of its
+   * *Mark N runs as read*, its red and blue over its whole history (the counts); the press marks the pipeline, and what
+   * the pages hold of it turns at once (#2630). A link elsewhere has none.
    */
-  | { kind: "pipeline"; id: string; hash: string; unread?: RailUnread }
+  | { kind: "pipeline"; id: string; hash: string; unread?: number }
   /**
    * A folder of the Builds rail (#2527, #2543, #2575): what it says, the same of every pipeline under it, and those
    * pipelines, which its *Mark N runs as read* marks.
    */
-  | { kind: "pipeline-folder"; name: string; unread: RailUnread; pipelines: readonly string[] }
+  | { kind: "pipeline-folder"; name: string; unread: number; pipelines: readonly string[] }
   /**
    * A monitor; `alerting` where its row shows an open alert, so *Acknowledge* is offered with no read, and `ack` the
    * row's own *Ack*, so its *Acked* and its toast follow.

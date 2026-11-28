@@ -26,7 +26,7 @@ import { compareHash, fileHash, folderRenderHash, lineHash, renderedHash, repoHa
 import { tabHash } from "../builds/pipeline";
 import { runTabHash } from "../builds/run";
 import { counted } from "../counted";
-import type { RailUnread, Thing } from "./thing";
+import type { Thing } from "./thing";
 import type { OneOff } from "../../ipc/oneoff";
 import { takesCommit, takesFile, takesFolder, takesMadeFile, takesMadeFolder, takesRepository } from "../../render/oneoff";
 import { commandPageHash } from "../settings/command-page";
@@ -90,10 +90,10 @@ export type Act =
   /** *Mark all as read* on a pipeline linked outside the Builds rail (ux18, #2575): every unread run of it. */
   | { do: "pipeline-read"; id: string }
   /**
-   * *Mark N runs as read* (#2527, #2543): `runs` drawn read at once, and every red and blue run of `pipelines` by the backend,
-   * with *Undo* on the toast.
+   * *Mark N runs as read* (#2527, #2543): every red and blue run of `pipelines` by the backend, what the pages hold of
+   * them drawn read at once (#2630), with *Undo* on the toast.
    */
-  | { do: "runs-read"; runs: readonly string[]; pipelines: readonly string[] }
+  | { do: "runs-read"; pipelines: readonly string[] }
   /** *Move to ▸ ⟨status⟩* on a ticket (ADR-0054): the page offering moves makes it. */
   | { do: "move"; entityId: string; status: string }
   /** *Assign to…* on a ticket (ADR-0054, section 26): the page offering field edits opens its people picker at the card. */
@@ -330,14 +330,9 @@ function grouped(...groups: Entry[][]): Entry[] {
   return out;
 }
 
-/**
- * *Mark 3 runs as read*, *Mark 1 run as read*: N the red and blue of `pipelines`, its failures drawn read at once;
- * nothing at none (#2527, #2543, #2575).
- */
-function readRuns(unread: RailUnread, pipelines: readonly string[]): Item[] {
-  return unread.count === 0
-    ? []
-    : [{ id: "read-runs", label: `Mark ${counted(unread.count, "run", "runs")} as read`, act: { do: "runs-read", runs: unread.runs, pipelines } }];
+/** *Mark 3 runs as read*, *Mark 1 run as read*: N the red and blue of `pipelines`; nothing at none (#2527, #2543, #2575). */
+function readRuns(unread: number, pipelines: readonly string[]): Item[] {
+  return unread === 0 ? [] : [{ id: "read-runs", label: `Mark ${counted(unread, "run", "runs")} as read`, act: { do: "runs-read", pipelines } }];
 }
 
 function open(hash: string, ctx: MenuContext): Item[] {

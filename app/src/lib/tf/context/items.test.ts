@@ -258,34 +258,34 @@ test("a failed run offers Mark as read, or Mark as unread once read; a run the p
 
 /**
  * #2527, #2543, #2575: a pipeline the Builds rail draws says how many runs a press marks, its red and blue over its whole
- * history (the counts), and carries its unread failures to draw read at once; the press marks by pipeline, so the backend
- * writes every one of them. At none the item is not drawn.
+ * history (the counts); the press marks by pipeline, so the backend writes every one of them, and what the pages hold of
+ * it turns at once (#2630). At none the item is not drawn.
  */
 test("a pipeline of the Builds rail offers Mark N runs as read, N its red and blue, by pipeline, and nothing at none (#2575)", () => {
-  const on = (count: number, runs: string[] = ["tc:9", "tc:7"]) =>
-    menuFor({ kind: "pipeline", id: "tc:Pay", hash: "#/builds/tc%3APay", unread: { count, runs } }, null, ctx({ runs: { isRead: () => false } }));
-  expect(item(on(3), "read-runs"), "two failures and a run running").toMatchObject({
+  const on = (count: number) => menuFor({ kind: "pipeline", id: "tc:Pay", hash: "#/builds/tc%3APay", unread: count }, null, ctx({ runs: { isRead: () => false } }));
+  expect(item(on(3), "read-runs"), "two failures and a run running").toEqual({
+    id: "read-runs",
     label: "Mark 3 runs as read",
-    act: { do: "runs-read", runs: ["tc:9", "tc:7"], pipelines: ["tc:Pay"] },
+    act: { do: "runs-read", pipelines: ["tc:Pay"] },
   });
   const three = ids(on(3));
   expect(three.indexOf("read-runs"), "among what it does, before the source's group").toBeLessThan(three.indexOf("|"));
-  expect(item(on(1, []), "read-runs").label, "a run running alone").toBe("Mark 1 run as read");
-  expect(ids(on(0, []))).not.toContain("read-runs");
-  expect(ids(on(0, [])), "the count is the pipeline's: no blind Mark all beside it").not.toContain("read-all");
+  expect(item(on(1), "read-runs").label, "a run running alone").toBe("Mark 1 run as read");
+  expect(ids(on(0))).not.toContain("read-runs");
+  expect(ids(on(0)), "the count is the pipeline's: no blind Mark all beside it").not.toContain("read-all");
 });
 
 test("a folder of the Builds rail offers Mark N runs as read across everything under it, by its pipelines, and its name to copy (#2575)", () => {
-  const on = (count: number, runs: string[] = ["tc:9", "tc:3"]) =>
-    menuFor({ kind: "pipeline-folder", name: "Payout › Release", unread: { count, runs }, pipelines: ["tc:Pay", "tc:Rel"] }, null, ctx({ runs: { isRead: () => false } }));
+  const on = (count: number) =>
+    menuFor({ kind: "pipeline-folder", name: "Payout › Release", unread: count, pipelines: ["tc:Pay", "tc:Rel"] }, null, ctx({ runs: { isRead: () => false } }));
   expect(ids(on(2))).toEqual(["read-runs", "|", "copy-name"]);
   expect(item(on(2), "read-runs")).toMatchObject({
     label: "Mark 2 runs as read",
-    act: { do: "runs-read", runs: ["tc:9", "tc:3"], pipelines: ["tc:Pay", "tc:Rel"] },
+    act: { do: "runs-read", pipelines: ["tc:Pay", "tc:Rel"] },
   });
   expect(item(on(1), "read-runs").label).toBe("Mark 1 run as read");
-  expect(ids(on(0, []))).toEqual(["copy-name"]);
-  expect(item(on(0, []), "copy-name")).toMatchObject({ act: { do: "copy", text: "Payout › Release" } });
+  expect(ids(on(0))).toEqual(["copy-name"]);
+  expect(item(on(0), "copy-name")).toMatchObject({ act: { do: "copy", text: "Payout › Release" } });
 });
 
 test("a pipeline offers Mark all as read among what it does (ux18)", () => {

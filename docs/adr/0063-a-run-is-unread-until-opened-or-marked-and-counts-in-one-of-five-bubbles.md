@@ -27,7 +27,7 @@ One place maps a run to its bubble: `run_bubble!` in `knobas-core`'s `run_read.r
 ## What reads a run
 
 - **A mark** is one row in `knobas.run_read` (migrations `0098`, `0105`): the run's entity id, when, `how` (`opened`: the run's page was shown; `marked`: a *Mark … as read*, a scope's mark, or the Inbox's *Done* on a failed build) and `finished` (whether the run had finished, as the mirror held it, when the row was written). `0105` turns every row written before it into *marked after finishing*, which is what each was.
-- **Read** (`reads!`, the one predicate): a mark that is `opened`, or one written after the run finished. A read run is in no bubble. The Builds list's unread failures (`PipelineRow.unread`), the Inbox's failed builds on both shelves, the top bar's count and the window's set all ask it.
+- **Read** (`reads!`, the one predicate): a mark that is `opened`, or one written after the run finished. A read run is in no bubble. The Inbox's failed builds on both shelves, the top bar's count and the window's set all ask it. (*Amended 2026-11-28, #2630:* the Builds list's unread failures, `PipelineRow.unread`, asked it too until the counts gave the rail's right-click its N; they are gone.)
 - **A mark taken while the run ran** reads nothing. It takes the run out of the blue, and when the run ends it counts in the bubble its end says (question 1 on #2554: only opening counts as having looked). Marked again after it ended, the row is written over in place and reads it.
 - **Opening a run reads it**, whichever way its page was reached (a row, the launcher, an address), whatever it does after, a failure's Inbox line with it (question 3: read and *Done* stay one row). The page writes the mark once per run per session and draws it at once; a page shown again writes nothing.
 - **Opening writes no activity line** (Björn, 2026-11-27: only an explicit *Mark … as read* writes one, as before). The window that opened the run reads the top bar and the Inbox again on the open's answer. It is one switch, `OPENING_WRITES_A_LINE` in `commands/entity/run_read.rs`.
@@ -64,5 +64,5 @@ Ruled on #2568 (the orchestrator, 2026-11-27): red counts every unread failure h
 ## Consequences
 
 - Migration `0105` adds `how` and `finished` to `knobas.run_read`. The frozen IPC surface changes: `read_runs` answers `RunMarks` (`read`, `while_running`), `mark_runs_read` takes a `MarkScope` (`everything`, `pipelines`, `runs`) and answers `RunMarks`, and `mark_run_opened` is new (`docs/contract.md` §10.8).
-- `knobas-core` exports `reads!`, `read_ids!`, `run_bubble!`, `runs_of!` and `failed_runs_of!` (red of `run_bubble!`), so every reader asks one predicate and one map.
+- `knobas-core` exports `reads!`, `read_ids!`, `run_bubble!` and `runs_of!`, so every reader asks one predicate and one map. (*Amended 2026-11-28, #2630:* `failed_runs_of!`, red of `run_bubble!`, went with the Builds list's unread failures, its last reader.)
 - #2568 stores the instants, stamps each run's local first-seen finish, counts the five bubbles per pipeline, and seeds the read state an upgrade starts from (`0106`).

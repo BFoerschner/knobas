@@ -114,11 +114,6 @@ pub struct PipelineRow {
     pub pinned: bool,
     pub web_url: Option<String>,
     pub recent: Vec<RunRow>,
-    /// Its unread failed runs over its whole history (#2543), by id, newest
-    /// first: every finished failed run with no mark (`crate::run_read`),
-    /// whether `recent` draws it or not. What the Builds rail's right-click
-    /// counts, and what a mark of the pipeline writes as the list was read.
-    pub unread: Vec<String>,
 }
 
 /// One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
@@ -131,8 +126,8 @@ pub struct PipelineRow {
 /// of its last [`PIPELINE_RECENT`] (its glyph, its time, *Failing*), then
 /// every other one of them still in flight (*Running*). `commits` is the
 /// mirrored commits those twelve built, each once, newest first: what *By
-/// repository* groups it by. `unread` is [`PipelineRow::unread`], what the
-/// rail's right-click counts.
+/// repository* groups it by. What the rail's right-click counts is the
+/// counts' (`crate::run_read::RUN_COUNTS`, #2630), not the list's.
 #[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
 #[cfg_attr(feature = "test-util", derive(serde::Deserialize))]
 #[ts(export_to = "entity.ts")]
@@ -148,7 +143,6 @@ pub struct RailPipeline {
     pub web_url: Option<String>,
     pub recent: Vec<RunRow>,
     pub commits: Vec<String>,
-    pub unread: Vec<String>,
 }
 
 impl From<PipelineRow> for RailPipeline {
@@ -190,7 +184,6 @@ impl From<PipelineRow> for RailPipeline {
             web_url: row.web_url,
             recent,
             commits,
-            unread: row.unread,
         }
     }
 }
@@ -462,12 +455,10 @@ macro_rules! newest_runs {
 /// declaration. Before #2160 the runs were re-derived for every pipeline,
 /// pipelines × runs (2.5 s at 130 × 3,000); #2160 ranked every run once on
 /// its derived `pipeline` (140 ms, growing with the runs); the stored rows
-/// make it the pipelines × twelve, whatever TeamCity's history holds. The
-/// unread failures (#2543) are the one read of the whole history: each
-/// pipeline's range of `item_pipeline_runs_idx`, every run looked at once,
-/// kept to its failures no mark reads ([`crate::reads!`],
-/// [`crate::failed_runs_of!`]); about 3 µs a run. The
-/// pipelines are `materialized` and read once: inlined, a pipeline's
+/// make it the pipelines × twelve, whatever TeamCity's history holds. No
+/// read of the whole history: the unread failures #2543 named here, about
+/// 3.5 µs a run, went with #2630 once the counts gave the rail's right-click
+/// its N (`crate::run_read::RUN_COUNTS`). The pipelines are `materialized` and read once: inlined, a pipeline's
 /// declarations were read for every pair of pipelines the final join
 /// compared (1.35 s against 0.59 s at 400 × 30,000).
 ///
@@ -520,25 +511,12 @@ recent as materialized (
            order by r.item_updated_at desc nulls last, r.entity_id desc) as runs
     from r
    group by r.pipeline
-),
-unread as materialized (
-  select t.entity_id as pipeline,
-         array_agg(i.entity_id order by ip.at desc nulls last, ip.entity_id desc) as ids",
-    crate::failed_runs_of!("p"),
-    "
-     and t.pkey is not null and t.name is not null
-     and not exists (select 1 from knobas.run_read rr where rr.entity_id = i.entity_id and ",
-    crate::reads!("rr"),
-    ")
-   group by t.entity_id
 )
 select p.entity_id, p.source_id, p.source_name, p.name, p.grp, p.web_url, p.path,
        exists (select 1 from pins where pins.id = p.entity_id) as pinned,
-       coalesce(rc.runs, '[]'::jsonb) as recent,
-       coalesce(u.ids, '{}'::text[]) as unread
+       coalesce(rc.runs, '[]'::jsonb) as recent
   from p
   left join recent rc on rc.pipeline = p.entity_id
-  left join unread u on u.pipeline = p.entity_id
  where p.pkey is not null and p.name is not null
  order by lower(p.name), p.entity_id
 "
@@ -1138,7 +1116,6 @@ pub async fn pipelines(
                     .into_iter()
                     .map(|raw| RunRow::read(raw, identity))
                     .collect(),
-                unread: row.get("unread"),
             })
         })
         .collect()
@@ -1951,7 +1928,6 @@ mod tests {
             pinned: true,
             web_url: None,
             recent,
-            unread: vec!["tc:old-failure".to_owned()],
         }
     }
 
@@ -2010,11 +1986,6 @@ mod tests {
             rail.commits,
             ["c2", "c1", "c3"],
             "each commit once, newest first"
-        );
-        assert_eq!(
-            rail.unread,
-            ["tc:old-failure"],
-            "the right-click's count is kept"
         );
         assert_eq!(rail.name, "Build");
         assert_eq!(rail.path, ["Payments"]);

@@ -426,13 +426,13 @@ async fn a_withdrawn_runs_mark_is_not_answered() {
     assert!(read(&pool).await.is_empty());
 }
 
-/// The Builds list names each pipeline's unread failed runs over its whole
-/// history (#2543), not only the twelve its row draws: what the rail's
-/// right-click counts and marks. Not a pass, not a run still going, not a
-/// failure already read, not another pipeline's. A pipeline's mark empties
-/// it, and *Undo* brings back exactly those.
+/// A pipeline's red counts its unread failed runs over its whole history
+/// (#2543), not only the twelve its row draws: the N of the rail's
+/// right-click since #2630 (the list names none of them). Not a pass, not a
+/// failure already read, not another pipeline's. A pipeline's mark writes
+/// every one of them, and *Undo* brings back exactly those.
 #[tokio::test]
-async fn the_list_names_every_unread_failure_of_a_pipeline_past_its_twelve() {
+async fn a_pipelines_red_counts_every_unread_failure_past_its_twelve() {
     let (pool, tc) = scratch("run-read-list-unread").await;
     let tests = configuration(&pool, &tc, "Payout_Tests").await;
     let lint = configuration(&pool, &tc, "Payout_Lint").await;
@@ -455,7 +455,7 @@ async fn the_list_names_every_unread_failure_of_a_pipeline_past_its_twelve() {
         "2026-08-03T00:00:00Z",
     )
     .await;
-    let other = build(
+    build(
         &pool,
         &tc,
         2001,
@@ -465,34 +465,26 @@ async fn the_list_names_every_unread_failure_of_a_pipeline_past_its_twelve() {
     )
     .await;
     let read_one = failures.remove(0);
+    let mut expected = failures.clone();
+    expected.sort();
     mark_runs_read_inner(&pool, &registry(), &by_id(std::slice::from_ref(&read_one)))
         .await
         .unwrap();
 
-    let unread_of = |pool: sqlx::PgPool, id: String| async move {
-        let listed = knobas_app::commands::entity::pipelines_inner(&pool, &registry())
-            .await
-            .unwrap();
-        let row = listed
-            .into_iter()
-            .find(|p| p.entity_id == id)
-            .expect("the pipeline is listed");
-        let mut unread = row.unread;
-        unread.sort();
-        (row.recent.len(), unread)
-    };
-    let (drawn, unread) = unread_of(pool.clone(), tests.clone()).await;
-    assert_eq!(drawn, 12, "the row draws its last twelve");
-    let mut expected = failures.clone();
-    expected.sort();
+    let listed = knobas_app::commands::entity::pipelines_inner(&pool, &registry())
+        .await
+        .unwrap();
+    let row = listed
+        .iter()
+        .find(|p| p.entity_id == tests)
+        .expect("the pipeline is listed");
+    assert_eq!(row.recent.len(), 12, "the row draws its last twelve");
     assert_eq!(
-        unread, expected,
+        counts_of(&pool, &tests).await.red,
+        13,
         "thirteen unread failures, none of them drawn"
     );
-    assert_eq!(
-        unread_of(pool.clone(), lint.clone()).await.1,
-        std::slice::from_ref(&other)
-    );
+    assert_eq!(counts_of(&pool, &lint).await.red, 1, "another pipeline's");
 
     let (wrote, _) = mark_runs_read_inner(
         &pool,
@@ -509,19 +501,22 @@ async fn the_list_names_every_unread_failure_of_a_pipeline_past_its_twelve() {
     assert_eq!(
         wrote.read.len(),
         13,
-        "the pipeline's mark writes what the list named"
+        "the pipeline's mark writes every unread failure it counted"
     );
-    assert!(unread_of(pool.clone(), tests.clone()).await.1.is_empty());
+    assert_eq!(counts_of(&pool, &tests).await.red, 0);
     assert_eq!(
-        unread_of(pool.clone(), lint).await.1,
-        [other],
+        counts_of(&pool, &lint).await.red,
+        1,
         "another pipeline's stays"
     );
 
+    let mut written = wrote.read.clone();
+    written.sort();
+    assert_eq!(written, expected, "exactly the unread failures");
     mark_runs_unread_inner(&pool, &ids(&wrote)).await.unwrap();
     assert_eq!(
-        unread_of(pool.clone(), tests).await.1,
-        expected,
+        counts_of(&pool, &tests).await.red,
+        13,
         "Undo brings them back"
     );
 }
@@ -606,17 +601,10 @@ async fn a_run_marked_while_running_fails_unread_and_one_opened_while_running_fa
     moved(&pool, &marked, "FAILURE").await;
     moved(&pool, &opened, "FAILURE").await;
 
-    let unread = knobas_app::commands::entity::pipelines_inner(&pool, &registry())
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|p| p.entity_id == tests)
-        .expect("the pipeline is listed")
-        .unread;
     assert_eq!(
-        unread,
-        std::slice::from_ref(&marked),
-        "the marked run asks, the opened one not"
+        counts_of(&pool, &tests).await.red,
+        1,
+        "the marked run asks, the opened one not (the Inbox below says which)"
     );
     let keys = inbox_keys(&pool).await;
     assert!(keys.contains(&format!("failed_build:{marked}")), "{keys:?}");

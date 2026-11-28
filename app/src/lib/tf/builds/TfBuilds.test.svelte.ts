@@ -16,7 +16,7 @@ import { thingAt } from "../context/thing";
 import { echoEvents } from "../echo-events.fixture";
 import { echoWrite, forgetEchoes } from "../queued.svelte";
 import { QUEUED_RUN } from "./pipeline";
-import { failedRun, railOf } from "./builds";
+import { railOf } from "./builds";
 
 // Only the default *This job* read (#1537) reaches these; the other tests pass `ports.jobPipelines`.
 vi.mock("../../ipc/sources", async (original) => ({
@@ -102,10 +102,7 @@ function run(id: string, tone: "ok" | "err", extra: Partial<RunRow> = {}): RunRo
 const RUNS = new Map<string, RunRow[]>();
 const runsOf = (id: string): RunRow[] => RUNS.get(id) ?? [];
 
-/**
- * A pipeline as the rail's read answers it (#2571): `recent` the runs of its last twelve the rail reads, `commits` what
- * they built, `unread` its failures (the backend's are over the whole history; here, those among `recent`).
- */
+/** A pipeline as the rail's read answers it (#2571): `recent` the runs of its last twelve the rail reads, `commits` what they built. */
 function pipeline(id: string, name: string, recent: RunRow[]): RailPipeline {
   RUNS.set(`teamcity:buildType:${id}`, recent);
   return railOf({
@@ -118,7 +115,6 @@ function pipeline(id: string, name: string, recent: RunRow[]): RailPipeline {
     pinned: false,
     web_url: null,
     recent,
-    unread: recent.filter(failedRun).map((run) => run.entity_id),
   });
 }
 
@@ -969,10 +965,6 @@ test("a run in flight under a newer one still moves its row: its end reads the r
   await settle();
   expect(reads, "its row's runs, read again").toBeGreaterThan(before);
   expect(names(), "nothing in flight: Running keeps none").toEqual([]);
-  // Its failure is no longer the latest, yet the right-click counts it before the list is read again.
-  [...target.querySelectorAll<HTMLButtonElement>(".tf-fchips button")].find((b) => b.textContent === "Running")!.click();
-  flushSync();
-  expect(thingAt(lint().querySelector(".tf-pi-nm"))?.thing).toMatchObject({ kind: "pipeline", unread: { runs: ["teamcity:build:900"] } });
   forgetEchoes();
 });
 
@@ -1284,19 +1276,13 @@ test("Alt+click on a Builds folder recursively expands and collapses every neste
 
 // -- Right-click on the rail: Mark N runs as read (#2527, #2543) --------------
 
-test("a right-click on a rail pipeline or folder carries its red and blue as N and its unread failures over the whole history, read as the menu opens (#2575)", async () => {
-  marks(["teamcity:build:5", "teamcity:build:40"]);
+test("a right-click on a rail pipeline or folder carries its red and blue as N, read as the menu opens (#2575, #2630)", async () => {
+  marks(["teamcity:build:5"]);
   const nested: RailPipeline[] = [
-    {
-      ...pipeline("a", "Api", [run("teamcity:build:1", "err"), run("teamcity:build:9", "ok"), run("teamcity:build:5", "err")]),
-      path: ["Core", "Payments"],
-      // What the backend named as the list was read: one drawn, two past the twelve, one of them read since.
-      unread: ["teamcity:build:1", "teamcity:build:41", "teamcity:build:40"],
-    },
+    { ...pipeline("a", "Api", [run("teamcity:build:1", "err"), run("teamcity:build:9", "ok"), run("teamcity:build:5", "err")]), path: ["Core", "Payments"] },
     {
       ...pipeline("b", "Worker", [run("teamcity:build:2", "err"), run("teamcity:build:8", "ok", { finished: null, state: { text: "running", tone: "info" } })]),
       path: ["Core", "Payments"],
-      unread: ["teamcity:build:2", "teamcity:build:30"],
     },
     { ...pipeline("c", "Edge", [run("teamcity:build:3", "ok")]), path: ["Core", "Edge"] },
   ];
@@ -1311,76 +1297,55 @@ test("a right-click on a rail pipeline or folder carries its red and blue as N a
     kind: "pipeline",
     id: "teamcity:buildType:a",
     hash: "#/builds/teamcity%3AbuildType%3Aa",
-    unread: { count: 3, runs: ["teamcity:build:1", "teamcity:build:41"] },
+    unread: 3,
   });
   expect(thingAt(fold("Core").querySelector(".tf-fold-nm"))?.thing).toEqual({
     kind: "pipeline-folder",
     name: "Core",
-    unread: { count: 5, runs: ["teamcity:build:1", "teamcity:build:41", "teamcity:build:2", "teamcity:build:30"] },
+    unread: 5,
     pipelines: ["teamcity:buildType:c", "teamcity:buildType:a", "teamcity:buildType:b"],
   });
-  expect(thingAt(fold("Edge"))?.thing).toEqual({ kind: "pipeline-folder", name: "Edge", unread: { count: 0, runs: [] }, pipelines: ["teamcity:buildType:c"] });
-
-  // Fresh across marks: a run past the twelve read, or one put back, moves the count with no read of the list.
-  void runsRead.markRead(["teamcity:build:2", "teamcity:build:41"]);
-  flushSync();
-  expect(thingAt(fold("Core"))?.thing).toMatchObject({ unread: { runs: ["teamcity:build:1", "teamcity:build:30"] } });
-  expect(thingAt(nameOf("Worker"))?.thing).toMatchObject({ kind: "pipeline", unread: { runs: ["teamcity:build:30"] } });
-  void runsRead.markUnread(["teamcity:build:40"]);
-  flushSync();
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: { runs: ["teamcity:build:1", "teamcity:build:40"] } });
+  expect(thingAt(fold("Edge"))?.thing).toEqual({ kind: "pipeline-folder", name: "Edge", unread: 0, pipelines: ["teamcity:buildType:c"] });
 });
 
-test("a rail row's Mark N runs as read, pressed, leaves its columns empty, the green too (#2575)", async () => {
+test("a rail row's Mark N runs as read, pressed, leaves its columns empty, the green too, and its name ink in the press's own frame (#2575, #2630)", async () => {
   marks([]);
-  const listed: RailPipeline[] = [{ ...pipeline("a", "Api", [run("teamcity:build:1", "err")]), unread: ["teamcity:build:1"] }];
+  const mark = runsRead.ports.mark;
+  let answer = () => {};
+  runsRead.ports = { ...runsRead.ports, mark: (scope) => new Promise((resolve) => (answer = () => void mark(scope).then(resolve))) };
+  const listed: RailPipeline[] = [pipeline("a", "Api", [run("teamcity:build:1", "err")])];
   draw([], "builds", [], { pipelines: () => Promise.resolve(listed) });
   await counted({ a: { red: 1, blue: 1, green: 2 } });
   await settle();
   expect(cells(nameOf("Api"))).toEqual(["red:1", "yellow:", "green:2", "grey:", "blue:1"]);
+  expect(nameOf("Api").querySelector(".tf-pi-nm")!.classList.contains("tf-bad"), "its latest failure asks").toBe(true);
   const thing = thingAt(nameOf("Api").querySelector(".tf-pi-nm"))!.thing;
-  expect(thing).toMatchObject({ unread: { count: 2, runs: ["teamcity:build:1"] } });
-  // As the menu's press does (`TfContextMenu`, `runs-read`): the runs drawn, the pipeline marked.
-  if (thing.kind !== "pipeline" || thing.unread === undefined) throw new Error("no rail pipeline");
-  void runsRead.markAll({ runs: thing.unread.runs, pipelines: [thing.id] });
+  expect(thing).toMatchObject({ unread: 2 });
+  // As the menu's press does (`TfContextMenu`, `runs-read`): the pipeline marked, no run named.
+  if (thing.kind !== "pipeline") throw new Error("no rail pipeline");
+  void runsRead.markAll({ runs: [], pipelines: [thing.id] });
   flushSync();
   expect(cells(nameOf("Api"))).toEqual(["red:", "yellow:", "green:", "grey:", "blue:"]);
+  expect(nameOf("Api").querySelector(".tf-pi-nm")!.classList.contains("tf-bad"), "read before the mark answers").toBe(false);
+  answer();
+  await settle();
+  expect(nameOf("Api").querySelector(".tf-pi-nm")!.classList.contains("tf-bad")).toBe(false);
 });
 
-test("a failure the list did not name, marked unread, reads the list again so the rail's count holds it (#2543)", async () => {
+test("a failure the list does not name, marked unread, reads no list again: the counts say it (#2630)", async () => {
   marks(["teamcity:build:77"]);
   let reads = 0;
-  const listed = (unread: string[]): RailPipeline[] => [{ ...pipeline("a", "Api", [run("teamcity:build:1", "ok")]), unread }];
   draw(["teamcity:buildType:a"], "builds", [], {
     pipelines: () => {
       reads += 1;
-      return Promise.resolve(listed(reads === 1 ? [] : ["teamcity:build:77"]));
+      return Promise.resolve([pipeline("a", "Api", [run("teamcity:build:1", "ok")])]);
     },
   });
   await settle();
   expect(reads).toBe(1);
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: { runs: [] } });
-
-  // Read when the list was read, so the list did not name it: an older page's *Mark as unread* puts it back. The list is
-  // read once that write answered: a read sent beside it could miss the mark.
-  const unmark = runsRead.ports.unmark;
-  let answer = () => {};
-  runsRead.ports = { ...runsRead.ports, unmark: (runs) => new Promise((resolve) => (answer = () => resolve(runs))) };
   void runsRead.markUnread(["teamcity:build:77"]);
   await settle();
-  expect(reads, "not while the write is out").toBe(1);
-  answer();
-  runsRead.ports = { ...runsRead.ports, unmark };
-  await settle();
-  expect(reads, "the list read again").toBe(2);
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: { runs: ["teamcity:build:77"] } });
-
-  // One the list names already reads nothing more.
-  void runsRead.markRead(["teamcity:build:77"]);
-  await settle();
-  void runsRead.markUnread(["teamcity:build:77"]);
-  await settle();
-  expect(reads).toBe(2);
+  expect(reads).toBe(1);
 });
 
 test("a run opened from a scope's table holds the rail's rows unseen until its pipeline is scrolled into view, so they never move (#2570)", async () => {
