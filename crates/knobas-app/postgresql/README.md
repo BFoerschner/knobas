@@ -30,6 +30,8 @@ On Windows, the archive's `bin/iconv-2.dll` is GNU libiconv, under the GNU
 Lesser General Public License 2.1: the libxml2 that the server loads at its
 start imports it, so it cannot be left out. It is a separate library the
 server loads, and its license text is in `dependency-notices/vcpkg/libiconv`.
+Its version (1.19), a link to its source and how to replace it are in
+`LGPL-SOURCES.md` in the `notices` folder beside this one.
 
     PostgreSQL Database Management System
     (also known as Postgres, formerly known as Postgres95)

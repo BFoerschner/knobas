@@ -189,13 +189,13 @@ The Linux archive goes from 40.5 to 38.7 MB, and the Windows one from 48.7 to 48
   theseus's vcpkg libxml2 imports `iconv-2.dll`. Leaving it out stops the server from starting at all. It is a
   separate DLL the server loads, with its licence text in `dependency-notices/vcpkg/libiconv`. Taking it out means a
   PostgreSQL built with a libxml2 without iconv (libxml2 can use ICU or Windows' code pages): a build of knobas's own.
-  For Björn to rule.
+  *Kept by Björn's ruling of 2026-11-28: see* LGPL libraries knobas keeps *below.*
 - **The Linux AppImage carries GTK 3, WebKitGTK, GLib, libsoup, GnuTLS, libgcrypt, GStreamer and the rest of their
   stack**, nearly all LGPL, with some GPL-or-LGPL dual-licensed libraries (nettle, libunistring, libidn2). An AppImage
   exists to carry the libraries a desktop may lack, and Tauri needs GTK and WebKitGTK on Linux. Only dropping the
   AppImage format takes them out, and the AppImage is how a Linux knobas updates itself
   (`2026-11-21-knobas-updates-itself.md`). The `.deb` and the `.rpm` carry none of them: they depend on the
-  distribution's packages. For Björn to rule.
+  distribution's packages. *Kept by Björn's ruling of 2026-11-28: see* LGPL libraries knobas keeps *below.*
 - **The platform's own:** glibc on Linux, `/usr/lib` and `/System` on macOS (Apple's `libiconv` among them, which
   libxml2 loads), and Windows with its Visual C++ runtime. None ships with knobas.
 
@@ -206,3 +206,48 @@ check.
 
 **What reversing costs:** a line taken out of `left-out.txt` and the three hashes in `bundled.sha256` re-pinned.
 `scripts/fetch-postgres.sh` prints the new hash when a pin doesn't match.
+
+## LGPL libraries knobas keeps (2026-11-28, #2642)
+
+**Ruled (Björn):** keep both LGPL items above as accepted exceptions, Windows `bin/iconv-2.dll` (GNU libiconv) and the
+AppImage's GTK/WebKitGTK stack, provided they ask nothing of knobas's own source. Meet the LGPL's conditions: ship the
+licence texts, make the exact source of each library available next to the release, and keep knobas's terms from
+forbidding a user to replace those libraries.
+
+**Why knobas's source is unaffected.** The LGPL reaches a program that is a "work that uses the library" only through
+the conditions below; it asks for the program's source only when the library is linked into it so that it can't be
+swapped. Neither is. `iconv-2.dll` is a separate DLL that PostgreSQL's `libxml2.dll` imports, in a separate server
+process that knobas starts, and knobas's own program never loads it. The AppImage's libraries are separate shared
+objects in `usr/lib/` that the knobas binary loads dynamically at its start, and each can be swapped by unpacking the
+AppImage. knobas links none of them statically and changes none of them.
+
+**What meets the conditions:**
+
+- **Licence texts.** `crates/knobas-app/notices/` holds `LGPL-2.1.txt`, `LGPL-3.0.txt`, `LGPL-2.0.txt` (the Library
+  GPL, which a few of the AppImage's packages name) and `GPL-3.0.txt` (LGPL 3 is a set of permissions on top of GPL 3),
+  copied from Ubuntu 26.04's `/usr/share/common-licenses`. `tauri.conf.json`'s `bundle.resources` ships the folder in
+  every installer: `notices/` beside the executable on Windows, `Contents/Resources/notices/` on macOS,
+  `usr/lib/knobas/notices/` in the Linux packages. The PostgreSQL archive still carries libiconv's own copy in
+  `dependency-notices/vcpkg/libiconv/copyright`.
+- **Source.** `notices/LGPL-SOURCES.md` names each library, its version and its source. libiconv is 1.19 (the DLL's
+  `FileVersion`; vcpkg's port at theseus's build date was 1.19), from GNU's
+  `https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz` (SHA-256 `88dd96a8…c4a19aa6`), with vcpkg's port
+  pinned by commit as the recipe. The AppImage's libraries change with every build, so they are listed per release:
+  `scripts/lgpl-sources.sh` unpacks the AppImage on the build machine right after `tauri build`, asks dpkg which
+  package and version each ELF file under `usr/lib` came from, and prints one row per Ubuntu source package and
+  version with its Launchpad page, which keeps the upstream tarball, the Debian diff and the `.dsc` of every version
+  Ubuntu published. `release.yml` uploads it as `knobas_<version>_amd64.AppImage.LGPL-SOURCES.md` beside the AppImage.
+  Run in an Ubuntu 26.04 container with the runner's `-dev` packages against the 3.3.0-rc1 AppImage, it placed all 146
+  files in 75 source packages, 37 of whose `debian/copyright` name the LGPL (WebKitGTK, GTK 3, GLib, libsoup, GnuTLS,
+  nettle, libgcrypt, GStreamer and the rest); none was left unplaced.
+- **Terms.** knobas ships no licence or end-user terms of its own (the workspace's `license` is `UNLICENSED`, and no
+  installer shows terms). `LGPL-SOURCES.md` grants what LGPL 2.1 §6 and LGPL 3 §4 ask: a user may replace any of these
+  libraries with a modified version and modify and reverse-engineer knobas as far as needed to debug such a change.
+  Whatever terms knobas takes on later must keep that.
+
+**Seen in passing:** the AppImage also carries `libatomic.so.1` (GCC's runtime, GPL-3.0 with the GCC Runtime Library
+Exception), copied by linuxdeploy beside the stack. The exception lets it ship with any program, as with `libgcc_s`
+and `libstdc++` above, and its source row is in the AppImage's list.
+
+**What reversing costs:** dropping the AppImage format removes the Linux stack and the release step; a PostgreSQL built
+by knobas with a libxml2 without iconv removes libiconv. Either way `LGPL-SOURCES.md` loses a section.
