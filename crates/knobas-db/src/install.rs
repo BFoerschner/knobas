@@ -151,7 +151,9 @@ pub(crate) fn remove_left_out(version_dir: &Path) {
             Err(error) => Err(error),
         };
         match removed {
-            Ok(()) => tracing::info!(path = %path.display(), "removed the JIT an older unpack left"),
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "removed the JIT an older unpack left")
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 tracing::warn!(%error, path = %path.display(), "could not remove the JIT an older unpack left");
@@ -549,7 +551,11 @@ mod tests {
             );
         }
         for kept in ["lib/libpq.5.dylib", "lib/llvm-notes.txt", "share/bitcode"] {
-            assert_eq!(std::fs::read(install.join(kept)).unwrap(), b"body", "{kept}");
+            assert_eq!(
+                std::fs::read(install.join(kept)).unwrap(),
+                b"body",
+                "{kept}"
+            );
         }
         // Nothing else to do on the next start, and no complaint.
         remove_left_out(&install);
@@ -721,7 +727,11 @@ mod tests {
         let install = this_machines_install_unpacked(dir.path()).await;
         let lib = install.join(pinned_version()).join("lib");
         std::fs::create_dir_all(lib.join("bitcode")).unwrap();
-        for file in ["libLLVM.dylib", "llvmjit.dylib", "bitcode/postgres.index.bc"] {
+        for file in [
+            "libLLVM.dylib",
+            "llvmjit.dylib",
+            "bitcode/postgres.index.bc",
+        ] {
             std::fs::write(lib.join(file), b"left by an older unpack").unwrap();
         }
 
