@@ -286,7 +286,10 @@ jobs:
 
   # The PostgreSQL the Linux installers carry starts on the newest Ubuntu and
   # on the oldest one knobas supports, with nothing from the host but glibc
-  # (docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md).
+  # and the GCC runtime and libkeyutils the repack leaves to it
+  # (docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md;
+  # #2642: `fetch-postgres.sh` stages the archive repacked without its GPL
+  # files, as a release does).
   # theseus's 18.6.0 linked the host's libxml2.so.2; when ubuntu-latest became
   # 26.04, which ships libxml2.so.16 only, knobas could not start its database
   # on a fresh install, and nothing here noticed because no light check ran

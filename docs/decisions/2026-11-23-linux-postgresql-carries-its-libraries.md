@@ -87,7 +87,8 @@ will drop the compat package one day.
 ## The checks that would have caught it
 
 - **`scripts/check-postgres-starts.sh <archive>`** fails unless every library a program or library in the archive
-  needs is in the archive's own `lib/` or is part of glibc. That rule holds on any host, so it fails even on a runner
+  needs is in the archive's own `lib/` or is part of glibc (since #2642 also libgcc_s, libstdc++ and libkeyutils,
+  which the bundled archive leaves to the host). That rule holds on any host, so it fails even on a runner
   that happens to have the library. It then runs the server the way the app does: initdb, a start, an XML query (the
   libxml2 path), pg_dump (the nightly backup), and a stop. On 18.6.0 it names `libxml2.so.2`, `libssl.so.3` and the
   rest. On 18.6.1 it passes.
@@ -213,6 +214,10 @@ directory into place.
 - **Measured on the Mac (M2 Pro), release build of `install::unpack` on the real archive, three runs each:** 1.97 to
   2.03 s and 260 MB before, 1.20 to 1.49 s and 115 MB after. A first start saves about 0.7 s.
 - A machine that already unpacked the full 18.6.1 keeps its copy, LLVM included, until the next version.
+
+*Superseded 2026-11-28 (#2642): knobas carries no `psql` and no GNU readline, and on Linux leaves GCC's runtime and
+libkeyutils to the host (`2026-11-14-knobas-ships-its-postgresql.md`, *No GPL or GNU file*). The paragraph below is
+what held until then.*
 
 `psql` stays in. knobas never runs it, but `testenv/scale-sync.sh` and `scale-db-restore.sh` run the installed one, and
 leaving it out would save about 1 MB. Skipping it would not change the readline licence question either, because the

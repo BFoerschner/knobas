@@ -1880,6 +1880,13 @@ it from the dump into a new home on that head, then swap the folders:
 testenv/scale-db-restore.sh ~/Library/Caches/knobas-perf/scale-db/scale-final-home.dump "$TMPDIR/final-home-new"
 ```
 
+**The psql both scripts query with is the machine's** (`testenv/psql.sh`):
+knobas carries no psql since #2642, because theseus links it against GNU
+readline (GPL-3.0). It takes `$KNOBAS_PSQL`, then a `psql` on PATH, then
+Homebrew's keg-only `libpq` or `postgresql@18`/`@17` client (`brew install
+libpq`), and failing those runs the pinned `ATLASSIAN_DB_IMAGE`'s psql in
+Docker against `host.docker.internal`.
+
 The rebuild takes about a minute once the backend is built. The old
 scratchpad path that earlier briefs name
 (`/private/tmp/claude-501/-Users-dev-knobas/70d44bab-…/scratchpad/scale-db/final-home`)
@@ -2994,6 +3001,7 @@ Retina to points), `press <label> [n]`, `focus <label> [n]`, `click-at
 | `./seed-teamcity-builds.sh` | The Tidewater projects, build configurations, VCS roots and builds in the real TeamCity; `--running` for the fixture's running build. |
 | `./seed-scale.sh` | Fills one live product to Björn's scale beside the seed (`testenv/scale/`); `--plan-only` prints the plan. See *Björn's scale*. |
 | `./scale-sync.sh` | Syncs the filled products into a scratch profile with the debug app and times each source's first sync. See *Björn's scale*. |
+| `./psql.sh` | A psql from the machine (PATH, Homebrew's `libpq`, or Docker) for `scale-sync.sh` and `scale-db-restore.sh`; knobas carries none (#2642). See *Björn's scale*. |
 | `./pin-images.sh` | Re-resolve image tags to digests into `images.env`; guarded pins are held, `--move VAR` takes a new one. |
 | `./check-ports.sh` | Assert the compose file against the §5 port table, default profile, opt-in profiles and the capped overlay. Starts nothing. |
 | `./desktop-witness.sh` | The desktop witness (#500): builds and signs the debug bundle, launches the copy Launch Services registered, runs one driver from `desktop-witness/drivers/` against the real accessibility tree, quits. Takes the screen; one at a time; not part of `just check`. See *The desktop witness (macOS)*. |
