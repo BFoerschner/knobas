@@ -279,11 +279,11 @@ export const VISIT_BLIND: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The reads a run's mark moves (`knobas.run_read`, ADR-0063): a pipeline's unread failures (`PipelineRow.unread`, which
- * the rail's rows carry too) and the Inbox, whose *failed build* line a mark reads. What a run's open drops, and nothing
- * else.
+ * The reads a run's mark moves (`knobas.run_read`, ADR-0063): the Inbox, whose *failed build* line a mark reads. What a
+ * run's open drops, and nothing else. The Builds list (`pipelines`, `rail_pipelines`) names no read state since #2630,
+ * so an open keeps it.
  */
-export const MARK_READS: ReadonlySet<string> = new Set(["pipelines", "rail_pipelines", "inbox_items", "inbox_count", "inbox_shelves"]);
+export const MARK_READS: ReadonlySet<string> = new Set(["inbox_items", "inbox_count", "inbox_shelves"]);
 
 /**
  * The sources' own status, which a page draws a line from above what it lists (a source whose last sync failed):

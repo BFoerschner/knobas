@@ -270,11 +270,12 @@ describe("the answer cache", () => {
     await ask("inbox_count");
     await ask("mark_run_opened", { run: "tc:1" });
     for (const cmd of ["docs_outline", "recent_runs", "rail_pipelines", "inbox_count"]) await ask(cmd, cmd === "recent_runs" ? { scope: null } : {});
-    expect(["docs_outline", "recent_runs", "rail_pipelines", "inbox_count"].map(asked)).toEqual([1, 1, 2, 2]);
+    // The Builds list names no read state since #2630: an open keeps it, and drops the Inbox, which reads the marks.
+    expect(["docs_outline", "recent_runs", "rail_pipelines", "inbox_count"].map(asked)).toEqual([1, 1, 1, 2]);
     wrote = false;
     await ask("mark_run_opened", { run: "tc:1" });
-    await ask("rail_pipelines");
-    expect(asked("rail_pipelines")).toBe(2);
+    await ask("inbox_count");
+    expect(asked("inbox_count")).toBe(2);
   });
 
   it("drops on a run's end what a source of its roles could change", async () => {
