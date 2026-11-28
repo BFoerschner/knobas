@@ -24,7 +24,8 @@
 #    checked against the restored dump's, and the database is analyzed.
 #
 # The PostgreSQL binaries are the machine's: <home>/.theseus links to
-# ~/.theseus (18.6, as knobas pins). Nothing is fetched and no product is
+# ~/.theseus (18.6, as knobas pins). The psql is the machine's too
+# (`testenv/psql.sh`: knobas carries none since #2642). Nothing is fetched and no product is
 # asked anything: the sources keep the addresses the dump holds.
 #
 # Idempotent: <home> gets a scale-db-restore.json when done; a second run with
@@ -126,7 +127,7 @@ pg_up() {
 pg_down() { "$pg/pg_ctl" -D "$db/data" -m fast -w stop > /dev/null; }
 q() { # <database> <sql>
     PGPASSWORD=$(cat "$db/.pgpass") PGCLIENTENCODING=UTF8 \
-        "$pg/psql" -h 127.0.0.1 -p "$pg_port" -U postgres -d "$1" -v ON_ERROR_STOP=1 -X -q -Atc "$2"
+        "$here/psql.sh" -h 127.0.0.1 -p "$pg_port" -U postgres -d "$1" -v ON_ERROR_STOP=1 -X -q -Atc "$2"
 }
 trap '[ -e "$db/data/postmaster.pid" ] && "$pg/pg_ctl" -D "$db/data" -m fast -w stop > /dev/null 2>&1; true' EXIT
 
