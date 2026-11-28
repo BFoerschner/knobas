@@ -139,6 +139,29 @@ test("a side changed outside knobas is never compared: it is held, and Render ag
   h.stop();
 });
 
+test("a Render again stopped leaves the side changed outside knobas held, never compared (#2513)", async () => {
+  vi.useFakeTimers();
+  const h = harness({}, (fake) => {
+    fake.keep(laneOf(SHA), "a");
+    fake.keep(laneOf(WT), "edited");
+    fake.slot(laneOf(WT)).changed_outside = 1;
+  });
+  await settle();
+  h.compare().press();
+  await settle();
+  expect(h.compare().state).toBe("running");
+  // A press holds for its two seconds (the press rule): *Stop* after them.
+  vi.advanceTimersByTime(2100);
+  h.compare().press();
+  await settle();
+  expect(h.fake.stopped).toEqual([laneOf(WT)]);
+  expect(h.compare().sideOf("new")).toBe("outside");
+  expect(h.compare().state).toBe("outside");
+  expect(h.fake.compared, "the edited copy is still not what the renderer made").toEqual([]);
+  h.stop();
+  vi.useRealTimers();
+});
+
 test("Run again with both sides kept runs both anew with the tool as it is now (2026-11-24)", async () => {
   // Björn: "in comparisons it doesn't rerun the tool for the folders when I click run again".
   const h = harness({}, (fake) => {

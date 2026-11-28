@@ -170,8 +170,9 @@ export class FolderCompare {
     if (view === null) return "asking";
     if (view.running !== null) return "running";
     if (view.failure?.why === "no_folder") return "absent";
-    // Its files are not what the renderer made (#2513): held, never compared, until *Render again* makes it anew.
-    if (view.drawn !== null && view.current && (view.changed_outside ?? 0) > 0 && view.failure === null) return "outside";
+    // Its files are not what the renderer made (#2513): held, never compared, until *Render again* makes it anew. A
+    // *Render again* stopped leaves the edited copy, so it stays held.
+    if (view.drawn !== null && view.current && (view.changed_outside ?? 0) > 0 && (view.failure === null || view.failure.why === "stopped")) return "outside";
     if (view.drawn !== null && view.current) return "kept";
     if (view.failure !== null && view.failure.why !== "stopped") return "failed";
     if (view.drawn !== null) return "stale";

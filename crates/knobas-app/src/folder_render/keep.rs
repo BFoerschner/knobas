@@ -916,6 +916,34 @@ mod tests {
         assert!(!into.exists());
     }
 
+    /// What the stamps see (#2513, merge-manager's ruling): a kept file saved, gone or swapped for a folder; never a
+    /// file added beside them (never drawn, compared or run as the renderer's: Finder's `.DS_Store` and an editor's swap
+    /// file land there before any save), and never a save that keeps both the size and the modified time, which no
+    /// editor's save does.
+    #[test]
+    fn changed_outside_sees_a_save_a_removal_and_a_swap_but_no_file_added() {
+        let (_d, out, into) = place();
+        put(&out, "a.md", b"abc");
+        put(&out, "b.md", b"b");
+        put(&out, "c.md", b"c");
+        let made = keep_it(&out, &into).unwrap();
+        assert!(changed_outside(&made).is_empty(), "what knobas kept");
+        put(&into, ".DS_Store", b"finder");
+        put(&into, ".a.md.swp", b"vim");
+        assert!(changed_outside(&made).is_empty(), "a file added beside them");
+        let was = std::fs::metadata(into.join("a.md")).unwrap().modified().unwrap();
+        std::fs::write(into.join("a.md"), b"abd").unwrap();
+        std::fs::File::options().write(true).open(into.join("a.md")).unwrap().set_modified(was).unwrap();
+        assert!(changed_outside(&made).is_empty(), "the same size and modified time is no change seen");
+        std::fs::write(into.join("a.md"), b"abde").unwrap();
+        std::fs::remove_file(into.join("b.md")).unwrap();
+        std::fs::remove_file(into.join("c.md")).unwrap();
+        std::fs::create_dir(into.join("c.md")).unwrap();
+        assert_eq!(changed_outside(&made), ["a.md", "b.md", "c.md"]);
+        let unstamped = Made::new(made.dir.clone(), Manifest { stamps: Vec::new(), ..made.manifest.clone() });
+        assert!(changed_outside(&unstamped).is_empty(), "a manifest written before #2513 tells no change");
+    }
+
     #[test]
     fn the_copy_path_keeps_the_same_tree_as_the_rename_path() {
         let build = |out: &Path| {
