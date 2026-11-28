@@ -135,6 +135,60 @@ its AppImage reaches Ready on 26.04.
 
 ## Left for later
 
-- **macOS and Windows are on 18.6.0** until their 18.6.1 builds have been through a Windows pass (#2511).
+- ~~**macOS and Windows are on 18.6.0** until their 18.6.1 builds have been through a Windows pass (#2511).~~ Done:
+  see *Every platform on 18.6.1* below.
 - **The AppImage leaves fribidi to the host.** On a bare 26.04 it stops on a missing `libfribidi.so.0`. Every GTK
   desktop has it, so nothing is needed there.
+
+## Every platform on 18.6.1 (2026-11-28, #2511)
+
+The split ended. `PG_VERSION_REQ` is `=18.6.1` everywhere, and `archives.sha256` pins 18.6.1 for all three targets. Each
+hash matches theseus's asset digest and its published `.sha256`. Björn accepted the size growth on macOS, and the
+Windows checks moved to #2631, the ticket for everything only a Windows machine can witness.
+
+| archive | 18.6.0 | 18.6.1 | unpacked, 18.6.0 → 18.6.1 |
+|---|---|---|---|
+| macOS arm64 | 13.1 MB | 88.8 MB | 42 → 263 MB |
+| Windows x64 | 54.1 MB | 48.7 MB | 164 → 125 MB |
+| Linux x64 | 12.1 MB | 40.5 MB | 38 → 116 MB |
+
+The `.dmg` went from 63.0 MB (v3.3.0-rc1) to 139.1 MB. 118 MB of the Mac unpack is `libLLVM.dylib` for the JIT. A
+trimmed archive is still not taken (`2026-11-14-knobas-ships-its-postgresql.md`, *Not taken: a trimmed archive*).
+
+**What changed in the archives:**
+- **macOS:** the build now carries Homebrew's libraries (ICU 78, OpenSSL 3, libxml2 2.15, zstd, lz4, readline, a
+  Python 3.13) in its `lib/` and loads them through `@loader_path`. From the host it needs only `/usr/lib` and
+  `/System`. Like Linux, it stores 257 time zones as hard links, `UTC` among them, so `keep_hard_links` now matters on
+  the Mac too. It was already registered on every platform.
+- **Windows:** the new build is compiled with MSVC and vcpkg, not repackaged from EDB. The programs keep their names
+  and places (`bin/postgres.exe`, `pg_ctl.exe`, `pg_dump.exe`, `pg_restore.exe`), and the DLLs sit beside them in
+  `bin/`. `share/timezone/UTC` is a plain file, and the archive has no hard links. StackBuilder, wxWidgets and EDB's
+  licence files are gone; the licence texts are `COPYRIGHT`, `LICENSE` and `dependency-notices/`. No knobas code named
+  anything that changed.
+
+**`scripts/check-postgres-starts.sh` runs on macOS too.** It fails unless every Mach-O load command names a library
+relative to the archive or one in `/usr/lib` or `/System`, and then runs initdb, a start, an XML query, pg_dump and a
+stop. `check-bundled-postgres.sh` runs it on the archive in the `.app`. On 18.6.1 it passes in about 7 s. On 18.6.0's
+Mac archive it fails: three pgxs test tools load `libpq` from theseus's build folder. A copy of 18.6.1 with
+`bin/postgres` repointed at `/opt/homebrew` fails too.
+
+**Measured on the Mac (M2 Pro, macOS 27.0.1),** with a release `.dmg` built from the branch. The image was quarantined
+the way a download is, and the `.app` copied out of it with quarantine on every file. Each start ran on a scratch
+HOME, with a dead proxy (so nothing could download) and `KNOBAS_UPDATE=off`:
+
+| | launch to Ready | unpack | initdb |
+|---|---|---|---|
+| first start, long scratch HOME | 3.39 s | 2.06 s | 0.49 s |
+| first start, short HOME | 3.12 s | 1.96 s | 0.45 s |
+| second start, same profile | 0.27 s | none | none |
+
+- The unpack went from 0.27 s (2026-11-14, 44 MB) to about 2 s (263 MB), once per machine. A first start now takes
+  about 3.3 s where it took 1.3 s.
+- Nothing knobas unpacked carries `com.apple.quarantine`. `UTC` arrived hard-linked.
+- On the short HOME the server made its socket in the data folder. With `KNOBAS_DB_LINK=socket` the app connected
+  over it (`route=unix …`). The long scratch path (175 bytes) fell back to TCP alone, as designed.
+- The nightly backup 30 s after Ready wrote its archive with the unpacked `pg_dump`. `knobas_db::backup::restore` put
+  that archive into a fresh 18.6.1 database, and its rows came back. `cargo test -p knobas-db` passed all 227 tests on
+  18.6.1.
+- A machine that ran 18.6.0 unpacks 18.6.1 beside it on its first start after the update, and the data directory
+  carries over, as on Linux (both are PostgreSQL 18.6).

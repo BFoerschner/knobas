@@ -35,8 +35,7 @@ use crate::report::{Found, StartReport, Step};
 /// runs `18.6.1`, the build that carries its libraries in its own `lib/` (or
 /// `bin/` on Windows): `18.6.0` linked the host's `libxml2.so.2` on Linux,
 /// which Ubuntu 26.04 and Fedora 45 no longer have
-/// (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`,
-/// `docs/decisions/2026-11-28-every-platform-runs-postgresql-18-6-1.md`).
+/// (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
 pub const PG_VERSION_REQ: &str = "=18.6.1";
 
 /// Name of the application database inside the server.
