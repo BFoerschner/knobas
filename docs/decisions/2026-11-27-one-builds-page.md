@@ -44,10 +44,11 @@ Later the same day:
   story 22, which had `Esc` from a run land on the scope it was opened from. The way back to that scope is `⌘[`, or
   the top bar's *Builds*, which comes back to the scope the run was opened from.
 
-## What the tickets ruled
+## What the tickets built
 
-Each ruling is on its issue under **Rulings**, with its reasoning and the cost of reversing it. The ones that shape
-what the page does:
+What the spec's tickets shipped, so this record says what the page does. These are not Björn's rulings. The agents'
+rulings behind them stay on each issue and its PR under **Rulings**, with their reasoning and the cost of reversing
+them, and are not recorded here (`README.md`). Where one of them settles the read model, ADR-0063 binds.
 
 - **The read model** (#2567, ADR-0063). Any run can carry one mark. The mark records how it was got (*opened* or
   *marked*) and whether the run had finished. A mark taken while the run ran takes only its blue. A finished status

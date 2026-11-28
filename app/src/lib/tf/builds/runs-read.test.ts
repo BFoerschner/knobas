@@ -313,6 +313,49 @@ test("Undo of Mark all as read puts the numbers back at once, before its writes 
   await vi.waitFor(() => expect(runs.counts?.total).toEqual(before.total));
 });
 
+test("Undo of Mark all as read reads the counts once both its writes answered: no read between draws the rows back without the green (#2575 merger)", async () => {
+  const before = countsOf({ [TESTS]: { green: 2, red: 1 } });
+  // What the backend holds: the row's red, the instant's green.
+  let red = 1;
+  let green = 2;
+  const moved: SeenMove = { to: "2026-11-28T12:00:00Z", everything: true, at: "2026-11-28T08:00:00Z", pipelines: [] };
+  let putBack: () => void = () => {};
+  const counts = vi.fn(async () => countsOf({ [TESTS]: { red, green } }));
+  const runs = store({
+    counts,
+    mark: vi.fn(async () => ((red = 0), reading(["teamcity:build:9"]))),
+    moveSeen: vi.fn(async () => ((green = 0), moved)),
+    unmark: vi.fn(async (ids: string[]) => ((red = 1), ids)),
+    putBackSeen: vi.fn(() => new Promise<boolean>((resolve) => (putBack = () => ((green = 2), resolve(true))))),
+  });
+  await runs.readCounts();
+  await runs.markAll({ runs: [], pipelines: [], everything: true });
+  await vi.waitFor(() => expect(runs.counts?.total).toEqual(noCounts()));
+  counts.mockClear();
+  toasts.items.at(-1)?.action?.run();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(counts, "the rows are back, the instant isn't: no read yet").not.toHaveBeenCalled();
+  expect(runs.counts?.total).toEqual(before.total);
+  putBack();
+  await vi.waitFor(() => expect(counts).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(runs.counts?.total).toEqual(before.total));
+});
+
+test("a counts read asked before Mark all as read never draws back the numbers the press took (#2575 merger)", async () => {
+  let answer: (counts: RunCounts) => void = () => {};
+  const old = countsOf({ [TESTS]: { red: 1, green: 2 } });
+  const counts = vi.fn(async () => old);
+  const runs = store({ counts, mark: vi.fn(() => new Promise<RunMarks>(() => {})) });
+  await runs.readCounts();
+  counts.mockImplementationOnce(() => new Promise<RunCounts>((resolve) => (answer = resolve)));
+  const late = runs.readCounts();
+  void runs.markAll({ runs: [], pipelines: [], everything: true });
+  expect(runs.counts?.total, "drawn at once").toEqual(noCounts());
+  answer(old);
+  await late;
+  expect(runs.counts?.total, "the read from before the press is dropped").toEqual(noCounts());
+});
+
 test("a scope's Mark all as read takes the rows' green out at once, and a press that fails puts it back (#2566 review)", async () => {
   const pass = { entity_id: "r:pass", started: "2026-08-22T10:00:00Z", finished: "2026-08-22T10:04:00Z", state: { text: "ok", tone: "ok" as const } };
   let fail = false;

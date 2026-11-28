@@ -123,6 +123,11 @@ export class RunsRead {
   #fresh = $state.raw<ReadonlySet<string>>(new Set());
   /** Whether Builds is in front, as the shell last said ({@link RunsRead.inFront}). */
   #front = $state(false);
+  /**
+   * How many times the counts were drawn ahead of the backend (a scope's mark, its *Undo*, leaving Builds). A counts read
+   * asked before the latest is dropped, so it never draws back what the press took; a read always follows such a draw.
+   */
+  #drawn = 0;
   /** The counts by pipeline, as {@link RunsRead.#counts} holds them. */
   #byPipeline = $derived(new Map((this.#counts?.pipelines ?? []).map((p) => [p.pipeline, p.counts])));
 
@@ -132,8 +137,11 @@ export class RunsRead {
    * read would say the trouble was over.
    */
   readCounts: () => Promise<void> = coalesce(async () => {
+    const asked = this.#drawn;
     try {
       const counts = await this.ports.counts();
+      // Asked before a press drew its numbers, the answer is older than them: the read after the press says the rest.
+      if (asked !== this.#drawn) return;
       this.#counts = counts;
       this.#fresh = new Set(counts.fresh);
     } catch {
@@ -256,6 +264,7 @@ export class RunsRead {
     if (counts === null) return;
     const left = (c: BubbleCounts): BubbleCounts => ({ ...c, green: 0, yellow: 0, grey: 0 });
     const pipelines = counts.pipelines.map((p) => ({ ...p, counts: left(p.counts) })).filter((p) => p.counts.blue + p.counts.red > 0);
+    this.#drawn++;
     this.#counts = { ...counts, pipelines, total: left(counts.total), fresh: [] };
     this.#fresh = new Set();
   }
@@ -379,18 +388,24 @@ export class RunsRead {
 
   /** Take the marks of `runs` back, at once; written behind, put back if the write fails. */
   async markUnread(runs: readonly string[]): Promise<void> {
+    if (await this.#unmark(runs)) void this.readCounts();
+  }
+
+  /** {@link RunsRead.markUnread} without the counts' read after it; whether it wrote. */
+  async #unmark(runs: readonly string[]): Promise<boolean> {
     const read = runs.filter((id) => this.#read?.has(id) ?? false);
     const running = runs.filter((id) => this.#whileRunning.has(id));
     const marked = [...read, ...running];
-    if (marked.length === 0) return;
+    if (marked.length === 0) return false;
     this.#with([], marked);
     for (const id of marked) this.#opened.delete(id);
     try {
       await this.#writing(this.ports.unmark(marked));
-      void this.readCounts();
+      return true;
     } catch (cause) {
       this.#with(read, [], running);
       push({ text: `Could not mark ${counted(marked.length, "run", "runs")} as unread: ${ipcErrorMessage(cause)}`, tone: "err" });
+      return false;
     }
   }
 
@@ -456,15 +471,17 @@ export class RunsRead {
 
   /**
    * *Undo* of {@link RunsRead.markAll}: its rows go, and the instant it moved goes back. The numbers the press took are
-   * drawn back at once (#2575), as the press drew them gone; the read after the writes says what changed since.
+   * drawn back at once (#2575), as the press drew them gone; one read after both writes says what changed since (a run
+   * that failed after the press, say), so no read between them draws the rows back without the instant's green.
    */
   async #undoAll(ids: readonly string[], moved: SeenMove | null, counts: RunCounts | null, fresh: ReadonlySet<string>): Promise<void> {
     if (counts !== null && this.#counts !== null) {
+      this.#drawn++;
       this.#counts = counts;
       this.#fresh = fresh;
     }
-    const rows = ids.length > 0 ? this.markUnread(ids) : Promise.resolve();
-    const seen = moved === null ? Promise.resolve(false) : this.ports.putBackSeen(moved).catch(() => false);
+    const rows = ids.length > 0 ? this.#unmark(ids) : Promise.resolve(false);
+    const seen = moved === null ? Promise.resolve(false) : this.#writing(this.ports.putBackSeen(moved)).catch(() => false);
     await Promise.all([rows, seen]);
     void this.readCounts();
   }
@@ -477,6 +494,7 @@ export class RunsRead {
   #cleared(pipelines: readonly string[] | null): void {
     const counts = this.#counts;
     if (counts === null) return;
+    this.#drawn++;
     this.#fresh = new Set();
     if (pipelines === null) {
       this.#counts = { ...counts, pipelines: [], total: noCounts(), fresh: [] };
