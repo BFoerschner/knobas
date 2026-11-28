@@ -11,6 +11,7 @@ The loop runs unattended; one prompt stalls it until Björn is back. The Bash ho
 - `gh issue view <N> --json body,comments`. The body is the contract; the parent spec is context. If the milestone description has a `## Spec digest`, read it and only the spec sections it cites.
 - Re-verify the ticket's diagnosis on the current tree before fixing; say in the PR if a sibling change overtook it.
 - A frozen surface (§10.8: migrations, `crates/knobas-source/src/**`, the IPC schema and its module layout, `crates/knobas-http/**`, `error.rs`, `profile.rs`) is announced in the PR body under **Frozen surface**, as §10.8 says. No new files under `crates/knobas-app/src/commands/` or `app/src/lib/ipc/`: a new command joins the owning module. A generated barrel (`app/src/lib/ipc/generated/`) is never edited by hand; change the Rust type and let `just pre-gate` regenerate it.
+- A new `Source` or `Sink` method crosses the WIT in the same PR, forwarded by `WasmSource` or the host's sink. Otherwise an ADR says why it does not cross, and the method is listed as excepted, naming that ADR, in `crates/knobas-wasm-host/tests/it/parity.rs`. Never in the open list: that only shrinks (§10.8, #2636).
 
 ## Decisions
 
