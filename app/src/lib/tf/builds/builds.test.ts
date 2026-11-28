@@ -38,6 +38,7 @@ import {
   foldSums,
   railCells,
   railTitle,
+  readAllOf,
 } from "./builds";
 import twin from "./rail-twin.json";
 
@@ -523,4 +524,47 @@ test("the folds from a tree's root down to a folder's place, or none where no fo
   expect(foldChain(trees, ["teamcity", "A", "B"]), "inside a joined chain no fold stands").toBeNull();
   expect(foldChain(trees, ["teamcity", "Nowhere"])).toBeNull();
   expect(foldChain([], ["teamcity", "Payments"])).toBeNull();
+});
+
+// -- one *Mark all as read* (#2575) -------------------------------------------------------------------------------
+
+test("Mark all as read at All pipelines marks everything and names no run or pipeline: it needs no list (#2575)", () => {
+  const listed = [{ id: "r:1", bubble: "red" as const }];
+  expect(readAllOf({ kind: "all" }, false, listed)).toEqual({
+    mark: { everything: true, pipelines: [], runs: [] },
+    said: "Mark all as read: every unread run of every pipeline",
+  });
+});
+
+test("Mark all as read at a folder marks its pipelines, its red and blue drawn at once; the green moves by the instant (#2575)", () => {
+  const listed = [
+    { id: "r:fail", bubble: "red" as const },
+    { id: "r:pass", bubble: "green" as const },
+    { id: "r:run", bubble: "blue" as const },
+    { id: "r:read", bubble: null },
+  ];
+  expect(readAllOf({ kind: "folder", name: "Payments", pipelines: ["p:a", "p:b"] }, false, listed)).toEqual({
+    mark: { everything: false, pipelines: ["p:a", "p:b"], runs: ["r:fail", "r:run"] },
+    said: "Mark all as read: every unread run of the pipelines in Payments",
+  });
+});
+
+test("Mark all as read at a pipeline marks that pipeline (#2575)", () => {
+  expect(readAllOf({ kind: "pipeline", id: "p:a" }, false, [{ id: "r:fail", bubble: "red" }])).toEqual({
+    mark: { everything: false, pipelines: ["p:a"], runs: ["r:fail"] },
+    said: "Mark all as read: every unread run of this pipeline",
+  });
+});
+
+test("Mark all as read with a filter on marks the runs listed in a bubble, whatever the scope, and its tip counts them (#2575)", () => {
+  const listed = [
+    { id: "r:fail", bubble: "red" as const },
+    { id: "r:pass", bubble: "green" as const },
+    { id: "r:read", bubble: null },
+  ];
+  const narrowed = { everything: false, pipelines: [], runs: ["r:fail", "r:pass"] };
+  for (const scope of [{ kind: "all" }, { kind: "folder", name: "Payments", pipelines: ["p:a"] }, { kind: "pipeline", id: "p:a" }] as const) {
+    expect(readAllOf(scope, true, listed)).toEqual({ mark: narrowed, said: "Mark all as read: the 2 unread runs listed" });
+  }
+  expect(readAllOf({ kind: "all" }, true, [listed[0]!]).said).toBe("Mark all as read: the 1 unread run listed");
 });

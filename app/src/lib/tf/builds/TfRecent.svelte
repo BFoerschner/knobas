@@ -85,7 +85,8 @@
   import { onFocusWhileShown, everyWhileShown } from "../while-shown.svelte";
   import TfRunRow from "./TfRunRow.svelte";
   import { heldOrder, inOrder } from "../filter/ranked.svelte";
-  import { failedRun, markableRun, runHash, unreadRun } from "./builds";
+  import { failedRun, markableRun, runHash, type ReadAllScope } from "./builds";
+  import TfReadAll from "./TfReadAll.svelte";
   import { RESULTS, byDay, usualSeconds } from "./pipeline";
   import { readJobBranches } from "./pipeline-ports";
   import { runsRead } from "./runs-read.svelte";
@@ -483,22 +484,14 @@
   // -- marks -------------------------------------------------------------------
   $effect(() => runsRead.hold("recent", (held ?? []).filter((one) => failedRun(one.run)).map((one) => one.run.entity_id)));
   const narrowed = $derived(filter.text.trim() !== "" || asked.mine || asked.branches !== null || asked.results.length > 0 || asked.sources.length > 0);
-  const unreadListed = $derived(placed.rows.filter((one) => unreadRun(one.run, runsRead.read)).length);
-  /** A folder's scope (#2570): its pipelines, or none at *All pipelines*. */
-  const folder = $derived(scoped !== null && scoped.length > 0 ? scoped : null);
-  const markSaid = $derived(
-    narrowed
-      ? `Mark all as read: the ${counted(unreadListed, "unread failed run", "unread failed runs")} listed`
-      : folder !== null
-        ? `Mark all as read: every failed run of the pipelines in ${title}`
-        : "Mark all as read: every failed run of every pipeline",
+  /**
+   * Whose runs are listed (#2570), for the bar's *Mark all as read* (#2575): every one, or a folder's pipelines, none
+   * while they are still read, so a press then marks no other pipeline.
+   */
+  const readScope = $derived<ReadAllScope>(
+    scoped !== null && scoped.length === 0 ? { kind: "all" } : { kind: "folder", name: title, pipelines: scoped ?? [] },
   );
-  function markAllRead() {
-    const listed = placed.rows.filter((one) => failedRun(one.run)).map((one) => one.run.entity_id);
-    if (narrowed) void runsRead.markAll({ runs: listed, pipelines: [] });
-    else if (folder !== null) void runsRead.markAll({ runs: listed, pipelines: [...folder] });
-    else void runsRead.markAll({ runs: [], pipelines: [], everything: true });
-  }
+  const listedRuns = $derived(placed.rows.map((one) => one.run));
 
   // -- open, keys, the way back --------------------------------------------------
   /** The run last opened or stepped to: focused on the way back. Never drawn, so no state. */
@@ -581,13 +574,9 @@
   });
 </script>
 
-<!-- ux18's mark, at the bar's end after the count: every failed run of every pipeline unfiltered, the runs listed filtered. -->
+<!-- The one *Mark all as read* (#2575), at the bar's end after the count: what the table lists. -->
 {#snippet after()}
-  <button type="button" class="tf-iconbtn tf-sm tf-readall" aria-label="Mark all as read" title={markSaid} onclick={markAllRead}
-    ><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-      ><path d="M1.5 8.5l3 3 6-7M7.5 11.5l1 0.5 6-7.5" /></svg
-    ></button
-  >
+  <TfReadAll scope={readScope} {narrowed} listed={listedRuns} />
 {/snippet}
 
 {@render crumbs()}

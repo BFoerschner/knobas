@@ -8,6 +8,7 @@
  */
 import type { BubbleCounts, JobPipeline, PipelineReason, PipelineRow, RailPipeline, RunRow } from "../../ipc/entity";
 import { clockLabel } from "../../time/format";
+import { counted } from "../counted";
 import { originLabel } from "../job/job";
 import { stateWord } from "../state-word";
 
@@ -108,6 +109,36 @@ export function runBubble(run: Pick<RunRow, "started" | "finished" | "state">): 
     return tone === "ok" ? "green" : tone === "warn" ? "yellow" : tone === "err" ? "red" : "grey";
   }
   return run.started !== null ? "blue" : null;
+}
+
+/** Whose runs Builds' table lists (#2570), as its *Mark all as read* reads it: every pipeline, a folder's, or one pipeline. */
+export type ReadAllScope =
+  | { kind: "all" }
+  | { kind: "folder"; name: string; pipelines: readonly string[] }
+  | { kind: "pipeline"; id: string };
+
+/** What the bar's *Mark all as read* sends (`runsRead.markAll`) and the tip that says so. */
+export interface ReadAll {
+  mark: { everything: boolean; pipelines: string[]; runs: string[] };
+  said: string;
+}
+
+/**
+ * The bar's one *Mark all as read* (#2575): what the table lists. With a filter on, the runs listed that are in a bubble,
+ * each by id (a green one too: its own mark reads it). Without one, the scope: everything at *All pipelines*, which needs
+ * no list from the page, or the folder's or the pipeline's pipelines, their listed red and blue drawn read at once. The
+ * green, yellow and grey of a scope go by moving its instant, so they are not named (named, they would count twice).
+ */
+export function readAllOf(scope: ReadAllScope, narrowed: boolean, listed: readonly { id: string; bubble: Bubble | null }[]): ReadAll {
+  if (narrowed) {
+    const runs = listed.filter((one) => one.bubble !== null).map((one) => one.id);
+    return { mark: { everything: false, pipelines: [], runs }, said: `Mark all as read: the ${counted(runs.length, "unread run", "unread runs")} listed` };
+  }
+  if (scope.kind === "all") return { mark: { everything: true, pipelines: [], runs: [] }, said: "Mark all as read: every unread run of every pipeline" };
+  const runs = listed.filter((one) => one.bubble === "red" || one.bubble === "blue").map((one) => one.id);
+  return scope.kind === "folder"
+    ? { mark: { everything: false, pipelines: [...scope.pipelines], runs }, said: `Mark all as read: every unread run of the pipelines in ${scope.name}` }
+    : { mark: { everything: false, pipelines: [scope.id], runs }, said: "Mark all as read: every unread run of this pipeline" };
 }
 
 /**

@@ -11,6 +11,7 @@ vi.mock("../../ipc/search", async (actual) => ({ ...(await actual<object>()), ..
 
 import type { RecentCursor, RecentFilter, RecentPipeline, RecentRun, RecentRuns, RunRow } from "../../ipc/entity";
 import type { SourceSummary, SourceSyncStatus } from "../../ipc/sources";
+import { toasts } from "../../shell/toasts.svelte";
 import { forgetFilters } from "../filter/filter-state.svelte";
 import { runsRead } from "./runs-read.svelte";
 import TfRecent, { forgetRecent, type RecentPorts } from "./TfRecent.svelte";
@@ -508,10 +509,90 @@ test("Mark all as read at a folder with nothing narrowing marks its pipelines (#
   draw({}, { title: "Payout", pipelines: [LINT.entity_id] });
   await settle();
   const button = target.querySelector<HTMLButtonElement>("button[aria-label='Mark all as read']")!;
-  expect(button.title).toBe("Mark all as read: every failed run of the pipelines in Payout");
+  expect(button.title).toBe("Mark all as read: every unread run of the pipelines in Payout");
   button.click();
   await settle();
   expect(scopes).toEqual([{ everything: false, pipelines: [LINT.entity_id], runs: ["tc:build:11"] }]);
+});
+
+test("Mark all as read at a folder whose pipelines are still read marks no other pipeline (#2575)", async () => {
+  const scopes: unknown[] = [];
+  runsRead.ports = {
+    ...runsRead.ports,
+    read: async () => ({ read: [], while_running: [] }),
+    mark: async (scope) => (scopes.push(scope), { read: [], while_running: [] }),
+    open: async () => false,
+  };
+  await runsRead.load();
+  draw({}, { title: "Payout", pipelines: null });
+  await settle();
+  const button = target.querySelector<HTMLButtonElement>("button[aria-label='Mark all as read']")!;
+  expect(button.title).toBe("Mark all as read: every unread run of the pipelines in Payout");
+  button.click();
+  await settle();
+  expect(scopes).toEqual([{ everything: false, pipelines: [], runs: [] }]);
+});
+
+test("Mark all as read with a filter on marks the runs listed in a bubble, a running one too, and its tip counts them (#2575)", async () => {
+  const scopes: unknown[] = [];
+  runsRead.ports = {
+    ...runsRead.ports,
+    read: async () => ({ read: [], while_running: [] }),
+    mark: async (scope) => (scopes.push(scope), { read: ["tc:build:11"], while_running: ["tc:build:14"] }),
+    unmark: async (runs) => runs,
+    open: async () => false,
+  };
+  await runsRead.load();
+  const running = at(LINT, run(14, "ok", today(0, 50), { finished: null, state: { text: "running", tone: "info" } }));
+  draw({}, { first: { ...PAGE, runs: [running, ...PAGE.runs] } });
+  await settle();
+  const input = target.querySelector<HTMLInputElement>("input[type=search], input")!;
+  input.value = "pylnt";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  expect(numbers()).toEqual(["#14", "#11", "#10"]);
+  const button = target.querySelector<HTMLButtonElement>("button[aria-label='Mark all as read']")!;
+  expect(button.title).toBe("Mark all as read: the 2 unread runs listed");
+  button.click();
+  await settle();
+  expect(scopes).toEqual([{ everything: false, pipelines: [], runs: ["tc:build:14", "tc:build:11"] }]);
+  expect(button.title, "nothing listed asks once they are marked").toBe("Mark all as read: the 0 unread runs listed");
+});
+
+test("Mark all as read at All pipelines takes the counts to zero at once and Undo brings the same numbers back (#2575)", async () => {
+  const counts = (red: number, blue: number, green: number) => ({
+    pipelines: [{ pipeline: LINT.entity_id, counts: { red, blue, green, yellow: 0, grey: 0 } }],
+    total: { red, blue, green, yellow: 0, grey: 0 },
+    visiting: true,
+    fresh: [],
+  });
+  // What the backend holds: the rows' red and blue, the instant's green.
+  let rows = { red: 1, blue: 1 };
+  let green = 2;
+  runsRead.ports = {
+    ...runsRead.ports,
+    read: async () => ({ read: [], while_running: [] }),
+    mark: async () => ((rows = { red: 0, blue: 0 }), { read: ["tc:build:11"], while_running: ["tc:build:14"] }),
+    moveSeen: async () => ((green = 0), { to: "2026-11-28T12:00:00Z", everything: true, at: null, pipelines: [] }),
+    putBackSeen: async () => ((green = 2), true),
+    unmark: async (runs) => ((rows = { red: 1, blue: 1 }), runs),
+    counts: async () => counts(rows.red, rows.blue, green),
+    open: async () => false,
+  };
+  await runsRead.load();
+  await runsRead.readCounts();
+  draw();
+  await settle();
+  target.querySelector<HTMLButtonElement>("button[aria-label='Mark all as read']")!.click();
+  flushSync();
+  expect(runsRead.counts?.total, "no number, at once").toEqual({ red: 0, blue: 0, green: 0, yellow: 0, grey: 0 });
+  await settle();
+  expect(runsRead.counts?.total).toEqual({ red: 0, blue: 0, green: 0, yellow: 0, grey: 0 });
+  const undo = toasts.items.at(-1)!;
+  expect(undo.text, "the two rows and the instant's two").toBe("Marked 4 runs as read");
+  undo.action!.run();
+  await settle();
+  await vi.waitFor(() => expect(runsRead.counts?.total).toEqual({ red: 1, blue: 1, green: 2, yellow: 0, grey: 0 }));
 });
 
 test("a result chip draws the runs its read answers, never the rows the last filter held (the rows held under a new filter)", async () => {
