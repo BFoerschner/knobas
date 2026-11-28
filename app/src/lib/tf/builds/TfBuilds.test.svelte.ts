@@ -1174,6 +1174,21 @@ test("a project's folder turns a rail grouped By repository back to By project, 
   expect(target.querySelector('.tf-seg[aria-label="Group by"] [aria-pressed="true"]')?.textContent).toBe("By repository");
 });
 
+test("each project folder reached turns the rail back to By project, even after a turn by hand at the last one (#2566 review)", async () => {
+  sessionValue("builds-group").value = null;
+  const props = $state({ ready: true, head: "builds", rest: ["folder", "teamcity", "Payments", "Payout"], job: null, ports: { pipelines: () => Promise.resolve(FOLDERED), runs: () => Promise.resolve([]), recent: QUIET_RECENT } as BuildsPorts });
+  page = mount(TfBuilds, { target, props });
+  await settle();
+  const pressed = () => target.querySelector('.tf-seg[aria-label="Group by"] [aria-pressed="true"]')?.textContent;
+  [...target.querySelectorAll<HTMLButtonElement>('.tf-seg[aria-label="Group by"] button')].find((b) => b.textContent === "By repository")!.click();
+  await settle();
+  expect(pressed()).toBe("By repository");
+  props.rest = ["folder", "teamcity", "Ops"];
+  await settle();
+  expect(pressed()).toBe("By project");
+  expect(target.querySelector('.tf-pl-rows summary.tf-tfold[aria-current="true"] .tf-fold-nm')?.textContent).toBe("Ops");
+});
+
 test("a folder reached by its address is revealed in the rail: the folds above it opened, its pill drawn, the rows shown (#2572)", async () => {
   const nested: RailPipeline[] = [
     { ...pipeline("a", "Api", [run("teamcity:build:1", "ok")]), path: ["Core", "Payments", "V1"] },

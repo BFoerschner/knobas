@@ -466,14 +466,15 @@
   /** A folder's place: a source's groups (*By project*) or a repository (*By repository*); `null` at no folder. */
   const folderPath = $derived(runScope?.kind === "folder" ? runScope.path : null);
   const repoFolder = $derived(folderPath?.[0] === REPO_FOLDER);
-  const projectFolder = $derived(folderPath !== null && !repoFolder);
+  /** The folder's address as one string: the grouping below follows each folder reached, not each turn by hand. */
+  const folderKey = $derived(folderPath === null ? null : folderPath.join("\u0000"));
   // A repository's folder is drawn by *By repository*: its address turns the rail to it, so the rail shows its pill. A
-  // project's folder (a run row's folders link one) turns it back to *By project*, whose folds hold it.
+  // project's folder (a run row's folders link one) turns it back to *By project*, whose folds hold it. Once per folder
+  // reached: a turn by hand at the folder stays until another folder is reached.
   $effect(() => {
-    if (repoFolder && !untrack(() => byRepository)) grouping.value = "repository";
-  });
-  $effect(() => {
-    if (projectFolder && untrack(() => byRepository)) grouping.value = null;
+    if (folderKey === null) return;
+    const repo = untrack(() => repoFolder);
+    if (repo !== untrack(() => byRepository)) grouping.value = repo ? "repository" : null;
   });
   /**
    * The folder's pipelines by id, read against every pipeline (the rail's tools narrow the rail, never the table, the
