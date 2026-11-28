@@ -930,18 +930,41 @@ mod tests {
         assert!(changed_outside(&made).is_empty(), "what knobas kept");
         put(&into, ".DS_Store", b"finder");
         put(&into, ".a.md.swp", b"vim");
-        assert!(changed_outside(&made).is_empty(), "a file added beside them");
-        let was = std::fs::metadata(into.join("a.md")).unwrap().modified().unwrap();
+        assert!(
+            changed_outside(&made).is_empty(),
+            "a file added beside them"
+        );
+        let was = std::fs::metadata(into.join("a.md"))
+            .unwrap()
+            .modified()
+            .unwrap();
         std::fs::write(into.join("a.md"), b"abd").unwrap();
-        std::fs::File::options().write(true).open(into.join("a.md")).unwrap().set_modified(was).unwrap();
-        assert!(changed_outside(&made).is_empty(), "the same size and modified time is no change seen");
+        std::fs::File::options()
+            .write(true)
+            .open(into.join("a.md"))
+            .unwrap()
+            .set_modified(was)
+            .unwrap();
+        assert!(
+            changed_outside(&made).is_empty(),
+            "the same size and modified time is no change seen"
+        );
         std::fs::write(into.join("a.md"), b"abde").unwrap();
         std::fs::remove_file(into.join("b.md")).unwrap();
         std::fs::remove_file(into.join("c.md")).unwrap();
         std::fs::create_dir(into.join("c.md")).unwrap();
         assert_eq!(changed_outside(&made), ["a.md", "b.md", "c.md"]);
-        let unstamped = Made::new(made.dir.clone(), Manifest { stamps: Vec::new(), ..made.manifest.clone() });
-        assert!(changed_outside(&unstamped).is_empty(), "a manifest written before #2513 tells no change");
+        let unstamped = Made::new(
+            made.dir.clone(),
+            Manifest {
+                stamps: Vec::new(),
+                ..made.manifest.clone()
+            },
+        );
+        assert!(
+            changed_outside(&unstamped).is_empty(),
+            "a manifest written before #2513 tells no change"
+        );
     }
 
     #[test]
