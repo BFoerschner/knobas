@@ -121,7 +121,7 @@ pg_port=
 pg_up() {
     pg_port=$(free_port)
     "$pg/pg_ctl" -D "$db/data" -l "$logs/pg.log" -w -t 120 \
-        -o "-p $pg_port -c listen_addresses=127.0.0.1 -c unix_socket_directories=" start > /dev/null
+        -o "-p $pg_port -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c jit=off" start > /dev/null
 }
 pg_down() { "$pg/pg_ctl" -D "$db/data" -m fast -w stop > /dev/null; }
 q() { # <database> <sql>

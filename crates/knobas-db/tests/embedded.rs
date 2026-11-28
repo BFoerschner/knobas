@@ -456,6 +456,40 @@ async fn the_apps_server_runs_with_fsync_on_after_a_restart_too() {
     assert_eq!(cache_restarted, "256MB", "the restarted server");
 }
 
+/// #2640: the app's server and the gate's test server run with JIT off,
+/// whatever the PostgreSQL install holds. An 18.6.1 unpacked before #2632
+/// keeps the Mac build's LLVM, and with PostgreSQL's default `jit=on` every
+/// query over `jit_above_cost` paid an LLVM compile (`run_counts` 2.2 s
+/// against 23 ms).
+#[tokio::test]
+async fn every_server_knobas_starts_runs_with_jit_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = EmbeddedDb::start(DbConfig {
+        root_dir: dir.path().join("app"),
+        existing_url: None,
+    })
+    .await
+    .unwrap();
+    let apps = jit(app.pool()).await;
+    app.stop().await.unwrap();
+    let gate = EmbeddedDb::start_with_max_connections(dir.path().join("gate"), 20)
+        .await
+        .unwrap();
+    let gates = jit(gate.pool()).await;
+    gate.stop().await.unwrap();
+
+    assert_eq!(apps, ("off".to_owned(), false), "the app's server");
+    assert_eq!(gates, ("off".to_owned(), false), "the gate's test server");
+}
+
+/// The server's `jit` setting, and whether it would JIT a query at all.
+async fn jit(pool: &sqlx::PgPool) -> (String, bool) {
+    sqlx::query_as("select current_setting('jit'), pg_jit_available()")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 /// What the server behind `pool` runs `shared_buffers` at.
 async fn shared_buffers(pool: &sqlx::PgPool) -> String {
     sqlx::query_scalar("select current_setting('shared_buffers')")
