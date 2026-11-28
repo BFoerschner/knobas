@@ -34,7 +34,7 @@ root="$work/squashfs-root"
 
 arch="$(dpkg --print-architecture)"
 multiarch="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo x86_64-linux-gnu)"
-distro="$(. /etc/os-release && echo "$PRETTY_NAME")"
+distro="$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release)"
 
 rows="$work/rows"
 unplaced="$work/unplaced"
@@ -126,5 +126,5 @@ if [ -s "$unplaced" ]; then
   echo
   echo "Not from an Ubuntu package on the build machine (knobas's own build, or linuxdeploy's):"
   echo
-  sed 's/^/- `/; s/$/`/' "$unplaced"
+  while IFS= read -r f; do printf -- "- \`%s\`\n" "$f"; done <"$unplaced"
 fi
