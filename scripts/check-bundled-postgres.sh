@@ -69,7 +69,8 @@ checked=0
 failed=0
 # verdict <bundle> <sha256 of the archive in it, or empty> [ls-style mode of it]
 # A package's copy is root's once installed, so every user must be able to
-# read it: the mode is given for a `.deb` and an `.rpm`.
+# read it: the mode is given for a `.deb` and an `.rpm`. Returns non-zero on a
+# FAIL, so a caller starts only an archive that matched the pin.
 verdict() {
   local mode=${3:-}
   checked=$((checked + 1))
@@ -84,6 +85,7 @@ verdict() {
     return 0
   fi
   failed=$((failed + 1))
+  return 1
 }
 # of_file <path>: the file's sha256, empty when it is not there.
 of_file() {
@@ -128,7 +130,7 @@ shopt -s nullglob
 case "$target" in
   aarch64-apple-darwin)
     for app in "$bundles"/macos/*.app; do
-      verdict "$app" "$(of_file "$app/Contents/Resources/postgresql/$name")"
+      verdict "$app" "$(of_file "$app/Contents/Resources/postgresql/$name")" || true
     done
     for dmg in "$bundles"/dmg/*.dmg; do
       mounted="$scratch/dmg"
@@ -140,7 +142,7 @@ case "$target" in
       done
       hdiutil detach -quiet "$mounted"
       mounted=""
-      verdict "$dmg" "$inside"
+      verdict "$dmg" "$inside" || true
     done
     ;;
   x86_64-unknown-linux-gnu)
@@ -153,7 +155,7 @@ case "$target" in
         dpkg-deb --fsys-tarfile "$deb" | tar -xOf - "$member" > "$scratch/deb-$name"
         inside=$(of_file "$scratch/deb-$name")
       fi
-      verdict "$deb" "$inside" "${entry%% *}" && starts "$deb" "$scratch/deb-$name"
+      if verdict "$deb" "$inside" "${entry%% *}"; then starts "$deb" "$scratch/deb-$name"; fi
       rm -f "$scratch/deb-$name"
       mkdir -p "$scratch/deb"
       dpkg-deb --fsys-tarfile "$deb" | tar -xf - -C "$scratch/deb" --wildcards '*usr/bin/*'
@@ -180,7 +182,7 @@ case "$target" in
         fi
         rm -rf "$scratch/rpm"
       else
-        verdict "$rpm" "" "${entry%% *}"
+        verdict "$rpm" "" "${entry%% *}" || true
       fi
     done
     for appimage in "$bundles"/appimage/*.AppImage; do
