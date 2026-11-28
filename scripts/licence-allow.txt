@@ -1,0 +1,15 @@
+# Exceptions to `scripts/licence-guard.py`, which fails `just check` on a
+# GPL, LGPL or AGPL licence among knobas's Cargo and npm dependencies (#2642).
+# One per line, with its reason after a `#`:
+#
+#   clarify <ecosystem> <name>@<version> <spdx>
+#       the package's metadata names no licence; its files say <spdx>
+#   allow <ecosystem> <name>@<version>
+#       a GPL-family package Björn accepted, with the date of his ruling
+#
+# A version bump drops out on purpose: read the new version, then move the
+# line. A line nothing needs fails the guard. Björn's ruling of 2026-11-28 ("I
+# do not want gpl/gnu stuff in my codebase") means `allow` stays empty unless
+# he rules otherwise.
+
+clarify npm khroma@2.1.0 MIT  # package.json names none; its `license` file is the MIT License (read 2026-11-28)

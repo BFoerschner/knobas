@@ -70,7 +70,7 @@ check:
     # cargo or reads `target/`, and in the cargo chain their 23 s (warm,
     # quiet, 2026-10-15) were paid in full ahead of `clippy`.
     script_recipes=({{script_recipes}})
-    cargo_recipes=(fmt clippy clippy-libs test-build ipc-mirror test)
+    cargo_recipes=(fmt licences clippy clippy-libs test-build ipc-mirror test)
     descendants() {
         local p
         for p in $(pgrep -P "$1" || true); do descendants "$p"; done
@@ -192,6 +192,7 @@ check:
 check-front base="origin/main":
     python3 -I scripts/doc-lists.py
     just conflict-markers
+    python3 -I scripts/licence-guard.py npm
     just front-changed "{{base}}"
     @echo "check-front: ok"
 
@@ -533,6 +534,7 @@ witness-unit:
     scripts/machine-load-test.sh
     scripts/docs-check-test.sh
     scripts/update-artifacts-test.sh
+    scripts/licence-guard-test.sh
     testenv/live-test.sh
     testenv/gitea-token-test.sh
     testenv/seed-env-test.sh
@@ -615,6 +617,16 @@ pre-gate:
         echo "pre-gate: green. Uncommitted changes (commit what is yours):"
         git status --short
     fi
+
+# No GPL, LGPL or AGPL licence among the Cargo and npm dependencies (#2642;
+# Björn, 2026-11-28: "I do not want gpl/gnu stuff in my codebase"). Every
+# package in `Cargo.lock` (all targets, by `cargo metadata`, which compiles
+# nothing) and `app/package-lock.json`; exceptions, each with its reason, in
+# `scripts/licence-allow.txt`. In `check`'s cargo half; `check-front` runs its
+# npm half. The bundled PostgreSQL is guarded by `crates/knobas-db/left-out.txt`
+# and `scripts/check-bundled-postgres.sh` in the release run.
+licences:
+    env -u RUSTUP_TOOLCHAIN python3 -I scripts/licence-guard.py
 
 # A leftover merge-conflict marker line (`<<<<<<<`, `|||||||`, `=======`,
 # `>>>>>>>`) in any file git knows (#999). Deliberate fixtures are listed in
