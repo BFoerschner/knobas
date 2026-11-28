@@ -314,6 +314,21 @@ jobs:
         shell: bash
         run: scripts/check-bundled-postgres.sh
 
+      # The AppImage carries GTK, WebKitGTK and their libraries, mostly LGPL, which Björn kept on the
+      # condition that each one's exact source is listed next to the release (#2642,
+      # docs/decisions/2026-11-14-knobas-ships-its-postgresql.md, *LGPL libraries knobas keeps*). Only this
+      # machine's dpkg knows which package and version linuxdeploy copied each file from, so the list is
+      # written here and uploaded with the bundles. The script fails on an AppImage it cannot open.
+      - name: List the AppImage's libraries and their source
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          images=(target/release/bundle/appimage/*.AppImage)
+          if [ ${#images[@]} -ne 1 ]; then echo "::error::expected one AppImage, found ${#images[@]}"; exit 1; fi
+          scripts/lgpl-sources.sh "${images[0]}" > "${images[0]}.LGPL-SOURCES.md"
+          grep -c 'launchpad.net/ubuntu/+source/' "${images[0]}.LGPL-SOURCES.md"
+
       # `msiexec /a` and 7-Zip, from PowerShell: a `/a` put through Git Bash
       # arrives as a path.
       - name: Both Windows installers carry PostgreSQL
@@ -382,6 +397,11 @@ jobs:
           fi
           printf 'uploading %s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber
+          # The AppImage's source list goes up after the check above, which wants a `.sig` beside every
+          # file it uploads; the list is a notice, not an update artifact, and carries none.
+          if [ "$RUNNER_OS" = Linux ]; then
+            gh release upload "$TAG" target/release/bundle/appimage/*.AppImage.LGPL-SOURCES.md --clobber
+          fi
 
   # One manifest for the release, in the official updater's static format, from the signatures the legs
   # uploaded. Written into the draft: a draft's files answer 404 without a token, so the update is offered

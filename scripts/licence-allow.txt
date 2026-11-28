@@ -11,5 +11,12 @@
 # line. A line nothing needs fails the guard. Björn's ruling of 2026-11-28 ("I
 # do not want gpl/gnu stuff in my codebase") means `allow` stays empty unless
 # he rules otherwise.
+#
+# His second ruling that day kept two LGPL items, Windows' `iconv-2.dll` in the
+# bundled PostgreSQL and the AppImage's GTK/WebKitGTK stack. Neither is a Cargo
+# or npm package, so neither needs a line here; their notices and source list
+# are `crates/knobas-app/notices/LGPL-SOURCES.md`
+# (docs/decisions/2026-11-14-knobas-ships-its-postgresql.md, *LGPL libraries
+# knobas keeps*).
 
 clarify npm khroma@2.1.0 MIT  # package.json names none; its `license` file is the MIT License (read 2026-11-28)
