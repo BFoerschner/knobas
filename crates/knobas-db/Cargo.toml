@@ -48,12 +48,15 @@ postgresql_embedded = { version = "0.21", default-features = false, features = [
     "theseus",
     "tokio",
 ] }
-# `install::keep_hard_links` reads an archive's hard links back out of it,
-# which `postgresql_archive` 0.21 skips (theseus's 18.6.1 keeps `UTC` as one);
-# `install`'s tests pack an archive the way upstream's is laid out. Both are
-# what `postgresql_archive` unpacks one with, so neither adds to the build.
+# `install::register_extractor` unpacks theseus's archive itself: with its
+# hard links, which `postgresql_archive` 0.21 skips (theseus's 18.6.1 keeps
+# `UTC` as one), and without the JIT's LLVM, in a scratch directory renamed
+# into place. `install`'s tests pack an archive the way upstream's is laid
+# out. All three are what `postgresql_archive` unpacks one with, so none adds
+# to the build.
 flate2 = "1"
 tar = "0.4"
+tempfile = "3"
 # `percent-encoding` and `url`: how a connection URL's password is read back
 # out of it, the same two crates and the same way `sqlx-core` does it (it
 # depends on both, so this adds nothing to the build). `pg_dump` is a child
@@ -70,7 +73,8 @@ tokio = { workspace = true, features = ["process", "sync"] }
 tracing = "0.1"
 url = "2"
 
-# `postgresql_archive`: not used directly, present to give the downloader
+# `postgresql_archive`: `install` registers knobas's extractor with it, and
+# it gives the downloader
 # (dev builds and CI fetch PostgreSQL; a bundle carries it) a TLS backend
 # without dragging TLS into sqlx. Which backend depends on the target (#2512):
 #
@@ -121,7 +125,6 @@ chrono.workspace = true
 # Self-dev-dependency so this crate's own integration tests see `test_util`.
 knobas-db = { path = ".", features = ["test-util"] }
 serde_json.workspace = true
-tempfile = "3"
 # `net` for the embedded tests' `SilentPort`, a socket bound and never listened
 # on, and `io-util` for `tests/embedded/slow_answer.rs`'s proxy (#1815).
 tokio = { workspace = true, features = ["net", "io-util"] }

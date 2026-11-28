@@ -192,3 +192,29 @@ HOME, with a dead proxy (so nothing could download) and `KNOBAS_UPDATE=off`:
   18.6.1.
 - A machine that ran 18.6.0 unpacks 18.6.1 beside it on its first start after the update, and the data directory
   carries over, as on Linux (both are PostgreSQL 18.6).
+
+## The Mac's JIT is left out of the unpack (merge-manager, PR #2632)
+
+Of theseus's 18.6.1 builds, only the Mac's carries LLVM for PostgreSQL's JIT: `lib/libLLVM.dylib` (118 MB), the
+provider `lib/llvmjit.dylib`, and the `lib/bitcode/` it inlines from. Linux, Windows and the Mac's 18.6.0 carry none of
+it. With LLVM unpacked, PostgreSQL 18's defaults (`jit=on`, provider `llvmjit`) switch JIT on for Mac users for the
+first time. knobas sets no server-wide `jit`, and its one search statement that sets it turns it off.
+
+knobas now unpacks theseus's archive with its own extractor (`knobas_db::install::register_extractor`, which replaces
+`keep_hard_links`), and that extractor leaves those three names in `lib/` out. The archive is still upstream's bytes
+under the pinned hash, so this is not the trimmed archive `2026-11-14-knobas-ships-its-postgresql.md` rules out. The
+download path goes through the same extractor, so the test runs see the same tree. The extractor unpacks in one pass,
+lays hard links as it meets them, refuses a path or symlink target that would leave the install, and renames a scratch
+directory into place.
+
+- **Without the provider,** the server starts and says nothing. `pg_jit_available()` is false, and a statement with
+  `jit=on` and `jit_above_cost=0` runs without JIT. initdb, `TimeZone=UTC` (hard-linked), and `pg_dump` all worked on
+  the unpacked tree.
+- **Measured on the Mac (M2 Pro), release build of `install::unpack` on the real archive, three runs each:** 1.97 to
+  2.03 s and 260 MB before, 1.20 to 1.49 s and 115 MB after. A first start saves about 0.7 s.
+- A machine that already unpacked the full 18.6.1 keeps its copy, LLVM included, until the next version.
+
+`psql` stays in. knobas never runs it, but `testenv/scale-sync.sh` and `scale-db-restore.sh` run the installed one, and
+leaving it out would save about 1 MB. Skipping it would not change the readline licence question either, because the
+`.dmg` ships the archive whole. That question is Björn's: the Mac and Linux archives carry GNU readline 8 (GPLv3) for
+`psql`, under `dependency-notices/`.

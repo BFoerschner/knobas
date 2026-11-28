@@ -1908,7 +1908,7 @@ fn provably_different(left: &Path, right: &Path) -> bool {
 /// exactly the safety check we want.
 fn fresh_settings() -> Settings {
     // Every path to an install (a download, `install`'s unpack) starts here.
-    crate::install::keep_hard_links();
+    crate::install::register_extractor();
     let settings = Settings::new();
 
     let _ = std::fs::remove_dir(&settings.data_dir);
