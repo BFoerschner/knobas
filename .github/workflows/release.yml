@@ -260,9 +260,12 @@ jobs:
       # The PostgreSQL this platform's installers carry
       # (docs/decisions/2026-11-14-knobas-ships-its-postgresql.md): the upstream
       # archive, checked against the SHA-256 pinned in
-      # `crates/knobas-app/postgresql/archives.sha256` and put beside it, where
-      # `bundle.resources` picks the folder up. Before `tauri build`, which
-      # would bundle the folder without it and say nothing.
+      # `crates/knobas-app/postgresql/archives.sha256`, repacked without the
+      # GPL and GNU files `crates/knobas-db/left-out.txt` names (#2642; Python's
+      # standard library, on every runner), checked against `bundled.sha256`,
+      # and put beside them, where `bundle.resources` picks the folder up.
+      # Before `tauri build`, which would bundle the folder without it and say
+      # nothing.
       - name: Stage the PostgreSQL archive
         shell: bash
         run: scripts/fetch-postgres.sh
@@ -304,7 +307,8 @@ jobs:
       # PostgreSQL on a machine's first start, 15 s of it on Windows and no
       # start at all without a network, and nothing else here would notice.
       # So each bundle is opened with its own format's tool and the archive in
-      # it hashed against the pin, before anything is uploaded.
+      # it hashed against the pin and listed for GPL files, before anything is
+      # uploaded.
       - name: Every bundle carries PostgreSQL
         if: runner.os != 'Windows'
         shell: bash
