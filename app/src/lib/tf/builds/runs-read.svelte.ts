@@ -99,6 +99,12 @@ function idsOf(marks: RunMarks): string[] {
   return [...marks.read, ...marks.while_running];
 }
 
+/** A failed run a page draws, held for *Mark all as read* ({@link RunsRead.hold}): its id and its pipeline's. */
+export interface HeldRun {
+  id: string;
+  pipeline: string;
+}
+
 export class RunsRead {
   /** The runs a mark reads, `null` until the database answered. Replaced whole by every change. */
   #read = $state.raw<ReadonlySet<string> | null>(null);
@@ -111,8 +117,11 @@ export class RunsRead {
    */
   afterOpen: (() => void) | null = null;
   #loading: Promise<void> | null = null;
-  /** The failed runs each open pipeline page holds, by pipeline: *Mark all* turns them at once, older pages too. */
-  #held = new Map<string, readonly string[]>();
+  /**
+   * The failed runs each page draws (a pipeline's, *Recent*'s table, the rail), by page, each with its pipeline: *Mark
+   * all* turns those of its scope at once, older pages too.
+   */
+  #held = new Map<string, readonly HeldRun[]>();
   /** The marks being written: a read of what they change waits on them ({@link RunsRead.settled}). */
   #writes = new Set<Promise<unknown>>();
   /** The runs opened this session, each written once. */
@@ -167,13 +176,15 @@ export class RunsRead {
   }
 
   /**
-   * A pipeline page's failed runs, held while it draws them. *Mark all as read* on that pipeline, from its bar or a
-   * rail row's right-click, draws them read before the backend answers. Returns the release.
+   * The failed runs a page draws, held while it draws them, `page` naming it. *Mark all as read* of a scope, from a bar
+   * or a rail row's right-click, draws those of its pipelines read before the backend answers (#2630: the table's red
+   * dots and the rail's names in the press's own frame). A page holding again replaces what it held. Returns the
+   * release.
    */
-  hold(pipelineId: string, runs: readonly string[]): () => void {
-    this.#held.set(pipelineId, runs);
+  hold(page: string, runs: readonly HeldRun[]): () => void {
+    this.#held.set(page, runs);
     return () => {
-      if (this.#held.get(pipelineId) === runs) this.#held.delete(pipelineId);
+      if (this.#held.get(page) === runs) this.#held.delete(page);
     };
   }
 
@@ -425,15 +436,16 @@ export class RunsRead {
   }
 
   /**
-   * *Mark all as read*: the unread runs drawn, and those an open page of one of `scope.pipelines` holds
-   * ({@link RunsRead.hold}), or every page held for `everything`, at once; every run of the scope, older pages
+   * *Mark all as read*: the unread runs drawn, and those of `scope.pipelines` any open page holds
+   * ({@link RunsRead.hold}), or every run held for `everything`, at once; every run of the scope, older pages
    * included, by the backend, and the scope's green, yellow and grey by moving its instant (ADR-0063). The scope's
    * counts go to zero at once. Says how many it marked, with *Undo*, which takes back the rows and puts the instant
    * back; a press that marked nothing says so.
    */
   async markAll(scope: MarkAll): Promise<string[]> {
     const everything = scope.everything ?? false;
-    const held = everything ? [...this.#held.values()].flat() : scope.pipelines.flatMap((id) => this.#held.get(id) ?? []);
+    const inScope = new Set(scope.pipelines);
+    const held = [...this.#held.values()].flat().flatMap((run) => (everything || inScope.has(run.pipeline) ? [run.id] : []));
     const drawn = [...new Set([...scope.runs, ...held])].filter((id) => !(this.#read?.has(id) ?? false));
     const wasRunning = drawn.filter((id) => this.#whileRunning.has(id));
     const reached = everything || scope.pipelines.length > 0;

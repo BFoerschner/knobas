@@ -729,6 +729,32 @@ test("a row's dot is in the colour of the bubble that counts its run, with its w
   expect(dot(1), "a pass seen before the visit is in no bubble").toBeNull();
 });
 
+test("a rail row's Mark N runs as read on one pipeline takes the red dots of its runs listed here at once, the mark still out, and no other pipeline's (#2630)", async () => {
+  let answer: () => void = () => {};
+  runsRead.ports = {
+    ...runsRead.ports,
+    read: async () => ({ read: [], while_running: [] }),
+    mark: (scope) => new Promise((resolve) => (answer = () => resolve({ read: scope.runs, while_running: [] }))),
+    moveSeen: async () => null,
+    counts: async () => ({ pipelines: [], total: { red: 0, blue: 0, green: 0, yellow: 0, grey: 0 }, visiting: true, fresh: [] }),
+    open: async () => false,
+  };
+  await runsRead.load();
+  draw({}, { title: "Payments", pipelines: [LINT.entity_id, DEPLOY.entity_id], first: { ...PAGE, runs: [at(DEPLOY, run(13, "err", today(0, 50))), ...PAGE.runs] } });
+  await settle();
+  const dot = (id: string) => target.querySelector(`tr[data-run="${id}"] .tf-unread`);
+  expect(dot("tc:build:11")?.className).toContain("tf-u-red");
+  expect(dot("tc:build:13")?.className).toContain("tf-u-red");
+  // As the menu's press does (`TfContextMenu`, `runs-read`): the pipeline, nothing the rail names by id.
+  void runsRead.markAll({ runs: [], pipelines: [LINT.entity_id] });
+  flushSync();
+  expect(dot("tc:build:11"), "drawn read in the press's own frame").toBeNull();
+  expect(dot("tc:build:13")?.className, "another pipeline's stays").toContain("tf-u-red");
+  answer();
+  await settle();
+  expect(dot("tc:build:11")).toBeNull();
+});
+
 test("a new scope keeps the count's room while it reads, so the bar's controls hold still (#2572, moves' builds-folder-link)", async () => {
   let reads = 0;
   // The first page answers; the folder's read is still out.

@@ -485,7 +485,8 @@
   });
 
   // -- marks -------------------------------------------------------------------
-  $effect(() => runsRead.hold("recent", (held ?? []).filter((one) => failedRun(one.run)).map((one) => one.run.entity_id)));
+  // The failures listed, each with its pipeline: any scope's mark, a rail row's right-click too, draws theirs read at once (#2630).
+  $effect(() => runsRead.hold("recent", (held ?? []).filter((one) => failedRun(one.run)).map((one) => ({ id: one.run.entity_id, pipeline: one.pipeline_id }))));
   const narrowed = $derived(filter.text.trim() !== "" || asked.mine || asked.branches !== null || asked.results.length > 0 || asked.sources.length > 0);
   /**
    * Whose runs are listed (#2570), for the bar's *Mark all as read* (#2575): every one, or a folder's pipelines,

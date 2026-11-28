@@ -178,8 +178,8 @@ test("Mark all as read draws the drawn runs at once, adds what the backend wrote
 test("Mark all as read of everything sends no pipeline, and draws every page held at once", async () => {
   const runs = store({ mark: vi.fn(async () => reading(["teamcity:build:70", "teamcity:build:80", "teamcity:build:90"])) });
   await runs.load();
-  runs.hold("teamcity:buildType:A", ["teamcity:build:70"]);
-  runs.hold("recent", ["teamcity:build:80"]);
+  runs.hold("teamcity:buildType:A", [{ id: "teamcity:build:70", pipeline: "teamcity:buildType:A" }]);
+  runs.hold("recent", [{ id: "teamcity:build:80", pipeline: "teamcity:buildType:B" }]);
   const pending = runs.markAll({ runs: [], pipelines: [], everything: true });
   expect(runs.unread(failed("teamcity:build:80")), "drawn before the backend answers").toBe(false);
   await pending;
@@ -216,8 +216,11 @@ test("Mark all as read turns the runs an open pipeline page holds at once, and a
   let answer: (marks: RunMarks) => void = () => {};
   const runs = store({ mark: vi.fn(() => new Promise<RunMarks>((resolve) => (answer = resolve))) });
   await runs.load();
-  const release = runs.hold("teamcity:buildType:A", ["teamcity:build:70", "teamcity:build:71"]);
-  runs.hold("teamcity:buildType:B", ["teamcity:build:80"]);
+  const release = runs.hold("teamcity:buildType:A", [
+    { id: "teamcity:build:70", pipeline: "teamcity:buildType:A" },
+    { id: "teamcity:build:71", pipeline: "teamcity:buildType:A" },
+  ]);
+  runs.hold("teamcity:buildType:B", [{ id: "teamcity:build:80", pipeline: "teamcity:buildType:B" }]);
   const pending = runs.markAll({ runs: ["teamcity:build:1"], pipelines: ["teamcity:buildType:A"] });
   expect(runs.unread(failed("teamcity:build:70")), "drawn before the backend answers").toBe(false);
   expect(runs.unread(failed("teamcity:build:80")), "another pipeline's page is not in scope").toBe(true);
@@ -228,6 +231,24 @@ test("Mark all as read turns the runs an open pipeline page holds at once, and a
   await runs.markUnread(["teamcity:build:1", "teamcity:build:70", "teamcity:build:71"]);
   void runs.markAll({ runs: [], pipelines: ["teamcity:buildType:A"] });
   expect(runs.unread(failed("teamcity:build:70")), "the page was let go").toBe(true);
+});
+
+test("Mark all as read of a pipeline turns at once the runs of it any page holds, the Recent table's and the rail's, and no other pipeline's (#2630)", async () => {
+  let answer: (marks: RunMarks) => void = () => {};
+  const runs = store({ mark: vi.fn(() => new Promise<RunMarks>((resolve) => (answer = resolve))) });
+  await runs.load();
+  runs.hold("recent", [
+    { id: "teamcity:build:70", pipeline: "teamcity:buildType:A" },
+    { id: "teamcity:build:80", pipeline: "teamcity:buildType:B" },
+  ]);
+  runs.hold("rail", [{ id: "teamcity:build:71", pipeline: "teamcity:buildType:A" }]);
+  const pending = runs.markAll({ runs: [], pipelines: ["teamcity:buildType:A"] });
+  expect(runs.unread(failed("teamcity:build:70")), "the table's, drawn before the backend answers").toBe(false);
+  expect(runs.unread(failed("teamcity:build:71")), "the rail's latest, drawn before the backend answers").toBe(false);
+  expect(runs.unread(failed("teamcity:build:80")), "another pipeline's run in the same table").toBe(true);
+  expect(runs.ports.mark).toHaveBeenCalledWith({ everything: false, pipelines: ["teamcity:buildType:A"], runs: ["teamcity:build:70", "teamcity:build:71"] });
+  answer(reading(["teamcity:build:70", "teamcity:build:71"]));
+  await pending;
 });
 
 // -- the counts by bubble (#2568) ---------------------------------------------

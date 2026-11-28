@@ -664,7 +664,7 @@
 
   /** The failed runs drawn here, held for the window's *Mark all as read* (ux18): from the rail too, they turn at once. */
   $effect(() => {
-    const failures = (all ?? []).filter(failedRun).map((run) => run.entity_id);
+    const failures = (all ?? []).filter(failedRun).map((run) => ({ id: run.entity_id, pipeline: id }));
     return runsRead.hold(id, failures);
   });
 
