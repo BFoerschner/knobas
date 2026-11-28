@@ -4,7 +4,8 @@
 # no cargo and needs nothing but python3:
 #
 # 1. A GPL-family licence fails, wherever it is: a crate, an npm dependency,
-#    an npm devDependency, behind AND, with a GCC exception, as LGPL or AGPL.
+#    an npm devDependency, behind AND, with a GCC exception, as LGPL or AGPL;
+#    so does an expression that doesn't parse, whatever its first licence.
 # 2. A choice that includes a licence outside the family passes: `MIT OR
 #    GPL-3.0`, Cargo's `Apache-2.0/GPL-2.0`, a parenthesised OR under AND.
 # 3. A package naming no licence fails until a `clarify` line names it; an
@@ -65,7 +66,8 @@ status() { # status <ecosystem> -> the guard's exit status alone
 
 # 1. Red.
 for licence in GPL-3.0 GPL-2.0-or-later LGPL-2.1+ AGPL-3.0-only "MIT AND LGPL-2.1" \
-    "GPL-3.0-or-later WITH GCC-exception-3.1" "(Apache-2.0 OR MIT) AND GPL-2.0"; do
+    "GPL-3.0-or-later WITH GCC-exception-3.1" "(Apache-2.0 OR MIT) AND GPL-2.0" \
+    "MIT GPL-3.0" "MIT) OR (GPL-2.0" "(MIT" "MIT OR" "MIT WITH"; do
     cargo "\"$licence\""
     got=$(run cargo)
     check "crate under '$licence' fails" "${got%% *}" 1

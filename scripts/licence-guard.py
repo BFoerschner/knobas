@@ -11,6 +11,7 @@ on one whose licence leaves knobas no choice but a GPL-family one:
   is still GNU); Cargo's old `A/B` means `A OR B`;
 - a licence is GPL-family when its identifier starts with `GPL`, `LGPL` or
   `AGPL` (any version, `-only`, `-or-later` or `+`);
+- an expression that doesn't parse (`MIT GPL-3.0`, `(MIT`) fails;
 - a package that names no licence fails too, until a line in
   `scripts/licence-allow.txt` says what its files say.
 
@@ -61,12 +62,17 @@ def acceptable(expression):
         if peek() == "(":
             take()
             ok = disjunction()
-            if peek() == ")":
-                take()
+            if peek() != ")":
+                raise ValueError("unbalanced parenthesis")
+            take()
             return ok
+        if peek() in (None, ")", "AND", "OR", "WITH"):
+            raise ValueError("a licence is missing")
         licence = take()
         if peek() == "WITH":
             take()
+            if peek() in (None, "(", ")", "AND", "OR", "WITH"):
+                raise ValueError("an exception is missing")
             take()
         return not GPL_FAMILY.match(licence)
 
@@ -84,7 +90,14 @@ def acceptable(expression):
             ok = conjunction() or ok
         return ok
 
-    return bool(toks) and disjunction()
+    # A malformed expression, such as two licences with no operator between
+    # them or an unbalanced parenthesis, is not read as its first licence:
+    # it fails, so the guard can't be passed by a typo.
+    try:
+        ok = disjunction()
+    except ValueError:
+        return False
+    return ok and pos == len(toks)
 
 
 def allow_list(path):
@@ -163,7 +176,7 @@ def main(argv):
                 if key in allow:
                     used.add(key)
                 else:
-                    failures.append(f"{ecosystem} {package} is {licence}: GPL-family only, which knobas takes none of (#2642)")
+                    failures.append(f"{ecosystem} {package} is {licence}: GPL-family only, which knobas takes none of (#2642), or not an SPDX expression")
         counted[ecosystem] = len(seen)
     for ecosystem, package in sorted((set(clarify) | allow) - used):
         if ecosystem in ecosystems:
