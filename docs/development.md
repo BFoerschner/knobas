@@ -313,7 +313,7 @@ The window keeps the profile meanwhile, so a second launch is still refused.
 To stop an orphaned server by hand, use its own `pg_ctl`. It is not on `PATH`:
 
 ```bash
-~/.theseus/postgresql/18.6.0/bin/pg_ctl \
+~/.theseus/postgresql/18.6.1/bin/pg_ctl \
   -D "$HOME/Library/Application Support/dev.knobas.desktop/db/data" stop
 ```
 

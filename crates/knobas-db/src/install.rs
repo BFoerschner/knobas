@@ -18,15 +18,15 @@ use std::path::{Path, PathBuf};
 
 use crate::embedded::{DbError, PG_VERSION_REQ, installation_dir};
 
-/// The pinned PostgreSQL version alone, `18.6.0`: [`PG_VERSION_REQ`] is a
-/// semver requirement (`=18.6.0`), and a directory or a file is named after
+/// The pinned PostgreSQL version alone, `18.6.1`: [`PG_VERSION_REQ`] is a
+/// semver requirement (`=18.6.1`), and a directory or a file is named after
 /// the version.
 #[must_use]
 pub fn pinned_version() -> &'static str {
     PG_VERSION_REQ.trim_start_matches(['=', '^', '~', ' '])
 }
 
-/// File name of the archive a release build carries, `postgresql-18.6.0.tar.gz`.
+/// File name of the archive a release build carries, `postgresql-18.6.1.tar.gz`.
 ///
 /// The version is in the name, so a build whose pin moved never unpacks an
 /// archive staged for the version before: it does not find one.
@@ -35,7 +35,7 @@ pub fn archive_name() -> String {
     format!("postgresql-{}.tar.gz", pinned_version())
 }
 
-/// Where the pinned version is installed: `~/.theseus/postgresql/18.6.0`.
+/// Where the pinned version is installed: `~/.theseus/postgresql/18.6.1`.
 fn version_dir() -> PathBuf {
     installation_dir().join(pinned_version())
 }
@@ -73,8 +73,8 @@ pub async fn install_from(archive: &Path) -> Result<bool, DbError> {
 /// this registers once.
 ///
 /// `postgresql_archive` 0.21's extractor writes files, directories and
-/// symlinks, and skips hard links. theseus's 18.6.1 Linux build, which knobas
-/// runs there (`PG_VERSION_REQ`), stores 257 of its time zones as hard links,
+/// symlinks, and skips hard links. theseus's 18.6.1 builds for Linux and macOS
+/// (`PG_VERSION_REQ`) each store 257 of their time zones as hard links,
 /// `UTC` among them, so without this the server refuses knobas's
 /// `TimeZone=UTC` ("invalid value for parameter"). 0.22 keeps them, and also
 /// rewrites the command builders knobas's start depends on (the `-F` before
@@ -161,7 +161,7 @@ async fn unpack(archive: &Path, version_dir: &Path) -> Result<bool, DbError> {
     let started = std::time::Instant::now();
     let (from, into) = (archive.to_path_buf(), version_dir.to_path_buf());
     // The extractor is synchronous under its `async fn`: it inflates and
-    // writes every file before it answers, 156 MB on Windows. So the whole of
+    // writes every file before it answers, 263 MB on macOS. So the whole of
     // it runs on a blocking thread, which drives the future itself.
     let runtime = tokio::runtime::Handle::current();
     let unpacked = tokio::task::spawn_blocking(move || {
@@ -253,13 +253,8 @@ mod tests {
 
     #[test]
     fn the_archive_is_named_after_the_pinned_version() {
-        // theseus's 18.6.1 carries its libraries on Linux; macOS and Windows
-        // are still on 18.6.0 (`PG_VERSION_REQ`).
-        let want = if cfg!(target_os = "linux") {
-            "18.6.1"
-        } else {
-            "18.6.0"
-        };
+        // Every platform runs theseus's 18.6.1 (`PG_VERSION_REQ`).
+        let want = "18.6.1";
         assert_eq!(pinned_version(), want);
         assert_eq!(archive_name(), format!("postgresql-{want}.tar.gz"));
         assert!(version_dir().ends_with(format!("postgresql/{want}")));

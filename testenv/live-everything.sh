@@ -47,7 +47,7 @@ fi
 [ -e "$root/.theseus" ] || ln -s "$HOME/.theseus" "$root/.theseus"
 data="$root/Library/Application Support/dev.knobas.desktop"
 db="$data/demo/db"
-pg=$HOME/.theseus/postgresql/18.6.0/bin
+pg=$HOME/.theseus/postgresql/18.6.1/bin
 
 # The forges' admin, as the seed made it, and their http addresses.
 ADMIN=knobas:knobas-dev
