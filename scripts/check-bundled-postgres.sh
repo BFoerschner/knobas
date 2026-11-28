@@ -102,8 +102,8 @@ no_openssl() {
     return
   fi
   for bin in "${bins[@]}"; do
-    needed=$(readelf -d "$bin" 2>/dev/null | grep -E 'NEEDED.*\[lib(ssl|crypto)\.so' || true)
-    [ -z "$needed" ] || bad+="${bin##*/usr/bin/}: ${needed##*Shared library: } "
+    needed=$(readelf -d "$bin" 2>/dev/null | grep 'NEEDED' | grep -oE '\[lib(ssl|crypto)\.so[^]]*\]' | tr '\n' ' ' || true)
+    [ -z "$needed" ] || bad+="${bin##*/usr/bin/}: $needed"
   done
   if [ -z "$bad" ]; then
     echo "ok   $1: links no libssl or libcrypto (${#bins[@]} programs)"
@@ -175,7 +175,7 @@ case "$target" in
         if [ -z "$requires" ]; then
           echo "ok   $rpm: requires no libssl or libcrypto"
         else
-          echo "FAIL $rpm: requires $(printf '%s' "$requires" | tr '\n' ' ')(tauri.conf.json bundle.linux.rpm.depends)"
+          echo "FAIL $rpm: requires $(printf '%s\n' "$requires" | tr '\n' ' ')(tauri.conf.json bundle.linux.rpm.depends)"
           failed=$((failed + 1))
         fi
         rm -rf "$scratch/rpm"
