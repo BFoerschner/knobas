@@ -93,6 +93,8 @@ const treeOf = (token: string): MadeTree => ({
 });
 
 let token = "A";
+/** How many of the kept folder's files the backend says changed outside knobas (#2513). */
+let changedOutside = 0;
 let madeBytes: string[] = [];
 const madePorts: MadePorts = {
   tree: (t) => Promise.resolve(treeOf(t)),
@@ -139,6 +141,7 @@ function folderPorts() {
         failure: null,
         from: "clone",
         commit: "c90d11aaaa",
+        ...(changedOutside > 0 ? { changed_outside: changedOutside } : {}),
       };
       return Promise.resolve(answer);
     },
@@ -161,6 +164,7 @@ beforeEach(() => {
   madeBytes = [];
   archivesOpened = [];
   token = "A";
+  changedOutside = 0;
   location.hash = "";
 });
 afterEach(() => {
@@ -310,6 +314,20 @@ test("at its address the band and the generated rows stand under the folder's ro
   expect(target.querySelector(".tf-lastc")).toBeNull();
   expect(target.textContent).not.toContain("Pipeline");
   expect(target.querySelector(".tf-fileview header [aria-label='More']")).toBeNull();
+});
+
+test("back in the window the generated folder is looked at again, and one an editor changed outside knobas is marked, with Render again (#2513)", async () => {
+  const { asked } = draw({ rendered: RENDERED });
+  await settle();
+  const before = asked.length;
+  const status = () => target.querySelector(".tf-madebar [role='status']")?.textContent;
+  expect(status()).toContain("Made by Low-code site");
+  changedOutside = 2;
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(asked.slice(before).map((a) => a.ask), "a look, which starts nothing").toEqual(["look"]);
+  expect(status()).toBe("Changed outside knobas: 2 files are not what Low-code site made.");
+  expect(target.querySelector(".tf-madebar-run")?.textContent).toBe("Render again");
 });
 
 test("a generated file's rows link to its address, and a file both trees hold is not marked changed", async () => {

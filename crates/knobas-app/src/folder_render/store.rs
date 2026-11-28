@@ -17,7 +17,7 @@
 //! Windows blocks no later run. knobas deletes only inside the store, a
 //! folder whose name it chose.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -277,6 +277,29 @@ pub fn is_held(dir: &Path) -> bool {
         .contains_key(dir)
 }
 
+/// The kept folders a command of knobas's changed, waiting to be dropped once no run is in them (#2513): their files
+/// are not what knobas wrote down, and knobas changed them, so they are never marked as changed outside knobas.
+static RUN_CHANGED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+/// A command of knobas's changed the kept folder at `dir`; it is dropped once free.
+pub fn run_changed(dir: &Path) {
+    RUN_CHANGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(dir.to_path_buf());
+}
+
+/// Whether a command of knobas's changed the kept folder at `dir`, or runs in it now: what its files are is knobas's
+/// own doing.
+#[must_use]
+pub fn knobas_changes(dir: &Path) -> bool {
+    is_held(dir)
+        || RUN_CHANGED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(dir)
+}
+
 /// Remove a leaf: its description first, so nothing reads it, then the
 /// folder, then the manifest. A folder that cannot be removed (a file open
 /// on Windows, a command running in it) stays and is tried again by
@@ -285,6 +308,10 @@ pub fn remove_leaf(source_dir: &Path, leaf: &str) {
     if is_held(&source_dir.join(leaf)) {
         return;
     }
+    RUN_CHANGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&source_dir.join(leaf));
     let _ = std::fs::remove_file(source_dir.join(format!("{leaf}.json")));
     if std::fs::remove_dir_all(source_dir.join(leaf)).is_ok() {
         let _ = std::fs::remove_file(source_dir.join(format!("{leaf}.files.json")));

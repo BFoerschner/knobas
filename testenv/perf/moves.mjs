@@ -203,6 +203,9 @@ const PLACES = [
   { name: "rerender-graft", fixture: true, fake: "fake-rerender", answer: RUN_ANSWER, start: `#/repo/${REPO}`, press: `${shown} .tf-fdir[data-path="docs"] + .tf-frmark a`, hash: `#/repo/${REPO}/rendered/`, away: `#/repo/${REPO}` },
   { name: "rerender-file", fixture: true, fake: "fake-rerender", start: `#/repo/${REPO}/rendered/site/docs`, press: `${shown} .tf-ftree a[data-made][href$="/files/page.html"]`, hash: `#/repo/${REPO}/rendered/site/docs/files/`, away: `#/repo/${REPO}/rendered/site/docs` },
   { name: "rerender-again", fixture: true, fake: "fake-rerender", answer: RUN_ANSWER, start: `#/repo/${REPO}/rendered/site/docs`, press: `${shown} .tf-madebar-run`, hash: `#/repo/${REPO}/rendered/`, away: `#/repo/${REPO}/rendered/site/docs` },
+  // A kept folder an editor changed outside knobas (#2513): the made bar's mark, and *Render again* in the run button's
+  // held room, which turns *Stop* and then *Run again* as the mark goes.
+  { name: "rerender-outside", fixture: true, fake: "fake-rerender&fake-rerender-kept=docs&fake-rerender-outside", answer: RUN_ANSWER, start: `#/repo/${REPO}/rendered/site/docs`, press: `${shown} .tf-madebar-run`, hash: `#/repo/${REPO}/rendered/`, away: `#/repo/${REPO}/rendered/site/docs` },
   // The same on the working tree (ux29; Björn: "when I have the working tree selected, it tries to render the folder from
   // the head and not from my local changes"): the glyph runs the renderer on the working tree on disk, the made bar saying
   // "from your working tree, N files changed" where it said the commit, and the run's answer still lands in one frame.

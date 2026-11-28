@@ -189,6 +189,11 @@ pub struct FolderRenderView {
     pub from: Option<ReadFrom>,
     /// The commit the folder is read at now.
     pub commit: Option<String>,
+    /// How many of the shown generated folder's files changed outside knobas since it kept them (#2513): an editor
+    /// saved one through *Open in…*. Absent when none did; a folder a command of knobas's runs in is never counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub changed_outside: Option<u32>,
 }
 
 /// The event's payload: a slot's run moved; the page showing it asks again.
@@ -343,6 +348,15 @@ impl Kept {
             Body::Bytes(bytes) => bytes.len(),
             Body::Folder(_) => 0,
         }
+    }
+
+    /// How many of a generated folder's files changed outside knobas (#2513), `None` for none or a single output.
+    fn changed_outside(&self) -> Option<u32> {
+        let Body::Folder(made) = &self.body else {
+            return None;
+        };
+        let changed = super::made::changed_outside(made).len();
+        (changed > 0).then(|| u32::try_from(changed).unwrap_or(u32::MAX))
     }
 }
 
@@ -667,6 +681,7 @@ impl Runs {
             failure: None,
             from,
             commit,
+            changed_outside: None,
         };
         let folder = renderer.output == FolderOutput::Folder;
         let kept_now = key
@@ -676,11 +691,13 @@ impl Runs {
             self.lock().latest.insert(slot.clone(), key.clone());
             view.drawn = Some(kept.drawn.clone());
             view.current = true;
+            view.changed_outside = kept.changed_outside();
             self.touch_shown(key, source.as_deref(), kept);
         } else if let Some(last) = self.latest(slot, source.as_deref(), folder)
             && let Some(kept) = self.kept(&last, source.as_deref(), folder)
         {
             view.drawn = Some(kept.drawn.clone());
+            view.changed_outside = kept.changed_outside();
             self.touch_shown(&last, source.as_deref(), &kept);
         }
         let resolved = match resolved {
@@ -2191,6 +2208,47 @@ mod tests {
         runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
         let again = settled(&runs, &r, &files).await;
         assert_ne!(again.drawn.unwrap().token, token);
+    }
+
+    /// An editor outside knobas saves a kept file (#2513): the folder is
+    /// marked as changed outside knobas, also by an app started after the
+    /// save, its edit kept until *Render again* replaces it with a fresh run.
+    #[tokio::test]
+    async fn a_generated_folder_changed_outside_knobas_is_marked_until_rendered_again() {
+        let place = Place::new("folder-outside");
+        let script = place.script(
+            "site.sh",
+            "cp \"$1/a.txt\" \"$2/index.md\"; printf b > \"$2/b.md\"\n",
+        );
+        let r = folder_kind(format!("sh {script} {{path}} {{outdir}}"));
+        let files = [("a.txt", "kept")];
+        let runs = place.runs();
+        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
+        let view = settled(&runs, &r, &files).await;
+        assert_eq!(view.changed_outside, None, "what knobas kept is no change");
+        let made = made_of(&runs, &view);
+        std::fs::write(made.dir.join("index.md"), "edited in an editor").unwrap();
+        let look = runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
+        assert_eq!(look.changed_outside, Some(1), "{look:?}");
+        assert!(look.current, "still the folder as it is now");
+        let open = runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
+        assert!(open.running.is_none(), "an open never throws the edit away");
+        let fresh = place.runs();
+        let after_restart = fresh.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
+        assert_eq!(
+            after_restart.changed_outside,
+            Some(1),
+            "a change made while knobas was closed is seen"
+        );
+        fresh.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Again);
+        let again = settled(&fresh, &r, &files).await;
+        assert_eq!(again.changed_outside, None, "{again:?}");
+        assert_eq!(
+            keep::read(&made_of(&fresh, &again), "index.md", 100).unwrap(),
+            b"kept",
+            "Render again replaces the edited copy"
+        );
+        assert!(!made.dir.exists(), "the edited leaf goes");
     }
 
     /// A run waiting for a place is dropped when its page leaves; at most

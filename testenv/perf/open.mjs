@@ -116,8 +116,9 @@ const PLACES = [
   { name: "builds-recent", start: "#/time", go: "#/builds/recent", hash: "#/builds/recent", useful: ".tf-recent tr.tf-row", min: 5, away: "time" },
   { name: "recent-run", parent: "builds", start: "#/builds/recent", press: `${shown} .tf-recent a.tf-run-pno, ${shown} .tf-runs a[href^="#/build/"]`, hash: "#/build/", useful: ".tf-bhead, .tf-runbody", min: 2, back: "Escape" },
   // A run pressed on a repository's Builds tab (Björn, 2026-11-16: "click on the run … and open the build itself immediately"):
-  // its cell is a link to the run on Builds, and `Esc` is back on the tab. A repository three pipelines built.
-  { name: "repo-builds-run", parent: "code", start: "#/repo/live-gitea%3Ascale-data%2Fbi-dashboards/builds", press: `${shown} .tf-rbt a.tf-rbt-cell`, hash: "#/build/", useful: ".tf-bhead, .tf-runbody", min: 2, back: "Escape" },
+  // its cell is a link to the run on Builds. A repository three pipelines built. Back on the tab by its address: since
+  // #2559 `Esc` on a run goes up to its pipeline, which holds no `.tf-rbt` table (#2620, as `recent-run`).
+  { name: "repo-builds-run", parent: "code", start: "#/repo/live-gitea%3Ascale-data%2Fbi-dashboards/builds", press: `${shown} .tf-rbt a.tf-rbt-cell`, hash: "#/build/", useful: ".tf-bhead, .tf-runbody", min: 2, backGo: "#/repo/live-gitea%3Ascale-data%2Fbi-dashboards/builds" },
   { name: "monitors", start: "#/time", press: nav("monitors"), hash: "#/monitors", useful: ".tf-mon-state", min: 5, away: "time" },
   // Assets by its nav entry (2026-11-19, Björn: "can you enable assets again in ux21?"): the estate's first column drawn,
   // and an asset pressed in it, usable once the level it holds is drawn beside it (the perf estate's root, its eight

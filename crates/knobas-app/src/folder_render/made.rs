@@ -49,6 +49,16 @@ pub fn made(token: &str) -> Result<Arc<Made>, IpcError> {
         .ok_or_else(gone)
 }
 
+/// The files of `made` something outside knobas changed since knobas kept them (#2513): an editor saved one through
+/// *Open in…*. None while a command of knobas's runs in it, or changed it and it waits to be dropped.
+#[must_use]
+pub fn changed_outside(made: &Made) -> Vec<String> {
+    if store::knobas_changes(&made.dir) {
+        return Vec::new();
+    }
+    keep::changed_outside(made)
+}
+
 /// What two generated folders differ in (ux26, ADR-0049, ruling 7): the files only in one, and those in both whose bytes
 /// differ, sorted by path bytes, at most [`COMPARE_FILES`]; the rest counted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -221,9 +231,33 @@ pub async fn compare(
 ) -> Result<MadeCompare, IpcError> {
     let old = before.map(made).transpose()?;
     let new = after.map(made).transpose()?;
-    tokio::task::spawn_blocking(move || compare_made(old.as_deref(), new.as_deref(), eol_aside))
+    tokio::task::spawn_blocking(move || compared(old.as_deref(), new.as_deref(), eol_aside))
         .await
-        .map_err(IpcError::internal)
+        .map_err(IpcError::internal)?
+}
+
+/// [`compare_made`], refusing a side something outside knobas changed (#2513): its files are not what its renderer
+/// made.
+///
+/// # Errors
+///
+/// [`Invalid`](crate::IpcErrorCode::Invalid) for a side changed outside knobas.
+pub fn compared(
+    before: Option<&Made>,
+    after: Option<&Made>,
+    eol_aside: bool,
+) -> Result<MadeCompare, IpcError> {
+    if [before, after]
+        .into_iter()
+        .flatten()
+        .any(|side| !changed_outside(side).is_empty())
+    {
+        return Err(IpcError::invalid(
+            "a generated folder was changed outside knobas, so it is not what its renderer made: render it again to compare it"
+                .to_owned(),
+        ));
+    }
+    Ok(compare_made(before, after, eol_aside))
 }
 
 /// The tree of the generated folder `token` names.
@@ -566,7 +600,37 @@ mod compare_tests {
                 .collect(),
             ..Manifest::default()
         };
-        Made::new(dir, manifest)
+        // Written down as `keep` does when it keeps them (#2513).
+        let mut made = Made::new(dir, manifest);
+        made.manifest.stamps = keep::recorded(&made);
+        made
+    }
+
+    /// A side changed outside knobas is not what its renderer made, so it is never compared as if it were (#2513).
+    #[test]
+    fn a_side_changed_outside_knobas_is_not_compared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let before = made(tmp.path(), "before", &[("a.md", b"a")]);
+        let after = made(tmp.path(), "after", &[("a.md", b"b")]);
+        assert_eq!(
+            compared(Some(&before), Some(&after), false)
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
+        std::fs::write(after.dir.join("a.md"), b"edited").unwrap();
+        for (old, new) in [
+            (Some(&before), Some(&after)),
+            (Some(&after), None),
+            (None, Some(&after)),
+        ] {
+            let refused = compared(old, new, false).expect_err("refused");
+            assert_eq!(
+                refused.message,
+                "a generated folder was changed outside knobas, so it is not what its renderer made: render it again to compare it"
+            );
+        }
     }
 
     #[test]
