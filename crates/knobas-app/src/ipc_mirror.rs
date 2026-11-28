@@ -154,12 +154,17 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     crate::commands::entity::AttachmentBytes::export_all(cfg)?;
     knobas_core::builds::RunRow::export_all(cfg)?;
     knobas_core::builds::PipelineRow::export_all(cfg)?;
+    knobas_core::builds::RailPipeline::export_all(cfg)?;
     knobas_core::builds::RepoPipelineRow::export_all(cfg)?;
     knobas_core::builds::RepoBuilds::export_all(cfg)?;
     knobas_core::builds::BranchPull::export_all(cfg)?;
     knobas_core::builds::CommitRepository::export_all(cfg)?;
     knobas_core::builds::RecentRuns::export_all(cfg)?;
     knobas_core::builds::RecentFilter::export_all(cfg)?;
+    knobas_core::run_read::RunMarks::export_all(cfg)?;
+    knobas_core::run_read::MarkScope::export_all(cfg)?;
+    knobas_core::run_read::RunCounts::export_all(cfg)?;
+    knobas_core::run_read::SeenMove::export_all(cfg)?;
     crate::commands::entity::PipelineReason::export_all(cfg)?;
     crate::commands::entity::JobPipeline::export_all(cfg)?;
     crate::commands::entity::CodeFacts::export_all(cfg)?;

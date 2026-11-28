@@ -101,6 +101,30 @@ describe("the answer cache", () => {
     expect(asked("docs_outline")).toBe(2);
   });
 
+  it("drops nothing on the runs' counts or the instant green counts from, and never keeps the counts (#2568)", async () => {
+    // Unknown here, the top bar's every refresh and every entry to Builds dropped every kept answer, and a return to
+    // Builds read the pipelines again (the open budget's `builds late` at 113 to 428 ms, against 20 to 30 ms).
+    await ask("pipelines");
+    await ask("run_counts");
+    await ask("builds_in_front", { front: true });
+    await ask("move_seen", { scope: { everything: true, pipelines: [], runs: [] } });
+    await ask("put_back_seen", { seen: {} });
+    await ask("builds_in_front", { front: false });
+    await ask("run_counts");
+    await ask("pipelines");
+    expect(asked("pipelines")).toBe(1);
+    expect(asked("run_counts"), "read fresh each time").toBe(2);
+  });
+
+  it("drops nothing when a source is asked for a run: the run's end drops by its own event (#2569)", async () => {
+    // Recent asks each idle CI source for a run once it has drawn, which at start is every one of them: unknown here,
+    // that ask dropped every kept answer and every start-up read still on its way, the pipelines' 571 KB among them.
+    await ask("pipelines");
+    await ask("sync_now", { sourceId: "live-teamcity" });
+    await ask("pipelines");
+    expect(asked("pipelines")).toBe(1);
+  });
+
   it("drops nothing on a compare's reads of git and the source, a page at a time or called off", async () => {
     // The compare pass (2026-11-13): a diff of thousands of files reads a file's lines per card, and dropped every kept
     // answer each time; so did the check behind a predicted compare.
@@ -234,6 +258,24 @@ describe("the answer cache", () => {
     await ask("follow_merges");
     await ask("docs_outline");
     expect(asked("docs_outline")).toBe(2);
+  });
+
+  it("drops on a run's open only what reads the marks, and nothing when it wrote none (#2566 review)", async () => {
+    // Unknown here, every first open of a run emptied every kept answer, Builds' rail and the docs outline among them.
+    let wrote = true;
+    answers["mark_run_opened"] = () => wrote;
+    await ask("docs_outline");
+    await ask("recent_runs", { scope: null });
+    await ask("rail_pipelines");
+    await ask("inbox_count");
+    await ask("mark_run_opened", { run: "tc:1" });
+    for (const cmd of ["docs_outline", "recent_runs", "rail_pipelines", "inbox_count"]) await ask(cmd, cmd === "recent_runs" ? { scope: null } : {});
+    // The Builds list names no read state since #2630: an open keeps it, and drops the Inbox, which reads the marks.
+    expect(["docs_outline", "recent_runs", "rail_pipelines", "inbox_count"].map(asked)).toEqual([1, 1, 1, 2]);
+    wrote = false;
+    await ask("mark_run_opened", { run: "tc:1" });
+    await ask("inbox_count");
+    expect(asked("inbox_count")).toBe(2);
   });
 
   it("drops on a run's end what a source of its roles could change", async () => {

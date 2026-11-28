@@ -87,13 +87,13 @@ export type Act =
   | { do: "docs-hide"; id: string; name: string; hidden: boolean }
   /** Mark one run read or unread (ux18). */
   | { do: "run-read"; id: string; read: boolean }
-  /** *Mark all as read* on a pipeline (ux18): every failed run of it. */
+  /** *Mark all as read* on a pipeline linked outside the Builds rail (ux18, #2575): every unread run of it. */
   | { do: "pipeline-read"; id: string }
   /**
-   * *Mark N runs as read* (#2527, #2543): `runs` drawn read at once, and every failed run of `pipelines` by the backend,
-   * with *Undo* on the toast.
+   * *Mark N runs as read* (#2527, #2543): every red and blue run of `pipelines` by the backend, what the pages hold of
+   * them drawn read at once (#2630), with *Undo* on the toast.
    */
-  | { do: "runs-read"; runs: readonly string[]; pipelines: readonly string[] }
+  | { do: "runs-read"; pipelines: readonly string[] }
   /** *Move to ▸ ⟨status⟩* on a ticket (ADR-0054): the page offering moves makes it. */
   | { do: "move"; entityId: string; status: string }
   /** *Assign to…* on a ticket (ADR-0054, section 26): the page offering field edits opens its people picker at the card. */
@@ -330,11 +330,9 @@ function grouped(...groups: Entry[][]): Entry[] {
   return out;
 }
 
-/** *Mark 3 runs as read*, *Mark 1 run as read*, `runs` the unread failures of `pipelines`; nothing at none (#2527, #2543). */
-function readRuns(runs: readonly string[], pipelines: readonly string[]): Item[] {
-  return runs.length === 0
-    ? []
-    : [{ id: "read-runs", label: `Mark ${counted(runs.length, "run", "runs")} as read`, act: { do: "runs-read", runs, pipelines } }];
+/** *Mark 3 runs as read*, *Mark 1 run as read*: N the red and blue of `pipelines`; nothing at none (#2527, #2543, #2575). */
+function readRuns(unread: number, pipelines: readonly string[]): Item[] {
+  return unread === 0 ? [] : [{ id: "read-runs", label: `Mark ${counted(unread, "run", "runs")} as read`, act: { do: "runs-read", pipelines } }];
 }
 
 function open(hash: string, ctx: MenuContext): Item[] {

@@ -125,8 +125,7 @@
   import { sideWidths } from "./side-width.svelte";
   import { selectTicket } from "./tickets/TicketsPage.svelte";
   import { pipelineHash } from "./builds/builds";
-  import { RECENT_HASH, isRecent } from "./builds/recent";
-  import { buildsView } from "./builds/builds-view.svelte";
+  import { isRunScopeHash, runScopeOf } from "./builds/recent";
   import { sessionValue } from "./filter/filter-state.svelte";
   import TfPage from "./TfPage.svelte";
   import { flipZen, isZenKey, zen } from "./zen.svelte";
@@ -417,6 +416,8 @@
   /** The address of each section's tab or saved view it was last on, outside a card row's narrowing. */
   const sectionTabs = $state<Partial<Record<Section, string>>>({});
   const lastPipeline = sessionValue("builds-last-pipeline");
+  /** Where Builds was last stood (#2570, `TfBuilds`): *All pipelines*, a folder or a pipeline, as its address. */
+  const lastBuildsPlace = sessionValue("builds-place");
   $effect(() => {
     const onRun = route.view === "full" && route.head === "build";
     // A source's page and *Add a source*'s address are not sections of Settings: the cog goes to Sources from there.
@@ -425,10 +426,10 @@
     if (section === null || untrack(() => scopedTicket.section) === section) return;
     // Builds remembers only a pipeline it holds, so an address it doesn't is nothing to come back to, and a run leads back to its own.
     if (section === "builds" && route.view === "full" && route.rest[0] !== undefined) {
-      // *Recent* (2026-11-25) is a place of Builds as a pipeline is.
-      if (!onRun && isRecent(route.rest)) sectionTabs.builds = hash;
-      // A run's section page is the view its reader keeps: *Recent* once chosen, else the run's pipeline.
-      else if (onRun && buildsView.value === "recent") sectionTabs.builds = RECENT_HASH;
+      // *All pipelines* and a folder (#2570) are places of Builds as a pipeline is.
+      if (!onRun && runScopeOf(route.rest) !== null) sectionTabs.builds = hash;
+      // A run's section page is the scope it was opened from, else the run's pipeline.
+      else if (onRun && lastBuildsPlace.value !== null && isRunScopeHash(lastBuildsPlace.value)) sectionTabs.builds = lastBuildsPlace.value;
       else if (route.rest[0] === lastPipeline.value) sectionTabs.builds = onRun ? pipelineHash(route.rest[0]) : hash;
       return;
     }
@@ -448,7 +449,7 @@
     const section = sectionOf(route);
     if (section === null || route.view === "job" || untrack(() => scopedTicket.section) === section) return;
     if (PAGES.find((candidate) => candidate.matches(route))?.knows?.(route) === false) return;
-    if (route.view === "full" && route.head === "builds" && route.rest[0] !== undefined && route.rest[0] !== lastPipeline.value && !isRecent(route.rest)) return;
+    if (route.view === "full" && route.head === "builds" && route.rest[0] !== undefined && route.rest[0] !== lastPipeline.value && runScopeOf(route.rest) === null) return;
     sectionPlaces[section] = hash;
   });
   /**
@@ -678,6 +679,24 @@
   onReady(ready, () => ports.docsChoices, (choices) => heldDocsChoices.hold(choices));
   // The runs marked read (ux18): until they answer, every failed run asks, as before there were marks.
   onReady(ready, () => () => runsRead.load(), () => {});
+  // Opening a run reads it and writes no activity line (ADR-0063): the counts that follow marks are read again here.
+  runsRead.afterOpen = () => {
+    void badges.refresh();
+    void sharedInbox.refresh();
+  };
+  // Builds in front, or not (#2568, ADR-0063): leaving it moves the instant green counts from. The first answer, off
+  // Builds, ends a visit a crash left open.
+  let buildsAsked = false;
+  $effect(() => {
+    if (!lifecycle.ready) return;
+    const front = sectionOf(route) === "builds";
+    untrack(() => {
+      if (!buildsAsked && !front) void runsRead.started();
+      else void runsRead.inFront(front);
+      buildsAsked = true;
+    });
+  });
+  $effect(() => () => runsRead.untell());
   // Which sources' pages open inside knobas (ADR-0050): until they answer, every address opens the browser, as before.
   onReady(ready, () => siteSettings, (list) => siteStore.hold(list));
   // *Sites kept open*, which the native side holds once read.
@@ -729,7 +748,9 @@
         if (!dead) sync = [...sync, ...rows.filter((row) => !sync.some((had) => had.source_id === row.source_id))];
       })
       .catch(() => {});
-    void badges.refresh();
+    // The monitors alone: the builds' counts come with the runs store's first word to the backend, 600 ms on (the
+    // effect below `afterOpen`). Read here too, they went out beside Recent's first page (#2569b).
+    void badges.readMonitors();
     void queue.refresh();
 
     hold(

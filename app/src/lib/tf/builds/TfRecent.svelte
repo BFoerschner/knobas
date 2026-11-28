@@ -1,11 +1,13 @@
 <!--
-  Builds' *Recent* (2026-11-25, `docs/decisions/2026-11-25-recent-runs.md`). Björn: "I want a view in builds that puts
-  the most recent builds at the top, hiding all the folders".
+  Builds' run table at *All pipelines* and a folder (one page since #2570, `mockups/builds-recent/`; *Recent* from
+  2026-11-25, `docs/decisions/2026-11-25-recent-runs.md`, Björn: "I want a view in builds that puts the most recent
+  builds at the top, hiding all the folders").
 
-  The newest runs across every pipeline, newest first by when each started or, not started, was queued, read from the
-  mirror a page at a time (`recent_runs`, 200 a page, at most 2,000 held), with no folds: each row is a pipeline's run
-  row (`TfRunRow`) with a cell naming its pipeline, the run's number after it and the folders it sits in as quiet text.
-  Day groups with clock times, as a pipeline's runs.
+  The newest runs of every pipeline, or of a folder's pipelines (`pipelines`, by id, asked of the backend), newest first
+  by when each started or, not started, was queued, read from the mirror a page at a time (`recent_runs`, 60 first, then
+  200 a page, at most 2,000 held), with no folds: each row is a pipeline's run row (`TfRunRow`) with a cell naming its
+  pipeline, the run's number after it and, on its left, the folders it sits in as a link to that folder (#2572). Day groups with clock times, as a
+  pipeline's runs. Its header names the scope (`title`) beside *Sync now*; `TfBuilds` owns the rail and the scope.
 
   - **Filter**: the bar's scope (*This job* with a job, *Mine*, *All*), *Result* and, with two or more CI sources
     listed, *Source* narrow the read itself; the typed words narrow the runs held.
@@ -14,12 +16,14 @@
     once in 5 s, `runs-in-flight.ts`); while it is shown and the window has focus, each CI source is asked for its run
     once its last ended a minute ago. New runs wait behind *Show N new runs* while the pointer rests on the list
     (`HeldOrder`), and are lit once as they draw.
-  - **Back**: what it held, its scroll and the run you opened are kept for the session, so `Esc` from a run lands on the
-    same rows with that run's number focused.
-  - **Keys**: Up and Down step the runs, Enter opens one, `m` marks a failure read or unread.
+  - **Back**: what it held, its scroll and the run you opened are kept for the session. `Esc` from a run goes to its
+    pipeline (#2559); ⌘[ or selecting the scope again draws the kept rows with that run's number focused, at the scope
+    and filter they were kept at only.
+  - **Keys**: Up and Down step the runs, Enter opens one, `m` marks a failure read or unread and takes a running run out
+    of the blue or puts it back (#2574); a passed run has nothing to mark.
 -->
 <script lang="ts" module>
-  import type { RecentCursor, RecentFilter, RecentPipeline, RecentRun, RecentRuns } from "../../ipc/entity";
+  import type { RecentCursor, RecentFilter, RecentPipeline, RecentRun, RecentRuns, RunRow } from "../../ipc/entity";
   import type { SourceSummary, SourceSyncStatus } from "../../ipc/sources";
   import type { EchoListen } from "../queued.svelte";
 
@@ -43,7 +47,7 @@
   interface Kept {
     basis: string;
     runs: RecentRun[];
-    pipelines: Map<string, RecentPipeline>;
+    pipelines: ReadonlyMap<string, RecentPipeline>;
     next: RecentCursor | null;
     scroll: number;
     opened: string | null;
@@ -82,13 +86,14 @@
   import { onFocusWhileShown, everyWhileShown } from "../while-shown.svelte";
   import TfRunRow from "./TfRunRow.svelte";
   import { heldOrder, inOrder } from "../filter/ranked.svelte";
-  import { failedRun, runHash, unreadRun } from "./builds";
-  import { RESULTS, byDay } from "./pipeline";
+  import { failedRun, markableRun, runHash, type ReadAllScope } from "./builds";
+  import TfReadAll from "./TfReadAll.svelte";
+  import { RESULTS, byDay, usualSeconds } from "./pipeline";
   import { readJobBranches } from "./pipeline-ports";
   import { runsRead } from "./runs-read.svelte";
   import { InFlightReads, IN_FLIGHT_AFTER_MS, IN_FLIGHT_AGAIN_MS, runsInFlight } from "./runs-in-flight";
   import { askRunAgain } from "./run-again";
-  import { RECENT_HOLD, RECENT_PAGE, placeWords, recentFilterOf, recentMarks, recentText, withHead, withOlder, withPipelines } from "./recent";
+  import { RECENT_FIRST, RECENT_HOLD, RECENT_PAGE, recentFilterOf, recentMarks, recentText, rowPipeline, withHead, withOlder, withPipelines } from "./recent";
 
   const BRIDGE: RecentPorts = {
     recent: (filter, before, limit) => recentRuns(filter, before, limit),
@@ -106,9 +111,11 @@
     ports = BRIDGE,
     crumbs,
     sync,
-    switcher,
+    title,
+    pipelines: scoped = [],
+    place = null,
+    paths = "long",
     syncRevision = 0,
-    everyPipeline = [],
     ondrawn,
   }: {
     ready: boolean;
@@ -118,12 +125,19 @@
     crumbs: Snippet;
     /** The view's *Sync now* (#2106). */
     sync?: Snippet | undefined;
-    /** *Pipelines / Recent*, heading the bar where the rail would be. */
-    switcher: Snippet;
+    /** What the header names: *All pipelines*, or the folder's name (#2570). */
+    title: string;
+    /**
+     * Whose runs it lists (#2570): `[]` every pipeline's, else a folder's pipelines by id; `null` while the folder's
+     * pipelines are still being read, when it reads nothing.
+     */
+    pipelines?: readonly string[] | null;
+    /** The folder's place at a folder (#2572, `RunScope`): each row says its folders from it down. `null` at *All*. */
+    place?: readonly string[] | null;
+    /** How wide the folder column stands (`folderColumn`): the names start at the same line on every row. */
+    paths?: "long" | "short" | "none";
     /** Moves when a sync ended: the head is read again. */
     syncRevision?: number;
-    /** Every pipeline's id, for *Mark all as read* with nothing narrowing it. */
-    everyPipeline?: readonly string[];
     /** Its first page has drawn: the Builds list is read behind it, so a run opens at once. */
     ondrawn?: () => void;
   } = $props();
@@ -149,20 +163,24 @@
   });
   const scope = $derived(job !== null || filter.scope !== "job" ? filter.scope : "all");
   const asked = $derived<RecentFilter>(
-    recentFilterOf({ scope, results: filter.chips["result"] ?? [], source: filter.dropdowns["source"] ?? null }, scope === "job" ? jobBranches : null),
+    recentFilterOf({ scope, results: filter.chips["result"] ?? [], source: filter.dropdowns["source"] ?? null }, scope === "job" ? jobBranches : null, scoped ?? []),
   );
-  /** Waiting for the job's branches: *This job* reads nothing until they are known. */
-  const waiting = $derived(scope === "job" && jobBranches === null);
-  const basis = $derived(JSON.stringify(asked));
+  /** Waiting for the job's branches, or a folder's pipelines: nothing is read until they are known. */
+  const waiting = $derived((scope === "job" && jobBranches === null) || scoped === null);
+  // A folder still read has no basis a read or a kept list matches: with `scoped ?? []` it was *All pipelines*', so the
+  // folder's header was drawn over the rows kept from there (the #2566 whole-branch review).
+  const basis = $derived(scoped === null ? "waiting" : JSON.stringify(asked));
 
   // -- the reads ---------------------------------------------------------------
   const back = kept;
   let held = $state.raw<RecentRun[] | null>(back?.runs ?? null);
-  let pipelines = $state.raw<Map<string, RecentPipeline>>(back?.pipelines ?? new Map());
+  let pipelines = $state.raw<ReadonlyMap<string, RecentPipeline>>(back?.pipelines ?? new Map());
   let next = $state.raw<RecentCursor | null>(back?.next ?? null);
   let heldFor = back?.basis ?? "";
   let failed = $state<string | null>(null);
   let older = $state<"idle" | "loading" | "failed">("idle");
+  /** The head read the older page out belongs to (`reads` when it was asked). */
+  let olderFor = -1;
   /** Every source a read has named: *Source* is offered once there are two. */
   let seenSources = $state.raw<Map<string, string>>(new Map([...(back?.pipelines.values() ?? [])].map((p) => [p.source_id, p.source_name])));
   let reads = 0;
@@ -181,8 +199,10 @@
     const at = ++reads;
     const wanted = basis;
     const filterNow = asked;
+    // Nothing held for this filter: the rows that fill the window first, drawn, then the rest of the page below them.
+    const first = heldFor !== wanted || held === null;
     try {
-      const page = await ports.recent(filterNow, null, RECENT_PAGE);
+      const page = await ports.recent(filterNow, null, first ? RECENT_FIRST : RECENT_PAGE);
       if (at !== reads) return;
       lay(page);
       const fresh = heldFor !== wanted || held === null;
@@ -195,11 +215,18 @@
       heldFor = wanted;
       failed = null;
       inFlightSoon();
-      untrack(() => ondrawn)?.();
-      // Shown: the sources asked once, then each minute (Fable's ruling 7).
+      // Builds reads its pipeline list once the first rows have painted (#2570): heard at once, the list's answer (571 KB
+      // at Björn's scale) and the rail it now draws at every scope could land inside the first rows' frame.
+      if (first) afterPaint(() => untrack(() => ondrawn)?.());
+      else untrack(() => ondrawn)?.();
+      // The rest once the first rows have painted: asked at once, its answer came back inside the first rows' render on
+      // the scale database at 6x, and the frame then drew all 200 in two passes (merger's review of #2569).
+      if (first && next !== null) afterPaint(() => at === reads && void more(RECENT_PAGE - RECENT_FIRST));
+      // Shown: the sources asked once, then each minute (Fable's ruling 7). The first ask once the first rows have
+      // painted too: its two reads went out beside their render (#2569b).
       if (!askedOnce) {
         askedOnce = true;
-        void askSources();
+        afterPaint(() => void askSources());
       }
     } catch (cause) {
       if (at === reads) failed = ipcErrorMessage(cause);
@@ -207,20 +234,45 @@
     }
   }
 
-  /** An older page, after what is held. */
-  async function more() {
-    if (held === null || next === null || older === "loading" || held.length >= RECENT_HOLD) return;
-    const at = reads;
+  /** The frame and the task `afterPaint` waits on, cancelled when the page goes. */
+  let paintFrame: number | undefined;
+  let paintTask: ReturnType<typeof setTimeout> | undefined;
+  const painted: (() => void)[] = [];
+  /** `run` once the page has painted (as `TfDocs`' `afterPaint`); at once where there are no frames. */
+  function afterPaint(run: () => void): void {
+    if (typeof requestAnimationFrame !== "function") return run();
+    painted.push(run);
+    if (paintFrame !== undefined || paintTask !== undefined) return;
+    paintFrame = requestAnimationFrame(() => {
+      paintFrame = undefined;
+      paintTask = setTimeout(() => {
+        paintTask = undefined;
+        for (const one of painted.splice(0)) one();
+      }, 0);
+    });
+  }
+
+  /** An older page of `limit` runs, after what is held. */
+  async function more(limit = RECENT_PAGE) {
+    // An older page out for a head read since replaced is no reason to wait: its answer is dropped.
+    if (held === null || next === null || (older === "loading" && olderFor === reads) || held.length >= RECENT_HOLD) return;
+    const at = (olderFor = reads);
     older = "loading";
     try {
-      const page = await ports.recent(asked, next, RECENT_PAGE);
-      if (at !== reads) return;
+      const page = await ports.recent(asked, next, limit);
+      if (at !== reads) {
+        // A head read came between (a sync's news, a new filter): the footer is not left saying *Reading*.
+        if (olderFor === at) older = "idle";
+        return;
+      }
       lay(page);
       held = withOlder(held, page.runs);
       next = held.length >= RECENT_HOLD ? null : page.next;
       older = "idle";
+      inFlightSoon();
     } catch {
       if (at === reads) older = "failed";
+      else if (olderFor === at) older = "idle";
     }
   }
 
@@ -334,9 +386,10 @@
   const runs = $derived.by(() => {
     void pipelines;
     void manySources;
+    void place;
     return [...(held ?? [])];
   });
-  const runText = (one: RecentRun) => recentText(one, pipelines, manySources);
+  const runText = (one: RecentRun) => recentText(one, pipelines, manySources, place);
   const runOrder = heldOrder<RecentRun>("recent-runs");
   $effect(() => runOrder.ask(filter.text, runs, runText));
   const typed = $derived(inOrder(runs, runOrder.rows(filter.text, runs, runText)));
@@ -344,15 +397,23 @@
   const byId = $derived(new Map((held ?? []).map((one) => [one.run.entity_id, one])));
   const runHold = new HeldOrder<RecentRun>((one) => one.run.entity_id);
   const holdBasis = $derived(JSON.stringify([basis, filter.text, runOrder.settled(filter.text, runs)]));
-  const placed = $derived(held === null ? { rows: [] as RecentRun[], waiting: 0, stale: false } : runHold.place(typed, holdBasis));
-  const heldBar = $derived({ waiting: placed.waiting, stale: placed.stale, show: () => runHold.release() });
+  // Only rows read for the filter now: a new filter's basis is here a turn before the effect that drops the last rows, and
+  // placed then they were held under it, kept as "left" once its page landed, and drawn with no run behind them.
+  const placed = $derived(held === null || heldFor !== basis ? { rows: [] as RecentRun[], waiting: 0, stale: false } : runHold.place(typed, holdBasis));
+  // A run's place moves only when it starts (queued by when it was queued, then by when it started): that is no reason to
+  // offer *Sort again*, since the list holds its order (#2574). A run that left is.
+  const heldBar = $derived({ waiting: placed.waiting, stale: (placed.left ?? 0) > 0, show: () => runHold.release() });
 
+  /**
+   * The pointer off the runs (#2574, the mockup's *States*): a new run takes the top, lit once, and a run that left
+   * goes; a queued run that started keeps its row and its place, and only its chip, number and clock change.
+   */
   let pointerOn = $state(false);
   $effect(() => {
     if (!shown()) pointerOn = false;
   });
   $effect(() => {
-    if (!pointerOn && (placed.waiting > 0 || placed.stale)) untrack(() => runHold.release());
+    if (!pointerOn && (placed.waiting > 0 || (placed.left ?? 0) > 0)) untrack(() => runHold.settle());
   });
   let runsBox = $state<HTMLElement | null>(null);
   function showNew() {
@@ -396,6 +457,16 @@
     }
     return most;
   });
+  /** Each pipeline's usual time over the runs held (`usualSeconds`): the track its running runs' bars fill along (#2574). */
+  const usual = $derived.by(() => {
+    const byPipeline = new Map<string, RunRow[]>();
+    for (const one of held ?? []) {
+      const runs = byPipeline.get(one.pipeline_id);
+      if (runs === undefined) byPipeline.set(one.pipeline_id, [one.run]);
+      else runs.push(one.run);
+    }
+    return new Map([...byPipeline].map(([id, runs]) => [id, usualSeconds(runs)]));
+  });
 
   const config = $derived<FilterConfig>({
     id: "builds-recent",
@@ -414,16 +485,17 @@
   });
 
   // -- marks -------------------------------------------------------------------
-  $effect(() => runsRead.hold("recent", (held ?? []).filter((one) => failedRun(one.run)).map((one) => one.run.entity_id)));
+  // The failures listed, each with its pipeline: any scope's mark, a rail row's right-click too, draws theirs read at once (#2630).
+  $effect(() => runsRead.hold("recent", (held ?? []).filter((one) => failedRun(one.run)).map((one) => ({ id: one.run.entity_id, pipeline: one.pipeline_id }))));
   const narrowed = $derived(filter.text.trim() !== "" || asked.mine || asked.branches !== null || asked.results.length > 0 || asked.sources.length > 0);
-  const unreadListed = $derived(placed.rows.filter((one) => unreadRun(one.run, runsRead.read)).length);
-  const markSaid = $derived(
-    narrowed ? `Mark all as read: the ${counted(unreadListed, "unread failed run", "unread failed runs")} listed` : "Mark all as read: every failed run of every pipeline",
+  /**
+   * Whose runs are listed (#2570), for the bar's *Mark all as read* (#2575): every one, or a folder's pipelines,
+   * `null` while they are still read, when the control can't act.
+   */
+  const readScope = $derived<ReadAllScope>(
+    scoped !== null && scoped.length === 0 ? { kind: "all" } : { kind: "folder", name: title, pipelines: scoped },
   );
-  function markAllRead() {
-    if (narrowed) void runsRead.markAll({ runs: placed.rows.filter((one) => failedRun(one.run)).map((one) => one.run.entity_id), pipelines: [] });
-    else void runsRead.markAll({ runs: [], pipelines: [...everyPipeline] });
-  }
+  const listedRuns = $derived(placed.rows.map((one) => one.run));
 
   // -- open, keys, the way back --------------------------------------------------
   /** The run last opened or stepped to: focused on the way back. Never drawn, so no state. */
@@ -431,6 +503,19 @@
   function scrollerOf(): HTMLElement | null {
     return runsBox?.closest<HTMLElement>(".tf-scroller") ?? null;
   }
+  /**
+   * The scroller's offset, followed as it scrolls: what is kept on the way out. Read at the end it was always 0, since
+   * Svelte takes the page out of the document before its `onDestroy` runs, so `scrollerOf` finds nothing.
+   */
+  let scrolledTo = 0;
+  $effect(() => {
+    const scroller = runsBox === null ? null : scrollerOf();
+    if (scroller === null) return;
+    scrolledTo = scroller.scrollTop;
+    const follow = () => (scrolledTo = scroller.scrollTop);
+    scroller.addEventListener("scroll", follow, { passive: true });
+    return () => scroller.removeEventListener("scroll", follow);
+  });
   function openRow(event: MouseEvent, one: RecentRun) {
     opened = one.run.entity_id;
     if ((event.target as Element | null)?.closest("a, button, input, select, label")) return;
@@ -448,7 +533,7 @@
     if (row === null) return;
     if (event.key === "m") {
       const one = byId.get(row.dataset["run"] ?? "");
-      if (one === undefined || !failedRun(one.run)) return;
+      if (one === undefined || !markableRun(one.run)) return;
       event.preventDefault();
       void runsRead.toggle(one.run);
       return;
@@ -469,10 +554,12 @@
   $effect(() => {
     if (restored || runsBox === null || placed.rows.length === 0) return;
     restored = true;
-    const at = back?.scroll ?? 0;
-    const was = back?.opened ?? null;
+    // Only at the scope and filter it was kept at: elsewhere its scroll and its run mean nothing.
+    if (back?.basis !== basis) return;
+    const at = back.scroll;
+    const was = back.opened;
     const scroller = scrollerOf();
-    if (scroller !== null) scroller.scrollTop = at;
+    if (scroller !== null) scroller.scrollTop = scrolledTo = at;
     let tries = 0;
     const focus = () => {
       const row = [...(runsBox?.querySelectorAll<HTMLElement>("tr[data-run]") ?? [])].find((one) => one.dataset["run"] === was);
@@ -496,36 +583,34 @@
   });
 
   onDestroy(() => {
+    painted.length = 0;
+    if (paintFrame !== undefined && typeof cancelAnimationFrame === "function") cancelAnimationFrame(paintFrame);
+    clearTimeout(paintTask);
     clearTimeout(headSoon);
     clearTimeout(inFlightTimer);
     reads += 1;
-    kept = held === null ? null : { basis: heldFor, runs: held, pipelines, next, scroll: scrollerOf()?.scrollTop ?? 0, opened };
+    kept = held === null ? null : { basis: heldFor, runs: held, pipelines, next, scroll: scrolledTo, opened };
   });
 </script>
 
-<!-- ux18's mark, at the bar's end after the count: every failed run of every pipeline unfiltered, the runs listed filtered. -->
+<!-- The one *Mark all as read* (#2575), at the bar's end after the count: what the table lists. -->
 {#snippet after()}
-  <button type="button" class="tf-iconbtn tf-sm tf-readall" aria-label="Mark all as read" title={markSaid} onclick={markAllRead}
-    ><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-      ><path d="M1.5 8.5l3 3 6-7M7.5 11.5l1 0.5 6-7.5" /></svg
-    ></button
-  >
+  <TfReadAll scope={readScope} {narrowed} listed={listedRuns} />
 {/snippet}
 
 {@render crumbs()}
+<!-- The scope's name (#2570), no count: the header stands as a pipeline's does, so nothing above the bar moves between scopes. -->
 <header class="tf-fhead tf-bhead">
-  <!-- The count holds its room from the first frame, unseen until read: it arriving grows nothing (nothing-moves). -->
-  <div><h1>Recent runs <span class="tf-count tf-recent-count" class:tf-unseen={held === null}>{held?.length ?? 0}</span></h1></div>
+  <div><h1>{title}</h1></div>
   {#if sync}<div class="tf-acts">{@render sync()}</div>{/if}
 </header>
 
 <div class="tf-runbar tf-recentbar">
-  {@render switcher()}
-  <FilterBar {config} {filter} shown={held === null ? null : placed.rows.length} total={held?.length ?? null} held={heldBar} {after} />
+  <FilterBar {config} {filter} shown={held === null ? null : placed.rows.length} total={held?.length ?? null} room={RECENT_PAGE} held={heldBar} {after} />
 </div>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="tf-runs tf-recent" bind:this={runsBox} onpointerenter={() => (pointerOn = true)} onpointerleave={() => (pointerOn = false)} onkeydown={runKeys}>
+<div class="tf-runs tf-recent" data-paths={paths} bind:this={runsBox} onpointerenter={() => (pointerOn = true)} onpointerleave={() => (pointerOn = false)} onkeydown={runKeys}>
   {#if placed.waiting > 0}
     <div class="tf-newruns"><button type="button" title="Started since the list drew. They wait here while the pointer is on the runs, so nothing moves under it." onclick={showNew}>Show {counted(placed.waiting, "new run", "new runs")}</button></div>
   {/if}
@@ -561,12 +646,13 @@
                 {attach}
                 href={runHash(one.pipeline_id, run.entity_id)}
                 typed={runMarking}
-                marks={filter.text.trim() === "" ? null : recentMarks(one, pipelines, manySources, runOrder.marks(one))}
+                marks={filter.text.trim() === "" ? null : recentMarks(one, pipelines, manySources, runOrder.marks(one), place)}
                 {job}
                 jobBranches={jobBranches ?? []}
                 max={longest.get(one.pipeline_id) ?? 0}
+                usual={usual.get(one.pipeline_id) ?? null}
                 arrived={arrived.has(run.entity_id)}
-                pipeline={{ name: pipe?.name ?? "", place: placeWords(pipe, manySources) }}
+                pipeline={rowPipeline(pipe, manySources, place)}
                 onopen={(event) => openRow(event, one)}
                 onagain={() => runAgain(one)}
               />

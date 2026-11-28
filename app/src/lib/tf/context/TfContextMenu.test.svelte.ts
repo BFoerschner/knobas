@@ -602,25 +602,35 @@ test.each(Array.from({ length: 60 }, (_, index) => index + 1))("right-click spam
   });
 });
 
-test("a Builds folder's Mark N runs as read marks its pipelines' unread failures, drawn at once, with Undo on its toast (#2543)", async () => {
+test("a Builds folder's Mark N runs as read marks its pipelines, what the pages hold of them drawn at once, with Undo on its toast (#2543, #2630)", async () => {
   const marked: [string[], string[]][] = [];
   const unmarked: string[][] = [];
   runsRead.ports = {
-    read: async () => [],
-    mark: async (runs, pipelines) => (marked.push([[...runs], [...pipelines]]), [...runs]),
+    // The counts and the instants as the bridge answers them (#2568): not what this case reads.
+    ...runsRead.ports,
+    read: async () => ({ read: [], while_running: [] }),
+    mark: async ({ runs, pipelines }) => (marked.push([[...runs], [...pipelines]]), { read: ["tc:9", "tc:3"], while_running: [] }),
     unmark: async (runs) => (unmarked.push([...runs]), [...runs]),
+    open: async () => false,
   };
   try {
     await runsRead.load();
     await draw(`<details><summary class="f">Payout</summary></details>`);
-    menuThing(() => ({ kind: "pipeline-folder", name: "Payout", unread: ["tc:9", "tc:3"], pipelines: ["tc:Pay", "tc:Rel"] }))(page.querySelector(".f")!);
+    // What the rail holds of them (`TfBuilds`): each row's latest failure.
+    const release = runsRead.hold("rail", [
+      { id: "tc:9", pipeline: "tc:Pay" },
+      { id: "tc:3", pipeline: "tc:Rel" },
+      { id: "tc:5", pipeline: "tc:Other" },
+    ]);
+    menuThing(() => ({ kind: "pipeline-folder", name: "Payout", unread: 2, pipelines: ["tc:Pay", "tc:Rel"] }))(page.querySelector(".f")!);
     rightClick(page.querySelector(".f")!);
     expect(rows()).toEqual(["read-runs", "copy-name"]);
     expect(row("read-runs").textContent).toContain("Mark 2 runs as read");
     row("read-runs").click();
     expect(runsRead.read, "drawn read before the backend answers").toEqual(new Set(["tc:9", "tc:3"]));
     await settle();
-    expect(marked, "the runs drawn, and every failed run of the folder's pipelines").toEqual([[["tc:9", "tc:3"], ["tc:Pay", "tc:Rel"]]]);
+    expect(marked, "the runs held, and every failed run of the folder's pipelines").toEqual([[["tc:9", "tc:3"], ["tc:Pay", "tc:Rel"]]]);
+    release();
     const toast = toasts.items.find((one) => one.action?.label === "Undo")!;
     expect(toast.text).toBe("Marked 2 runs as read");
     toast.action!.run();

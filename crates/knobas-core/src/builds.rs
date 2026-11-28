@@ -114,11 +114,78 @@ pub struct PipelineRow {
     pub pinned: bool,
     pub web_url: Option<String>,
     pub recent: Vec<RunRow>,
-    /// Its unread failed runs over its whole history (#2543), by id, newest
-    /// first: every finished failed run with no mark (`crate::run_read`),
-    /// whether `recent` draws it or not. What the Builds rail's right-click
-    /// counts, and what a mark of the pipeline writes as the list was read.
-    pub unread: Vec<String>,
+}
+
+/// One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
+/// without its strip, which the rail has not drawn since 2026-11-13. The
+/// whole list was 571 KB at Björn's scale, most of it the twelve runs of
+/// every pipeline.
+///
+/// `recent` is the runs the rail reads, newest first by when each was made
+/// (started, else the source's own time; the front's `runMade`): the latest
+/// of its last [`PIPELINE_RECENT`] (its glyph, its time, *Failing*), then
+/// every other one of them still in flight (*Running*). `commits` is the
+/// mirrored commits those twelve built, each once, newest first: what *By
+/// repository* groups it by. What the rail's right-click counts is the
+/// counts' (`crate::run_read::RUN_COUNTS`, #2630), not the list's.
+#[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
+#[cfg_attr(feature = "test-util", derive(serde::Deserialize))]
+#[ts(export_to = "entity.ts")]
+pub struct RailPipeline {
+    pub entity_id: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub name: String,
+    pub group: Option<String>,
+    /// The chain of groups it sits in, outermost first, as [`PipelineRow::path`].
+    pub path: Vec<String>,
+    pub pinned: bool,
+    pub web_url: Option<String>,
+    pub recent: Vec<RunRow>,
+    pub commits: Vec<String>,
+}
+
+impl From<PipelineRow> for RailPipeline {
+    /// The row's runs as the rail reads them; its `commit_id`s already
+    /// linked, so `commits` names what they name. The window's twin,
+    /// `railRuns` in `app/src/lib/tf/builds/builds.ts`, lays a run's refresh
+    /// the same way; `app/src/lib/tf/builds/rail-twin.json` holds both.
+    fn from(row: PipelineRow) -> Self {
+        // When a run counts as made, to the millisecond as the front parses
+        // it; a run with neither instant is the oldest (`Option`'s `None`).
+        let made = |run: &RunRow| {
+            run.started
+                .or(run.updated_at)
+                .map(|at| at.timestamp_millis())
+        };
+        let mut runs = row.recent;
+        // Stable: equals keep the read's order, as the front's sort does.
+        runs.sort_by_key(|run| std::cmp::Reverse(made(run)));
+        let mut commits: Vec<String> = Vec::new();
+        for id in runs.iter().filter_map(|run| run.commit_id.as_ref()) {
+            if !commits.contains(id) {
+                commits.push(id.clone());
+            }
+        }
+        let mut runs = runs.into_iter();
+        let recent = runs
+            .next()
+            .into_iter()
+            .chain(runs.filter(|run| run.started.is_some() && run.finished.is_none()))
+            .collect();
+        Self {
+            entity_id: row.entity_id,
+            source_id: row.source_id,
+            source_name: row.source_name,
+            name: row.name,
+            group: row.group,
+            path: row.path,
+            pinned: row.pinned,
+            web_url: row.web_url,
+            recent,
+            commits,
+        }
+    }
 }
 
 /// One run in Builds' *Recent* (2026-11-25): the run as a pipeline's runs
@@ -174,6 +241,11 @@ pub struct RecentFilter {
     /// Only the runs built on these branches (*This job*); `None` for any.
     #[serde(default)]
     pub branches: Option<Vec<String>>,
+    /// Only the runs of these pipelines, by entity id (#2570: a folder's
+    /// scope); empty for every pipeline. Ids and not a folder's path, because
+    /// *By repository*'s folders are not the source's.
+    #[serde(default)]
+    pub pipelines: Vec<String>,
 }
 
 /// A page of *Recent*: its runs newest first, the pipelines they sit under,
@@ -383,12 +455,10 @@ macro_rules! newest_runs {
 /// declaration. Before #2160 the runs were re-derived for every pipeline,
 /// pipelines × runs (2.5 s at 130 × 3,000); #2160 ranked every run once on
 /// its derived `pipeline` (140 ms, growing with the runs); the stored rows
-/// make it the pipelines × twelve, whatever TeamCity's history holds. The
-/// unread failures (#2543) are the one read of the whole history: each
-/// pipeline's range of `item_pipeline_runs_idx`, every run looked at once,
-/// kept to its failures with no `knobas.run_read` row
-/// ([`crate::failed_runs_of!`]); about 3 µs a run. The
-/// pipelines are `materialized` and read once: inlined, a pipeline's
+/// make it the pipelines × twelve, whatever TeamCity's history holds. No
+/// read of the whole history: the unread failures #2543 named here, about
+/// 3.5 µs a run, went with #2630 once the counts gave the rail's right-click
+/// its N (`crate::run_read::RUN_COUNTS`). The pipelines are `materialized` and read once: inlined, a pipeline's
 /// declarations were read for every pair of pipelines the final join
 /// compared (1.35 s against 0.59 s at 400 × 30,000).
 ///
@@ -441,23 +511,12 @@ recent as materialized (
            order by r.item_updated_at desc nulls last, r.entity_id desc) as runs
     from r
    group by r.pipeline
-),
-unread as materialized (
-  select t.entity_id as pipeline,
-         array_agg(i.entity_id order by ip.at desc nulls last, ip.entity_id desc) as ids",
-    crate::failed_runs_of!("p"),
-    "
-     and t.pkey is not null and t.name is not null
-     and not exists (select 1 from knobas.run_read rr where rr.entity_id = i.entity_id)
-   group by t.entity_id
 )
 select p.entity_id, p.source_id, p.source_name, p.name, p.grp, p.web_url, p.path,
        exists (select 1 from pins where pins.id = p.entity_id) as pinned,
-       coalesce(rc.runs, '[]'::jsonb) as recent,
-       coalesce(u.ids, '{}'::text[]) as unread
+       coalesce(rc.runs, '[]'::jsonb) as recent
   from p
   left join recent rc on rc.pipeline = p.entity_id
-  left join unread u on u.pipeline = p.entity_id
  where p.pkey is not null and p.name is not null
  order by lower(p.name), p.entity_id
 "
@@ -745,6 +804,30 @@ select t.pkey is not null as found, x.* from target t
 "
 );
 
+/// What [`RECENT_RUNS`] keeps of a run `m` (`sync.run_made`), in both of its
+/// arms: after the cursor, live, and through the bar's filters.
+macro_rules! recent_kept {
+    () => {
+        concat!(
+            "($5::text is null or (m.made, m.entity_id) < ($5::timestamptz, $6::text))
+     and (select e.deleted_at is null from knobas.entity e where e.id = m.entity_id)
+     and ((cardinality($8::text[]) = 0 and $9::text[] is null and cardinality($7::text[]) = 0) or exists (
+       select 1 from sync.run_made rm
+         join sync.item i on i.entity_id = rm.entity_id",
+            crate::run_join!("ru", "i"),
+            "
+        where rm.entity_id = m.entity_id
+          and (cardinality($8::text[]) = 0 or ru.started_by = any($8::text[]))
+          and ($9::text[] is null or ru.branch = any($9::text[]))
+          and (cardinality($7::text[]) = 0 or
+               (case when sync.run_instant(ru.finished) is null
+                     then case when sync.run_instant(ru.started) is null then 'Queued' else 'Running' end
+                     when ru.state->>'tone' = 'err' then 'Failed'
+                     when ru.state->>'tone' = 'ok' then 'Passed' end) = any($7::text[]))))"
+        )
+    };
+}
+
 /// The newest runs across every drawn pipeline (Builds' *Recent*,
 /// 2026-11-25): the head of `run_made_idx` (migration `0103`), newest first
 /// by when each run started or, not started, was queued, as `runMade` orders
@@ -752,11 +835,33 @@ select t.pkey is not null as found, x.* from target t
 /// fillers, `$4` the sources asked (empty: all), `$5`/`$6` the cursor (the
 /// last answered run's instant as text and its id; null: from the top), `$7`
 /// the results asked (`Failed`, `Running`, `Queued`, `Passed`; empty: all),
-/// `$8` who started it (empty: anyone), `$9` the branches (null: any).
+/// `$8` who started it (empty: anyone), `$9` the branches (null: any), `$10`
+/// the pipelines (empty: all; below).
 ///
 /// A pipeline is drawn as [`PIPELINES`] draws it; a run sits under it by its
 /// stored `sync.item_pipeline` row, as a pipeline's own runs do, and only a
 /// run with a stored row has an instant here, so the filters read its row.
+///
+/// **The head of the index, whatever the limit** (#2569,
+/// `docs/decisions/2026-11-27-builds-first-open.md`): the run's stored row is
+/// read only for a filter that reads it, in an `exists` that folds away when
+/// none is set (the statement is planned with its values, below). Joined per
+/// run as it was, through `run_keys` (estimated at 10,000 rows, holding a
+/// handful), the planner priced walking the index above reading every run's
+/// pipeline and sorting them all: 16 ms for 200 runs of 2,620, growing with
+/// the history, where the walk takes 3 ms. A run's liveness is a probe of
+/// its entity, never a join: on tables never analyzed the live entities are
+/// estimated at a few dozen, and a join of them made every run look filtered
+/// out and the sort free. With a filter, the runs it keeps are one hashed set
+/// of the runs (`run_made`, not every item), then the walk.
+///
+/// **A scope** (#2570): `$10` the pipelines to keep, by entity id (empty:
+/// every one). Planned with its values, one of `k`'s two arms folds away. With
+/// none, the walk above. With some, each pipeline's runs are its range of
+/// `item_pipeline_runs_idx` (as [`runs_of!`](crate::runs_of) reads them), each
+/// run's instant a probe of `run_made`'s key, then sorted: the set's history,
+/// not the mirror's. The walk filtered by the set read every run of the mirror
+/// before a folder of quiet pipelines filled its page.
 const RECENT_RUNS: &str = concat!(
     "with ",
     frame_kinds_cte!(),
@@ -774,38 +879,45 @@ p as materialized (
     left join knobas.source_config c on c.id = i.source_id
    where f.frame = 'pipeline' and i.source_id = any($3::text[])
      and (cardinality($4::text[]) = 0 or i.source_id = any($4::text[]))
+     and (cardinality($10::text[]) = 0 or i.entity_id = any($10::text[]))
 ),
 dp as materialized (select * from p where p.pkey is not null and p.name is not null),
 k as materialized (
-  select m.entity_id, m.made, w.pipeline
+  (select m.entity_id, m.made, w.pipeline
     from sync.run_made m
     cross join lateral (
       select dp.entity_id as pipeline from sync.item_pipeline ip
         join dp on dp.source_id = ip.source_id and dp.pkey = ip.pkey and dp.adapter_kind = ip.adapter_kind
        where ip.entity_id = m.entity_id
        limit 1) w
-    join sync.item i on i.entity_id = m.entity_id",
-    crate::run_join!("ru", "i"),
+   where cardinality($10::text[]) = 0 and ",
+    recent_kept!(),
     "
-   where ($5::text is null or (m.made, m.entity_id) < ($5::timestamptz, $6::text))
-     and exists (select 1 from knobas.entity e where e.id = m.entity_id and e.deleted_at is null)
-     and (cardinality($8::text[]) = 0 or ru.started_by = any($8::text[]))
-     and ($9::text[] is null or ru.branch = any($9::text[]))
-     and (cardinality($7::text[]) = 0 or
-          (case when sync.run_instant(ru.finished) is null
-                then case when sync.run_instant(ru.started) is null then 'Queued' else 'Running' end
-                when ru.state->>'tone' = 'err' then 'Failed'
-                when ru.state->>'tone' = 'ok' then 'Passed' end) = any($7::text[]))
    order by m.made desc, m.entity_id desc
-   limit $2
+   limit $2)
+  union all
+  (select m.entity_id, m.made, dp.entity_id as pipeline
+    from dp
+    join sync.item_pipeline ip on ip.source_id = dp.source_id and ip.pkey = dp.pkey and ip.adapter_kind = dp.adapter_kind
+    join sync.run_made m on m.entity_id = ip.entity_id
+   where cardinality($10::text[]) > 0 and ",
+    recent_kept!(),
+    "
+   order by m.made desc, m.entity_id desc
+   limit $2)
 )
 select k.pipeline, k.made::text as made_text, ",
     stored_run_columns!(),
     "
   from k
-  join sync.item i on i.entity_id = k.entity_id",
-    crate::run_join!("ru", "i"),
-    "
+  join sync.item i on i.entity_id = k.entity_id
+  -- `run_join!` as one probe of the stored row per run: joined, `run_keys` (one row a source and kind) is estimated at
+  -- 10,000 rows, and analyzed tables then joined every item to it, or hashed every stored row, before the page's runs.
+  left join lateral (
+    select ru.* from sync.item_run ru
+     where ru.entity_id = i.entity_id
+       and ru.paths_key = (select ru_k.k from run_keys ru_k where ru_k.source_id = i.source_id and ru_k.kind = i.kind)
+     limit 1) ru on true
  order by k.made desc, k.entity_id desc
 "
 );
@@ -1004,7 +1116,6 @@ pub async fn pipelines(
                     .into_iter()
                     .map(|raw| RunRow::read(raw, identity))
                     .collect(),
-                unread: row.get("unread"),
             })
         })
         .collect()
@@ -1256,6 +1367,7 @@ pub async fn recent_runs_page(
         .bind(&filter.results)
         .bind(who)
         .bind(filter.branches.as_deref())
+        .bind(&filter.pipelines)
         // The unnamed statement, planned with the values in hand. Its filters are `$n is null or …` and `cardinality($n)
         // = 0 or …`, which a generic plan cannot read: once PostgreSQL kept one for the named statement (from a
         // connection's sixth run), a page took 3.2 s on the scale database where it takes 23 ms (the probes,
@@ -1783,5 +1895,199 @@ mod tests {
         assert_eq!(stranger.commit_id, None);
         assert_eq!(untold.commit_id, None);
         assert_eq!(missing.commit_id, None);
+    }
+
+    /// A run of a pipeline row as the rail test lays it: its id, when it
+    /// started (`None` while queued), whether it finished, the source's own
+    /// time for it and the mirrored commit it built.
+    fn laid(
+        id: &str,
+        started: Option<&str>,
+        finished: bool,
+        updated: &str,
+        commit: Option<&str>,
+    ) -> RunRow {
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let mut row = run(None);
+        row.entity_id = id.to_owned();
+        row.started = started.map(at);
+        row.finished = finished.then(|| at(updated));
+        row.updated_at = Some(at(updated));
+        row.commit_id = commit.map(str::to_owned);
+        row
+    }
+
+    fn row(recent: Vec<RunRow>) -> PipelineRow {
+        PipelineRow {
+            entity_id: "tc:pipe".to_owned(),
+            source_id: "tc".to_owned(),
+            source_name: "TeamCity".to_owned(),
+            name: "Build".to_owned(),
+            group: Some("Payments".to_owned()),
+            path: vec!["Payments".to_owned()],
+            pinned: true,
+            web_url: None,
+            recent,
+        }
+    }
+
+    /// **The rail reads no strip** (#2571): of a pipeline's last twelve it
+    /// keeps its latest by when the run was made (started, else the source's
+    /// time, as the front's `runMade`), then every other run still in flight,
+    /// and the commits all twelve built, each once, newest first.
+    #[test]
+    fn a_rail_row_keeps_the_latest_run_the_runs_in_flight_and_the_commits() {
+        // In the read's order, the source's last word first: the long run
+        // that finished last started before the short one.
+        let rail = RailPipeline::from(row(vec![
+            laid(
+                "long",
+                Some("2026-08-21T09:00:00Z"),
+                true,
+                "2026-08-21T12:00:00Z",
+                Some("c1"),
+            ),
+            laid(
+                "short",
+                Some("2026-08-21T11:00:00Z"),
+                true,
+                "2026-08-21T11:05:00Z",
+                Some("c2"),
+            ),
+            laid(
+                "stuck",
+                Some("2026-08-21T08:00:00Z"),
+                false,
+                "2026-08-21T08:00:00Z",
+                Some("c1"),
+            ),
+            laid(
+                "passed",
+                Some("2026-08-21T07:00:00Z"),
+                true,
+                "2026-08-21T07:10:00Z",
+                Some("c3"),
+            ),
+            laid(
+                "old",
+                Some("2026-08-21T06:00:00Z"),
+                true,
+                "2026-08-21T06:10:00Z",
+                None,
+            ),
+        ]));
+        let ids: Vec<&str> = rail.recent.iter().map(|r| r.entity_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["short", "stuck"],
+            "the latest started, then the one in flight"
+        );
+        assert_eq!(
+            rail.commits,
+            ["c2", "c1", "c3"],
+            "each commit once, newest first"
+        );
+        assert_eq!(rail.name, "Build");
+        assert_eq!(rail.path, ["Payments"]);
+        assert!(rail.pinned);
+    }
+
+    /// A queued run is made when the source last touched it, and a run with
+    /// neither instant comes last; between equals the read's order stands.
+    #[test]
+    fn a_queued_run_is_the_latest_when_queued_after_the_rest_started() {
+        let rail = RailPipeline::from(row(vec![
+            laid(
+                "ran",
+                Some("2026-08-21T09:00:00Z"),
+                true,
+                "2026-08-21T09:30:00Z",
+                None,
+            ),
+            laid("queued", None, false, "2026-08-21T10:00:00Z", None),
+        ]));
+        let ids: Vec<&str> = rail.recent.iter().map(|r| r.entity_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["queued"],
+            "queued last, and not in flight: the passed run is dropped"
+        );
+
+        let mut blank = laid("blank", None, false, "2026-08-21T10:00:00Z", None);
+        blank.updated_at = None;
+        let tie_a = laid(
+            "a",
+            Some("2026-08-21T09:00:00Z"),
+            true,
+            "2026-08-21T09:30:00Z",
+            None,
+        );
+        let tie_b = laid(
+            "b",
+            Some("2026-08-21T09:00:00Z"),
+            true,
+            "2026-08-21T09:20:00Z",
+            None,
+        );
+        let rail = RailPipeline::from(row(vec![blank, tie_a, tie_b]));
+        let ids: Vec<&str> = rail.recent.iter().map(|r| r.entity_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["a"],
+            "no instant is the oldest; equals keep the read's order"
+        );
+        assert_eq!(
+            RailPipeline::from(row(vec![])).recent.len(),
+            0,
+            "nothing ran"
+        );
+    }
+
+    /// The window's twin (`railRuns` in `app/src/lib/tf/builds/builds.ts`)
+    /// reads the same cases: a run's refresh lays its pipeline's runs into the
+    /// row as this read laid them. The statement reads the first
+    /// [`PIPELINE_RECENT`]; the twin slices its runs to the same count.
+    #[test]
+    fn the_rail_twin_fixture_holds() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../app/src/lib/tf/builds/rail-twin.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture["rail_runs"].as_i64(), Some(PIPELINE_RECENT));
+        let at = |v: &serde_json::Value| {
+            v.as_str()
+                .map(|s| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc))
+        };
+        let strs = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() >= 8);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let runs = case["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .take(usize::try_from(PIPELINE_RECENT).unwrap())
+                .map(|r| {
+                    let mut run = run(None);
+                    run.entity_id = r["id"].as_str().unwrap().to_owned();
+                    run.started = at(&r["started"]);
+                    run.finished = at(&r["finished"]);
+                    run.updated_at = at(&r["updated"]);
+                    run.commit_id = r["commit"].as_str().map(str::to_owned);
+                    run
+                })
+                .collect();
+            let rail = RailPipeline::from(row(runs));
+            let ids: Vec<String> = rail.recent.iter().map(|r| r.entity_id.clone()).collect();
+            assert_eq!(ids, strs(&case["recent"]), "{name}: recent");
+            assert_eq!(rail.commits, strs(&case["commits"]), "{name}: commits");
+        }
     }
 }

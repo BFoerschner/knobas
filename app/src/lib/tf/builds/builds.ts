@@ -6,8 +6,9 @@
  * flight* by its declared instants (started and not finished, or neither),
  * and a pipeline is named by its declared name (ADR-0022).
  */
-import type { JobPipeline, PipelineReason, PipelineRow, RunRow } from "../../ipc/entity";
+import type { BubbleCounts, JobPipeline, PipelineReason, PipelineRow, RailPipeline, RunRow } from "../../ipc/entity";
 import { clockLabel } from "../../time/format";
+import { counted } from "../counted";
 import { originLabel } from "../job/job";
 import { stateWord } from "../state-word";
 
@@ -43,14 +44,113 @@ export function recentNewestFirst<P extends Pick<PipelineRow, "recent">>(pipelin
   return { ...pipeline, recent: newestFirst(pipeline.recent) };
 }
 
+/** How many of a pipeline's runs the rail's read looks at: the backend's `PIPELINE_RECENT`, the strip it no longer sends. */
+export const RAIL_RUNS = 12;
+
+/**
+ * A pipeline's runs as the rail reads them (#2571), the backend's `RailPipeline::from` over the same runs: of the first
+ * {@link RAIL_RUNS} (newest first as the mirror answers them), the latest by {@link runMade}, then every other one still in
+ * flight; and the mirrored commits they built, each once, newest first. What the glyph, the time, *Failing*, *Running*
+ * and *By repository* read, so a pipeline's runs read again lay into its row as the list's read laid it. Held to the
+ * Rust by `rail-twin.json`.
+ */
+export function railRuns(runs: readonly RunRow[]): Pick<RailPipeline, "recent" | "commits"> {
+  const [latest, ...rest] = newestFirst(runs.slice(0, RAIL_RUNS));
+  const commits = [...new Set([latest, ...rest].flatMap((run) => (run?.commit_id == null ? [] : [run.commit_id])))];
+  const recent = latest === undefined ? [] : [latest, ...rest.filter((run) => run.started !== null && run.finished === null)];
+  return { recent, commits };
+}
+
+/** A rail row with its pipeline's runs read again laid in (a run's refresh, #2571), as {@link railRuns} lays them. */
+export function relaid<P extends RailPipeline>(pipeline: P, runs: readonly RunRow[]): P {
+  return { ...pipeline, ...railRuns(runs) };
+}
+
+/** A whole list row as the rail's read answers it: the dev fake's `rail_pipelines`. */
+export function railOf(row: PipelineRow): RailPipeline {
+  return { ...row, ...railRuns(row.recent) };
+}
+
 /** Whether the pipeline's latest run failed: a fact, read or not (the *Failing* chip, the red glyph). */
 export function isFailing(pipeline: PipelineRow): boolean {
   return pipeline.recent[0]?.state?.tone === "err";
 }
 
-/** Whether `run` finished failed: the only kind of run that can be unread (ux18). */
+/** Whether `run` finished failed, `runBubble`'s red: the only kind of run that can be unread (ux18). */
 export function failedRun(run: Pick<RunRow, "finished" | "state">): boolean {
-  return run.finished !== null && run.state?.tone === "err";
+  return run.finished !== null && endBubble(run.state) === "red";
+}
+
+/** Whether `run` started and has not finished, `runBubble`'s blue whatever its marks. Queued is not running. */
+export function runningRun(run: Pick<RunRow, "started" | "finished">): boolean {
+  return run.started !== null && run.finished === null;
+}
+
+/**
+ * Whether `m` and the row's *Mark as read* have anything to do on `run` (#2574): a finished failure (read or unread) or a
+ * run running (in the blue or out of it), `runBubble`'s red and blue. A passed, cancelled or queued run has nothing to
+ * mark.
+ */
+export function markableRun(run: Pick<RunRow, "started" | "finished" | "state">): boolean {
+  const bubble = runBubble(run);
+  return bubble === "red" || bubble === "blue";
+}
+
+/** The five bubbles a run can count in (ADR-0063, #2567's ruling), most critical first after blue. */
+export type Bubble = "blue" | "green" | "yellow" | "red" | "grey";
+
+/**
+ * Which bubble `run` would count in, whatever its marks (ADR-0063): the backend's `run_bubble!`. Finished: `ok` green,
+ * `warn` yellow, `err` red, any other tone or none grey. Started and not finished: blue. Neither (queued): none.
+ */
+export function runBubble(run: Pick<RunRow, "started" | "finished" | "state">): Bubble | null {
+  if (run.finished !== null) return endBubble(run.state);
+  return runningRun(run) ? "blue" : null;
+}
+
+/** A finished run's bubble by its state's tone: the one place a tone becomes a colour (ADR-0063). */
+function endBubble(state: RunRow["state"]): Bubble {
+  const tone = state?.tone;
+  return tone === "ok" ? "green" : tone === "warn" ? "yellow" : tone === "err" ? "red" : "grey";
+}
+
+/** Each bubble's tone class, as the theme's tones name them (`.tf-count.tf-err`, chrome.css); grey is the plain count. */
+export const BUBBLE_TONE: Readonly<Record<Bubble, string>> = { red: "tf-err", yellow: "tf-warn", green: "tf-ok", grey: "", blue: "tf-info" };
+
+/**
+ * Whose runs Builds' table lists (#2570), as its *Mark all as read* reads it: every pipeline, a folder's (`null` while
+ * they are still read), or one pipeline.
+ */
+export type ReadAllScope =
+  | { kind: "all" }
+  | { kind: "folder"; name: string; pipelines: readonly string[] | null }
+  | { kind: "pipeline"; id: string };
+
+/** What the bar's *Mark all as read* sends (`runsRead.markAll`), `null` while it can't act, and the tip that says so. */
+export interface ReadAll {
+  mark: { everything: boolean; pipelines: string[]; runs: string[] } | null;
+  said: string;
+}
+
+/**
+ * The bar's one *Mark all as read* (#2575): what the table lists. With a filter on, the runs listed that are in a bubble,
+ * each by id (a green one too: its own mark reads it). Without one, the scope: everything at *All pipelines*, which needs
+ * no list from the page, or the folder's or the pipeline's pipelines, their listed red and blue drawn read at once. The
+ * green, yellow and grey of a scope go by moving its instant, so they are not named (named, they would count twice).
+ * A folder whose pipelines are not known yet can't act: it never falls back to every pipeline.
+ */
+export function readAllOf(scope: ReadAllScope, narrowed: boolean, listed: readonly { id: string; bubble: Bubble | null }[]): ReadAll {
+  // A folder whose pipelines are still read lists nothing yet, and is never every pipeline (#2575, the review's must-fix 1).
+  if (scope.kind === "folder" && scope.pipelines === null) return { mark: null, said: `Mark all as read: the pipelines in ${scope.name} are still being read` };
+  if (narrowed) {
+    const runs = listed.filter((one) => one.bubble !== null).map((one) => one.id);
+    return { mark: { everything: false, pipelines: [], runs }, said: `Mark all as read: the ${counted(runs.length, "unread run", "unread runs")} listed` };
+  }
+  const runs = listed.filter((one) => one.bubble === "red" || one.bubble === "blue").map((one) => one.id);
+  if (scope.kind === "all") return { mark: { everything: true, pipelines: [], runs }, said: "Mark all as read: every unread run of every pipeline" };
+  return scope.kind === "folder"
+    ? { mark: { everything: false, pipelines: [...(scope.pipelines ?? [])], runs }, said: `Mark all as read: every unread run of the pipelines in ${scope.name}` }
+    : { mark: { everything: false, pipelines: [scope.id], runs }, said: "Mark all as read: every unread run of this pipeline" };
 }
 
 /**
@@ -163,6 +263,17 @@ export function railTime(
   return null;
 }
 
+/**
+ * A rail row's second title line: its latest run's word and the time the row shows ({@link railTime}), else its
+ * latest run's time. So the time can give way at the rail's narrow width and the title still says it (#2573).
+ */
+export function railTitle(pipeline: PipelineRow, now: Date = new Date(), read: ReadonlySet<string> | null = null): string {
+  const { tone, word } = railGlyph(pipeline);
+  const time = railTime(pipeline, now, read);
+  const at = time !== null && tone !== "q" ? time.text : latestTime(pipeline, now);
+  return at === "" ? word : `${word} ${at}`;
+}
+
 /** An instant as a row writes it, on the one ladder: *11:45* today, *yesterday 16:20*, *Wed 14:32*, then *3 Nov*. */
 export function shortTime(iso: string, now: Date = new Date()): string {
   return clockLabel(iso, now, true);
@@ -190,26 +301,6 @@ export function pipelineHash(entityId: string): string {
   return `#/builds/${encodeURIComponent(entityId)}`;
 }
 
-/**
- * The pipeline an address selects. A bare `#/builds` selects the first
- * failing one that asks for attention (ux18: its failure unread), else the
- * first failing, else the first, as prototype-6 opens on a failure; with the
- * job's pipelines given (*This job*, #850), the same among the job's. An id
- * nothing carries selects none.
- */
-export function pipelineOf(
-  list: readonly PipelineRow[],
-  rest: readonly string[],
-  onJob: readonly PipelineRow[] = [],
-  read: ReadonlySet<string> | null = null,
-): PipelineRow | null {
-  const id = rest[0];
-  if (id !== undefined && id !== "") return list.find((pipeline) => pipeline.entity_id === id) ?? null;
-  // With *This job* on, the job's own failure first, else its first (#850).
-  const among = onJob.length > 0 ? onJob : list;
-  return among.find((pipeline) => asksAttention(pipeline, read)) ?? among.find(isFailing) ?? among[0] ?? null;
-}
-
 // ---------------------------------------------------------------------------
 // The project tree and pins (#849, R-9.3) and *This job* (#850, R-9.1, R-9.2)
 // ---------------------------------------------------------------------------
@@ -232,18 +323,19 @@ export interface Fold {
   name: string;
   /** Unique in the tree, for remembering whether it is open. */
   key: string;
+  /**
+   * Its place, the folder's address (#2570, `runScopeHash`): its source's id and one segment a group down to its own,
+   * whatever chain the tree joined; {@link REPO_FOLDER} and the repository's id by repository.
+   */
+  path: readonly string[];
   /** Its own pipelines, in the list's order, drawn before its subgroups. */
   pipelines: PipelineRow[];
   /** Its subgroups by name. */
   folds: Fold[];
   /** Every pipeline beneath it, at any depth. */
   count: number;
-  /** How many of those are failing: the count drawn, a fact. */
-  failing: number;
-  /** How many of those ask for attention (ux18: their failure unread): the count's err tone, and a fold opening. */
+  /** How many of those ask for attention (ux18: their latest failure unread): a fold opening by itself. */
   asking: number;
-  /** How many of those are running. */
-  running: number;
 }
 
 /** One source's tree: the pipelines at its top and its top folds. */
@@ -266,28 +358,29 @@ function byName(a: { name: string }, b: { name: string }): number {
   return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
 }
 
-function fold(node: Draft, parentKey: string, read: ReadonlySet<string> | null): Fold {
+function fold(node: Draft, parentKey: string, parentPath: readonly string[], read: ReadonlySet<string> | null): Fold {
   // A group holding nothing but one subgroup is drawn as one row with it
   // ("Payments › Payouts"), as deep as the chain of single children goes.
   let name = node.name;
   let at = node;
+  const path = [...parentPath, node.name];
   while (at.pipelines.length === 0 && at.kids.size === 1) {
     at = [...at.kids.values()][0]!;
     name += ` › ${at.name}`;
+    path.push(at.name);
   }
   const key = `${parentKey}/${name}`;
   const folds = [...at.kids.values()]
     .sort(byName)
-    .map((kid) => fold(kid, key, read));
+    .map((kid) => fold(kid, key, path, read));
   return {
     name,
     key,
+    path,
     pipelines: at.pipelines,
     folds,
     count: at.pipelines.length + folds.reduce((sum, f) => sum + f.count, 0),
-    failing: at.pipelines.filter(isFailing).length + folds.reduce((sum, f) => sum + f.failing, 0),
     asking: at.pipelines.filter((p) => asksAttention(p, read)).length + folds.reduce((sum, f) => sum + f.asking, 0),
-    running: at.pipelines.filter(isRunning).length + folds.reduce((sum, f) => sum + f.running, 0),
   };
 }
 
@@ -322,7 +415,7 @@ export function treeOf(list: readonly PipelineRow[], read: ReadonlySet<string> |
     pipelines: root.pipelines,
     folds: [...root.kids.values()]
       .sort(byName)
-      .map((kid) => fold(kid, sourceId, read)),
+      .map((kid) => fold(kid, sourceId, [sourceId], read)),
   }));
 }
 
@@ -331,37 +424,68 @@ export function foldPipelines(f: Fold): PipelineRow[] {
   return [...f.pipelines, ...f.folds.flatMap(foldPipelines)];
 }
 
-/**
- * The unread failed runs of `pipelines` over their whole history (#2543): what a right-click's *Mark N runs as read*
- * counts, and what its press, which marks by pipeline, draws read at once. Each pipeline's `unread` is what the backend
- * named as the list was read; `read`, the window's marks, keeps it fresh across every mark since, and a run of the rail's
- * last twelve counts by its own row, so a failure a sync brought counts before the list is read again. Newest first.
- */
-export function unreadRunsOf(pipelines: readonly Pick<PipelineRow, "recent" | "unread">[], read: ReadonlySet<string> | null): string[] {
-  return pipelines.flatMap((p) => {
-    const ids = new Set(p.recent.filter((run) => unreadRun(run, read)).map((run) => run.entity_id));
-    for (const id of p.unread) if (!(read?.has(id) ?? false)) ids.add(id);
-    return [...ids];
-  });
-}
-
-/**
- * Whether `pipelines` name every run in `ids`, among their last twelve or their unread failures: a run marked unread that
- * none names was read when the list was read, so the list is read again to count it (#2543).
- */
-export function namesEvery(pipelines: readonly Pick<PipelineRow, "recent" | "unread">[], ids: Iterable<string>): boolean {
-  let known: Set<string> | null = null;
-  for (const id of ids) {
-    known ??= new Set(pipelines.flatMap((p) => [...p.unread, ...p.recent.map((run) => run.entity_id)]));
-    if (!known.has(id)) return false;
-  }
-  return true;
-}
-
 /** Whether `id` is one of the fold's pipelines, at any depth. */
 export function foldHolds(f: Fold, id: string | null): boolean {
   if (id === null) return false;
   return f.pipelines.some((p) => p.entity_id === id) || f.folds.some((kid) => foldHolds(kid, id));
+}
+
+/** The five counts, all zero. */
+export function noCounts(): BubbleCounts {
+  return { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
+}
+
+/** `a` and `b` summed, bubble by bubble. */
+export function plusCounts(a: BubbleCounts, b: BubbleCounts): BubbleCounts {
+  return { blue: a.blue + b.blue, green: a.green + b.green, yellow: a.yellow + b.yellow, red: a.red + b.red, grey: a.grey + b.grey };
+}
+
+/**
+ * Each fold's bubbles by its key (#2573): the sums of `countsOf` over every pipeline beneath it, at any depth, each fold
+ * walked once. What a folder's columns in the rail draw.
+ */
+export function foldSums(trees: readonly SourceTree[], countsOf: (id: string) => BubbleCounts): Map<string, BubbleCounts> {
+  const sums = new Map<string, BubbleCounts>();
+  const walk = (f: Fold): BubbleCounts => {
+    let sum = noCounts();
+    for (const p of f.pipelines) sum = plusCounts(sum, countsOf(p.entity_id));
+    for (const kid of f.folds) sum = plusCounts(sum, walk(kid));
+    sums.set(f.key, sum);
+    return sum;
+  };
+  for (const tree of trees) tree.folds.forEach(walk);
+  return sums;
+}
+
+/**
+ * The rail's bubble columns (#2573), in the top bar's order (Björn on #2568: the most critical first, blue last). Every
+ * row draws all five, each in its own place, so a number that comes or goes moves nothing and the place says the
+ * colour to someone who can't tell red from green.
+ */
+export const RAIL_COLUMNS: readonly Bubble[] = ["red", "yellow", "green", "grey", "blue"];
+
+/** Each bubble's word, what a count is heard and titled with (the top bar's, #2568). */
+export const BUBBLE_WORDS: Readonly<Record<Bubble, string>> = {
+  red: "failed",
+  yellow: "passed with warnings",
+  green: "passed",
+  grey: "cancelled",
+  blue: "running",
+};
+
+/** One of a row's columns: its bubble, its count, and what the cell says (nothing at zero, two figures at most). */
+export interface RailCell {
+  bubble: Bubble;
+  n: number;
+  text: string;
+}
+
+/** A row's five cells from its counts, all saying nothing before the counts are read (`null`). */
+export function railCells(counts: BubbleCounts | null): RailCell[] {
+  return RAIL_COLUMNS.map((bubble) => {
+    const n = counts?.[bubble] ?? 0;
+    return { bubble, n, text: n <= 0 ? "" : String(Math.min(n, 99)) };
+  });
 }
 
 /**
@@ -455,6 +579,9 @@ function minorityTags(pipelines: readonly PipelineRow[]): Map<string, string> {
 /** The id of {@link repoTreeOf}'s one tree, which no source carries. */
 const REPOS = "repos";
 
+/** The first segment of a *By repository* folder's place (#2570): a source's id is lowercase letters, digits and hyphens. */
+export const REPO_FOLDER = "~repo";
+
 /**
  * The pipelines by the repositories their runs built (*By repository*, the repo-builds pass): one tree, a fold for
  * each repository by its name, a pipeline under each it built (`reposOf`), then *No repository* for the pipelines that
@@ -478,12 +605,11 @@ export function repoTreeOf(
   const fold = (key: string, name: string, pipelines: PipelineRow[]): Fold => ({
     name,
     key: `repos/${key}`,
+    path: key === "" ? [REPO_FOLDER] : [REPO_FOLDER, key],
     pipelines,
     folds: [],
     count: pipelines.length,
-    failing: pipelines.filter(isFailing).length,
     asking: pipelines.filter((p) => asksAttention(p, read)).length,
-    running: pipelines.filter(isRunning).length,
   });
   const folds = [...byRepo.entries()]
     .sort((a, b) => a[1].title.toLowerCase().localeCompare(b[1].title.toLowerCase()))
@@ -541,4 +667,23 @@ export function testsWords(tests: { failed: number; passed: number; ignored: num
 export function failedBuildLine(line: string): string {
   const counts = /^Tests failed: (\d+)(?: \(\d+ new\))?(?:, passed: (\d+))?(?:, ignored: (\d+))?$/.exec(line);
   return counts === null ? line : testsWords({ failed: Number(counts[1]), passed: Number(counts[2] ?? 0), ignored: Number(counts[3] ?? 0) });
+}
+
+/**
+ * The folds from a tree's root down to the one standing at `path` (a folder's place, {@link Fold.path}), outermost
+ * first, or `null` where no fold stands there: not read yet, narrowed out, or inside a joined chain (#2572). What the
+ * rail opens to reveal a folder reached by its address.
+ */
+export function foldChain(trees: readonly { folds: readonly Fold[] }[], path: readonly string[]): Fold[] | null {
+  const under = (fold: Fold) => fold.path.length <= path.length && fold.path.every((part, at) => part === path[at]);
+  for (const tree of trees) {
+    const chain: Fold[] = [];
+    let folds = tree.folds;
+    for (let fold = folds.find(under); fold !== undefined; fold = folds.find(under)) {
+      chain.push(fold);
+      if (fold.path.length === path.length) return chain;
+      folds = fold.folds;
+    }
+  }
+  return null;
 }

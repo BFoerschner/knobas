@@ -22,12 +22,16 @@ import { SCALE_HISTORY } from "../fake-scale";
 import type {
   ChainStepRow,
   JobPipeline,
+  MarkScope,
   ParameterSpec,
   PipelineReason,
   PipelineRow,
   PipelineSettings,
   RecentCursor,
   RecentFilter,
+  RunCounts,
+  RunMarks,
+  SeenMove,
   RunPreset,
   RunRow,
   Setting,
@@ -43,6 +47,7 @@ import { fakeRoleScope } from "./corpus";
 import { payoutBranchPulls } from "./views/repos";
 import { keyOf } from "../../../time/format";
 import { recentOrder } from "../../../tf/builds/recent";
+import { markableRun, noCounts, plusCounts, railOf, runBubble } from "../../../tf/builds/builds";
 import { dayKey } from "../../../time/day";
 
 /** The role `pipelines` is read for, as `knobas_source::role::CI` spells it. */
@@ -53,7 +58,7 @@ const SOURCE = "teamcity";
 const SOURCE_NAME = "Tidewater TeamCity";
 
 /** prototype-6's `cfgDefs`: project path to its configurations. */
-const CONFIGURATIONS: Record<string, string[]> = {
+const BASE_CONFIGURATIONS: Record<string, string[]> = {
   "Payments/Payouts": ["Payout_Build", "Payout_IntegrationTests", "Payout_Lint", "Payout_Docker"],
   "Payments/Payouts/Deploy": ["Payout_Deploy_Staging", "Payout_Deploy_Prod"],
   "Payments/Payouts/Dashboard": ["Dashboard_Build", "Dashboard_E2E"],
@@ -109,15 +114,112 @@ const CONFIGURATIONS: Record<string, string[]> = {
     "YardPlanner_Build",
   ],
 };
+/**
+ * `?fake-long-names` (#2572): the mockup's long names and deep folders beside the rest, for the run row's cut: the
+ * folders give way from their start, then the name's lead, never its last word or the number.
+ */
+const LONG_NAMES: Record<string, string[]> = {
+  "Platform/Services/Auth gateway": ["CarrierAdapters_Contract_Verification_Nightly"],
+  "Platform/Services/Auth gateway/Release trains for the EU data centre": ["CustomsGatewayContractVerificationAgainstStaging"],
+};
+let CONFIGURATIONS = BASE_CONFIGURATIONS;
 
 /** prototype-6's `S.pins`: pinned until the session unpins them (#849). */
 const pins = new Set(["Payout_IntegrationTests", "Payout_Build", "Payout_Deploy_Staging"].map((c) => `${SOURCE}:buildType:${c}`));
-/** The runs marked read (ux18): none at load, as on a database before `0098`. */
+/** The runs a mark reads (ux18, ADR-0063): none at load, as on a database before `0098`. */
 const readRuns = new Set<string>();
+/** The runs marked while they ran (ADR-0063): out of the blue only. */
+const whileRunningRuns = new Set<string>();
 
-/** Whether a fixture run is a finished failure, the only kind that can be unread. */
-function failedFake(run: RunRow): boolean {
-  return run.finished !== null && run.state?.tone === "err";
+/**
+ * The instants green, yellow and grey count from (#2568, the backend's `builds.seen`): when Builds was last left, each
+ * pipeline's own, and the visit's start while Builds is in front. `at` starts four hours back, so the fixture's
+ * recent passes are green. A run's stamp is its finish, the fixture's one clock.
+ */
+const seen: { at: string; pipelines: Map<string, string>; visit: string | null } = {
+  at: new Date(Date.now() - 4 * 3_600_000).toISOString(),
+  pipelines: new Map(),
+  visit: null,
+};
+
+/**
+ * `run_counts` over `pipelines`' runs (the backend's `RUN_COUNTS`), or the five numbers `fake-counts=b,g,y,r,x` names
+ * for the whole, on one pipeline: what a shot of each colour draws.
+ */
+function fakeRunCounts(pipelines: readonly { id: string; runs: readonly RunRow[] }[], override: string | null): RunCounts {
+  const visiting = seen.visit !== null;
+  if (override !== null) {
+    const [blue = 0, green = 0, yellow = 0, red = 0, grey = 0] = override.split(",").map((n) => Number(n) || 0);
+    const counts = { blue, green, yellow, red, grey };
+    const any = blue + green + yellow + red + grey > 0;
+    return { pipelines: any && pipelines[0] ? [{ pipeline: pipelines[0].id, counts }] : [], total: counts, visiting, fresh: [] };
+  }
+  const answer: RunCounts = { pipelines: [], total: noCounts(), visiting, fresh: [] };
+  const visit = seen.visit === null ? Infinity : Date.parse(seen.visit);
+  for (const { id, runs } of pipelines) {
+    const instant = Math.max(Date.parse(seen.at), Date.parse(seen.pipelines.get(id) ?? seen.at));
+    const counts = noCounts();
+    for (const run of new Map(runs.map((one) => [one.entity_id, one])).values()) {
+      const bubble = runBubble(run);
+      if (bubble === null || readRuns.has(run.entity_id)) continue;
+      if (bubble === "blue") {
+        if (!whileRunningRuns.has(run.entity_id)) counts.blue += 1;
+        continue;
+      }
+      if (bubble !== "red") {
+        const at = Date.parse(run.finished ?? "");
+        if (!(at > instant && at <= visit)) continue;
+        if (visiting) answer.fresh.push(run.entity_id);
+      }
+      counts[bubble] += 1;
+    }
+    if (Object.values(counts).some((n) => n > 0)) {
+      answer.pipelines.push({ pipeline: id, counts });
+      answer.total = plusCounts(answer.total, counts);
+    }
+  }
+  return answer;
+}
+
+/** `move_seen`: the scope's instant moved to now; `null` for runs by id alone. */
+function fakeMoveSeen(scope: Partial<MarkScope>): SeenMove | null {
+  const everything = scope.everything === true;
+  if (!everything && (scope.pipelines ?? []).length === 0) return null;
+  const to = new Date().toISOString();
+  const moved: SeenMove = { to, everything, at: everything ? seen.at : null, pipelines: [] };
+  if (everything) seen.at = to;
+  else
+    for (const pipeline of new Set(scope.pipelines)) {
+      moved.pipelines.push({ pipeline, before: seen.pipelines.get(pipeline) ?? null });
+      seen.pipelines.set(pipeline, to);
+    }
+  return moved;
+}
+
+/** `put_back_seen`: each instant the move moved goes back, unless it moved since. */
+function fakePutBackSeen(moved: SeenMove): boolean {
+  let back = false;
+  if (moved.everything && seen.at === moved.to && moved.at !== null) ((seen.at = moved.at), (back = true));
+  for (const { pipeline, before } of moved.pipelines) {
+    if (seen.pipelines.get(pipeline) !== moved.to) continue;
+    if (before === null) seen.pipelines.delete(pipeline);
+    else seen.pipelines.set(pipeline, before);
+    back = true;
+  }
+  return back;
+}
+
+/** `builds_in_front`: coming in front holds the visit's start; leaving moves the instant to now. */
+function fakeBuildsInFront(front: boolean): boolean {
+  if (front) {
+    seen.visit ??= new Date().toISOString();
+    return true;
+  }
+  if (seen.visit === null) return false;
+  seen.visit = null;
+  seen.at = new Date().toISOString();
+  seen.pipelines.clear();
+  return true;
 }
 
 /**
@@ -146,6 +248,9 @@ type Latest = { no: number; st: "running" | "failed" | "success" | "queued"; bra
 
 /** prototype-6's `realCfg`: the configurations whose latest run has a story. */
 const LATEST: Record<string, Latest> = {
+  // `?fake-long-names`' own (#2572), near the top of *All pipelines*.
+  CarrierAdapters_Contract_Verification_Nightly: { no: 412, st: "failed", branch: "main", at: "today 11:50", dur: 1260 },
+  CustomsGatewayContractVerificationAgainstStaging: { no: 77, st: "success", branch: "main", at: "today 11:48", dur: 420 },
   Payout_Build: { no: 1188, st: "running", branch: "feature/PAY-231-sepa-retry", at: "today 11:45", dur: null },
   Payout_IntegrationTests: { no: 1187, st: "failed", branch: "feature/PAY-231-sepa-retry", at: "today 10:05", dur: 252 },
   Payout_Lint: { no: 904, st: "success", branch: "feature/PAY-231-sepa-retry", at: "today 11:44", dur: 38 },
@@ -326,9 +431,44 @@ export function endFakeRun(id: string, now: Date = new Date()): boolean {
   return false;
 }
 
+/**
+ * `?fake-live-changes` (#2574): the mockup's four live changes (`mockups/builds-recent/`, *Next change*), one per call,
+ * on the fixture's own runs: Terraform_Plan's queued run starts, EtaModel_Train #52 passes, Payout_Build #1188 fails,
+ * and a run starts on Ledger_Build. Each is followed by a sync's end (`fake-tauri.ts`), so a page reads them as it would
+ * a source's. Answers whether there was a change left to make.
+ */
+export function playLiveChange(step: number, now: Date = new Date()): boolean {
+  history(now);
+  const runs = (config: string) => built!.runs.get(config) ?? [];
+  const latest = (config: string) => runs(config)[0];
+  const ago = (seconds: number) => new Date(now.getTime() - seconds * 1000).toISOString();
+  const end = (run: RunRow | undefined, st: "success" | "failed") => {
+    if (run === undefined || run.started === null) return;
+    run.state = STATE[st];
+    run.finished = now.toISOString();
+    run.updated_at = run.finished;
+    run.duration_seconds = Math.max(1, Math.round((now.getTime() - Date.parse(run.started)) / 1000));
+    run.current_step = null;
+  };
+  if (step === 0) {
+    const run = latest("Terraform_Plan");
+    if (run !== undefined && run.started === null) {
+      Object.assign(run, { number: String(LATEST["Terraform_Plan"]!.no), state: STATE.running, started: ago(40), updated_at: ago(40) });
+      run.web_url = `https://ci.tidewater.example/buildConfiguration/Terraform_Plan/${run.number}`;
+    }
+  } else if (step === 1) end(latest("EtaModel_Train"), "success");
+  else if (step === 2) end(latest("Payout_Build"), "failed");
+  else if (step === 3) {
+    const no = Math.max(0, ...runs("Ledger_Build").map((run) => Number(run.number ?? 0))) + 1;
+    runs("Ledger_Build").unshift({ ...runRow("Ledger_Build", no, "running", "main", new Date(now.getTime() - 20_000), null), updated_at: ago(20) });
+  } else return false;
+  return true;
+}
+
 onFakeReset(() => {
   built = null;
   longPaths = false;
+  CONFIGURATIONS = BASE_CONFIGURATIONS;
 });
 
 /** {@link history} built from scratch, from the seed, for the day of `now`. */
@@ -369,12 +509,7 @@ function buildHistory(now: Date): Map<string, RunRow[]> {
   return out;
 }
 
-/** The unread failures among `runs`: what a pipeline row's `unread` names. */
-function unreadOf(runs: readonly RunRow[]): string[] {
-  return runs.filter((run) => failedFake(run) && !readRuns.has(run.entity_id)).map((run) => run.entity_id);
-}
-
-/** `pipelines`: every configuration by name, each with its last twelve runs and its unread failures (#2543). */
+/** `pipelines`: every configuration by name, each with its last twelve runs. */
 export function fakePipelines(now: Date = new Date()): PipelineRow[] {
   const runs = history(now);
   return Object.entries(CONFIGURATIONS)
@@ -389,8 +524,6 @@ export function fakePipelines(now: Date = new Date()): PipelineRow[] {
         pinned: pins.has(`${SOURCE}:buildType:${config}`),
         web_url: `https://ci.tidewater.example/buildConfiguration/${config}`,
         recent: (runs.get(config) ?? []).slice(0, 12),
-        // Every unread failure of the mirrored history, past the twelve too (#2543), as `PIPELINES` names them.
-        unread: unreadOf(runs.get(config) ?? []),
       })),
     )
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
@@ -815,7 +948,6 @@ export function bulkPipelines(n: number, now: Date = new Date()): PipelineRow[] 
       pinned: false,
       web_url: null,
       recent,
-      unread: [],
     });
   }
   return out;
@@ -824,9 +956,19 @@ export function bulkPipelines(n: number, now: Date = new Date()): PipelineRow[] 
 export function handlers(params: URLSearchParams = new URLSearchParams()): Handlers {
   const bulk = bulkPipelines(Number(params.get("fake-pipelines") ?? 0) || 0);
   const bulkById = new Map(bulk.map((p) => [p.entity_id, p]));
+  // CI's read by definition, so it narrows itself to the role's fillers, as the server's does (#1295).
+  const listed = (): PipelineRow[] => {
+    const fillers = new Set(fakeRoleScope(CI_ROLE).sources);
+    return [...fakePipelines().filter((pipeline) => fillers.has(pipeline.source_id)), ...bulk];
+  };
   // `fake-scale` (`fake-scale.ts`): a history thousands of runs long.
   const depth = params.has("fake-scale") ? SCALE_HISTORY : OLDER_DEPTH;
   longPaths = params.has("fake-long-paths");
+  const configurations = params.has("fake-long-names") ? { ...BASE_CONFIGURATIONS, ...LONG_NAMES } : BASE_CONFIGURATIONS;
+  if (configurations !== CONFIGURATIONS) {
+    CONFIGURATIONS = configurations;
+    built = null;
+  }
   return {
     older_pipeline_runs: (args) => {
       const config = configOf(String(args["pipelineId"] ?? ""));
@@ -863,34 +1005,62 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
       presets.set(id, kept);
       return null;
     },
-    // CI's read by definition, so it narrows itself to the role's fillers, as the server's does (#1295).
-    pipelines: () => {
-      const fillers = new Set(fakeRoleScope(CI_ROLE).sources);
-      return [...fakePipelines().filter((pipeline) => fillers.has(pipeline.source_id)), ...bulk.map((p) => ({ ...p, unread: unreadOf(p.recent) }))];
-    },
-    // Mark builds as read (ux18): the fixture's own set, as `knobas.run_read` holds them.
-    read_runs: () => [...readRuns],
-    mark_runs_read: (args) => {
-      const runs = (args["runs"] as string[] | undefined) ?? [];
-      const pipelines = (args["pipelines"] as string[] | undefined) ?? [];
+    pipelines: () => listed(),
+    // The rail's read (#2571): the same rows without their strips, as the server reduces them.
+    rail_pipelines: () => listed().map(railOf),
+    // Mark builds as read (ux18, ADR-0063): the fixture's own sets, as `knobas.run_read` holds them.
+    read_runs: (): RunMarks => ({ read: [...readRuns], while_running: [...whileRunningRuns] }),
+    mark_runs_read: (args): RunMarks => {
+      const scope = (args["scope"] as Partial<MarkScope> | undefined) ?? {};
       const all = history(new Date());
-      const failed = pipelines.flatMap((id) => [...(all.get(configOf(id)) ?? []), ...(bulkById.get(id)?.recent ?? [])].filter(failedFake).map((run) => run.entity_id));
-      const wrote = [...new Set([...runs, ...failed])].filter((id) => !readRuns.has(id));
-      for (const id of wrote) readRuns.add(id);
+      const every = [...all.values()].flat().concat(bulk.flatMap((p) => p.recent));
+      const runsOf = (id: string) => [...(all.get(configOf(id)) ?? []), ...(bulkById.get(id)?.recent ?? [])];
+      const inScope = scope.everything === true ? every : (scope.pipelines ?? []).flatMap(runsOf);
+      const scoped = inScope.filter(markableRun);
+      const known = new Map(every.map((run) => [run.entity_id, run]));
+      const wrote: RunMarks = { read: [], while_running: [] };
+      const named = (scope.runs ?? []).map((id) => known.get(id) ?? { entity_id: id, finished: "", started: null });
+      for (const run of new Map([...scoped, ...named].map((one) => [one.entity_id, one])).values()) {
+        if (readRuns.has(run.entity_id)) continue;
+        if (run.finished === null) {
+          if (whileRunningRuns.has(run.entity_id)) continue;
+          whileRunningRuns.add(run.entity_id);
+          wrote.while_running.push(run.entity_id);
+        } else {
+          whileRunningRuns.delete(run.entity_id);
+          readRuns.add(run.entity_id);
+          wrote.read.push(run.entity_id);
+        }
+      }
       return wrote;
     },
+    mark_run_opened: (args) => {
+      const id = String(args["run"] ?? "");
+      if (id === "" || readRuns.has(id)) return false;
+      whileRunningRuns.delete(id);
+      readRuns.add(id);
+      return true;
+    },
     mark_runs_unread: (args) => {
-      const gone = ((args["runs"] as string[] | undefined) ?? []).filter((id) => readRuns.has(id));
-      for (const id of gone) readRuns.delete(id);
+      const gone = ((args["runs"] as string[] | undefined) ?? []).filter((id) => readRuns.has(id) || whileRunningRuns.has(id));
+      for (const id of gone) (readRuns.delete(id), whileRunningRuns.delete(id));
       return gone;
     },
-    unread_failing_builds: () => {
+    run_counts: (): RunCounts => {
       const fillers = new Set(fakeRoleScope(CI_ROLE).sources);
-      return [...fakePipelines().filter((pipeline) => fillers.has(pipeline.source_id)), ...bulk].filter((pipeline) => {
-        const latest = pipeline.recent[0];
-        return latest !== undefined && failedFake(latest) && !readRuns.has(latest.entity_id);
-      }).length;
+      const all = history(new Date());
+      const drawn = fakePipelines().filter((pipeline) => fillers.has(pipeline.source_id));
+      return fakeRunCounts(
+        [
+          ...drawn.map((pipeline) => ({ id: pipeline.entity_id, runs: all.get(configOf(pipeline.entity_id)) ?? pipeline.recent })),
+          ...bulk.map((pipeline) => ({ id: pipeline.entity_id, runs: pipeline.recent })),
+        ],
+        params.get("fake-counts"),
+      );
     },
+    move_seen: (args) => fakeMoveSeen((args["scope"] as Partial<MarkScope> | undefined) ?? {}),
+    put_back_seen: (args) => fakePutBackSeen(args["seen"] as SeenMove),
+    builds_in_front: (args) => fakeBuildsInFront(args["front"] === true),
     set_pipeline_pinned: (args) => {
       const id = String(args["pipelineId"] ?? "");
       if (args["pinned"] === true) pins.add(id);
@@ -949,7 +1119,10 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
       const fillers = new Set(fakeRoleScope(CI_ROLE).sources);
       const all = history(new Date());
       const drawn = [...fakePipelines().filter((pipeline) => fillers.has(pipeline.source_id)), ...bulk].filter(
-        (pipeline) => (filter.sources ?? []).length === 0 || filter.sources!.includes(pipeline.source_id),
+        (pipeline) =>
+          ((filter.sources ?? []).length === 0 || filter.sources!.includes(pipeline.source_id)) &&
+          // A folder's scope (#2570): its pipelines by id.
+          ((filter.pipelines ?? []).length === 0 || filter.pipelines!.includes(pipeline.entity_id)),
       );
       const byId = new Map(drawn.map((pipeline) => [pipeline.entity_id, pipeline]));
       const runs = drawn
@@ -989,4 +1162,4 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
   };
 }
 
-keepSeed(pins, presets, readRuns);
+keepSeed(pins, presets, readRuns, whileRunningRuns, seen);

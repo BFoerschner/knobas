@@ -22,7 +22,8 @@
   and the job's chips, and drawn late they moved every run down (the ux28 gate, 2026-11-21).
 
   **Read and unread** (ux18): an unread failed run carries a dot hung in its number cell; its row actions and `m` mark
-  it read or unread, and the header's *Mark all as read* marks every failed run of the pipeline, with *Undo*.
+  it read or unread, and the bar's *Mark all as read* (#2575, `TfReadAll`) marks every unread run of the pipeline, or with
+  a filter on the runs listed, with *Undo*.
 
   *Run…* and *Run again…* open the Run… dialog (#852, `TfRunDialog`). *Pin* writes through the list's pins (#849, `onpin`). A run started here shows as
   *queued* at once, never as started (R-9.8).
@@ -61,6 +62,7 @@
   import { webPlaceName } from "../../shell/open-web";
   import { settingPayload } from "../../detail/view/settings";
   import FilterBar from "../filter/FilterBar.svelte";
+  import TfReadAll from "./TfReadAll.svelte";
   import TfNoMatch from "../filter/TfNoMatch.svelte";
   import TfWindowedRows from "../TfWindowedRows.svelte";
   import { sessionFilter } from "../filter/filter-state.svelte";
@@ -69,7 +71,7 @@
   import { createDetailRefresh } from "../refresh.svelte";
   import TfDetailBanners from "../TfDetailBanners.svelte";
   import TfHeaderRefresh from "../TfHeaderRefresh.svelte";
-  import { failedRun, newestFirst, runHash, runTone, shortTime } from "./builds";
+  import { failedRun, markableRun, newestFirst, runHash, runTone, shortTime } from "./builds";
   import { runsRead } from "./runs-read.svelte";
   import { counted } from "../counted";
   import { pageVisible } from "../kept-pages.svelte";
@@ -79,6 +81,7 @@
   import { repositoryShortName } from "./chain";
   import TfChainSign from "./TfChainSign.svelte";
   import { BRIDGE, listenSynced, type PipelinePorts } from "./pipeline-ports";
+  import { expectedSubject, keepAdapters, keepRefreshes, keepSources, keptAdapters, keptSources } from "./pipeline-facts.svelte";
   import { fieldsOf, type RunRequest } from "./run-dialog";
   import TfRunDialog from "./TfRunDialog.svelte";
   import TfRunRow from "./TfRunRow.svelte";
@@ -165,8 +168,11 @@
   let jobBranches = $state<string[]>([]);
   /** The job `jobBranches` was read for, once its read answered (or failed); `null` while it is out. */
   let branchesFor = $state<string | null>(null);
-  let adapters = $state<SourceDescriptor[]>([]);
-  let sources = $state<SourceSummary[]>([]);
+  // What the last pipeline page read, so this one's first frame says the source's word (#2618).
+  let adapters = $state<SourceDescriptor[]>(keptAdapters() ?? []);
+  let sources = $state<SourceSummary[]>(keptSources() ?? []);
+  /** Whether both are read here or kept from a pipeline page before: what comes after the source's word waits for it (#2618). */
+  let factsRead = $state(keptAdapters() !== null && keptSources() !== null);
   let sync = $state<SourceSyncStatus[]>([]);
   /** Older history: `more` while the source may hold more, `end` once it said none. */
   let older = $state<"more" | "loading" | "end">("more");
@@ -252,11 +258,15 @@
     );
   }
 
-  /** The pipeline's item (#2137); a failed read keeps the last one, and none draws no *Refresh*. */
+  /**
+   * The pipeline's item (#2137); a failed read keeps the last one. Until one answers, the header's *Refresh* is drawn
+   * from `expectedSubject` (#2618).
+   */
   function readDetail(wanted: string, current: () => boolean): Promise<void> {
     return ports.getEntity(wanted).then(
       (answer) => {
         if (current()) detail = answer;
+        keepRefreshes(answer.source.id, answer.refreshes);
       },
       () => {},
     );
@@ -343,8 +353,11 @@
 
   // Facts about the sources, read once: the word, the warn line.
   onMount(() => {
-    void ports.adapters().then((rows) => (adapters = rows), () => {});
-    void ports.sources().then((rows) => (sources = rows), () => {});
+    const facts = [
+      ports.adapters().then((rows) => keepAdapters((adapters = rows))),
+      ports.sources().then((rows) => keepSources((sources = rows))),
+    ];
+    void Promise.allSettled(facts).then(() => (factsRead = true));
     void ports.syncStatus().then((rows) => (sync = rows), () => {});
   });
 
@@ -433,6 +446,11 @@
       .join("\n\n"),
   );
   const stale = $derived(staleLine(pipeline, sources, sync));
+  /**
+   * What the header's *Refresh* draws from: the pipeline's item once read, before that what its source's last item said
+   * (`expectedSubject`), so the button is there in the first frame and the item's landing moves nothing (#2618).
+   */
+  const refreshSubject = $derived(detail ?? expectedSubject(pipeline, sources));
   const jobBranch = $derived(all === null ? null : jobBranchFor(all, jobBranches));
   const fallback = $derived(defaultBranch(settings));
 
@@ -554,13 +572,22 @@
   /** What the person chose, and the runs they started: a change sorts the list again. */
   const runBasis = $derived(JSON.stringify([id, filter.text, runOrder.settled(filter.text, chipped), filter.scope, filter.chips, filter.dropdowns, started.map((run) => run.entity_id)]));
   const heldRuns = $derived(all === null ? { rows: [] as RunRow[], waiting: 0, stale: false } : runHold.place(kept, runBasis));
-  const heldBar = $derived({ waiting: heldRuns.waiting, stale: heldRuns.stale, show: () => runHold.release() });
+  /** Whether the bar narrows the runs listed: the bar's *Mark all as read* then marks those (#2575). */
+  const narrowed = $derived(
+    filter.text.trim() !== "" ||
+      (job !== null || filter.scope !== "job" ? filter.scope : "all") !== "all" ||
+      (filter.chips["result"] ?? []).length > 0 ||
+      (filter.dropdowns["branch"] ?? null) !== null,
+  );
+  // A run's place moves only when it starts: no reason to offer *Sort again*, since the list holds its order (#2574).
+  const heldBar = $derived({ waiting: heldRuns.waiting, stale: (heldRuns.left ?? 0) > 0, show: () => runHold.release() });
 
   /**
    * Newest first, always (Björn on ux6: "how am i supposed to find the most recent run which is the most important
    * anyways?"). The hold above is only for the pointer: while it rests on the runs, a run that arrives waits behind
    * *Show N new runs* over the list's top, which takes no room; once the pointer is off the list, or the page is
-   * away, every run takes its place at once. So a first draw, a return and a sync all draw newest first.
+   * away, every new run takes its place at once. So a first draw, a return and a sync all draw newest first. A queued
+   * run that starts keeps its row and its place (#2574): only its chip, number and clock change.
    */
   let pointerOn = $state(false);
   const shown = pageVisible();
@@ -568,7 +595,7 @@
     if (!shown()) pointerOn = false;
   });
   $effect(() => {
-    if (!pointerOn && (heldRuns.waiting > 0 || heldRuns.stale)) untrack(() => runHold.release());
+    if (!pointerOn && (heldRuns.waiting > 0 || (heldRuns.left ?? 0) > 0)) untrack(() => runHold.settle());
   });
   let runsBox = $state<HTMLElement | null>(null);
   /** *Show N new runs*: they take the top, and the top comes into view. */
@@ -623,27 +650,23 @@
 
   /**
    * `m` on a run row (ux18): *Mark as read* or *Mark as unread* on the finished failed run whose row holds focus (its
-   * number, *Log*, a button). The rows hold no field; a run that cannot be unread takes nothing.
+   * number, *Log*, a button), and on a running run out of the blue or back in it (#2574). The rows hold no field; a run
+   * with nothing to mark (passed, cancelled, queued) takes nothing.
    */
   function runKeys(event: KeyboardEvent) {
     if (event.key !== "m" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
     const runId = event.target instanceof Element ? event.target.closest<HTMLElement>("tr[data-run]")?.dataset["run"] : undefined;
     const run = runId === undefined ? undefined : heldRuns.rows.find((one) => one.entity_id === runId);
-    if (run === undefined || !failedRun(run)) return;
+    if (run === undefined || !markableRun(run)) return;
     event.preventDefault();
     void runsRead.toggle(run);
   }
 
   /** The failed runs drawn here, held for the window's *Mark all as read* (ux18): from the rail too, they turn at once. */
   $effect(() => {
-    const failures = (all ?? []).filter(failedRun).map((run) => run.entity_id);
+    const failures = (all ?? []).filter(failedRun).map((run) => ({ id: run.entity_id, pipeline: id }));
     return runsRead.hold(id, failures);
   });
-
-  /** *Mark all as read* on this pipeline (ux18): the runs drawn at once (`hold`), and its whole history by the backend. */
-  function markAllRead() {
-    void runsRead.markAll({ runs: [], pipelines: [id] });
-  }
 
   function openRow(event: MouseEvent, run: RunRow) {
     if (inQueue(run)) {
@@ -728,19 +751,19 @@
     <!-- One line, always (the build-header pass, 2026-11-20): what it is, the first repository by its own name and how
          many more, what triggers it and the chain's sign. What gives way when the line is short is the triggers, then
          the source's words, each whole in its title; the repository's name only when it alone is wider than the line;
-         the sign never does. -->
+         the sign never does. What follows the line's start waits for the source's word, read once a session (#2618). -->
     <div class="tf-sub tf-bsub">
       <span class="tf-bsub-kind" title={kindLine}>{kindLine}</span
-      >{#if built !== null}{" "}{#if built.entity_id !== null}<a
+      >{#if factsRead && built !== null}{" "}{#if built.entity_id !== null}<a
             class="tf-bsub-repo tf-mono"
             href={`#/repo/${encodeURIComponent(built.entity_id)}`}
             title={repositoriesTitle}>{repositoryShortName(built.name)}</a
           >{:else}<span class="tf-bsub-repo tf-mono" title={repositoriesTitle}>{repositoryShortName(built.name)}</span
           >{/if}{#if repositories.length > 1}{" "}<span class="tf-bsub-more" title={repositoriesTitle}
             >and {repositories.length - 1} more</span
-          >{/if}<span class="tf-bsub-sep">.</span>{/if}{#if triggers !== ""}{" "}<span class="tf-bsub-trig" title={triggers}
+          >{/if}<span class="tf-bsub-sep">.</span>{/if}{#if factsRead && triggers !== ""}{" "}<span class="tf-bsub-trig" title={triggers}
           >{triggers}</span
-        >{/if}{#if chainSteps.length > 1}{" "}<TfChainSign chain={chainSteps} pipelineId={pipeline.entity_id} />{/if}
+        >{/if}{#if factsRead && chainSteps.length > 1}{" "}<TfChainSign chain={chainSteps} pipelineId={pipeline.entity_id} />{/if}
     </div>
   </div>
   <div class="tf-acts">
@@ -768,14 +791,13 @@
         ><span class="tf-keepw" data-keep="Run on {fallback ?? 'the default branch'}"><span>{#if runOnHold.word !== null}{runOnHold.word}{:else}Run on {#if fallback !== null}<span class="tf-mono">{fallback}</span>{:else}the default branch{/if}{/if}</span></span></button
       >
     {/if}
-    <button type="button" class="tf-btn tf-ghost" title="Every failed run of this pipeline, older ones too" onclick={markAllRead}>Mark all as read</button>
     {#if onpin !== undefined}
       <button type="button" class="tf-btn tf-ghost" onclick={onpin}>{pipeline.pinned ? "Unpin" : "Pin"}</button>
     {/if}
     {#if pipeline.web_url !== null}
       <button type="button" class="tf-btn tf-ghost" aria-label="Open in {pipeline.source_name}" title="Open in {pipeline.source_name}" onclick={openInSource}><span class="tf-wide tf-cut">Open in {pipeline.source_name}</span><svg class="tf-narrow" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9 3h4v4M13 3 7.5 8.5" /></svg></button>
     {/if}
-    <TfHeaderRefresh {detail} {refresh} reread={refreshRead} sync={syncNow} noun="pipeline" />
+    <TfHeaderRefresh detail={refreshSubject} {refresh} reread={refreshRead} sync={syncNow} noun="pipeline" />
   </div>
 </header>
 {#if detail !== null}<TfDetailBanners {detail} {refresh} reread={refreshRead} />{/if}
@@ -837,9 +859,14 @@
   {/each}
 </nav>
 
+<!-- The one *Mark all as read* (#2575), the bar's last control as at *All pipelines* and a folder. -->
+{#snippet after()}
+  <TfReadAll scope={{ kind: "pipeline", id }} {narrowed} listed={heldRuns.rows} />
+{/snippet}
+
 {#if tab === "runs"}
   <div class="tf-runbar">
-    <FilterBar {config} {filter} shown={all === null ? null : heldRuns.rows.length} total={all?.length ?? null} held={heldBar} />
+    <FilterBar {config} {filter} shown={all === null ? null : heldRuns.rows.length} total={all?.length ?? null} held={heldBar} {after} />
   </div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="tf-runs" bind:this={runsBox} onpointerenter={() => (pointerOn = true)} onpointerleave={() => (pointerOn = false)} onkeydown={runKeys}>
@@ -881,6 +908,7 @@
               {job}
               {jobBranches}
               {max}
+              usual={facts.usual}
               arrived={arrived.has(run.entity_id)}
               {cannotRun}
               inQueue={inQueue(run)}

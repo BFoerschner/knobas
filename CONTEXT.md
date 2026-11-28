@@ -438,6 +438,10 @@ _Avoid_: build configuration (TeamCity's word), job (a [job](#job))
 One execution of a [pipeline](#pipeline): TeamCity's build, a GitLab pipeline run, a Jenkins build. It has a number, a state, a branch and commit, steps, a log, tests and artifacts (ADR-0022). A [command](#command-run)'s run is one start of it on one thing; in prose that holds both, *a command's run* and *a build's run*.
 _Avoid_: build (TeamCity's word; also the Builds view), execution
 
+**Unread run**:
+A [run](#run) with no mark that reads it, counted in one of five **bubbles** by its state: blue running, green passed, yellow passed with warnings, red failed, grey cancelled (and any end its source gives no colour). A queued run is in none. A run's **mark**, one per run and local only, is got by **opening** its page or by a press (**marked**: *Mark as read*, *Mark all as read*, the Inbox's *Done* on a failed build). A mark taken while the run ran takes only its blue. Green, yellow and grey count the runs that ended after **the instant**, when Builds was last left in this machine's clock, and stay drawn while Builds is in front; *Mark all as read* moves a scope's instant (ADR-0063).
+_Avoid_: new run, unseen, notification; *read* for a run only scrolled past
+
 **Checks**:
 Whether the commit a pull request, branch or commit stands at is green, from two places drawn apart. The source's own **commit statuses** are a live block of the [source view](#source-view)'s *Overview*. The **builds of a commit** are the [mirror](#mirror)'s: build rows whose declared revision is the sha the code row declares, drawn by the shell as the detail's *Builds* line. Both are drawn failing first, and neither draws anything where nothing reported.
 _Avoid_: CI status, pipeline (what runs, not whether a commit is green), check run (GitHub's)
@@ -596,6 +600,14 @@ _Avoid_: code search, grep
 **Text search**:
 A repository's Files tab searching the text of its files, every line holding the words typed or a pattern, in the tree the tab shows: the branch's commit in a clone on this computer, the working tree as git lists it, or, where no clone holds the default branch, the [files index](#files-index)'s copy of it, which the answer names. Words typed apart match in the order typed on one line with anything between (`xy room` finds `xy_room` and `xyRoom`), a `"`-quoted phrase as typed (ADR-0062, amended 2026-11-27). Smart case unless *Aa*; *.\** for a pattern. *Files | Text* in the tree's search box, `Mod+Shift+F`, and *Search in repository* on selected code in a file or a diff (ADR-0062). Not the launcher's search, which finds a repository by its files and never a line in one branch.
 _Avoid_: grep, code search, find in files (*Find in file* is ⌘F in one file)
+
+**All pipelines**:
+Builds' first rail row and its widest [scope](#run-scope): every pipeline's [runs](#run), newest first, at `#/builds/recent`. A bare Builds opens on it the first time in a session; the launcher says *Builds › All pipelines* (spec #2566).
+_Avoid_: Recent (the view it replaced, still the code's word: `TfRecent`, `RECENT_HASH`), all builds, home
+
+**Run scope**:
+Whose [runs](#run) Builds' table lists: the row the rail has selected, drawn as its pill and named by the header. [All pipelines](#all-pipelines), a **folder** (a project by source, or a repository; its pipelines whatever the rail's chips keep, `#/builds/folder/…`), or one [pipeline](#pipeline) on its own page. The rail's tools narrow the rail and never the scope; the filter bar narrows the runs listed in it. *Mark all as read* marks what the scope lists (spec #2566).
+_Avoid_: view, filter (the bar's), selection (alone)
 
 **Section's place**:
 The last address a reader stood on in a section of the nav, however deep (a Docs page or space, a ticket, a pull request at its tab, a run at its tab, a marked monitor, a link set, a source's page in Settings): where the section's nav entry, the gear or `⌘,` comes back to from another section, as the kept page that was left (2026-11-13, `docs/decisions/2026-11-13-a-nav-entry-comes-back-to-where-you-were.md`). Pressed inside the section, the entry goes to the section's own page as it was left instead (its tab, saved view, pipeline or search). Not a card row's narrowing and not home. A launcher row naming a section opens the section's own page, not its place.

@@ -359,6 +359,31 @@ is_default: boolean,
 pull: PullHead | null, };
 
 /**
+ * How many runs stand in each of the five bubbles (ADR-0063), unread.
+ */
+export type BubbleCounts = { 
+/**
+ * Running, no mark of any kind.
+ */
+blue: number, 
+/**
+ * Passed, ended after the instant, no mark reads it.
+ */
+green: number, 
+/**
+ * Passed with warnings, as green.
+ */
+yellow: number, 
+/**
+ * Failed, no mark reads it, however long ago.
+ */
+red: number, 
+/**
+ * Cancelled, or an end no tone names, as green.
+ */
+grey: number, };
+
+/**
  * One half of the uncommitted diff, as a diff block carries it.
  *
  * Issue #824.
@@ -3205,6 +3230,27 @@ export type LoggedBy = {
 author: string, seconds: number, };
 
 /**
+ * What a *Mark … as read* covers (ADR-0063): every run, the runs of a set of
+ * pipelines, runs by id, or any union of them. *Everything* needs no list
+ * from the page, so a press before the pipeline list has loaded marks what
+ * it says (#2555).
+ */
+export type MarkScope = { 
+/**
+ * Every run of every live pipeline.
+ */
+everything: boolean, 
+/**
+ * The live pipelines whose runs it covers, by entity id.
+ */
+pipelines: Array<string>, 
+/**
+ * Runs by entity id, whatever their state: a live run named here is
+ * marked.
+ */
+runs: Array<string>, };
+
+/**
  * One artifact's Maven coordinates, found inside the archive.
  */
 export type Maven = { group: string, artifact: string, version: string, 
@@ -3764,6 +3810,20 @@ export type PipeStep = { "step": "base64_decode" } | { "step": "base64_encode" }
 export type PipeWhy = "error" | "too_large" | "timed_out";
 
 /**
+ * One pipeline's unread runs by bubble. A pipeline with none is not
+ * answered.
+ */
+export type PipelineCounts = { 
+/**
+ * The pipeline's entity id.
+ */
+pipeline: string, 
+/**
+ * Its runs in each bubble.
+ */
+counts: BubbleCounts, };
+
+/**
  * Why a pipeline is on a job (#850, R-9.1, R-9.2). Tagged on `kind`, so a
  * link set (#866) joins as one more arm without changing these.
  *
@@ -3824,14 +3884,20 @@ path: Array<string>,
  * Whether the reader pinned it (#849): knobas-local, never the
  * source's ([`PINS_SETTING`]).
  */
-pinned: boolean, web_url: string | null, recent: Array<RunRow>, 
+pinned: boolean, web_url: string | null, recent: Array<RunRow>, };
+
 /**
- * Its unread failed runs over its whole history (#2543), by id, newest
- * first: every finished failed run with no mark (`crate::run_read`),
- * whether `recent` draws it or not. What the Builds rail's right-click
- * counts, and what a mark of the pipeline writes as the list was read.
+ * A pipeline's own instant before a mark moved it.
  */
-unread: Array<string>, };
+export type PipelineSeen = { 
+/**
+ * The pipeline's entity id.
+ */
+pipeline: string, 
+/**
+ * Its own instant before, `None` where it had none.
+ */
+before: string | null, };
 
 /**
  * A pipeline's settings, read live (#851).
@@ -4092,6 +4158,26 @@ cell: string | null, };
 export type PullRequestWorktree = { repo_entity_id: string, number: number, path: string, closed: boolean, };
 
 /**
+ * One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
+ * without its strip, which the rail has not drawn since 2026-11-13. The
+ * whole list was 571 KB at Björn's scale, most of it the twelve runs of
+ * every pipeline.
+ *
+ * `recent` is the runs the rail reads, newest first by when each was made
+ * (started, else the source's own time; the front's `runMade`): the latest
+ * of its last [`PIPELINE_RECENT`] (its glyph, its time, *Failing*), then
+ * every other one of them still in flight (*Running*). `commits` is the
+ * mirrored commits those twelve built, each once, newest first: what *By
+ * repository* groups it by. What the rail's right-click counts is the
+ * counts' (`crate::run_read::RUN_COUNTS`, #2630), not the list's.
+ */
+export type RailPipeline = { entity_id: string, source_id: string, source_name: string, name: string, group: string | null, 
+/**
+ * The chain of groups it sits in, outermost first, as [`PipelineRow::path`].
+ */
+path: Array<string>, pinned: boolean, web_url: string | null, recent: Array<RunRow>, commits: Array<string>, };
+
+/**
  * One commit of a [`DiffRange`]: its whole sha, its subject and a quiet
  * second reading (author, age) as a commit row has.
  */
@@ -4339,7 +4425,13 @@ mine: boolean,
 /**
  * Only the runs built on these branches (*This job*); `None` for any.
  */
-branches: Array<string> | null, };
+branches: Array<string> | null, 
+/**
+ * Only the runs of these pipelines, by entity id (#2570: a folder's
+ * scope); empty for every pipeline. Ids and not a folder's path, because
+ * *By repository*'s folders are not the source's.
+ */
+pipelines: Array<string>, };
 
 /**
  * A pipeline as *Recent* names it beside its runs: its name, its chain of
@@ -4421,6 +4513,32 @@ detail: string | null, };
 export type RuleTicket = { entity_id: string, title: string, mine: boolean, };
 
 /**
+ * The unread runs of every pipeline the Builds list draws, by bubble
+ * ([`run_counts`]): what the top bar, the rail and the rows draw. A folder
+ * is the sum of its pipelines; everything is [`RunCounts::total`].
+ */
+export type RunCounts = { 
+/**
+ * Each pipeline with an unread run, by entity id.
+ */
+pipelines: Array<PipelineCounts>, 
+/**
+ * Every pipeline's summed.
+ */
+total: BubbleCounts, 
+/**
+ * Whether Builds is in front ([`builds_in_front`]): then green, yellow
+ * and grey count only the runs that ended before it came in front, the
+ * visit's (question 2 on #2554), and [`RunCounts::fresh`] names them.
+ */
+visiting: boolean, 
+/**
+ * While [`RunCounts::visiting`], the runs green, yellow and grey count,
+ * so a row can draw its dot; empty otherwise.
+ */
+fresh: Array<string>, };
+
+/**
  * A range of a run's log (#854).
  */
 export type RunLog = { 
@@ -4437,6 +4555,22 @@ steps: Array<LogStep>,
  * How many lines the whole log has.
  */
 total: number, };
+
+/**
+ * The marks a person's runs carry, split by what each does (ADR-0063): what
+ * the window holds as its set, and what a mark answers it wrote.
+ */
+export type RunMarks = { 
+/**
+ * The runs a mark reads: opened, or marked after they finished. A failed
+ * one is not red, a passed one not green, a running one not blue.
+ */
+read: Array<string>, 
+/**
+ * The runs marked while they ran: out of the blue, and red again if
+ * they fail.
+ */
+while_running: Array<string>, };
 
 /**
  * One preset, as `save_run_preset` takes it and `run_presets` answers it.
@@ -4594,6 +4728,28 @@ truncated: boolean, };
  *   text box would flatten.
  */
 export type SectionRefusal = "table" | "code" | "macro" | "formatting";
+
+/**
+ * What a scope's mark did to the instants ([`move_seen`]), which its *Undo*
+ * hands back to [`put_back_seen`].
+ */
+export type SeenMove = { 
+/**
+ * The instant it moved them to.
+ */
+to: string, 
+/**
+ * Whether it moved the one instant, `at` ([`MarkScope::everything`]).
+ */
+everything: boolean, 
+/**
+ * `at` before, where `everything`.
+ */
+at: string | null, 
+/**
+ * Each pipeline's own before, for [`MarkScope::pipelines`].
+ */
+pipelines: Array<PipelineSeen>, };
 
 /**
  * One named value of a [`Block::Settings`].

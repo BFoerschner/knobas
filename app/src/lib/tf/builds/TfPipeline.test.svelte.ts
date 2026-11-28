@@ -108,7 +108,6 @@ const PIPELINE: PipelineRow = {
   pinned: false,
   web_url: "http://ci.example/buildConfiguration/Payout_IntegrationTests",
   recent: RUNS.slice(0, 12),
-  unread: [],
 };
 
 const SETTINGS: PipelineSettings = {
@@ -527,7 +526,8 @@ test("a sync of the pipeline's source finishing reads the runs again: a running 
   const drawn = draw();
   drawn.next = RUNNING;
   await settle();
-  expect(firstRow().textContent).toContain("running");
+  // Running, its duration's cell counts up (#2574).
+  expect(firstRow().querySelector(".tf-run-clock")).not.toBeNull();
   expect(drawn.reads).toBe(1);
 
   drawn.next = FINISHED;
@@ -540,7 +540,7 @@ test("a sync of the pipeline's source finishing reads the runs again: a running 
   expect(drawn.reads).toBe(2);
   expect(firstRow().textContent).toContain("#1188");
   expect(firstRow().textContent).toContain("5m");
-  expect(firstRow().textContent).not.toContain("running");
+  expect(firstRow().querySelector(".tf-run-clock")).toBeNull();
 });
 
 test("a sync of another source reads nothing", async () => {
@@ -1539,18 +1539,21 @@ function fakeMarks(held: string[] = []) {
   const marked = new Set(held);
   const calls: { mark: [string[], string[]][]; unmark: string[][] } = { mark: [], unmark: [] };
   runsRead.ports = {
-    read: async () => [...marked],
-    mark: async (runs, pipelines) => {
+    // The counts and the instants as the bridge answers them (#2568): not what this case reads.
+    ...runsRead.ports,
+    read: async () => ({ read: [...marked], while_running: [] }),
+    mark: async ({ runs, pipelines }) => {
       calls.mark.push([runs, pipelines]);
       const wrote = [...runs, ...(pipelines.length > 0 ? ["teamcity:build:900"] : [])].filter((id) => !marked.has(id));
       for (const id of wrote) marked.add(id);
-      return wrote;
+      return { read: wrote, while_running: [] };
     },
     unmark: async (runs) => {
       calls.unmark.push(runs);
       for (const id of runs) marked.delete(id);
       return runs;
     },
+    open: async () => false,
   };
   return calls;
 }
@@ -1563,7 +1566,7 @@ test("an unread failed run carries a dot hung in its number cell; a passed one a
   await runsRead.load();
   draw();
   await settle();
-  expect(dotOf(1187)?.textContent).toBe("Unread");
+  expect(dotOf(1187)?.textContent).toBe("Failed, unread. M marks it read.");
   expect(dotOf(1186)).toBeNull();
   expect(dotOf(1185), "read").toBeNull();
   expect(rowOf(1187).hasAttribute("data-failed")).toBe(true);
@@ -1586,7 +1589,7 @@ test("the row's Mark as read turns it at once and back with Mark as unread; a pa
   expect(calls.mark).toEqual([[["teamcity:build:1187"], []]]);
   inRow(1187, "Mark as unread")!.click();
   flushSync();
-  expect(dotOf(1187)?.textContent).toBe("Unread");
+  expect(dotOf(1187)?.textContent).toBe("Failed, unread. M marks it read.");
   await settle();
   expect(calls.unmark).toEqual([["teamcity:build:1187"]]);
 });
@@ -1604,7 +1607,7 @@ test("m on a failed run's row marks it read and again unread; on a passed run or
   expect(dotOf(1187)).toBeNull();
   press(link);
   flushSync();
-  expect(dotOf(1187)?.textContent).toBe("Unread");
+  expect(dotOf(1187)?.textContent).toBe("Failed, unread. M marks it read.");
   press(rowOf(1186).querySelector(".tf-run-no a")!);
   const field = target.querySelector<HTMLInputElement>(".tf-runbar input")!;
   press(field);
@@ -1613,18 +1616,39 @@ test("m on a failed run's row marks it read and again unread; on a passed run or
   expect(calls.unmark).toHaveLength(1);
 });
 
-test("the header's Mark all as read turns the drawn failures at once and asks the backend for the pipeline's history", async () => {
+/** The Runs tab's bar's *Mark all as read* (#2575), the only one on the page. */
+const readAll = () => target.querySelector<HTMLButtonElement>(".tf-runbar button[aria-label='Mark all as read']");
+
+test("the Runs tab's bar ends in the one Mark all as read: the drawn failures at once, the pipeline's history by the backend (#2575)", async () => {
   const calls = fakeMarks();
   await runsRead.load();
   draw();
   await settle();
-  button("Mark all as read")!.click();
+  expect(target.querySelectorAll("button[aria-label='Mark all as read']"), "one on the page").toHaveLength(1);
+  expect(button("Mark all as read"), "none in the header").toBeUndefined();
+  expect(readAll()?.title).toBe("Mark all as read: every unread run of this pipeline");
+  expect(readAll()?.parentElement?.lastElementChild, "the bar's last control").toBe(readAll());
+  readAll()!.click();
   flushSync();
   expect(dotOf(1187)).toBeNull();
   expect(dotOf(1185)).toBeNull();
   await settle();
   expect(calls.mark).toEqual([[["teamcity:build:1187", "teamcity:build:1185"], [PIPELINE.entity_id]]]);
   expect(toasts.items.some((t) => t.text === "Marked 3 runs as read" && t.action?.label === "Undo")).toBe(true);
+});
+
+test("the Runs tab's Mark all as read with a filter on marks the runs listed, and its tip counts them (#2575)", async () => {
+  const calls = fakeMarks(["teamcity:build:1185"]);
+  await runsRead.load();
+  draw();
+  await settle();
+  button("Failed")!.click();
+  await settle();
+  expect(readAll()?.title).toBe("Mark all as read: the 1 unread run listed");
+  readAll()!.click();
+  await settle();
+  expect(calls.mark).toEqual([[["teamcity:build:1187"], []]]);
+  expect(readAll()?.title).toBe("Mark all as read: the 0 unread runs listed");
 });
 
 test("a new failure a read brings is unread, beside a read one", async () => {
@@ -1636,14 +1660,20 @@ test("a new failure a read brings is unread, beside a read one", async () => {
   drawn.next = [run(1188, "err", today(0, 30)), ...RUNS];
   drawn.sync?.({ source_id: "teamcity", running: false, last_run: null, next_run_at: null });
   await settle();
-  expect(dotOf(1188)?.textContent).toBe("Unread");
+  expect(dotOf(1188)?.textContent).toBe("Failed, unread. M marks it read.");
   expect(dotOf(1187)).toBeNull();
 });
 
 // -- a run in flight moves on where it is drawn (the TeamCity run fix, 2026-11-25) --
 
 /** Each run row's first cell: its number and the chip its state says. */
-const runLabels = () => [...target.querySelectorAll(".tf-runs tbody tr .tf-run-no")].map((td) => td.textContent?.replace(/\s+/g, " ").trim());
+/** The number cell's words: its number and chip, not its dot's (#2572: a run in flight carries the blue one). */
+const runLabels = () =>
+  [...target.querySelectorAll(".tf-runs tbody tr .tf-run-no")].map((td) => {
+    const cell = td.cloneNode(true) as Element;
+    cell.querySelector(".tf-unread")?.remove();
+    return cell.textContent?.replace(/\s+/g, " ").trim();
+  });
 
 test("a run in flight moves on as its refreshes land, with no run of the source", async () => {
   const events = echoEvents(settle);
@@ -1660,6 +1690,8 @@ test("a run in flight moves on as its refreshes land, with no run of the source"
   await events.refreshed("teamcity:build:1188", null);
   expect(drawn.reads).toBe(reads + 1);
   expect(runLabels()[0]).toBe("#1188 Running");
+  expect(dotOf(1188)?.className, "running and not opened: the blue bubble's dot (#2572)").toContain("tf-u-blue");
+  expect(dotOf(1188)?.textContent).toBe("Running, not opened yet. M marks it read.");
   // A refresh of a run this page does not draw, or one that failed, reads nothing.
   await events.refreshed("teamcity:build:9999", null);
   expect(drawn.reads).toBe(reads + 1);
@@ -1680,4 +1712,81 @@ test("the runs in flight are refreshed at the source once the page has drawn, th
   window.dispatchEvent(new Event("focus"));
   await settle();
   expect(asked).toHaveLength(5);
+});
+
+/** A read that answers when the test says so. */
+function later<T>(): { promise: Promise<T>; answer: (value: T) => void } {
+  let answer: (value: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => (answer = resolve));
+  return { promise, answer };
+}
+
+test("the header draws Refresh pipeline in its first frame, before the pipeline's item is read, and its item landing adds and moves nothing (#2618)", async () => {
+  const item = later<ReturnType<typeof detailOf>>();
+  draw([PIPELINE.entity_id], null, { refresh: refreshProbe().ports, getEntity: () => item.promise }, undefined, viewSync);
+  flushSync();
+  expect(headerActs().slice(-2)).toEqual(["Refresh pipeline", "Sync now"]);
+  await settle();
+  const first = headerActs();
+  item.answer(detailOf(PIPELINE.entity_id, { refreshes: true }));
+  await settle();
+  expect(headerActs()).toEqual(first);
+});
+
+test("a pipeline of a source whose item answered Sync now draws Sync now in the first frame of the next pipeline of it (#2618)", async () => {
+  draw([PIPELINE.entity_id], null, { refresh: refreshProbe().ports, getEntity: (id) => Promise.resolve(detailOf(id, { refreshes: false })) }, undefined, viewSync);
+  await settle();
+  expect(headerActs().filter((name) => name === "Sync now")).toHaveLength(1);
+  unmount(page!);
+  page = null;
+  draw([PIPELINE.entity_id], null, { refresh: refreshProbe().ports, getEntity: () => new Promise(() => {}) }, undefined, viewSync);
+  flushSync();
+  expect(headerActs().filter((name) => name.startsWith("Refresh"))).toEqual([]);
+  expect(headerActs().at(-1)).toBe("Sync now");
+});
+
+test("the header's line keeps the source's word from the last pipeline page, so the repository after it never moves (#2618)", async () => {
+  draw([PIPELINE.entity_id], null);
+  await settle();
+  const line = () => target.querySelector(".tf-bhead .tf-sub")?.textContent?.replace(/\s+/g, " ").trim();
+  const whole = line();
+  expect(whole).toContain("TeamCity build configuration, builds payout-service");
+  unmount(page!);
+  page = null;
+  // Back to a pipeline page: the sources and adapters read late, the settings at once.
+  draw([PIPELINE.entity_id], null, { adapters: () => new Promise(() => {}), sources: () => new Promise(() => {}) });
+  await settle();
+  expect(line()).toBe(whole);
+});
+
+test("on the first pipeline page the line's repository waits for the source's word, so it never moves right when the word lands (#2618)", async () => {
+  const adapters = later<SourceDescriptor[]>();
+  const sources = later<SourceSummary[]>();
+  draw([PIPELINE.entity_id], null, { adapters: () => adapters.promise, sources: () => sources.promise });
+  await settle();
+  // The settings are read; the word is not: nothing stands after the line's start yet.
+  expect(target.querySelector(".tf-bhead .tf-bsub-repo")).toBeNull();
+  adapters.answer([DESCRIPTOR as unknown as SourceDescriptor]);
+  sources.answer([SOURCE as unknown as SourceSummary]);
+  await settle();
+  expect(target.querySelector(".tf-bhead .tf-sub")?.textContent?.replace(/\s+/g, " ").trim()).toContain("TeamCity build configuration, builds payout-service");
+});
+
+test("Refresh pipeline pressed before the pipeline's item is read refreshes it, and a source that doesn't refresh one runs its sync instead (#2618)", async () => {
+  const probe = refreshProbe();
+  draw([PIPELINE.entity_id], null, { refresh: probe.ports, getEntity: () => new Promise(() => {}) }, undefined, viewSync);
+  await settle();
+  refreshButton()!.click();
+  await settle();
+  expect(probe.refreshed).toEqual([PIPELINE.entity_id]);
+  unmount(page!);
+  page = null;
+  const unoffered = refreshProbe({ answer: () => Promise.resolve({ outcome: "not_offered" }) });
+  draw([PIPELINE.entity_id], null, { refresh: unoffered.ports, getEntity: () => new Promise(() => {}) }, undefined, viewSync);
+  await settle();
+  refreshButton()!.click();
+  await settle();
+  expect(unoffered.refreshed).toEqual([PIPELINE.entity_id]);
+  expect(unoffered.synced).toEqual([PIPELINE.source_id]);
+  expect(headerActs().filter((name) => name.startsWith("Refresh"))).toEqual([]);
 });

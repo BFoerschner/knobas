@@ -4,7 +4,6 @@
  * mounted with stand-ins for every store and read.
  */
 import { createRawSnippet, flushSync, mount, tick, unmount, type Snippet } from "svelte";
-import { buildsView } from "./builds/builds-view.svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { CredentialHealth, RoleClaim, SourceSyncStatus } from "../ipc/sources";
@@ -299,6 +298,7 @@ function start(
     prefersDark?: () => boolean;
     onsearch?: (query: string) => void;
     monitorsDown?: number;
+    readBuilds?: () => Promise<void>;
     onstarttimer?: (entityId: string, title: string) => void;
     nav?: { back: () => void; forward: () => void };
     sources?: { id: string; display_name: string; roles?: RoleClaim[]; enabled?: boolean }[];
@@ -332,7 +332,8 @@ function start(
       inbox: { count: 3 },
       health: over.health ?? { all: [health("jira", "ok"), health("teamcity", "unauthorized")] },
       badges: createBadges({
-        failingBuilds: () => Promise.resolve(2),
+        readBuilds: over.readBuilds ?? (() => Promise.resolve()),
+        builds: () => ({ blue: 0, green: 0, yellow: 0, red: 2, grey: 0 }),
         monitorsDown: () => Promise.resolve(over.monitorsDown ?? 0),
         listen: () => Promise.resolve(() => {}),
       }),
@@ -420,6 +421,8 @@ test("Esc on every nav entry's top page and on Settings does nothing, and no bre
   const tops = [
     ...NAV.map((section) => `#/${section}`),
     "#/tickets/view-1",
+    // All pipelines is Builds' own page (#2570, Ruling 12).
+    "#/builds/recent",
   ];
   for (const top of tops) {
     await at(top);
@@ -441,8 +444,10 @@ test("Esc on a detail page reached with no opener goes to its parent in its own 
     ["#/repo/gh:repo-1/branches", "#/code"],
     // A commit opens under its repository's Commits tab, and goes up to it (#2559).
     ["#/repo/gh:repo-1/commits/gh:c-9", "#/repo/gh%3Arepo-1/commits"],
-    // A pipeline picked on Builds goes up to Builds' own page (#2559).
-    ["#/builds/pipe-1", "#/builds"],
+    // A pipeline picked on Builds goes up to Builds' own page, All pipelines (#2559; #2570, Ruling 12).
+    ["#/builds/pipe-1", "#/builds/recent"],
+    // So does a folder's scope: a bare Builds would redraw the folder, the last place stood on (#2570, Ruling 12).
+    ["#/builds/folder/tc/Payments", "#/builds/recent"],
     // A branch or commit address the shell has not placed under a repository yet.
     ["#/branch/gh:b-1", "#/code"],
     ["#/commit/gh:c-9", "#/code"],
@@ -468,7 +473,7 @@ test.each([
   ["Code: a repository's tab", "#/ticket/jira%3APAY-231", "#/repo/gh:repo-1/commits", "#/code"],
   ["Code: a commit", "#/ticket/jira%3APAY-231", "#/repo/gh:repo-1/commits/gh:c-9", "#/repo/gh%3Arepo-1/commits"],
   ["Code: a pull request", "#/inbox", "#/pr/gh:pr-12", "#/code"],
-  ["Builds", "#/ticket/jira%3APAY-231", "#/builds/pipe-1", "#/builds"],
+  ["Builds", "#/ticket/jira%3APAY-231", "#/builds/pipe-1", "#/builds/recent"],
   ["Docs", "#/ticket/jira%3APAY-231", "#/docs/space/ENG", "#/docs"],
   ["Secrets", "#/ticket/jira%3APAY-231", "#/secrets/entry/e-1", "#/secrets"],
   ["Monitors", "#/inbox", "#/monitors/at/kuma%3A3", "#/monitors"],
@@ -560,7 +565,7 @@ test("a run opened from another run's link goes up to its pipeline, then to Buil
   expect(location.hash).toBe("#/builds/pipe-1");
   press("Escape");
   await settle();
-  expect(location.hash).toBe("#/builds");
+  expect(location.hash).toBe("#/builds/recent");
   expect(escHint()).toBeNull();
 });
 
@@ -1068,21 +1073,26 @@ test.each([
   last.value = null;
 });
 
-test("Builds' entry comes back to Recent, and from a run opened there, pressed again, goes to Recent while it is the kept view (2026-11-25)", async () => {
+test("Builds' entry comes back to All pipelines or a folder, and from a run opened there, pressed again, goes to that scope (#2570)", async () => {
   start({ nav: windowNav });
   const last = sessionValue("builds-last-pipeline");
+  const place = sessionValue("builds-place");
   last.value = "pipe:a";
-  buildsView.choose("recent");
   await at("#/builds/recent");
   await at("#/inbox");
-  expect(navEntry("Builds").getAttribute("href"), "Recent is a place of Builds").toBe("#/builds/recent");
-  await at("#/builds/recent");
+  expect(navEntry("Builds").getAttribute("href"), "All pipelines is a place of Builds").toBe("#/builds/recent");
+  await at("#/builds/folder/tc/Payments");
+  await at("#/inbox");
+  expect(navEntry("Builds").getAttribute("href"), "so is a folder").toBe("#/builds/folder/tc/Payments");
+  // TfBuilds writes the place it stood on; the shell is drawn here without it.
+  place.value = "#/builds/folder/tc/Payments";
   await at("#/build/pipe%3Aa/run-1");
-  expect(navEntry("Builds").getAttribute("href"), "on a run, the section's page is the kept view").toBe("#/builds/recent");
-  buildsView.choose("pipelines");
+  expect(navEntry("Builds").getAttribute("href"), "on a run, the section's page is the scope it was opened from").toBe("#/builds/folder/tc/Payments");
+  place.value = "#/builds/pipe%3Aa";
   await at("#/build/pipe%3Aa/run-2");
-  expect(navEntry("Builds").getAttribute("href"), "with Pipelines kept, the run's pipeline").toBe("#/builds/pipe%3Aa");
+  expect(navEntry("Builds").getAttribute("href"), "opened from a pipeline, the run's pipeline").toBe("#/builds/pipe%3Aa");
   last.value = null;
+  place.value = null;
 });
 
 test("the cog from another section comes back to a source's page left; on it, to Sources (2026-11-13)", async () => {
@@ -1401,7 +1411,7 @@ test("a forced theme leaves <html> with the shell", async () => {
   expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
 });
 
-test("badges: inbox and failing builds in err tone; nothing drawn at zero", async () => {
+test("badges: inbox, and builds' bubble red for its failures; nothing drawn at zero", async () => {
   start();
   await settle();
   const counts = Object.fromEntries(
@@ -1422,6 +1432,15 @@ test("badges: inbox and failing builds in err tone; nothing drawn at zero", asyn
     "Link sets": null,
     Time: null,
   });
+});
+
+test("the start reads the monitors' count and leaves the builds' counts to the runs store (#2569b)", async () => {
+  // The runs store reads them with its first word to the backend, 600 ms on; read here too, they went out beside
+  // Recent's first page at start.
+  let builds = 0;
+  start({ readBuilds: async () => void (builds += 1) });
+  await settle();
+  expect(builds).toBe(0);
 });
 
 // ---- home and the chosen job (spec #2227, #2230) ---------------------------
@@ -2405,7 +2424,8 @@ test("an item of a custom-role source opens its block view, and the role gets no
 
   const nav = target.querySelector('nav[aria-label="Main"]')!;
   const entries = [...nav.querySelectorAll("a")];
-  expect(entries.map((a) => a.textContent?.replace(/\d+$/, "").trim())).toEqual(NAV.map((section) => SECTION_NAME[section]));
+  // Each entry's name, before its count or Builds' bubble with its words.
+  expect(entries.map((a) => a.firstChild?.textContent?.trim())).toEqual(NAV.map((section) => SECTION_NAME[section]));
   expect(nav.textContent).not.toMatch(/survey/i);
   expect(entries.filter((a) => a.getAttribute("aria-current") === "page")).toEqual([]);
 });

@@ -7,17 +7,16 @@ import { layers as sharedLayers } from "../layers.svelte";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { JobPipeline, PipelineRow, RunRow } from "../../ipc/entity";
+import type { BubbleCounts, JobPipeline, RailPipeline, RunRow } from "../../ipc/entity";
 import * as entityIpc from "../../ipc/entity";
-import { sessionFilter } from "../filter/filter-state.svelte";
+import { sessionFilter, sessionValue } from "../filter/filter-state.svelte";
 import TfBuilds, { type BuildsPorts } from "./TfBuilds.svelte";
 import { runsRead } from "./runs-read.svelte";
 import { thingAt } from "../context/thing";
-import { buildsView } from "./builds-view.svelte";
-import { toasts } from "../../shell/toasts.svelte";
 import { echoEvents } from "../echo-events.fixture";
 import { echoWrite, forgetEchoes } from "../queued.svelte";
 import { QUEUED_RUN } from "./pipeline";
+import { railOf } from "./builds";
 
 // Only the default *This job* read (#1537) reaches these; the other tests pass `ports.jobPipelines`.
 vi.mock("../../ipc/sources", async (original) => ({
@@ -38,9 +37,20 @@ vi.mock("../../ipc/entity", async (original) => ({
 let target: HTMLElement;
 let page: ReturnType<typeof mount> | null = null;
 
+const QUIET_RECENT = {
+  recent: () => Promise.resolve({ runs: [], pipelines: [], next: null }),
+  listen: () => Promise.resolve(() => {}),
+  focused: () => false,
+};
+
+/** Frames asked for, run by `settle` (as `TfRecent`'s tests do): jsdom's own come on a 16 ms timer a loaded machine misses. */
+let frames: FrameRequestCallback[] = [];
+
 beforeEach(() => {
   target = document.createElement("div");
   document.body.appendChild(target);
+  frames = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
 });
 
 afterEach(() => {
@@ -48,11 +58,20 @@ afterEach(() => {
   page = null;
   target.remove();
   runsRead.forget();
-  buildsView.choose("pipelines");
+  // A new session: a bare #/builds opens *All pipelines* again (#2570).
+  sessionValue("builds-place").value = null;
+  sessionFilter("builds-group").scope = null;
+  sessionValue("builds-group").value = null;
+  vi.unstubAllGlobals();
 });
 
 async function settle() {
-  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let round = 0; round < 3; round += 1) {
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+    // *All pipelines* hears its first rows painted a frame later, and the rail's list is read then (#2570).
+    frames.splice(0).forEach((run) => run(performance.now()));
+  }
   flushSync();
 }
 
@@ -79,8 +98,14 @@ function run(id: string, tone: "ok" | "err", extra: Partial<RunRow> = {}): RunRo
   };
 }
 
-function pipeline(id: string, name: string, recent: RunRow[]): PipelineRow {
-  return {
+/** Each fixture pipeline's whole runs, by entity id: what its page reads (`pipeline_runs`), not what the rail does. */
+const RUNS = new Map<string, RunRow[]>();
+const runsOf = (id: string): RunRow[] => RUNS.get(id) ?? [];
+
+/** A pipeline as the rail's read answers it (#2571): `recent` the runs of its last twelve the rail reads, `commits` what they built. */
+function pipeline(id: string, name: string, recent: RunRow[]): RailPipeline {
+  RUNS.set(`teamcity:buildType:${id}`, recent);
+  return railOf({
     entity_id: `teamcity:buildType:${id}`,
     source_id: "teamcity",
     source_name: "TeamCity",
@@ -90,11 +115,10 @@ function pipeline(id: string, name: string, recent: RunRow[]): PipelineRow {
     pinned: false,
     web_url: null,
     recent,
-    unread: [],
-  };
+  });
 }
 
-const LIST: PipelineRow[] = [
+const LIST: RailPipeline[] = [
   pipeline("Payout_Build", "Payout_Build", [
     run("teamcity:build:1188", "ok", { finished: null, duration_seconds: null, state: { text: "running", tone: "info" } }),
   ]),
@@ -111,11 +135,13 @@ const syncNow = createRawSnippet(() => ({ render: () => '<button type="button" c
 
 function draw(rest: string[], head = "builds", asked: string[] = [], extra: Partial<BuildsPorts> = {}, sync = false) {
   const ports: BuildsPorts = {
+    // *All pipelines*' table answers nothing unless a test says (#2570): a bare #/builds draws it.
+    recent: QUIET_RECENT,
     ...extra,
     pipelines: extra.pipelines ?? (() => Promise.resolve(LIST)),
     runs: (id) => {
       asked.push(id);
-      return Promise.resolve(LIST.find((p) => p.entity_id === id)?.recent ?? []);
+      return Promise.resolve(runsOf(id));
     },
   };
   page = mount(TfBuilds, { target, props: { ready: true, head, rest, job: null, ports, ...(sync ? { sync: syncNow } : {}) } });
@@ -169,9 +195,9 @@ test("a row shows a time only where it says something, and dims the prefix its f
   expect(lint!.querySelector(".tf-pi-nm")?.textContent).toBe("Payout_Lint");
 });
 
-test("a bare #/builds selects the first failing pipeline and lists its runs newest first", async () => {
+test("a pipeline's address selects it and lists its runs newest first", async () => {
   const asked: string[] = [];
-  draw([], "builds", asked);
+  draw(["teamcity:buildType:Payout_IntegrationTests"], "builds", asked);
   await settle();
   const current = target.querySelector('.tf-pi[aria-current="true"]');
   expect(current?.querySelector(".tf-pi-nm")?.textContent).toBe("Payout_IntegrationTests");
@@ -280,7 +306,7 @@ test.each([
   expect(headerActs().at(-1)?.textContent).toBe("Sync now");
 });
 
-test("Sync now is in the Builds header while no pipeline has synced yet", async () => {
+test("Sync now is in the header of All pipelines while no pipeline has synced yet", async () => {
   page = mount(TfBuilds, {
     target,
     props: {
@@ -288,19 +314,20 @@ test("Sync now is in the Builds header while no pipeline has synced yet", async 
       head: "builds",
       rest: [],
       job: null,
-      ports: { pipelines: () => Promise.resolve([]), runs: () => Promise.resolve([]) },
+      ports: { pipelines: () => Promise.resolve([]), runs: () => Promise.resolve([]), recent: QUIET_RECENT },
       sync: syncNow,
     },
   });
   await settle();
   expect(target.querySelector(".tf-pl .tf-syncnow")).toBeNull();
-  expect(target.querySelector(".tf-bmain .tf-fhead h1")?.textContent).toBe("Builds");
+  expect(target.querySelector(".tf-bmain .tf-fhead h1")?.textContent).toBe("All pipelines");
+  expect(target.querySelector(".tf-bmain")?.textContent, "No runs yet stands in the table's box").toContain("No runs yet.");
   expect(headerActs().at(-1)?.textContent).toBe("Sync now");
 });
 
 // -- the project tree and pins (#849), *This job* (#850) ----------------------
 
-const TREE: PipelineRow[] = [
+const TREE: RailPipeline[] = [
   { ...pipeline("Dbt_Test", "Dbt_Test", [run("teamcity:build:640", "err")]), path: ["Data"] },
   { ...pipeline("Payout_Build", "Payout_Build", [run("teamcity:build:1188", "ok")]), path: ["Payments", "Payouts"], pinned: true },
   {
@@ -317,7 +344,7 @@ function drawTree(
   let list = TREE.map((p) => ({ ...p }));
   const ports: BuildsPorts = {
     pipelines: () => Promise.resolve(list),
-    runs: (id) => Promise.resolve(list.find((p) => p.entity_id === id)?.recent ?? []),
+    runs: (id) => Promise.resolve(runsOf(id)),
     setPinned: (id, pinned) => {
       options.pins?.push([id, pinned]);
       list = list.map((p) => (p.entity_id === id ? { ...p, pinned } : p));
@@ -331,16 +358,23 @@ function drawTree(
   });
 }
 
-/** Each fold's summary as its name, failing, running and total, as a reader hears them. */
+/** A row's five bubble columns (#2573), each as its bubble and what it says: `red:3`, `green:` at zero. */
+const cells = (row: Element) => [...row.querySelectorAll(".tf-pl-ub > .tf-ub")].map((c) => `${c.getAttribute("data-bubble")}:${c.firstChild?.textContent ?? ""}`);
+/** Each fold's summary as its name, its pipeline count and its columns' numbers, as a reader hears them. */
 const summaries = () =>
   [...target.querySelectorAll<HTMLElement>(".tf-pl-fold > summary")].map((s) =>
-    [
-      s.firstChild?.textContent?.trim(),
-      s.querySelector(".tf-count.tf-err")?.textContent ?? "",
-      s.querySelector(".tf-count.tf-info")?.textContent ?? "",
-      s.querySelector(".tf-fold-n")?.textContent,
-    ].join("|"),
+    [s.firstChild?.textContent?.trim(), s.querySelector(".tf-fold-n")?.textContent, cells(s).filter((c) => !c.endsWith(":")).join(" ")].join("|"),
   );
+
+/** The bridge answering `counts` for every pipeline named (the rest have none), read once as the shell would. */
+async function counted(byName: Record<string, Partial<BubbleCounts>>): Promise<void> {
+  const zero = { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
+  const pipelines = Object.entries(byName).map(([name, c]) => ({ pipeline: `teamcity:buildType:${name}`, counts: { ...zero, ...c } }));
+  const total = { ...zero };
+  for (const { counts } of pipelines) for (const k of Object.keys(zero) as (keyof BubbleCounts)[]) total[k] += counts[k];
+  runsRead.ports = { ...runsRead.ports, counts: async () => ({ pipelines, total, visiting: true, fresh: [] }) };
+  await runsRead.readCounts();
+}
 /** The `n` rows after a fold's summary, each as its indent and name. */
 const after = (from: Element, n: number) => {
   const out: string[] = [];
@@ -362,18 +396,65 @@ test("All: Pinned first, then the tree as deep as it goes, with counts, failures
   const pinned = target.querySelector(".tf-pl h3 + .tf-pi .tf-pi-nm")?.textContent;
   expect(pinned).toBe("Payout_Build");
   // A fold's rows follow its summary, one level deeper (#2211).
-  expect(summaries()).toEqual([
-    "Data|1 failing||1 pipeline",
-    "Payments › Payouts|1 failing||3 pipelines",
-    "Deploy|1 failing||1 pipeline",
-    "Platform › Infra|||1 pipeline",
-  ]);
+  expect(summaries()).toEqual(["Data|1 pipeline|", "Payments › Payouts|3 pipelines|", "Deploy|1 pipeline|", "Platform › Infra|1 pipeline|"]);
   // Own pipelines before the subgroup.
   expect(after(fold("Payments › Payouts"), 3)).toEqual(["tf-d1 Payout_Build", "tf-d1 Payout_Lint", "tf-d1 Deploy"]);
   // Open on a failure (and the selection, the first failing one); closed otherwise.
   expect(fold("Data").open).toBe(true);
   expect(fold("Platform › Infra").open).toBe(false);
   expect(rows().some((row) => row.title.startsWith("Payments › Payouts › Deploy › Payout_Deploy_Prod\n"))).toBe(true);
+});
+
+test("every rail row draws five columns in the top bar's order; a folder sums its pipelines and All pipelines carries the totals (#2573)", async () => {
+  drawTree();
+  await settle();
+  await counted({ Payout_Build: { blue: 1, green: 2 }, Payout_Deploy_Prod: { red: 1, grey: 3 }, Dbt_Test: { red: 2, yellow: 1 } });
+  flushSync();
+  const home = target.querySelector(".tf-pl-root")!;
+  expect(cells(home)).toEqual(["red:3", "yellow:1", "green:2", "grey:3", "blue:1"]);
+  // Every row has all five, a zero saying nothing: each colour's place is the same on every row.
+  const all = [home, ...target.querySelectorAll(".tf-pl-rows .tf-pi, .tf-pl-fold > summary")];
+  expect(all.every((row) => cells(row).map((c) => c.split(":")[0]).join() === "red,yellow,green,grey,blue")).toBe(true);
+  expect(summaries()).toEqual([
+    "Data|1 pipeline|red:2 yellow:1",
+    "Payments › Payouts|3 pipelines|red:1 green:2 grey:3 blue:1",
+    "Deploy|1 pipeline|red:1 grey:3",
+    "Platform › Infra|1 pipeline|",
+  ]);
+  const lint = rows().find((row) => row.querySelector(".tf-pi-nm")?.textContent === "Payout_Lint")!;
+  expect(cells(lint)).toEqual(["red:", "yellow:", "green:", "grey:", "blue:"]);
+  // A reader hears each number with its state; the old folder counts are gone.
+  expect(home.querySelector(".tf-ub[data-bubble='grey']")?.textContent).toBe("3 cancelled");
+  expect(target.querySelector(".tf-pl-fold .tf-count")).toBeNull();
+  // The pipeline count stands just after the folder's name, before the columns.
+  const deploy = fold("Deploy").querySelector(":scope > summary")!;
+  expect([...deploy.children].map((c) => c.className.split(" ")[0])).toEqual(["tf-fold-nm", "tf-fold-n", "tf-pl-ub"]);
+});
+
+test("All pipelines holds its columns' room unseen until the counts answer, and a mark of all clears them at once (#2573)", async () => {
+  drawTree();
+  await settle();
+  const strip = () => target.querySelector(".tf-pl-root .tf-pl-ub")!;
+  expect(strip().classList.contains("tf-unseen")).toBe(true);
+  expect(strip().children).toHaveLength(5);
+  await counted({ Payout_Build: { blue: 1, green: 2 }, Dbt_Test: { red: 2 } });
+  flushSync();
+  expect(strip().classList.contains("tf-unseen")).toBe(false);
+  runsRead.ports = { ...runsRead.ports, mark: () => new Promise(() => {}), moveSeen: () => new Promise(() => {}) };
+  void runsRead.markAll({ runs: [], pipelines: [], everything: true });
+  flushSync();
+  expect(cells(strip())).toEqual(["red:", "yellow:", "green:", "grey:", "blue:"]);
+  expect(summaries().map((s) => s.split("|")[2])).toEqual(["", "", "", ""]);
+});
+
+test("a shared prefix is its own part of the name, cut before the rest (#2573)", async () => {
+  draw([]);
+  await settle();
+  const lint = rows().find((row) => row.querySelector(".tf-pi-nm")?.textContent === "Payout_Lint")!;
+  expect([...lint.querySelector(".tf-pi-nm")!.children].map((c) => [c.className, c.textContent])).toEqual([
+    ["tf-pi-pre", "Payout_"],
+    ["tf-pi-rest", "Lint"],
+  ]);
 });
 
 test("a fold the reader closes stays closed as the list redraws", async () => {
@@ -440,13 +521,19 @@ test("the rail's keys are the docs tree's: Up and Down step, Home and End, Right
   expect(fold("Data").open).toBe(true);
   key(fold("Data").querySelector(":scope > summary")!, "ArrowRight");
   expect(focused()).toBe("Dbt_Test");
-  // Home and End go to the ends; a step past the first row is taken, so the list does not scroll.
+  // Home and End go to the ends, *All pipelines* the first (#2574); a step past the first row is taken, so the list does
+  // not scroll.
   key(document.activeElement!, "End");
   expect(focused()).toBe("Platform › Infra");
   key(document.activeElement!, "Home");
-  expect(focused()).toBe("Payout_Build");
+  expect(focused()).toBe("All pipelines");
   expect(key(document.activeElement!, "ArrowUp")).toBe(true);
+  expect(focused()).toBe("All pipelines");
+  // Down from it steps into the tree, past the rail's tools; Up comes back.
+  key(document.activeElement!, "ArrowDown");
   expect(focused()).toBe("Payout_Build");
+  key(document.activeElement!, "ArrowUp");
+  expect(focused()).toBe("All pipelines");
 });
 
 test("a closed fold draws nothing under it until the reader opens it, so a big CI draws only what is open (#2200's class)", async () => {
@@ -531,15 +618,15 @@ test("All is the default, as on every page; This job prunes the tree to its pipe
   expect(rows()[0]!.querySelector(".tf-pi-why")?.textContent).toBe("your branch, PR check");
   // Every fold is open while the job narrows the list.
   expect([...target.querySelectorAll<HTMLDetailsElement>(".tf-pl-fold")].every((d) => d.open)).toBe(true);
-  // A bare #/builds opens on the job's failing pipeline.
-  expect(target.querySelector('.tf-pi[aria-current="true"] .tf-pi-nm')?.textContent).toBe("Payout_Deploy_Prod");
+  // A bare #/builds opens on All pipelines, a job or not (#2570, Björn's answer 4).
+  expect(target.querySelector('.tf-pl-home a[aria-current="true"]')).not.toBeNull();
 
   target.querySelector<HTMLButtonElement>(".tf-scope-note button")!.click();
   flushSync();
   // Every pipeline is back (Payout_Build twice, pinned and in its fold); the
   // closed fold holds its one, undrawn until opened.
   expect(names()).toHaveLength(5);
-  expect(summaries()).toContain("Platform › Infra|||1 pipeline");
+  expect(summaries()).toContain("Platform › Infra|1 pipeline|");
   expect(target.querySelector(".tf-scope-note")).toBeNull();
   expect(target.querySelector(".tf-pi-why")).toBeNull();
 });
@@ -556,7 +643,7 @@ test("a job with no pipelines says so and offers to search all of them", async (
 });
 
 test("Builds draws every pipeline the read answers and drops none by the source list (#1295)", async () => {
-  const relay: PipelineRow = {
+  const relay: RailPipeline = {
     ...pipeline("Rocket_Build", "Rocket_Build", [run("relay:run:7", "ok")]),
     entity_id: "relay:pipeline:Rocket_Build",
     source_id: "relay",
@@ -564,7 +651,7 @@ test("Builds draws every pipeline the read answers and drops none by the source 
   };
   const ports: BuildsPorts = {
     pipelines: () => Promise.resolve([...LIST, relay]),
-    runs: (id) => Promise.resolve([...LIST, relay].find((p) => p.entity_id === id)?.recent ?? []),
+    runs: (id) => Promise.resolve(runsOf(id)),
   };
   page = mount(TfBuilds, { target, props: { ready: true, head: "builds", rest: [], job: null, ports } });
   await settle();
@@ -616,7 +703,7 @@ test("Refresh on a pipeline reads the list again, and its row as the read answer
   let list = LIST;
   const ports: BuildsPorts = {
     pipelines: () => (reads++, Promise.resolve(list)),
-    runs: (id) => Promise.resolve(LIST.find((p) => p.entity_id === id)?.recent ?? []),
+    runs: (id) => Promise.resolve(runsOf(id)),
   };
   page = mount(TfBuilds, { target, props: { ready: true, head: "builds", rest: [LIST[1]!.entity_id], job: null, ports } });
   await settle();
@@ -632,7 +719,7 @@ test("a read again of the list that answers takes away the note an earlier faile
   let fail = false;
   const ports: BuildsPorts = {
     pipelines: () => (fail ? Promise.reject(new Error("database is locked")) : Promise.resolve(LIST)),
-    runs: (id) => Promise.resolve(LIST.find((p) => p.entity_id === id)?.recent ?? []),
+    runs: (id) => Promise.resolve(runsOf(id)),
   };
   page = mount(TfBuilds, { target, props: { ready: true, head: "builds", rest: [LIST[1]!.entity_id], job: null, ports } });
   await settle();
@@ -688,11 +775,12 @@ test("a filter that opens every fold of a big CI draws only the rows near the vi
 test("a rail of a hundred pipelines draws the rows near the viewport, as the Inbox does from 40", async () => {
   const many = Array.from({ length: 120 }, (_, i) => {
     const name = `Flat_${String(i).padStart(3, "0")}`;
-    return pipeline(name, name, [run(`teamcity:build:${i}`, "ok")]);
+    // At the tree's top, so the rows are drawn with no fold to open.
+    return { ...pipeline(name, name, [run(`teamcity:build:${i}`, "ok")]), group: null };
   });
   page = mount(TfBuilds, {
     target,
-    props: { ready: true, head: "builds", rest: [], job: null, ports: { pipelines: () => Promise.resolve(many), runs: () => Promise.resolve([]) } },
+    props: { ready: true, head: "builds", rest: [], job: null, ports: { pipelines: () => Promise.resolve(many), runs: () => Promise.resolve([]), recent: QUIET_RECENT } },
   });
   await settle();
   expect(names().length).toBeGreaterThan(5);
@@ -718,7 +806,7 @@ test("a day of a hundred runs draws the runs near the viewport, with room for th
 
 test("By repository folds the pipelines by the repositories their runs built, those that built none last", async () => {
   const commit = (repo: string) => `git:${repo}@abc`;
-  const at = (id: string, repo: string | null, failing = false): PipelineRow => ({
+  const at = (id: string, repo: string | null, failing = false): RailPipeline => ({
     ...pipeline(id, id, [{ ...run(`teamcity:build:${id}`, failing ? "err" : "ok"), commit_id: repo === null ? null : commit(repo) }]),
   });
   const list = [at("Payout_Build", "tidewater/payout-service", true), at("Ledger_Build", "tidewater/ledger-api"), at("Nightly", null)];
@@ -758,14 +846,17 @@ function marks(held: string[]) {
   const asked: [string[], string[]][] = [];
   const marked = new Set(held);
   runsRead.ports = {
-    read: async () => [...marked],
-    mark: async (runs, pipelines) => {
+    // The counts and the instants as the bridge answers them (#2568): not what this case reads.
+    ...runsRead.ports,
+    read: async () => ({ read: [...marked], while_running: [] }),
+    mark: async ({ runs, pipelines }) => {
       asked.push([runs, pipelines]);
       const wrote = runs.filter((id) => !marked.has(id));
       for (const id of wrote) marked.add(id);
-      return wrote;
+      return { read: wrote, while_running: [] };
     },
     unmark: async (runs) => runs,
+    open: async () => false,
   };
   return asked;
 }
@@ -787,19 +878,12 @@ test("a failing pipeline's name is err while its latest failure is unread; read,
   expect(tests().title).toContain("Failed");
 });
 
-test("the rail's Mark all as read acts on the pipelines it lists: their unread failures drawn, every one asked of the backend", async () => {
-  const asked = marks([]);
+test("the rail's tools carry no Mark all as read: the bar's is the one (#2575)", async () => {
+  marks([]);
   draw(["teamcity:buildType:Payout_Lint"]);
   await settle();
-  const press = target.querySelector<HTMLButtonElement>(".tf-pl-tools button[aria-label='Mark all as read']")!;
-  press.click();
-  flushSync();
-  expect(nameOf("Payout_IntegrationTests").querySelector(".tf-pi-nm")!.classList.contains("tf-bad")).toBe(false);
-  await settle();
-  const [runs, pipelines] = asked[0]!;
-  expect(runs).toEqual(["teamcity:build:1187", "teamcity:build:1185", "teamcity:build:1183", "teamcity:build:1181", "teamcity:build:1179", "teamcity:build:1177", "teamcity:build:1175"]);
-  expect(pipelines).toEqual(LIST.map((p) => p.entity_id));
-  expect(toasts.items.some((t) => t.text === "Marked 7 runs as read")).toBe(true);
+  expect(target.querySelector(".tf-pl-tools")).not.toBeNull();
+  expect(target.querySelector(".tf-rail button[aria-label='Mark all as read']")).toBeNull();
 });
 
 // -- a run started here, and one in flight, move on the rail (the TeamCity run fix, 2026-11-25) --
@@ -855,72 +939,313 @@ test("a run queued here says queued on the rail at once; its row is read again w
   forgetEchoes();
 });
 
+test("a run in flight under a newer one still moves its row: its end reads the row again and Running goes (#2571)", async () => {
+  const events = echoEvents(settle);
+  const stuck = run("teamcity:build:900", "ok", { started: "2026-08-22T09:00:00Z", finished: null, duration_seconds: null, updated_at: "2026-08-22T09:00:00Z", state: { text: "running", tone: "info" } });
+  const newer = run("teamcity:build:904", "ok");
+  let runs = [newer, stuck];
+  let reads = 0;
+  const ports: BuildsPorts = {
+    pipelines: () => Promise.resolve([pipeline("Payout_Lint", "Payout_Lint", runs)]),
+    runs: () => (reads++, Promise.resolve(runs)),
+    listen: events.listen,
+  };
+  // On the pipeline's page, so its fold is open; the page reads its own runs too.
+  page = mount(TfBuilds, { target, props: { ready: true, head: "builds", rest: ["teamcity:buildType:Payout_Lint"], job: null, ports } });
+  await settle();
+  const lint = () => rows().find((row) => row.querySelector(".tf-pi-nm")?.textContent === "Payout_Lint")!;
+  expect(lint().querySelector(".tf-rg")?.getAttribute("aria-label"), "the glyph is the newer pass").toBe("Passed");
+  const before = reads;
+  [...target.querySelectorAll<HTMLButtonElement>(".tf-fchips button")].find((b) => b.textContent === "Running")!.click();
+  flushSync();
+  expect(names(), "the run in flight puts it under Running").toEqual(["Payout_Lint"]);
+  // The older run ends: its refresh names it, though the rail draws only the newer one's glyph.
+  runs = [newer, { ...stuck, finished: "2026-08-22T10:20:00Z", updated_at: "2026-08-22T10:20:00Z", state: { text: "FAILURE", tone: "err" } }];
+  await events.refreshed("teamcity:build:900", null);
+  await settle();
+  expect(reads, "its row's runs, read again").toBeGreaterThan(before);
+  expect(names(), "nothing in flight: Running keeps none").toEqual([]);
+  forgetEchoes();
+});
+
+test("a run that ends while Builds is in front reads the counts again: its blue goes red in the rail and the top bar, a pass adds no green (#2574)", async () => {
+  const events = echoEvents(settle);
+  const going = run("teamcity:build:900", "ok", { started: "2026-08-22T09:00:00Z", finished: null, duration_seconds: null, updated_at: "2026-08-22T09:00:00Z", state: { text: "running", tone: "info" } });
+  const passing = run("teamcity:build:901", "ok", { started: "2026-08-22T09:10:00Z", finished: null, duration_seconds: null, updated_at: "2026-08-22T09:10:00Z", state: { text: "running", tone: "info" } });
+  let runs = [passing, going];
+  const ports: BuildsPorts = {
+    pipelines: () => Promise.resolve([pipeline("Payout_Lint", "Payout_Lint", runs)]),
+    runs: () => Promise.resolve(runs),
+    listen: events.listen,
+  };
+  await counted({ Payout_Lint: { blue: 2 } });
+  page = mount(TfBuilds, { target, props: { ready: true, head: "builds", rest: ["teamcity:buildType:Payout_Lint"], job: null, ports } });
+  await settle();
+  const lint = () => rows().find((row) => row.querySelector(".tf-pi-nm")?.textContent === "Payout_Lint")!;
+  const cell = (bubble: string) => lint().querySelector(`.tf-ub-${bubble}`)?.textContent ?? "";
+  expect([cell("red"), cell("green"), cell("blue")]).toEqual(["", "", "2 running"]);
+  // One fails and one passes, read at their source with no sync behind it: the backend counts the failure red and, in
+  // the visit, no green for the pass.
+  runs = [
+    { ...passing, finished: "2026-08-22T10:20:00Z", duration_seconds: 600, state: { text: "SUCCESS", tone: "ok" } },
+    { ...going, finished: "2026-08-22T10:20:00Z", duration_seconds: 4800, state: { text: "FAILURE", tone: "err" } },
+  ];
+  const zero = { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
+  const after = { ...zero, red: 1 };
+  runsRead.ports = { ...runsRead.ports, counts: async () => ({ pipelines: [{ pipeline: "teamcity:buildType:Payout_Lint", counts: after }], total: after, visiting: true, fresh: [] }) };
+  await events.refreshed("teamcity:build:900", null);
+  await settle();
+  expect([cell("red"), cell("green"), cell("blue")]).toEqual(["1 failed", "", ""]);
+  expect(runsRead.topBar).toMatchObject({ red: 1, green: 0, blue: 0 });
+  forgetEchoes();
+});
+
 // ---------------------------------------------------------------------------
 // *Recent* (2026-11-25): the newest runs of every pipeline, no folds
 // ---------------------------------------------------------------------------
 
-const RECENT_PORTS = (drawn: { asked: number }) => ({
-  recent: () => {
-    drawn.asked += 1;
+
+/** A folder's estate: two pipelines under *Payments › Payout*, one under *Ops*. */
+const FOLDERED: RailPipeline[] = [
+  { ...LIST[0]!, path: ["Payments", "Payout"], group: "Payout" },
+  { ...LIST[1]!, path: ["Payments", "Payout"], group: "Payout" },
+  { ...LIST[2]!, path: ["Ops"], group: "Ops" },
+];
+
+/** The table's reads, by the filter each asked. */
+const ASKING = (asked: { pipelines: string[] }[]) => ({
+  ...QUIET_RECENT,
+  recent: (filter: { pipelines: string[] }) => {
+    asked.push(filter);
     return Promise.resolve({ runs: [{ pipeline_id: LIST[0]!.entity_id, run: LIST[0]!.recent[0]! }], pipelines: [{ ...LIST[0]!, recent: undefined }], next: null } as never);
   },
-  listen: () => Promise.resolve(() => {}),
-  focused: () => false,
 });
 
-test("Pipelines / Recent is the rail top's first control; Recent goes to its address and is kept", async () => {
-  buildsView.choose("pipelines");
+/** What stands at the top of the page's right side, in order: the same at every scope (#2570). */
+const topOfMain = () =>
+  [...target.querySelector(".tf-bmain")!.querySelectorAll(":scope .tf-crumbs, :scope .tf-fhead, :scope .tf-runbar")].map((el) =>
+    el.classList.contains("tf-crumbs") ? "crumbs" : el.classList.contains("tf-fhead") ? "header" : "bar",
+  );
+
+test("All pipelines is the rail's first row, above its tools, at every scope, and the pill when selected (#2570)", async () => {
+  const asked: { pipelines: string[] }[] = [];
+  draw(["recent"], "builds", [], { recent: ASKING(asked) } as Partial<BuildsPorts>);
+  await settle();
+  const rail = target.querySelector("nav.tf-pl")!;
+  expect(rail, "the rail is drawn beside the runs").not.toBeNull();
+  expect(rail.firstElementChild?.classList.contains("tf-pl-home")).toBe(true);
+  const home = rail.querySelector<HTMLAnchorElement>(".tf-pl-home a")!;
+  expect(home.querySelector(".tf-pi-nm")?.textContent).toBe("All pipelines");
+  expect(home.getAttribute("href")).toBe("#/builds/recent");
+  expect(home.getAttribute("aria-current")).toBe("true");
+  expect(target.querySelector("[aria-label='Builds view']"), "no Pipelines / Recent switch").toBeNull();
+  expect(asked).toEqual([{ sources: [], results: [], mine: false, branches: null, pipelines: [] }]);
+  expect(target.querySelector(".tf-bmain h1")?.textContent).toBe("All pipelines");
+  expect(target.querySelector(".tf-crumbs")?.textContent).toContain("All pipelines");
+  expect(topOfMain()).toEqual(["crumbs", "header", "bar"]);
+  unmount(page!);
+  draw(["teamcity:buildType:Payout_Lint"]);
+  await settle();
+  expect(target.querySelector(".tf-pl-home a")?.getAttribute("aria-current"), "a pipeline's page: not the pill").toBe("false");
+  expect(topOfMain().slice(0, 2), "a pipeline's crumbs and header stand where they do").toEqual(["crumbs", "header"]);
+});
+
+test("All pipelines draws before the pipeline list is read, which follows its first page", async () => {
+  const drawn: { pipelines: string[] }[] = [];
+  let listed = 0;
+  draw(["recent"], "builds", [], { recent: ASKING(drawn), pipelines: () => ((listed += 1), Promise.resolve(LIST)) } as Partial<BuildsPorts>);
+  flushSync();
+  expect(listed).toBe(0);
+  const home = () => target.querySelector<HTMLAnchorElement>(".tf-pl-home a")!;
+  expect(home().title, "no count before the list is read").toBe("Every pipeline's runs, newest first");
+  await settle();
+  expect(drawn).toHaveLength(1);
+  expect(listed).toBe(1);
+  // At the rail's narrow width the count gives way to the five columns (#2573); the row's title still says it.
+  const n = home().querySelector(".tf-fold-n")!.firstChild!.textContent;
+  expect(Number(n)).toBeGreaterThan(1);
+  expect(home().title).toBe(`Every pipeline's runs, newest first\n${n} pipelines`);
+});
+
+test("a bare #/builds opens All pipelines the first time in a session, and where you were after that (#2570)", async () => {
+  location.hash = "#/builds";
   draw([]);
   await settle();
-  const top = target.querySelector(".tf-pl-top")!;
-  const view = top.firstElementChild!;
-  expect(view.getAttribute("aria-label")).toBe("Builds view");
-  expect([...view.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
-    ["Pipelines", "true"],
-    ["Recent", "false"],
-  ]);
-  [...view.querySelectorAll("button")][1]!.click();
-  expect(location.hash).toBe("#/builds/recent");
-  expect(buildsView.value).toBe("recent");
-});
-
-test("Recent draws no rail, the switch heads its bar, and the list is read only once its first page drew", async () => {
-  const drawn = { asked: 0 };
-  let listed = 0;
-  draw(["recent"], "builds", [], { recent: RECENT_PORTS(drawn), pipelines: () => ((listed += 1), Promise.resolve(LIST)) } as Partial<BuildsPorts>);
-  flushSync();
-  expect(target.querySelector("nav.tf-pl")).toBeNull();
-  expect(target.querySelector(".tf-bv")?.classList.contains("tf-bv-recent")).toBe(true);
-  expect(listed).toBe(0);
+  expect(location.hash, "the section's top page keeps its address").toBe("#/builds");
+  expect(target.querySelector(".tf-bmain h1")?.textContent).toBe("All pipelines");
+  expect(target.querySelector(".tf-pl-home a")?.getAttribute("aria-current")).toBe("true");
+  unmount(page!);
+  draw(["teamcity:buildType:Payout_Lint"]);
   await settle();
-  expect(drawn.asked).toBe(1);
-  expect(listed).toBe(1);
-  expect(target.querySelector("h1")?.textContent).toContain("Recent runs");
-  const bar = target.querySelector(".tf-recentbar")!;
-  expect(bar.firstElementChild?.querySelector('[aria-pressed="true"]')?.textContent).toBe("Recent");
-  expect(target.querySelector(".tf-crumbs")?.textContent).toContain("Recent");
-});
-
-test("a bare #/builds with Recent kept takes Recent's address; Pipelines takes it back to the last pipeline", async () => {
-  buildsView.choose("recent");
+  unmount(page!);
   location.hash = "#/builds";
-  draw([], "builds", [], { recent: RECENT_PORTS({ asked: 0 }) } as Partial<BuildsPorts>);
+  draw([]);
   await settle();
-  expect(location.hash).toBe("#/builds/recent");
-  expect(target.querySelector("nav.tf-pl")).toBeNull();
-  [...target.querySelectorAll<HTMLButtonElement>(".tf-recentbar .tf-seg button")].find((b) => b.textContent === "Pipelines")!.click();
-  expect(buildsView.value).toBe("pipelines");
-  expect(location.hash.startsWith("#/builds")).toBe(true);
-  expect(location.hash).not.toBe("#/builds/recent");
+  expect(target.querySelector('.tf-pi[aria-current="true"] .tf-pi-nm')?.textContent).toBe("Payout_Lint");
+  unmount(page!);
+  draw(["folder", "teamcity", "Payments", "Payout"], "builds", [], { pipelines: () => Promise.resolve(FOLDERED) });
+  await settle();
+  unmount(page!);
+  location.hash = "#/builds";
+  draw([], "builds", [], { pipelines: () => Promise.resolve(FOLDERED) });
+  await settle();
+  expect(target.querySelector(".tf-bmain h1")?.textContent).toBe("Payout");
 });
 
-test("Alt+click on a Builds folder recursively expands and collapses every nested folder under it", async () => {
-  const nested: PipelineRow[] = [
+test("a folder's address lists the runs of its pipelines alone; its fold is the pill, and the header and crumbs name it (#2570)", async () => {
+  const asked: { pipelines: string[] }[] = [];
+  draw(["folder", "teamcity", "Payments", "Payout"], "builds", [], { pipelines: () => Promise.resolve(FOLDERED), recent: ASKING(asked) } as Partial<BuildsPorts>);
+  await settle();
+  expect(asked.map((filter) => filter.pipelines)).toEqual([[LIST[0]!.entity_id, LIST[1]!.entity_id].sort()]);
+  const fold = target.querySelector<HTMLElement>('.tf-tfold[aria-current="true"]')!;
+  expect(fold.querySelector(".tf-fold-nm")?.textContent).toBe("Payments › Payout");
+  expect(target.querySelectorAll('[aria-current="true"]'), "one selection").toHaveLength(1);
+  expect(target.querySelector(".tf-bmain h1")?.textContent).toBe("Payout");
+  expect(target.querySelector(".tf-crumbs")?.textContent).toMatch(/Builds.*Payments.*Payout/);
+  expect(topOfMain()).toEqual(["crumbs", "header", "bar"]);
+  // The chips narrow the rail, never the table (the mockup's rule 2).
+  [...target.querySelectorAll<HTMLButtonElement>(".tf-fchips button")].find((b) => b.textContent === "Running")!.click();
+  await settle();
+  expect(asked.at(-1)?.pipelines).toEqual([LIST[0]!.entity_id, LIST[1]!.entity_id].sort());
+});
+
+test("a press on a fold's name selects that folder and opens it; Enter on a fold selects it (#2570)", async () => {
+  location.hash = "#/builds/recent";
+  draw(["recent"], "builds", [], { pipelines: () => Promise.resolve(FOLDERED) });
+  await settle();
+  const ops = [...target.querySelectorAll<HTMLElement>(".tf-tfold")].find((f) => f.querySelector(".tf-fold-nm")?.textContent === "Ops")!;
+  expect((ops.parentElement as HTMLDetailsElement).open).toBe(false);
+  ops.querySelector<HTMLElement>(".tf-fold-nm")!.click();
+  flushSync();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Ops");
+  expect((ops.parentElement as HTMLDetailsElement).open, "selected, it opens").toBe(true);
+  const payout = [...target.querySelectorAll<HTMLElement>(".tf-tfold")].find((f) => f.querySelector(".tf-fold-nm")?.textContent === "Payments › Payout")!;
+  payout.focus();
+  payout.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payments/Payout");
+});
+
+test("a repository's folder turns the rail to By repository and lists the pipelines its runs built (#2570)", async () => {
+  const asked: { pipelines: string[] }[] = [];
+  const built = LIST.map((p, i) => railOf({ ...p, recent: runsOf(p.entity_id).map((r) => ({ ...r, commit_id: i === 2 ? null : `git:c${i}` })) }));
+  draw(["folder", "~repo", "git:payout"], "builds", [], {
+    pipelines: () => Promise.resolve(built),
+    commitRepositories: () =>
+      Promise.resolve([
+        { commit_id: "git:c0", repo_id: "git:payout", repo_title: "tidewater/payout-service" },
+        { commit_id: "git:c1", repo_id: "git:ledger", repo_title: "tidewater/ledger-api" },
+      ]),
+    recent: ASKING(asked),
+  } as Partial<BuildsPorts>);
+  await settle();
+  expect(target.querySelector('.tf-seg[aria-label="Group by"] [aria-pressed="true"]')?.textContent).toBe("By repository");
+  expect(asked.map((filter) => filter.pipelines)).toEqual([[LIST[0]!.entity_id]]);
+  expect(target.querySelector(".tf-bmain h1")?.textContent).toBe("tidewater/payout-service");
+  expect(target.querySelector('.tf-tfold[aria-current="true"] .tf-fold-nm')?.textContent).toBe("tidewater/payout-service");
+});
+
+test("a project's folder turns a rail grouped By repository back to By project, so its fold is the pill (#2566 review)", async () => {
+  // A run row's folders link the project folder: under By repository the rail had no fold for it, and showed no pill.
+  sessionValue("builds-group").value = "repository";
+  draw(["folder", "teamcity", "Payments", "Payout"], "builds", [], { pipelines: () => Promise.resolve(FOLDERED) });
+  await settle();
+  expect(target.querySelector('.tf-seg[aria-label="Group by"] [aria-pressed="true"]')?.textContent).toBe("By project");
+  expect(target.querySelector('.tf-pl-rows summary.tf-tfold[aria-current="true"] .tf-fold-nm')?.textContent).toBe("Payments › Payout");
+  // Turned by hand there, the rail stays as it was turned.
+  [...target.querySelectorAll<HTMLButtonElement>('.tf-seg[aria-label="Group by"] button')].find((b) => b.textContent === "By repository")!.click();
+  await settle();
+  expect(target.querySelector('.tf-seg[aria-label="Group by"] [aria-pressed="true"]')?.textContent).toBe("By repository");
+});
+
+test("each project folder reached turns the rail back to By project, even after a turn by hand at the last one (#2566 review)", async () => {
+  sessionValue("builds-group").value = null;
+  const props = $state({ ready: true, head: "builds", rest: ["folder", "teamcity", "Payments", "Payout"], job: null, ports: { pipelines: () => Promise.resolve(FOLDERED), runs: () => Promise.resolve([]), recent: QUIET_RECENT } as BuildsPorts });
+  page = mount(TfBuilds, { target, props });
+  await settle();
+  const pressed = () => target.querySelector('.tf-seg[aria-label="Group by"] [aria-pressed="true"]')?.textContent;
+  [...target.querySelectorAll<HTMLButtonElement>('.tf-seg[aria-label="Group by"] button')].find((b) => b.textContent === "By repository")!.click();
+  await settle();
+  expect(pressed()).toBe("By repository");
+  props.rest = ["folder", "teamcity", "Ops"];
+  await settle();
+  expect(pressed()).toBe("By project");
+  expect(target.querySelector('.tf-pl-rows summary.tf-tfold[aria-current="true"] .tf-fold-nm')?.textContent).toBe("Ops");
+});
+
+test("a folder reached by its address is revealed in the rail: the folds above it opened, its pill drawn, the rows shown (#2572)", async () => {
+  const nested: RailPipeline[] = [
     { ...pipeline("a", "Api", [run("teamcity:build:1", "ok")]), path: ["Core", "Payments", "V1"] },
     { ...pipeline("b", "Worker", [run("teamcity:build:2", "ok")]), path: ["Core", "Payments", "V2"] },
     { ...pipeline("c", "Edge", [run("teamcity:build:3", "ok")]), path: ["Core", "Edge"] },
   ];
-  draw([], "builds", [], { pipelines: () => Promise.resolve(nested) });
+  draw(["folder", "teamcity", "Core", "Payments", "V2"], "builds", [], { pipelines: () => Promise.resolve(nested) });
+  await settle();
+  const pill = target.querySelector<HTMLElement>('.tf-pl-rows summary.tf-tfold[aria-current="true"]');
+  expect(pill?.querySelector(".tf-fold-nm")?.textContent).toBe("V2");
+  const opened = (name: string) =>
+    ([...target.querySelectorAll<HTMLElement>(".tf-pl-rows summary.tf-tfold")].find((s) => s.querySelector(".tf-fold-nm")?.textContent === name)?.parentElement as HTMLDetailsElement | undefined)?.open;
+  expect([opened("Core"), opened("Payments"), opened("V2")]).toEqual([true, true, true]);
+  expect(opened("V1"), "a fold beside it stays as it was").toBe(false);
+  expect(target.querySelector(".tf-pl-rows")?.classList.contains("tf-unseen"), "shown once revealed").toBe(false);
+});
+
+test("a folder reached again, from All pipelines after a press in the rail, is revealed again (#2572)", async () => {
+  const nested: RailPipeline[] = [
+    { ...pipeline("a", "Api", [run("teamcity:build:1", "ok")]), path: ["Core", "Payments", "V1"] },
+    { ...pipeline("b", "Worker", [run("teamcity:build:2", "ok")]), path: ["Core", "Payments", "V2"] },
+    { ...pipeline("c", "Edge", [run("teamcity:build:3", "ok")]), path: ["Core", "Edge"] },
+  ];
+  const V2 = ["folder", "teamcity", "Core", "Payments", "V2"];
+  let rest = $state<string[]>(["recent"]);
+  page = mount(TfBuilds, {
+    target,
+    props: {
+      ready: true,
+      head: "builds",
+      get rest() {
+        return rest;
+      },
+      job: null,
+      ports: { pipelines: () => Promise.resolve(nested), runs: () => Promise.resolve([]), recent: QUIET_RECENT },
+    },
+  });
+  await settle();
+  const foldSummary = (name: string) =>
+    [...target.querySelectorAll<HTMLElement>(".tf-pl-rows summary.tf-tfold")].find((s) => s.querySelector(".tf-fold-nm")?.textContent === name);
+  const opened = (name: string) => (foldSummary(name)?.parentElement as HTMLDetailsElement | undefined)?.open ?? false;
+  // Every fold open, then V2 pressed in the rail: in view already, so nothing is revealed.
+  foldSummary("Core")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true }));
+  flushSync();
+  foldSummary("V2")!.querySelector<HTMLElement>(".tf-fold-nm")!.click();
+  rest = V2;
+  await settle();
+  // Back at All pipelines, the reader folds everything; then a row's folders lead to V2 again.
+  rest = ["recent"];
+  await settle();
+  foldSummary("Core")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true }));
+  flushSync();
+  expect(opened("Core")).toBe(false);
+  rest = V2;
+  await settle();
+  expect([opened("Core"), opened("Payments"), opened("V2")]).toEqual([true, true, true]);
+  expect(target.querySelector('.tf-pl-rows summary.tf-tfold[aria-current="true"] .tf-fold-nm')?.textContent).toBe("V2");
+});
+
+test("a folder knobas does not hold says so, under the header and crumbs", async () => {
+  draw(["folder", "teamcity", "Gone"]);
+  await settle();
+  expect(target.querySelector(".tf-bmain")?.textContent).toContain("knobas does not hold this folder");
+});
+
+test("Alt+click on a Builds folder recursively expands and collapses every nested folder under it", async () => {
+  const nested: RailPipeline[] = [
+    { ...pipeline("a", "Api", [run("teamcity:build:1", "ok")]), path: ["Core", "Payments", "V1"] },
+    { ...pipeline("b", "Worker", [run("teamcity:build:2", "ok")]), path: ["Core", "Payments", "V2"] },
+    { ...pipeline("c", "Edge", [run("teamcity:build:3", "ok")]), path: ["Core", "Edge"] },
+  ];
+  // Api selected, so its folds open as the tree draws.
+  draw(["teamcity:buildType:a"], "builds", [], { pipelines: () => Promise.resolve(nested) });
   await settle();
   const foldSummary = (name: string) =>
     [...target.querySelectorAll<HTMLElement>(".tf-pl-rows summary.tf-tfold")].find((s) => s.querySelector(".tf-fold-nm")?.textContent === name)!;
@@ -951,23 +1276,19 @@ test("Alt+click on a Builds folder recursively expands and collapses every neste
 
 // -- Right-click on the rail: Mark N runs as read (#2527, #2543) --------------
 
-test("a right-click on a rail pipeline or folder carries its unread failed runs over the whole history, read as the menu opens (#2543)", async () => {
-  marks(["teamcity:build:5", "teamcity:build:40"]);
-  const nested: PipelineRow[] = [
-    {
-      ...pipeline("a", "Api", [run("teamcity:build:1", "err"), run("teamcity:build:9", "ok"), run("teamcity:build:5", "err")]),
-      path: ["Core", "Payments"],
-      // What the backend named as the list was read: one drawn, two past the twelve, one of them read since.
-      unread: ["teamcity:build:1", "teamcity:build:41", "teamcity:build:40"],
-    },
+test("a right-click on a rail pipeline or folder carries its red and blue as N, read as the menu opens (#2575, #2630)", async () => {
+  marks(["teamcity:build:5"]);
+  const nested: RailPipeline[] = [
+    { ...pipeline("a", "Api", [run("teamcity:build:1", "err"), run("teamcity:build:9", "ok"), run("teamcity:build:5", "err")]), path: ["Core", "Payments"] },
     {
       ...pipeline("b", "Worker", [run("teamcity:build:2", "err"), run("teamcity:build:8", "ok", { finished: null, state: { text: "running", tone: "info" } })]),
       path: ["Core", "Payments"],
-      unread: ["teamcity:build:2", "teamcity:build:30"],
     },
     { ...pipeline("c", "Edge", [run("teamcity:build:3", "ok")]), path: ["Core", "Edge"] },
   ];
   draw([], "builds", [], { pipelines: () => Promise.resolve(nested) });
+  // N is the counts' red and blue (#2575): Api two failures and a run running, Worker one of each; green says nothing.
+  await counted({ a: { red: 2, blue: 1, green: 4 }, b: { red: 1, blue: 1 } });
   await settle();
   const fold = (name: string) =>
     [...target.querySelectorAll<HTMLElement>(".tf-pl-rows summary.tf-tfold")].find((s) => s.querySelector(".tf-fold-nm")?.textContent === name)!;
@@ -976,58 +1297,82 @@ test("a right-click on a rail pipeline or folder carries its unread failed runs 
     kind: "pipeline",
     id: "teamcity:buildType:a",
     hash: "#/builds/teamcity%3AbuildType%3Aa",
-    unread: ["teamcity:build:1", "teamcity:build:41"],
+    unread: 3,
   });
   expect(thingAt(fold("Core").querySelector(".tf-fold-nm"))?.thing).toEqual({
     kind: "pipeline-folder",
     name: "Core",
-    unread: ["teamcity:build:1", "teamcity:build:41", "teamcity:build:2", "teamcity:build:30"],
+    unread: 5,
     pipelines: ["teamcity:buildType:c", "teamcity:buildType:a", "teamcity:buildType:b"],
   });
-  expect(thingAt(fold("Edge"))?.thing).toEqual({ kind: "pipeline-folder", name: "Edge", unread: [], pipelines: ["teamcity:buildType:c"] });
-
-  // Fresh across marks: a run past the twelve read, or one put back, moves the count with no read of the list.
-  void runsRead.markRead(["teamcity:build:2", "teamcity:build:41"]);
-  flushSync();
-  expect(thingAt(fold("Core"))?.thing).toMatchObject({ unread: ["teamcity:build:1", "teamcity:build:30"] });
-  expect(thingAt(nameOf("Worker"))?.thing).toMatchObject({ kind: "pipeline", unread: ["teamcity:build:30"] });
-  void runsRead.markUnread(["teamcity:build:40"]);
-  flushSync();
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: ["teamcity:build:1", "teamcity:build:40"] });
+  expect(thingAt(fold("Edge"))?.thing).toEqual({ kind: "pipeline-folder", name: "Edge", unread: 0, pipelines: ["teamcity:buildType:c"] });
 });
 
-test("a failure the list did not name, marked unread, reads the list again so the rail's count holds it (#2543)", async () => {
+test("a rail row's Mark N runs as read, pressed, leaves its columns empty, the green too, and its name ink in the press's own frame (#2575, #2630)", async () => {
+  marks([]);
+  const mark = runsRead.ports.mark;
+  let answer = () => {};
+  runsRead.ports = { ...runsRead.ports, mark: (scope) => new Promise((resolve) => (answer = () => void mark(scope).then(resolve))) };
+  const listed: RailPipeline[] = [pipeline("a", "Api", [run("teamcity:build:1", "err")])];
+  draw([], "builds", [], { pipelines: () => Promise.resolve(listed) });
+  await counted({ a: { red: 1, blue: 1, green: 2 } });
+  await settle();
+  expect(cells(nameOf("Api"))).toEqual(["red:1", "yellow:", "green:2", "grey:", "blue:1"]);
+  expect(nameOf("Api").querySelector(".tf-pi-nm")!.classList.contains("tf-bad"), "its latest failure asks").toBe(true);
+  const thing = thingAt(nameOf("Api").querySelector(".tf-pi-nm"))!.thing;
+  expect(thing).toMatchObject({ unread: 2 });
+  // As the menu's press does (`TfContextMenu`, `runs-read`): the pipeline marked, no run named.
+  if (thing.kind !== "pipeline") throw new Error("no rail pipeline");
+  void runsRead.markAll({ runs: [], pipelines: [thing.id] });
+  flushSync();
+  expect(cells(nameOf("Api"))).toEqual(["red:", "yellow:", "green:", "grey:", "blue:"]);
+  expect(nameOf("Api").querySelector(".tf-pi-nm")!.classList.contains("tf-bad"), "read before the mark answers").toBe(false);
+  answer();
+  await settle();
+  expect(nameOf("Api").querySelector(".tf-pi-nm")!.classList.contains("tf-bad")).toBe(false);
+});
+
+test("a failure the list does not name, marked unread, reads no list again: the counts say it (#2630)", async () => {
   marks(["teamcity:build:77"]);
   let reads = 0;
-  const listed = (unread: string[]): PipelineRow[] => [{ ...pipeline("a", "Api", [run("teamcity:build:1", "ok")]), unread }];
-  draw([], "builds", [], {
+  draw(["teamcity:buildType:a"], "builds", [], {
     pipelines: () => {
       reads += 1;
-      return Promise.resolve(listed(reads === 1 ? [] : ["teamcity:build:77"]));
+      return Promise.resolve([pipeline("a", "Api", [run("teamcity:build:1", "ok")])]);
     },
   });
   await settle();
   expect(reads).toBe(1);
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: [] });
-
-  // Read when the list was read, so the list did not name it: an older page's *Mark as unread* puts it back. The list is
-  // read once that write answered: a read sent beside it could miss the mark.
-  const unmark = runsRead.ports.unmark;
-  let answer = () => {};
-  runsRead.ports = { ...runsRead.ports, unmark: (runs) => new Promise((resolve) => (answer = () => resolve(runs))) };
   void runsRead.markUnread(["teamcity:build:77"]);
   await settle();
-  expect(reads, "not while the write is out").toBe(1);
-  answer();
-  runsRead.ports = { ...runsRead.ports, unmark };
-  await settle();
-  expect(reads, "the list read again").toBe(2);
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: ["teamcity:build:77"] });
+  expect(reads).toBe(1);
+});
 
-  // One the list names already reads nothing more.
-  void runsRead.markRead(["teamcity:build:77"]);
+test("a run opened from a scope's table holds the rail's rows unseen until its pipeline is scrolled into view, so they never move (#2570)", async () => {
+  let head = $state("builds");
+  let rest = $state<string[]>(["recent"]);
+  page = mount(TfBuilds, {
+    target,
+    props: {
+      ready: true,
+      get head() {
+        return head;
+      },
+      get rest() {
+        return rest;
+      },
+      job: null,
+      ports: { pipelines: () => Promise.resolve(LIST), runs: (id: string) => Promise.resolve(runsOf(id)), recent: QUIET_RECENT },
+    },
+  });
   await settle();
-  void runsRead.markUnread(["teamcity:build:77"]);
+  const rail = () => target.querySelector<HTMLElement>(".tf-pl-rows")!;
+  expect(rail().classList.contains("tf-unseen"), "drawn at All pipelines").toBe(false);
+  head = "build";
+  rest = ["teamcity:buildType:Payout_Lint", "teamcity:build:904"];
+  flushSync();
+  expect(rail().classList.contains("tf-unseen"), "held unseen in the run page's first frame").toBe(true);
   await settle();
-  expect(reads).toBe(2);
+  expect(rail().classList.contains("tf-unseen"), "shown once scrolled").toBe(false);
+  expect(target.querySelector('.tf-pi[aria-current="true"] .tf-pi-nm')?.textContent).toBe("Payout_Lint");
 });

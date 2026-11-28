@@ -12,12 +12,12 @@ import {
   pinnedOf,
   reasonsLine,
   treeOf,
+  foldChain,
   isFailing,
   isRunning,
   keptPipelines,
   latestTime,
   pipelineHash,
-  pipelineOf,
   runHash,
   runTone,
   sharedPrefix,
@@ -27,10 +27,19 @@ import {
   repoTreeOf,
   newestFirst,
   recentNewestFirst,
+  railOf,
+  railRuns,
+  relaid,
+  RAIL_RUNS,
   asksAttention,
   failedRun,
   unreadRun,
+  foldSums,
+  railCells,
+  railTitle,
+  readAllOf,
 } from "./builds";
+import twin from "./rail-twin.json";
 
 function run(extra: Partial<RunRow> = {}): RunRow {
   return {
@@ -66,7 +75,6 @@ function pipeline(name: string, recent: RunRow[], extra: Partial<PipelineRow> = 
     pinned: false,
     web_url: null,
     recent,
-    unread: [],
     ...extra,
   };
 }
@@ -131,14 +139,8 @@ test("the chips keep the failing or the running ones, and both together keep wha
   expect(names(keptPipelines(list, ["Failing", "Running"]))).toEqual([]);
 });
 
-test("the address carries the entity id, and a bare #/builds selects the first failing pipeline", () => {
-  const list = [pipeline("A", [run()]), pipeline("B", [failed]), pipeline("C", [failed])];
+test("the address carries the entity id", () => {
   expect(pipelineHash("teamcity:buildType:B")).toBe("#/builds/teamcity%3AbuildType%3AB");
-  expect(pipelineOf(list, ["teamcity:buildType:C"])?.name).toBe("C");
-  expect(pipelineOf(list, [])?.name).toBe("B");
-  expect(pipelineOf([pipeline("A", [run()])], [])?.name).toBe("A");
-  expect(pipelineOf(list, ["teamcity:buildType:Gone"])).toBeNull();
-  expect(pipelineOf([], [])).toBeNull();
 });
 
 test("a run's address carries its pipeline's entity id and its own", () => {
@@ -163,7 +165,7 @@ test("the tree is as deep as the source's: a pipeline under its chain of groups,
   expect(tree!.pipelines.map((p) => p.name)).toEqual(["Loose"]);
   expect(tree!.folds.map((f) => f.name)).toEqual(["Data", "Payments"]);
   const payments = tree!.folds[1]!;
-  expect([payments.count, payments.failing]).toEqual([3, 1]);
+  expect([payments.count, payments.asking]).toEqual([3, 1]);
   expect(payments.pipelines).toEqual([]);
   expect(payments.folds.map((f) => f.name)).toEqual(["Ledger", "Payouts"]);
   const payouts = payments.folds[1]!;
@@ -177,6 +179,9 @@ test("a group holding only one subgroup is one row with it, as far as the chain 
   expect(tree!.folds.map((f) => f.name)).toEqual(["A › B › C"]);
   expect(tree!.folds[0]!.pipelines.map((p) => p.name)).toEqual(["Deep"]);
   expect(tree!.folds[0]!.folds.map((f) => f.name)).toEqual(["D"]);
+  // Its place is one segment a group, whatever the chain joined: the folder's address (#2570).
+  expect(tree!.folds[0]!.path).toEqual(["teamcity", "A", "B", "C"]);
+  expect(tree!.folds[0]!.folds[0]!.path).toEqual(["teamcity", "A", "B", "C", "D"]);
 });
 
 test("a pipeline with no declared chain sits under its group; one sources' tree each", () => {
@@ -213,13 +218,6 @@ test("a reason reads in prototype-6's words, each once", () => {
     { kind: "linked", step: "teamcity:buildType:X", origin: { kind: "own" } },
   ];
   expect(reasonsLine(reasons, "PAY-231")).toBe("your branch, PR check, Parent PAY-230, linked to PAY-231");
-});
-
-test("with This job on, a bare #/builds selects the job's failing pipeline, else its first", () => {
-  const list = [at("Elsewhere", [], true), at("Mine", []), at("MineBad", [], true)];
-  expect(pipelineOf(list, [], [list[1]!, list[2]!])?.name).toBe("MineBad");
-  expect(pipelineOf(list, [], [list[1]!])?.name).toBe("Mine");
-  expect(pipelineOf(list, [], [])?.name).toBe("Elsewhere");
 });
 
 test("the rail's time climbs the one ladder at every width (F-049): the clock today, yesterday, the weekday this past week, else the date", () => {
@@ -261,6 +259,79 @@ test("the Builds list's latest run reads the recent runs newest first", () => {
   expect(railGlyph(row)).toEqual({ tone: "ok", word: "Passed" });
 });
 
+test("the rail's read draws what the strip drew: glyph, time, Failing, Running and the attention, over the same runs (#2571)", () => {
+  const at = (h: number, m = 0) => `2026-08-22T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00Z`;
+  const ran = (id: string, h: number, tone: "ok" | "err" | "warn", extra: Partial<RunRow> = {}) =>
+    run({ entity_id: id, started: at(h), finished: at(h, 30), updated_at: at(h, 30), state: { text: tone, tone }, ...extra });
+  const now = new Date(at(20));
+  const strips: RunRow[][] = [
+    [],
+    [ran("pass", 9, "ok")],
+    // A long failure that finished after a newer pass: the pass is the latest.
+    [ran("long", 6, "err", { finished: at(12), updated_at: at(12) }), ran("short", 10, "ok")],
+    // A run in flight under a newer pass, and one under a newer failure.
+    [ran("fresh", 11, "ok"), run({ entity_id: "stuck", started: at(5), finished: null, updated_at: at(5), state: { text: "running", tone: "info" } })],
+    [ran("broke", 11, "err"), run({ entity_id: "slow", started: at(8), finished: null, updated_at: at(8), state: { text: "running", tone: "info" } })],
+    // Queued after the rest started, and a warning beneath it.
+    [run({ entity_id: "waits", started: null, finished: null, updated_at: at(13), state: { text: "queued", tone: "info" } }), ran("warned", 12, "warn")],
+    // Fourteen alternating: twelve are read.
+    Array.from({ length: 14 }, (_, i) => ran(`n${i}`, 19 - i, i % 2 === 0 ? "err" : "ok")),
+  ];
+  for (const [i, recent] of strips.entries()) {
+    const full = recentNewestFirst(pipeline(`P${i}`, recent));
+    const rail = recentNewestFirst(railOf(pipeline(`P${i}`, recent)));
+    for (const read of [null, new Set<string>(), new Set(recent.map((r) => r.entity_id))]) {
+      expect([i, asksAttention(rail, read), railTime(rail, now, read)]).toEqual([i, asksAttention(full, read), railTime(full, now, read)]);
+    }
+    expect([i, railGlyph(rail), latestTime(rail, now), isFailing(rail), isRunning(rail)]).toEqual([i, railGlyph(full), latestTime(full, now), isFailing(full), isRunning(full)]);
+    expect(rail.recent.length).toBeLessThanOrEqual(1 + full.recent.filter((r) => r.started !== null && r.finished === null).length);
+  }
+  // The running one under a newer pass: the latest first, then the one in flight, nothing else of the strip.
+  expect(railOf(pipeline("P", strips[3]!)).recent.map((r) => r.entity_id)).toEqual(["fresh", "stuck"]);
+  expect(railOf(pipeline("P", strips[6]!)).recent.map((r) => r.entity_id)).toEqual(["n0"]);
+});
+
+test("the rail's read names the commits a pipeline's last twelve runs built, each once, newest first (#2571)", () => {
+  const built = (id: string, h: number, commit: string | null) =>
+    run({ entity_id: id, started: `2026-08-22T${String(h).padStart(2, "0")}:00:00Z`, commit_id: commit });
+  const runs = [built("a", 10, "c2"), built("b", 11, "c1"), built("c", 9, "c2"), built("d", 8, null)];
+  expect(railRuns(runs).commits).toEqual(["c1", "c2"]);
+  // The thirteenth run's commit is past what the read looks at.
+  const thirteen = [...Array.from({ length: RAIL_RUNS }, (_, i) => built(`r${i}`, 20 - i, "same")), built("old", 1, "older")];
+  expect(railRuns(thirteen).commits).toEqual(["same"]);
+  expect(railRuns([])).toEqual({ recent: [], commits: [] });
+});
+
+test("the twin holds to the Rust: the shared cases of rail-twin.json (#2571)", () => {
+  expect(RAIL_RUNS).toBe(twin.rail_runs);
+  for (const c of twin.cases) {
+    const runs = c.runs.map((r) => run({ entity_id: r.id, started: r.started, finished: r.finished, updated_at: r.updated, commit_id: r.commit }));
+    const laid = railRuns(runs);
+    expect(laid.recent.map((r) => r.entity_id), c.name).toEqual(c.recent);
+    expect(laid.commits, c.name).toEqual(c.commits);
+  }
+});
+
+test("a run's refresh lays the rail's runs into the row and keeps the rest of it (#2571)", () => {
+  const at = (h: number) => `2026-08-22T${String(h).padStart(2, "0")}:00:00Z`;
+  const listed = railOf(
+    pipeline("P", [
+      run({ entity_id: "newer", started: at(11), finished: at(11), updated_at: at(11) }),
+      run({ entity_id: "stuck", started: at(9), finished: null, updated_at: at(9), state: { text: "running", tone: "info" } }),
+    ], { pinned: true }),
+  );
+  expect(listed.recent.map((r) => r.entity_id)).toEqual(["newer", "stuck"]);
+  // The run in flight failed under a newer pass: no longer in flight, so the rail reads the latest alone.
+  const reread = [
+    run({ entity_id: "newer", started: at(11), finished: at(11), updated_at: at(11), commit_id: "c2" }),
+    run({ entity_id: "stuck", started: at(9), finished: at(10), updated_at: at(10), state: { text: "FAILURE", tone: "err" }, commit_id: "c1" }),
+  ];
+  const row = relaid(listed, reread);
+  expect(row.recent.map((r) => r.entity_id)).toEqual(["newer"]);
+  expect(row.commits).toEqual(["c2", "c1"]);
+  expect(row.pinned).toBe(true);
+});
+
 test("a folder's pipelines share the prefix they all start with, cut at a separator, never a whole name", () => {
   expect(sharedPrefix(["Payout_Build", "Payout_Lint", "Payout_Docker"])).toBe("Payout_");
   expect(sharedPrefix(["Payout_Deploy_Staging", "Payout_Deploy_Prod"])).toBe("Payout_Deploy_");
@@ -292,12 +363,42 @@ test("a rail row shows a time only where it says something: when it failed, when
   expect(railTime(recovered, now)).toBeNull();
 });
 
-test("a folder counts its running pipelines beside its failing ones, at any depth", () => {
-  const go = (name: string, path: string[]) => pipeline(name, [running], { path });
-  const [tree] = treeOf([go("A_Build", ["Payments", "Payouts"]), go("B_Build", ["Payments", "Ledger"]), at("C_Build", ["Payments"])]);
-  const payments = tree!.folds[0]!;
-  expect([payments.count, payments.failing, payments.running]).toEqual([3, 0, 2]);
-  expect(payments.folds.map((f) => f.running)).toEqual([1, 1]);
+test("a rail row's title says the time the row shows, so the time can give way at 1240 px (#2573)", () => {
+  const now = new Date(2026, 7, 22, 14, 32);
+  const t = (h: number, m: number) => new Date(2026, 7, 22, h, m).toISOString();
+  const latest = (extra: Partial<RunRow>) => pipeline("A", [run({ started: t(10, 5), finished: t(10, 9), updated_at: t(10, 9), ...extra })]);
+  // A failure's row says when it failed: so does its title, not when it started.
+  expect(railTitle(latest({ state: { text: "FAILURE", tone: "err" } }), now)).toBe("Failed 10:09");
+  expect(railTitle(latest({ state: { text: "running", tone: "info" }, finished: null }), now)).toBe("Running 10:05");
+  expect(railTitle(latest({ state: { text: "queued", tone: "info" }, started: null, finished: null }), now)).toBe("Queued 10:09");
+  // A quiet row's title has its latest run's time, as before.
+  expect(railTitle(latest({}), now)).toBe("Passed 10:05");
+  expect(railTitle(pipeline("B", []), now)).toBe("No runs");
+});
+
+test("a folder's bubbles are the sums of its pipelines' at any depth, and a pipeline with none adds nothing (#2573)", () => {
+  const [tree] = treeOf([at("A_Build", ["Payments", "Payouts"]), at("B_Build", ["Payments", "Ledger"]), at("C_Build", ["Payments"]), at("D_Build", ["Data"])]);
+  const counts: Record<string, { blue: number; green: number; yellow: number; red: number; grey: number }> = {
+    A_Build: { blue: 1, green: 2, yellow: 0, red: 3, grey: 0 },
+    B_Build: { blue: 0, green: 5, yellow: 1, red: 0, grey: 2 },
+  };
+  const none = { blue: 0, green: 0, yellow: 0, red: 0, grey: 0 };
+  const sums = foldSums([tree!], (id) => counts[id.replace("teamcity:buildType:", "")] ?? none);
+  const [data, payments] = tree!.folds;
+  expect(sums.get(payments!.key)).toEqual({ blue: 1, green: 7, yellow: 1, red: 3, grey: 2 });
+  expect(payments!.folds.map((f) => sums.get(f.key))).toEqual([counts["B_Build"], counts["A_Build"]]);
+  expect(sums.get(data!.key)).toEqual(none);
+});
+
+test("the rail's cells stand in the top bar's order, one place per state, a zero saying nothing and a count past 99 saying 99 (#2573)", () => {
+  expect(railCells({ blue: 4, green: 0, yellow: 120, red: 1, grey: 0 })).toEqual([
+    { bubble: "red", n: 1, text: "1" },
+    { bubble: "yellow", n: 120, text: "99" },
+    { bubble: "green", n: 0, text: "" },
+    { bubble: "grey", n: 0, text: "" },
+    { bubble: "blue", n: 4, text: "4" },
+  ]);
+  expect(railCells(null).map((cell) => cell.text)).toEqual(["", "", "", "", ""]);
 });
 
 test("a rail row carries the prefix its folder's own pipelines share; a pinned row and a lone one carry none", () => {
@@ -328,11 +429,13 @@ test("by repository: a fold for each repository a pipeline's runs built, by name
     ],
   };
   const [tree] = repoTreeOf(list, (p) => repos[p.name] ?? []);
-  expect(tree!.folds.map((f) => [f.name, f.pipelines.map((p) => p.name), f.failing])).toEqual([
+  expect(tree!.folds.map((f) => [f.name, f.pipelines.map((p) => p.name), f.asking])).toEqual([
     ["tidewater/ledger-api", ["Shared_Lint"], 1],
     ["tidewater/payout-service", ["Payout_Build", "Shared_Lint"], 1],
     ["No repository", ["Nightly"], 0],
   ]);
+  // A repository's place is its entity id; *No repository* has none (#2570).
+  expect(tree!.folds.map((f) => f.path)).toEqual([["~repo", "git:ledger"], ["~repo", "git:payout"], ["~repo"]]);
   // A pipeline in two folds is two rows, each with a key of its own.
   const rows = listRows([], [tree!], "all", () => true);
   const keys = rows.filter((r) => r.kind === "pipeline").map((r) => r.key);
@@ -390,28 +493,87 @@ test("a read failure keeps its time in the second ink, an unread one in err", ()
   expect(railTime(p, now, new Set(["teamcity:build:9"]))).toEqual({ text: "10:09", tone: null });
 });
 
-test("a fold counts every failing pipeline and opens by itself only for one that asks", () => {
+test("a fold opens by itself only for a failing pipeline that asks", () => {
   const red = (name: string, id: string) => pipeline(name, [run({ entity_id: id, state: { text: "FAILURE", tone: "err" } })], { path: ["Loud"] });
   const [tree] = treeOf([red("A", "teamcity:build:1"), red("B", "teamcity:build:2")], new Set(["teamcity:build:1"]));
   const loud = tree!.folds[0]!;
-  expect(loud.failing).toBe(2);
+  expect(loud.count).toBe(2);
   expect(loud.asking).toBe(1);
   expect(foldOpen(undefined, loud, null, false)).toBe(true);
   const [quiet] = treeOf([red("A", "teamcity:build:1"), red("B", "teamcity:build:2")], new Set(["teamcity:build:1", "teamcity:build:2"]));
-  expect(quiet!.folds[0]!.failing).toBe(2);
+  expect(quiet!.folds[0]!.count).toBe(2);
   expect(quiet!.folds[0]!.asking).toBe(0);
   expect(foldOpen(undefined, quiet!.folds[0]!, null, false)).toBe(false);
   const [byRepo] = repoTreeOf([red("A", "teamcity:build:1")], () => [], new Set(["teamcity:build:1"]));
   expect(byRepo!.folds[0]!.asking).toBe(0);
 });
 
-test("a bare #/builds opens on the first failure that asks, else the first failing, else the first", () => {
-  const readRed = pipeline("A", [run({ entity_id: "teamcity:build:1", state: { text: "FAILURE", tone: "err" } })]);
-  const unreadRed = pipeline("B", [run({ entity_id: "teamcity:build:2", state: { text: "FAILURE", tone: "err" } })]);
-  const green = pipeline("C", [run({ entity_id: "teamcity:build:3" })]);
-  const marks = new Set(["teamcity:build:1"]);
-  expect(pipelineOf([green, readRed, unreadRed], [], [], marks)?.name).toBe("B");
-  expect(pipelineOf([green, readRed], [], [], marks)?.name).toBe("A");
-  expect(pipelineOf([green], [], [], marks)?.name).toBe("C");
-  expect(pipelineOf([green, readRed, unreadRed], [], [readRed, green], marks)?.name).toBe("A");
+
+
+test("the folds from a tree's root down to a folder's place, or none where no fold stands there (#2572)", () => {
+  const trees = treeOf([at("Payout_Build", ["Payments", "Payouts"]), at("Deploy", ["Payments", "Payouts", "Deploy"]), at("Ledger", ["Payments", "Ledger"]), at("Deep", ["A", "B", "C"])]);
+  expect(foldChain(trees, ["teamcity", "Payments", "Payouts", "Deploy"])?.map((f) => f.key)).toEqual([
+    "teamcity/Payments",
+    "teamcity/Payments/Payouts",
+    "teamcity/Payments/Payouts/Deploy",
+  ]);
+  expect(foldChain(trees, ["teamcity", "A", "B", "C"])?.map((f) => f.name), "a joined chain is one fold").toEqual(["A › B › C"]);
+  expect(foldChain(trees, ["teamcity", "A", "B"]), "inside a joined chain no fold stands").toBeNull();
+  expect(foldChain(trees, ["teamcity", "Nowhere"])).toBeNull();
+  expect(foldChain([], ["teamcity", "Payments"])).toBeNull();
+});
+
+// -- one *Mark all as read* (#2575) -------------------------------------------------------------------------------
+
+test("Mark all as read at All pipelines marks everything and names no pipeline: it needs no list; the red and blue listed draw at once (#2575)", () => {
+  const listed = [
+    { id: "r:1", bubble: "red" as const },
+    { id: "r:2", bubble: "green" as const },
+    { id: "r:3", bubble: "blue" as const },
+  ];
+  expect(readAllOf({ kind: "all" }, false, listed)).toEqual({
+    mark: { everything: true, pipelines: [], runs: ["r:1", "r:3"] },
+    said: "Mark all as read: every unread run of every pipeline",
+  });
+});
+
+test("Mark all as read at a folder marks its pipelines, its red and blue drawn at once; the green moves by the instant (#2575)", () => {
+  const listed = [
+    { id: "r:fail", bubble: "red" as const },
+    { id: "r:pass", bubble: "green" as const },
+    { id: "r:run", bubble: "blue" as const },
+    { id: "r:read", bubble: null },
+  ];
+  expect(readAllOf({ kind: "folder", name: "Payments", pipelines: ["p:a", "p:b"] }, false, listed)).toEqual({
+    mark: { everything: false, pipelines: ["p:a", "p:b"], runs: ["r:fail", "r:run"] },
+    said: "Mark all as read: every unread run of the pipelines in Payments",
+  });
+});
+
+test("Mark all as read at a pipeline marks that pipeline (#2575)", () => {
+  expect(readAllOf({ kind: "pipeline", id: "p:a" }, false, [{ id: "r:fail", bubble: "red" }])).toEqual({
+    mark: { everything: false, pipelines: ["p:a"], runs: ["r:fail"] },
+    said: "Mark all as read: every unread run of this pipeline",
+  });
+});
+
+test("Mark all as read with a filter on marks the runs listed in a bubble, whatever the scope, and its tip counts them (#2575)", () => {
+  const listed = [
+    { id: "r:fail", bubble: "red" as const },
+    { id: "r:pass", bubble: "green" as const },
+    { id: "r:read", bubble: null },
+  ];
+  const narrowed = { everything: false, pipelines: [], runs: ["r:fail", "r:pass"] };
+  for (const scope of [{ kind: "all" }, { kind: "folder", name: "Payments", pipelines: ["p:a"] }, { kind: "pipeline", id: "p:a" }] as const) {
+    expect(readAllOf(scope, true, listed)).toEqual({ mark: narrowed, said: "Mark all as read: the 2 unread runs listed" });
+  }
+  expect(readAllOf({ kind: "all" }, true, [listed[0]!]).said).toBe("Mark all as read: the 1 unread run listed");
+});
+
+test("Mark all as read at a folder whose pipelines are still read can't act, and never marks every pipeline (#2575)", () => {
+  expect(readAllOf({ kind: "folder", name: "Payments", pipelines: null }, false, [])).toEqual({
+    mark: null,
+    said: "Mark all as read: the pipelines in Payments are still being read",
+  });
+  expect(readAllOf({ kind: "folder", name: "Payments", pipelines: null }, true, []).mark, "a filter changes nothing").toBeNull();
 });

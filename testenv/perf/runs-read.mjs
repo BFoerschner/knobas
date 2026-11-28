@@ -4,11 +4,12 @@
 //   mark-one      a failed run's row hovered, *Mark as read* pressed: from the press to the end of the first frame in
 //                 which the row's unread dot is gone
 //   unmark-one    *Mark as unread* pressed on it again: to the frame in which the dot is back
-//   mark-all      the rail's *Mark all as read* pressed, every pipeline listed: to the frame in which no pipeline's
-//                 name is drawn in err and the open pipeline's runs carry no dot
+//   mark-all      at *All pipelines*, the filter bar's *Mark all as read* pressed (#2575, the one there is): to the
+//                 frame in which the rail and the top bar say no number and no run listed carries a dot
 //   mark-all-said the same press, to the frame in which the toast says how many it marked (the backend's write of
-//                 every failed run of every pipeline, 2,620 runs on the saved database, then the frame)
-//   undo-all      the toast's *Undo* pressed: to the frame in which the rail's failures are err again
+//                 every red and blue run of every pipeline, 2,620 runs on the saved database, and the instant moved,
+//                 then the frame)
+//   undo-all      the toast's *Undo* pressed: to the frame in which the rail says its numbers again
 //
 //   node testenv/perf/runs-read.mjs --app <url without hash, with fake-real=<port>> [--throttle 1,4,6]
 //        [--size WxH@s] [--reps 7] [--out f.json]
@@ -39,7 +40,11 @@ const invoke = (cmd, a = {}) =>
     return answer.ok;
   });
 
-const before = await invoke("read_runs");
+// Every mark found (ADR-0063: `read_runs` answers `RunMarks`), put back by id at the end. An *opened* mark comes back
+// as a *marked* one, which reads its run the same; one taken while a run ran comes back as one after it finished if the
+// run ended meanwhile.
+const marks = await invoke("read_runs");
+const before = [...marks.read, ...marks.while_running];
 const failedRun = (run) => run.finished !== null && run.state?.tone === "err";
 const pipelines = await invoke("pipelines");
 // The pipeline with the most failures among its recent runs, its newest failed run the one marked.
@@ -58,10 +63,17 @@ await c.send("Page.enable");
 await c.send("Runtime.enable");
 await viewport(c, size);
 
-/** A fresh load at `hash`, settled. */
+/**
+ * A fresh load at `hash`, settled. On the page already shown a navigation that changes only the hash loads nothing (a
+ * same-document move, no `loadEventFired`), so there the hash is set and the page reloaded.
+ */
 async function load(hash) {
   const loaded = c.once("Page.loadEventFired");
-  await c.send("Page.navigate", { url: `${app}${hash}` });
+  const same = await c.js(`location.href.split("#")[0] === new URL(${JSON.stringify(app)}).href.split("#")[0]`).catch(() => false);
+  if (same === true) {
+    await c.js(`(location.hash = ${JSON.stringify(hash)}, 1)`);
+    await c.send("Page.reload", {});
+  } else await c.send("Page.navigate", { url: `${app}${hash}` });
   await loaded;
   for (let i = 0; i < 300; i++) { if (await c.js("!!document.querySelector('.tf-nav')").catch(() => false)) break; await sleep(100); }
   await sleep(4000);
@@ -120,8 +132,10 @@ async function timed(cond, act, rate) {
 
 const ROW = `.tf-kept:not([hidden]) tr[data-run=${JSON.stringify(runId)}]`;
 const dot = `document.querySelector(${JSON.stringify(`${ROW} .tf-unread`)})`;
-const anyBad = `document.querySelector(".tf-kept:not([hidden]) .tf-pl-rows .tf-pi-nm.tf-bad")`;
+// A number in the rail's bubble columns or the top bar's bubble (#2573, #2568), and a dot on a run listed (#2572).
+const anyNumber = `document.querySelector(".tf-kept:not([hidden]) .tf-rail .tf-ub:not(.tf-ub-0), [data-testid=builds-bubble]")`;
 const anyDot = `document.querySelector(".tf-kept:not([hidden]) .tf-runtbl .tf-unread")`;
+const READ_ALL = ".tf-kept:not([hidden]) .tf-recentbar button[aria-label='Mark all as read']";
 const said = `[...document.querySelectorAll(".tf-toast, [role=status]")].some((t) => /^Marked \\d+ runs? as read/.test(t.textContent.trim()))`;
 
 const results = { app, size: size.name, at: new Date().toISOString(), rows: [] };
@@ -142,9 +156,15 @@ async function open() {
   for (let i = 0; i < 100 && !(await c.js(`!!${dot}`)); i++) await sleep(100);
   if (!(await c.js(`!!${dot}`))) throw new Error(`no unread dot on ${runId}`);
 }
+/** *All pipelines* with its runs and the rail's numbers drawn: the bar's *Mark all as read* has something to do. */
+async function openAll() {
+  await load("#/builds/recent");
+  for (let i = 0; i < 100 && !(await c.js(`!!${anyNumber} && !!document.querySelector(${JSON.stringify(READ_ALL)})`)); i++) await sleep(100);
+  if (!(await c.js(`!!${anyNumber}`))) throw new Error("no number in the rail at All pipelines");
+}
 /** One measure at `rate` under the watchdog (cdp.mjs): tried once more on a fresh page, then failed-to-run (over). */
-async function guarded(name, rate, fn) {
-  const ran = await runCase(c, { name, throttle: rate, prepare: open }, fn);
+async function guarded(name, rate, fn, prepare = open) {
+  const ran = await runCase(c, { name, throttle: rate, prepare }, fn);
   if (!ran.failedToRun) return;
   over++;
   results.rows.push({ name, rate, failedToRun: ran.failedToRun });
@@ -174,6 +194,7 @@ try {
     report("unmark-one", rate, back, CLICK[rate]);
   });
 
+  await openAll();
   for (const rate of throttles) await guarded("mark-all", rate, async () => {
     const all = [];
     const allSaid = [];
@@ -181,12 +202,12 @@ try {
     for (let i = 0; i < reps; i++) {
       await c.send("Emulation.setCPUThrottlingRate", { rate: 1 });
       await sleep(500);
-      if (!(await c.js(`!!${anyBad}`))) throw new Error("no pipeline asks before Mark all as read");
+      if (!(await c.js(`!!${anyNumber}`))) throw new Error("no number in the rail before Mark all as read");
       await c.send("Emulation.setCPUThrottlingRate", { rate });
       // Two arms on one press: the drawn marks, and the toast after the backend's write.
       await c.js(`(() => {
         window.__rrAll = null; window.__rrSaid = null;
-        const bad = () => !${anyBad} && !${anyDot};
+        const bad = () => !${anyNumber} && !${anyDot};
         const told = () => ${said};
         addEventListener("pointerdown", (e) => {
           const from = e.timeStamp;
@@ -195,7 +216,7 @@ try {
         }, { capture: true, once: true });
         return 1;
       })()`);
-      await click(".tf-kept:not([hidden]) .tf-pl-tools button[aria-label='Mark all as read']");
+      await click(READ_ALL);
       for (let k = 0; k < 200; k++) {
         if ((await c.js("window.__rrAll !== null && window.__rrSaid !== null")) === true) break;
         await sleep(50 * rate);
@@ -205,7 +226,7 @@ try {
       all.push(a);
       allSaid.push(s);
       await sleep(300 * rate);
-      const u = await timed(`!!${anyBad}`, () => click(".tf-toast button, [role=status] button", "Undo"), rate);
+      const u = await timed(`!!${anyNumber}`, () => click(".tf-toast button, [role=status] button", "Undo"), rate);
       if (u === null) throw new Error("Undo drew nothing");
       undo.push(u);
       await c.send("Emulation.setCPUThrottlingRate", { rate: 1 });
@@ -215,14 +236,15 @@ try {
     report("mark-all", rate, all, CLICK[rate]);
     report("mark-all-said", rate, allSaid, PAGE[rate]);
     report("undo-all", rate, undo, CLICK[rate]);
-  });
+  }, openAll);
 } finally {
   await c.send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => {});
   // The marks as found: everything unread again, then what was read before.
   try {
-    const now = await invoke("read_runs");
+    const found = await invoke("read_runs");
+    const now = [...found.read, ...found.while_running];
     if (now.length > 0) await invoke("mark_runs_unread", { runs: now });
-    if (before.length > 0) await invoke("mark_runs_read", { runs: before, pipelines: [] });
+    if (before.length > 0) await invoke("mark_runs_read", { scope: { everything: false, pipelines: [], runs: before } });
   } catch (e) {
     console.error(`could not put the marks back: ${e}`);
   }

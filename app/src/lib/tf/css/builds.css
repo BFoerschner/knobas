@@ -61,8 +61,11 @@
 .tf-runs .tf-run-acts { width: 20px; padding-left: 0; text-align: right; }
 .tf-durbar { vertical-align: middle; margin-right: 6px; }
 .tf-durbar rect { fill: var(--ink-2); opacity: .35; }
-.tf-progress { width: 70px; height: 4px; vertical-align: middle; appearance: none; border: 0; border-radius: 2px; background: var(--rule-2); }
-.tf-progress::-webkit-progress-bar { background: var(--rule-2); border-radius: 2px; }
+/* A run in flight (#2574): the track is its pipeline's usual time, on the scale its ended runs' bars stand on, and the
+   fill is how long it has run, in the info tone, past the track where it runs long. It moves a pixel at a time with the
+   clock, so it has no transition for reduced motion to take away. Ended, the fill is the plain bar at the same width. */
+.tf-durbar .tf-durbar-usual { fill: var(--info); opacity: .22; }
+.tf-durbar .tf-durbar-fill { fill: var(--info); opacity: 1; }
 .tf-chip.tf-jobchip-sm { background: var(--sheet-2); color: var(--ink); border: 1px solid var(--rule); }
 .tf-older { padding: 12px 0; display: flex; gap: 8px; align-items: center; }
 .tf-older[hidden] { display: none; }
@@ -83,6 +86,11 @@
    read or unread moves nothing on the row. The number keeps its weight: every run's number is bold already. */
 .tf-runs .tf-run-no { position: relative; padding-left: 18px; }
 .tf-runtbl .tf-unread { position: absolute; left: 7px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--err); }
+/* The dot is in the colour of the bubble that counts its run (#2572, ADR-0063); red is the dot's own. */
+.tf-runtbl .tf-unread.tf-u-blue { background: var(--info); }
+.tf-runtbl .tf-unread.tf-u-green { background: var(--ok); }
+.tf-runtbl .tf-unread.tf-u-yellow { background: var(--warn); }
+.tf-runtbl .tf-unread.tf-u-grey { background: var(--muted); }
 .tf-runs.tf-bsettings { padding-top: 16px; }
 .tf-bsettings > p { font-size: calc(var(--t-sm) * var(--fs)); margin: 0 0 8px; }
 .tf-bsettings > .tf-tbl + p { margin: 12px 0 0; }
@@ -177,12 +185,14 @@
 /* Hover and the selection start at the row's own indent, so the guides to its left stay drawn. */
 .tf-pl .tf-tr::after { content: ""; position: absolute; inset: 1px 0 1px calc(3px + var(--d, 0) * 14px); border-radius: 4px; z-index: -1; }
 .tf-pl .tf-tr:hover::after { background: var(--sheet-2); }
-/* An inset ink pill, as every rail's selected row; the glyph's tones are re-declared for the ink. */
-.tf-pi[aria-current="true"] {
+/* An inset ink pill, as every rail's selected row, a folder's too (#2570: the table's scope); the glyph's tones are
+   re-declared for the ink. */
+.tf-pi[aria-current="true"], .tf-tfold[aria-current="true"] {
   color: var(--on-sel-row);
   --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --muted: var(--on-ink-muted); --rule: var(--on-ink-muted);
 }
-.tf-pl .tf-pi[aria-current="true"]::after { background: var(--sel-row); }
+.tf-pl :is(.tf-pi, .tf-tfold)[aria-current="true"]::after { background: var(--sel-row); }
+.tf-tfold[aria-current="true"] .tf-fold-nm { color: inherit; }
 /* The ring follows the pill, inside it. */
 .tf-pl .tf-tr:focus-visible { outline: none; }
 :where(:root[data-focus-ring]) .tf-pl .tf-tr:focus-visible::after { outline: var(--focus-w) solid color-mix(in srgb, var(--focus-c) var(--focus-a), transparent); outline-offset: var(--focus-in); }
@@ -214,8 +224,8 @@
 .tf-pi-nm.tf-bad .tf-pi-pre, .tf-pi[aria-current="true"] .tf-pi-pre, .tf-pi[aria-current="true"] .tf-pi-nm.tf-bad { color: inherit; }
 /* *This job*'s reason has only the room the name leaves, so it gives way first. */
 .tf-pi-why { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
-/* The time (only where it says something, `railTime`), or a fold's counts, on the right edge. */
-.tf-pi-when, .tf-fold-at {
+/* The time (only where it says something, `railTime`), on the right edge before the bubble columns. */
+.tf-pi-when {
   flex: none; margin-left: auto; padding-left: 6px; display: inline-flex; gap: 4px; align-items: center;
   font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); font-variant-numeric: tabular-nums;
 }
@@ -223,13 +233,14 @@
 .tf-pi-when.tf-info { color: var(--info); }
 .tf-pi[aria-current="true"] :is(.tf-pi-why, .tf-pi-when) { color: inherit; opacity: .8; }
 /* A fold: the app's one fold chevron (chrome.css) set in the glyph column, its name a group label (600, the second
-   ink, design system, Heading steps), its counts right. */
+   ink, design system, Heading steps), how many pipelines it holds just after the name, its bubble columns right. */
 .tf-pl-fold > summary { list-style: none; }
 .tf-pl-fold > summary::-webkit-details-marker { display: none; }
 .tf-pl-fold > summary.tf-tfold::before { margin: 0 3px 1px 3px; }
 .tf-fold-nm { font-weight: 600; color: var(--ink-2); }
-.tf-fold-at .tf-count { font-size: calc(var(--t-2xs) * var(--fs)); }
-.tf-fold-n { min-width: 2ch; text-align: right; }
+.tf-fold-n { flex: none; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: var(--wt-ui, 400); font-variant-numeric: tabular-nums; }
+/* A fold's count, and *All pipelines*', on the pill. */
+:is(.tf-pi, .tf-tfold)[aria-current="true"] .tf-fold-n { color: inherit; opacity: .8; }
 /* The tools: the chips, and *Collapse all* / *Expand all* as the line's trailing group (`.tf-trail`). */
 .tf-pl-tools { display: flex; align-items: center; gap: var(--control-gap); }
 .tf-pl-pin { padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--rule-2); }
@@ -301,10 +312,10 @@
 @media (max-width: 1240px) { .tf-bv { grid-template-columns: var(--side-builds, 240px) minmax(0, 1fr); } }
 /* The run table sheds by its own width, not the window's: the duration drops its bar, then a column goes at a time. */
 /* The bar goes first, alone: that is the room a job's chip needs beside the longest branch. Trigger stays 170 px until 1000 (F-346, F-357).
-   A running run's progress bar goes with it: 70 px of bar and the word *running* ran over the start time in 70 px (builds at 6x, 2026-11-15). */
+   A running run's bar is the same bar and goes with it, leaving its clock (#2574). */
 @container (max-width: 1060px) {
   .tf-runs .tf-run-dur { width: 70px; }
-  .tf-durbar, .tf-runs .tf-run-dur .tf-progress { display: none; }
+  .tf-durbar { display: none; }
 }
 @container (max-width: 1000px) {
   .tf-runs .tf-run-no { width: 130px; }
@@ -312,7 +323,7 @@
   .tf-runs .tf-run-tests { width: 136px; }
   .tf-runs .tf-run-dur { width: 70px; }
   .tf-runs .tf-run-at { width: 170px; }
-  .tf-durbar, .tf-runs .tf-run-dur .tf-progress { display: none; }
+  .tf-durbar { display: none; }
 }
 /* Who started a run goes first: the branch is what you scan by, and keeps 190 px or more. */
 @container (max-width: 860px) { .tf-runs :is(col, td).tf-run-trig { display: none; } }
@@ -391,35 +402,106 @@
   .tf-rbv > .tf-rbrail { position: static; max-height: 45vh; }
 }
 
-/* ---------- Builds' *Recent* (2026-11-25, `docs/decisions/2026-11-25-recent-runs.md`) ---------- */
-/* *Pipelines / Recent* is the rail top's first line, on its own, so the rows under it keep their order; in *Recent* the
-   same switch heads the filter bar, where the rail stood. */
-.tf-pl-top > .tf-bview { align-self: flex-start; }
-.tf-bv.tf-bv-recent { grid-template-columns: minmax(0, 1fr); }
-/* One band, as a pipeline's runs bar is (`.tf-rbar.tf-rpickbar`'s shape): the switch leads, the filter bar holds the rest
-   with *Mark all as read* after its count. */
+/* ---------- Builds' run table at *All pipelines* and a folder (2026-11-25 *Recent*; one page since #2570) ---------- */
+/* *All pipelines* (#2570): the rail's first row, above its tools, which never narrow it; a row of the tree's own shape,
+   so its pill is the rail's. Its pipeline count holds its room unseen until the list is read. */
+.tf-pl-home { padding: 8px 16px 0 8px; }
+.tf-pl-home + .tf-pl-top { padding-top: 8px; }
+.tf-pl-root .tf-pi-nm { font-weight: 600; }
+.tf-pl-rooticon { flex: none; width: 12px; height: 12px; color: var(--ink-2); }
+.tf-pi[aria-current="true"] .tf-pl-rooticon { color: inherit; }
+.tf-pl-root .tf-fold-n.tf-unseen { visibility: hidden; }
+/* The bubble columns (#2573): five at every row's end, in the top bar's order (red, yellow, green, grey, blue), each in
+   its own place on every row, so a number that comes or goes moves nothing, a scan down one column reads one colour,
+   and the place says the colour to someone who can't tell red from green. Two figures' room each; a zero holds its
+   room unseen. The list keeps its scrollbar's 8 px whether it scrolls or not, by scrolling always as Tickets' views
+   list does (a kept gutter makes Chromium hit-test each wheel on the main thread, tf-css.test), and *All pipelines*
+   stands 16 px in on the right (the list's 8 and the bar's 8), so the columns line up down the rail. */
+.tf-bv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
+.tf-pl-ub { flex: none; display: inline-grid; grid-template-columns: repeat(5, calc(16px * var(--fs))); column-gap: 2px; margin-left: auto; }
+.tf-pl :is(.tf-pi-when, .tf-pi-why) + .tf-pl-ub { margin-left: 0; }
+.tf-ub {
+  height: 16px; border-radius: 4px; overflow: hidden; text-align: center; line-height: 16px;
+  font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.tf-ub.tf-ub-0, .tf-pl-ub.tf-unseen { visibility: hidden; }
+/* The tones are `.tf-count`'s (chrome.css): grey is the plain count. */
+.tf-ub-red { background: var(--err-bg); color: var(--err); }
+.tf-ub-yellow { background: var(--warn-bg); color: var(--warn); }
+.tf-ub-green { background: var(--ok-bg); color: var(--ok); }
+.tf-ub-grey { background: var(--rule); color: var(--ink-2); }
+.tf-ub-blue { background: var(--info-bg); color: var(--info); }
+/* On the selected row the tint is the pill's, so it goes; the tone stays, re-declared for the ink (design system, *A
+   status tag on the pill*). */
+.tf-pl [aria-current="true"] .tf-ub { background: color-mix(in srgb, currentColor 20%, transparent); }
+.tf-pl [aria-current="true"] .tf-ub-grey { color: inherit; }
+/* What a fold's pipelines share gives way before what tells them apart: the dim prefix, which the folder above already
+   says, is the first part of a name cut, so `IntegrationTests` survives where `Payout_Integ…` stood. */
+.tf-bv .tf-pi-nm { display: flex; }
+.tf-bv .tf-pi-pre { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tf-bv .tf-pi-rest { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* At the rail's narrow width, a window of 1240 px or less, a row's time gives way to the columns: the table beside it
+   says every time, and the row's title still has it. So does *All pipelines*' pipeline count, which would otherwise cut
+   the row's own name (76 px of words where 67 are left beside the five columns); its title says it. Stacked under
+   900 px the rail is the window's width again. */
+@media (min-width: 901px) and (max-width: 1240px) {
+  .tf-bv .tf-pi-when, .tf-bv .tf-pl-root .tf-fold-n { display: none; }
+  .tf-bv .tf-pi-when + .tf-pl-ub { margin-left: auto; }
+}
+/* The rail's rows held in their room while a run opened from a scope scrolls its pipeline into view (#2570). */
+.tf-pl-rows.tf-unseen { visibility: hidden; }
+/* One band, as a pipeline's runs bar is (`.tf-rbar.tf-rpickbar`'s shape): the filter bar, with *Mark all as read* after
+   its count. */
 .tf-recentbar {
   display: flex; align-items: center; gap: var(--control-gap); padding: 0 22px;
   background: var(--sheet); border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 5;
 }
-.tf-recentbar > .tf-seg { flex: none; }
-/* Room for four digits from the first frame: the most *Recent* holds is 2,000. */
-.tf-recent-count { display: inline-block; min-width: 4ch; text-align: center; box-sizing: content-box; }
-.tf-recent-count.tf-unseen, .tf-pl-rows.tf-unseen { visibility: hidden; }
 .tf-recentbar > .tf-fbar { position: static; border-bottom: 0; background: none; padding: 10px 0; flex: 1 1 auto; min-width: 0; }
-/* The run's state leads: the chip alone, the unread dot in its gutter. */
-.tf-runs.tf-recent .tf-run-no { width: 104px; }
-/* The pipeline's cell takes what the others leave, with the branch: the name in ink (never under 12 characters), the
-   number after it (never cut), then the folders, dim, cut at their start so the folder nearest the pipeline stays. */
-.tf-runs.tf-recent .tf-run-br { width: 22%; }
+/* The run's state leads: the chip alone, the bubble's dot in its gutter. */
+.tf-runs.tf-recent .tf-run-no { width: 96px; }
+/* Who ran (#2572, the mockup's *The run row*): the folders end at one line and the name starts at it, on every row, so
+   the names stand in one column and the folder that tells two *Build*s apart is the word beside the name. The line is
+   the grid's: its columns are fractions of a cell every row has at one width. The folders are cut at their start (`rtl`),
+   so the one nearest the name stays; they are a link to that folder. At a folder they are said from it down, so their
+   column narrows (`short`), or goes where no pipeline sits deeper (`none`). The folders clip (`overflow: clip`), never
+   hide: cut at their start, a hidden box is a scroll container whose words overflow to its left, and Chromium hit-tests
+   each wheel over it on the main thread (#2624, `style-cost.test.ts`). */
 .tf-run-pipe { white-space: nowrap; overflow: hidden; }
-.tf-run-pipein { display: flex; align-items: baseline; gap: 1ch; min-width: 0; }
-.tf-run-pname { flex: 0 1 auto; min-width: min(12ch, 100%); overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
-.tf-run-pno { flex: none; color: inherit; text-decoration: none; }
-.tf-run-place { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
-.tf-run-place > bdi { direction: ltr; unicode-bidi: isolate; }
-/* With a pipeline's cell to hold, the tests go before who started a run (Fable's ruling 4). */
-@container (max-width: 1000px) { .tf-runs.tf-recent .tf-run-no { width: 104px; } }
-@container (max-width: 960px) { .tf-runs.tf-recent :is(col, td).tf-run-tests { display: none; } }
-@container (max-width: 860px) { .tf-runs.tf-recent td.tf-run-trig { display: table-cell; } .tf-runs.tf-recent col.tf-run-trig { display: table-column; } }
-@container (max-width: 760px) { .tf-runs.tf-recent :is(col, td).tf-run-trig { display: none; } }
+.tf-run-id { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); column-gap: 7px; align-items: baseline; min-width: 0; }
+.tf-runs.tf-recent[data-paths="short"] .tf-run-id { grid-template-columns: minmax(0, .36fr) minmax(0, 1fr); }
+.tf-runs.tf-recent[data-paths="none"] .tf-run-id { grid-template-columns: minmax(0, 1fr); }
+.tf-runs.tf-recent[data-paths="none"] .tf-run-path { display: none; }
+.tf-run-path {
+  justify-self: end; max-width: 100%; overflow: clip; text-overflow: ellipsis; white-space: nowrap; direction: rtl;
+  font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); text-decoration: none;
+}
+.tf-run-path > bdi { direction: ltr; unicode-bidi: isolate; }
+.tf .tf-run-path:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+/* The name gives up its lead first, down to its ellipsis, and its last word only where that alone is wider than the
+   cell (`nameParts`); `pre` keeps a name's own space at the seam. The number after it is never cut. */
+.tf-run-who { display: flex; align-items: baseline; gap: 1ch; min-width: 0; }
+.tf-run-nm { display: flex; min-width: 0; white-space: pre; font-weight: 500; color: var(--ink); }
+.tf-run-nmh { flex: 0 1 auto; min-width: 2.4em; overflow: hidden; text-overflow: ellipsis; }
+.tf-run-nmt { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.tf-run-nmh + .tf-run-nmt { max-width: calc(100% - 2.4em); }
+.tf-run-pno { flex: none; color: var(--ink-2); text-decoration: none; font-variant-numeric: tabular-nums; }
+.tf .tf-run-pno:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+/* The table sheds by its own width, later than a pipeline's runs do, so the name's cell keeps about 300 px (#2572, the
+   mockup's *Narrow and wide*): the duration's bar goes under 1300, the tests under 1180, who started it under 1000. The
+   tests go before who started it (Fable's ruling 4). */
+.tf-runs.tf-recent .tf-run-br { width: 22%; }
+.tf-runs.tf-recent .tf-run-trig { width: 150px; }
+.tf-runs.tf-recent .tf-run-tests { width: 130px; }
+.tf-runs.tf-recent .tf-run-dur { width: 150px; }
+@container (max-width: 1299px) {
+  .tf-runs.tf-recent .tf-run-br { width: 180px; }
+  .tf-runs.tf-recent .tf-run-dur { width: 78px; }
+  .tf-runs.tf-recent .tf-durbar { display: none; }
+}
+@container (max-width: 1179px) { .tf-runs.tf-recent :is(col, td).tf-run-tests { display: none; } }
+@container (max-width: 999px) {
+  .tf-runs.tf-recent :is(col, td).tf-run-trig { display: none; }
+  .tf-runs.tf-recent .tf-run-br { width: 150px; }
+  /* The line stands where the folders have the smaller share, so at the narrow step they give way before the name. */
+  .tf-runs.tf-recent[data-paths="long"] .tf-run-id { grid-template-columns: minmax(0, .6fr) minmax(0, 1fr); }
+}

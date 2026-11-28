@@ -102,6 +102,7 @@ an SSH tunnel.
 | `frame-budget.sh` | what `just frame-budget` runs |
 | `open.mjs`, `open-probe.js` | how long a press takes to show a page's content, first visit to after a sync (below) |
 | `budget-open.json`, `open-budget.sh` | the opens' lines and what `just open-budget` runs (`--inner`, `--forge`: below) |
+| `open-cold.sh` | Recent's first open on a cold start, a fresh backend each round (`just open-cold`, *Opening a page*, below) |
 | `inner-items.json`, `slow-forge.mjs` | the inner pages' items per throttle, and the proxy that slows the forge (below) |
 | `extremes.mjs`, `extremes-items.json` | the extremes an `--extremes` run seeds, syncs, presses and removes (*The extremes*, below) |
 | `big-folders.mjs`, `folders.mjs` | the big folders an `--inner` run makes, presses and removes, and one folder's press broken down (*Big folders*, below) |
@@ -119,7 +120,7 @@ an SSH tunnel.
 | `first-paint.mjs` | The first window: cold loads of a built app with the cache off, at each throttle; the first contentful paint, the shell's first frame with its words, when every face it asked for has landed, whether the interface's face was in that first frame, and the layout shifts after the first paint (a face landing late shows there). `node testenv/perf/first-paint.mjs --app <url> --out <file.json> [--size WxH@s] [--throttle 1,4,6] [--runs 5]` (`docs/decisions/2026-11-20-the-faces-knobas-brings.md`) |
 | `theme-switch.mjs` | A theme switch and the first paint (ADR-0055): on the Tickets board, a repository's page and a pull request's files of the fixture, the time from a window slot changing (every property `themes.svelte.ts` writes for Dracula, in one task) to the end of the frame that draws it, beside the light and dark toggle on the same page; the layouts its colours cost to the end of their frame (none is the rule), and the diagrams' redraw it sets off, followed to its frames' loads (frames, layouts, ms; no layout where no diagram stands, no box moved and no shift where one does), the toggle's the same way, and the first draw in a new palette apart; then cold loads with Dracula kept, and the page colour of the first frame. The line: a slot change costs no more than the toggle plus 10 %, with the layout rules above (Fable's ruling of 2026-11-23). `node testenv/perf/theme-switch.mjs --app <url> --out <file.json> [--size WxH@s] [--throttle 1,4,6] [--runs 7] [--attach <port>]` (`--attach`: an already-open page such as knobas's WebView2 window, its size kept unless `--size` is given) (`docs/decisions/2026-11-21-a-theme-colours-the-whole-window.md`) |
 | `theme-picker.mjs` | The Theme editor's colour picker dragged (ADR-0055, the themes decisions' risk 9): on a copy of the theme the window draws, one row's `<input type="color">`, found by its swatch's name (`--swatch`, Page by default: the heaviest drag and the gated case, Fable's ruling of 2026-11-24; a name not found fails), gets an `input` event with a new value `--hz` times a second for `--seconds` (what the system's picker sends the page; the popup itself is out of a page's reach, and Björn's PC is never pressed by position), each timed to the end of the frame that paints it, and every frame's length from the first pick to the last pick's paint; then the drag's end as Chromium sends it (a `change` in a task of its own), timed to its paint. Lines: a pick and the end painted within the key line (100 / 100 / 200 ms at 1x / 4x / 6x), no drag frame over 34 ms at 4x. Every pick is queued at its own time from the start, as the picker's messages queue. `--profile` puts the first rate's drag under the CPU profiler and prints the functions with the most self time. `node testenv/perf/theme-picker.mjs --app <url> --out <file.json> [--throttle 1,4,6] [--hz 170] [--seconds 2] [--size WxH@s] [--attach <port>] [--profile] [--swatch Page]` |
-| `runs-read.mjs` | *Mark as read* on a failed run's row and back, and the rail's *Mark all as read* (drawn, then said by its toast after the backend's write) and its *Undo*, as real presses at each throttle against the windowless backend (`docs/decisions/2026-11-17-mark-builds-as-read.md`); the marks are put back as found |
+| `runs-read.mjs` | *Mark as read* on a failed run's row and back, and *All pipelines*' *Mark all as read*, the filter bar's (#2575: drawn when the rail and the top bar say no number and no listed run has a dot, then said by its toast after the backend's write) and its *Undo*, as real presses at each throttle against the windowless backend (`docs/decisions/2026-11-17-mark-builds-as-read.md`); the marks are put back as found |
 | `wk/` | WKWebView, which has no DevTools protocol: below |
 | `win/` | the guard and display helpers for a run on a person's Windows PC |
 
@@ -235,10 +236,37 @@ just open-budget --real 5411
 curl -X POST http://127.0.0.1:5411/quit
 ```
 
+Every place above reloads the page on a backend that has been up for minutes, which no start of the app does: its
+bring-up work (the fills, the picker's names, the sync engine's first runs) has long ended. `just open-cold --backend
+<release headless_ipc> --home <a copy of the saved home>` starts the backend afresh each round, loads the page the moment
+it answers and presses Recent as soon as the nav draws (`builds-recent-start`, at 1x unless `--throttle` says otherwise),
+so Recent's first read meets the start-up reads and whatever bring-up left running (#2569b).
+
+**A start with live sources syncing (`--live`, #2612).** The saved home syncs nothing by itself, so the place above
+never met a sync. `--live` adds two sources to the copy, `perf-gitea` (the seeded owner on the local Gitea) and
+`perf-teamcity` (the local TeamCity), from this checkout's `testenv/seed-state.json`, each at its adapter's shortest
+interval (60 s and 20 s), and waits for their first syncs before the rounds; their credentials go in the copy's
+`dev-secrets.json`, which a `test-util` backend reads as a debug build does. Each round's start then finds them due:
+the scheduler starts them 2 s after the backend comes up, and each round waits for them to end before it quits.
+`--after <s>` loads the page that long after the backend answers, so Recent's first read lands inside the runs.
+Each round prints Recent's first read as the backend saw it: when it arrived, its time there, how many of the app
+pool's five connections were idle as it arrived (the `--timings` line's `pool_idle`), and which runs were in flight.
+Bring the products up first (`just live-up teamcity` starts Gitea too; `just live-down teamcity` afterwards, which
+frees the JVM lock), and compare with the same rounds without `--live`:
+
+```sh
+cp -cR <saved home> "$TMPDIR/home-live"        # the secrets may stay: the saved sources never come due
+just open-cold --backend <release headless_ipc> --home "$TMPDIR/home-live" --live --after 2.5 --rounds 8
+just open-cold --backend <release headless_ipc> --home <another copy> --after 2.5 --rounds 8      # the idle start
+```
+
+The local products sync in moments (TeamCity about 0.1 s, the Gitea owner about 2 s when due), far less than a
+person's sources at Björn's scale. The first measurement with it (2026-11-28) is on #2612.
+
 `--timings` makes the windowless backend append one line a command (its name, its arguments, when it arrived and
 left, the backend's time on it, the answer's bytes), which splits an open into what the backend spent and what the
-page did. The places are the saved scale database's (`SCLENG`, a TeamCity pipeline); there is no fixture run. Two
-things differ from the app: a headless Chrome sends at most six requests to the backend at once, where Tauri's IPC
+page did, and how many of the app pool's connections were idle as the command arrived. The places are the saved
+scale database's (`SCLENG`, a TeamCity pipeline); there is no fixture run. Two things differ from the app: a headless Chrome sends at most six requests to the backend at once, where Tauri's IPC
 has no such limit, and the backend is the example's mock runtime, whose answers are the app's.
 
 A box held unseen in its room (`visibility: hidden`: a detail page's header and tabs waiting for their reads, Backup's

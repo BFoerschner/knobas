@@ -1257,7 +1257,8 @@ const CASES: Case[] = [
             listen: () => Promise.resolve(() => {}),
           }),
           badges: createBadges({
-            failingBuilds: () => deferred(0),
+            readBuilds: () => deferred(undefined),
+            builds: () => null,
             monitorsDown: () => deferred(0),
             listen: (event, handler) => mockedListen(event, handler),
           }),
@@ -1353,7 +1354,7 @@ const CASES: Case[] = [
                   pinned: false,
                   web_url: null,
                   recent: [],
-                  unread: [],
+                  commits: [],
                 },
               ]),
             runs: () => deferred([]),
@@ -1383,7 +1384,6 @@ const CASES: Case[] = [
             pinned: false,
             web_url: null,
             recent: [],
-            unread: [],
           },
           rest: ["teamcity:buildType:A"],
           job: "PAY-231",
@@ -1413,7 +1413,6 @@ const CASES: Case[] = [
             pinned: false,
             web_url: null,
             recent: [],
-            unread: [],
           },
           rest: ["teamcity:buildType:A", "teamcity:build:1"],
           job: "PAY-231",
@@ -1510,7 +1509,7 @@ const CASES: Case[] = [
           ready: true,
           job: "PAY-231",
           crumbs: createRawSnippet(() => ({ render: () => "<nav></nav>" })),
-          switcher: createRawSnippet(() => ({ render: () => "<div></div>" })),
+          title: "All pipelines",
           ports: {
             recent: () => deferred({ runs: [], pipelines: [], next: null }),
             jobBranches: () => deferred([]),
@@ -4370,6 +4369,23 @@ test("the tracker sees what is left behind, and stops seeing it when it is clean
   // ...and the globals are the ones it found. A tracker left installed would
   // count the next test file's timers as this one's.
   expect(globalThis.setTimeout).toBe(before);
+});
+
+test("a frame asked for and never drawn is left behind, one called off is not, and jsdom's own frame clock is not counted (#2569b)", async () => {
+  const track = trackResidue();
+  try {
+    const kept = requestAnimationFrame(() => {});
+    const dropped = requestAnimationFrame(() => {});
+    cancelAnimationFrame(dropped);
+    expect(track.residue().timers).toEqual(["requestAnimationFrame"]);
+    cancelAnimationFrame(kept);
+    expect(track.residue().timers).toEqual([]);
+    // Drawn, it is gone too.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(track.residue().timers).toEqual([]);
+  } finally {
+    track.stop();
+  }
 });
 
 /**

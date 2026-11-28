@@ -154,3 +154,38 @@ test("restore puts a moved row back where it stood, with nothing else changed; a
   const fresh = hold.place(read, "y");
   expect(fresh.rows.map((r) => hold.tagOf(r))).toEqual(["todo", "todo", "doing"]);
 });
+
+test("settle: the waiting rows take their place where they sort and the rows that left go, while the drawn rows keep their order (#2574)", () => {
+  const hold = new HeldOrder<Row>((r) => r.id);
+  hold.place([row("a"), row("b"), row("c"), row("gone")], "x");
+  // b now sorts first (a queued run that started) and gone left: still drawn as they were, new waiting above.
+  const read = [row("new"), row("b"), row("a"), row("c")];
+  const before = hold.place(read, "x");
+  expect(ids(before.rows)).toEqual(["a", "b", "c", "gone"]);
+  expect(before).toMatchObject({ waiting: 1, left: 1 });
+  hold.settle();
+  const after = hold.place(read, "x");
+  expect(ids(after.rows)).toEqual(["new", "a", "b", "c"]);
+  expect(after).toMatchObject({ waiting: 0, left: 0 });
+  // Settled once: a later read keeps that order as any drawn order is kept.
+  expect(ids(hold.place([row("b"), row("new"), row("a"), row("c")], "x").rows)).toEqual(["new", "a", "b", "c"]);
+});
+
+test("settle is for the list as it is: a new basis or a release before the next read drops it, and it lets in no later row (#2574)", () => {
+  const hold = new HeldOrder<Row>((r) => r.id);
+  hold.place([row("a"), row("b")], "x");
+  hold.settle();
+  // The person changed the filter before the next read: that sorts, and the settle is spent with it.
+  hold.place([row("a"), row("b")], "y");
+  expect(hold.place([row("new"), row("a"), row("b")], "y")).toMatchObject({ waiting: 1 });
+  hold.settle();
+  hold.release();
+  hold.place([row("a"), row("b")], "y");
+  expect(hold.place([row("new2"), row("a"), row("b")], "y")).toMatchObject({ waiting: 1 });
+  // A row a settle let in at the end, which leaves and comes back while the pointer rests, waits like any other.
+  hold.settle();
+  hold.place([row("a"), row("b"), row("c")], "y");
+  hold.settle();
+  hold.place([row("a"), row("b")], "y");
+  expect(hold.place([row("c"), row("a"), row("b")], "y")).toMatchObject({ waiting: 1 });
+});

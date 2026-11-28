@@ -24,7 +24,9 @@
  *   the timer's heartbeat drops only the time reads ({@link TIME_READS}), the
  *   merge follower (`follow_merges`, asked every few seconds) drops
  *   everything only when it moved a ticket, and a ticket page's promotion
- *   (`promote_context`, asked on every open) only when it made the context.
+ *   (`promote_context`, asked on every open) only when it made the context,
+ *   and a run's open (`mark_run_opened`) only the reads of the marks
+ *   ({@link MARK_READS}), when it wrote one.
  *
  * So a kept answer is what the backend would answer now, as a kept page's
  * drawing is: the kept pages hold what they drew until a run that changed
@@ -70,6 +72,7 @@ export const READS: ReadonlySet<string> = new Set([
   "asset_tree",
   "depends_on_this",
   "pipelines",
+  "rail_pipelines",
   "pipeline_runs",
   "recent_runs",
   "repo_pipelines",
@@ -138,10 +141,21 @@ export const QUIET: ReadonlySet<string> = new Set([
   // The pane's files of one repository (D11): a read of the index, which no kept answer reads.
   "search_files",
   "refused_writes",
+  // The runs' counts by bubble and the instant they count green from (#2568): read fresh on every run's move, so never
+  // kept, and the instant is read by nothing kept. Unknown here, every top bar refresh, every entry to Builds and every
+  // leave dropped every kept answer, and a return to Builds read its pipelines again (the open budget's `builds late`).
+  "run_counts",
+  "builds_in_front",
+  "move_seen",
+  "put_back_seen",
   // A refresh of one item (the TeamCity run fix, 2026-11-25): what it moved drops answers by its own event
   // (`item:refreshed`), and one that moved nothing tells nothing. Unknown here, each page's refresh of its runs in
   // flight dropped every kept answer at the call.
   "refresh_entity",
+  // A source asked for a run (#2569b): the ask writes nothing a read answers. The run's start drops the status reads and
+  // its end what it changed (`sync:state`). Unknown here, Recent's first draw, which asks every idle CI source at start,
+  // dropped every kept answer and every start-up read on its way.
+  "sync_now",
   // What knobas looks at again after a branch moved (#2585): a read of memory, never of the mirror.
   "looking_again",
   "notification_kinds",
@@ -242,6 +256,7 @@ export const VISIT_BLIND: ReadonlySet<string> = new Set([
   "code_facts",
   "entity_briefs",
   "pipelines",
+  "rail_pipelines",
   "pipeline_runs",
   "recent_runs",
   "repo_pipelines",
@@ -264,6 +279,13 @@ export const VISIT_BLIND: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The reads a run's mark moves (`knobas.run_read`, ADR-0063): the Inbox, whose *failed build* line a mark reads. What a
+ * run's open drops, and nothing else. The Builds list (`pipelines`, `rail_pipelines`) names no read state since #2630,
+ * so an open keeps it.
+ */
+export const MARK_READS: ReadonlySet<string> = new Set(["inbox_items", "inbox_count", "inbox_shelves"]);
+
+/**
  * The sources' own status, which a page draws a line from above what it lists (a source whose last sync failed):
  * kept like the mirror's answers, so the line is there in the first frame, and dropped by every event that moves it,
  * a run's start or end (`sync:state`) and a credential's health (`source:health`), whatever the run changed.
@@ -280,6 +302,7 @@ const SCOPE: Readonly<Record<string, readonly string[]>> = {
   docs_nodes: ["wiki"],
   docs_page: ["wiki"],
   pipelines: ["ci"],
+  rail_pipelines: ["ci"],
   pipeline_runs: ["ci"],
   recent_runs: ["ci"],
   // A repository's pipelines are the runs of its commits: a run or a new commit changes them.
@@ -326,7 +349,7 @@ const STORE_KEY = "knobas.answer-cache.recent";
  */
 const SEED: readonly { cmd: string; args: unknown }[] = [
   { cmd: "docs_outline", args: {} },
-  { cmd: "pipelines", args: {} },
+  { cmd: "rail_pipelines", args: {} },
   { cmd: "monitor_roster", args: {} },
   { cmd: "open_alerts", args: {} },
   { cmd: "ticket_views", args: {} },
@@ -525,6 +548,14 @@ function ask(cmd: string, args: unknown, options: unknown, warmed: boolean): Pro
       });
     }
     if (cmd === "promote_context") return promoted(args, inner(cmd, args, options));
+    if (cmd === "mark_run_opened") {
+      // A run's page shown (ADR-0063): it marks the run opened, which moves only what reads the marks, and only when it
+      // wrote one. Unknown here, every first open of a run dropped every kept answer (the #2566 whole-branch review).
+      return inner(cmd, args, options).then((wrote) => {
+        if (wrote !== false) drop((entry) => !MARK_READS.has(entry.cmd));
+        return wrote;
+      });
+    }
     if (cmd === "visit_entity") drop((entry) => VISIT_BLIND.has(entry.cmd));
     else if (cmd === "timer_heartbeat") drop((entry) => !TIME_READS.has(entry.cmd));
     else if (!QUIET.has(cmd) && !cmd.startsWith("plugin:")) drop();
