@@ -291,6 +291,27 @@ test("Mark all as read at All pipelines takes every count to zero at once, and U
   expect(putBackSeen).toHaveBeenCalledWith(moved);
 });
 
+test("Undo of Mark all as read puts the numbers back at once, before its writes answer, and the read after says the rest (#2575)", async () => {
+  const before = countsOf({ [TESTS]: { green: 2, red: 1 }, [LINT]: { blue: 1 } });
+  let held = before;
+  const moved: SeenMove = { to: "2026-11-28T12:00:00Z", everything: true, at: "2026-11-28T08:00:00Z", pipelines: [] };
+  let unmarked: () => void = () => {};
+  const runs = store({
+    counts: vi.fn(async () => held),
+    mark: vi.fn(async () => ((held = countsOf({})), reading(["teamcity:build:9"]))),
+    moveSeen: vi.fn(async () => moved),
+    unmark: vi.fn((ids: string[]) => new Promise<string[]>((resolve) => (unmarked = () => ((held = before), resolve(ids))))),
+  });
+  await runs.readCounts();
+  await runs.markAll({ runs: [], pipelines: [], everything: true });
+  await vi.waitFor(() => expect(runs.counts?.total).toEqual(noCounts()));
+  toasts.items.at(-1)?.action?.run();
+  expect(runs.counts?.total, "at once").toEqual(before.total);
+  expect(runs.countsOf(TESTS)).toEqual({ ...noCounts(), green: 2, red: 1 });
+  unmarked();
+  await vi.waitFor(() => expect(runs.counts?.total).toEqual(before.total));
+});
+
 test("a folder's Mark all as read clears its pipelines' counts and no other's", async () => {
   const runs = store({ counts: vi.fn(async () => countsOf({ [TESTS]: { green: 2 }, [LINT]: { red: 1 } })) });
   await runs.readCounts();

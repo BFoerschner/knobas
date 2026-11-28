@@ -63,10 +63,17 @@ await c.send("Page.enable");
 await c.send("Runtime.enable");
 await viewport(c, size);
 
-/** A fresh load at `hash`, settled. */
+/**
+ * A fresh load at `hash`, settled. On the page already shown a navigation that changes only the hash loads nothing (a
+ * same-document move, no `loadEventFired`), so there the hash is set and the page reloaded.
+ */
 async function load(hash) {
   const loaded = c.once("Page.loadEventFired");
-  await c.send("Page.navigate", { url: `${app}${hash}` });
+  const same = await c.js(`location.href.split("#")[0] === new URL(${JSON.stringify(app)}).href.split("#")[0]`).catch(() => false);
+  if (same === true) {
+    await c.js(`(location.hash = ${JSON.stringify(hash)}, 1)`);
+    await c.send("Page.reload", {});
+  } else await c.send("Page.navigate", { url: `${app}${hash}` });
   await loaded;
   for (let i = 0; i < 300; i++) { if (await c.js("!!document.querySelector('.tf-nav')").catch(() => false)) break; await sleep(100); }
   await sleep(4000);

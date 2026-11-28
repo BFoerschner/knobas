@@ -435,6 +435,7 @@ export class RunsRead {
     const cleared = !reached ? 0 : everything ? seenCount(this.#counts?.total ?? noCounts()) : seenCount(this.countsOf(...new Set(scope.pipelines)));
     this.#with(drawn);
     const countsBefore = this.#counts;
+    const freshBefore = this.#fresh;
     if (reached) this.#cleared(everything ? null : scope.pipelines);
     const asked: MarkScope = { everything, pipelines: everything ? [] : [...scope.pipelines], runs: [...drawn] };
     let wrote: RunMarks;
@@ -458,12 +459,19 @@ export class RunsRead {
     const ids = idsOf(wrote);
     const marked = ids.length + (moved === null ? 0 : cleared);
     if (marked === 0) push({ text: "No unread runs", subject: "runs-read" });
-    else undoable(`Marked ${counted(marked, "run", "runs")} as read`, () => void this.#undoAll(ids, moved));
+    else undoable(`Marked ${counted(marked, "run", "runs")} as read`, () => void this.#undoAll(ids, moved, countsBefore, freshBefore));
     return ids;
   }
 
-  /** *Undo* of {@link RunsRead.markAll}: its rows go, and the instant it moved goes back. */
-  async #undoAll(ids: readonly string[], moved: SeenMove | null): Promise<void> {
+  /**
+   * *Undo* of {@link RunsRead.markAll}: its rows go, and the instant it moved goes back. The numbers the press took are
+   * drawn back at once (#2575), as the press drew them gone; the read after the writes says what changed since.
+   */
+  async #undoAll(ids: readonly string[], moved: SeenMove | null, counts: RunCounts | null, fresh: ReadonlySet<string>): Promise<void> {
+    if (counts !== null && this.#counts !== null) {
+      this.#counts = counts;
+      this.#fresh = fresh;
+    }
     const rows = ids.length > 0 ? this.markUnread(ids) : Promise.resolve();
     const seen = moved === null ? Promise.resolve(false) : this.ports.putBackSeen(moved).catch(() => false);
     await Promise.all([rows, seen]);
