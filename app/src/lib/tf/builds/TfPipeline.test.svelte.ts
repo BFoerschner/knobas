@@ -1617,18 +1617,39 @@ test("m on a failed run's row marks it read and again unread; on a passed run or
   expect(calls.unmark).toHaveLength(1);
 });
 
-test("the header's Mark all as read turns the drawn failures at once and asks the backend for the pipeline's history", async () => {
+/** The Runs tab's bar's *Mark all as read* (#2575), the only one on the page. */
+const readAll = () => target.querySelector<HTMLButtonElement>(".tf-runbar button[aria-label='Mark all as read']");
+
+test("the Runs tab's bar ends in the one Mark all as read: the drawn failures at once, the pipeline's history by the backend (#2575)", async () => {
   const calls = fakeMarks();
   await runsRead.load();
   draw();
   await settle();
-  button("Mark all as read")!.click();
+  expect(target.querySelectorAll("button[aria-label='Mark all as read']"), "one on the page").toHaveLength(1);
+  expect(button("Mark all as read"), "none in the header").toBeUndefined();
+  expect(readAll()?.title).toBe("Mark all as read: every unread run of this pipeline");
+  expect(readAll()?.parentElement?.lastElementChild, "the bar's last control").toBe(readAll());
+  readAll()!.click();
   flushSync();
   expect(dotOf(1187)).toBeNull();
   expect(dotOf(1185)).toBeNull();
   await settle();
   expect(calls.mark).toEqual([[["teamcity:build:1187", "teamcity:build:1185"], [PIPELINE.entity_id]]]);
   expect(toasts.items.some((t) => t.text === "Marked 3 runs as read" && t.action?.label === "Undo")).toBe(true);
+});
+
+test("the Runs tab's Mark all as read with a filter on marks the runs listed, and its tip counts them (#2575)", async () => {
+  const calls = fakeMarks(["teamcity:build:1185"]);
+  await runsRead.load();
+  draw();
+  await settle();
+  button("Failed")!.click();
+  await settle();
+  expect(readAll()?.title).toBe("Mark all as read: the 1 unread run listed");
+  readAll()!.click();
+  await settle();
+  expect(calls.mark).toEqual([[["teamcity:build:1187"], []]]);
+  expect(readAll()?.title).toBe("Mark all as read: the 0 unread runs listed");
 });
 
 test("a new failure a read brings is unread, beside a read one", async () => {
@@ -1671,7 +1692,7 @@ test("a run in flight moves on as its refreshes land, with no run of the source"
   expect(drawn.reads).toBe(reads + 1);
   expect(runLabels()[0]).toBe("#1188 Running");
   expect(dotOf(1188)?.className, "running and not opened: the blue bubble's dot (#2572)").toContain("tf-u-blue");
-  expect(dotOf(1188)?.textContent).toBe("Running, not opened yet.");
+  expect(dotOf(1188)?.textContent).toBe("Running, not opened yet. M marks it read.");
   // A refresh of a run this page does not draw, or one that failed, reads nothing.
   await events.refreshed("teamcity:build:9999", null);
   expect(drawn.reads).toBe(reads + 1);

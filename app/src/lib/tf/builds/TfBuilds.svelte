@@ -88,7 +88,7 @@
   import { sideWidth } from "../side-width.svelte";
   import TfScope from "../filter/TfScope.svelte";
   import TfNothingHere from "../TfNothingHere.svelte";
-  import { menuThing } from "../context/thing";
+  import { menuThing, type RailUnread } from "../context/thing";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
   import { afterLayout } from "../../shell/after-layout";
@@ -505,14 +505,12 @@
   }
 
   /**
-   * *Mark all as read* (ux18): every failed run of the pipelines the rail lists now, its filter applied, so unfiltered
-   * every pipeline. The unread runs drawn turn at once; the backend marks the rest of each pipeline's history.
+   * What a rail row's right-click *Mark N runs as read* says and draws (#2527, #2543, #2575): N the red and blue of
+   * `pipelines` over their whole history (the counts, `null`-safe), and their unread failures, drawn read at once.
    */
-  function markAllRead() {
-    void runsRead.markAll({
-      runs: unreadRunsOf(kept, read),
-      pipelines: kept.map((p) => p.entity_id),
-    });
+  function railUnread(pipelines: readonly PipelineRow[]): RailUnread {
+    const counts = runsRead.countsOf(...pipelines.map((p) => p.entity_id));
+    return { count: counts.red + counts.blue, runs: unreadRunsOf(pipelines, read) };
   }
   /** Whether anything narrows the list, which opens every fold. */
   const narrowed = $derived(chips.length > 0 || scope === "job");
@@ -806,7 +804,7 @@
     class={`tf-tr tf-pi ${indent(depth)}`}
     href={pipelineHash(pipeline.entity_id)}
     aria-current={pipeline.entity_id === selected?.entity_id}
-    {@attach menuThing(() => ({ kind: "pipeline", id: pipeline.entity_id, hash: pipelineHash(pipeline.entity_id), unread: unreadRunsOf([pipeline], read) }))}
+    {@attach menuThing(() => ({ kind: "pipeline", id: pipeline.entity_id, hash: pipelineHash(pipeline.entity_id), unread: railUnread([pipeline]) }))}
     title={`${[...groupsOf(pipeline), pipeline.name].join(" › ")}\n${railTitle(drawn, undefined, read)}`}
     {@attach win.row(key)}
   >
@@ -835,7 +833,7 @@
       }}
       {@attach menuThing(() => {
         const under = foldPipelines(f);
-        return { kind: "pipeline-folder", name: f.name, unread: unreadRunsOf(under, read), pipelines: under.map((p) => p.entity_id) };
+        return { kind: "pipeline-folder", name: f.name, unread: railUnread(under), pipelines: under.map((p) => p.entity_id) };
       })}
       ><span class="tf-fold-nm">{f.name}</span><span class="tf-fold-n">{f.count}<span class="tf-sr">{f.count === 1 ? " pipeline" : " pipelines"}</span></span
       >{@render bubbles(foldCounts.get(f.key) ?? null)}</summary
@@ -889,16 +887,6 @@
         <div class="tf-trail">
           {#if rows.some((row) => row.kind === "fold")}
             <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => setAllFolds(!anyOpen)}>{anyOpen ? "Collapse all" : "Expand all"}</button>
-          {/if}
-          {#if kept.length > 0}
-            <!-- ux18: what the rail lists now, its filter applied. An icon at the rail's width, so the tools stay one line
-                 and no row moves; its words are its name and its tip. -->
-            {@const said = narrowed ? "Mark all as read: every failed run of the pipelines listed" : "Mark all as read: every failed run of every pipeline"}
-            <button type="button" class="tf-iconbtn tf-sm tf-readall" aria-label="Mark all as read" title={said} onclick={markAllRead}
-              ><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-                ><path d="M1.5 8.5l3 3 6-7M7.5 11.5l1 0.5 6-7.5" /></svg
-              ></button
-            >
           {/if}
         </div>
       </div>

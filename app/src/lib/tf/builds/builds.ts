@@ -111,15 +111,18 @@ export function runBubble(run: Pick<RunRow, "started" | "finished" | "state">): 
   return run.started !== null ? "blue" : null;
 }
 
-/** Whose runs Builds' table lists (#2570), as its *Mark all as read* reads it: every pipeline, a folder's, or one pipeline. */
+/**
+ * Whose runs Builds' table lists (#2570), as its *Mark all as read* reads it: every pipeline, a folder's (`null` while
+ * they are still read), or one pipeline.
+ */
 export type ReadAllScope =
   | { kind: "all" }
-  | { kind: "folder"; name: string; pipelines: readonly string[] }
+  | { kind: "folder"; name: string; pipelines: readonly string[] | null }
   | { kind: "pipeline"; id: string };
 
-/** What the bar's *Mark all as read* sends (`runsRead.markAll`) and the tip that says so. */
+/** What the bar's *Mark all as read* sends (`runsRead.markAll`), `null` while it can't act, and the tip that says so. */
 export interface ReadAll {
-  mark: { everything: boolean; pipelines: string[]; runs: string[] };
+  mark: { everything: boolean; pipelines: string[]; runs: string[] } | null;
   said: string;
 }
 
@@ -128,16 +131,19 @@ export interface ReadAll {
  * each by id (a green one too: its own mark reads it). Without one, the scope: everything at *All pipelines*, which needs
  * no list from the page, or the folder's or the pipeline's pipelines, their listed red and blue drawn read at once. The
  * green, yellow and grey of a scope go by moving its instant, so they are not named (named, they would count twice).
+ * A folder whose pipelines are not known yet can't act: it never falls back to every pipeline.
  */
 export function readAllOf(scope: ReadAllScope, narrowed: boolean, listed: readonly { id: string; bubble: Bubble | null }[]): ReadAll {
+  // A folder whose pipelines are still read lists nothing yet, and is never every pipeline (#2575, the review's must-fix 1).
+  if (scope.kind === "folder" && scope.pipelines === null) return { mark: null, said: `Mark all as read: the pipelines in ${scope.name} are still being read` };
   if (narrowed) {
     const runs = listed.filter((one) => one.bubble !== null).map((one) => one.id);
     return { mark: { everything: false, pipelines: [], runs }, said: `Mark all as read: the ${counted(runs.length, "unread run", "unread runs")} listed` };
   }
-  if (scope.kind === "all") return { mark: { everything: true, pipelines: [], runs: [] }, said: "Mark all as read: every unread run of every pipeline" };
   const runs = listed.filter((one) => one.bubble === "red" || one.bubble === "blue").map((one) => one.id);
+  if (scope.kind === "all") return { mark: { everything: true, pipelines: [], runs }, said: "Mark all as read: every unread run of every pipeline" };
   return scope.kind === "folder"
-    ? { mark: { everything: false, pipelines: [...scope.pipelines], runs }, said: `Mark all as read: every unread run of the pipelines in ${scope.name}` }
+    ? { mark: { everything: false, pipelines: [...(scope.pipelines ?? [])], runs }, said: `Mark all as read: every unread run of the pipelines in ${scope.name}` }
     : { mark: { everything: false, pipelines: [scope.id], runs }, said: "Mark all as read: every unread run of this pipeline" };
 }
 

@@ -485,11 +485,11 @@
   $effect(() => runsRead.hold("recent", (held ?? []).filter((one) => failedRun(one.run)).map((one) => one.run.entity_id)));
   const narrowed = $derived(filter.text.trim() !== "" || asked.mine || asked.branches !== null || asked.results.length > 0 || asked.sources.length > 0);
   /**
-   * Whose runs are listed (#2570), for the bar's *Mark all as read* (#2575): every one, or a folder's pipelines, none
-   * while they are still read, so a press then marks no other pipeline.
+   * Whose runs are listed (#2570), for the bar's *Mark all as read* (#2575): every one, or a folder's pipelines,
+   * `null` while they are still read, when the control can't act.
    */
   const readScope = $derived<ReadAllScope>(
-    scoped !== null && scoped.length === 0 ? { kind: "all" } : { kind: "folder", name: title, pipelines: scoped ?? [] },
+    scoped !== null && scoped.length === 0 ? { kind: "all" } : { kind: "folder", name: title, pipelines: scoped },
   );
   const listedRuns = $derived(placed.rows.map((one) => one.run));
 

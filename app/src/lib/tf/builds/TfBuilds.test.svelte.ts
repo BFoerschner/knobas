@@ -13,7 +13,6 @@ import { sessionFilter, sessionValue } from "../filter/filter-state.svelte";
 import TfBuilds, { type BuildsPorts } from "./TfBuilds.svelte";
 import { runsRead } from "./runs-read.svelte";
 import { thingAt } from "../context/thing";
-import { toasts } from "../../shell/toasts.svelte";
 import { echoEvents } from "../echo-events.fixture";
 import { echoWrite, forgetEchoes } from "../queued.svelte";
 import { QUEUED_RUN } from "./pipeline";
@@ -883,19 +882,12 @@ test("a failing pipeline's name is err while its latest failure is unread; read,
   expect(tests().title).toContain("Failed");
 });
 
-test("the rail's Mark all as read acts on the pipelines it lists: their unread failures drawn, every one asked of the backend", async () => {
-  const asked = marks([]);
+test("the rail's tools carry no Mark all as read: the bar's is the one (#2575)", async () => {
+  marks([]);
   draw(["teamcity:buildType:Payout_Lint"]);
   await settle();
-  const press = target.querySelector<HTMLButtonElement>(".tf-pl-tools button[aria-label='Mark all as read']")!;
-  press.click();
-  flushSync();
-  expect(nameOf("Payout_IntegrationTests").querySelector(".tf-pi-nm")!.classList.contains("tf-bad")).toBe(false);
-  await settle();
-  const [runs, pipelines] = asked[0]!;
-  expect(runs).toEqual(["teamcity:build:1187", "teamcity:build:1185", "teamcity:build:1183", "teamcity:build:1181", "teamcity:build:1179", "teamcity:build:1177", "teamcity:build:1175"]);
-  expect(pipelines).toEqual(LIST.map((p) => p.entity_id));
-  expect(toasts.items.some((t) => t.text === "Marked 7 runs as read")).toBe(true);
+  expect(target.querySelector(".tf-pl-tools")).not.toBeNull();
+  expect(target.querySelector(".tf-rail button[aria-label='Mark all as read']")).toBeNull();
 });
 
 // -- a run started here, and one in flight, move on the rail (the TeamCity run fix, 2026-11-25) --
@@ -980,7 +972,7 @@ test("a run in flight under a newer one still moves its row: its end reads the r
   // Its failure is no longer the latest, yet the right-click counts it before the list is read again.
   [...target.querySelectorAll<HTMLButtonElement>(".tf-fchips button")].find((b) => b.textContent === "Running")!.click();
   flushSync();
-  expect(thingAt(lint().querySelector(".tf-pi-nm"))?.thing).toMatchObject({ kind: "pipeline", unread: ["teamcity:build:900"] });
+  expect(thingAt(lint().querySelector(".tf-pi-nm"))?.thing).toMatchObject({ kind: "pipeline", unread: { runs: ["teamcity:build:900"] } });
   forgetEchoes();
 });
 
@@ -1264,7 +1256,7 @@ test("Alt+click on a Builds folder recursively expands and collapses every neste
 
 // -- Right-click on the rail: Mark N runs as read (#2527, #2543) --------------
 
-test("a right-click on a rail pipeline or folder carries its unread failed runs over the whole history, read as the menu opens (#2543)", async () => {
+test("a right-click on a rail pipeline or folder carries its red and blue as N and its unread failures over the whole history, read as the menu opens (#2575)", async () => {
   marks(["teamcity:build:5", "teamcity:build:40"]);
   const nested: RailPipeline[] = [
     {
@@ -1281,6 +1273,8 @@ test("a right-click on a rail pipeline or folder carries its unread failed runs 
     { ...pipeline("c", "Edge", [run("teamcity:build:3", "ok")]), path: ["Core", "Edge"] },
   ];
   draw([], "builds", [], { pipelines: () => Promise.resolve(nested) });
+  // N is the counts' red and blue (#2575): Api two failures and a run running, Worker one of each; green says nothing.
+  await counted({ a: { red: 2, blue: 1, green: 4 }, b: { red: 1, blue: 1 } });
   await settle();
   const fold = (name: string) =>
     [...target.querySelectorAll<HTMLElement>(".tf-pl-rows summary.tf-tfold")].find((s) => s.querySelector(".tf-fold-nm")?.textContent === name)!;
@@ -1289,24 +1283,40 @@ test("a right-click on a rail pipeline or folder carries its unread failed runs 
     kind: "pipeline",
     id: "teamcity:buildType:a",
     hash: "#/builds/teamcity%3AbuildType%3Aa",
-    unread: ["teamcity:build:1", "teamcity:build:41"],
+    unread: { count: 3, runs: ["teamcity:build:1", "teamcity:build:41"] },
   });
   expect(thingAt(fold("Core").querySelector(".tf-fold-nm"))?.thing).toEqual({
     kind: "pipeline-folder",
     name: "Core",
-    unread: ["teamcity:build:1", "teamcity:build:41", "teamcity:build:2", "teamcity:build:30"],
+    unread: { count: 5, runs: ["teamcity:build:1", "teamcity:build:41", "teamcity:build:2", "teamcity:build:30"] },
     pipelines: ["teamcity:buildType:c", "teamcity:buildType:a", "teamcity:buildType:b"],
   });
-  expect(thingAt(fold("Edge"))?.thing).toEqual({ kind: "pipeline-folder", name: "Edge", unread: [], pipelines: ["teamcity:buildType:c"] });
+  expect(thingAt(fold("Edge"))?.thing).toEqual({ kind: "pipeline-folder", name: "Edge", unread: { count: 0, runs: [] }, pipelines: ["teamcity:buildType:c"] });
 
   // Fresh across marks: a run past the twelve read, or one put back, moves the count with no read of the list.
   void runsRead.markRead(["teamcity:build:2", "teamcity:build:41"]);
   flushSync();
-  expect(thingAt(fold("Core"))?.thing).toMatchObject({ unread: ["teamcity:build:1", "teamcity:build:30"] });
-  expect(thingAt(nameOf("Worker"))?.thing).toMatchObject({ kind: "pipeline", unread: ["teamcity:build:30"] });
+  expect(thingAt(fold("Core"))?.thing).toMatchObject({ unread: { runs: ["teamcity:build:1", "teamcity:build:30"] } });
+  expect(thingAt(nameOf("Worker"))?.thing).toMatchObject({ kind: "pipeline", unread: { runs: ["teamcity:build:30"] } });
   void runsRead.markUnread(["teamcity:build:40"]);
   flushSync();
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: ["teamcity:build:1", "teamcity:build:40"] });
+  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: { runs: ["teamcity:build:1", "teamcity:build:40"] } });
+});
+
+test("a rail row's Mark N runs as read, pressed, leaves its columns empty, the green too (#2575)", async () => {
+  marks([]);
+  const listed: RailPipeline[] = [{ ...pipeline("a", "Api", [run("teamcity:build:1", "err")]), unread: ["teamcity:build:1"] }];
+  draw([], "builds", [], { pipelines: () => Promise.resolve(listed) });
+  await counted({ a: { red: 1, blue: 1, green: 2 } });
+  await settle();
+  expect(cells(nameOf("Api"))).toEqual(["red:1", "yellow:", "green:2", "grey:", "blue:1"]);
+  const thing = thingAt(nameOf("Api").querySelector(".tf-pi-nm"))!.thing;
+  expect(thing).toMatchObject({ unread: { count: 2, runs: ["teamcity:build:1"] } });
+  // As the menu's press does (`TfContextMenu`, `runs-read`): the runs drawn, the pipeline marked.
+  if (thing.kind !== "pipeline" || thing.unread === undefined) throw new Error("no rail pipeline");
+  void runsRead.markAll({ runs: thing.unread.runs, pipelines: [thing.id] });
+  flushSync();
+  expect(cells(nameOf("Api"))).toEqual(["red:", "yellow:", "green:", "grey:", "blue:"]);
 });
 
 test("a failure the list did not name, marked unread, reads the list again so the rail's count holds it (#2543)", async () => {
@@ -1321,7 +1331,7 @@ test("a failure the list did not name, marked unread, reads the list again so th
   });
   await settle();
   expect(reads).toBe(1);
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: [] });
+  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: { runs: [] } });
 
   // Read when the list was read, so the list did not name it: an older page's *Mark as unread* puts it back. The list is
   // read once that write answered: a read sent beside it could miss the mark.
@@ -1335,7 +1345,7 @@ test("a failure the list did not name, marked unread, reads the list again so th
   runsRead.ports = { ...runsRead.ports, unmark };
   await settle();
   expect(reads, "the list read again").toBe(2);
-  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: ["teamcity:build:77"] });
+  expect(thingAt(nameOf("Api"))?.thing).toMatchObject({ unread: { runs: ["teamcity:build:77"] } });
 
   // One the list names already reads nothing more.
   void runsRead.markRead(["teamcity:build:77"]);

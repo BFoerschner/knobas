@@ -26,7 +26,7 @@ import { compareHash, fileHash, folderRenderHash, lineHash, renderedHash, repoHa
 import { tabHash } from "../builds/pipeline";
 import { runTabHash } from "../builds/run";
 import { counted } from "../counted";
-import type { Thing } from "./thing";
+import type { RailUnread, Thing } from "./thing";
 import type { OneOff } from "../../ipc/oneoff";
 import { takesCommit, takesFile, takesFolder, takesMadeFile, takesMadeFolder, takesRepository } from "../../render/oneoff";
 import { commandPageHash } from "../settings/command-page";
@@ -87,10 +87,10 @@ export type Act =
   | { do: "docs-hide"; id: string; name: string; hidden: boolean }
   /** Mark one run read or unread (ux18). */
   | { do: "run-read"; id: string; read: boolean }
-  /** *Mark all as read* on a pipeline (ux18): every failed run of it. */
+  /** *Mark all as read* on a pipeline linked outside the Builds rail (ux18, #2575): every unread run of it. */
   | { do: "pipeline-read"; id: string }
   /**
-   * *Mark N runs as read* (#2527, #2543): `runs` drawn read at once, and every failed run of `pipelines` by the backend,
+   * *Mark N runs as read* (#2527, #2543): `runs` drawn read at once, and every red and blue run of `pipelines` by the backend,
    * with *Undo* on the toast.
    */
   | { do: "runs-read"; runs: readonly string[]; pipelines: readonly string[] }
@@ -330,11 +330,14 @@ function grouped(...groups: Entry[][]): Entry[] {
   return out;
 }
 
-/** *Mark 3 runs as read*, *Mark 1 run as read*, `runs` the unread failures of `pipelines`; nothing at none (#2527, #2543). */
-function readRuns(runs: readonly string[], pipelines: readonly string[]): Item[] {
-  return runs.length === 0
+/**
+ * *Mark 3 runs as read*, *Mark 1 run as read*: N the red and blue of `pipelines`, its failures drawn read at once;
+ * nothing at none (#2527, #2543, #2575).
+ */
+function readRuns(unread: RailUnread, pipelines: readonly string[]): Item[] {
+  return unread.count === 0
     ? []
-    : [{ id: "read-runs", label: `Mark ${counted(runs.length, "run", "runs")} as read`, act: { do: "runs-read", runs, pipelines } }];
+    : [{ id: "read-runs", label: `Mark ${counted(unread.count, "run", "runs")} as read`, act: { do: "runs-read", runs: unread.runs, pipelines } }];
 }
 
 function open(hash: string, ctx: MenuContext): Item[] {

@@ -616,7 +616,7 @@ test("a Builds folder's Mark N runs as read marks its pipelines' unread failures
   try {
     await runsRead.load();
     await draw(`<details><summary class="f">Payout</summary></details>`);
-    menuThing(() => ({ kind: "pipeline-folder", name: "Payout", unread: ["tc:9", "tc:3"], pipelines: ["tc:Pay", "tc:Rel"] }))(page.querySelector(".f")!);
+    menuThing(() => ({ kind: "pipeline-folder", name: "Payout", unread: { count: 2, runs: ["tc:9", "tc:3"] }, pipelines: ["tc:Pay", "tc:Rel"] }))(page.querySelector(".f")!);
     rightClick(page.querySelector(".f")!);
     expect(rows()).toEqual(["read-runs", "copy-name"]);
     expect(row("read-runs").textContent).toContain("Mark 2 runs as read");

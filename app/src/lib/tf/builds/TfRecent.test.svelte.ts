@@ -515,7 +515,7 @@ test("Mark all as read at a folder with nothing narrowing marks its pipelines (#
   expect(scopes).toEqual([{ everything: false, pipelines: [LINT.entity_id], runs: ["tc:build:11"] }]);
 });
 
-test("Mark all as read at a folder whose pipelines are still read marks no other pipeline (#2575)", async () => {
+test("Mark all as read at a folder whose pipelines are still read is held: it marks nothing, never every pipeline (#2575, the review's must-fix 1)", async () => {
   const scopes: unknown[] = [];
   runsRead.ports = {
     ...runsRead.ports,
@@ -527,10 +527,11 @@ test("Mark all as read at a folder whose pipelines are still read marks no other
   draw({}, { title: "Payout", pipelines: null });
   await settle();
   const button = target.querySelector<HTMLButtonElement>("button[aria-label='Mark all as read']")!;
-  expect(button.title).toBe("Mark all as read: every unread run of the pipelines in Payout");
+  expect(button.title).toBe("Mark all as read: the pipelines in Payout are still being read");
+  expect(button.getAttribute("aria-disabled"), "held, so focus stays on it").toBe("true");
   button.click();
   await settle();
-  expect(scopes).toEqual([{ everything: false, pipelines: [], runs: [] }]);
+  expect(scopes, "nothing marked, never every pipeline").toEqual([]);
 });
 
 test("Mark all as read with a filter on marks the runs listed in a bubble, a running one too, and its tip counts them (#2575)", async () => {
@@ -667,7 +668,7 @@ test("a row's dot is in the colour of the bubble that counts its run, with its w
   await settle();
   const dot = (at: number) => rows()[at]!.querySelector(".tf-unread");
   expect(dot(0)?.className).toContain("tf-u-blue");
-  expect(dot(0)?.textContent).toBe("Running, not opened yet.");
+  expect(dot(0)?.textContent).toBe("Running, not opened yet. M marks it read.");
   expect(dot(2)?.className).toContain("tf-u-red");
   expect(dot(1), "a pass seen before the visit is in no bubble").toBeNull();
 });

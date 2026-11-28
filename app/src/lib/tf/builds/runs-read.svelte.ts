@@ -169,8 +169,8 @@ export class RunsRead {
   }
 
   /**
-   * A pipeline page's failed runs, held while it draws them. *Mark all as read* on that pipeline, from the rail or its
-   * own header, draws them read before the backend answers. Returns the release.
+   * A pipeline page's failed runs, held while it draws them. *Mark all as read* on that pipeline, from its bar or a
+   * rail row's right-click, draws them read before the backend answers. Returns the release.
    */
   hold(pipelineId: string, runs: readonly string[]): () => void {
     this.#held.set(pipelineId, runs);

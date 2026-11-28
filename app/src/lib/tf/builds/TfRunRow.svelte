@@ -15,13 +15,17 @@
 <script lang="ts" module>
   import type { Bubble as DotBubble } from "./builds";
 
-  /** A row's dot in words (#2572): its title, and what a screen reader says for its colour. #2575 owns the wording. */
+  /**
+   * A row's dot in words (#2572, worded by #2575): its title, and what a screen reader says for its colour. `m` names
+   * itself where it acts (a failure, a run running; `markableRun`). Grey holds any end the source gives no colour, a
+   * cancel the usual one (ADR-0063).
+   */
   const DOT_WORDS: Record<DotBubble, string> = {
-    blue: "Running, not opened yet.",
+    blue: "Running, not opened yet. M marks it read.",
     green: "Passed while you were away.",
     yellow: "Passed with warnings while you were away.",
     red: "Failed, unread. M marks it read.",
-    grey: "Cancelled while you were away.",
+    grey: "Cancelled, or ended with no result, while you were away.",
   };
 </script>
 

@@ -22,7 +22,8 @@
   and the job's chips, and drawn late they moved every run down (the ux28 gate, 2026-11-21).
 
   **Read and unread** (ux18): an unread failed run carries a dot hung in its number cell; its row actions and `m` mark
-  it read or unread, and the header's *Mark all as read* marks every failed run of the pipeline, with *Undo*.
+  it read or unread, and the bar's *Mark all as read* (#2575, `TfReadAll`) marks every unread run of the pipeline, or with
+  a filter on the runs listed, with *Undo*.
 
   *Run…* and *Run again…* open the Run… dialog (#852, `TfRunDialog`). *Pin* writes through the list's pins (#849, `onpin`). A run started here shows as
   *queued* at once, never as started (R-9.8).
@@ -61,6 +62,7 @@
   import { webPlaceName } from "../../shell/open-web";
   import { settingPayload } from "../../detail/view/settings";
   import FilterBar from "../filter/FilterBar.svelte";
+  import TfReadAll from "./TfReadAll.svelte";
   import TfNoMatch from "../filter/TfNoMatch.svelte";
   import TfWindowedRows from "../TfWindowedRows.svelte";
   import { sessionFilter } from "../filter/filter-state.svelte";
@@ -570,6 +572,13 @@
   /** What the person chose, and the runs they started: a change sorts the list again. */
   const runBasis = $derived(JSON.stringify([id, filter.text, runOrder.settled(filter.text, chipped), filter.scope, filter.chips, filter.dropdowns, started.map((run) => run.entity_id)]));
   const heldRuns = $derived(all === null ? { rows: [] as RunRow[], waiting: 0, stale: false } : runHold.place(kept, runBasis));
+  /** Whether the bar narrows the runs listed: the bar's *Mark all as read* then marks those (#2575). */
+  const narrowed = $derived(
+    filter.text.trim() !== "" ||
+      (job !== null || filter.scope !== "job" ? filter.scope : "all") !== "all" ||
+      (filter.chips["result"] ?? []).length > 0 ||
+      (filter.dropdowns["branch"] ?? null) !== null,
+  );
   // A run's place moves only when it starts: no reason to offer *Sort again*, since the list holds its order (#2574).
   const heldBar = $derived({ waiting: heldRuns.waiting, stale: (heldRuns.left ?? 0) > 0, show: () => runHold.release() });
 
@@ -658,11 +667,6 @@
     const failures = (all ?? []).filter(failedRun).map((run) => run.entity_id);
     return runsRead.hold(id, failures);
   });
-
-  /** *Mark all as read* on this pipeline (ux18): the runs drawn at once (`hold`), and its whole history by the backend. */
-  function markAllRead() {
-    void runsRead.markAll({ runs: [], pipelines: [id] });
-  }
 
   function openRow(event: MouseEvent, run: RunRow) {
     if (inQueue(run)) {
@@ -787,7 +791,6 @@
         ><span class="tf-keepw" data-keep="Run on {fallback ?? 'the default branch'}"><span>{#if runOnHold.word !== null}{runOnHold.word}{:else}Run on {#if fallback !== null}<span class="tf-mono">{fallback}</span>{:else}the default branch{/if}{/if}</span></span></button
       >
     {/if}
-    <button type="button" class="tf-btn tf-ghost" title="Every failed run of this pipeline, older ones too" onclick={markAllRead}>Mark all as read</button>
     {#if onpin !== undefined}
       <button type="button" class="tf-btn tf-ghost" onclick={onpin}>{pipeline.pinned ? "Unpin" : "Pin"}</button>
     {/if}
@@ -856,9 +859,14 @@
   {/each}
 </nav>
 
+<!-- The one *Mark all as read* (#2575), the bar's last control as at *All pipelines* and a folder. -->
+{#snippet after()}
+  <TfReadAll scope={{ kind: "pipeline", id }} {narrowed} listed={heldRuns.rows} />
+{/snippet}
+
 {#if tab === "runs"}
   <div class="tf-runbar">
-    <FilterBar {config} {filter} shown={all === null ? null : heldRuns.rows.length} total={all?.length ?? null} held={heldBar} />
+    <FilterBar {config} {filter} shown={all === null ? null : heldRuns.rows.length} total={all?.length ?? null} held={heldBar} {after} />
   </div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="tf-runs" bind:this={runsBox} onpointerenter={() => (pointerOn = true)} onpointerleave={() => (pointerOn = false)} onkeydown={runKeys}>

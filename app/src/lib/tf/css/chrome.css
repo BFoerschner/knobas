@@ -274,8 +274,8 @@ details:not([open])::details-content { content-visibility: visible; display: non
 }
 .tf-btn[disabled]:hover, .tf-btn[aria-disabled="true"]:hover { border-color: var(--rule-2); background: none; }
 .tf-btn.tf-primary[disabled]:hover, .tf-btn.tf-primary[aria-disabled="true"]:hover { border-color: var(--rule); background: var(--sheet-2); }
-.tf-iconbtn[disabled] { opacity: .55; cursor: not-allowed; }
-.tf-iconbtn[disabled]:hover { background: none; }
+.tf-iconbtn[disabled], .tf-iconbtn[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.tf-iconbtn[disabled]:hover, .tf-iconbtn[aria-disabled="true"]:hover { background: none; }
 .tf-btn.tf-sm { height: var(--control-h-sm); padding: 0 8px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-btn.tf-lg { height: var(--control-h-lg); padding: 0 16px; font-size: calc(var(--t-md) * var(--fs)); }
 

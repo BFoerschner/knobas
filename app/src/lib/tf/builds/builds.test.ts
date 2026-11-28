@@ -528,10 +528,14 @@ test("the folds from a tree's root down to a folder's place, or none where no fo
 
 // -- one *Mark all as read* (#2575) -------------------------------------------------------------------------------
 
-test("Mark all as read at All pipelines marks everything and names no run or pipeline: it needs no list (#2575)", () => {
-  const listed = [{ id: "r:1", bubble: "red" as const }];
+test("Mark all as read at All pipelines marks everything and names no pipeline: it needs no list; the red and blue listed draw at once (#2575)", () => {
+  const listed = [
+    { id: "r:1", bubble: "red" as const },
+    { id: "r:2", bubble: "green" as const },
+    { id: "r:3", bubble: "blue" as const },
+  ];
   expect(readAllOf({ kind: "all" }, false, listed)).toEqual({
-    mark: { everything: true, pipelines: [], runs: [] },
+    mark: { everything: true, pipelines: [], runs: ["r:1", "r:3"] },
     said: "Mark all as read: every unread run of every pipeline",
   });
 });
@@ -567,4 +571,12 @@ test("Mark all as read with a filter on marks the runs listed in a bubble, whate
     expect(readAllOf(scope, true, listed)).toEqual({ mark: narrowed, said: "Mark all as read: the 2 unread runs listed" });
   }
   expect(readAllOf({ kind: "all" }, true, [listed[0]!]).said).toBe("Mark all as read: the 1 unread run listed");
+});
+
+test("Mark all as read at a folder whose pipelines are still read can't act, and never marks every pipeline (#2575)", () => {
+  expect(readAllOf({ kind: "folder", name: "Payments", pipelines: null }, false, [])).toEqual({
+    mark: null,
+    said: "Mark all as read: the pipelines in Payments are still being read",
+  });
+  expect(readAllOf({ kind: "folder", name: "Payments", pipelines: null }, true, []).mark, "a filter changes nothing").toBeNull();
 });
