@@ -17,6 +17,9 @@ at `1.60`"): with nothing kept, code draws in Cascadia Code 2009.22 with its lig
 `2407.24`, and *Joined* as `joined`. A choice kept before stays as it was; a default that was kept as nothing before
 reads as the new default.
 
+**Amended again 2026-11-28** by `2026-11-28-code-is-maple-mono.md` (#2639): with nothing kept, code draws in knobas's
+build of Maple Mono, ligatures on, and *Joined* is the default line spacing again, Maple's own 1.32.
+
 ## Why box drawing never joined
 
 Every Cascadia since 2106 cuts its line-spanning glyphs for the font's own line: ascent 1900 and descent 480 of 2048,

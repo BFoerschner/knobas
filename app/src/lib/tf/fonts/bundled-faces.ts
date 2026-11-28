@@ -31,6 +31,14 @@ export const BUNDLED_FACES: readonly BundledFace[] = [
     licence: () => import("./inter/OFL.txt?raw").then((text) => text.default),
   },
   {
+    name: "Maple Mono",
+    folder: "maple-mono",
+    version: "7.9, knobas's build",
+    by: "The Maple Mono Project Authors",
+    roles: "Code, hinted and unhinted",
+    licence: () => import("./maple-mono/OFL.txt?raw").then((text) => text.default),
+  },
+  {
     name: "Cascadia Mono",
     folder: "cascadia-mono",
     version: "2407.24",

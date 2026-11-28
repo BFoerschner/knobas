@@ -15,18 +15,20 @@ test("every face not yet loaded is loaded once the window is idle, and none befo
   expect(faces.map((f) => f.load.mock.calls.length)).toEqual([1, 0, 0, 1]);
 });
 
-test("the Cascadias the release and the ligature switch do not draw are left unloaded (2026-11-21)", () => {
+test("the bundled code faces the set and the ligature switch do not draw are left unloaded (2026-11-28)", () => {
   const faces = [
+    face("unloaded", '"knobas Maple Mono"'),
+    face("unloaded", "knobas Maple Mono"),
+    face("unloaded", '"knobas Maple Mono Hinted"'),
     face("unloaded", '"knobas Cascadia Mono"'),
-    face("unloaded", "knobas Cascadia Code"),
     face("unloaded", '"knobas Cascadia Code"'),
     face("unloaded", '"knobas Cascadia Mono 2009"'),
     face("unloaded", '"knobas Cascadia Code 2009"'),
     face("unloaded"),
   ];
-  // Nothing kept: Cascadia Code 2009.22 is the one drawn (#2516), the other three are not.
+  // The window's default, the unhinted Maple Mono (no screen in jsdom is a sharp one): its four files, not the other set's or the Cascadias.
   loadEveryFace(faces, (go) => go());
-  expect(faces.map((f) => f.load.mock.calls.length)).toEqual([0, 0, 0, 0, 1, 1]);
+  expect(faces.map((f) => f.load.mock.calls.length)).toEqual([1, 1, 0, 0, 0, 0, 0, 1]);
   const again = [face("unloaded", '"knobas Cascadia Mono"'), face("unloaded", '"knobas Cascadia Code"'), face("unloaded", '"knobas Cascadia Mono 2009"')];
   loadEveryFace(again, (go) => go(), () => ["knobas Cascadia Mono", "knobas Cascadia Mono 2009"]);
   expect(again.map((f) => f.load.mock.calls.length)).toEqual([0, 1, 0]);

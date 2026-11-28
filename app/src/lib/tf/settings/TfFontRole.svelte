@@ -10,9 +10,10 @@
   app redraws in it at once. `Esc` puts the chosen one back. The option names are in the interface's face: drawing each
   in its own would load every font on the machine to open a list.
 
-  Code's list starts with the two faces that come with knobas (2026-11-21): Cascadia Mono, and Cascadia Code, the one
-  with ligatures, which are the *Ligatures in code* switch's two places: picking one clears the chosen family and sets
-  the switch. A font installed under one of their names reads "Cascadia Code (installed)", its version after it, and
+  Code's list starts with the faces that come with knobas: Maple Mono's two sets (2026-11-28), named for the screens
+  they suit, then each Cascadia release's Mono and Cascadia Code, the one with ligatures, which are the *Ligatures in
+  code* switch's two places (2026-11-21). Picking one clears the chosen family and sets the set, and a Cascadia the
+  switch. A font installed under one of their names reads "Cascadia Code (installed)", its version after it, and
   draws the machine's copy; typed back with that suffix it is that copy again. The machine's list comes from the
   backend's read of the font folders, which on Windows misses the Cascadias that Windows Terminal brings (WebView2
   draws them by name), so the webview is asked whether those two names draw.
@@ -63,10 +64,10 @@
   import { Windowed } from "../../shell/windowed.svelte";
   import {
     BUNDLED_CODE,
+    bundledCodeNamed,
     CASCADIA_CODE,
     CASCADIA_MONO,
     CODE_LINES,
-    DEFAULT_LINES,
     cssFamily,
     FAMILY_PROPERTY,
     evenStep,
@@ -102,7 +103,7 @@
   const uid = $props.id();
   const listId = `tf-fr-${uid}-list`;
   const name = $derived(ROLE_NAMES[role]);
-  /** The face the role draws in with none chosen: for code, the release's Cascadia Code, or its Cascadia Mono with ligatures off (#2516). */
+  /** The face the role draws in with none chosen: for code, the Maple Mono set the first start picked, or the one picked since. */
   const bundled = $derived(fonts.bundled(role));
 
   /**
@@ -172,7 +173,7 @@
     | { kind: "head"; label: string }
     | { kind: "font"; key: string; label: string; note: string | null; pick: string; css: string; font: InstalledFont | null };
 
-  /** Code's faces that come with knobas: each release's Mono and Code, the switch's two places within it (2026-11-21). */
+  /** Code's faces that come with knobas: Maple Mono's two sets, then each Cascadia release's Mono and Code. */
   const OWN = BUNDLED_CODE.map((face) => ({ label: face.name, note: face.note, css: face.css }));
 
   const rows = $derived.by((): Row[] => {
@@ -456,17 +457,17 @@
             label="Code line spacing"
             notches={CODE_LINES}
             value={lineNotch}
-            home={DEFAULT_LINES}
+            home={null}
             from={lineFrom}
             ring={joinsUpTo}
             ringTitle="the tallest at which box lines join"
             text={(at) => (at / 100).toFixed(2)}
             onPick={(at) => fonts.setLines(at)}
-            onHome={() => fonts.setLines(DEFAULT_LINES)}
+            onHome={() => fonts.setLines("joined")}
           />
           <output class="tf-fr-fig">{linesFigure}</output>
-          {#if fonts.lines !== DEFAULT_LINES}
-            <button type="button" class="tf-btn tf-sm" onclick={() => fonts.setLines(DEFAULT_LINES)}>Back to {(DEFAULT_LINES / 100).toFixed(2)}</button>
+          {#if fonts.lines !== "joined"}
+            <button type="button" class="tf-btn tf-sm" onclick={() => fonts.setLines("joined")}>Back to Joined</button>
           {/if}
         </div>
         <p class="tf-fr-hint tf-fr-linesnote">{linesNote}</p>
@@ -490,6 +491,8 @@
         </div>
         {#if role === "code" && knob === "ls"}
           <p class="tf-fr-hint">Ligatures draw only at 0. Above 0, box lines show gaps.</p>
+        {:else if role === "code" && knob === "wt" && fonts.family("code") === null && bundledCodeNamed(bundled)?.weighted === false}
+          <p class="tf-fr-hint">Maple Mono comes in one regular weight, 550, so this draws only in a Cascadia or a font you chose.</p>
         {/if}
       {/each}
     </div>
@@ -532,9 +535,9 @@
     <div class="tf-stg-row">
       <label class="tf-stg-l" for="tf-fr-{uid}-lig"
         >Ligatures in code<small
-          >Draws <code>=&gt;</code>, <code>!=</code>, <code>-&gt;</code> and the like as one sign, in Cascadia Code instead
-          of Cascadia Mono, or in a font you chose that has them. Each still takes the width of its characters; ASCII art
-          and boxes draw best with them off.</small
+          >Draws <code>=&gt;</code>, <code>!=</code>, <code>-&gt;</code> and the like as one sign, in Maple Mono or in a font
+          you chose that has them; with a Cascadia, in Cascadia Code instead of Cascadia Mono. Each still takes the width of
+          its characters; ASCII art may read better with them off.</small
         ></label
       >
       <div class="tf-stg-c tf-stg-inl">

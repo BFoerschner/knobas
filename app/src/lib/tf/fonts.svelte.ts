@@ -12,10 +12,11 @@
  *   `font-stretch: N%` too, so a chosen face narrows through its own width axis or condensed members, and one that
  *   has neither, Inter among them, draws at its normal width.
  * - **Reading** (`read`, Inter; Source Serif 4 before): Docs pages. `--serif`.
- * - **Code** (`code`, Cascadia Code 2009.22 with ligatures since #2516, Cascadia Mono from 2026-11-21, Cascadia Code
- *   from 2026-11-20): code everywhere (`code-face` before this pass). `--mono`. *Ligatures in code* is on until turned
- *   off; on, the bundled face is a release's Cascadia Code, whose ligatures draw `=>` and `->` as one sign, off its
- *   Cascadia Mono, and a chosen face draws its own (`docs/decisions/2026-11-21-code-is-cascadia-mono.md`, `DEFAULT_RELEASE`).
+ * - **Code** (`code`, knobas's build of Maple Mono since 2026-11-28, Cascadia Mono from 2026-11-21, Cascadia Code from
+ *   2026-11-20): code everywhere (`code-face` before this pass). `--mono`. Maple Mono comes as two sets, unhinted and
+ *   hinted, and the first start picks one by the screen (`hintingFits`). *Ligatures in code* is on until turned off
+ *   (Björn's look needs it on); off draws the face without them, a bundled Cascadia as Cascadia Mono, and a chosen face
+ *   without its own (`docs/decisions/2026-11-28-code-is-maple-mono.md`).
  *
  * Each family token (`css/tokens.css`) is `var(--<role>-chosen, <bundled>)` first, then the bundled face and its
  * stand-ins, so a family missing on this machine draws in the bundled face. A size is `--size-<role>`, a number, which
@@ -26,12 +27,14 @@
  * Each role is tuned too (2026-11-21, Björn: "maybe add a setting for line height, spacing etc so I can tweak fonts
  * to my liking?"; `docs/decisions/2026-11-21-fonts-you-can-tune.md`, Fable's rulings): letter spacing for every role,
  * the weight of regular text for Interface, Reading and Code, Reading's line spacing, and code's line spacing, *Joined*
- * (the drawn face's own line height, rounded to whole device pixels, so box drawing joins), *Open* (1.6, 1.55 and 1.5
- * as before) or a notch, 1.60 by default (#2516). Each is one custom property on `<html>` (`--ls-<role>`, `--wt-<role>`,
+ * (the drawn face's own line height, rounded to whole device pixels, so box drawing joins; the default again since
+ * 2026-11-28, Maple Mono's 1.32, after 1.60 from #2516), *Open* (1.6, 1.55 and 1.5 as before) or a notch. Each is
+ * one custom property on `<html>` (`--ls-<role>`, `--wt-<role>`,
  * `--lh-read`, `--code-lh-face`), absent at its default, so a default draws what it drew.
  *
  * Kept in the webview's `localStorage` (`knobas.<role>.font`, `knobas.<role>.size` a whole percent, absent for 100,
- * `knobas.code.ligatures`, `off` when turned off, `knobas.code.release`, `2407.24` for the newer Cascadia, and the
+ * `knobas.code.ligatures`, `off` when turned off, `knobas.code.release`, the bundled set (`CodeSet`) when it is not
+ * the unhinted Maple Mono, and the
  * knobs as whole numbers, absent at their default), and applied before the shell mounts (`main.ts`), as the code face
  * was: read from the database, a choice would land after the first draw. It names fonts installed on this machine, so
  * it is this machine's, not the profile's a backup carries.
@@ -49,6 +52,8 @@ export const ROLE_NAMES: Record<Role, string> = { ui: "Interface", head: "Headin
 
 /** Inter's lower case over its em (`OS/2.sxHeight`, 1118 of 2048 units). */
 export const INTER_X_HEIGHT = 1118 / 2048;
+/** Maple Mono's lower case over its em (`OS/2.sxHeight`, 550 of 1000 units), both sets. */
+export const MAPLE_X_HEIGHT = 550 / 1000;
 /** Cascadia's lower case over its em (`OS/2.sxHeight`, 1060 of 2048 units), Mono's and Code's alike, both releases. */
 export const CASCADIA_X_HEIGHT = 1060 / 2048;
 /**
@@ -57,9 +62,24 @@ export const CASCADIA_X_HEIGHT = 1060 / 2048;
  * (2026-11-20; kept for Cascadia Mono on 2026-11-21, so its "105 %" is what the slider calls 100 %).
  */
 export const CASCADIA_SIZE_ADJUST = 1.05;
-/** The code face knobas draws in (2026-11-21): no programming ligatures, so ASCII art and boxes stay as drawn. */
+/**
+ * The code face knobas draws in (2026-11-28, issue #2639): knobas's build of Maple Mono 7.9, Björn's switches frozen
+ * into its glyphs, unhinted (for screens above 1080p) and hinted (for screens at 1080p and below).
+ */
+export const MAPLE_MONO = "Maple Mono";
+/** The hinted set's name in Settings, for screens at 1080p and below. */
+export const MAPLE_MONO_HINTED = "Maple Mono Hinted";
+/** The unhinted set's CSS name (`fonts/fonts.css`): a name of its own, as the Cascadias' are, so an installed Maple Mono is the machine's. */
+export const MAPLE_CSS = "knobas Maple Mono";
+/** The hinted set's CSS name. */
+export const MAPLE_HINTED_CSS = "knobas Maple Mono Hinted";
+/** Maple Mono's own line height over its size: ascent 1020 and descent 300 of 1000, no gap. `css/tokens.css`'s `--code-lh-face` starts at it. */
+export const MAPLE_LINE = 1.32;
+/** How tall Maple Mono's `│` draws over its size: −400 to 1120 of 1000, so it joins at any line up to 1.52. */
+export const MAPLE_BAR = 1.52;
+/** Cascadia Mono, a face that comes with knobas (code's from 2026-11-21 to 2026-11-28): no programming ligatures. */
 export const CASCADIA_MONO = "Cascadia Mono";
-/** The code face drawn with *Ligatures in code* on: Cascadia Mono's metrics, with `=>`, `->` and the like joined. */
+/** Cascadia Mono's face with *Ligatures in code* on: Cascadia Mono's metrics, with `=>`, `->` and the like joined. */
 export const CASCADIA_CODE = "Cascadia Code";
 /**
  * The bundled Cascadias' CSS names (`fonts/fonts.css`, 2026-11-21): names of their own, so the bundled file draws even
@@ -80,48 +100,79 @@ const CASCADIA = /^\s*["']?\s*(?:cascadia|caskaydia)/i;
  */
 export const CASCADIA_LINE = 1.2202;
 
-/** A release of Cascadia that comes with knobas: the current one, and the older one Björn asked for (2026-11-21). */
-export type Release = "2407.24" | "2009.22";
-export const CURRENT_RELEASE: Release = "2407.24";
-export const OLDER_RELEASE: Release = "2009.22";
 /**
- * What code draws in with nothing kept (#2516, spec #2514: "The default code font and line height are not `Cascadia
- * Code 2009.22` at `1.60`"): the older release with its ligatures, its rows 1.60 of the size, the tallest at which its
- * `│` still joins. `css/tokens.css` draws it with nothing written on <html>. A choice kept before stays as it was.
+ * A set of code files that comes with knobas: Maple Mono unhinted (the default) or hinted (2026-11-28), or a release
+ * of Cascadia, the one code drew from 2026-11-21 and the older one Björn asked for.
  */
-export const DEFAULT_RELEASE: Release = OLDER_RELEASE;
-export const DEFAULT_LINES = 160;
+export type CodeSet = "maple" | "maple-hinted" | "2407.24" | "2009.22";
+export const CODE_SETS: readonly CodeSet[] = ["maple", "maple-hinted", "2407.24", "2009.22"];
+export const MAPLE: CodeSet = "maple";
+export const MAPLE_HINTED: CodeSet = "maple-hinted";
+export const CURRENT_RELEASE: CodeSet = "2407.24";
+export const OLDER_RELEASE: CodeSet = "2009.22";
 
 /** A code face that comes with knobas: its name in Settings, its CSS name, what follows its name in the list. */
 export interface BundledCode {
   name: string;
   css: string;
   note: string | null;
-  release: Release;
-  ligatures: boolean;
+  set: CodeSet;
   /**
-   * How tall its `│` draws over the font size, which is the tallest row it joins at: 2407.24's `rclt` swaps it for a
-   * `.stypo` glyph of 2430 of 2048 units, 2009.22 draws its own 3200 (−891 to 2309), both at 105 %.
+   * The switch's place this face is (a Cascadia: Mono off, Code on); `null` for a face drawn both ways, whose
+   * ligatures the switch turns on and off (Maple Mono).
+   */
+  ligatures: boolean | null;
+  /**
+   * How tall its `│` draws over the font size, which is the tallest row it joins at: Maple Mono's runs −400 to 1120 of
+   * 1000; 2407.24's `rclt` swaps it for a `.stypo` glyph of 2430 of 2048 units, 2009.22 draws its own 3200 (−891 to
+   * 2309), both at 105 %.
    */
   bar: number;
+  /** Its own line height over its size: ascent and descent over the em, no gap. */
+  line: number;
+  /** Whether code's *Text weight* knob draws in it: a variable Cascadia does, Maple Mono's one regular cut (550) does not. */
+  weighted: boolean;
 }
 
 /**
- * The code faces that come with knobas, as Settings › Fonts lists them first: each release's Mono and Code, the
- * *Ligatures in code* switch's two places within a release (Fable's ruling 7). Picking one sets the release and the
- * switch; the switch flips Mono and Code within the release.
+ * The code faces that come with knobas, as Settings › Fonts lists them first: Maple Mono's two sets, named for the
+ * screens they suit (Björn, 2026-11-28: "bundle both versions, with like <=1080p and >1440p or some hint that's what
+ * they're for"), then each Cascadia release's Mono and Code, the *Ligatures in code* switch's two places within a
+ * release (Fable's ruling 7). Picking one sets the set, and a Cascadia the switch; the switch flips Mono and Code
+ * within a Cascadia release, and turns Maple's ligatures on and off.
  */
 export const BUNDLED_CODE: readonly BundledCode[] = [
-  { name: CASCADIA_MONO, css: CASCADIA_MONO_CSS, note: null, release: CURRENT_RELEASE, ligatures: false, bar: (2430 / 2048) * CASCADIA_SIZE_ADJUST },
-  { name: CASCADIA_CODE, css: CASCADIA_CODE_CSS, note: "with ligatures", release: CURRENT_RELEASE, ligatures: true, bar: (2430 / 2048) * CASCADIA_SIZE_ADJUST },
-  { name: "Cascadia Mono 2009.22", css: "knobas Cascadia Mono 2009", note: "older release", release: OLDER_RELEASE, ligatures: false, bar: (3200 / 2048) * CASCADIA_SIZE_ADJUST },
-  { name: "Cascadia Code 2009.22", css: "knobas Cascadia Code 2009", note: "older release, with ligatures", release: OLDER_RELEASE, ligatures: true, bar: (3200 / 2048) * CASCADIA_SIZE_ADJUST },
+  { name: MAPLE_MONO, css: MAPLE_CSS, note: "for screens above 1080p", set: MAPLE, ligatures: null, bar: MAPLE_BAR, line: MAPLE_LINE, weighted: false },
+  { name: MAPLE_MONO_HINTED, css: MAPLE_HINTED_CSS, note: "for screens at 1080p and below", set: MAPLE_HINTED, ligatures: null, bar: MAPLE_BAR, line: MAPLE_LINE, weighted: false },
+  { name: CASCADIA_MONO, css: CASCADIA_MONO_CSS, note: null, set: CURRENT_RELEASE, ligatures: false, bar: (2430 / 2048) * CASCADIA_SIZE_ADJUST, line: CASCADIA_LINE, weighted: true },
+  { name: CASCADIA_CODE, css: CASCADIA_CODE_CSS, note: "with ligatures", set: CURRENT_RELEASE, ligatures: true, bar: (2430 / 2048) * CASCADIA_SIZE_ADJUST, line: CASCADIA_LINE, weighted: true },
+  { name: "Cascadia Mono 2009.22", css: "knobas Cascadia Mono 2009", note: "older release", set: OLDER_RELEASE, ligatures: false, bar: (3200 / 2048) * CASCADIA_SIZE_ADJUST, line: CASCADIA_LINE, weighted: true },
+  { name: "Cascadia Code 2009.22", css: "knobas Cascadia Code 2009", note: "older release, with ligatures", set: OLDER_RELEASE, ligatures: true, bar: (3200 / 2048) * CASCADIA_SIZE_ADJUST, line: CASCADIA_LINE, weighted: true },
 ];
 
-/** The bundled code face of a release with the switch on or off. */
-export function bundledCodeFace(release: Release, ligatures: boolean): BundledCode {
-  return BUNDLED_CODE.find((face) => face.release === release && face.ligatures === ligatures)!;
+/** The bundled code face of a set with the switch on or off. */
+export function bundledCodeFace(set: CodeSet, ligatures: boolean): BundledCode {
+  return BUNDLED_CODE.find((face) => face.set === set && (face.ligatures === null || face.ligatures === ligatures))!;
 }
+
+/**
+ * Whether a screen suits the hinted Maple Mono (2026-11-28): its short side in device pixels at 1080 or fewer, as
+ * Maple's README recommends hinted for 1080p and below and unhinted for high-resolution screens. A 1440p screen at
+ * 100 % takes the unhinted set, the picture Björn chose; so does every Retina screen. macOS draws no TrueType hints,
+ * so a Mac takes the unhinted set on any screen: the hinted one would cost it the arrows of any length for nothing.
+ * `platform` is `navigator.platform` ("MacIntel" on every Mac, Apple silicon too).
+ */
+export function hintingFits(width: number, height: number, scale: number, platform: string): boolean {
+  if (/^Mac/i.test(platform)) return false;
+  return Math.round(Math.min(width, height) * scale) <= 1080;
+}
+
+/** The window's screen, read on the first start; no screen (tests, jsdom without one) is a sharp one. */
+const screenWantsHinting = (): boolean => {
+  const shown = globalThis.screen;
+  if (!shown || !(shown.width > 0) || !(shown.height > 0)) return false;
+  return hintingFits(shown.width, shown.height, globalThis.devicePixelRatio || 1, typeof navigator === "undefined" ? "" : navigator.platform);
+};
 
 /** The bundled code face a name is, as Settings names it or by its CSS name; `null` for any other name. */
 export function bundledCodeNamed(name: string): BundledCode | null {
@@ -130,14 +181,14 @@ export function bundledCodeNamed(name: string): BundledCode | null {
 }
 
 /** The face knobas brings along for each role, as a person names it. */
-export const BUNDLED: Record<Role, string> = { ui: "Inter", head: "Inter", read: "Inter", code: CASCADIA_MONO };
+export const BUNDLED: Record<Role, string> = { ui: "Inter", head: "Inter", read: "Inter", code: MAPLE_MONO };
 /** The bundled faces' own family names (`fonts/fonts.css` declares them), which a typed name may also be. */
-export const BUNDLED_CSS: Record<Role, string> = { ui: "Inter", head: "Inter", read: "Inter", code: CASCADIA_MONO_CSS };
+export const BUNDLED_CSS: Record<Role, string> = { ui: "Inter", head: "Inter", read: "Inter", code: MAPLE_CSS };
 /**
  * The bundled faces' x-heights over their em (`OS/2.sxHeight`, read from the vendored files): the step that draws a
  * chosen face's lower case as tall as these is the one the size marks.
  */
-export const BUNDLED_X_HEIGHT: Record<Role, number> = { ui: INTER_X_HEIGHT, head: INTER_X_HEIGHT, read: INTER_X_HEIGHT, code: CASCADIA_X_HEIGHT * CASCADIA_SIZE_ADJUST };
+export const BUNDLED_X_HEIGHT: Record<Role, number> = { ui: INTER_X_HEIGHT, head: INTER_X_HEIGHT, read: INTER_X_HEIGHT, code: MAPLE_X_HEIGHT };
 
 /** The custom property each role's whole family list is (`css/tokens.css`). */
 export const FAMILY_PROPERTY: Record<Role, string> = { ui: "--sans", head: "--head", read: "--serif", code: "--mono" };
@@ -150,9 +201,11 @@ export const sizeKey = (role: Role) => `knobas.${role}.size`;
 export const LIGATURES_KEY = "knobas.code.ligatures";
 /** Set once this machine's code settings have been carried over to Cascadia Mono (`toCascadiaMono`). */
 export const MONO_KEY = "knobas.code.mono";
-/** The bundled Cascadia's release: nothing kept for the default (`DEFAULT_RELEASE`, 2009.22), `2407.24` for the newer. */
-export const RELEASE_KEY = "knobas.code.release";
-/** Code's line spacing (`CodeLines`): nothing kept for 1.60 (`DEFAULT_LINES`), `joined`, `open`, or another notch in hundredths (110 to 180). */
+/** Set once this machine's code settings have been carried over to Maple Mono (`toMaple`, 2026-11-28). */
+export const MAPLE_KEY = "knobas.code.maple";
+/** The bundled set (`CodeSet`): nothing kept for the unhinted Maple Mono, else the set's name. */
+export const SET_KEY = "knobas.code.release";
+/** Code's line spacing (`CodeLines`): nothing kept for *Joined*, `open`, or a notch in hundredths (110 to 180). */
 export const LINES_KEY = "knobas.code.lines";
 /** An installed code face's own line height and `│` over its size with its family, measured when it was picked. */
 export const MEASURE_KEY = "knobas.code.measure";
@@ -164,6 +217,11 @@ export const MEASURE_KEY = "knobas.code.measure";
  * same in every code area (Fable's ruling 3).
  */
 export type CodeLines = "joined" | "open" | number;
+/**
+ * Code's line spacing with nothing kept: *Joined*, the drawn face's own line (2026-11-28: Björn's Maple Mono settings
+ * name "the font's own, 1.32 em, which is 17 px rows at 13 px"; #2516 had made it 1.60 for Cascadia 2009.22).
+ */
+export const DEFAULT_LINES: CodeLines = "joined";
 /** Code's line spacing notches, in hundredths of the font size: 1.10 to 1.80 in 0.05. */
 export const CODE_LINES: readonly number[] = steps(110, 180, 5);
 
@@ -228,8 +286,10 @@ function bare(text: string): string {
 export function keptFamilyName(kept: string | null, role: Role = "code"): string | null {
   if (kept === null) return null;
   const name = bare(kept);
-  if (name === "" || name.length > LONGEST || name.toLowerCase() === BUNDLED_CSS[role].toLowerCase()) return null;
-  if (role !== "code" && name.toLowerCase() === BUNDLED[role].toLowerCase()) return null;
+  const lower = name.toLowerCase();
+  if (name === "" || name.length > LONGEST || lower === BUNDLED_CSS[role].toLowerCase()) return null;
+  if (role === "code" && BUNDLED_CODE.some((face) => face.css.toLowerCase() === lower)) return null;
+  if (role !== "code" && lower === BUNDLED[role].toLowerCase()) return null;
   return name;
 }
 
@@ -248,10 +308,12 @@ export function familyName(typed: string | null, role: Role = "code"): string | 
   return name;
 }
 
+/** The plain names a bundled code face shares with a font that may be installed. */
+const SHARED_NAMES = [MAPLE_MONO, CASCADIA_MONO, CASCADIA_CODE].map((name) => name.toLowerCase());
+
 /** A chosen family as the field shows it: an installed font with a bundled face's name says so. */
 export function shownName(family: string): string {
-  const lower = family.toLowerCase();
-  return lower === CASCADIA_MONO.toLowerCase() || lower === CASCADIA_CODE.toLowerCase() ? family + INSTALLED_SUFFIX : family;
+  return SHARED_NAMES.includes(family.toLowerCase()) ? family + INSTALLED_SUFFIX : family;
 }
 
 /** `name` as a CSS string, which `font-family` takes whatever the name holds. */
@@ -291,22 +353,22 @@ export interface FaceMeasure {
 export interface Fonts {
   /** The role's chosen family, or `null` for its bundled face. */
   family(role: Role): string | null;
-  /** The face the role draws in when none is chosen: for code, one of `BUNDLED_CODE`'s, by the release and the switch. */
+  /** The face the role draws in when none is chosen: for code, one of `BUNDLED_CODE`'s, by the set and the switch. */
   bundled(role: Role): string;
   /** That face's CSS name (`fonts/fonts.css`): what a family list names to draw the bundled file. */
   bundledCss(role: Role): string;
   /** The role's size, in percent. */
   size(role: Role): number;
   /**
-   * Whether code draws ligatures (`=>`, `!=`, `->` as one sign): the bundled face is then a Cascadia Code, and a chosen
-   * face draws its own. Off until turned on (2026-11-21).
+   * Whether code draws ligatures (`=>`, `!=`, `->` as one sign): Maple Mono draws its own, a bundled Cascadia is then
+   * Cascadia Code, and a chosen face draws its own. On until turned off (2026-11-28).
    */
   readonly ligatures: boolean;
-  /** The bundled Cascadia's release: the current one until the older is picked. */
-  readonly release: Release;
+  /** The bundled set: the one the first start picked by the screen until another is picked. */
+  readonly codeSet: CodeSet;
   /**
    * Choose a family; an empty name or the bundled face's goes back to the bundled face. A bundled code face's name
-   * (`BUNDLED_CODE`) sets the release and the switch too.
+   * (`BUNDLED_CODE`) sets the set too, and a Cascadia's the switch.
    */
   setFamily(role: Role, name: string | null): void;
   /** Choose a size, in percent; put on the nearest step. */
@@ -321,7 +383,7 @@ export interface Fonts {
   /** Code's line spacing: *Joined* until another is chosen. */
   readonly lines: CodeLines;
   setLines(lines: CodeLines): void;
-  /** The drawn code face's own line height over its size: Cascadia's for a bundled face, an installed one's as measured. */
+  /** The drawn code face's own line height over its size: a bundled face's own, an installed one's as measured. */
   readonly faceLine: number;
   /**
    * The tallest code line spacing notch at which the drawn face's `│` still joins from row to row, at 12, 13 and 14 px
@@ -406,7 +468,7 @@ const whenIdle: Later = (go) => {
   else setTimeout(go, 1500);
 };
 
-/** What a kept line spacing reads as: nothing is 1.60 (#2516). */
+/** What a kept line spacing reads as: nothing is *Joined* (`DEFAULT_LINES`), as is `joined` kept by a build of #2516's. */
 function linesOf(kept: string | null): CodeLines {
   if (kept === "joined" || kept === "open") return kept;
   return onNotch(CODE_LINES, kept) ?? DEFAULT_LINES;
@@ -438,25 +500,26 @@ export function createFonts(
   measureFace: MeasureFace = measureInDocument,
   scale: Scale = fixedScale,
   later: Later = () => {},
+  hinted: () => boolean = () => false,
 ): Fonts {
   const keptFamily = Object.fromEntries(ROLES.map((role) => [role, keptValue(storage, fontKey(role))])) as Record<Role, KeptValue>;
   const keptSize = Object.fromEntries(ROLES.map((role) => [role, keptValue(storage, sizeKey(role))])) as Record<Role, KeptValue>;
   const keptLigatures = keptValue(storage, LIGATURES_KEY);
-  const keptRelease = keptValue(storage, RELEASE_KEY);
+  const keptSet = keptValue(storage, SET_KEY);
   const keptLines = keptValue(storage, LINES_KEY);
   const keptMeasure = keptValue(storage, MEASURE_KEY);
   const keptKnob = (role: Role, knob: Knob) => keptValue(storage, knobKey(role, knob));
   toCascadiaMono(keptFamily.code, keptSize.code, keptLigatures, keptValue(storage, MONO_KEY));
+  toMaple(keptFamily.code, keptLigatures, keptSet, keptValue(storage, MAPLE_KEY), hinted);
 
   const families = $state(Object.fromEntries(ROLES.map((role) => [role, keptFamilyName(keptFamily[role].read(), role)])) as Record<Role, string | null>);
   const sizes = $state(Object.fromEntries(ROLES.map((role) => [role, sizeStep(keptSize[role].read())])) as Record<Role, number>);
-  // On unless turned off (#2516; off until turned on from 2026-11-21, whose `on` reads on still).
+  // On until turned off (2026-11-28); `toMaple` carried over what earlier builds kept.
   let ligatures = $state(keptLigatures.read() !== "off");
-  const keptRel = keptRelease.read();
-  let release = $state<Release>(keptRel === CURRENT_RELEASE || keptRel === OLDER_RELEASE ? keptRel : DEFAULT_RELEASE);
-  /** The release and switch drawn now: they follow a press once its face has landed. */
+  let codeSet = $state<CodeSet>(setOf(keptSet.read()));
+  /** The set and switch drawn now: they follow a press once its face has landed. */
   // A snapshot on purpose (untracked): what is drawn trails what is kept until the face lands.
-  let drawn = untrack(() => ({ release, ligatures }));
+  let drawn = $state(untrack(() => ({ set: codeSet, ligatures })));
   const knobs = $state(
     Object.fromEntries(
       ROLES.map((role) => [role, Object.fromEntries(KNOBS[role].map((knob) => [knob, onNotch(knobSteps(role, knob), keptKnob(role, knob).read()) ?? KNOB_HOME[knob]]))]),
@@ -470,8 +533,9 @@ export function createFonts(
   const listeners = new Set<SizeListener>();
   const rowListeners = new Set<(cause: RowsCause) => void>();
 
-  const faceLine = () => (families.code === null ? CASCADIA_LINE : (measure?.line ?? CASCADIA_LINE));
-  const faceBar = () => (families.code === null ? bundledCodeFace(release, ligatures).bar : (measure?.bar ?? null));
+  const drawnLine = () => bundledCodeFace(drawn.set, drawn.ligatures).line;
+  const faceLine = () => (families.code === null ? drawnLine() : (measure?.line ?? MAPLE_LINE));
+  const faceBar = () => (families.code === null ? bundledCodeFace(codeSet, ligatures).bar : (measure?.bar ?? null));
 
   function rowsChanged(cause: RowsCause): void {
     for (const heard of [...rowListeners]) heard(cause);
@@ -491,12 +555,12 @@ export function createFonts(
   }
 
   /**
-   * The bundled face drawn (`--mono-bundled`, the sheet's Cascadia Code 2009.22 when absent) and every face's
-   * ligatures (`--mono-ligatures`, the sheet's `normal` when absent; `css/tokens.css`).
+   * The bundled face drawn (`--mono-bundled`, the sheet's unhinted Maple Mono when absent) and every face's ligatures
+   * (`--mono-ligatures`, `css/tokens.css`: on when absent).
    */
   function applyBundled(style: RootStyle): void {
-    const face = bundledCodeFace(drawn.release, drawn.ligatures);
-    if (face === bundledCodeFace(DEFAULT_RELEASE, true)) style.removeProperty("--mono-bundled");
+    const face = bundledCodeFace(drawn.set, drawn.ligatures);
+    if (face.css === MAPLE_CSS) style.removeProperty("--mono-bundled");
     else style.setProperty("--mono-bundled", cssFamily(face.css));
     if (drawn.ligatures) style.removeProperty("--mono-ligatures");
     else style.setProperty("--mono-ligatures", "none");
@@ -508,9 +572,8 @@ export function createFonts(
    * lean every `│` in a comment (Fable's ruling 7).
    */
   function applySynthesis(style: RootStyle): void {
-    // The sheet's `none` is 2009.22's, the default (#2516); any other face slants as it may.
-    if (drawn.release === OLDER_RELEASE && families.code === null) style.removeProperty("--mono-synth");
-    else style.setProperty("--mono-synth", "auto");
+    if (drawn.set === OLDER_RELEASE && families.code === null) style.setProperty("--mono-synth", "none");
+    else style.removeProperty("--mono-synth");
   }
 
   function applyKnob(style: RootStyle, role: Role, knob: Knob): void {
@@ -529,7 +592,7 @@ export function createFonts(
     }
     style.removeProperty("--code-lh");
     const ratio = lines === "joined" ? faceLine() : lines / 100;
-    if (ratio === DEFAULT_LINES / 100) style.removeProperty("--code-lh-face");
+    if (ratio === MAPLE_LINE) style.removeProperty("--code-lh-face");
     else style.setProperty("--code-lh-face", String(ratio));
   }
 
@@ -538,24 +601,32 @@ export function createFonts(
     else style.setProperty("--dpr", String(dpr));
   }
 
-  /** Turns the bundled code face to `to`, once its files have landed; the last press wins. */
-  function turn(to: { release: Release; ligatures: boolean }): void {
+  /**
+   * Turns the bundled code face to `to`, once its files have landed (at once when it is the face drawn, as Maple's
+   * switch is); the last press wins. A face of another line height redraws code rows as it lands.
+   */
+  function turn(to: { set: CodeSet; ligatures: boolean }): void {
     ligatures = to.ligatures;
-    release = to.release;
-    // Nothing kept for the defaults (#2516): on, and 2009.22.
+    codeSet = to.set;
     if (to.ligatures) keptLigatures.clear();
     else keptLigatures.write("off");
-    if (to.release === DEFAULT_RELEASE) keptRelease.clear();
-    else keptRelease.write(to.release);
+    if (to.set === MAPLE) keptSet.clear();
+    else keptSet.write(to.set);
     const press = ++pressed;
     const apply = () => {
       if (press !== pressed) return;
+      const wasLine = drawnLine();
       drawn = { ...to };
       const style = root();
       if (style) applyBundled(style);
+      if (families.code !== null || lines !== "joined" || drawnLine() === wasLine) return;
+      if (style) applyLines(style);
+      rowsChanged("rows");
     };
+    const face = bundledCodeFace(to.set, to.ligatures).css;
+    if (face === bundledCodeFace(drawn.set, drawn.ligatures).css) return apply();
     // The face turned to is drawn once it has landed; one that fails to load draws in its stand-ins, as at a start.
-    const landing = loadFace(bundledCodeFace(to.release, to.ligatures).css);
+    const landing = loadFace(face);
     if (landing === null) apply();
     else void landing.then(apply, apply);
   }
@@ -594,20 +665,20 @@ export function createFonts(
 
   return {
     family: (role) => families[role],
-    bundled: (role) => (role === "code" ? bundledCodeFace(release, ligatures).name : BUNDLED[role]),
-    bundledCss: (role) => (role === "code" ? bundledCodeFace(release, ligatures).css : BUNDLED_CSS[role]),
+    bundled: (role) => (role === "code" ? bundledCodeFace(codeSet, ligatures).name : BUNDLED[role]),
+    bundledCss: (role) => (role === "code" ? bundledCodeFace(codeSet, ligatures).css : BUNDLED_CSS[role]),
     size: (role) => sizes[role],
     get ligatures() {
       return ligatures;
     },
-    get release() {
-      return release;
+    get codeSet() {
+      return codeSet;
     },
     setFamily(role, name) {
       const family = familyName(name, role);
       if (role === "code" && family === null && name !== null) {
         const face = bundledCodeNamed(name);
-        if (face !== null && (face.release !== release || face.ligatures !== ligatures)) turn(face);
+        if (face !== null && (face.set !== codeSet || (face.ligatures !== null && face.ligatures !== ligatures))) turn({ set: face.set, ligatures: face.ligatures ?? ligatures });
       }
       const wasLine = faceLine();
       families[role] = family;
@@ -622,7 +693,7 @@ export function createFonts(
         keptMeasure.clear();
       } else if (measure?.family.toLowerCase() !== family.toLowerCase()) {
         const read = measureFace(family);
-        measure = { family, line: faceRatio(read?.line ?? null) ?? CASCADIA_LINE, bar: faceRatio(read?.bar ?? null) };
+        measure = { family, line: faceRatio(read?.line ?? null) ?? MAPLE_LINE, bar: faceRatio(read?.bar ?? null) };
         keptMeasure.write(JSON.stringify(measure));
       }
       if (faceLine() === wasLine || lines !== "joined") return;
@@ -642,7 +713,7 @@ export function createFonts(
       if (role === "code") rowsChanged("rows");
     },
     setLigatures(on) {
-      if (on !== ligatures) turn({ release, ligatures: on });
+      if (on !== ligatures) turn({ set: codeSet, ligatures: on });
     },
     onSize(heard) {
       listeners.add(heard);
@@ -702,13 +773,13 @@ export function createFonts(
       listeners.clear();
       rowListeners.clear();
       ligatures = true;
-      release = DEFAULT_RELEASE;
-      drawn = { release, ligatures };
+      codeSet = MAPLE;
+      drawn = { set: codeSet, ligatures };
       pressed += 1;
       lines = DEFAULT_LINES;
       measure = null;
       keptLigatures.clear();
-      keptRelease.clear();
+      keptSet.clear();
       keptLines.clear();
       keptMeasure.clear();
       const style = root();
@@ -761,7 +832,33 @@ function toCascadiaMono(family: KeptValue, size: KeptValue, ligatures: KeptValue
   done.write("1");
 }
 
-/** The bundled code faces no rule draws while the release and the switch are as they are, which the idle loader leaves alone (`shell/faces.ts`). */
+/** A kept set: nothing, or anything that is not one, is the unhinted Maple Mono. */
+function setOf(kept: string | null): CodeSet {
+  return CODE_SETS.find((set) => set === kept) ?? MAPLE;
+}
+
+/**
+ * Once a machine, on the first start since 2026-11-28 (`MAPLE_KEY`), after `toCascadiaMono`, code moves to Maple Mono
+ * (issue #2639; Björn: "bundled and shipped with, made default for code"):
+ *
+ * - The bundled face becomes Maple Mono whatever set was kept (the older Cascadia included: Björn chose Maple over the
+ *   Cascadias, and any of them is one pick away in Settings › Fonts), its hinted set where this screen is 1080p or
+ *   below and not a Mac's (`hintingFits`; Björn: "Maybe even let knobas decide which to use at first start of the
+ *   program"), the unhinted set otherwise. The pick is kept, so a later screen does not change it.
+ * - Ligatures are on for the bundled face (Björn: "i meant ligatures on ofcourse"), whatever was kept. A chosen
+ *   installed face keeps them as #2516 reads them: on unless kept `off`, an `on` kept before now nothing.
+ *
+ * Sizes stay: Maple's lower case at 100 % (.55 em) is as tall as the bundled Cascadia's at its 105 % (.544 em).
+ */
+function toMaple(family: KeptValue, ligatures: KeptValue, set: KeptValue, done: KeptValue, hinted: () => boolean): void {
+  if (done.read() !== null) return;
+  if (keptFamilyName(family.read(), "code") === null || ligatures.read() !== "off") ligatures.clear();
+  if (hinted()) set.write(MAPLE_HINTED);
+  else set.clear();
+  done.write("1");
+}
+
+/** The bundled code faces no rule draws while the set and the switch are as they are, which the idle loader leaves alone (`shell/faces.ts`). */
 export function unusedCodeFaces(of: Fonts = fonts): string[] {
   const drawn = of.bundledCss("code");
   return BUNDLED_CODE.map((face) => face.css).filter((css) => css !== drawn);
@@ -797,4 +894,5 @@ export const fonts: Fonts = createFonts(
   measureInDocument,
   { now: currentScale, on: onScaleChange },
   whenIdle,
+  screenWantsHinting,
 );

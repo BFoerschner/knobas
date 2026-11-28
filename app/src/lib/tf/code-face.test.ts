@@ -173,24 +173,38 @@ const sources = files(ROOT, /\.(css|svelte)$/).map((file) => ({ file, text: read
 const sheets = sources.map(({ file, text }) => ({ file, rules: rules(stylesheet(file, text)) }));
 const codeClasses = new Set([...CODE_CLASSES, ...sources.filter(({ file }) => file.endsWith(".svelte")).flatMap(({ text }) => markupCodeClasses(text))]);
 
-test("(a) --mono is the chosen family, then the bundled face, its stand-ins and the system's monospace; ligatures are on until turned off (#2516)", () => {
+test("(a) --mono is the chosen family, then the bundled face, its stand-ins and the system's monospace; ligatures are on until turned off", () => {
   const tokens = readFileSync(join(ROOT, TOKENS), "utf8");
-  expect(tokens).toMatch(/--mono-bundled: "knobas Cascadia Code 2009";/);
+  // Maple Mono, unhinted, with ligatures on (2026-11-28, issue #2639): the picture Björn chose.
+  expect(tokens).toMatch(/--mono-bundled: "knobas Maple Mono";/);
   expect(tokens).toMatch(
-    /--mono: var\(--mono-chosen, var\(--mono-bundled\)\), var\(--mono-bundled\), "Cascadia over Menlo", "Cascadia over Consolas", ui-monospace, monospace;/,
+    /--mono: var\(--mono-chosen, var\(--mono-bundled\)\), var\(--mono-bundled\), "Maple over Menlo", "Maple over Consolas", ui-monospace, monospace;/,
   );
   expect(tokens).toMatch(/--mono-ligatures: normal;/);
-  // Both Cascadias at 105 %, and each stand-in a local face sized to its advance there, so nothing moves when one lands.
   const faces = readFileSync(join(ROOT, FACES), "utf8");
-  // Under names of their own (2026-11-21), so an installed font of the plain name never stands in for the bundled file.
+  // Both Maple sets, four static files each: the 550 cut stands for regular (400), bold is 700, drawn at its own size.
+  for (const [name, stem] of [["knobas Maple Mono", "MapleMono"], ["knobas Maple Mono Hinted", "MapleMono-Hinted"]] as const) {
+    for (const [style, weight, file] of [["normal", 400, "Regular"], ["italic", 400, "Italic"], ["normal", 700, "Bold"], ["italic", 700, "BoldItalic"]] as const) {
+      const face = new RegExp(`@font-face \\{\\s*font-family: "${name}"; font-style: ${style}; font-weight: ${weight}; font-display: swap;\\s*src: url\\("\\./maple-mono/${stem}-${file}\\.woff2"\\) format\\("woff2"\\);\\s*\\}`);
+      expect(faces).toMatch(face);
+    }
+  }
+  // The Cascadias Settings › Fonts still offers stay at 105 %, under names of their own (2026-11-21), so an installed
+  // font of the plain name never stands in for the bundled file.
   for (const [name, folder, file] of [["knobas Cascadia Mono", "cascadia-mono", "CascadiaMono"], ["knobas Cascadia Code", "cascadia-code", "CascadiaCode"]] as const) {
     for (const [style, suffix] of [["normal", ""], ["italic", "Italic"]] as const) {
       expect(faces).toMatch(new RegExp(`@font-face \\{\\s*font-family: "${name}"; font-style: ${style};[^}]*src: url\\("\\./${folder}/${file}${suffix}\\.woff2"\\)[^}]*size-adjust: 105%;`));
     }
   }
-  for (const stand of ["Menlo", "Consolas"]) {
-    const face = new RegExp(`@font-face \\{\\s*font-family: "Cascadia over ${stand}"; src: local\\("${stand}"\\)[^}]*size-adjust: [\\d.]+%`);
-    expect(faces).toMatch(face);
+  // Each stand-in a local face sized to Maple's advance (.6 em) and its line (1020 and 300 of 1000), so nothing moves
+  // when Maple lands: Menlo's advance is 1233 of 2048, Consolas' 1126.
+  for (const [stand, advance] of [["Menlo", 1233 / 2048], ["Consolas", 1126 / 2048]] as const) {
+    const found = new RegExp(`@font-face \\{\\s*font-family: "Maple over ${stand}"; src: local\\("${stand}"\\)[^}]*size-adjust: ([\\d.]+)%; ascent-override: ([\\d.]+)%; descent-override: ([\\d.]+)%; line-gap-override: 0%;`).exec(faces);
+    expect(found, stand).not.toBeNull();
+    const [adjust, ascent, descent] = found!.slice(1).map(Number) as [number, number, number];
+    expect(adjust / 100).toBeCloseTo(0.6 / advance, 3);
+    expect((ascent * adjust) / 10000).toBeCloseTo(1.02, 3);
+    expect((descent * adjust) / 10000).toBeCloseTo(0.3, 3);
   }
 });
 
@@ -511,7 +525,7 @@ test("(n) every area that stacks code lines draws its rows at Code's line spacin
   // The tokens: 1.60 by default (#2516), rounded to whole device pixels; the areas take Code's letter spacing, and
   // their line numbers, a log's times and an editor's numbers keep their own.
   const tokens = readFileSync(join(ROOT, TOKENS), "utf8");
-  expect(tokens).toMatch(/--code-lh-face: 1\.6;/);
+  expect(tokens).toMatch(/--code-lh-face: 1\.32;/);
   expect(tokens).toMatch(/--code-lh: round\(calc\(var\(--code-lh-face\) \* 1em\), calc\(1px \/ var\(--dpr\)\)\);/);
   const areas = /\n:is\(([^)]*(?:\([^)]*\))?[^)]*)\), :is\(\1\) > :is\(code, kbd, samp, tt\) \{ letter-spacing: var\(--ls-code, normal\); word-spacing: normal; \}/.exec(tokens);
   expect(areas, "the areas' letter spacing rule").not.toBeNull();
