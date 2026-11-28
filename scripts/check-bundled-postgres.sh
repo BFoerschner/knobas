@@ -20,7 +20,7 @@
 #          host's `libssl` or `libcrypto`, and the `.rpm` must not require
 #          them: Fedora 45's own OpenSSL is 4, and `knobas-app` linked
 #          `libssl.so.3` through native-tls until it took rustls on Linux
-#          (#2512, docs/decisions/2026-11-28-knobas-app-links-no-openssl-on-linux.md).
+#          (#2512).
 # Windows is `scripts/check-bundled-postgres.ps1`: `msiexec` and 7-Zip are at
 # home in PowerShell, and a `/a` put through Git Bash arrives as a path.
 #

@@ -69,6 +69,10 @@ The split is temporary. A ticket moves macOS and Windows to the same build after
 
 ## The rpm requires libssl.so.3
 
+**Superseded (#2512, 2026-11-28):** `knobas-app` takes rustls on Linux and links no `libssl` or `libcrypto`, so the
+`.rpm` requires neither, and `scripts/check-bundled-postgres.sh` now fails a Linux bundle whose programs link them. The
+paragraphs below are what held from ux34 until then.
+
 Fedora 45's OpenSSL is 4 (`openssl-libs` 4.0.3, `libssl.so.4` only). `knobas-app` links `libssl.so.3` through
 native-tls, so the `.rpm` couldn't start on any Fedora 45, desktop or not, before PostgreSQL even came into it. Its
 Requires named only webkit and gtk. `tauri.conf.json` now adds `libssl.so.3()(64bit)` to `bundle.linux.rpm.depends`,
@@ -90,8 +94,8 @@ will drop the compat package one day.
 - **`light.yml`** runs it on every push, on `ubuntu-latest` (26.04) and `ubuntu-24.04`. It is one archive download and a
   server start, about 30 s, standard runners, no cargo.
 - **`release.yml`** runs it through `scripts/check-bundled-postgres.sh` on the archive inside each Linux bundle (`.deb`,
-  `.rpm`, `.AppImage`) before anything is uploaded. The same script fails an `.rpm` that doesn't require
-  `libssl.so.3()(64bit)`. A hotfix gets no separate boot check, so the release run is where the Linux bundles prove
+  `.rpm`, `.AppImage`) before anything is uploaded. The same script failed an `.rpm` that didn't require
+  `libssl.so.3()(64bit)`, until #2512 turned that check around. A hotfix gets no separate boot check, so the release run is where the Linux bundles prove
   they can start their database.
 - **`install::tests::a_hard_link_in_the_archive_is_unpacked_with_it`** packs an archive with a hard-linked `UTC` and
   unpacks it through knobas's path. It fails without `keep_hard_links`. The shell check above unpacks with `tar`,

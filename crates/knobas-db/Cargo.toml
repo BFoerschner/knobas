@@ -77,7 +77,7 @@ url = "2"
 # * Linux: rustls, through the `reqwest/rustls` the workspace already builds
 #   (the platform verifier, so a root the system trusts is trusted). native-tls
 #   is OpenSSL there, and `knobas-app` linked the host's `libssl.so.3`, which
-#   Fedora 45 no longer ships (`docs/decisions/2026-11-28-knobas-app-links-no-openssl-on-linux.md`).
+#   Fedora 45 no longer ships (`docs/decisions/2026-11-23-linux-postgresql-carries-its-libraries.md`).
 #   `scripts/check-bundled-postgres.sh` fails a Linux bundle whose `knobas-app`
 #   links `libssl` or `libcrypto` again.
 # * macOS and Windows: native-tls (Security.framework, SChannel), as before;
