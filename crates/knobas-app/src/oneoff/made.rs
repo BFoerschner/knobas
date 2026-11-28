@@ -71,6 +71,24 @@ fn not_held(path: &str, folder: &str, renderer: &str) -> IpcError {
 /// [`Invalid`](crate::IpcErrorCode::Invalid) for a path the kept folder
 /// does not hold as a plain file or folder.
 pub fn placed(made: &Made, target: &Target) -> Result<Placed, IpcError> {
+    // A copy changed outside knobas is not the renderer's output: nothing is run on it as if it were (#2513).
+    if let Target::Made {
+        renderer, folder, ..
+    }
+    | Target::MadeFiles {
+        renderer, folder, ..
+    } = target
+        && !crate::folder_render::made::changed_outside(made).is_empty()
+    {
+        return Err(IpcError::invalid(format!(
+            "{} was changed outside knobas, so it is not what {renderer} made: render it again, then run",
+            if folder.is_empty() {
+                "the generated folder"
+            } else {
+                folder
+            }
+        )));
+    }
     let mut placed = Placed {
         root: made.dir.clone(),
         file: None,
@@ -170,6 +188,10 @@ impl Watch {
     pub fn finish(mut self) -> Vec<String> {
         let mut changed = keep::changed_since(&self.made, &self.before);
         let dir = self.made.dir.clone();
+        if !changed.is_empty() {
+            // Before the hold goes: knobas changed it, so it is never marked as changed outside knobas (#2513).
+            store::run_changed(&dir);
+        }
         drop(self.hold.take());
         if !changed.is_empty()
             && let Some(on_change) = self.on_change.take()
@@ -221,11 +243,12 @@ mod tests {
         let manifest = Manifest {
             files: list,
             bytes: 0,
-            left_out: Vec::new(),
-            left_out_total: 0,
+            ..Manifest::default()
         };
-        let made = Arc::new(Made::new(dir.path().to_path_buf(), manifest));
-        (dir, made)
+        // Written down as `keep` does when it keeps them (#2513).
+        let mut made = Made::new(dir.path().to_path_buf(), manifest);
+        made.manifest.stamps = keep::recorded(&made);
+        (dir, Arc::new(made))
     }
 
     fn file(path: &str) -> Target {
@@ -314,6 +337,47 @@ mod tests {
         assert_eq!(watch.finish(), vec!["b.xml".to_owned()]);
         assert!(!store::is_held(&made.dir));
         rx.recv_timeout(Duration::from_secs(5)).expect("dropped");
+    }
+
+    /// A command of knobas's that changes a kept file never has the folder marked as changed outside knobas
+    /// (#2513): not while it runs, not while the folder waits to be dropped.
+    #[test]
+    fn a_change_a_command_of_knobas_makes_is_never_changed_outside_knobas() {
+        let (_dir, made) = kept(&[("a.xml", "<a/>"), ("b.xml", "<b/>")]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watch = Watch::after(
+            Arc::clone(&made),
+            Box::new(move || tx.send(()).expect("send")),
+            Duration::from_secs(3600),
+        );
+        std::fs::write(made.dir.join("b.xml"), "<b>changed</b>").expect("write");
+        assert_eq!(keep::changed_outside(&made), vec!["b.xml".to_owned()]);
+        assert!(
+            crate::folder_render::made::changed_outside(&made).is_empty(),
+            "a command runs in it"
+        );
+        assert_eq!(watch.finish(), vec!["b.xml".to_owned()]);
+        assert!(
+            crate::folder_render::made::changed_outside(&made).is_empty(),
+            "it waits to be dropped"
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// A run on a generated folder something outside knobas changed is refused (#2513): what it holds is not what
+    /// the renderer made.
+    #[test]
+    fn a_run_on_a_folder_changed_outside_knobas_is_refused() {
+        let (_dir, made) = kept(&[("a.xml", "<a/>")]);
+        assert!(placed(&made, &file("a.xml")).is_ok());
+        std::fs::write(made.dir.join("a.xml"), "<a>edited</a>").expect("write");
+        let Err(refused) = placed(&made, &file("a.xml")) else {
+            panic!("refused");
+        };
+        assert_eq!(
+            refused.message,
+            "docs was changed outside knobas, so it is not what site made: render it again, then run"
+        );
     }
 
     #[test]

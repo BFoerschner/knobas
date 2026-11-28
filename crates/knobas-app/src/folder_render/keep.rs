@@ -96,7 +96,15 @@ pub struct Manifest {
     /// The first [`LEFT_OUT_SHOWN`].
     pub left_out: Vec<LeftOut>,
     pub left_out_total: u32,
+    /// Each file as knobas left it, in `files`' order ([`recorded`]): what [`changed_outside`] holds the disk to
+    /// (#2513). Empty in a manifest written before it, which tells no change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stamps: Vec<Recorded>,
 }
+
+/// One kept file's size and modified time (seconds and nanoseconds after the epoch) as written down, `None` where it
+/// was no plain file.
+pub type Recorded = Option<(u64, u64, u32)>;
 
 /// A generated folder: where it is kept and what it holds.
 #[derive(Clone, Debug)]
@@ -236,7 +244,12 @@ pub fn keep_with(
         .map_err(|e| KeepError::Io(format!("{} could not be made: {e}", into.display())))?;
     let written = write(out, into, &mut walked, progress, cancel, caps, copy_only);
     match written {
-        Ok(manifest) => Ok(Made::new(into.to_path_buf(), manifest)),
+        Ok(manifest) => {
+            // As knobas left them (#2513): a move into the leaf keeps each file's size and modified time.
+            let mut made = Made::new(into.to_path_buf(), manifest);
+            made.manifest.stamps = recorded(&made);
+            Ok(made)
+        }
         Err(error) => {
             let _ = std::fs::remove_dir_all(into);
             Err(error)
@@ -514,6 +527,7 @@ fn write(
         bytes,
         left_out: std::mem::take(&mut walked.left_out),
         left_out_total: walked.left_out_total,
+        stamps: Vec::new(),
     })
 }
 
@@ -652,6 +666,38 @@ pub fn changed_since(made: &Made, before: &Stamp) -> Vec<String> {
     stamp(made)
         .iter()
         .zip(before)
+        .zip(&made.manifest.files)
+        .filter(|((now, was), _)| now != was)
+        .map(|(_, file)| file.path.clone())
+        .collect()
+}
+
+/// The manifest's files as they are on disk now, in the form [`Manifest::stamps`] keeps.
+#[must_use]
+pub fn recorded(made: &Made) -> Vec<Recorded> {
+    stamp(made)
+        .into_iter()
+        .map(|now| {
+            now.map(|(size, at)| {
+                let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                (size, since.as_secs(), since.subsec_nanos())
+            })
+        })
+        .collect()
+}
+
+/// The manifest's files whose size or modified time is not what knobas wrote down when it kept them (#2513): changed,
+/// gone or swapped by something outside knobas. A file added beside them is no change, as for [`changed_since`]; a
+/// manifest with no stamps tells none.
+#[must_use]
+pub fn changed_outside(made: &Made) -> Vec<String> {
+    let kept = &made.manifest.stamps;
+    if kept.len() != made.manifest.files.len() {
+        return Vec::new();
+    }
+    recorded(made)
+        .iter()
+        .zip(kept)
         .zip(&made.manifest.files)
         .filter(|((now, was), _)| now != was)
         .map(|(_, file)| file.path.clone())
@@ -893,7 +939,14 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(renamed.manifest, copied.manifest);
+        // The same but for when each file was written, which each kept file has written down (#2513).
+        let unstamped = |m: &Manifest| Manifest {
+            stamps: Vec::new(),
+            ..m.clone()
+        };
+        assert_eq!(unstamped(&renamed.manifest), unstamped(&copied.manifest));
+        assert!(renamed.manifest.stamps.iter().chain(&copied.manifest.stamps).all(Option::is_some));
+        assert_eq!(copied.manifest.stamps.len(), 4);
         // Sorted by path bytes: `a.txt` before `a/b/c.md`.
         assert_eq!(
             paths(&renamed),
