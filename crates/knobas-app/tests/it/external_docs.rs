@@ -498,7 +498,11 @@ async fn a_docs_search_names_each_editor_from_the_declared_path_and_draws_no_pag
         ("Berthing rules".to_owned(), "Hal Master".to_owned()),
         ("Harbour handbook".to_owned(), "Hal Master".to_owned()),
     ];
-    let (named, drawn, _) = searched_editors(&knobas_wasm_host::load_fixture(), "harbour").await;
+    // Its own load, not `load_fixture`'s shared one: the count is every
+    // clone's, and a test beside this one drawing the shared fixture's pages
+    // would be counted here.
+    let declaring = WasmAdapter::load(&knobas_wasm_host::fixture_component()).unwrap();
+    let (named, drawn, _) = searched_editors(&declaring, "harbour").await;
     assert_eq!(named, both);
     assert_eq!(drawn, 0, "no page is drawn to name an editor");
 
