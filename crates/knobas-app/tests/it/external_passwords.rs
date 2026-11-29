@@ -271,7 +271,10 @@ impl Vault {
             "the first sync's data check filled the role: {judged:?}"
         );
         drop(conn);
-        assert!(received.lock().unwrap().is_empty(), "a sync reads no secret");
+        assert!(
+            received.lock().unwrap().is_empty(),
+            "a sync reads no secret"
+        );
 
         let registry: Arc<dyn AdapterRegistry> = Arc::new(registry);
         let secrets: Arc<dyn knobas_secrets::SecretStore> =
@@ -335,21 +338,27 @@ fn about_from_now(at: &str, secs: i64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reveal_is_one_live_request_held_for_thirty_seconds() {
     let vault = Vault::new("vault-show").await;
-    let ReadAnswer::Shown { value, until, .. } =
-        cmd::password_show(vault.handle(), "vault:pw-gate".into(), SecretRef::Password, None)
-            .await
-            .expect("the show answers")
-    else {
+    let ReadAnswer::Shown { value, until, .. } = cmd::password_show(
+        vault.handle(),
+        "vault:pw-gate".into(),
+        SecretRef::Password,
+        None,
+    )
+    .await
+    .expect("the show answers") else {
         panic!("not shown");
     };
     assert_eq!(value.expose(), "Tide-Gauge-7");
     about_from_now(&until, 30);
     assert_eq!(vault.sent(), ["GET /vault/pw-gate/password"]);
-    let ReadAnswer::Shown { value, .. } =
-        cmd::password_show(vault.handle(), "vault:pw-gate".into(), SecretRef::Password, None)
-            .await
-            .unwrap()
-    else {
+    let ReadAnswer::Shown { value, .. } = cmd::password_show(
+        vault.handle(),
+        "vault:pw-gate".into(),
+        SecretRef::Password,
+        None,
+    )
+    .await
+    .unwrap() else {
         panic!("not shown again");
     };
     assert_eq!(value.expose(), "Tide-Gauge-7");

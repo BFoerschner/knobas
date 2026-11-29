@@ -198,9 +198,7 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     if !is_vault() {
         return;
     }
-    descriptor
-        .entity_kinds
-        .extend(passwords::kind_infos(true));
+    descriptor.entity_kinds.extend(passwords::kind_infos(true));
     descriptor.payload_paths.extend(passwords::payload_paths());
     descriptor.roles.push(RoleClaim {
         role: passwords::PASSWORDS.into(),

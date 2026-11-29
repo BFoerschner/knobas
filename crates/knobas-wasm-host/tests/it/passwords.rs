@@ -247,7 +247,9 @@ async fn the_log_lines_of_a_reveal_are_dropped() {
     let source = vault(vec![Permission::Passwords])
         .build(instance(ID, "", json!({ "log_flood": 1 })))
         .expect("the vault builds");
-    let Ok(SecretAnswer::Value(value)) = source.read_secret(&password_of("vault-quiet-2668:pw-gate")).await
+    let Ok(SecretAnswer::Value(value)) = source
+        .read_secret(&password_of("vault-quiet-2668:pw-gate"))
+        .await
     else {
         panic!("the password is answered");
     };
@@ -265,9 +267,8 @@ async fn the_log_lines_of_a_reveal_are_dropped() {
         "the value reached the log: {ours:?}"
     );
     assert!(
-        ours.iter().any(|line| line.contains(
-            "wrote 1 log lines while it read a protected value; they were dropped"
-        )),
+        ours.iter().any(|line| line
+            .contains("wrote 1 log lines while it read a protected value; they were dropped")),
         "{ours:?}"
     );
     assert!(
@@ -342,7 +343,9 @@ async fn older_components_load_and_answer_not_offered() {
         let old = WasmAdapter::load(&path)
             .expect("an older 1.x loads")
             .with_permissions(vec![Permission::Passwords]);
-        let source = old.build(instance("vault", "", json!({}))).expect("it builds");
+        let source = old
+            .build(instance("vault", "", json!({})))
+            .expect("it builds");
         assert!(
             matches!(
                 source.read_secret(&password_of(GATE)).await,

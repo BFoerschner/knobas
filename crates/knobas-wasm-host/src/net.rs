@@ -231,11 +231,6 @@ pub struct Hooks {
     /// server hung up on: the call reads a protected value, and on a
     /// password manager every read is a line in its audit log (#2668,
     /// ADR-0056).
-    #[expect(
-        dead_code,
-        reason = "read by the hang-up resend (#2657) once it is on this branch: nothing else \
-                  sends a request twice"
-    )]
     once: bool,
 }
 
@@ -319,8 +314,9 @@ impl WasiHttpHooks for Hooks {
         // being polled: the future handed back may be driven on a task of
         // its own, outside the call's lane (the priority lane, 2026-11-13).
         let lane = knobas_http::current_lane();
+        let once = self.once;
         Box::new(knobas_http::on_lane(lane, async move {
-            send(&policy, bounds, request).await
+            send(&policy, bounds, request, once).await
         }))
     }
 }
@@ -357,7 +353,13 @@ impl Bounds {
     }
 }
 
-async fn send(policy: &Policy, bounds: Bounds, request: http::Request<WasiBody>) -> SendResult {
+/// `once`: the request is never sent a second time ([`Hooks::send_once`]).
+async fn send(
+    policy: &Policy,
+    bounds: Bounds,
+    request: http::Request<WasiBody>,
+    once: bool,
+) -> SendResult {
     let (for_instance, guarded) = match policy.judge(request.uri()) {
         Verdict::Refused(why) => {
             tracing::warn!(source = %policy.source_id, "an external adapter's request is refused: {why}");
@@ -417,7 +419,7 @@ async fn send(policy: &Policy, bounds: Bounds, request: http::Request<WasiBody>)
     };
     drop(sending);
     let response = sent.map_err(|error| {
-        tracing::debug!(source = %policy.source_id, %error, "an external adapter's request failed");
+        tracing::debug!(source = %policy.source_id, %error, once, "an external adapter's request failed");
         transport_error(&error)
     })?;
     let mut response: http::Response<reqwest::Body> = response.into();
