@@ -279,7 +279,9 @@ async fn a_running_follow_up_is_aborted_when_the_source_is_rebuilt() {
     // Past the hold, when an unaborted follow-up would have answered.
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert!(
-        !lines(ID).iter().any(|line| line.contains("follow-up failed")),
+        !lines(ID)
+            .iter()
+            .any(|line| line.contains("follow-up failed")),
         "{:?}",
         lines(ID)
     );
