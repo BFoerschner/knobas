@@ -215,6 +215,15 @@ macro_rules! name_glob_matches {
 /// item's source is configured with the adapter that wrote it, as `under:`
 /// does. The job's read ([`crate::reach_walk!`]), the editor's read and the
 /// pattern dialog's preview all expand this, so they cannot disagree.
+///
+/// A member's kind is [`link_set_member_fits!`] over the statement's own
+/// [`link_set_pipeline_kinds!`] (#2707). The planner cannot count a kind
+/// array computed in the statement and guesses thousands of pipelines where
+/// a source has tens, and with that guess it read the `project:` and
+/// `under:` probes as one hashed pass over every item's projects: the
+/// pattern dialog's `project:Scale` 23 to 32 ms on Björn's scale database.
+/// `offset 0` keeps each probe a per-row index read, as it was planned
+/// when the kind test was a constant list.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! link_set_pattern_hits {
@@ -245,13 +254,14 @@ macro_rules! link_set_pattern_hits {
                 "ip.path",
                 "array(select lower(pv) from jsonb_array_elements_text(p.pattern->'projects') pv)"
             ),
-            ")))
+            ") offset 0))
            and (jsonb_array_length(coalesce(p.pattern->'under', '[]')) = 0
                 or exists (select 1 from sync.item_parent ip
                              join knobas.source_config sc
                                on sc.id = i.source_id and sc.kind = ip.adapter_kind
                             where ip.entity_id = i.entity_id
-                              and lower(ip.name) in (select lower(uv) from jsonb_array_elements_text(p.pattern->'under') uv)))
+                              and lower(ip.name) in (select lower(uv) from jsonb_array_elements_text(p.pattern->'under') uv)
+                            offset 0))
            and (jsonb_array_length(coalesce(p.pattern->'names', '[]')) = 0
                 or exists (select 1 from jsonb_array_elements_text(p.pattern->'names') ng(g)
                             where ",
