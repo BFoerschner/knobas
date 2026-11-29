@@ -26,8 +26,8 @@
 //! | `hr` | `---` |
 //!
 //! Text that would read as Markdown (`*`, `_`, a backtick, brackets, `<`,
-//! `~`, a backslash, an entity, and `#`, `>`, `-`, `+`, `=` or `1.` at a
-//! line's start) is escaped, so what the source wrote as text stays text.
+//! `~`, a backslash, an entity, and `#`, `>`, `-`, `+`, `=`, `|` or `1.` at
+//! a line's start) is escaped, so what the source wrote as text stays text.
 //!
 //! **What it drops.** Every attribute but a link's and an image's address,
 //! an image's alt text, a `pre`'s language class, an `ol`'s `start` and a
@@ -41,7 +41,8 @@
 //! cell is one cell, and a short row is padded with empty ones); a cell's
 //! blocks become lines joined by `<br>`; its caption becomes a paragraph
 //! before it. Two line breaks in a row are one. A link to a `javascript:` or
-//! `vbscript:` address is its text.
+//! `vbscript:` address is its text, and an image there goes, whitespace or
+//! control characters inside the scheme or not.
 //!
 //! **Writing back.** The reader edits the Markdown knobas draws. Turning it
 //! back into the source's HTML on a write is the adapter's work: knobas
@@ -239,7 +240,11 @@ impl Line {
             "strong" | "b" => self.marked("**", children),
             "em" | "i" => self.marked("*", children),
             "del" | "s" | "strike" => self.marked("~~", children),
-            "code" | "kbd" | "samp" | "tt" => self.code(&node.text()),
+            "code" | "kbd" | "samp" | "tt" => {
+                let mut text = String::new();
+                pre_text(children, &mut text);
+                self.code(&text);
+            }
             "a" => self.link(node),
             "img" => self.image(node),
             "br" => self.line_break(),
@@ -376,9 +381,9 @@ fn entity_follows(rest: &str) -> bool {
 }
 
 /// A line whose start would open a heading, a quote, a list, a thematic
-/// break or a setext underline, with that character escaped.
+/// break, a setext underline or a table row, with that character escaped.
 fn escape_line_start(line: &str) -> String {
-    if line.starts_with(['#', '>', '-', '+', '=']) {
+    if line.starts_with(['#', '>', '-', '+', '=', '|']) {
         return format!("\\{line}");
     }
     let digits = line.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
@@ -397,8 +402,15 @@ fn longest_run(text: &str, of: char) -> usize {
     longest
 }
 
+/// A `javascript:` or `vbscript:` address, read as a browser reads it: with
+/// the whitespace and control characters it strips taken out first, so
+/// `java&#x09;script:` is one too.
 fn is_script(address: &str) -> bool {
-    let lower = address.to_ascii_lowercase();
+    let lower: String = address
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     lower.starts_with("javascript:") || lower.starts_with("vbscript:")
 }
 
@@ -409,11 +421,11 @@ fn is_absolute(address: &str) -> bool {
         && address[..scheme]
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-        && !address.contains(|c: char| c.is_whitespace() || c == '<' || c == '>')
+        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || c == '<' || c == '>')
 }
 
 /// An address as a link destination: the characters that would end it
-/// percent-encoded.
+/// percent-encoded, other whitespace and control characters dropped.
 fn destination(address: &str) -> String {
     let mut out = String::with_capacity(address.len());
     for ch in address.chars() {
@@ -423,14 +435,15 @@ fn destination(address: &str) -> String {
             ')' => out.push_str("%29"),
             '<' => out.push_str("%3C"),
             '>' => out.push_str("%3E"),
-            c if c.is_whitespace() => {}
+            c if c.is_whitespace() || c.is_control() => {}
             c => out.push(c),
         }
     }
     out
 }
 
-/// The text of a `pre`, a `br` in it a newline.
+/// The text of a `pre` or a code span, a `br` in it a newline, a script's or
+/// a style's left out.
 fn pre_text(nodes: &[Node], out: &mut String) {
     for node in nodes {
         match node {
@@ -438,7 +451,7 @@ fn pre_text(nodes: &[Node], out: &mut String) {
             Node::Element { name, children, .. } => {
                 if name == "br" {
                     out.push('\n');
-                } else {
+                } else if !is_silent(name) {
                     pre_text(children, out);
                 }
             }
@@ -492,6 +505,10 @@ fn quote(node: &Node) -> String {
         .join("\n")
 }
 
+/// The highest number a list marker holds: CommonMark reads at most nine
+/// digits as one.
+const LAST: u64 = 999_999_999;
+
 fn list(node: &Node, ordered: bool) -> String {
     // Each item's nodes. Content outside an `li` (a nested list written
     // straight inside its parent list) joins the item before it.
@@ -509,12 +526,13 @@ fn list(node: &Node, ordered: bool) -> String {
     let mut number = node
         .attr("start")
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .min(LAST);
     let mut items = Vec::with_capacity(groups.len());
     for group in &groups {
         let marker = if ordered {
             let marker = format!("{number}. ");
-            number += 1;
+            number = (number + 1).min(LAST);
             marker
         } else {
             "- ".to_owned()
@@ -568,10 +586,24 @@ fn table(node: &Node) -> Vec<String> {
         }
     }
     fn cell(node: &Node) -> String {
-        join(&blocks(node.children()))
+        let text = join(&blocks(node.children()))
             .replace("\\\n", "<br>")
-            .replace('\n', "<br>")
-            .replace('|', "\\|")
+            .replace('\n', "<br>");
+        // Every pipe not already escaped (a line's first, by
+        // `escape_line_start`) escaped, so none ends the cell.
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    out.push(ch);
+                    out.extend(chars.next());
+                }
+                '|' => out.push_str("\\|"),
+                _ => out.push(ch),
+            }
+        }
+        out
     }
     let mut found = Vec::new();
     let mut caption = String::new();

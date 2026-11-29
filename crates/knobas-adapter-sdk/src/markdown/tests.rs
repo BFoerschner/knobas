@@ -193,3 +193,72 @@ fn the_fixture_s_description_converts_on_the_host_as_inside_the_component() {
          ```\ntorque 120 Nm\n```"
     );
 }
+
+/// A script address hidden behind whitespace or control characters, which a
+/// browser strips from a URL, an entity among them, is still a script
+/// address: the link is its text and the image goes.
+#[test]
+fn a_script_address_split_by_whitespace_or_control_characters_is_still_refused() {
+    assert_eq!(
+        from_html(
+            "<p><a href=\"java&#x09;script:alert(1)\">a</a> \
+             <a href=\"&#x01;javascript:alert(1)\">b</a> \
+             <a href=\"jav&#10;ascript:alert(1)\"></a>\
+             <img src=\"java script:alert(1)\" alt=\"c\"> \
+             <a href=\"ja\u{0}vascript:x\">d</a></p>"
+        ),
+        "a b d"
+    );
+}
+
+/// What a script or a style holds is no words, inside code too.
+#[test]
+fn a_script_inside_code_is_dropped_with_its_contents() {
+    assert_eq!(
+        from_html("<pre>a<script>alert(1)</script>b</pre><p><code>c<style>x</style>d</code></p>"),
+        "```\nab\n```\n\n`cd`"
+    );
+}
+
+/// Quotes inside quotes nest, and a list in a quote in a list stays inside it.
+#[test]
+fn nested_quotes_nest_their_marks() {
+    assert_eq!(
+        from_html(
+            "<blockquote><p>outer</p><blockquote><p>inner</p><blockquote>deepest</blockquote>\
+             </blockquote></blockquote><ul><li><blockquote><p>q</p><ul><li>i</li></ul></blockquote></li></ul>"
+        ),
+        "> outer\n>\n> > inner\n> >\n> > > deepest\n\n- > q\n  >\n  > - i"
+    );
+}
+
+/// Entities decode once, and what they decode to is escaped as text is.
+#[test]
+fn entities_decode_once_and_their_text_is_escaped() {
+    assert_eq!(
+        from_html(
+            "<p>&lt;script&gt;alert(1)&lt;/script&gt; &amp;lt; &#42;x&#42; &#x5B;y&#x5D;</p>"
+        ),
+        "\\<script>alert(1)\\</script> \\&lt; \\*x\\* \\[y\\]"
+    );
+}
+
+/// A line starting with a pipe would open a table with the line after it.
+#[test]
+fn a_pipe_at_a_line_s_start_is_escaped() {
+    assert_eq!(from_html("<p>| a |<br>| --- |</p>"), "\\| a |\\\n\\| --- |");
+    assert_eq!(
+        from_html("<table><tr><th>|x</th><th>a|b</th></tr></table>"),
+        "| \\|x | a\\|b |\n| --- | --- |"
+    );
+}
+
+/// An `ol`'s `start` past what a list marker holds neither overflows nor
+/// writes a marker CommonMark would not read as a list.
+#[test]
+fn a_huge_list_start_is_capped_and_never_overflows() {
+    assert_eq!(
+        from_html("<ol start=\"18446744073709551615\"><li>a</li><li>b</li></ol>"),
+        "999999999. a\n999999999. b"
+    );
+}
