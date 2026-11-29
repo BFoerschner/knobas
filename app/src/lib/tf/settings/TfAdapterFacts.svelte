@@ -5,12 +5,27 @@
   the limits it asks for, and beside them each permission it asks for (#2659,
   ADR-0065), the author's sentence quoted as theirs. The words are
   `adapter-preview.ts`'s.
+
+  An optional permission the reader has not chosen about yet has a switch,
+  on until switched off (#2660); `declined` holds the ids switched off, for
+  the confirm to send. A required one is a statement with no switch: the way
+  out is not installing. `kept` is what an installed adapter asks for and
+  holds (an update's dialog): an optional permission in it keeps the
+  reader's earlier choice and is said, not asked again.
 -->
 <script lang="ts">
-  import type { AdapterPreview } from "../../ipc/sources";
-  import { limitsLine, PERMISSIONS_NOTE, permissionLine, reach, rolesLine } from "./adapter-preview";
+  import type { AdapterPreview, HeldPermission } from "../../ipc/sources";
+  import { limitsLine, PERMISSIONS_NOTE, permissionLine, permissionSwitchName, reach, rolesLine } from "./adapter-preview";
 
-  let { preview }: { preview: AdapterPreview } = $props();
+  let {
+    preview,
+    declined = $bindable([]),
+    kept = null,
+  }: { preview: AdapterPreview; declined?: string[]; kept?: HeldPermission[] | null } = $props();
+
+  function flip(id: string) {
+    declined = declined.includes(id) ? declined.filter((other) => other !== id) : [...declined, id];
+  }
 </script>
 
 <dl class="tf-facts">
@@ -28,7 +43,20 @@
       <!-- Text: each `without` is a sentence the adapter's author wrote. -->
       <ul class="tf-ext-perms">
         {#each preview.permissions as permission (permission.id)}
-          <li>{permissionLine(permission)}</li>
+          {@const was = kept?.find((held) => held.id === permission.id)}
+          {#if !permission.required && was === undefined}
+            <li class="tf-ext-perm-sw">
+              <button
+                class="tf-stg-sw"
+                role="switch"
+                aria-checked={!declined.includes(permission.id)}
+                aria-label={permissionSwitchName(permission.id)}
+                onclick={() => flip(permission.id)}><i></i></button
+              ><span>{permissionLine(permission)}</span>
+            </li>
+          {:else}
+            <li>{permissionLine(permission, was?.held)}</li>
+          {/if}
         {/each}
       </ul>
       <p class="tf-ext-perm-note">{PERMISSIONS_NOTE}</p>

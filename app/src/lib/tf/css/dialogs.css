@@ -159,5 +159,12 @@
 .tf-ext-changes { margin: 0; padding-left: 18px; font-size: calc(var(--t-sm) * var(--fs)); }
 /* An install's permissions (#2659): one line each, then the note that the sentences are the author's. */
 .tf-ext-perms { margin: 0; padding-left: 18px; }
+/* An optional permission's switch stands before its line (#2660, #2661); in a list with one, a line with no switch
+   starts where the switched lines' words do. */
+.tf-ext-perms:has(.tf-ext-perm-sw) { list-style: none; padding-left: 0; }
+.tf-ext-perms:has(.tf-ext-perm-sw) > li:not(.tf-ext-perm-sw) { padding-left: 44px; }
+.tf-ext-perm-sw { display: flex; gap: 8px; align-items: flex-start; }
+.tf-ext-perms > li + li { margin-top: 4px; }
+.tf-ext-held { margin-top: 6px; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
 .tf-ext-perm-note { margin: 4px 0 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 

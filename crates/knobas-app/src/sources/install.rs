@@ -31,7 +31,10 @@
 //! **Permissions** (#2659, ADR-0065): the install stores what the manifest
 //! asks for and which of it the adapter holds (migration `0107`), and the
 //! adapter loads holding that ([`WasmAdapter::with_permissions`]). An
-//! install no reader confirmed takes no permission ([`held_to`]).
+//! install no reader confirmed takes no permission ([`held_to`]). The
+//! reader may go without an optional one: the confirm names what the
+//! dialog's switches declined (#2660), and Settings switches it later
+//! ([`super::installed::switch_permission`], #2661).
 //!
 //! **From a release** (#1209): what the reader pastes may be a GitHub
 //! repository URL or a manifest URL as well as a local path
@@ -219,6 +222,10 @@ pub enum InstallError {
     /// release that asks for a permission the adapter does not hold.
     #[error("the release asks for the permission {0:?}, which no reader confirmed")]
     Unconfirmed(String),
+    /// A choice of permissions the adapter cannot hold: an unknown id, one
+    /// it does not ask for, or a required one declined (#2660, #2661).
+    #[error("{0}")]
+    Permission(#[from] permission::Refused),
     #[error("uninstall asks about every source of {kind:?}; no answer for {missing}")]
     Unanswered { kind: String, missing: String },
     #[error("cannot remove the source {id}: {error}")]
@@ -245,6 +252,7 @@ impl InstallError {
             | Self::KindChanged { .. }
             | Self::ReleaseChanged
             | Self::Unconfirmed(_)
+            | Self::Permission(_)
             | Self::Unanswered { .. } => crate::IpcError::invalid(self),
             Self::Fetch(remote::FetchError::Unreachable { .. }) => {
                 crate::IpcError::new(crate::IpcErrorCode::Unreachable, self)
@@ -285,6 +293,7 @@ pub async fn install(
         &Endpoints::default(),
         &Origin::Local(manifest_path),
         None,
+        &[],
     )
     .await
 }
@@ -294,12 +303,15 @@ pub async fn install(
 ///
 /// `confirmed` is the [`AdapterPreview::confirm_sha256`] the reader was
 /// shown ([`preview_install`]); a release it does not match is refused.
+/// `declined` are the optional permissions the reader switched off in that
+/// dialog (#2660): the adapter holds every other one it asks for.
 ///
 /// # Errors
 ///
 /// As [`install`], [`InstallError::Fetch`] when the release cannot be
-/// found or read, and [`InstallError::ReleaseChanged`] when it is not the
-/// confirmed one.
+/// found or read, [`InstallError::ReleaseChanged`] when it is not the
+/// confirmed one, and [`InstallError::Permission`] when `declined` names a
+/// required permission.
 pub async fn install_from(
     pool: &PgPool,
     registry: &Registry,
@@ -307,9 +319,10 @@ pub async fn install_from(
     endpoints: &Endpoints,
     input: &str,
     confirmed: Option<&str>,
+    declined: &[Permission],
 ) -> Result<InstalledAdapter, InstallError> {
     let origin = Origin::parse(input, endpoints)?;
-    install_origin(pool, registry, store, endpoints, &origin, confirmed).await
+    install_origin(pool, registry, store, endpoints, &origin, confirmed, declined).await
 }
 
 /// What installing from `input` would record, with every check install
@@ -421,9 +434,11 @@ async fn install_origin(
     endpoints: &Endpoints,
     origin: &Origin,
     confirmed: Option<&str>,
+    declined: &[Permission],
 ) -> Result<InstalledAdapter, InstallError> {
     let fetched = fetch_checked(origin, Pin::Latest, endpoints).await?;
     held_to(&fetched, confirmed, &[])?;
+    let held = permission::held_at_install(&fetched.checked.manifest.permissions, declined)?;
     let Fetched { tag, checked } = fetched;
     registry.check_free(&checked.manifest.adapter_kind)?;
 
@@ -432,7 +447,6 @@ async fn install_origin(
         .map_err(InstallError::Store)?;
     let m = &checked.manifest;
     let source_url = origin.record(endpoints);
-    let held = permission::held_at_install(&m.permissions);
     let inserted = sqlx::query(
         "insert into knobas.external_adapter
            (adapter_kind, adapter_version, interface_version, source_url, tag,
@@ -478,17 +492,20 @@ async fn install_origin(
 }
 
 /// The `install_adapter` command's body: install into `registry` (the sources
-/// state's, which the scheduler shares), storing under `profile_dir`.
+/// state's, which the scheduler shares), storing under `profile_dir`, going
+/// without the optional permissions `declined` names by id.
 ///
 /// # Errors
 ///
-/// As [`install_from`].
+/// As [`install_from`], and [`InstallError::Permission`] for an id the host
+/// does not know.
 pub async fn install_for_profile(
     pool: &PgPool,
     registry: &Registry,
     profile_dir: &Path,
     input: &str,
     confirmed: &str,
+    declined: &[String],
 ) -> Result<InstalledAdapter, InstallError> {
     install_from(
         pool,
@@ -497,6 +514,7 @@ pub async fn install_for_profile(
         &Endpoints::default(),
         input,
         Some(confirmed),
+        &permission::parse_ids(declined)?,
     )
     .await
 }

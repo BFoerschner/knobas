@@ -910,6 +910,7 @@ pub fn invoke_handler<R: tauri::Runtime>()
         commands::sources::list_installed_adapters,
         commands::sources::check_adapter_updates,
         commands::sources::update_adapter,
+        commands::sources::switch_adapter_permission,
         commands::sources::uninstall_adapter,
         // #1384's join of the run in flight for a source's settings page,
         // appended at the foot: the list is append-only (§10.8).

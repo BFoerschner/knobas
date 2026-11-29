@@ -72,12 +72,18 @@ function permissionStatement(id: string): string {
 /**
  * One permission the manifest asks for: what it lets the adapter do as a plain
  * statement, whether it is required, and the author's sentence on what stops
- * working without it, quoted as theirs. Until the reader can switch an
- * optional one, it is given with the rest (#2659).
+ * working without it, quoted as theirs. `held` is the reader's choice of an
+ * optional one where it is made already (Settings, an update that keeps it,
+ * #2661); a required one is held for as long as the adapter is installed.
  */
-export function permissionLine(permission: AdapterPermission): string {
-  const need = permission.required ? "Required." : "Optional, given with the rest.";
+export function permissionLine(permission: AdapterPermission, held?: boolean): string {
+  const need = permission.required ? "Required." : held === undefined ? "Optional." : held ? "Optional, held." : "Optional, not held.";
   return `${permissionStatement(permission.id)} ${need} Without it: \u201c${permission.without}\u201d`;
+}
+
+/** An optional permission's switch, named by what it lets `who` do: "Let it fill the passwords role". */
+export function permissionSwitchName(id: string, who = "it"): string {
+  return `Let ${who} ${permissionDoes(id)}`;
 }
 
 /** Said under the permissions: the sentences are the author's claim, and what knobas does is enforce the denial. */
