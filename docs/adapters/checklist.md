@@ -47,7 +47,11 @@ For a person before a tag, and for an agent building an adapter end to end: work
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest.
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to four rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+  - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
+  - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
+  - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/`, and has one field per placeholder;
+  - [ ] **code pages**: each of `code_pages` starts with `/` and carries only its page's placeholders.
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
 - [ ] Installed once into a real knobas from the local manifest, a source added, *Test connection* run, a sync looked at.
@@ -77,3 +81,9 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the manifest's limits are refused: …` | over 3600 s or 1024 MiB, or zero |
 | `the adapter's role claims are refused: …` | the kind, path or read the message names ([reference/descriptor.md](reference/descriptor.md#why-a-claim-is-refused)) |
 | `the adapter claims the wiki role, and its component exports no docs projection …` | build against 1.5.0 or later and implement `project` |
+| `the adapter's descriptor breaks the write ops rule (write_ops): …` | an op knobas does not know, or `Capability::Write` and `write_ops` disagree |
+| `the adapter's descriptor breaks the source actions rule (source_actions): …` | `source_actions` without `source_action` in `write_ops`, or the other way round, or a blank or repeated id |
+| `the adapter's descriptor breaks the URL forms rule (url_forms): …` | the form the message quotes ([reference/descriptor.md](reference/descriptor.md)) |
+| `the adapter's descriptor breaks the code pages rule (code_pages): …` | the page the message names |
+
+A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.

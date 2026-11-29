@@ -354,9 +354,11 @@ pub fn check_write_ops(d: &crate::SourceDescriptor) -> Result<(), String> {
     // one whose actions the UI renders while the source reads as read-only.
     let declares_write = d.capabilities.contains(&crate::Capability::Write);
     if declares_write && d.write_ops.is_empty() {
-        return Err("descriptor declares Capability::Write but lists no write_ops -- there is \
+        return Err(
+            "descriptor declares Capability::Write but lists no write_ops -- there is \
                     no action for the UI to offer"
-            .to_owned());
+                .to_owned(),
+        );
     }
     if !declares_write && !d.write_ops.is_empty() {
         return Err(format!(

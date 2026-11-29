@@ -1223,6 +1223,19 @@ test("the fixture's install adds the descriptor to list_adapters and add_source 
   expect(() => handlers["add_source"]!({ input: { id: "harbour", adapter_kind: "wasm-fixture" } })).toThrow();
 });
 
+test("the fake answers each static rule an installed adapter breaks: one an older knobas installed, under pre-rules/ (#2658)", () => {
+  const handlers = demoHandlers();
+  type Row = { adapter_kind: string; refused: string | null; fails: string[] };
+  const manifest = "/releases/pre-rules/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  const [row] = (handlers["list_installed_adapters"]!({}) as Row[]).filter((r) => r.adapter_kind === "wasm-fixture");
+  expect(row!.refused).toBeNull();
+  expect(row!.fails).toHaveLength(1);
+  expect(row!.fails[0]).toMatch(/^the write ops rule \(write_ops\): descriptor\.write_ops declares "update_pagz"/);
+  handlers["uninstall_adapter"]!({ kind: "wasm-fixture", removals: [] });
+});
+
 test("the fixture's Jira credential expires inside the amber window from today, so the countdown is drawn (#1499)", () => {
   const handlers = demoHandlers();
   type Source = { id: string; health: { secret_expires_at: string | null } };

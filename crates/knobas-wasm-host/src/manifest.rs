@@ -626,14 +626,21 @@ mod rule_tests {
     /// the source-action op with no action breaks the source-actions rule.
     #[test]
     fn an_unknown_write_op_and_an_empty_source_action_list_break_their_rules() {
-        let unknown = descriptor(serde_json::json!({ "write_ops": ["comment", "source_action", "commnet"] }));
+        let unknown =
+            descriptor(serde_json::json!({ "write_ops": ["comment", "source_action", "commnet"] }));
         assert_eq!(
-            broken_rules(&unknown).iter().map(|b| b.rule).collect::<Vec<_>>(),
+            broken_rules(&unknown)
+                .iter()
+                .map(|b| b.rule)
+                .collect::<Vec<_>>(),
             [Rule::WriteOps]
         );
         let none = descriptor(serde_json::json!({ "source_actions": [] }));
         assert_eq!(
-            broken_rules(&none).iter().map(|b| b.rule).collect::<Vec<_>>(),
+            broken_rules(&none)
+                .iter()
+                .map(|b| b.rule)
+                .collect::<Vec<_>>(),
             [Rule::SourceActions]
         );
     }
@@ -648,10 +655,7 @@ mod rule_tests {
         all.source_actions.push("book_repair".to_owned());
         all.url_forms = breaking(Rule::UrlForms).url_forms;
         let broken = broken_rules(&all);
-        assert_eq!(
-            broken.iter().map(|b| b.rule).collect::<Vec<_>>(),
-            Rule::ALL
-        );
+        assert_eq!(broken.iter().map(|b| b.rule).collect::<Vec<_>>(), Rule::ALL);
         assert!(
             broken[0]
                 .to_string()
