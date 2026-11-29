@@ -113,9 +113,16 @@ pub enum Refused {
 ///
 /// [`Refused::Unknown`] for an id the host does not know.
 pub fn parse_ids(ids: &[String]) -> Result<Vec<Permission>, Refused> {
-    ids.iter()
-        .map(|id| Permission::try_from(id.clone()).map_err(Refused::Unknown))
-        .collect()
+    ids.iter().map(|id| parse_id(id)).collect()
+}
+
+/// The permission the reader names by `id`.
+///
+/// # Errors
+///
+/// [`Refused::Unknown`] for an id the host does not know.
+pub fn parse_id(id: &str) -> Result<Permission, Refused> {
+    Permission::try_from(id.to_owned()).map_err(Refused::Unknown)
 }
 
 /// What an adapter holds once the reader confirmed `asks` and nothing was

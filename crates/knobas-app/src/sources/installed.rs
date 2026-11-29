@@ -222,6 +222,21 @@ async fn row(pool: &PgPool, kind: &str) -> Result<Row, InstallError> {
         .ok_or_else(|| InstallError::NotInstalled(kind.to_owned()))
 }
 
+/// The row of `kind` locked until `tx` ends. An update and a permission
+/// switch read the stored choice and write it back, and replace the
+/// registry's adapter, under this lock, so neither writes back a choice the
+/// other moved meanwhile, nor loads an adapter the other is replacing.
+async fn locked_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    kind: &str,
+) -> Result<Row, InstallError> {
+    sqlx::query_as(rows_sql!("where adapter_kind = $1 for update"))
+        .bind(kind)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| InstallError::NotInstalled(kind.to_owned()))
+}
+
 async fn sources_of(pool: &PgPool, kind: &str) -> Result<Vec<AdapterSource>, sqlx::Error> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "select id, display_name from knobas.source_config where kind = $1 order by id",
@@ -446,8 +461,16 @@ pub async fn update(
     install::held_to(&fetched, confirmed, &was_held)?;
     let install::Fetched { tag, checked } = fetched;
     let m = &checked.manifest;
-    let held =
-        permission::held_after_update(&installed.permissions, &was_held, &m.permissions, declined)?;
+    // The choice as it stands now, not as it was before the fetch: a switch
+    // in Settings meanwhile counts (#2661).
+    let mut tx = pool.begin().await?;
+    let now = locked_row(&mut tx, kind).await?;
+    let held = permission::held_after_update(
+        &now.permissions,
+        &install::from_ids(&now.permissions_held),
+        &m.permissions,
+        declined,
+    )?;
     install::store_artifact(store, &m.artifact.sha256, &checked.artifact)
         .await
         .map_err(InstallError::Store)?;
@@ -467,10 +490,11 @@ pub async fn update(
     .bind(sqlx::types::Json(&m.limits))
     .bind(sqlx::types::Json(&m.permissions))
     .bind(install::ids(&held))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     // Cannot fail: the kind is installed, so no compiled-in row has it.
     registry.replace(checked.adapter.with_permissions(held))?;
+    tx.commit().await?;
     rebuild_sources(pool, live, kind).await?;
     tracing::info!(%kind, ?tag, sha256 = %m.artifact.sha256, "external adapter updated");
     if installed.artifact_sha256 != m.artifact.sha256 {
@@ -500,8 +524,9 @@ pub async fn switch_permission(
     id: &str,
     on: bool,
 ) -> Result<AdapterStatus, InstallError> {
-    let installed = row(pool, kind).await?;
-    let id = Permission::try_from(id.to_owned()).map_err(permission::Refused::Unknown)?;
+    let id = permission::parse_id(id)?;
+    let mut tx = pool.begin().await?;
+    let installed = locked_row(&mut tx, kind).await?;
     let held = permission::switched(
         &installed.permissions,
         &install::from_ids(&installed.permissions_held),
@@ -511,12 +536,13 @@ pub async fn switch_permission(
     sqlx::query("update knobas.external_adapter set permissions_held = $2 where adapter_kind = $1")
         .bind(kind)
         .bind(install::ids(&held))
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     if let Some(adapter) = registry.loaded(kind) {
         // Cannot fail: the kind is loaded, so no compiled-in row has it.
         registry.replace(adapter.with_permissions(held))?;
     }
+    tx.commit().await?;
     rebuild_sources(pool, live, kind).await?;
     tracing::info!(%kind, permission = %id, on, "external adapter permission switched");
     status(pool, registry, row(pool, kind).await?)

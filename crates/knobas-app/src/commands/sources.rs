@@ -173,15 +173,15 @@ fn not_installable() -> IpcError {
 /// answered (#2031): over the artifact, the hosts, the limits and the
 /// permissions the reader was shown. A release it does not match is
 /// `invalid` and installs nothing. `declined` are the ids of the optional
-/// permissions the reader switched off (#2660); naming a required one is
-/// `invalid`.
+/// permissions the reader switched off (#2660), none when absent (an older
+/// caller); naming a required one is `invalid`.
 #[tauri::command]
 pub async fn install_adapter<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     profile: State<'_, crate::Profile>,
     manifest: String,
     sha256: String,
-    declined: Vec<String>,
+    declined: Option<Vec<String>>,
 ) -> Result<crate::sources::install::InstalledAdapter, IpcError> {
     let state = crate::sources::state(&app)?;
     let registry = state.installable().ok_or_else(not_installable)?;
@@ -191,7 +191,7 @@ pub async fn install_adapter<R: tauri::Runtime>(
         &profile.dir,
         &manifest,
         &sha256,
-        &declined,
+        &declined.unwrap_or_default(),
     )
     .await
     .map_err(|error| error.to_ipc())
@@ -248,18 +248,19 @@ pub async fn check_adapter_updates<R: tauri::Runtime>(
 /// `sha256` is the release's `confirm_sha256` `preview_update_adapter`
 /// answered (#2031); a release it does not match is `invalid`. `declined`
 /// are the ids of the optional permissions the release newly asks for that
-/// the reader switched off (#2660); an earlier choice stays.
+/// the reader switched off (#2660), none when absent; an earlier choice
+/// stays.
 #[tauri::command]
 pub async fn update_adapter<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     profile: State<'_, crate::Profile>,
     kind: String,
     sha256: String,
-    declined: Vec<String>,
+    declined: Option<Vec<String>>,
 ) -> Result<crate::sources::installed::AdapterStatus, IpcError> {
     let state = crate::sources::state(&app)?;
     let installs = installs(&state, &profile.dir)?;
-    let declined = knobas_wasm_host::permission::parse_ids(&declined)
+    let declined = knobas_wasm_host::permission::parse_ids(&declined.unwrap_or_default())
         .map_err(|error| crate::sources::install::InstallError::from(error).to_ipc())?;
     crate::sources::installed::update(
         &state.pool,

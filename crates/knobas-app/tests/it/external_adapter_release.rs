@@ -1406,6 +1406,46 @@ fn asks_both(m: &mut serde_json::Value) {
     ]);
 }
 
+/// A backup carries the reader's choice too: an optional permission the
+/// install went without is not held after the restore's reinstall (#2660).
+#[tokio::test]
+async fn a_backup_restored_goes_without_the_permission_the_reader_declined() {
+    let forge = Forge::start().await;
+    forge.publish("v0.1.0", &fixture_bytes(), asks_both).await;
+    let registry = Registry::default();
+    let (old, old_archives, old_store) = backup_service("declined-old", &registry, &forge).await;
+    let shown = preview_install(&forge, &registry).await;
+    install_declining(
+        &old.pool,
+        &registry,
+        old_store.path(),
+        &forge,
+        &shown.confirm_sha256,
+        &[Permission::Passwords],
+    )
+    .await
+    .unwrap();
+    let file = knobas_app::backup::export_now(&old).await.unwrap().file;
+
+    let restored = Registry::default();
+    let (fresh, archives, _store) = backup_service("declined-fresh", &restored, &forge).await;
+    std::fs::copy(old_archives.path().join(&file), archives.path().join(&file)).unwrap();
+    knobas_app::backup::restore(&fresh, &file)
+        .await
+        .expect("the restore");
+
+    let row = only(&fresh.pool, &restored).await;
+    assert_eq!(row.refused, None);
+    assert_eq!(
+        row.permissions
+            .iter()
+            .map(|p| (p.id.as_str(), p.held))
+            .collect::<Vec<_>>(),
+        [("credential", true), ("passwords", false)]
+    );
+    assert_eq!(told(&restored).await, serde_json::json!(["credential"]));
+}
+
 /// The install dialog's switch: a confirmed install that went without an
 /// optional permission stores it so, and the component of every source of
 /// the adapter reads that it does not hold it, also after a restart.

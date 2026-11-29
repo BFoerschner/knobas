@@ -80,8 +80,8 @@
   let confirming = $state<{ row: AdapterStatus; preview: UpdatePreview; changes: string[] } | null>(null);
   /** The newly asked optional permissions the update dialog's switches turned off (#2660). */
   let declined = $state<string[]>([]);
-  /** The adapter and permission whose switch is being stored (#2661). */
-  let switching = $state<string | null>(null);
+  /** Whether a permission switch is being stored (#2661): one at a time. */
+  let switching = $state(false);
   /** The adapter whose *Uninstall…* is open, and each source's answer: purge or not. */
   let uninstalling = $state<AdapterStatus | null>(null);
   let purge = $state<Record<string, boolean>>({});
@@ -184,15 +184,15 @@
 
   /** An optional permission's switch: stored, and the row as the backend answers it. */
   async function flip(row: AdapterStatus, permission: HeldPermission) {
-    if (switching !== null) return;
-    switching = `${row.adapter_kind}:${permission.id}`;
+    if (switching) return;
+    switching = true;
     try {
       const next = await ports.switchAdapterPermission(row.adapter_kind, permission.id, !permission.held);
       rows = rows.map((r) => (r.adapter_kind === next.adapter_kind ? next : r));
     } catch (cause) {
       push({ text: `Could not change what ${row.name} holds: ${ipcErrorMessage(cause)}`, tone: "err" });
     } finally {
-      switching = null;
+      switching = false;
     }
   }
 
@@ -257,7 +257,7 @@
                         role="switch"
                         aria-checked={permission.held}
                         aria-label={permissionSwitchName(permission.id, row.name)}
-                        aria-disabled={switching !== null}
+                        aria-disabled={switching}
                         onclick={() => void flip(row, permission)}><i></i></button
                       ><span>{permissionLine(permission, permission.held)}</span>
                     </li>
