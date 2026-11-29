@@ -2253,6 +2253,73 @@ macro_rules! parent_key_at {
     };
 }
 
+/// SQL for "the thread this record declares" (#2682), as a table expression
+/// of `(n, body, created, entry, paths)`, one row per object entry in the
+/// record's order: [`resolve_comments`]' rule. The first `comments`
+/// candidate whose non-empty `at` leads to an array wins; each object entry
+/// of it gives its first non-blank `body` string (as written) and its first
+/// non-blank `created` string (unparsed: a reader stamps it); `entry` is
+/// the entry and `paths` the winning candidate, for a reader that reads
+/// more inside it. A reader leaves out an entry whose `body` is null, as
+/// [`resolve_comments`] does. `$decl` is where the declarations are, as for
+/// [`declared_string!`]; the row's alias must be `i`.
+#[macro_export]
+macro_rules! declared_comments {
+    ($decl:literal) => {
+        concat!(
+            "(select e.n, \
+                     (select e.entry #>> b.segs from (select ",
+            $crate::declared_segments!("bq.bp"),
+            " as segs, bq.bord from jsonb_array_elements(\
+                        case when jsonb_typeof(w.p->'body') = 'array' then w.p->'body' \
+                             else '[]'::jsonb end) with ordinality as bq(bp, bord)) b \
+                       where jsonb_typeof(e.entry #> b.segs) = 'string' \
+                         and btrim(e.entry #>> b.segs) <> '' order by b.bord limit 1) as body, \
+                     (select e.entry #>> t.segs from (select ",
+            $crate::declared_segments!("tq.tp"),
+            " as segs, tq.tord from jsonb_array_elements(\
+                        case when jsonb_typeof(w.p->'created') = 'array' then w.p->'created' \
+                             else '[]'::jsonb end) with ordinality as tq(tp, tord)) t \
+                       where jsonb_typeof(e.entry #> t.segs) = 'string' \
+                         and btrim(e.entry #>> t.segs) <> '' order by t.tord limit 1) as created, \
+                     e.entry, w.p as paths \
+                from (select c.p, ",
+            $crate::declared_segments!("c.p->'at'"),
+            " as segs from jsonb_array_elements(",
+            $crate::declared_array!($decl, "comments"),
+            ") with ordinality as c(p, ord) \
+                       where cardinality(",
+            $crate::declared_segments!("c.p->'at'"),
+            ") > 0 \
+                         and jsonb_typeof(i.payload #> ",
+            $crate::declared_segments!("c.p->'at'"),
+            ") = 'array' \
+                       order by c.ord limit 1) w \
+               cross join lateral jsonb_array_elements(i.payload #> w.segs) \
+                     with ordinality as e(entry, n) \
+               where jsonb_typeof(e.entry) = 'object')"
+        )
+    };
+}
+
+/// SQL for "this record carries the thread its kind declares" (#2682): a
+/// boolean, true where some `comments` candidate's non-empty `at` leads to
+/// an array, an empty one included. The row's alias must be `i`.
+#[macro_export]
+macro_rules! declares_a_thread {
+    ($decl:literal) => {
+        concat!(
+            "exists (select 1 from jsonb_array_elements(",
+            $crate::declared_array!($decl, "comments"),
+            ") as c(p) where cardinality(",
+            $crate::declared_segments!("c.p->'at'"),
+            ") > 0 and jsonb_typeof(i.payload #> ",
+            $crate::declared_segments!("c.p->'at'"),
+            ") = 'array')"
+        )
+    };
+}
+
 /// Every declared source's ticket candidates for one field, as
 /// `(source_id, segs, ord)`: [`declared_candidates!`] walked once a source
 /// rather than once a row (#753), for a statement that reads the field over

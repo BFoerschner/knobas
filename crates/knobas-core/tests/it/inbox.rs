@@ -111,6 +111,13 @@ fn declarations() -> knobas_core::payload::Declarations {
                     PayloadPath::of(["fields", "assignee", "key"]),
                 ],
                 created: vec![PayloadPath::of(["fields", "created"])],
+                // The thread the mention rule dates a mention by (#2682).
+                comments: vec![knobas_core::payload::CommentPath {
+                    at: PayloadPath::of(["fields", "comment", "comments"]),
+                    body: vec![PayloadPath::of(["body"])],
+                    created: vec![PayloadPath::of(["created"])],
+                    ..knobas_core::payload::CommentPath::default()
+                }],
                 ..KindPaths::default()
             }],
         )
