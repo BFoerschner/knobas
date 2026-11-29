@@ -108,9 +108,10 @@ impl held_trees::Host for HostState {
 /// requests the read sends, which is the answer's `requests` whatever the
 /// component says, and refuses those past the tree pass's
 /// [`REQUESTS_PER_RUN`] before they leave. A read that asked for more fails
-/// as a protocol error naming the cap, so the pass skips that branch. **The
-/// time budget** is the pass's: it drops a read past it, and the read's
-/// instance with it.
+/// as a protocol error with status 429 naming the cap, which ends the pass's
+/// run as a forge's own 429 does: the run's requests are spent, and the next
+/// branch's read must not get a fresh 300. **The time budget** is the pass's:
+/// it drops a read past it, and the read's instance with it.
 pub(crate) async fn read_tree(
     source: &WasmSource,
     repository: &str,
@@ -147,12 +148,15 @@ pub(crate) async fn read_tree(
     let (answer, ()) = tokio::join!(call, answering);
     let (answer, ()) = answer?;
     if counted.past_cap() {
-        return Err(SourceError::protocol(format!(
-            "the external adapter {:?} asked to send more than the {} requests one tree read \
-             may, reading {commit} of {repository}",
-            source.adapter().kind(),
-            counted.cap()
-        )));
+        return Err(SourceError::Protocol {
+            status: Some(429),
+            message: format!(
+                "the external adapter {:?} asked to send more than the {} requests one tree \
+                 read may, reading {commit} of {repository}",
+                source.adapter().kind(),
+                counted.cap()
+            ),
+        });
     }
     let read: Option<Option<TreeRead>> =
         source.decode_named(Some(answer.map_err(convert::error)?), "tree read")?;

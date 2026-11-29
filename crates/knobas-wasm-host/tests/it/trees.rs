@@ -240,7 +240,7 @@ async fn a_read_past_the_request_cap_is_refused_and_fails() {
         .await
         .expect_err("a read past the cap fails");
     assert!(
-        matches!(&error, SourceError::Protocol { status: None, message }
+        matches!(&error, SourceError::Protocol { status: Some(429), message }
             if message.contains(&format!("the {REQUESTS_PER_RUN} requests one tree read may"))),
         "{error:?}"
     );

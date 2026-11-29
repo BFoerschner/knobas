@@ -507,6 +507,30 @@ async fn a_read_past_the_time_budget_is_dropped_and_its_branches_left() {
     assert!(stored(&pool, "quay-spin").await.is_empty());
 }
 
+/// The request cap holds a run, not one read: a component that asks past it
+/// on every branch has its first read refused at the cap, and the pass stops
+/// there for this run, as on a forge's 429, rather than giving the next
+/// branch a fresh 300.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_past_the_request_cap_ends_the_pass_s_run() {
+    let cap = knobas_sync::stored_trees::REQUESTS_PER_RUN;
+    let host = synced_code_host(
+        "quay-capped",
+        serde_json::json!({
+            "code": true,
+            "tree": { "extra_gets": cap + 5 },
+            "rate_per_sec": 1000,
+            "rate_burst": 1000,
+        }),
+    )
+    .await;
+    host.received.lock().unwrap().clear();
+    let filled = host.refresh().await;
+    assert_eq!(host.asked("/trees/extra").len(), cap as usize, "{filled:?}");
+    assert_eq!(filled.left, 2, "{filled:?}");
+    assert!(stored(&host.pool, "quay-capped").await.is_empty());
+}
+
 // -- drawn from the store (#2676) ----------------------------------------------
 
 /// The fixture repository's tree page draws from the tree the pass stored,
@@ -531,11 +555,14 @@ async fn the_repository_s_tree_page_draws_from_the_store_with_no_request() {
             .fetch_one(&host.pool)
             .await
             .unwrap();
+    // Not even the read at the mirror's tip (`/tips/`), which draws the
+    // same view as of the same sync when the store's draw fails.
+    host.received.lock().unwrap().clear();
     for section in ["files", "files:docs", "paths"] {
         let shown = host.shown(&live, repo, section).await;
         assert_eq!(shown.held_at, Some(synced), "{section}: as of the sync");
         assert!(
-            host.asked("/views/").is_empty(),
+            host.asked("/").is_empty(),
             "{section}: drawn before any request: {:?}",
             host.asked("/")
         );
