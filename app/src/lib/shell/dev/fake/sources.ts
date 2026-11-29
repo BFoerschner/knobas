@@ -632,6 +632,8 @@ function updateOne(args: Record<string, unknown>): AdapterStatus {
   row.artifact_sha256 = release.artifact_sha256;
   row.hosts = release.hosts;
   row.update = null;
+  // The release an update switches to passed install's rules (#2658).
+  row.fails = [];
   return row;
 }
 

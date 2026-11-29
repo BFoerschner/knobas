@@ -50,7 +50,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to four rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
-  - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/`, and has one field per placeholder;
+  - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
   - [ ] **code pages**: each of `code_pages` starts with `/` and carries only its page's placeholders.
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
