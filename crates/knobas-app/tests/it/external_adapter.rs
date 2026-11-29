@@ -382,3 +382,65 @@ async fn in_takes_the_alias_the_fixture_declares() {
     let unknown = search(format!("{word} in:fy")).await;
     assert_eq!(unknown.interpreted.unknown_tokens.len(), 1, "{unknown:?}");
 }
+
+/// The fixture's failed run is on the Inbox with its declared status text
+/// (#2706, spec #2638 story 65): the fixture calls its runs `run`, and the
+/// failed-build rule finds a source's runs by their frame, as the CI role
+/// does, not by TeamCity's kind name `build`. The run names no author, so it
+/// reaches the reader through a confirmed link to a survey they wrote, the
+/// rule's second arm; the status text is the one the run declares at
+/// `verdict` (#2686), no key name of TeamCity's.
+#[tokio::test]
+async fn the_fixture_s_failed_run_is_on_the_inbox_with_its_declared_status_text() {
+    use crate::external_adapter_install::{add_source, install_fixture, scratch};
+    let (pool, connector) = scratch("fixture-failed-run").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(&pool, &registry, "quay", serde_json::json!({})).await;
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    // The reader is the surveys' author, and the run is linked to one.
+    sqlx::query(
+        "update knobas.source_config
+            set config = config || '{\"username\": \"harbourmaster\"}'::jsonb
+          where id = 'quay'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    knobas_core::link::create(
+        &pool,
+        &knobas_core::entity::EntityRef::parse("quay:run-1").unwrap(),
+        &knobas_core::entity::EntityRef::parse("quay:survey-1").unwrap(),
+        "related",
+        knobas_core::link::Origin::Manual,
+        None,
+        "user",
+    )
+    .await
+    .unwrap();
+
+    let stream = knobas_app::commands::entity::inbox_items_inner(
+        &pool,
+        &registry,
+        chrono::Utc::now(),
+        knobas_core::inbox::Shelf::Stream,
+    )
+    .await
+    .unwrap();
+    let failed: Vec<(Option<String>, Option<String>)> = stream
+        .iter()
+        .filter(|e| e.item.category == knobas_core::inbox::Category::FailedBuild)
+        .map(|e| (e.item.entity_id.clone(), e.item.detail.clone()))
+        .collect();
+    assert_eq!(
+        failed,
+        [(
+            Some("quay:run-1".to_owned()),
+            Some("brake_limit failed: 1 of 2 tests".to_owned())
+        )]
+    );
+}
