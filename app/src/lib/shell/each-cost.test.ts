@@ -91,6 +91,7 @@ const SMALL: Record<string, string> = {
   "tf/settings/TfAppThemeEditor.svelte  confusions(colours)": "pairs of five states under three visions, at most thirty",
   "tf/settings/TfAppearanceSection.svelte  pairs": "pairs of five states under three visions, at most thirty",
   "tf/settings/TfAdapterFacts.svelte  preview.permissions": "a set the code fixes: the permissions the host knows, two (knobas_wasm_host::permission), each asked once",
+  "tf/settings/TfInstalledAdapters.svelte  row.permissions": "a set the code fixes: the permissions the host knows, two (knobas_wasm_host::permission), each asked once",
   "tf/site/TfSiteQuit.svelte  unsaved": "a handful by what it is: the live sites, at most Sites kept open (6) and the ones that held changes past it",
   "tf/site/TfSiteSection.svelte  setting.allowed": "a handful by what it is: the sign-in hosts one source's site was allowed to show",
   "tf/site/TfSiteSection.svelte  setting.suggested": "a handful by what it is: the hosts an Open in this source named this session",

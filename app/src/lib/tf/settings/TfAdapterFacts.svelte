@@ -23,6 +23,11 @@
     kept = null,
   }: { preview: AdapterPreview; declined?: string[]; kept?: HeldPermission[] | null } = $props();
 
+  /** Whether `permission` is asked about here: optional, and not chosen about before. */
+  function choosable(permission: AdapterPreview["permissions"][number]): boolean {
+    return !permission.required && !kept?.some((held) => held.id === permission.id);
+  }
+
   function flip(id: string) {
     declined = declined.includes(id) ? declined.filter((other) => other !== id) : [...declined, id];
   }
@@ -41,10 +46,10 @@
   <dd>
     {#if preview.permissions.length === 0}None{:else}
       <!-- Text: each `without` is a sentence the adapter's author wrote. -->
-      <ul class="tf-ext-perms">
+      <ul class="tf-ext-perms" class:tf-ext-sws={preview.permissions.some(choosable)}>
         {#each preview.permissions as permission (permission.id)}
           {@const was = kept?.find((held) => held.id === permission.id)}
-          {#if !permission.required && was === undefined}
+          {#if choosable(permission)}
             <li class="tf-ext-perm-sw">
               <button
                 class="tf-stg-sw"

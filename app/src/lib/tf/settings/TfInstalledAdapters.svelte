@@ -246,7 +246,7 @@
             {/each}
             {#if row.permissions.length > 0}
               <!-- Text: each `without` is a sentence the adapter's author wrote. -->
-              <ul class="tf-ext-perms tf-ext-held">
+              <ul class="tf-ext-perms tf-ext-held" class:tf-ext-sws={row.permissions.some((permission) => !permission.required)}>
                 {#each row.permissions as permission (permission.id)}
                   {#if permission.required}
                     <li>{permissionLine(permission)}</li>
