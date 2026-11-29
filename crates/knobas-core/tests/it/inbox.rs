@@ -1116,12 +1116,11 @@ async fn a_failed_run_is_found_by_its_frame_whatever_its_kind_is_called() {
     let fixed = item(pool, run("quay", "run", "run:8", "failed", "Hoist", 3)).await;
     item(pool, run("quay", "run", "run:9", "passed", "Hoist", 1)).await;
     let unframed = item(pool, run("loose", "build", "build:7", "failed", "Crane", 2)).await;
-    let stored: i64 = sqlx::query_scalar(
-        "select count(*) from sync.item_pipeline where source_id = 'quay'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let stored: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_pipeline where source_id = 'quay'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert_eq!(stored, 3, "the database keeps each run's job");
 
     let on_stream = keys(&stream(pool).await);
