@@ -497,7 +497,7 @@ Source: `crates/knobas-source/src/code_pages.rs`.
 
 ### `by_hand_by_default`
 
-`true` makes a new source of this adapter sync only by hand until its settings say otherwise: the Add-source form starts it so. A password manager sets it, because each read may be a line in its audit log. Absent is `false`, a source that starts on a schedule.
+`true` makes a new source of this adapter sync only by hand until its settings say otherwise: the Add-source form starts it so. A password manager sets it, because each sync may write a line under the person's name in its audit log. Absent is `false`, a source that starts on a schedule.
 
 ### `passwords`
 
@@ -547,7 +547,7 @@ Read since 1.7.0. Where the source's own website shows one item of a kind, and i
 - each template starts with a single `/`, holds no backslash, space or control character, and has no `.` or `..` segment before its query or fragment. A query and a fragment are allowed;
 - each page template holds `{key}` exactly once and no other brace, and `home` holds no brace.
 
-Today the only surface that reads it is the Passwords page's *Open web interface*, which no external adapter can fill. A component built against 1.6.0 or earlier has the key dropped, and its site opens at its base URL.
+Today the only surface that reads it is the Secrets page's *Open web interface*, which no external adapter can fill. A component built against 1.6.0 or earlier has the key dropped, and its site opens at its base URL.
 
 Source: `crates/knobas-source/src/web_links.rs`; `crates/knobas-app/src/passwords/web.rs`; `WasmAdapter::declares_web_links` in `crates/knobas-wasm-host/src/lib.rs`.
 

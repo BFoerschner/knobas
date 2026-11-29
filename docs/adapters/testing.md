@@ -87,7 +87,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 15 | `ticket_fields` answers exactly when `edit_ticket` is declared, each answer in the vocabulary's rules; an empty edit and an edit of an unoffered field are refused before anything is sent; every searched field's list answers |
 | 16 | the web sign-in pages are well formed |
 | 17 | the passwords role's rules, and a source with no passwords claim answers `read_secret` and `passwords_write` as one that has none |
-| 18 | the web links are well formed, one template per declared kind |
+| 18 | the web links are well formed, each page template for a kind the descriptor declares |
 
 ## Writes
 

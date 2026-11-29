@@ -459,7 +459,7 @@ The export and the write are two signals for one fact ([ADR-0054](../../adr/0054
 
 - A component that declares `edit_ticket` must export `tickets`, or the load is refused, as [`descriptor`](#descriptor-func---json) says. The `ticket-system` claim must then read `ticket_fields`, and a claim that reads it without the write is refused too ([descriptor.md](descriptor.md#why-a-claim-is-refused)).
 - A component that exports `tickets` without declaring the write loads, and the host never calls it. The Rust SDK's `export!` exports the interface for every component built against 1.6.0 or later, a wiki's included, and the SDK's default `ticket_fields` and `field_options` answer `None`.
-- A component built against 1.5.0 or earlier exports no `tickets`: its source answers `None` to both reads and offers no edits.
+- A component built against 1.5.0 or earlier exports no `tickets`: its source answers `None` to both reads and offers no edits. It cannot declare `edit_ticket` either, by the first rule.
 
 The host does not check these two functions' types at load, as it does for `downloads`, `refresh` and `docs`. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
@@ -511,11 +511,11 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 | `artifact_bytes` | `None`: reads no artifact bytes |
 | `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 
-The `Sink` trait's `walked_whole`, `otp_key` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, cannot hand over a one-time-code key, and cannot report a part of the source it left out.
+The `Sink` trait's `walked_whole`, `otp_key` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, cannot hand over a code key, and cannot report a part of the source it left out.
 
 **The passwords role.** Install refuses a component whose descriptor claims the `passwords` role or carries `passwords`, with `This knobas hosts no external password adapters.` The role's required read, `read_secret`, has no export, so the host could not call it ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)).
 
-**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them: the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, memory between calls, work that outlives a call, several requests at once, a few fixed payload reads the shell makes in a built-in's shape, and more. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists each one.
+**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, memory between calls, work that outlives a call, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
 
 Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else; `SOURCE` and `SINK` in `crates/knobas-wasm-host/tests/it/parity.rs`; `check_no_passwords` in `crates/knobas-wasm-host/src/manifest.rs`.
 
