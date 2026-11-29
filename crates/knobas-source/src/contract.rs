@@ -444,6 +444,46 @@ pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), Strin
     Ok(())
 }
 
+/// Clause 27 (#2686): each kind's `config_projects` names a property of
+/// `config_schema` typed as an array (the project keys a saved view's
+/// warning counts against), and only a saved-view kind declares it. A typo
+/// would otherwise find no projects, and every view would warn of none.
+///
+/// # Errors
+///
+/// A sentence naming the kind, the key and what is wrong with it.
+pub fn check_config_projects(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in &d.payload_paths {
+        let Some(key) = &paths.config_projects else {
+            continue;
+        };
+        let kind = &paths.kind;
+        if paths.frame != Some(knobas_spi_types::payload::Frame::SavedView) {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which only a saved_view kind \
+                 declares"
+            ));
+        }
+        let Some(property) = d.config_schema.get("properties").and_then(|p| p.get(key)) else {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which is not a property of \
+                 config_schema"
+            ));
+        };
+        let typed = |t: &serde_json::Value| t.as_str() == Some("array");
+        let array = property.get("type").is_some_and(|t| {
+            typed(t) || t.as_array().is_some_and(|types| types.iter().any(typed))
+        });
+        if !array {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which config_schema does not \
+                 type as an array"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Clause 20's other half: for each op the descriptor gives a reason for,
 /// [`crate::Source::undeclared_reason`] answers that reason, so the drawn
 /// write and the write queue's refusal say the same.
@@ -767,6 +807,12 @@ where
             .and_then(|()| check_held_shape(declared, s.held_shape(), &sink.0))
     {
         panic!("descriptor.held_shape: {error}");
+    }
+    // 27. The projects key (#2686): `config_projects` names an array
+    //     property of `config_schema`, on a saved-view kind -- see
+    //     `check_config_projects`.
+    if let Err(error) = check_config_projects(&d) {
+        panic!("descriptor.payload_paths: {error}");
     }
 }
 
@@ -3020,6 +3066,7 @@ mod tests {
         /// Declares its tickets saved views with a query, a board type, a
         /// sub-query and a sprint, the sprint at an object: conforming.
         SavedViewWithItsPaths,
+        SavedViewNamingNoProjectsKey,
         /// Declares a saved view's sprint at the ticket's `key`, a string: a
         /// sprint is an object.
         SprintThatIsNoObject,
@@ -3607,6 +3654,12 @@ mod tests {
                             board_type: vec![PayloadPath::of(["fields", "issuetype", "name"])],
                             sub_query: vec![PayloadPath::of(["fields", "project", "key"])],
                             sprint: vec![PayloadPath::of(["fields", "epic"])],
+                            ..good
+                        }],
+                        Behavior::SavedViewNamingNoProjectsKey => vec![KindPaths {
+                            frame: Some(knobas_spi_types::payload::Frame::SavedView),
+                            source_query: vec![PayloadPath::of(["key"])],
+                            config_projects: Some("projets".into()),
                             ..good
                         }],
                         Behavior::SprintThatIsNoObject => vec![KindPaths {
@@ -4798,6 +4851,15 @@ mod tests {
         run(Behavior::SavedViewWithItsPaths)
             .await
             .expect("a query, a board type, a sub-query and a sprint object");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_saved_view_whose_projects_key_names_no_config_property() {
+        rejects(
+            Behavior::SavedViewNamingNoProjectsKey,
+            "declares config_projects \"projets\", which is not a property of config_schema",
+        )
+        .await;
     }
 
     #[tokio::test]

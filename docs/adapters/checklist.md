@@ -49,7 +49,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to eleven rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to thirteen rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
   - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
@@ -60,7 +60,9 @@ For a person before a tag, and for an agent building an adapter end to end: work
   - [ ] **tree shape**: a `tree_shape` names declared kinds, each path at least one key and none blank, and `open` is not blank ([reference/descriptor.md](reference/descriptor.md#tree_shape));
   - [ ] **tree sections**: `tree_sections` names at least one declared kind, each once, with `dir` and `file` not blank and not the same ([reference/descriptor.md](reference/descriptor.md#tree_sections));
   - [ ] **editor name**: an `editor_name` path is declared on the `page` kind alone, and none is the empty path;
-  - [ ] **search aliases**: each of `search_aliases` is a lowercase letter then lowercase letters, digits and `-`, at most 32 characters, listed once.
+  - [ ] **search aliases**: each of `search_aliases` is a lowercase letter then lowercase letters, digits and `-`, at most 32 characters, listed once;
+  - [ ] **held shape**: a `held_shape` names a declared kind, `section` and `open` are not blank, and each path names at least one key and no blank one ([reference/descriptor.md](reference/descriptor.md#held_shape));
+  - [ ] **config projects**: a kind's `config_projects` names a `config_schema` property typed as an array, and only a saved-view kind declares one ([reference/descriptor.md](reference/descriptor.md)).
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
 - [ ] Installed once into a real knobas from the local manifest, a source added, *Test connection* run, a sync looked at.
@@ -98,5 +100,10 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor breaks the undeclared reasons rule (undeclared_reasons): …` | an op knobas does not know, one `write_ops` declares, or a blank reason |
 | `the adapter's descriptor breaks the editor name rule (payload_paths): …` | declare `editor_name` on the `page` kind only, at a path that is not empty |
 | `the adapter's descriptor breaks the search aliases rule (search_aliases): …` | the alias the message quotes: its spelling, or a second listing of it |
+| `the adapter's descriptor breaks the mirror listings rule (mirror_listings): …` | a kind the descriptor does not declare, a blank section, a section declared twice for a kind, or a section holding two kinds |
+| `the adapter's descriptor breaks the tree shape rule (tree_shape): …` | a kind the descriptor does not declare, an empty path or a blank key, or a blank `open` |
+| `the adapter's descriptor breaks the tree sections rule (tree_sections): …` | no kind, a kind not declared or named twice, or `dir` and `file` blank or the same |
+| `the adapter's descriptor breaks the held shape rule (held_shape): …` | a kind the descriptor does not declare, a blank `section` or `open`, or an empty path or a blank key |
+| `the adapter's descriptor breaks the config projects rule (payload_paths): …` | name a `config_schema` property typed `array`, and declare `config_projects` on the saved-view kind only |
 
 A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.

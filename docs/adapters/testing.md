@@ -41,7 +41,7 @@ let artifact = std::fs::read(dir.join(&manifest.artifact.file))?;
 let checked = knobas_wasm_host::manifest::check(manifest, artifact)?;
 ```
 
-In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the twelve static rules (write ops, source actions, URL forms, code pages, credential spelling, undeclared reasons, mirror listings, tree shape, tree sections, editor name, search aliases, held shape: the contract battery's clauses 5, 11, 12, 14, 19, 20, 21, 22, 23, 24, 25 and 26, whose descriptor-only halves run here too), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
+In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the thirteen static rules (write ops, source actions, URL forms, code pages, credential spelling, undeclared reasons, mirror listings, tree shape, tree sections, editor name, search aliases, held shape, config projects: the contract battery's clauses 5, 11, 12, 14, 19, 20, 21, 22, 23, 24, 25, 26 and 27, whose descriptor-only halves run here too; `manifest::tests::the_guide_names_every_rule_install_checks` holds this list and the checklist's to `Rule::ALL`), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
 
 The same call is a binary in `knobas-wasm-host`, so you can run it without a check crate of your own: `cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json` from a knobas checkout. It exits 0 with a line naming your adapter when install would take it, and 1 with install's reason when install would refuse it.
 
@@ -104,6 +104,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 24 | an `editor_name` path is declared on the `page` kind alone, never at the empty path |
 | 25 | each search alias is spelled as an instance id, and listed once |
 | 26 | the held shape names a declared kind, `held_shape` answers it, and its state and commits land on a string (its count on a string or a number) or on nothing, on that for at least one record of the kind |
+| 27 | each `config_projects` names a `config_schema` property typed as an array, on a saved-view kind |
 
 ## Writes
 
