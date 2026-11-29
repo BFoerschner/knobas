@@ -767,6 +767,7 @@ mod tests {
             web_links: None,
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: vec![],
             entity_kinds: ["repo", "branch", "pr", "commit"].map(kind).to_vec(),

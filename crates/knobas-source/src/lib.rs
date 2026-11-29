@@ -39,6 +39,7 @@ pub mod pipeline;
 pub mod query;
 pub mod role;
 pub mod run;
+pub mod search_aliases;
 pub mod ticket;
 pub mod tree;
 pub mod url_forms;
@@ -289,6 +290,21 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub web_links: Option<web_links::WebLinks>,
+    /// The short names `in:` and `source:` take for this adapter's sources
+    /// (#2654, [`search_aliases`]): what a built-in's row in the search's
+    /// own alias table is, declared by an external adapter. Each names the
+    /// adapter kind, so it narrows to every enabled source of it. A
+    /// built-in's alias or kind shadows one; [`search_aliases::check`]
+    /// holds each to its spelling (contract battery clause 20). No
+    /// built-in declares any: theirs are the table.
+    ///
+    /// `#[serde(default)]`, and off the wire when empty, so a descriptor
+    /// from a peer that predates this -- an external adapter's JSON built
+    /// before `knobas:adapter@1.8.0` among them -- decodes as an adapter
+    /// with no alias.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub search_aliases: Vec<String>,
 }
 
 impl SourceDescriptor {
@@ -3057,10 +3073,11 @@ pub trait Sink {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn a_descriptor() -> SourceDescriptor {
+    /// A Jira-like descriptor, for a test of a declaration's rules.
+    pub(crate) fn a_descriptor() -> SourceDescriptor {
         SourceDescriptor {
             id: "jira".into(),
             adapter_kind: "jira".into(),
@@ -3078,6 +3095,7 @@ mod tests {
             web_links: None,
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: vec!["comment".into()],
             entity_kinds: vec![KindInfo {

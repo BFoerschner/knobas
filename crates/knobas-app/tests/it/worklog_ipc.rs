@@ -162,6 +162,7 @@ fn descriptor() -> SourceDescriptor {
         web_links: None,
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: vec!["comment".to_owned(), "log_work".to_owned()],
         entity_kinds: vec![KindInfo {

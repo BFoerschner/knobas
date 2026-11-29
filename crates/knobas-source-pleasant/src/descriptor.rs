@@ -40,6 +40,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         // Each read may be a line in the server's audit log under the
         // person's name: nothing is read in the background.
         by_hand_by_default: true,
+        search_aliases: Vec::new(),
         passwords: Some(Offers {
             one_time_codes: true,
             expiry: true,

@@ -438,6 +438,7 @@ impl knobas_sync::scheduler::AdapterRegistry for ProbeRegistry {
             web_links: None,
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: Vec::new(),
             entity_kinds: Vec::new(),

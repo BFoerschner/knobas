@@ -63,6 +63,7 @@ fn descriptor(account: bool) -> SourceDescriptor {
         web_links: None,
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: if account {
             vec!["pause_monitor".to_owned(), "resume_monitor".to_owned()]

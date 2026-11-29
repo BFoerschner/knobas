@@ -369,6 +369,7 @@ pub fn descriptor_template() -> SourceDescriptor {
             pull_request: "/{repo}/pulls/{pr}".to_owned(),
         }),
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         // Each kind carries its own `full_sync_exhaustive` -- see
         // `entity_kinds`, which is where the 2026-08-25 budget ruling and

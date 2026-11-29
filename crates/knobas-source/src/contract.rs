@@ -648,6 +648,17 @@ where
             panic!("descriptor.web_links: {error}");
         }
     }
+    // 19. The editor's name (#2654): declared on the `page` kind alone and
+    //     never at the record itself -- see `docs::check_editor_name`. Where
+    //     it lands on the pages above is clause 6's.
+    if let Err(error) = crate::docs::check_editor_name(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    // 20. Search aliases (#2654): each spelled as an instance id is, listed
+    //     once -- see `search_aliases::check`.
+    if let Err(error) = crate::search_aliases::check(&d) {
+        panic!("descriptor.search_aliases: {error}");
+    }
 }
 
 /// Clause 17 rule 2: the first code key handed over that appears in an
@@ -1787,7 +1798,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             .iter()
             .find(|p| p.kind == item.kind)
             .unwrap_or(&nothing);
-        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 40] = [
+        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 41] = [
             (field::STATUS_NAME, &paths.status_name, Wanted::Text),
             (field::PRIORITY, &paths.priority, Wanted::Text),
             (field::ASSIGNEE, &paths.assignee, Wanted::Text),
@@ -1828,6 +1839,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::BOARD_TYPE, &paths.board_type, Wanted::Text),
             (field::SUB_QUERY, &paths.sub_query, Wanted::Text),
             (field::SPRINT, &paths.sprint, Wanted::Object),
+            (field::EDITOR_NAME, &paths.editor_name, Wanted::Text),
         ];
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
@@ -2586,6 +2598,15 @@ mod tests {
         SourceActionOpWithoutActions,
         /// Declares `add_label` twice.
         RepeatsASourceAction,
+        /// Declares where a ticket's editor is named (#2654): a path that
+        /// lands on a string, on a kind the Docs search never reads it off.
+        EditorNameOnATicket,
+        /// Declares an editor's name at a path that lands on an object.
+        EditorNameOntoAnObject,
+        /// Lists a search alias the grammar cannot read as one token.
+        MalformedSearchAlias,
+        /// Lists a well-spelled search alias: conforming.
+        DeclaresASearchAlias,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -2776,6 +2797,11 @@ mod tests {
                 web_links: None,
                 code_pages: None,
                 by_hand_by_default: false,
+                search_aliases: match self.behavior {
+                    Behavior::MalformedSearchAlias => vec!["In:Tickets".into()],
+                    Behavior::DeclaresASearchAlias => vec!["te".into(), "tickets".into()],
+                    _ => Vec::new(),
+                },
                 passwords: None,
                 entity_kinds: {
                     let kind = |id: &str, label: &str, monogram: &str| KindInfo {
@@ -2883,6 +2909,14 @@ mod tests {
                         Behavior::PayloadPathOntoAnObject => {
                             vec![ticket(PayloadPath::of(["fields", "status"]))]
                         }
+                        Behavior::EditorNameOnATicket => vec![KindPaths {
+                            editor_name: vec![PayloadPath::of(["fields", "status", "name"])],
+                            ..good
+                        }],
+                        Behavior::EditorNameOntoAnObject => vec![KindPaths {
+                            editor_name: vec![PayloadPath::of(["fields", "status"])],
+                            ..good
+                        }],
                         Behavior::MisspelledReviewerEntry => vec![KindPaths {
                             reviewers: vec![ListPath {
                                 at: PayloadPath::of(["reviewers"]),
@@ -3601,6 +3635,46 @@ mod tests {
         run(Behavior::DeclaresAWriteOp)
             .await
             .expect("an adapter that declares an op it supports must pass, uncalled");
+    }
+
+    // -- clauses 19 and 20: the editor's name and search aliases (#2654) ----
+
+    /// An editor's name declared off a page is never read: the Docs search
+    /// asks it of a page alone.
+    #[tokio::test]
+    async fn rejects_an_editor_name_declared_on_a_kind_that_is_no_page() {
+        rejects(
+            Behavior::EditorNameOnATicket,
+            "descriptor.payload_paths: kind \"ticket\" declares an `editor_name`",
+        )
+        .await;
+    }
+
+    /// Clause 6 holds the editor's path with every other: a path onto an
+    /// object would name an editor `{"name": ...}`.
+    #[tokio::test]
+    async fn rejects_an_editor_name_that_lands_on_an_object() {
+        rejects(
+            Behavior::EditorNameOntoAnObject,
+            "declares editor_name of kind \"ticket\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_search_alias_the_grammar_cannot_read() {
+        rejects(
+            Behavior::MalformedSearchAlias,
+            "descriptor.search_aliases: alias \"In:Tickets\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepts_well_spelled_search_aliases() {
+        run(Behavior::DeclaresASearchAlias)
+            .await
+            .expect("aliases spelled as instance ids pass");
     }
 
     // -- clause 1: full sync ------------------------------------------------
@@ -4835,6 +4909,7 @@ mod password_tests {
                 web_sign_in: None,
                 web_links: None,
                 by_hand_by_default: true,
+                search_aliases: Vec::new(),
                 passwords: claimed.then(|| Offers {
                     one_time_codes: true,
                     writes: vec![WriteKind::SetPassword],

@@ -81,6 +81,7 @@ impl Source for Tickets {
             web_links: None,
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
         }
     }

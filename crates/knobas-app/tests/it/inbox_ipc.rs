@@ -129,6 +129,7 @@ fn descriptor(id: &str, kind: &str, write_ops: &[String]) -> SourceDescriptor {
         web_links: None,
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: write_ops.to_vec(),
         entity_kinds: vec![KindInfo {
