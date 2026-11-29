@@ -5,6 +5,7 @@
 //! world. The descriptor keys it declares go in [`describe`], in every
 //! build, so the host's tests see an older build's dropped.
 
+use knobas_adapter_sdk::spi::held::DeclaredHeldShape;
 use knobas_adapter_sdk::spi::tree::{DeclaredPullShape, DeclaredTreeShape};
 use knobas_adapter_sdk::spi::view::{
     DeclaredTreeSections, SourceView, Standing, TreeSections, WithStanding,
@@ -259,10 +260,51 @@ pub(crate) fn view_at_tip(
     }
 }
 
-/// This family's keys in the fixture's descriptor: its tree shape (#2675)
-/// and its trees' sections (#2676), which the host drops from a build
-/// older than 1.8.0.
+/// A pull request's *Files* (`diff`) asked with a base URL: first the
+/// config's **`"diff_gets"`** `GET <base_url>/pulls/<n>/diff`s, how a test
+/// counts what the held-sections pass sends (#2679). None by default.
+///
+/// # Errors
+///
+/// [`SourceError::Unreachable`] when the instance does not answer.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub(crate) fn diff_gets(
+    fixture: &Fixture,
+    key: &str,
+    section: Option<&str>,
+) -> Result<(), SourceError> {
+    let Some(number) = crate::code::pull_number(key) else {
+        return Ok(());
+    };
+    if section != Some("diff") || fixture.base_url.is_empty() {
+        return Ok(());
+    }
+    let url = format!("{}/pulls/{number}/diff", fixture.base_url);
+    for _ in 0..fixture.diff_gets {
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"")?;
+    }
+    Ok(())
+}
+
+/// This family's keys in the fixture's descriptor: its tree shape (#2675),
+/// its trees' sections (#2676) and its held shape (#2679: each open pull
+/// request's *Files*), which the host drops from a build older than 1.8.0.
 pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
+    descriptor.held_shape = Some(DeclaredHeldShape {
+        kind: "pr".into(),
+        section: "diff".into(),
+        state: vec!["state".into()],
+        open: "open".into(),
+        base: vec!["base_sha".into()],
+        head: vec!["head_sha".into()],
+        count: Some(vec!["comments".into()]),
+    });
     descriptor.tree_sections = Some(DeclaredTreeSections {
         kinds: vec!["repo".into(), "branch".into()],
         sections: TreeSections {

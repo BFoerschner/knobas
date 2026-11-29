@@ -103,6 +103,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 23 | the tree sections name declared kinds, and the first file and folder of each such kind's top open by the declared spellings |
 | 24 | an `editor_name` path is declared on the `page` kind alone, never at the empty path |
 | 25 | each search alias is spelled as an instance id, and listed once |
+| 26 | the held shape names a declared kind, `held_shape` answers it, and its state and commits land on a string (its count on a string or a number) or on nothing, on that for at least one record of the kind |
 
 ## Writes
 

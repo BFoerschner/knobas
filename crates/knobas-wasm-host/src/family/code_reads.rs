@@ -358,6 +358,7 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     if version.major == 1 && version.minor < 8 {
         descriptor.tree_shape = None;
         descriptor.tree_sections = None;
+        descriptor.held_shape = None;
     }
     mirror::trim(version, descriptor);
 }

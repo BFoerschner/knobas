@@ -755,3 +755,72 @@ async fn a_read_held_before_the_branch_moved_gives_way_to_the_new_tip() {
     assert_eq!(host.asked("/tips/").len(), 2, "no read at the tip");
     third.settled().await;
 }
+
+// -- the sections held between sessions (#2679) --------------------------------
+
+/// After a run, the held-sections pass fills each open pull request's
+/// *Files* the fixture's descriptor names, through the component's read,
+/// counting its requests; a page opened after a restart draws from the held
+/// read, as of when it was read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_run_each_open_pull_request_s_files_are_held_for_the_next_session() {
+    let host = synced_code_host(
+        "quay-held",
+        serde_json::json!({ "code": true, "pulls": 3, "diff_gets": 1 }),
+    )
+    .await;
+    let held = knobas_sync::held_sections::refresh(&host.pool, &host.id, host.source.as_ref())
+        .await
+        .unwrap();
+    assert_eq!((held.read, held.left, held.stopped_by), (3, 0, None), "{held:?}");
+    assert_eq!(held.requests, 3, "the component's requests, counted");
+    assert_eq!(host.asked("/pulls/").len(), 3);
+
+    let pull = "quay-held:harbour/quay-ops#2";
+    let read_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("select read_at from sync.held_read where entity_id = $1")
+            .bind(pull)
+            .fetch_one(&host.pool)
+            .await
+            .unwrap();
+    // A restart: nothing kept in memory.
+    let live = knobas_app::sources::live::LiveSources::default();
+    live.hold_in(host.pool.clone());
+    let shown = host.shown(&live, pull, "diff").await;
+    assert_eq!(shown.held_at, Some(read_at), "drawn from the held read");
+    assert!(
+        matches!(&shown.view.sections[0].blocks[0], knobas_source::view::Block::Diff { files, .. } if files.len() == 2),
+        "{:?}",
+        shown.view
+    );
+    live.settled().await;
+}
+
+/// The pass stops at its request cap for a component as for a built-in:
+/// each read here sends two requests, so a cap of three lets two reads go
+/// and leaves the third for the next run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_held_sections_pass_stops_at_its_request_cap_for_a_component() {
+    let host = synced_code_host(
+        "quay-held-cap",
+        serde_json::json!({ "code": true, "pulls": 3, "diff_gets": 2 }),
+    )
+    .await;
+    let held = knobas_sync::held_sections::refresh_within(
+        &host.pool,
+        &host.id,
+        host.source.as_ref(),
+        3,
+        knobas_sync::held_sections::BUDGET,
+        knobas_sync::held_sections::SHARE,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (held.read, held.left, held.stopped_by),
+        (2, 1, Some("requests")),
+        "{held:?}"
+    );
+    assert_eq!(held.requests, 4);
+    assert_eq!(host.asked("/pulls/").len(), 4, "what the instance saw");
+}

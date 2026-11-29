@@ -10,6 +10,7 @@ mod docs_writes;
 mod follow_up;
 mod guest_cost;
 mod guest_http;
+mod held;
 mod host;
 mod limits;
 mod memory;

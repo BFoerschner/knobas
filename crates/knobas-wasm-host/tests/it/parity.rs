@@ -55,9 +55,9 @@ const SOURCE: Lists<'static> = Lists {
         "tip_branch",
         "view_at_tip",
         "refresh_under",
+        "held_shape",
     ],
     open: &[
-        "held_shape",
         "read_blob",
         "read_archive",
         "artifact_bytes",

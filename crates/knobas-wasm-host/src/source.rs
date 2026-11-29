@@ -832,6 +832,9 @@ pub struct WasmSource {
     origin: Arc<Origin>,
     /// Its descriptor's `tree_shape`, as the tree pass reads one (#2675).
     tree_shape: Option<knobas_source::tree::TreeShape>,
+    /// Its descriptor's `held_shape`, as the held-sections pass reads one
+    /// (#2679).
+    held_shape: Option<knobas_source::held::HeldShape>,
 }
 
 impl WasmSource {
@@ -846,6 +849,10 @@ impl WasmSource {
             .tree_shape
             .as_ref()
             .map(crate::interned::tree_shape);
+        let held_shape = descriptor
+            .held_shape
+            .as_ref()
+            .map(crate::interned::held_shape);
         Self {
             adapter,
             instance,
@@ -853,6 +860,7 @@ impl WasmSource {
             policy,
             origin,
             tree_shape,
+            held_shape,
         }
     }
 
@@ -1446,6 +1454,13 @@ impl Source for WasmSource {
 
     /// The descriptor's `tree_shape` (1.8.0, #2675), interned once when the
     /// source was built; `None` for a component that declares none.
+    /// The descriptor's `held_shape` (1.8.0, #2679): which section of which
+    /// kind the sync holds between sessions, read through `view` as a
+    /// built-in's is, its requests counted against the pass's cap.
+    fn held_shape(&self) -> Option<knobas_source::held::HeldShape> {
+        self.held_shape.clone()
+    }
+
     fn tree_shape(&self) -> Option<knobas_source::tree::TreeShape> {
         self.tree_shape.clone()
     }

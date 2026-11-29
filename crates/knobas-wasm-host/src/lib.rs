@@ -418,6 +418,17 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("tree_shape: {error}")));
             }
         }
+        // Its held shape (#2679), the battery's static half of clause 26.
+        if let Some(shape) = &template.held_shape {
+            let kinds: Vec<&str> = template
+                .entity_kinds
+                .iter()
+                .map(|k| k.id.as_str())
+                .collect();
+            if let Err(error) = knobas_source::held::check(shape, &kinds) {
+                return Err(LoadError::Descriptor(format!("held_shape: {error}")));
+            }
+        }
         let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
         inner.template = template;
         inner.rate_keys = rate_keys;

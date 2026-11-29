@@ -566,8 +566,12 @@ impl WasiHttpHooks for Hooks {
         // request the quota stops before it leaves marks it, as a
         // built-in's does, so the queue tells it from a refusal.
         let mark = knobas_http::QuotaMark::current();
+        // And the count of the work the call is part of, where one is kept
+        // (#2679): the held-sections pass holds a component's requests to
+        // its cap as it holds a built-in's.
+        let tally = knobas_http::counted::Tally::current();
         Box::new(knobas_http::on_lane(lane, async move {
-            send(&policy, bounds, request, time, mark, once).await
+            send(&policy, bounds, request, time, (mark, tally), once).await
         }))
     }
 }
@@ -613,13 +617,17 @@ impl Bounds {
 }
 
 /// `once`: no attempt after the first, not even a read the server hung up
-/// on ([`Hooks::send_once`]).
+/// on ([`Hooks::send_once`]). `tally` counts each attempt that goes on the
+/// wire, as a built-in's client counts its own.
 async fn send(
     policy: &Policy,
     bounds: Bounds,
     request: http::Request<WasiBody>,
     time: Option<Arc<crate::limits::OwnTime>>,
-    mark: Option<knobas_http::QuotaMark>,
+    (mark, tally): (
+        Option<knobas_http::QuotaMark>,
+        Option<knobas_http::counted::Tally>,
+    ),
     once: bool,
 ) -> SendResult {
     let (for_instance, guarded) = match policy.judge(request.uri()) {
@@ -705,7 +713,11 @@ async fn send(
             }
             _ => None,
         };
-        let sent = tokio::time::timeout(bounds.head, client(guarded, !reads)?.execute(request))
+        let transport = client(guarded, !reads)?;
+        if let Some(tally) = &tally {
+            tally.sent();
+        }
+        let sent = tokio::time::timeout(bounds.head, transport.execute(request))
             .await
             .map_err(|_| HttpError::ConnectionReadTimeout)?;
         drop(sending);

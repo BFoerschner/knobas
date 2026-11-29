@@ -3281,3 +3281,23 @@ async fn a_send_on_another_task_marks_the_watch_it_was_taken_in() {
         .await;
     assert_eq!((inner.is_some(), outer), (true, None));
 }
+
+/// **A tally taken on the work's task counts from anywhere** (#2679): the
+/// WASM host takes it where a component's request is handed over and counts
+/// each attempt from the future that sends it, which may run on a task of
+/// its own; outside a counted scope there is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tally_taken_inside_a_counted_scope_counts_into_it_from_another_task() {
+    assert!(knobas_http::counted::Tally::current().is_none());
+    let (_, sent) = knobas_http::counted::counted(async {
+        let tally = knobas_http::counted::Tally::current().expect("inside a counted scope");
+        tokio::spawn(async move {
+            tally.sent();
+            tally.sent();
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+    assert_eq!(sent, 2);
+}
