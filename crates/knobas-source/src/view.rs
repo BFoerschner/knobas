@@ -1621,4 +1621,32 @@ mod tests {
             serde_json::json!({ "sections": [], "actions": [merge] })
         );
     }
+
+    /// A refused-writes answer as an external adapter writes it (#2652,
+    /// the author guide's `refusals` example): the standing spelled in
+    /// lower case, and one left out is none.
+    #[test]
+    fn an_answer_s_standing_crosses_as_its_lower_case_word_or_not_at_all() {
+        let said: WithStanding<Vec<crate::grants::RefusedWrite>> = serde_json::from_str(
+            r#"{"answer": [{"entity": "wiki:page-rules", "op": "update_page", "reason": "Only the harbour master may edit Berthing rules."}], "standing": "moving"}"#,
+        )
+        .unwrap();
+        assert_eq!(said.standing, Some(Standing::Moving));
+        assert_eq!(said.answer[0].reason, "Only the harbour master may edit Berthing rules.");
+        let unsaid: WithStanding<Vec<crate::grants::RefusedWrite>> =
+            serde_json::from_str(r#"{"answer": []}"#).unwrap();
+        assert_eq!(unsaid.standing, None);
+        assert_eq!(
+            serde_json::to_value(WithStanding::at(0, Standing::Fixed)).unwrap(),
+            serde_json::json!({ "answer": 0, "standing": "fixed" })
+        );
+        assert_eq!(
+            serde_json::to_value(WithStanding::unsaid(0)).unwrap(),
+            serde_json::json!({ "answer": 0 })
+        );
+        assert_eq!(
+            serde_json::to_value(Standing::Live).unwrap(),
+            serde_json::json!("live")
+        );
+    }
 }
