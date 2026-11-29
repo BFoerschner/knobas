@@ -133,7 +133,10 @@ async fn a_view_held_between_sessions_follows_the_standing_it_was_read_with() {
         let (pool, registry, id, reads) = viewing(standing).await;
         let first = LiveSources::default();
         first.hold_in(pool.clone());
-        assert_eq!(shown(&pool, &registry, &first, &id).await, (TITLE.to_owned(), None));
+        assert_eq!(
+            shown(&pool, &registry, &first, &id).await,
+            (TITLE.to_owned(), None)
+        );
         first.settled().await;
         assert_eq!(reads(), 1, "{standing}");
 

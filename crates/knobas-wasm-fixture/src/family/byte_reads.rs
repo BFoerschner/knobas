@@ -5,7 +5,6 @@
 //! world. The descriptor keys it declares go in [`describe`], in every
 //! build, so the host's tests see an older build's dropped.
 
-use knobas_adapter_sdk::SourceDescriptor;
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -14,6 +13,7 @@ use knobas_adapter_sdk::SourceDescriptor;
     feature = "v1_7"
 )))]
 pub(crate) use current::file_bytes;
+use knobas_adapter_sdk::SourceDescriptor;
 
 /// The 1.8.0 build's byte reads: the SDK's sink is in no older world.
 #[cfg(not(any(
@@ -87,7 +87,10 @@ mod current {
         let bytes = code::file_bytes(branch, path).ok_or_else(none_there)?;
         let size = bytes.len() as u64;
         if size > sink.cap() {
-            return Ok(WithStanding::at(Some(ByteAnswer::TooLarge { size }), standing));
+            return Ok(WithStanding::at(
+                Some(ByteAnswer::TooLarge { size }),
+                standing,
+            ));
         }
         for chunk in bytes.chunks(CHUNK) {
             sink.write(chunk)?;

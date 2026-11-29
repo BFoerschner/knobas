@@ -189,7 +189,10 @@ async fn a_read_at_a_full_sha_is_kept_and_one_at_a_branch_is_read_again() {
             .unwrap();
     }
     assert_eq!(
-        raw().iter().filter(|p| *p == "/raw/main/docs/crane-4.png").count(),
+        raw()
+            .iter()
+            .filter(|p| *p == "/raw/main/docs/crane-4.png")
+            .count(),
         2,
         "at the branch, every look reads"
     );
@@ -203,14 +206,25 @@ async fn a_file_past_the_cap_is_answered_as_too_large() {
         code_host_over_its_instance(serde_json::json!({ "code": true, "large_file_mib": 64 }))
             .await;
     let live = knobas_app::sources::live::LiveSources::default();
-    let refused = bytes(&pool, &registry, &live, "docs/hull-scan.bin", Some(MAIN_SHA))
-        .await
-        .expect_err("past the cap");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Invalid, "{}", refused.message);
+    let refused = bytes(
+        &pool,
+        &registry,
+        &live,
+        "docs/hull-scan.bin",
+        Some(MAIN_SHA),
+    )
+    .await
+    .expect_err("past the cap");
+    assert_eq!(
+        refused.code,
+        knobas_app::IpcErrorCode::Invalid,
+        "{}",
+        refused.message
+    );
     assert!(
-        refused
-            .message
-            .starts_with("docs/hull-scan.bin is 50.1 MiB; knobas reads a file's bytes up to 50 MiB"),
+        refused.message.starts_with(
+            "docs/hull-scan.bin is 50.1 MiB; knobas reads a file's bytes up to 50 MiB"
+        ),
         "{}",
         refused.message
     );
@@ -237,7 +251,11 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
         .env_remove("GIT_INDEX_FILE")
         .output()
         .expect("git runs");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
@@ -262,5 +280,9 @@ async fn the_app_asks_its_local_clone_first() {
         .await
         .expect("the clone answers");
     assert_eq!(read, b"the clone's crane");
-    assert!(raw().is_empty(), "the component was asked nothing: {:?}", raw());
+    assert!(
+        raw().is_empty(),
+        "the component was asked nothing: {:?}",
+        raw()
+    );
 }

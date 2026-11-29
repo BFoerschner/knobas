@@ -177,7 +177,11 @@ pub(crate) async fn file_bytes(
     let Some(index) = source.adapter().inner.families.byte_reads.file_bytes else {
         return Ok(WithStanding::unsaid(None));
     };
-    let (entity, path, commit) = (entity.to_owned(), path.to_owned(), commit.map(str::to_owned));
+    let (entity, path, commit) = (
+        entity.to_owned(),
+        path.to_owned(),
+        commit.map(str::to_owned),
+    );
     read_bytes(source, index, cap, move |instance| {
         (instance, entity, path, commit, cap)
     })

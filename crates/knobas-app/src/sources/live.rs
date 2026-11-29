@@ -583,8 +583,11 @@ impl LiveSources {
                 .await
             && let Some(view) = lent.source.mirror_view(entity, section, &payload)
         {
-            self.reads()
-                .put_at(key.clone(), Answer::View(Some(view.clone()), before), synced_at);
+            self.reads().put_at(
+                key.clone(),
+                Answer::View(Some(view.clone()), before),
+                synced_at,
+            );
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(synced_at), unkept));
         }
@@ -599,8 +602,11 @@ impl LiveSources {
                 .source
                 .mirror_listing(entity, section, &payload, &under)
         {
-            self.reads()
-                .put_at(key.clone(), Answer::View(Some(view.clone()), before), synced_at);
+            self.reads().put_at(
+                key.clone(),
+                Answer::View(Some(view.clone()), before),
+                synced_at,
+            );
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(synced_at), unkept));
         }
@@ -613,8 +619,11 @@ impl LiveSources {
             && let Some((view, synced_at)) =
                 super::stored_tree::at_mirror_tip(pool, lent.source.as_ref(), entity, section).await
         {
-            self.reads()
-                .put_at(key.clone(), Answer::View(Some(view.clone()), before), synced_at);
+            self.reads().put_at(
+                key.clone(),
+                Answer::View(Some(view.clone()), before),
+                synced_at,
+            );
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(synced_at), unkept));
         }

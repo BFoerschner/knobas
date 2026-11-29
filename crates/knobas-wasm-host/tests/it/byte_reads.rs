@@ -126,7 +126,13 @@ async fn a_path_that_is_no_file_is_a_404() {
         .file_bytes(REPO, "telemetry/crane.toml", Some(MAIN_SHA), BYTES_CAP)
         .await;
     assert!(
-        matches!(answer, Err(SourceError::Protocol { status: Some(404), .. })),
+        matches!(
+            answer,
+            Err(SourceError::Protocol {
+                status: Some(404),
+                ..
+            })
+        ),
         "{answer:?}"
     );
 }

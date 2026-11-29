@@ -48,7 +48,13 @@ pub(crate) async fn view_with_standing(
     entity: &str,
     section: Option<&str>,
 ) -> Result<WithStanding<Option<SourceView>>, SourceError> {
-    let Some(index) = source.adapter().inner.families.code_reads.view_with_standing else {
+    let Some(index) = source
+        .adapter()
+        .inner
+        .families
+        .code_reads
+        .view_with_standing
+    else {
         return Ok(WithStanding::unsaid(source.view(entity, section).await?));
     };
     type Answer = (Result<String, wit::SourceError>,);

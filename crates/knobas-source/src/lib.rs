@@ -2539,7 +2539,9 @@ pub trait Source: Send + Sync {
         entity: &str,
         section: Option<&str>,
     ) -> Result<view::WithStanding<Option<view::SourceView>>, SourceError> {
-        Ok(view::WithStanding::unsaid(self.view(entity, section).await?))
+        Ok(view::WithStanding::unsaid(
+            self.view(entity, section).await?,
+        ))
     }
     /// The view of `entity` at `section` as far as the mirror's own record of
     /// it can draw it, reading nothing (ADR-0042, the second smoothness pass
