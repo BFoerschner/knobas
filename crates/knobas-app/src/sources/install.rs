@@ -322,7 +322,10 @@ pub async fn install_from(
     declined: &[Permission],
 ) -> Result<InstalledAdapter, InstallError> {
     let origin = Origin::parse(input, endpoints)?;
-    install_origin(pool, registry, store, endpoints, &origin, confirmed, declined).await
+    install_origin(
+        pool, registry, store, endpoints, &origin, confirmed, declined,
+    )
+    .await
 }
 
 /// What installing from `input` would record, with every check install

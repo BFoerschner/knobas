@@ -298,7 +298,11 @@ impl Registry {
     /// choice of permissions (#2661).
     #[must_use]
     pub fn loaded(&self, kind: &str) -> Option<WasmAdapter> {
-        self.read().loaded.iter().find(|a| a.kind() == kind).cloned()
+        self.read()
+            .loaded
+            .iter()
+            .find(|a| a.kind() == kind)
+            .cloned()
     }
 
     /// Record the last update check of `kind`.

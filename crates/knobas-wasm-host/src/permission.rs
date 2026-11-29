@@ -263,7 +263,12 @@ mod tests {
             Ok(vec![Permission::Credential])
         );
         assert_eq!(
-            switched(&asks, &[Permission::Credential], Permission::Passwords, true),
+            switched(
+                &asks,
+                &[Permission::Credential],
+                Permission::Passwords,
+                true
+            ),
             Ok(all.to_vec())
         );
         assert_eq!(
@@ -307,7 +312,10 @@ mod tests {
     fn an_update_keeps_an_optional_choice_and_asks_only_about_what_is_new() {
         let was = [ask(Permission::Passwords, false)];
         let optional_still = [ask(Permission::Passwords, false)];
-        assert_eq!(held_after_update(&was, &[], &optional_still, &[]), Ok(vec![]));
+        assert_eq!(
+            held_after_update(&was, &[], &optional_still, &[]),
+            Ok(vec![])
+        );
         assert_eq!(
             held_after_update(&was, &[Permission::Passwords], &optional_still, &[]),
             Ok(vec![Permission::Passwords])
@@ -340,7 +348,12 @@ mod tests {
             Ok(vec![Permission::Credential])
         );
         assert_eq!(
-            held_after_update(&was, &[Permission::Passwords], &newly, &[Permission::Credential]),
+            held_after_update(
+                &was,
+                &[Permission::Passwords],
+                &newly,
+                &[Permission::Credential]
+            ),
             Ok(vec![Permission::Passwords])
         );
         assert_eq!(
