@@ -28,3 +28,63 @@ pub fn held() -> Vec<String> {
 pub fn holds(id: &str) -> bool {
     held().iter().any(|held| held == id)
 }
+
+/// How the reader set the source's credential (#2663): nothing of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// The source's auth method; `None` when it has none, or one this SDK
+    /// does not know.
+    pub method: Option<knobas_source::AuthMethod>,
+    /// Whether a secret (the token, or the password) is set.
+    pub secret: bool,
+    /// Whether an account (a username and a password beside the secret) is
+    /// set: what a descriptor that `accepts_account` offers the reader.
+    pub account: bool,
+}
+
+/// The source's credential, for a sign-in the adapter builds (#2664).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handed {
+    /// The secret, when one is set.
+    pub secret: Option<String>,
+    /// The account, when one is set.
+    pub account: Option<knobas_source::instance::Account>,
+}
+
+/// Whether a secret and an account are set, and by which method (#2663).
+/// Needs no permission. The descriptor can ask it too: declare a write only
+/// when the account it needs is set, and give a reason for it in
+/// `undeclared_reasons` when it is not.
+#[must_use]
+pub fn facts() -> Facts {
+    let facts = crate::bindings::knobas::adapter::credential::facts();
+    Facts {
+        method: facts
+            .method
+            .and_then(|method| serde_json::from_value(serde_json::Value::String(method)).ok()),
+        secret: facts.secret,
+        account: facts.account,
+    }
+}
+
+/// The secret and the account, when this adapter holds the
+/// [`CREDENTIAL`] permission (#2664); otherwise the host's refusal, a
+/// sentence. With the permission, the host leaves an `Authorization` this
+/// adapter sets in place and attaches nothing of its own to that request;
+/// the manifest's hosts still decide where any request may go.
+///
+/// # Errors
+///
+/// The host's sentence when the permission is not held.
+pub fn reveal() -> Result<Handed, String> {
+    let handed = crate::bindings::knobas::adapter::credential::reveal()?;
+    Ok(Handed {
+        secret: handed.secret,
+        account: handed
+            .account
+            .map(|account| knobas_source::instance::Account {
+                username: account.username,
+                password: account.password,
+            }),
+    })
+}

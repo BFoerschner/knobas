@@ -1575,7 +1575,35 @@ web_sign_in?: WebSignInPages,
  * -- an external adapter's JSON among them -- decodes as a source whose
  * site opens at its base URL.
  */
-web_links?: WebLinks, };
+web_links?: WebLinks, 
+/**
+ * How the source's server wants a token credential spelled (spec
+ * #2638, #2662, [`credential`]): another scheme word, Basic with a
+ * given or an empty username, a header of its own name, or a query
+ * parameter. The host attaches the credential that way to requests for
+ * the source's own origin, and the component never sees it.
+ * [`credential::check_descriptor`] holds it to its rules (contract
+ * battery clause 19).
+ *
+ * `#[serde(default)]`, so a descriptor that declares none -- every
+ * built-in, and an external adapter's JSON that predates it -- keeps
+ * `Authorization: Bearer <secret>`.
+ */
+credential_spelling?: Spelling, 
+/**
+ * For a write op this instance does not declare, why, in words a person
+ * can act on (spec #2638, #2663): `{"comment": "Add an account to ..."}`,
+ * by the op's identifier. What [`Source::undeclared_reason`] answers
+ * for that op, said ahead of any write: a surface draws such an op
+ * disabled with its reason, and the refused-writes read refuses it with
+ * that reason. [`contract::check_undeclared_reasons`] holds it to its
+ * rules (contract battery clause 20): each key a write op the SPI knows
+ * and this descriptor does not declare, each reason non-blank.
+ *
+ * `#[serde(default)]`, so a descriptor that names none decodes as one
+ * with nothing to say.
+ */
+undeclared_reasons?: { [key in string]: string }, };
 
 /**
  * An unsaved (or saved) source to test a connection for.
@@ -1751,6 +1779,11 @@ backoff_until: string | null,
  * that did.
  */
 last_changed: boolean | null, };
+
+/**
+ * Where and how the credential goes on a request for the instance.
+ */
+export type Spelling = { "scheme": string } | { "basic": string } | { "header": string } | { "query": string };
 
 /**
  * Where a row's **state** sits, and the values it is drawn for (#666).

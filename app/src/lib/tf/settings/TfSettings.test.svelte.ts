@@ -909,7 +909,7 @@ test("Add a source shows each permission an adapter asks for beside its hosts, a
   const terms = [...confirmDialog().querySelectorAll(".tf-facts dt")].map((dt) => dt.textContent);
   expect(terms.slice(3, 5)).toEqual(["Hosts", "Permissions"]);
   expect([...confirmDialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
-    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+    "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
     "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d",
   ]);
   expect(confirmDialog().querySelector(".tf-ext-perm-note")?.textContent).toBe(
@@ -1890,10 +1890,10 @@ test("an update that asks for a permission the adapter did not have shows it and
 
   expect(p.updateAdapter).not.toHaveBeenCalled();
   expect([...dialog().querySelectorAll(".tf-ext-changes li")].map((li) => li.textContent)).toEqual([
-    "It newly asks to see this source's credential, its secret and account.",
+    "It newly asks to see the password or token you give each of its sources, and the account beside it, so it can sign in by itself.",
   ]);
   expect([...dialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
-    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+    "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
   ]);
   dialogButton("Update").click();
   await settle();
@@ -1948,7 +1948,7 @@ test("Installed adapters lists what each adapter holds, and an optional permissi
 
   const lines = () => [...adaptersSection().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
   expect(lines().map((li) => li.textContent)).toEqual([
-    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+    "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
     "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, held. Without it: \u201cNo secret reads.\u201d",
   ]);
   // A required permission is listed without a switch.

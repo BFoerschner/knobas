@@ -118,7 +118,10 @@ impl ByteSlot {
             return Ok(WithStanding::unsaid(Some(FileBytes::TooLarge { size })));
         }
         let said: WithStanding<Option<Wrote>> = source
-            .decode_named(Some(answered.map_err(convert::error)?), "byte read")?
+            .decode_named(
+                Some(answered.map_err(convert::error_from(source.needles()))?),
+                "byte read",
+            )?
             .unwrap_or_else(|| WithStanding::unsaid(None));
         let answer = said.answer.map(|wrote| match wrote {
             Wrote::Read => FileBytes::Read(self.written),

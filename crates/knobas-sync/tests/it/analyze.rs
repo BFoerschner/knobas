@@ -43,6 +43,8 @@ impl Source for Growing {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,

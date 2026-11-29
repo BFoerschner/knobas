@@ -38,6 +38,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         web_links: Some(web_links()),
         tree_shape: None,
         tree_sections: None,
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(web_sign_in()),
         // Each read may be a line in the server's audit log under the
         // person's name: nothing is read in the background.

@@ -382,7 +382,7 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("web_links: {error}")));
             }
         }
-        // Its tree sections (#2676), the battery's static half of clause 20.
+        // Its tree sections (#2676), the battery's static half of clause 22.
         if let Some(sections) = &template.tree_sections {
             let kinds: Vec<&str> = template
                 .entity_kinds
@@ -393,7 +393,7 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("tree_sections: {error}")));
             }
         }
-        // Its tree shape (#2675), the battery's static half of clause 19.
+        // Its tree shape (#2675), the battery's static half of clause 21.
         if let Some(shape) = &template.tree_shape {
             let kinds: Vec<&str> = template
                 .entity_kinds
@@ -670,10 +670,14 @@ impl WasmAdapter {
         }
         knobas_source::instance::validate_instance_id(&instance.id)
             .map_err(|error| SourceError::protocol(error.to_string()))?;
+        let signs_itself = self.holds(permission::Permission::Credential);
+        let template_spelling = self.inner.template.credential_spelling.as_ref();
         let policy = Arc::new(net::Policy::for_source(
             &instance,
             &self.hosts,
             &self.inner.template,
+            template_spelling,
+            signs_itself,
         )?);
         let kept = self.slots.kept(
             &instance.id,
@@ -708,6 +712,19 @@ impl WasmAdapter {
                 instance.id
             )));
         }
+        // The instance's own spelling, where it says another than the
+        // template's (#2662): the descriptor call above saw the template's.
+        let policy = if descriptor.credential_spelling.as_ref() == template_spelling {
+            policy
+        } else {
+            Arc::new(net::Policy::for_source(
+                &instance,
+                &self.hosts,
+                &self.inner.template,
+                descriptor.credential_spelling.as_ref(),
+                signs_itself,
+            )?)
+        };
         rate::offer(&mut descriptor.config_schema);
         let origin = Arc::new(family::follow_up::Origin::new(
             self,

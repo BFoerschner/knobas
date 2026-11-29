@@ -1068,7 +1068,16 @@ impl LiveSources {
         let mut answered: Vec<RefusedWrite> = Vec::new();
         let mut kept_keys = Vec::new();
         let mut ask_now: Vec<WriteAsk> = Vec::new();
+        // A write this instance does not declare, with its reason (#2663):
+        // refused in those words, and nothing asked of the source.
+        let descriptor = lent.source.descriptor();
         for ask in asks {
+            if !descriptor.write_ops.contains(&ask.op)
+                && let Some(reason) = descriptor.undeclared_reasons.get(&ask.op)
+            {
+                answered.push(RefusedWrite::of(ask, reason.clone()));
+                continue;
+            }
             let key = Key::of_ask(lent.generation, ask);
             let kept = self.reads().get_at(&key);
             match kept {

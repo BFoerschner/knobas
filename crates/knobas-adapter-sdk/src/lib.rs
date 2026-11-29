@@ -350,6 +350,23 @@ pub mod permissions {
     pub use crate::family::credentials::{CREDENTIAL, PASSWORDS, held, holds};
 }
 
+/// What the reader set for this source's credential (1.8.0, #2663), and
+/// with the `credential` permission the credential itself, for a sign-in
+/// the adapter builds (#2664, ADR-0065 *Credentials without the
+/// permission*). Without the permission the host attaches the credential
+/// to requests for the source's own address, spelled as the descriptor's
+/// `credential_spelling` says, and the adapter never sees it.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub mod credential {
+    pub use crate::family::credentials::{Facts, Handed, facts, reveal};
+}
+
 /// Where [`Adapter::sync`] hands its items: `knobas_source::Sink`, owned by
 /// the host.
 pub struct Sink {
@@ -401,9 +418,10 @@ impl DownloadSink {
 }
 
 /// An external adapter: `knobas_source::Source`, method for method in the
-/// trait's order, as a component implements it. `undeclared_reason` is left
-/// out: the host refuses an undeclared write before it crosses, with the
-/// generic wording, as `Source` says of every WASM guest.
+/// trait's order, as a component implements it. The host refuses an
+/// undeclared write before it crosses; from 1.8.0 it words the refusal with
+/// [`undeclared_reason`](Adapter::undeclared_reason), at the trait's end
+/// with the other family methods.
 ///
 /// What each method answers, and what the contract battery holds it to, is
 /// the `Source` method of the same name; only the shape differs. A
@@ -654,6 +672,31 @@ pub trait Adapter: Sized + 'static {
     > {
         let _ = asks;
         Ok(knobas_source::view::WithStanding::unsaid(Vec::new()))
+    }
+
+    /// Why this instance does not declare `op`, in words a person can act
+    /// on (1.8.0, #2663): `knobas_source::Source::undeclared_reason`. The
+    /// host asks only after it refused `op` as undeclared, and the answer
+    /// words the write queue's refusal; it never decides it. Give the same
+    /// reason in the descriptor's `undeclared_reasons`, keyed by the op's
+    /// identifier, so a surface draws the write disabled with it before
+    /// anyone presses it: the contract battery holds the two to each other.
+    ///
+    /// The default answers what the descriptor's `undeclared_reasons` says
+    /// for `op`, and `None` (the host's generic wording) where it says
+    /// nothing. A component built against 1.7.0 or earlier answers `None`.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
+        self.descriptor()
+            .undeclared_reasons
+            .get(op.identifier())
+            .cloned()
     }
 
     // -- sink notes

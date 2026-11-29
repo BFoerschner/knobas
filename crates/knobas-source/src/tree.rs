@@ -89,7 +89,7 @@ impl TreeShape {
 /// `Source::tree_shape` of its own, says where its records keep what the
 /// tree pass plans from. Each path is a list of keys into the kind's stored
 /// payload (`["commit", "id"]`). [`check`] holds it to its rules (contract
-/// battery clause 19).
+/// battery clause 21).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeclaredTreeShape {
     pub repository: String,

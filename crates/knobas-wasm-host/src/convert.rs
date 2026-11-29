@@ -42,6 +42,27 @@ pub(crate) fn error(error: wit::SourceError) -> SourceError {
     }
 }
 
+/// [`error`], with every spelling of the source's secret taken out of its
+/// text (#2664): a component handed the credential could put it there, and
+/// the text reaches the reader's log and the source's health line.
+pub(crate) fn error_from(
+    needles: &crate::redact::Needles,
+) -> impl Fn(wit::SourceError) -> SourceError + '_ {
+    move |from| match error(from) {
+        SourceError::Unreachable(detail) => SourceError::Unreachable(needles.redact_text(&detail)),
+        SourceError::Unconfirmed { status, message } => SourceError::Unconfirmed {
+            status,
+            message: needles.redact_text(&message),
+        },
+        SourceError::Protocol { status, message } => SourceError::Protocol {
+            status,
+            message: needles.redact_text(&message),
+        },
+        SourceError::Sink(detail) => SourceError::Sink(needles.redact_text(&detail)),
+        other => other,
+    }
+}
+
 /// The engine's error, as the component receives it from `sink.item`.
 pub(crate) fn to_wit_error(error: &SourceError) -> wit::SourceError {
     match error {
@@ -144,7 +165,29 @@ pub(crate) fn to_json<T: serde::Serialize>(value: &T) -> String {
 
 #[cfg(test)]
 mod tests {
-    use knobas_source::SourceDescriptor;
+    use knobas_source::{SourceDescriptor, SourceError};
+
+    /// #2664: a component handed the credential cannot put it in the error
+    /// the reader's log and the health line show.
+    #[test]
+    fn a_component_s_error_comes_back_without_the_secret() {
+        let needles = crate::redact::Needles::new(["s3cret-2664".to_owned()]);
+        let scrub = super::error_from(&needles);
+        let error = scrub(crate::wit::SourceError::Protocol(crate::wit::Fault {
+            status: Some(400),
+            message: "signing in with s3cret-2664 failed".into(),
+        }));
+        assert!(
+            matches!(&error, SourceError::Protocol { status: Some(400), message }
+                if message == "signing in with [redacted] failed"),
+            "{error:?}"
+        );
+        let error = scrub(crate::wit::SourceError::Unreachable("s3cret-2664".into()));
+        assert!(
+            matches!(&error, SourceError::Unreachable(d) if d == "[redacted]"),
+            "{error:?}"
+        );
+    }
 
     /// A component's descriptor as `descriptor()` answers it, with one kind:
     /// `done` is the `done_statuses` entry, or no key at all.

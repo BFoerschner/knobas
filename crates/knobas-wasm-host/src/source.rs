@@ -225,6 +225,8 @@ impl log::Host for HostState {
             return;
         }
         self.report_dropped_log_lines();
+        // Never the secret, which a component handed it (#2664) could log.
+        let message = self.hooks.policy().needles().redact_text(&message);
         let message = limits::log_line(&message);
         let source = self.source_id.as_str();
         match level {
@@ -298,7 +300,7 @@ macro_rules! call {
                 .$method(&mut store, resource $(, $arg)*)
                 .await
                 .map_err(|e| failed(&$self.adapter, &e))?
-                .map_err(convert::error)
+                .map_err(convert::error_from($self.policy.needles()))
         })
         .await
     };
@@ -861,6 +863,17 @@ impl WasmSource {
         &self.instance
     }
 
+    /// The source's id, for the host's log lines.
+    pub(crate) fn id(&self) -> &str {
+        &self.instance.id
+    }
+
+    /// Every spelling of the source's secret the host takes out of what the
+    /// component hands it (#2664).
+    pub(crate) fn needles(&self) -> &crate::redact::Needles {
+        self.policy.needles()
+    }
+
     /// Its descriptor, as built.
     pub(crate) fn descriptor_ref(&self) -> &SourceDescriptor {
         &self.descriptor
@@ -1093,7 +1106,7 @@ impl Source for WasmSource {
             drop(store);
             match failure {
                 Some(failure) => Err(failure),
-                None => answer.map_err(convert::error),
+                None => answer.map_err(convert::error_from(self.policy.needles())),
             }
         };
         let pump = async {
@@ -1153,7 +1166,7 @@ impl Source for WasmSource {
                 .call_async(&mut store, (&self.instance, entity))
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            answer.map_err(convert::error)
+            answer.map_err(convert::error_from(self.policy.needles()))
         })
         .await?;
         Ok(match answer {
@@ -1291,7 +1304,7 @@ impl Source for WasmSource {
                 .call_async(&mut store, (self.instance.clone(), convert::to_json(view)))
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            answer.map_err(convert::error)
+            answer.map_err(convert::error_from(self.policy.needles()))
         })
         .await?;
         Self::decode(answer, "query translation")
@@ -1345,6 +1358,13 @@ impl Source for WasmSource {
         asks: &[knobas_source::grants::WriteAsk],
     ) -> Result<WithStanding<Vec<knobas_source::grants::RefusedWrite>>, SourceError> {
         crate::family::refusals::refused_writes(self, asks).await
+    }
+
+    /// `refusals.undeclared-reason` where the component exports it (1.8.0,
+    /// #2663), and `None` where it does not: a component built against
+    /// 1.7.0 or earlier, whose refusal keeps the generic wording.
+    fn undeclared_reason(&self, op: &knobas_source::WriteOp) -> Option<String> {
+        crate::family::refusals::undeclared_reason(self, convert::to_json(op))
     }
 
     /// `bytes.file-bytes`' answer without its standing (#2672).
@@ -1455,7 +1475,10 @@ impl Source for WasmSource {
                 (instance, entity.to_owned())
             })
             .await?;
-        self.decode_named(answer.map_err(convert::error)?, "ticket fields")
+        self.decode_named(
+            answer.map_err(convert::error_from(self.policy.needles()))?,
+            "ticket fields",
+        )
     }
 
     /// `tickets.field-options`, as [`Self::ticket_fields`] calls its twin.
@@ -1479,7 +1502,10 @@ impl Source for WasmSource {
                 )
             })
             .await?;
-        self.decode_named(answer.map_err(convert::error)?, "field options")
+        self.decode_named(
+            answer.map_err(convert::error_from(self.policy.needles()))?,
+            "field options",
+        )
     }
 
     async fn artifact_preview(
@@ -1521,7 +1547,7 @@ impl Source for WasmSource {
             drop(store);
             match failure {
                 Some(failure) => Err(failure),
-                None => answer.map_err(convert::error),
+                None => answer.map_err(convert::error_from(self.policy.needles())),
             }
         };
         let pump = async {

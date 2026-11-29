@@ -27,6 +27,7 @@
 pub mod clone_urls;
 pub mod code_pages;
 pub mod contract;
+pub mod credential;
 pub mod diff;
 pub mod docs;
 pub mod file_text;
@@ -289,11 +290,39 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub web_links: Option<web_links::WebLinks>,
+    /// How the source's server wants a token credential spelled (spec
+    /// #2638, #2662, [`credential`]): another scheme word, Basic with a
+    /// given or an empty username, a header of its own name, or a query
+    /// parameter. The host attaches the credential that way to requests for
+    /// the source's own origin, and the component never sees it.
+    /// [`credential::check_descriptor`] holds it to its rules (contract
+    /// battery clause 19).
+    ///
+    /// `#[serde(default)]`, so a descriptor that declares none -- every
+    /// built-in, and an external adapter's JSON that predates it -- keeps
+    /// `Authorization: Bearer <secret>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub credential_spelling: Option<credential::Spelling>,
+    /// For a write op this instance does not declare, why, in words a person
+    /// can act on (spec #2638, #2663): `{"comment": "Add an account to ..."}`,
+    /// by the op's identifier. What [`Source::undeclared_reason`] answers
+    /// for that op, said ahead of any write: a surface draws such an op
+    /// disabled with its reason, and the refused-writes read refuses it with
+    /// that reason. [`contract::check_undeclared_reasons`] holds it to its
+    /// rules (contract battery clause 20): each key a write op the SPI knows
+    /// and this descriptor does not declare, each reason non-blank.
+    ///
+    /// `#[serde(default)]`, so a descriptor that names none decodes as one
+    /// with nothing to say.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(as = "Option<std::collections::BTreeMap<String, String>>", optional)]
+    pub undeclared_reasons: std::collections::BTreeMap<String, String>,
     /// Where an external adapter's records keep what the sync's tree pass
     /// plans from (#2675, spec #2638): [`Source::tree_shape`] as a constant,
     /// which the WASM host answers that method with
     /// ([`tree::DeclaredTreeShape`]). [`tree::check`] holds it to its rules,
-    /// and contract battery clause 19 holds it to what `tree_shape` answers
+    /// and contract battery clause 21 holds it to what `tree_shape` answers
     /// and to the adapter's records. A built-in answers `tree_shape` itself
     /// and declares none. Read on the Rust side; the shell never does, so
     /// it is not on the IPC wire's types.
@@ -308,7 +337,7 @@ pub struct SourceDescriptor {
     /// app's adapter table holds for a built-in (`TreeSections`, #2298),
     /// carried to the shell on an entity's detail so a deep link to a file
     /// finds its section. [`view::check_tree_sections`] holds it to its
-    /// rules, and contract battery clause 20 opens a file and a folder of
+    /// rules, and contract battery clause 22 opens a file and a folder of
     /// each kind's tree by the spellings it declares. A built-in declares
     /// none. Read on the Rust side; the detail carries the `TreeSections`
     /// it names.
@@ -2333,11 +2362,15 @@ pub trait Source: Send + Sync {
     /// The flush asks this only after [`SourceDescriptor::declares`] refused
     /// `op`, and the answer becomes the refused row's detail in place of the
     /// generic one (#1950). It is a wording, not a check: it sends nothing,
-    /// and its answer never decides whether `op` is refused. The default,
-    /// `None`, keeps the generic wording, as does every WASM guest.
+    /// and its answer never decides whether `op` is refused. The default
+    /// answers what [`SourceDescriptor::undeclared_reasons`] says for `op`
+    /// (#2663), and `None`, the generic wording, where it says nothing.
+    /// A WASM guest's answer crosses from 1.8.0 (`refusals.undeclared-reason`).
     fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
-        let _ = op;
-        None
+        self.descriptor()
+            .undeclared_reasons
+            .get(op.identifier())
+            .cloned()
     }
     /// The writes among `asks` this source's **credential** cannot make, each
     /// with its reason (issue #2040, [`grants`]): what a surface that draws a
@@ -3107,6 +3140,8 @@ mod tests {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
@@ -3171,6 +3206,8 @@ mod tests {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             code_pages: None,
             ..a_descriptor()
         };

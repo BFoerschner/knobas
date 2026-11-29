@@ -47,9 +47,14 @@ impl Needles {
     }
 
     /// `text` with every spelling replaced by [`REDACTED`]: words the host
-    /// makes of a call, such as an error, before they reach a log.
+    /// makes of a call, such as an error, before they reach a log, and a
+    /// component's log line, which a component that holds the `credential`
+    /// permission could write the secret into (#2664).
     #[must_use]
     pub fn redact_text(&self, text: &str) -> String {
+        if !self.found_in(text.as_bytes()) {
+            return text.to_owned();
+        }
         let mut out = Vec::with_capacity(text.len());
         self.redact(text.as_bytes(), &mut out, true);
         String::from_utf8_lossy(&out).into_owned()

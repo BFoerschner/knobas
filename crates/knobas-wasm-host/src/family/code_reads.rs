@@ -197,7 +197,10 @@ pub(crate) async fn view_with_standing(
         })
         .await?;
     source
-        .decode_named(Some(answer.map_err(convert::error)?), "view")
+        .decode_named(
+            Some(answer.map_err(convert::error_from(source.needles()))?),
+            "view",
+        )
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(None)))
 }
 

@@ -248,7 +248,7 @@ pub struct TreeSections {
 /// says how a deep link finds a file's section by its path. JSON:
 /// `{"kinds": ["repo", "branch"], "dir": "files:", "file": "file:"}`.
 /// [`check_tree_sections`] holds it to its rules (contract battery clause
-/// 20).
+/// 22).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeclaredTreeSections {
     pub kinds: Vec<String>,

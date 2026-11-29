@@ -70,6 +70,8 @@ impl Source for Vault {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             by_hand_by_default: true,
             passwords: Some(Offers {
                 one_time_codes: true,
