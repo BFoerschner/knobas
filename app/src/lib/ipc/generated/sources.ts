@@ -114,6 +114,12 @@ refused: string | null,
  */
 fails: Array<string>, 
 /**
+ * Each permission its manifest asks for, in the manifest's order, and
+ * whether it holds it (#2661): a required one always, an optional one
+ * as the reader last switched it.
+ */
+permissions: Array<HeldPermission>, 
+/**
  * The last update check; `None` before one ran.
  */
 update: UpdateCheck | null, };
@@ -361,6 +367,20 @@ reason: string, };
  * type's and a field's doc but not a variant's (#1325).
  */
 export type Frame = "pipeline" | "run" | "saved_view";
+
+/**
+ * One permission an installed adapter asks for, as Settings lists it
+ * (#2661): the manifest's ask, and whether the adapter holds it.
+ */
+export type HeldPermission = { id: string, 
+/**
+ * Required: held for as long as the adapter is installed, with no switch.
+ */
+required: boolean, 
+/**
+ * The author's one sentence on what stops working without it.
+ */
+without: string, held: boolean, };
 
 /**
  * What an install recorded (#1202, ADR-0028), and the adapter's descriptor
