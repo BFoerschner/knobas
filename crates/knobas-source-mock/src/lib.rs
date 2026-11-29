@@ -1338,6 +1338,7 @@ impl Source for MockSource {
             // and a clone is built from each repository's own page, as before.
             clone_from: vec![knobas_source::clone_urls::CloneFrom::BaseUrl],
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
             code_pages: None,

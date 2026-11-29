@@ -763,6 +763,7 @@ mod tests {
             source_actions: Vec::new(),
             clone_from: vec![crate::clone_urls::CloneFrom::BaseUrl],
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
             code_pages: None,

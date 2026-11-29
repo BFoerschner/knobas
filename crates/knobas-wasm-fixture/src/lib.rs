@@ -923,6 +923,7 @@ impl Adapter for Fixture {
             // build: the host reads it from a 1.7.0 component and drops it
             // from the older ones, which keep *Fill sign-in* alone. It signs
             // in with the source's own credential (ux30).
+            mirror_listings: Vec::new(),
             web_sign_in: Some(
                 knobas_adapter_sdk::WebSignInPages::at(&["/login"]).with_credential(),
             ),

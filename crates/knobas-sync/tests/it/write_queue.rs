@@ -470,6 +470,7 @@ fn fake_descriptor(id: &str) -> SourceDescriptor {
         source_actions: vec!["add_label".to_owned()],
         clone_from: Vec::new(),
         url_forms: Vec::new(),
+        mirror_listings: Vec::new(),
         web_sign_in: None,
         web_links: None,
         code_pages: None,
