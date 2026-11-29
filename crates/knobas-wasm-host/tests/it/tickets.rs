@@ -309,7 +309,10 @@ async fn edit_ticket_without_tickets_is_refused_and_tickets_without_edit_ticket_
 async fn the_thread_and_the_parent_key_cross_in_the_descriptor_from_1_8_on() {
     let declared = |adapter: &WasmAdapter| {
         let source = adapter
-            .build(instance("https://berths.example", json!({ "tickets": true })))
+            .build(instance(
+                "https://berths.example",
+                json!({ "tickets": true }),
+            ))
             .expect("the fixture builds");
         source
             .descriptor()

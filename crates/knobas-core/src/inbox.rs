@@ -579,7 +579,9 @@ macro_rules! mentioned_at {
             r"
                           then coalesce(i.item_updated_at, i.synced_at)
                           else coalesce(
-                            (select max(", stamp_of!("e.created"), r")
+                            (select max(",
+            stamp_of!("e.created"),
+            r")
                                from ",
             $crate::declared_comments!("$4"),
             r" e

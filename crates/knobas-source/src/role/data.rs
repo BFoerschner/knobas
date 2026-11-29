@@ -132,7 +132,9 @@ impl Within {
                 .unwrap_or_default(),
             Within::Parent(path) => match at(payload, path) {
                 Some(object @ Value::Object(_)) => vec![object],
-                Some(Value::Array(chain)) => chain.last().filter(|e| e.is_object()).into_iter().collect(),
+                Some(Value::Array(chain)) => {
+                    chain.last().filter(|e| e.is_object()).into_iter().collect()
+                }
                 _ => Vec::new(),
             },
         }
@@ -228,26 +230,36 @@ pub(super) fn needs_of(field: Field, paths: &KindPaths) -> (Shape, Vec<PayloadPa
 /// and the mentions list; each parent candidate's key, inside the parent.
 /// A thread or a parent the record does not have is no evidence.
 fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
-    let need = |field: &'static str, shape: Shape, within: Within, candidates: Vec<PayloadPath>| Need {
-        role_at,
-        kind: paths.kind.clone(),
-        field,
-        shape,
-        within,
-        candidates,
-        absent_is_none: false,
-        resolved: false,
-        wrong: None,
-        missing: None,
-    };
+    let need =
+        |field: &'static str, shape: Shape, within: Within, candidates: Vec<PayloadPath>| Need {
+            role_at,
+            kind: paths.kind.clone(),
+            field,
+            shape,
+            within,
+            candidates,
+            absent_is_none: false,
+            resolved: false,
+            wrong: None,
+            missing: None,
+        };
     let mut needs = Vec::new();
     for thread in &paths.comments {
-        needs.push(need("comments", Shape::List, Within::Record, vec![thread.at.clone()]));
+        needs.push(need(
+            "comments",
+            Shape::List,
+            Within::Record,
+            vec![thread.at.clone()],
+        ));
         let entries = || Within::Entries(thread.at.clone());
         for (field, shape, candidates) in [
             ("comments.body", Shape::Text, thread.body.clone()),
             ("comments.author", Shape::Text, thread.author.clone()),
-            ("comments.author_name", Shape::Text, thread.author_name.clone()),
+            (
+                "comments.author_name",
+                Shape::Text,
+                thread.author_name.clone(),
+            ),
             ("comments.created", Shape::Instant, thread.created.clone()),
             (
                 "comments.mentions",
@@ -661,7 +673,10 @@ mod tests {
         let [v] = verdicts(&d, &[record]).try_into().unwrap();
         assert_eq!(v.miss, None);
         let [quiet] = verdicts(&d, &[with_thread(json!([]))]).try_into().unwrap();
-        assert_eq!(quiet.miss, None, "a ticket nobody commented on says nothing");
+        assert_eq!(
+            quiet.miss, None,
+            "a ticket nobody commented on says nothing"
+        );
     }
 
     /// A renamed key fails the check rather than switching the conversation
@@ -683,13 +698,20 @@ mod tests {
                 path: "bodyy".into(),
             })
         );
-        let [key] = verdicts(&threaded("body", "kee"), &[record]).try_into().unwrap();
+        let [key] = verdicts(&threaded("body", "kee"), &[record])
+            .try_into()
+            .unwrap();
         let key = key.miss.expect("a miss");
-        assert_eq!((key.field.as_str(), key.path.as_str()), ("parent.key", "kee"));
+        assert_eq!(
+            (key.field.as_str(), key.path.as_str()),
+            ("parent.key", "kee")
+        );
 
         let mut moved = ticket(Value::Null);
         moved["fields"]["comment"] = json!({ "entries": [] });
-        let [list] = verdicts(&threaded("body", "key"), &[moved]).try_into().unwrap();
+        let [list] = verdicts(&threaded("body", "key"), &[moved])
+            .try_into()
+            .unwrap();
         let list = list.miss.expect("a miss");
         assert_eq!(
             (list.field.as_str(), list.path.as_str()),

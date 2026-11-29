@@ -2140,7 +2140,14 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             let keys = evidence.entry((&item.kind, "parent keys")).or_default();
             if let Some(direct) = objects.last() {
                 for key in &candidate.key {
-                    weigh(keys, "parent keys", direct, key, Wanted::Text, "in a parent object of");
+                    weigh(
+                        keys,
+                        "parent keys",
+                        direct,
+                        key,
+                        Wanted::Text,
+                        "in a parent object of",
+                    );
                 }
             }
         }

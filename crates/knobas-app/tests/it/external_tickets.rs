@@ -56,7 +56,13 @@ async fn an_external_ticket_s_thread_is_drawn_from_its_declared_comments() {
     let drawn: Vec<(Option<&str>, Option<String>, &str)> = read
         .comments
         .iter()
-        .map(|c| (c.author.as_deref(), c.at.map(|at| at.to_rfc3339()), c.body.as_str()))
+        .map(|c| {
+            (
+                c.author.as_deref(),
+                c.at.map(|at| at.to_rfc3339()),
+                c.body.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         drawn,

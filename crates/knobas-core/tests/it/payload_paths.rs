@@ -20,8 +20,8 @@
 
 use knobas_core::payload::{
     Declarations, KindPaths, ListPath, ParentPath, PayloadPath, ProjectPath, StateChip, StatePath,
-    StateValue, parent_path, resolve_flag, resolve_list, resolve_names_as_parent, resolve_parents,
-    resolve_parent_key, resolve_project_path, resolve_state, resolve_string,
+    StateValue, parent_path, resolve_flag, resolve_list, resolve_names_as_parent,
+    resolve_parent_key, resolve_parents, resolve_project_path, resolve_state, resolve_string,
 };
 use knobas_core::tone::Tone;
 use sqlx::{PgPool, Row};
@@ -1509,18 +1509,38 @@ async fn a_parents_key_resolves_the_same_in_sql_and_in_rust() {
     let pool = scratch().await;
     let declarations = keyed_parents();
     for (key, payload, expected) in [
-        ("K1", serde_json::json!({ "moored_under": { "ref": " BERTH-3 " } }), Some("BERTH-3")),
+        (
+            "K1",
+            serde_json::json!({ "moored_under": { "ref": " BERTH-3 " } }),
+            Some("BERTH-3"),
+        ),
         (
             "K2",
             serde_json::json!({ "moored_under": { "title": "no key" }, "chain": [{ "id": "A" }, { "id": "B" }] }),
             Some("B"),
         ),
-        ("K3", serde_json::json!({ "moored_under": { "ref": "  " } }), None),
+        (
+            "K3",
+            serde_json::json!({ "moored_under": { "ref": "  " } }),
+            None,
+        ),
         ("K4", serde_json::json!({ "moored_under": "BERTH-3" }), None),
         ("K5", serde_json::json!({ "chain": [] }), None),
-        ("K8", serde_json::json!({ "chain": [{ "id": "A" }, 4] }), None),
-        ("K9", serde_json::json!({ "moored_under": { "ref": 7 } }), None),
-        ("K6", serde_json::json!({ "fields": { "parent": { "key": "PAY-1" } } }), None),
+        (
+            "K8",
+            serde_json::json!({ "chain": [{ "id": "A" }, 4] }),
+            None,
+        ),
+        (
+            "K9",
+            serde_json::json!({ "moored_under": { "ref": 7 } }),
+            None,
+        ),
+        (
+            "K6",
+            serde_json::json!({ "fields": { "parent": { "key": "PAY-1" } } }),
+            None,
+        ),
     ] {
         let (sql, rust) = parent_keys(&pool, &declarations, key, payload).await;
         assert_eq!(sql.as_deref(), expected, "{key} in SQL");

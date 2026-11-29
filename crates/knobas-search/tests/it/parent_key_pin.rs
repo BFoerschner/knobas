@@ -143,7 +143,11 @@ async fn under_in_sql(pool: &PgPool, statement: &'static str, entity_id: &str) -
 fn each_candidate_is_keyed_by_its_first_name_in_the_old_order() {
     let candidates = ticket_candidates();
     for candidate in &candidates {
-        assert_eq!(candidate.key.first(), candidate.names.first(), "{candidate:?}");
+        assert_eq!(
+            candidate.key.first(),
+            candidate.names.first(),
+            "{candidate:?}"
+        );
     }
     let declared: Vec<Vec<String>> = candidates.iter().map(key_path).collect();
     assert_eq!(

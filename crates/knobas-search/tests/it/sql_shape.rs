@@ -1038,7 +1038,11 @@ fn reachs_start_set_is_resolved_once_per_statement() {
         // The walk's own two, and the parent-key candidates it seeds an
         // epic's children by, resolved once inside it (#2684).
         assert_eq!(sql.matches(" as materialized (").count(), 3, "{sql}");
-        assert_eq!(sql.matches("parent_keys as materialized (").count(), 1, "{sql}");
+        assert_eq!(
+            sql.matches("parent_keys as materialized (").count(),
+            1,
+            "{sql}"
+        );
         assert_eq!(
             sql.matches(" in (select rx.id from reaches rx)").count(),
             corpus::ALL.len(),

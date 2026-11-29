@@ -51,7 +51,11 @@ mod tests {
     /// kept; a 1.8.0 component keeps both.
     #[test]
     fn an_older_component_declares_no_thread_and_no_parent_key() {
-        let older = Version { major: 1, minor: 7, patch: 0 };
+        let older = Version {
+            major: 1,
+            minor: 7,
+            patch: 0,
+        };
         let mut descriptor = declaring();
         trim(older, &mut descriptor);
         let paths = &descriptor.payload_paths[0];
@@ -59,7 +63,11 @@ mod tests {
         assert!(paths.parent[0].key.is_empty());
         assert_eq!(paths.parent[0].at, PayloadPath::of(["moored_under"]));
 
-        let current = Version { major: 1, minor: 8, patch: 0 };
+        let current = Version {
+            major: 1,
+            minor: 8,
+            patch: 0,
+        };
         let mut descriptor = declaring();
         trim(current, &mut descriptor);
         assert_eq!(descriptor.payload_paths, declaring().payload_paths);

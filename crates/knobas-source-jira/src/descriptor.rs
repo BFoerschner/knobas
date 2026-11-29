@@ -666,9 +666,18 @@ mod tests {
         // The parent's key (#2684), what contexts and the reach walk join
         // on: the same two places, the direct parent first.
         use knobas_core::payload::resolve_parent_key;
-        assert_eq!(resolve_parent_key(&child, declared).as_deref(), Some("PAY-200"));
-        assert_eq!(resolve_parent_key(&classic, declared).as_deref(), Some("PAY-200"));
-        assert_eq!(resolve_parent_key(&sub_task, declared).as_deref(), Some("PAY-219"));
+        assert_eq!(
+            resolve_parent_key(&child, declared).as_deref(),
+            Some("PAY-200")
+        );
+        assert_eq!(
+            resolve_parent_key(&classic, declared).as_deref(),
+            Some("PAY-200")
+        );
+        assert_eq!(
+            resolve_parent_key(&sub_task, declared).as_deref(),
+            Some("PAY-219")
+        );
 
         let epic: serde_json::Value =
             serde_json::from_str(include_str!("../tests/golden/issue-epic.json")).unwrap();

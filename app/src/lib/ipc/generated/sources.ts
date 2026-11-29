@@ -253,6 +253,59 @@ export type CloneFrom = "base_url" | { "config": string };
 export type CodePages = { repository: string, file: string, commit: string, range: string, pull_request: string, };
 
 /**
+ * Where a record keeps **its thread** (#2682), and what each entry says:
+ * who wrote it, when, the text, and whom it mentions.
+ *
+ * * `at` leads to an **array of objects**, oldest first, in the source's
+ *   order. Anything else is a miss: no thread, never an empty one.
+ * * `author` is where the account that wrote an entry sits inside it, as
+ *   the source spells the account, so it can be matched against the
+ *   configured usernames as [`KindPaths::assignee`] is. Jira's
+ *   `author.name`.
+ * * `author_name` is the name to call that account by, as
+ *   [`KindPaths::assignee_name`] is the assignee's: Jira's
+ *   `author.displayName`. Only ever drawn.
+ * * `created` is when the entry was written, an ISO 8601 instant
+ *   ([`parse_instant`]). Jira's `created`.
+ * * `body` is the text as the source wrote it, drawn by the kind's
+ *   [`KindPaths::markup`]. An entry with no readable text is left out.
+ * * `mentions` (#2683) are the accounts the entry mentions, spelled as
+ *   `author` is, a list the adapter fills from its own spelling of a
+ *   mention (Jira's `[~name]`, Gitea's `@name`): knobas reads no name out
+ *   of the text. The Inbox's *mentioned* rule reads it.
+ *
+ * Every list is candidates read inside one entry, as
+ * [`KindPaths::project_key`] is: the first non-blank string wins
+ * ([`resolve_comments`]).
+ */
+export type CommentPath = { 
+/**
+ * Where the array of entries is.
+ */
+at: PayloadPath, 
+/**
+ * Where an entry's account sits inside it.
+ */
+author: Array<PayloadPath>, 
+/**
+ * Where the name to call the author by sits inside an entry.
+ */
+author_name: Array<PayloadPath>, 
+/**
+ * Where an entry's time sits inside it.
+ */
+created: Array<PayloadPath>, 
+/**
+ * Where an entry's text sits inside it.
+ */
+body: Array<PayloadPath>, 
+/**
+ * Where the accounts an entry mentions sit inside it. Off the wire when
+ * empty.
+ */
+mentions?: Array<ListPath>, };
+
+/**
  * What *Test connection* found.
  */
 export type ConnectionReport = { ok: boolean, account: string | null, server_version: string | null, secret_expires_at: string | null, 
@@ -875,7 +928,16 @@ base: Array<PayloadPath>,
  * Attachments section reads it. Empty for every kind with no
  * attachments, and a miss lists none.
  */
-attachments: Array<AttachmentPath>, };
+attachments: Array<AttachmentPath>, 
+/**
+ * A ticket's thread (#2682): Jira's `fields.comment.comments`, each
+ * entry's author, time, text and mentions declared inside it. The job's
+ * conversation reads it, and the Inbox's *mentioned* rule reads each
+ * entry's mentions (#2683). Empty for every kind with no thread, and a
+ * miss is no comments. Off the wire when empty, so a source that
+ * declares none stores the declaration it stored before.
+ */
+comments?: Array<CommentPath>, };
 
 /**
  * One entity kind that declares a state, and its offered words: declared
@@ -1039,7 +1101,21 @@ at: PayloadPath,
 /**
  * Where each name the parent answers to sits inside a parent object.
  */
-names: Array<PayloadPath>, };
+names: Array<PayloadPath>, 
+/**
+ * Where the parent's **key** sits inside the parent object (#2684):
+ * what its entity id is made of, `<source>:<key>`, in the child's own
+ * source. Not a name: a name is what a parent answers to (a page's
+ * title), and a key is what knobas joins on (#2364). Context membership
+ * seeds an epic's children by it, and the reach walk finds a sub-task's
+ * parent by it ([`resolve_parent_key`]). Jira's `key`. Empty for a
+ * parent that is not an item of the same source, or one the adapter
+ * does not key, and a miss seeds nothing.
+ *
+ * Off the wire when empty, so a declaration stored before the field
+ * is stored unchanged.
+ */
+key?: Array<PayloadPath>, };
 
 /**
  * Where one field lives in a payload: the object keys to walk, in order.

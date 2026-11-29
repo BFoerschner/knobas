@@ -1425,7 +1425,14 @@ async fn an_epics_children_are_read_where_their_kind_declares_the_parents_key() 
         ] }]),
     )
     .await;
-    let epic = mirrored(&pool, "berths", "ticket", "BERTH-3", serde_json::json!({ "sort": "Epic" })).await;
+    let epic = mirrored(
+        &pool,
+        "berths",
+        "ticket",
+        "BERTH-3",
+        serde_json::json!({ "sort": "Epic" }),
+    )
+    .await;
     let child = mirrored(
         &pool,
         "berths",

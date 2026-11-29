@@ -1411,7 +1411,10 @@ pub fn resolve_comments(
 /// candidate whose parent carries none passes to the next, so a keyless
 /// `fields.parent` falls through to Jira's `epic`. `None` is no parent key.
 #[must_use]
-pub fn resolve_parent_key(payload: &serde_json::Value, candidates: &[ParentPath]) -> Option<String> {
+pub fn resolve_parent_key(
+    payload: &serde_json::Value,
+    candidates: &[ParentPath],
+) -> Option<String> {
     candidates.iter().find_map(|candidate| {
         if candidate.at.segments().is_empty() {
             return None;
@@ -2239,15 +2242,30 @@ macro_rules! parent_key_at {
     (@slot $pk:literal, $c:literal) => {
         concat!(
             "(case when jsonb_typeof(i.payload #> ",
-            $pk, ".", $c, "_t",
+            $pk,
+            ".",
+            $c,
+            "_t",
             ") in ('object', 'array') then (case when jsonb_typeof(coalesce(i.payload #> ",
-            $pk, ".", $c, "_o",
+            $pk,
+            ".",
+            $c,
+            "_o",
             ", i.payload #> ",
-            $pk, ".", $c, "_a",
+            $pk,
+            ".",
+            $c,
+            "_a",
             ")) = 'string' then nullif(btrim(coalesce(i.payload #>> ",
-            $pk, ".", $c, "_o",
+            $pk,
+            ".",
+            $c,
+            "_o",
             ", i.payload #>> ",
-            $pk, ".", $c, "_a",
+            $pk,
+            ".",
+            $c,
+            "_a",
             ")), '') end) end)"
         )
     };
@@ -3027,7 +3045,10 @@ mod tests {
         assert_eq!(read.len(), 2);
         assert_eq!(read[0].author.as_deref(), Some("priya"));
         assert_eq!(read[0].author_name.as_deref(), Some("Priya Nair"));
-        assert_eq!(read[0].created, Some("2026-08-12T07:40:00Z".parse().unwrap()));
+        assert_eq!(
+            read[0].created,
+            Some("2026-08-12T07:40:00Z".parse().unwrap())
+        );
         assert_eq!(read[0].body, "Yes. [~mara]");
         assert_eq!(read[1].author.as_deref(), Some("JIRAUSER1"));
         assert_eq!(read[1].author_name, None);
@@ -3112,14 +3133,19 @@ mod tests {
         ];
         let of = |v: serde_json::Value| resolve_parent_key(&v, &jira);
         assert_eq!(
-            of(serde_json::json!({ "fields": { "parent": { "key": "PAY-219" } }, "epic": { "key": "PAY-200" } })),
+            of(
+                serde_json::json!({ "fields": { "parent": { "key": "PAY-219" } }, "epic": { "key": "PAY-200" } })
+            ),
             Some("PAY-219".to_owned())
         );
         assert_eq!(
             of(serde_json::json!({ "fields": { "parent": {} }, "epic": { "key": "PAY-200" } })),
             Some("PAY-200".to_owned())
         );
-        assert_eq!(of(serde_json::json!({ "fields": { "parent": "PAY-1" } })), None);
+        assert_eq!(
+            of(serde_json::json!({ "fields": { "parent": "PAY-1" } })),
+            None
+        );
         assert_eq!(of(serde_json::json!({ "fields": {} })), None);
 
         let other = [ParentPath {
@@ -3129,7 +3155,10 @@ mod tests {
             key: vec![PayloadPath::of(["ref"])],
         }];
         let berth = serde_json::json!({ "moored_under": { "ref": "BERTH-3" } });
-        assert_eq!(resolve_parent_key(&berth, &other), Some("BERTH-3".to_owned()));
+        assert_eq!(
+            resolve_parent_key(&berth, &other),
+            Some("BERTH-3".to_owned())
+        );
         assert_eq!(resolve_parent_key(&berth, &jira), None);
 
         let chain = [ParentPath {
@@ -3141,11 +3170,21 @@ mod tests {
         let page = serde_json::json!({ "ancestors": [{ "id": "1" }, { "id": "2" }] });
         assert_eq!(resolve_parent_key(&page, &chain), Some("2".to_owned()));
         let odd = serde_json::json!({ "ancestors": [{ "id": "1" }, 7] });
-        assert_eq!(resolve_parent_key(&odd, &chain), None, "the direct parent is the last element");
-
-        let keyless = [ParentPath { key: Vec::new(), ..jira[0].clone() }];
         assert_eq!(
-            resolve_parent_key(&serde_json::json!({ "fields": { "parent": { "key": "PAY-1" } } }), &keyless),
+            resolve_parent_key(&odd, &chain),
+            None,
+            "the direct parent is the last element"
+        );
+
+        let keyless = [ParentPath {
+            key: Vec::new(),
+            ..jira[0].clone()
+        }];
+        assert_eq!(
+            resolve_parent_key(
+                &serde_json::json!({ "fields": { "parent": { "key": "PAY-1" } } }),
+                &keyless
+            ),
             None,
             "a parent declared with no key path names no key: names are not keys (#2364)"
         );

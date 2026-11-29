@@ -621,14 +621,22 @@ async fn an_archived_contexts_adds_are_still_reached() {
 async fn a_parent_is_found_where_the_kind_declares_its_key() {
     let pool = scratch().await;
     sqlx::query("update sync.parent_declaration set payload_paths = $1 where adapter_kind = $2")
-        .bind(serde_json::json!([{ "kind": "ticket", "issue_type": [["sort"]], "parent": [
+        .bind(
+            serde_json::json!([{ "kind": "ticket", "issue_type": [["sort"]], "parent": [
             { "kind": "ticket", "at": ["moored_under"], "names": [["ref"]], "key": [["ref"]] }
-        ] }]))
+        ] }]),
+        )
         .bind(SOURCE)
         .execute(&pool)
         .await
         .unwrap();
-    let parent = mirrored(&pool, "ticket", "BERTH-3", serde_json::json!({ "sort": "Task" })).await;
+    let parent = mirrored(
+        &pool,
+        "ticket",
+        "BERTH-3",
+        serde_json::json!({ "sort": "Task" }),
+    )
+    .await;
     let sub = mirrored(
         &pool,
         "ticket",
