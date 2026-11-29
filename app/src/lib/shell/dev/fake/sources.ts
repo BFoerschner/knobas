@@ -514,9 +514,14 @@ function confirmOf(artifact: string, hosts: string[], permissions: AdapterPermis
  * manifest asks for no permission.
  */
 function permissionsOf(manifest: string): AdapterPermission[] {
-  return manifest.includes("/credential/")
-    ? [{ id: "credential", required: true, without: "Signing in to a harbour behind its SSO gateway fails." }]
-    : [];
+  if (manifest.includes("/credential/")) {
+    return [{ id: "credential", required: true, without: "Signing in to a harbour behind its SSO gateway fails." }];
+  }
+  // A password manager's adapter (#2668): it fills the passwords role only under this.
+  if (manifest.includes("/vault/")) {
+    return [{ id: "passwords", required: true, without: "No password of the harbour vault shows or copies." }];
+  }
+  return [];
 }
 
 /** What the fixture's manifest declares: its address, and a deadline it asks for. */
