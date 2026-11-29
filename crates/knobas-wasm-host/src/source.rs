@@ -755,6 +755,8 @@ pub(crate) async fn descriptor(
         if !adapter.declares_web_links() {
             descriptor.web_links = None;
         }
+        // And each 1.8.0 family's keys from a component built before it.
+        crate::family::trim(adapter.version(), &mut descriptor);
         Ok(descriptor)
     })
     .await

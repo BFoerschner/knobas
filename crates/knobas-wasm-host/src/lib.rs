@@ -2,13 +2,13 @@
 //! wasmtime, is one more [`Source`].
 //!
 //! An external adapter is one WASM component built against the WIT world in
-//! `wit/adapter.wit`, `knobas:adapter@1.5.0`. [`WasmAdapter::load`] compiles
+//! `wit/`, `knobas:adapter@1.8.0`. [`WasmAdapter::load`] compiles
 //! it, refuses one built against a version this knobas cannot host, and
-//! reads its descriptor. A 1.0.0 to 1.4.0 component is hosted too: what
+//! reads its descriptor. A 1.0.0 to 1.7.0 component is hosted too: what
 //! the later minors added is an import it does not use (`download-sink` in
 //! 1.1.0, `sink.walked` in 1.3.0) and exports (`downloads` in 1.1.0, `query`
-//! in 1.2.0, `refresh` in 1.4.0, `docs` in 1.5.0) the host looks up as
-//! optional. [`WasmAdapter::build`] turns a
+//! in 1.2.0, `refresh` in 1.4.0, `docs` in 1.5.0, `tickets` in 1.6.0) the
+//! host looks up as optional. [`WasmAdapter::build`] turns a
 //! configured instance into a `Box<dyn Source>`, which forwards each trait
 //! call across the interface. The sync engine, the write queue, IPC and the
 //! shell see that and nothing else.
@@ -51,6 +51,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 pub mod allow;
 mod convert;
 pub mod docs_contract;
+mod family;
 pub mod limits;
 pub mod manifest;
 mod net;
@@ -83,7 +84,7 @@ pub const PACKAGE: &str = "knobas:adapter";
 /// newer than this one is hosted; every other is refused at load.
 pub const INTERFACE_VERSION: Version = Version {
     major: 1,
-    minor: 7,
+    minor: 8,
     patch: 0,
 };
 
@@ -243,6 +244,12 @@ struct Inner {
     /// component exports them (1.6.0, ADR-0054).
     pub(crate) ticket_fields: Option<ComponentExportIndex>,
     pub(crate) field_options: Option<ComponentExportIndex>,
+    /// The optional exports of 1.8.0's families ([`family`], spec #2638).
+    #[expect(
+        dead_code,
+        reason = "read once a family's first function crosses (spec #2638)"
+    )]
+    families: family::Families,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -315,6 +322,7 @@ impl WasmAdapter {
         let body_from_text = optional_export(&component, DOCS_EXPORT, "body-from-text")?;
         let ticket_fields = optional_export(&component, TICKETS_EXPORT, "ticket-fields")?;
         let field_options = optional_export(&component, TICKETS_EXPORT, "field-options")?;
+        let families = family::Families::lookup(&component)?;
         let mut adapter = Self {
             inner: Arc::new(Inner {
                 engine,
@@ -329,6 +337,7 @@ impl WasmAdapter {
                 body_from_text,
                 ticket_fields,
                 field_options,
+                families,
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
@@ -821,8 +830,14 @@ fn fixture_stale(path: &Path) -> Option<String> {
 /// The variants `just wasm-fixture` builds, in its order, each kept beside
 /// the current one under its feature's name; the current one last.
 #[cfg(feature = "test-util")]
-const FIXTURE_VARIANTS: [Option<&str>; 5] =
-    [Some("v1_0"), Some("v1_3"), Some("v1_5"), Some("v1_6"), None];
+const FIXTURE_VARIANTS: [Option<&str>; 6] = [
+    Some("v1_0"),
+    Some("v1_3"),
+    Some("v1_5"),
+    Some("v1_6"),
+    Some("v1_7"),
+    None,
+];
 
 /// Build the fixture component and its older-world variants into `path`'s
 /// folder, as `just wasm-fixture` does, once across every test thread and
@@ -908,6 +923,16 @@ pub fn fixture_component_v1_5() -> std::path::PathBuf {
 pub fn fixture_component_v1_6() -> std::path::PathBuf {
     let current = fixture_component();
     current.with_file_name("knobas_wasm_fixture_v1_6.wasm")
+}
+
+/// The fixture built against the frozen 1.7.0 world, the minor before the
+/// families of spec #2638, which `just wasm-fixture` keeps beside
+/// [`fixture_component`] (#2648).
+#[cfg(feature = "test-util")]
+#[must_use]
+pub fn fixture_component_v1_7() -> std::path::PathBuf {
+    let current = fixture_component();
+    current.with_file_name("knobas_wasm_fixture_v1_7.wasm")
 }
 
 /// The fixture built against the frozen 1.0.0 world, which `just
@@ -999,7 +1024,7 @@ mod tests {
     }
 
     /// The build does what `just wasm-fixture` does: the component, its
-    /// dep-info and the four older worlds' variants, beside the path asked
+    /// dep-info and the five older worlds' variants, beside the path asked
     /// for.
     #[cfg(feature = "test-util")]
     #[test]
@@ -1015,6 +1040,7 @@ mod tests {
             "knobas_wasm_fixture_v1_3.wasm",
             "knobas_wasm_fixture_v1_5.wasm",
             "knobas_wasm_fixture_v1_6.wasm",
+            "knobas_wasm_fixture_v1_7.wasm",
         ] {
             let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
             assert!(!bytes.is_empty(), "{name} was built");

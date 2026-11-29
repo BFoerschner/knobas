@@ -1,0 +1,21 @@
+package knobas:adapter@1.8.0;
+
+/// Code reads, a family of `knobas:adapter@1.8.0` (spec #2638): a code
+/// host's and a CI server's reads and their drawing calls: the stored tree,
+/// the blob, the view at a tip, the refresh under a parent, the mirror
+/// views and listings, the tree ask and the tip branch.
+///
+/// Its interfaces are declared in this file, and its functions join the
+/// two worlds below.
+///
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it. Empty until a function joins.
+world code-reads-imports {
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.7 still loads. Empty until a function joins.
+world code-reads-exports {
+}
