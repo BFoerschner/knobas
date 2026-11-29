@@ -9,7 +9,7 @@
 
 use knobas_source::grants::{RefusedWrite, WriteAsk};
 use knobas_source::view::WithStanding;
-use knobas_source::{SourceDescriptor, SourceError, WriteOp};
+use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
 
 use crate::source::WasmSource;
@@ -74,10 +74,11 @@ pub(crate) async fn refused_writes(
 /// ([`crate::block_on`]), as the descriptor's does. It words a refusal and
 /// decides nothing: a call that fails is logged and answers `None`, the
 /// generic wording.
-pub(crate) fn undeclared_reason(source: &WasmSource, op: &WriteOp) -> Option<String> {
+/// `op` is the op as JSON: this module only words a refusal, and never
+/// holds an op it could send.
+pub(crate) fn undeclared_reason(source: &WasmSource, op: String) -> Option<String> {
     let index = source.adapter().inner.families.refusals.undeclared_reason?;
     type Answer = (Option<String>,);
-    let op = convert::to_json(op);
     crate::block_on(
         source.optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, op)),
     )

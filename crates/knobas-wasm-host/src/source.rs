@@ -1180,7 +1180,7 @@ impl Source for WasmSource {
     /// #2663), and `None` where it does not: a component built against
     /// 1.7.0 or earlier, whose refusal keeps the generic wording.
     fn undeclared_reason(&self, op: &knobas_source::WriteOp) -> Option<String> {
-        crate::family::refusals::undeclared_reason(self, op)
+        crate::family::refusals::undeclared_reason(self, convert::to_json(op))
     }
 
     /// `tickets.ticket-fields` where the component exports it (1.6.0,

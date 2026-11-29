@@ -1444,7 +1444,7 @@ impl Adapter for Fixture {
         feature = "v1_7"
     )))]
     fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
-        family::credentials::undeclared_reason(self, op)
+        family::credentials::undeclared_reason(self, op.identifier())
     }
 
     /// (#1208) A payload's `"survey_query"` string as one `label`

@@ -26,7 +26,8 @@ impl<A: Adapter> Guest for A {
     /// `refusals.undeclared-reason` (#2663): the op decoded, the adapter's
     /// answer. An op that does not decode has no reason.
     fn undeclared_reason(instance: wit::Instance, op: String) -> Option<String> {
-        let op: knobas_source::WriteOp = from_json(&op, "write op").ok()?;
+        // Typed by the trait's parameter: the op is only read, never sent.
+        let op = from_json(&op, "write op").ok()?;
         Adapter::undeclared_reason(&A::new(convert::instance(instance)), &op)
     }
 }

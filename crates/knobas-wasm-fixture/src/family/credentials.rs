@@ -59,9 +59,7 @@ mod current {
     use knobas_adapter_sdk::log::{Level, log};
     use knobas_adapter_sdk::permissions::{CREDENTIAL, holds};
     use knobas_adapter_sdk::spi::Capability;
-    use knobas_adapter_sdk::{
-        ConnectionInfo, SourceDescriptor, SourceError, WriteOp, credential, memory,
-    };
+    use knobas_adapter_sdk::{ConnectionInfo, SourceDescriptor, SourceError, credential, memory};
     use wasip2::http::types::Method;
 
     use crate::{Fixture, fetch};
@@ -74,16 +72,6 @@ mod current {
     /// permission to (#2664).
     pub(crate) const NO_PERMISSION: &str = "This adapter signs in with your account itself, \
         and it was not given the permission to see it: allow it in Settings to write.";
-
-    /// Every write this build can declare.
-    const WRITES: [&str; 6] = [
-        "source_action",
-        "update_page",
-        "create_page",
-        "transition",
-        "edit_ticket",
-        "comment",
-    ];
 
     /// Where it keeps the pass its sign-in got (the kept memory, #2665).
     const PASS: &str = "pass";
@@ -124,11 +112,11 @@ mod current {
         }
     }
 
-    /// The reason for `op`, said the way [`gate`] says it in the
-    /// descriptor (#2663).
-    pub(crate) fn undeclared_reason(fixture: &Fixture, op: &WriteOp) -> Option<String> {
-        let id = op.identifier();
-        if denied(fixture) && WRITES.contains(&id) {
+    /// The reason for the op of identifier `id`, said the way [`gate`]
+    /// says it in the descriptor (#2663): denied the permission, it
+    /// declares no write at all.
+    pub(crate) fn undeclared_reason(fixture: &Fixture, id: &str) -> Option<String> {
+        if denied(fixture) {
             return Some(NO_PERMISSION.into());
         }
         (id == "comment" && !comments(fixture)).then(|| NO_ACCOUNT.into())
