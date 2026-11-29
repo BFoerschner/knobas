@@ -35,6 +35,8 @@ const TREE_VIEWS_EXPORT: &str = "knobas:adapter/tree-views";
 pub(crate) struct Exports {
     /// `mirrors`' drawing calls (1.8.0, #2677).
     pub(crate) mirrors: mirror::Exports,
+    /// `trees`' byte reads, the blob and the archive (1.8.0, #2680).
+    pub(crate) archives: archive::Exports,
     /// `views.view-with-standing` (1.8.0, #2674).
     view_with_standing: Option<ComponentExportIndex>,
     /// `views.view-at-tip` (1.8.0, #2678).
@@ -53,6 +55,7 @@ impl Exports {
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
             mirrors: mirror::Exports::lookup(component)?,
+            archives: archive::Exports::lookup(component)?,
             view_with_standing: crate::optional_export(
                 component,
                 VIEWS_EXPORT,
@@ -363,5 +366,6 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     mirror::trim(version, descriptor);
 }
 
+pub(crate) mod archive;
 pub(crate) mod mirror;
 pub(crate) mod walks;

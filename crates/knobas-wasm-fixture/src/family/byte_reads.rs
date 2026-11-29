@@ -12,7 +12,7 @@
     feature = "v1_6",
     feature = "v1_7"
 )))]
-pub(crate) use current::file_bytes;
+pub(crate) use current::{file_bytes, read_archive, read_blob};
 use knobas_adapter_sdk::SourceDescriptor;
 
 /// The 1.8.0 build's byte reads: the SDK's sink is in no older world.
@@ -95,6 +95,281 @@ mod current {
             sink.write(chunk)?;
         }
         Ok(WithStanding::at(Some(ByteAnswer::Read), standing))
+    }
+
+    /// The branch of the fixture's repository whose tree `commit` is, or a
+    /// 404 naming what is not there.
+    fn branch_at(
+        fixture: &Fixture,
+        repository: &str,
+        commit: &str,
+    ) -> Result<&'static str, SourceError> {
+        let key = fixture.key(repository).unwrap_or(repository);
+        (key == code::REPO && code::is_sha(commit))
+            .then(|| code::tree_ref(key, Some(commit)))
+            .flatten()
+            .map(|(_, branch)| branch)
+            .ok_or_else(|| SourceError::Protocol {
+                status: Some(404),
+                message: format!("{repository} has no commit {commit}"),
+            })
+    }
+
+    /// The `wide/` files the config's `"tree"` adds, as the tree read lists
+    /// them.
+    fn wide(fixture: &Fixture) -> u64 {
+        fixture
+            .tree
+            .get("wide_files")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    }
+
+    /// With a base URL, `GET <base_url><path>`: how a test counts the reads.
+    fn ask(fixture: &Fixture, path: &str) -> Result<(), SourceError> {
+        if fixture.base_url.is_empty() {
+            return Ok(());
+        }
+        let url = format!("{}{path}", fixture.base_url);
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"").map(drop)
+    }
+
+    /// The blob read (#2680): the bytes of the file at `path` of the tree at
+    /// `commit`, a full sha, into `sink`, after asking the instance for
+    /// `/raw/<commit>/<path>`. Too large past the cap, with nothing written.
+    ///
+    /// # Errors
+    ///
+    /// A `404` protocol error for another repository, a commit it does not
+    /// have or a path that is no file there; [`SourceError::Unreachable`]
+    /// when the instance does not answer; the sink's refusal.
+    pub(crate) fn read_blob(
+        fixture: &Fixture,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let branch = branch_at(fixture, repository, commit)?;
+        ask(fixture, &format!("/raw/{commit}/{path}"))?;
+        let bytes = code::tree_files(branch, wide(fixture))
+            .into_iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, bytes)| bytes)
+            .ok_or_else(|| SourceError::Protocol {
+                status: Some(404),
+                message: format!("{repository} holds no file {path} at {commit}"),
+            })?;
+        let size = bytes.len() as u64;
+        if size > sink.cap() {
+            return Ok(Some(ByteAnswer::TooLarge { size }));
+        }
+        for chunk in bytes.chunks(CHUNK) {
+            sink.write(chunk)?;
+        }
+        Ok(Some(ByteAnswer::Read))
+    }
+
+    /// The archive read (#2680): the tree at `commit` as a `.tar.gz` under
+    /// one top folder, as a forge sends it, written into `sink` as it is
+    /// made, after asking the instance for `/archive/<commit>`. The
+    /// config's `"archive"` bends it: `"plain"` a tar not gzipped, `"none"`
+    /// no archive, `"broken"` bytes that are no archive. With
+    /// `"large_file_mib"`, `docs/hull-scan.bin` comes first, that many MiB:
+    /// the fixture never holds it, so an archive past the component's
+    /// memory cap streams through.
+    ///
+    /// # Errors
+    ///
+    /// As [`read_blob`]'s, and the sink's refusal past its cap.
+    pub(crate) fn read_archive(
+        fixture: &Fixture,
+        repository: &str,
+        commit: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        if fixture.archive == "none" {
+            return Ok(None);
+        }
+        let branch = branch_at(fixture, repository, commit)?;
+        ask(fixture, &format!("/archive/{commit}"))?;
+        if fixture.archive == "broken" {
+            sink.write(&[b'x'; 1024])?;
+            return Ok(Some(ByteAnswer::Read));
+        }
+        let mut out = super::archive::Out::new(sink, fixture.archive != "plain");
+        out.entry("quay-ops/", 0, b'5')?;
+        if fixture.large_file_mib > 0 {
+            let size = fixture.large_file_mib << 20;
+            out.entry(&format!("quay-ops/{LARGE_FILE}"), size, b'0')?;
+            let chunk = vec![b'h'; CHUNK];
+            for _ in 0..size / CHUNK as u64 {
+                out.write(&chunk)?;
+            }
+            out.pad(size)?;
+        }
+        for (path, bytes) in code::tree_files(branch, wide(fixture)) {
+            out.entry(&format!("quay-ops/{path}"), bytes.len() as u64, b'0')?;
+            out.write(bytes)?;
+            out.pad(bytes.len() as u64)?;
+        }
+        out.finish()?;
+        Ok(Some(ByteAnswer::Read))
+    }
+}
+
+/// A tar written as it is made, gzipped with stored blocks or not, into the
+/// byte sink (#2680): the fixture has no compressor, and needs none to make
+/// what a forge's `.tar.gz` is.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod archive {
+    use knobas_adapter_sdk::{ByteSink, SourceError};
+
+    /// The most one stored deflate block holds.
+    const BLOCK: usize = 65_535;
+
+    /// The tar stream, and its gzip framing where it is gzipped.
+    pub(crate) struct Out<'s> {
+        sink: &'s mut ByteSink,
+        gzip: Option<Gzip>,
+    }
+
+    /// What a gzip member needs at its end, and the bytes not yet in a
+    /// block.
+    struct Gzip {
+        started: bool,
+        crc: u32,
+        size: u32,
+        pending: Vec<u8>,
+        table: [u32; 256],
+    }
+
+    impl<'s> Out<'s> {
+        pub(crate) fn new(sink: &'s mut ByteSink, gzipped: bool) -> Self {
+            let gzip = gzipped.then(|| {
+                let mut table = [0_u32; 256];
+                for (n, slot) in table.iter_mut().enumerate() {
+                    let mut c = n as u32;
+                    for _ in 0..8 {
+                        c = if c & 1 == 1 {
+                            0xEDB8_8320 ^ (c >> 1)
+                        } else {
+                            c >> 1
+                        };
+                    }
+                    *slot = c;
+                }
+                Gzip {
+                    started: false,
+                    crc: 0xFFFF_FFFF,
+                    size: 0,
+                    pending: Vec::with_capacity(BLOCK),
+                    table,
+                }
+            });
+            Self { sink, gzip }
+        }
+
+        /// The tar's next bytes.
+        pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<(), SourceError> {
+            let Some(gzip) = &mut self.gzip else {
+                return self.sink.write(bytes);
+            };
+            if !gzip.started {
+                // The member's header: deflate, no name, no time, any OS.
+                self.sink.write(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])?;
+                gzip.started = true;
+            }
+            for byte in bytes {
+                gzip.crc =
+                    gzip.table[((gzip.crc ^ u32::from(*byte)) & 0xFF) as usize] ^ (gzip.crc >> 8);
+            }
+            gzip.size = gzip.size.wrapping_add(bytes.len() as u32);
+            let mut rest = bytes;
+            while !rest.is_empty() {
+                let take = (BLOCK - gzip.pending.len()).min(rest.len());
+                gzip.pending.extend_from_slice(&rest[..take]);
+                rest = &rest[take..];
+                if gzip.pending.len() == BLOCK {
+                    Self::block(self.sink, &mut gzip.pending, false)?;
+                }
+            }
+            Ok(())
+        }
+
+        /// One stored deflate block of `pending`, emptied.
+        fn block(
+            sink: &mut ByteSink,
+            pending: &mut Vec<u8>,
+            last: bool,
+        ) -> Result<(), SourceError> {
+            let len = pending.len() as u16;
+            let mut head = vec![u8::from(last)];
+            head.extend_from_slice(&len.to_le_bytes());
+            head.extend_from_slice(&(!len).to_le_bytes());
+            sink.write(&head)?;
+            sink.write(pending)?;
+            pending.clear();
+            Ok(())
+        }
+
+        /// A ustar header: `path`, `size` bytes, of type `kind` (`b'0'` a
+        /// file, `b'5'` a folder).
+        pub(crate) fn entry(&mut self, path: &str, size: u64, kind: u8) -> Result<(), SourceError> {
+            let mut header = [0_u8; 512];
+            let put = |header: &mut [u8; 512], at: usize, text: &[u8]| {
+                header[at..at + text.len()].copy_from_slice(text);
+            };
+            put(&mut header, 0, path.as_bytes());
+            put(
+                &mut header,
+                100,
+                if kind == b'5' {
+                    b"0000755\0"
+                } else {
+                    b"0000644\0"
+                },
+            );
+            put(&mut header, 108, b"0000000\0");
+            put(&mut header, 116, b"0000000\0");
+            put(&mut header, 124, format!("{size:011o}\0").as_bytes());
+            put(&mut header, 136, b"00000000000\0");
+            put(&mut header, 148, b"        ");
+            header[156] = kind;
+            put(&mut header, 257, b"ustar\0");
+            put(&mut header, 263, b"00");
+            let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+            put(&mut header, 148, format!("{sum:06o}\0 ").as_bytes());
+            self.write(&header)
+        }
+
+        /// The zeros that fill a file of `size` bytes to its last block.
+        pub(crate) fn pad(&mut self, size: u64) -> Result<(), SourceError> {
+            let over = (size % 512) as usize;
+            if over == 0 {
+                return Ok(());
+            }
+            self.write(&vec![0; 512 - over])
+        }
+
+        /// The tar's two zero blocks, and the gzip member's last block and
+        /// trailer.
+        pub(crate) fn finish(mut self) -> Result<(), SourceError> {
+            self.write(&[0; 1024])?;
+            if let Some(mut gzip) = self.gzip.take() {
+                Self::block(self.sink, &mut gzip.pending, true)?;
+                let mut trailer = (!gzip.crc).to_le_bytes().to_vec();
+                trailer.extend_from_slice(&gzip.size.to_le_bytes());
+                self.sink.write(&trailer)?;
+            }
+            Ok(())
+        }
     }
 }
 

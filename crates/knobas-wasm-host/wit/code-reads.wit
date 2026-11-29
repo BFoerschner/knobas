@@ -81,6 +81,26 @@ interface trees {
     /// after a run, on the background lane; the host counts the requests it
     /// sends and refuses those past the pass's cap.
     read-tree: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::read_blob` (#2680): the bytes of the file at
+    /// `path` of `repository`'s tree at `commit` (a full sha), written into
+    /// `byte-sink` as they are read, at most `cap` of them, for the store
+    /// (a default branch's README) and for *Everything* where there is no
+    /// archive. Its answer JSON is a byte read's: `{"answer": "read" |
+    /// {"too_large": {"size": N}} | null}`; a file past the cap, and
+    /// `null`, store nothing. A path that is no file is a `protocol` error.
+    read-blob: func(instance: instance, repository: string, commit: string, path: string, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::read_archive` (#2680): `repository`'s tree at
+    /// `commit` as one archive, a tar, gzipped or not, each entry under one
+    /// top folder as a forge's archive names it, streamed into `byte-sink`
+    /// as it is read, at most `cap` bytes. The component never holds it
+    /// whole and gets no disk: the host keeps it, unpacks it and picks the
+    /// files the files pass wants. Its answer JSON: `{"answer": "read"}`,
+    /// or `{"answer": null}` for "this source has no archive", and the pass
+    /// then reads the files one at a time through `read-blob`. An archive
+    /// past the cap fails the read, and the pass reads file by file.
+    read-archive: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>;
 }
 
 /// A view and what it stands at, said with it (#2674):

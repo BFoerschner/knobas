@@ -867,6 +867,70 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
+    /// The bytes of the file at `path` of `repository`'s tree at `commit`, a
+    /// full sha, written into `sink` (1.8.0, #2680):
+    /// `knobas_source::Source::read_blob`. knobas stores a default branch's
+    /// README with it, and reads a repository's files for *Everything* with
+    /// it where [`read_archive`](Adapter::read_archive) answers none.
+    ///
+    /// Write the bytes as you read them, never more than
+    /// [`sink.cap()`](ByteSink::cap): past it the sink refuses the write, so
+    /// return its error with `?`. A file the source says is longer is
+    /// [`ByteAnswer::TooLarge`], with nothing written; knobas stores nothing
+    /// for it. A path that is no file is [`SourceError::Protocol`].
+    ///
+    /// The default reads none (`None`), which is what a component built
+    /// against 1.7.0 or earlier answers too: knobas stores no README of its
+    /// repositories, and reads none of their files for *Everything*.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_blob(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (repository, commit, path, sink);
+        Ok(None)
+    }
+
+    /// `repository`'s tree at `commit` as one archive, streamed into `sink`
+    /// as you read it (1.8.0, #2680): `knobas_source::Source::read_archive`.
+    /// Send the archive the source makes of a commit: a tar, gzipped or not,
+    /// each entry under one top folder, as a forge's `.tar.gz` names them.
+    /// The component gets no disk and never holds the archive: knobas keeps
+    /// it, unpacks it and picks the files its files pass wants. One request
+    /// is the point; knobas counts the requests sent.
+    ///
+    /// Answer [`ByteAnswer::Read`] once it is all written. An archive past
+    /// [`sink.cap()`](ByteSink::cap) (1 GiB) is refused by the sink: return
+    /// its error with `?`, and knobas reads the files one at a time through
+    /// [`read_blob`](Adapter::read_blob). So it does for `None`, the
+    /// default: this source has no archive. A component built against 1.7.0
+    /// or earlier answers that too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_archive(
+        &self,
+        repository: &str,
+        commit: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (repository, commit, sink);
+        Ok(None)
+    }
+
     /// What `section` of `entity`'s view draws from a stored tree, where it
     /// draws one (1.8.0, #2676): `knobas_source::Source::tree_ask`. The
     /// branch's entity id, the commit the section names (none for one read

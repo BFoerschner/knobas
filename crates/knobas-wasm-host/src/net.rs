@@ -671,11 +671,13 @@ async fn send(
         })?
         .to_bytes();
     // A wait on knobas from here until the head is in, which the call's
-    // deadline does not count (#2656). Not before: the component writes its
-    // body after it hands the request over, and that is its own time. A
-    // body it never finishes while it waits on the answer is a component
-    // that hangs, which the deadline still stops.
-    let _waiting = time.as_ref().map(crate::limits::OwnTime::wait);
+    // deadline does not count while the component waits on it (#2656): it
+    // is beside the component's code, which may run meanwhile and counts
+    // (#2694). Not before: the component writes its body after it hands
+    // the request over, and that is its own time. A body it never finishes
+    // while it waits on the answer is a component that hangs, which the
+    // deadline still stops.
+    let _waiting = time.as_ref().map(|time| time.beside(None));
     let mut request = reqwest::Request::try_from(http::Request::from_parts(parts, body))
         .map_err(|_| HttpError::HttpRequestUriInvalid)?;
     // A read the server closed its connection on before answering is sent
@@ -772,7 +774,11 @@ async fn send(
 /// last frame: time the component spends elsewhere between reads (on the
 /// sink, say) is its own, and a server held back by it has not stalled.
 /// That wait is one on knobas, which the call's deadline does not count
-/// (`time`, #2656).
+/// while the component waits on it (`time`, #2656). It ends at the frame,
+/// or at the gap: a read that never polls again (a non-blocking one, a
+/// poll that returned on another pollable) leaves it open with no timer to
+/// fire, and a component that went on to wait on something else would
+/// otherwise have no deadline (#2694).
 struct BetweenBytes {
     inner: WasiBody,
     gap: Option<(Duration, Pin<Box<tokio::time::Sleep>>)>,
@@ -818,7 +824,11 @@ impl http_body::Body for BetweenBytes {
             }
             Poll::Pending => {
                 if this.open.is_none() {
-                    this.open = this.time.as_ref().map(crate::limits::OwnTime::wait);
+                    let until = this
+                        .gap
+                        .as_ref()
+                        .map(|(gap, _)| tokio::time::Instant::now() + *gap);
+                    this.open = this.time.as_ref().map(|time| time.beside(until));
                 }
                 let Some((gap, timer)) = this.gap.as_mut() else {
                     return Poll::Pending;

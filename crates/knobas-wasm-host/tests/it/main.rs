@@ -1,6 +1,7 @@
 //! The WASM host's one test binary (ADR-0017).
 
 mod adapter_check;
+mod archives;
 mod byte_reads;
 mod code_host;
 mod credentials;
@@ -13,6 +14,7 @@ mod guest_http;
 mod held;
 mod host;
 mod limits;
+mod long_poll;
 mod memory;
 mod mirrors;
 mod network;
