@@ -537,7 +537,7 @@ A minor version only adds, and every change is a §10.8 entry in `docs/contract.
 
 The Rust SDK's crate version is the interface version it binds; a test holds the two together. Its `v1_0`, `v1_3`, `v1_5`, `v1_6` and `v1_7` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0 and 1.7.0 worlds, for the host's own tests of older components. An adapter has no use for them.
 
-Source: `crates/knobas-wasm-host/wit/adapter.wit`, `crates/knobas-adapter-sdk/Cargo.toml`, `crates/knobas-adapter-sdk/src/lib.rs`.
+Source: `crates/knobas-wasm-host/wit/`, `crates/knobas-adapter-sdk/Cargo.toml`, `crates/knobas-adapter-sdk/src/lib.rs`.
 
 ## Hosting rule
 

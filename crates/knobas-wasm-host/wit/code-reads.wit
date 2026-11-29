@@ -3,7 +3,7 @@ package knobas:adapter@1.8.0;
 /// Code reads, a family of `knobas:adapter@1.8.0` (spec #2638): a code
 /// host's and a CI server's reads and their drawing calls: the stored tree,
 /// the blob, the view at a tip, the refresh under a parent, the mirror
-/// views and listings, the tree ask and the tip branch (milestone 3).
+/// views and listings, the tree ask and the tip branch.
 ///
 /// Its interfaces are declared in this file, and its functions join the
 /// two worlds below.

@@ -2,7 +2,7 @@ package knobas:adapter@1.8.0;
 
 /// Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638): work
 /// that outlives a call: the export the host calls afterwards with the note
-/// an answer carried (milestone 2).
+/// an answer carried.
 ///
 /// Its interfaces are declared in this file, and its functions join the
 /// two worlds below.

@@ -1,8 +1,7 @@
 package knobas:adapter@1.8.0;
 
 /// Memory, a family of `knobas:adapter@1.8.0` (spec #2638): the store of
-/// named values the host keeps per built source between calls (milestone
-/// 2).
+/// named values the host keeps per built source between calls.
 ///
 /// Its interfaces are declared in this file, and its functions join the
 /// two worlds below.

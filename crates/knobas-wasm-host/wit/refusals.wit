@@ -1,9 +1,8 @@
 package knobas:adapter@1.8.0;
 
 /// Refusals, a family of `knobas:adapter@1.8.0` (spec #2638): why a write
-/// op is refused: the refused-writes read and its standing (milestone 1),
-/// and the reason for a write the descriptor does not declare (milestone
-/// 2).
+/// op is refused: the refused-writes read and its standing, and the reason
+/// for a write the descriptor does not declare.
 ///
 /// Its interfaces are declared in this file, and its functions join the
 /// two worlds below.

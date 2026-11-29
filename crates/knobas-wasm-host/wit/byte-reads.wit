@@ -3,7 +3,7 @@ package knobas:adapter@1.8.0;
 /// Byte reads, a family of `knobas:adapter@1.8.0` (spec #2638): bytes the
 /// source holds, written into a host-owned sink as a download is: file,
 /// artifact and attachment bytes, an attachment download, and the archive
-/// read (milestone 3).
+/// read.
 ///
 /// Its interfaces are declared in this file, and its functions join the
 /// two worlds below.
