@@ -1562,3 +1562,144 @@ async fn a_parents_key_resolves_the_same_in_sql_and_in_rust() {
     .await;
     assert_eq!((sql, rust), (None, None), "no declarations, no key");
 }
+
+// -- a record's thread and who it mentions (#2682, #2683) ----------------------
+//
+// The conversation reads a thread and its mentions in Rust (`resolve_comments`,
+// `resolve_list` over the kind's own `mentions`); the Inbox reads them in SQL
+// (`declared_comments!`, `declared_mentions!`). If the two drift, the Inbox and
+// the conversation disagree on whether a comment mentions the reader (the
+// final whole-branch review of #2638, finding 10).
+
+fn threaded() -> Declarations {
+    use knobas_core::payload::CommentPath;
+    let remarks = |at: &str| CommentPath {
+        at: PayloadPath::of([at]),
+        body: vec![PayloadPath::of(["text"]), PayloadPath::of(["said"])],
+        mentions: vec![
+            ListPath {
+                at: PayloadPath::of(["pinged"]),
+                entry: PayloadPath::of(["handle"]),
+            },
+            ListPath {
+                at: PayloadPath::of(["cc"]),
+                entry: PayloadPath::of(["who"]),
+            },
+        ],
+        ..CommentPath::default()
+    };
+    Declarations::empty().with(
+        "berths",
+        vec![KindPaths {
+            kind: "ticket".to_owned(),
+            comments: vec![remarks("log"), remarks("remarks"), remarks("later")],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["watchers"]),
+                entry: PayloadPath::of(["name"]),
+            }],
+            ..KindPaths::default()
+        }],
+    )
+}
+
+/// One item's comment bodies and mentions, through each implementation.
+async fn thread_of(
+    pool: &PgPool,
+    declarations: &Declarations,
+    key: &str,
+    payload: serde_json::Value,
+) -> ((Vec<String>, Vec<String>), (Vec<String>, Vec<String>)) {
+    const BODIES: &str = concat!(
+        "select ct.body from sync.live_item i cross join lateral ",
+        knobas_core::declared_comments!("$1"),
+        " ct where i.entity_id = $2 and ct.body is not null order by ct.n"
+    );
+    const MENTIONS: &str = concat!(
+        "select m.mention from sync.live_item i cross join lateral ",
+        knobas_core::declared_mentions!("$1"),
+        " m where i.entity_id = $2"
+    );
+    item(pool, "berths", "ticket", key, &payload).await;
+    let id = format!("berths:{key}");
+    let bodies: Vec<String> = sqlx::query_scalar(BODIES)
+        .bind(declarations.as_param())
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{key}'s thread must resolve: {e}"));
+    let mut mentions: Vec<String> = sqlx::query_scalar(MENTIONS)
+        .bind(declarations.as_param())
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{key}'s mentions must resolve: {e}"));
+    mentions.sort();
+    let empty = KindPaths::default();
+    let declared = declarations.get("berths", "ticket").unwrap_or(&empty);
+    let comments = knobas_core::payload::resolve_comments(&payload, &declared.comments);
+    let rust_bodies = comments.iter().map(|c| c.body.clone()).collect();
+    let mut rust_mentions: Vec<String> = comments
+        .into_iter()
+        .flat_map(|c| c.mentions)
+        .chain(resolve_list(&payload, &declared.mentions))
+        .collect();
+    rust_mentions.sort();
+    ((bodies, mentions), (rust_bodies, rust_mentions))
+}
+
+#[tokio::test]
+async fn a_thread_and_its_mentions_resolve_the_same_in_sql_and_in_rust() {
+    let pool = scratch().await;
+    let declarations = threaded();
+    let strings = |all: &[&str]| all.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    for (key, payload, bodies, mentions) in [
+        (
+            // The first candidate misses (no `log`), the second leads to an
+            // array: its entries in order, the second body read at `said`;
+            // a blank body, a non-object and an entry without a body are
+            // left out with their mentions; the record's own watchers join.
+            "T1",
+            serde_json::json!({
+                "remarks": [
+                    { "text": "Crane 4 is down", "pinged": [{ "handle": " ada " }, { "handle": "" }],
+                      "cc": [{ "who": "bob" }] },
+                    { "said": "Moved to berth 9", "pinged": [{ "handle": "cy" }, { "handle": 7 }] },
+                    { "text": "  ", "pinged": [{ "handle": "dropped" }] },
+                    "not an entry",
+                    { "pinged": [{ "handle": "no-body" }] }
+                ],
+                "later": [{ "text": "never read" }],
+                "watchers": [{ "name": "dee" }, { "name": "  " }]
+            }),
+            strings(&["Crane 4 is down", "Moved to berth 9"]),
+            strings(&["ada", "bob", "cy", "dee"]),
+        ),
+        (
+            // A `log` that is no array passes to the next candidate.
+            "T2",
+            serde_json::json!({
+                "log": { "text": "an object" },
+                "remarks": [{ "text": "Lamp fixed", "cc": [{ "who": "eve" }] }]
+            }),
+            strings(&["Lamp fixed"]),
+            strings(&["eve"]),
+        ),
+        (
+            // An empty array wins and holds nothing; the record's watchers
+            // are still its mentions.
+            "T3",
+            serde_json::json!({
+                "log": [],
+                "remarks": [{ "text": "not read" }],
+                "watchers": [{ "name": "fay" }]
+            }),
+            Vec::new(),
+            strings(&["fay"]),
+        ),
+        ("T4", serde_json::json!({ "other": [] }), Vec::new(), Vec::new()),
+    ] {
+        let (sql, rust) = thread_of(&pool, &declarations, key, payload).await;
+        assert_eq!(sql, (bodies.clone(), mentions.clone()), "{key} in SQL");
+        assert_eq!(rust, (bodies, mentions), "{key} in Rust");
+    }
+}
