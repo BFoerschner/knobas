@@ -102,6 +102,7 @@ fn declarations() -> knobas_core::payload::Declarations {
         .with("teamcity", vec![teamcity_build()])
         .with("teamcity2", vec![teamcity_build()])
         .with("forge", forge_kinds())
+        .with("harbour", vec![harbour_ticket()])
         .with(
             "jira",
             vec![KindPaths {
@@ -186,6 +187,22 @@ fn teamcity_build() -> knobas_core::payload::KindPaths {
         // (ADR-0063).
         started: vec![PayloadPath::of(["startDate"])],
         finished: vec![PayloadPath::of(["finishDate"])],
+        ..KindPaths::default()
+    }
+}
+
+/// A ticket system that keeps its thread under its own names (#2682):
+/// `remarks[]`, each with `says` and `stamped`. No key of it is Jira's.
+fn harbour_ticket() -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{CommentPath, KindPaths, PayloadPath};
+    KindPaths {
+        kind: "ticket".to_owned(),
+        comments: vec![CommentPath {
+            at: PayloadPath::of(["remarks"]),
+            body: vec![PayloadPath::of(["says"])],
+            created: vec![PayloadPath::of(["stamped"])],
+            ..CommentPath::default()
+        }],
         ..KindPaths::default()
     }
 }
@@ -1805,6 +1822,69 @@ async fn an_old_mention_on_a_ticket_that_moved_today_is_not_a_new_mention() {
         item.occurred_at,
         days_ago(1),
         "the item is dated by the newest comment that names me"
+    );
+}
+
+/// **A mention is dated by the thread its kind declares, whatever its keys
+/// are called** (#2682, spec #2638's two payload shapes). Each ticket also
+/// carries the other shape's thread, dated differently and naming me too, so
+/// only the declared path can explain which date comes back: the Jira ticket
+/// is dated by `fields.comment.comments`, the harbour ticket by `remarks`.
+#[tokio::test]
+async fn a_mention_is_dated_by_the_thread_its_kind_declares_whatever_its_keys_are_called() {
+    let pool = &scratch().await;
+    let jira_thread = |at: DateTime<Utc>| serde_json::json!({ "comments": [{ "body": "[~mara.lindqvist] look", "created": jira_time(at) }] });
+    let remarks = |at: DateTime<Utc>| serde_json::json!([{ "says": "[~mara.lindqvist] look", "stamped": jira_time(at) }]);
+    let jira = item(
+        pool,
+        Mirrored {
+            source: "jira",
+            kind: "ticket",
+            key: "PAY-1",
+            author: Some(THEM),
+            body: "PAY-1\n\n[~mara.lindqvist] look",
+            payload: serde_json::json!({
+                "fields": { "created": jira_time(days_ago(60)), "comment": jira_thread(days_ago(4)) },
+                "remarks": remarks(days_ago(2)),
+            }),
+            updated: days_ago(0),
+        },
+    )
+    .await;
+    let harbour = item(
+        pool,
+        Mirrored {
+            source: "harbour",
+            kind: "ticket",
+            key: "BERTH-1",
+            author: Some(THEM),
+            body: "BERTH-1\n\n[~mara.lindqvist] look",
+            payload: serde_json::json!({
+                "fields": { "comment": jira_thread(days_ago(2)) },
+                "remarks": remarks(days_ago(3)),
+            }),
+            updated: days_ago(0),
+        },
+    )
+    .await;
+
+    let items = stream(pool).await;
+    let dated = |id: &str| {
+        items
+            .iter()
+            .find(|i| i.key == format!("mention:{id}"))
+            .unwrap_or_else(|| panic!("{id}'s mention is on the stream: {:?}", keys(&items)))
+            .occurred_at
+    };
+    assert_eq!(
+        dated(&jira),
+        days_ago(4),
+        "Jira's ticket by its declared thread"
+    );
+    assert_eq!(
+        dated(&harbour),
+        days_ago(3),
+        "the harbour ticket by `remarks`"
     );
 }
 

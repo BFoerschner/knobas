@@ -501,6 +501,34 @@ async fn an_epic_parent_brings_nothing() {
     assert!(reached(&pool, &story).await.is_empty());
 }
 
+/// A classic project's story names its epic only through the Epic Link
+/// (`epic.key`, #641). Since #2684 the walk reads the first declared parent
+/// that carries a key, which for that story is the epic, and the epic is
+/// still no parent here: the story reaches none of its links, as when the
+/// walk read `fields.parent.key` alone.
+#[tokio::test]
+async fn a_classic_epic_link_brings_nothing_through_the_parent_switch() {
+    let pool = scratch().await;
+    let epic = mirrored(
+        &pool,
+        "ticket",
+        "PAY-200",
+        serde_json::json!({ "key": "PAY-200", "fields": { "issuetype": { "name": "Epic" } } }),
+    )
+    .await;
+    let story = mirrored(
+        &pool,
+        "ticket",
+        "PAY-231",
+        serde_json::json!({ "key": "PAY-231", "fields": {}, "epic": { "key": "PAY-200" } }),
+    )
+    .await;
+    let page = entity(&pool, "confluence", "page", "Payouts-overview").await;
+    draw(&pool, &epic, &page, "documents").await;
+
+    assert!(reached(&pool, &story).await.is_empty());
+}
+
 /// The parent's issue type is read where its kind **declares** it (#2364),
 /// not at Jira's `fields.issuetype.name`: under a declaration that keeps it
 /// at `type`, the parent whose `type` is a story brings its links and the one
