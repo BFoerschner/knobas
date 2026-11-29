@@ -2,7 +2,34 @@
 
 An external adapter's one way out is `wasi:http` 0.2's outgoing handler. There is no socket, no DNS of its own and no file system. The host decides, request by request, whether a request leaves, what it carries and how fast it goes. This page says what the host does, so the adapter does not do it twice or fight it.
 
-Source: the module docs of `crates/knobas-wasm-host/src/net.rs`, `allow.rs` and `redact.rs`. A working client is the XWiki adapter's [`adapter/src/http.rs`](https://github.com/BFoerschner/knobas-adapter-xwiki/blob/main/adapter/src/http.rs), about 150 lines over the `wasip2` crate (`wasip2 = "=1.0.4"`, the copy Rust's std for `wasm32-wasip2` resolves).
+Source: the module docs of `crates/knobas-wasm-host/src/net.rs`, `allow.rs` and `redact.rs`, and of the SDK's client, `crates/knobas-adapter-sdk/src/http/`.
+
+## The SDK's client
+
+Send your requests with `knobas_adapter_sdk::http` (from SDK 1.8.0). It does what the rest of this page says a component should do, and reads every answer as the built-in adapters' client does, so you write no client and no error mapping of your own:
+
+```rust
+use knobas_adapter_sdk::http::Client;
+
+let client = Client::new(&instance.base_url);
+let memos: Vec<Memo> = client.get_json("/memos.json")?;                 // GET, JSON decoded
+let page = client.send(client.get("/search").query(&[("q", "tide")]))?;  // any request
+client.send(client.post("/memos").json(&memo))?;                       // a write
+let gone = matches!(client.send(client.get("/memos/7")), Err(e) if e.status() == Some(404));
+```
+
+| What | What the client does |
+|---|---|
+| A path | joined to the base URL with one slash, a prefix in the base URL kept; an absolute URL is sent as it is |
+| A redirect | a read (`GET`, `HEAD`) follows it, up to 10, relative or not; your own `Authorization` is not carried to another origin. A write is never redirected: a `3xx` to a write is `Protocol` with that status, naming where it pointed |
+| A body | capped at 32 MiB (`Client::with_max_body`). Past it the read fails, `Protocol` naming the cap |
+| A status | `2xx` is an answer; 401 and 403 are `Unauthorized` with the status; every other is `Protocol` with the status and the body's first 400 bytes. `Client::exchange` hands back any status instead, for a caller that reads one itself. `with_body_message` lifts a server's error envelope into the message; `with_forbidden_reading` reads a 403 that refuses the request rather than the token as `Protocol` |
+| No answer | as [Errors from the transport](#errors-from-the-transport) says, the unconfirmed write included |
+| Headers | `Accept: application/json` unless you set one; a `Content-Length` for a body and for every write |
+| Several requests | `Client::send_all` hands them all over before it waits on any, and answers each in the order given: one's failure does not lose the others' answers. [sync.md](sync.md#several-requests-at-once) |
+| A listing a page at a time | `http::walk`: `PageNumber` (`page` and a limit), `Offset` (`startAt` and a total) and `NextLink` (the server's own link), the built-ins' end rules (a short page is not the end, an empty one is) and a cap on pages |
+
+It retries nothing and paces nothing: the host does both, below. Off `wasm32-wasip2`, where `cargo test` runs, every request fails as `Unreachable`, so test your pure code there and the requests through knobas ([testing.md](testing.md)).
 
 ## Which hosts a request may reach
 
@@ -50,7 +77,7 @@ A server with no token to attach, where you sign in with a username and a passwo
 
 - **Redacted.** Every response from the source's address reaches the component with each spelling of the secret replaced by `[redacted]`, in the body and in the headers, and a header holding one dropped whole. A server that echoes the request cannot hand the secret back. The replacement is textual: when the battery's test server for the [quickstart](quickstart.md) used the token `t`, every `t` in its JSON became `[redacted]` and no memo decoded. Use realistic secrets in tests.
 - **Decoded.** The component's `Accept-Encoding` is dropped from requests to the source's address, so the body arrives uncompressed and the redactor can read it.
-- **No redirects followed.** A `3xx` reaches the component as it is. Follow it yourself if you want to; the next request is held to the allowlist like any other. XWiki answers an unauthenticated `bin/` URL with a `302` to its login page: that is an answer to classify, not a page to fetch.
+- **No redirects followed by the host.** A `3xx` reaches the component as it is; the SDK's client follows a read's, and each hop is held to the allowlist like any other request. XWiki answers an unauthenticated `bin/` URL with a `302` to its login page: that is an answer to classify, not a page to fetch, so read it with `Client::exchange`.
 - **No cookies kept.** Each request stands alone, so a product that needs a session cookie needs the adapter to carry it between requests within one call.
 
 ## Pacing and time
@@ -65,7 +92,7 @@ The rate comes from the same place as a built-in's, two config keys, `rate_per_s
 
 A key your schema does not declare is the host's: it adds it to the schema the source's page draws, and leaves it out of the `instance.config` your component is handed, so a strict config reader never meets it. A key you declare reaches you as any config key does.
 
-The call's deadline (ten minutes by default) counts the time your component itself runs: its own code, its start, writing a request's body, and a timer it waits on. It does not count a request in flight once its body is finished, a wait on the quota, or a wait on the sink, so a large sync is not stopped for the time it spends on the network or on the mirror. A component that loops is still stopped, and the source's health line says *stopped at its deadline of N s*.
+The call's deadline (ten minutes by default) counts the time your component itself runs: its own code, its start, writing a request's body, and a timer it waits on. It does not count the time it waits on a request once the request's body is finished, a wait on the quota, or a wait on the sink, so a large sync is not stopped for the time it spends on the network or on the mirror. Code that runs while a request is in flight still counts: only the waiting is left out, and a timer you wait on meanwhile is left out with the request until the request ends. A component that loops is still stopped, and the source's health line says *stopped at its deadline of N s*.
 
 Each request has the built-ins' own bounds instead: 30 s from the moment it leaves until its response's head is in (10 s of it to connect), and 30 s between two pieces of its body. A request that has neither by then fails with `ConnectionReadTimeout`. The component's `request-options` timeouts are honoured where they are shorter. A wait on the quota ends after 45 s, less the time it stood aside for a person's requests, with `ConnectionLimitReached`. An outgoing body is buffered whole before it leaves, so it counts against the memory cap.
 
@@ -73,11 +100,18 @@ The pacing sets a floor on wall time, not on the deadline. The XWiki adapter mak
 
 ## Errors from the transport
 
-A transport failure reaches the component as a bare `wasi:http` error code, with no text quoting the request: `ConnectionRefused`, `DnsError`, `ConnectionTimeout` and so on. A request the allowlist refused looks like `ConnectionRefused`. Map them as [sync.md](sync.md#errors) says, with one difference for writes:
+A transport failure reaches the component as a bare `wasi:http` error code, with no text quoting the request: `ConnectionRefused`, `DnsError`, `ConnectionTimeout` and so on. A request the allowlist refused looks like `ConnectionRefused`. The SDK's client reads them as the built-ins' client reads the same failure, and its message ends with the code:
 
-- a write whose connection never opened (`ConnectionRefused`, a DNS failure, a connect timeout, TLS) did nothing: `Unreachable`, and the write queue sends it again;
-- a write that left and got no answer may have landed: `Unconfirmed`, and the queue holds it for a person to check. [writes.md](writes.md);
-- a write knobas' own quota stopped before it left (`ConnectionLimitReached`) did nothing either. Answer `Protocol` with no status, as a built-in does: the host has marked the call as stopped by knobas' quota, so the write queue sends it again rather than reading it as refused. `Unreachable` works too.
+| What happened | A read | A write |
+|---|---|---|
+| The connection never opened: `ConnectionRefused`, a DNS failure, `ConnectionTimeout`, TLS | `Unreachable` | `Unreachable`: it did nothing, and the write queue sends it again |
+| knobas' own quota, or the cap on one call's requests, stopped it before it left (`ConnectionLimitReached`) | `Protocol`, no status | `Protocol`, no status: on the quota the host has marked the call as stopped by knobas, so the write queue sends it again rather than reading it as refused |
+| It left and no answer came in time (`ConnectionReadTimeout`) | `Unreachable` | `Unconfirmed`: it may have landed, so the queue holds it for a person to check ([writes.md](writes.md)) |
+| It left and the server hung up, or the answer broke the protocol (`HttpProtocolError`) | `Protocol`, no status | `Unconfirmed` |
+| A gateway answered `502` or `504` | `Protocol` with the status | `Unconfirmed` with the status: the gateway cannot say whether the source acted |
+| knobas refused the request itself (a body past the memory cap, `HttpRequestBodySize`) | `Protocol`, no status | `Protocol`, no status |
+
+A component that sends without the client maps the codes the same way.
 
 ## What the host does for every request
 

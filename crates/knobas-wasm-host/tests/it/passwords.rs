@@ -232,16 +232,19 @@ async fn a_reveal_is_one_live_request() {
 }
 
 /// A vault that hangs up on the read before it answers is not asked
-/// again: the read fails as unreachable, and the vault saw one request on
-/// one connection. A built-in's client sends a read the server hung up on
-/// once more (#2657); a secret read never is.
+/// again: the read fails with no answer to carry, and the vault saw one
+/// request on one connection. A built-in's client sends a read the server
+/// hung up on once more (#2657); a secret read never is. The fixture reads
+/// it with the SDK's client as sent once (#2688), as a built-in's secret read
+/// sent with `no_retry` reads it: unconfirmed, which a page shows as the vault
+/// not answering.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reveal_the_vault_hung_up_on_is_never_sent_again() {
     let (address, received, connections) = stand_in(Answers::HangUp).await;
     let source = reaching(&address, "vault");
     let answer = source.read_secret(&password_of(GATE)).await;
     assert!(
-        matches!(answer, Err(SourceError::Unreachable(_))),
+        matches!(&answer, Err(SourceError::Unconfirmed { status: None, message }) if message.contains("HttpProtocolError")),
         "{answer:?}"
     );
     assert_eq!(received.lock().unwrap().len(), 1, "one request");

@@ -11,7 +11,7 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 | When | What is read | What refuses it |
 |---|---|---|
 | Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules; from one built against 1.8.0, a `tree_shape` or `tree_sections` that breaks its rules, or `mirror_listings` that break theirs. A template that declares `edit_ticket` from a component that does not export `tickets`. |
-| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field. |
+| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field; a descriptor that breaks a static rule ([testing.md](../testing.md#static-what-install-checks)), among them an `editor_name` off the `page` kind and a malformed `search_aliases`. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
 | A source's first sync | The declared paths of each claimed role, against the records the sync emitted. | Nothing stops the sync; the shell does not draw that role's surface for the source, and its health line names the path that missed. |
@@ -143,6 +143,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
 | `credential_spelling` | `Spelling` object | no | absent (`Bearer`); read since 1.8.0 |
 | `undeclared_reasons` | object, op to string | no | `{}`; read since 1.8.0 |
+| `search_aliases` | array of string | no | `[]`; read since 1.8.0 |
 | `tree_shape` | `DeclaredTreeShape` object | no | absent; read since 1.8.0 |
 | `tree_sections` | `DeclaredTreeSections` object | no | absent; read since 1.8.0 |
 
@@ -372,8 +373,25 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `base` | string, the branch's title | the branch a pull request is opened into | code-host `pr` |
 | `attachments` | `AttachmentPath` to an array of objects | the ticket page's Attachments | |
 | `comments` | `CommentPath` to an array of objects (since 1.8.0) | the job's conversation | |
+| `editor_name` | string, a display name; on the `page` kind only; read since 1.8.0 | the Docs search's editor on each hit, read off the mirror with no page drawn ([below](#the-pages-editor-name)) | |
 
 An ISO 8601 instant may be RFC 3339, extended with a colonless offset such as `2026-08-12T10:00:00.000+0200`, or basic such as `20260822T102000+0000`.
+
+#### The page's editor name
+
+Read since 1.8.0. The Docs search names each hit's last editor. For a built-in wiki it reads the name off the mirrored record; for an external adapter it would have to draw the whole page through `project` for that one string, fifty hits a keystroke. Declare where the name is on the `page` kind instead, and the search reads it there:
+
+```json
+{"kind": "page", "editor_name": [["version", "author", "name"]]}
+```
+
+It must answer what your projection answers as `DocContent.editor_name` for every page, a blank name being none on both sides. Three checks hold it:
+
+- install refuses it on any kind but `page`, or at the empty path: `the adapter's descriptor breaks the editor name rule (payload_paths): kind "…" declares an `editor_name`, which only the `page` kind may …` (the battery's clause 24 is the same check);
+- the battery's clause 6 holds each candidate to your pages with every other path: a string or nothing;
+- the docs contract's *editor named* check reads it off every page your sync emitted and compares it with the projection's `editor_name`.
+
+Leave it out and the search draws each hit, as before. A component built against 1.7.0 or earlier has the key dropped.
 
 #### The structured paths
 
@@ -636,6 +654,28 @@ A surface draws such a write disabled with the reason, and the refused-writes re
 `contract::check_undeclared_reasons` holds it at install (the *undeclared reasons* rule) and in the battery, clause 20: each key is a write op the SPI knows, none is one `write_ops` declares, and no reason is blank. The battery also asks `undeclared_reason` for each and requires the same reason back. A component built against 1.7.0 or earlier has the key dropped.
 
 Source: `check_undeclared_reasons` in `crates/knobas-source/src/contract.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `submittable` in `crates/knobas-app/src/sources/write_queue.rs`.
+
+### `search_aliases`
+
+Read since 1.8.0. The short names `in:` and `source:` take for your adapter's sources, as `in:ji` takes the Jiras and `in:cf` Confluence. An alias names your adapter kind, so `in:<alias>` narrows a search to every enabled source of it, a second one added later included.
+
+```json
+["xw", "xwiki"]
+```
+
+Each alias is spelled as an instance id is: a lowercase ASCII letter, then lowercase letters, digits and `-`, at most 32 characters, so the search reads it as one token after `in:`. Each is listed once. Install refuses one that breaks this (`the adapter's descriptor breaks the search aliases rule (search_aliases): alias "…" …`), and so does the battery, clause 25.
+
+How `in:<word>` resolves, first match winning:
+
+1. a configured source whose id is the word;
+2. one of knobas' own aliases (`ji`, `jira`, `gt`, `git`, `gitea`, `tc`, `ci`, `teamcity`, `cf`, `conf`, `wiki`, `confluence`, `nt`, `note`, `notes`, `local`, `as`, `asset`, `assets`, `infra`, `kuma`), to the sources of its adapter;
+3. the adapter kind of a configured source, typed out in full;
+4. an alias an installed adapter declares, to the sources of every adapter that declares it;
+5. a unique prefix of a source's id or display name.
+
+So an alias that is one of knobas' own is shadowed: it keeps its built-in meaning, even with no source of that adapter configured, and yours never answers. An alias that is the kind of a configured adapter is shadowed by that adapter's sources, from the day the reader adds its first source. Two installed adapters that list the same alias share it: `in:<alias>` narrows to the sources of both. Install refuses none of these, so a knobas release that adds an alias of its own never refuses an adapter a reader has; pick an alias that is not in the list above, nor another adapter's kind. A component built against 1.7.0 or earlier has the key dropped.
+
+Source: `crates/knobas-source/src/search_aliases.rs`; `Vocabulary::resolve_source` in `crates/knobas-search/src/vocab.rs`.
 
 ### `tree_shape`
 

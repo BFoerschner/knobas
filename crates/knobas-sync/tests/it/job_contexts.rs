@@ -50,6 +50,7 @@ impl Source for Tickets {
             undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: Vec::new(),
             entity_kinds: vec![KindInfo {

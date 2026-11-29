@@ -48,8 +48,7 @@ pub(crate) fn view_with_standing(
     if !fixture.view_standing.is_empty() && !fixture.base_url.is_empty() {
         let key = fixture.key(entity).unwrap_or(entity);
         let url = format!("{}/views/{key}", fixture.base_url);
-        fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map_err(SourceError::Unreachable)?;
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"")?;
     }
     Ok(WithStanding {
         answer: fixture.view(entity, section)?,
@@ -102,9 +101,7 @@ pub(crate) fn read_tree(
             return Ok(());
         }
         let url = format!("{}/trees/{path}", fixture.base_url);
-        fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map(drop)
-            .map_err(SourceError::Unreachable)
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"").map(drop)
     };
     for _ in 0..knob("extra_gets").unwrap_or(0) {
         get("extra")?;
@@ -194,7 +191,7 @@ fn try_send(fixture: &Fixture, path: &str) {
         && !fixture.base_url.is_empty()
     {
         let url = format!("{}{path}", fixture.base_url);
-        let sent = fetch::send(&wasip2::http::types::Method::Get, &url, b"");
+        let sent = fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"");
         knobas_adapter_sdk::log::log(
             knobas_adapter_sdk::log::Level::Info,
             &format!("the drawing call's request to {path}: {:?}", sent.err()),
@@ -245,8 +242,7 @@ pub(crate) fn view_at_tip(
 ) -> Result<Option<SourceView>, SourceError> {
     if !fixture.base_url.is_empty() {
         let url = format!("{}/tips/{tip}", fixture.base_url);
-        fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map_err(SourceError::Unreachable)?;
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"")?;
     }
     let Some(key) = fixture.key(entity) else {
         return Ok(None);

@@ -799,9 +799,24 @@ pub(crate) async fn descriptor(
         }
         // And each 1.8.0 family's keys from a component built before it.
         crate::family::trim(adapter.version(), &mut descriptor);
+        // 1.8.0's descriptor constants (#2654): an older component names
+        // its editors by drawing the page and takes no alias.
+        if !reads_1_8_constants(adapter.version()) {
+            descriptor.search_aliases.clear();
+            for paths in &mut descriptor.payload_paths {
+                paths.editor_name.clear();
+            }
+        }
         Ok(descriptor)
     })
     .await
+}
+
+/// Whether a component built against `version` has the constants 1.8.0
+/// added to the descriptor read (#2654): a page's `editor_name` path and
+/// `search_aliases`. 1.8.0 and every later minor, and any later major.
+fn reads_1_8_constants(version: crate::Version) -> bool {
+    version.major > 1 || version.minor >= 8
 }
 
 /// A configured source of an external adapter.
@@ -1477,6 +1492,31 @@ impl Source for WasmSource {
         cap: u64,
     ) -> Result<Option<knobas_source::tree::TreeRead>, SourceError> {
         crate::family::code_reads::read_tree(self, repository, commit, held, cap).await
+    }
+
+    /// `trees.read-blob` (1.8.0, #2680): the bytes the component wrote into
+    /// the host's sink, held to `cap` by the host.
+    async fn read_blob(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, SourceError> {
+        crate::family::code_reads::archive::read_blob(self, repository, commit, path, cap).await
+    }
+
+    /// `trees.read-archive` (1.8.0, #2680): the archive the component
+    /// streamed into the host's sink, unpacked by the host.
+    async fn read_archive(
+        &self,
+        repository: &str,
+        commit: &str,
+        wanted: &(dyn for<'p> Fn(&'p str) -> bool + Sync),
+        each: &mut (dyn FnMut(String, Vec<u8>) + Send),
+    ) -> Result<Option<u32>, SourceError> {
+        crate::family::code_reads::archive::read_archive(self, repository, commit, wanted, each)
+            .await
     }
 
     /// `bytes.file-bytes` where the component exports it (1.8.0, #2672):

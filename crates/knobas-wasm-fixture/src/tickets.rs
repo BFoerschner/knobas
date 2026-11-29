@@ -276,10 +276,12 @@ pub fn send(
     key: &str,
     body: &serde_json::Value,
 ) -> Result<WriteReceipt, SourceError> {
-    use wasip2::http::types::Method;
     let url = format!("{base_url}/tickets/{key}");
-    let hop = fetch::send(&Method::Patch, &url, body.to_string().as_bytes())
-        .map_err(SourceError::Unreachable)?;
+    let hop = fetch::send(
+        knobas_adapter_sdk::http::Method::Patch,
+        &url,
+        body.to_string().as_bytes(),
+    )?;
     if !(200..300).contains(&hop.status) {
         return Err(SourceError::protocol(format!(
             "{url} answered {}: {}",

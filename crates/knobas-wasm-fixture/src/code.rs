@@ -158,6 +158,26 @@ pub fn file_bytes(branch: &str, path: &str) -> Option<&'static [u8]> {
     }
 }
 
+/// Every file of the tree at `branch` with its bytes (#2680), in path
+/// order, with `wide` more under `wide/` as [`tree_levels`] lists them: what
+/// the archive of its commit holds, and what a blob read finds.
+pub fn tree_files(branch: &str, wide: u64) -> Vec<(String, &'static [u8])> {
+    let mut all: Vec<(String, &'static [u8])> = files(branch)
+        .into_iter()
+        .map(|(path, ..)| {
+            (
+                path.to_owned(),
+                file_bytes(branch, path).unwrap_or_default(),
+            )
+        })
+        .collect();
+    all.extend((0..wide).map(|n| (format!("wide/f{n:06}.txt"), WIDE_LINE)));
+    all
+}
+
+/// The one line every `wide/` file holds.
+const WIDE_LINE: &[u8] = b"wide\n";
+
 /// `wanted` of `key`'s tree read at `tip` (#2678): the tree that commit
 /// holds, as [`view`] draws a branch's at its head. `None` for a key with no
 /// tree or a tip that is no commit of the repository; an error naming a
@@ -816,7 +836,7 @@ pub fn tree_levels(branch: &str, wide: u64) -> (String, Vec<TreeLevel>) {
             (path.to_owned(), size, object_id(bytes))
         })
         .collect();
-    let line = object_id(b"wide\n");
+    let line = object_id(WIDE_LINE);
     blobs.extend((0..wide).map(|n| (format!("wide/f{n:06}.txt"), 5, line.clone())));
     let mut levels = Vec::new();
     let root = level("", &blobs, &mut levels);

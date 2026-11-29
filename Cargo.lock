@@ -4201,9 +4201,11 @@ name = "knobas-adapter-sdk"
 version = "1.8.0"
 dependencies = [
  "chrono",
+ "knobas-http",
  "knobas-source",
  "serde",
  "serde_json",
+ "wasip2",
  "wit-bindgen 0.62.0",
 ]
 
@@ -4706,6 +4708,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "flate2",
  "http",
  "http-body",
  "http-body-util",
@@ -4719,6 +4722,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tracing",

@@ -117,6 +117,29 @@ async fn a_file_streamed_past_the_cap_is_too_large_and_the_component_is_not_stop
     );
 }
 
+/// A repository's archive opened in the JAR view is read through the file
+/// bytes at the view's cap, 1 GiB (`knobas_app::archive::ARCHIVE_CAP`,
+/// #2680): 64 MiB streamed through a component capped at 16 MiB crosses
+/// whole, so the component never held it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_at_the_archive_cap_streams_past_the_component_s_memory() {
+    let adapter = load_fixture().with_limits(Limits {
+        memory_mib: 16,
+        ..Limits::default()
+    });
+    let source = code_host(&adapter, json!({ "code": true, "large_file_mib": 64 }));
+    let read = source
+        .file_bytes(REPO, "docs/hull-scan.bin", Some(MAIN_SHA), 1 << 30)
+        .await;
+    match read {
+        Ok(Some(FileBytes::Read(bytes))) => {
+            assert_eq!(bytes.len(), 64 << 20);
+            assert!(bytes.iter().all(|b| *b == b'h'));
+        }
+        other => panic!("the whole file, not {:?}", other.map(|r| r.map(|_| ()))),
+    }
+}
+
 /// A path that is no file at that commit is the source's 404, as a forge's
 /// raw read answers it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

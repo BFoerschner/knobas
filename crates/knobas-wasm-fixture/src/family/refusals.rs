@@ -52,8 +52,7 @@ pub(crate) fn refused_writes(
             refused.push(RefusedWrite::of(ask, MASTERS_REASON));
         } else if key.starts_with("page-") && !fixture.base_url.is_empty() {
             let url = format!("{}/pages/{key}", fixture.base_url);
-            let hop = fetch::send(&wasip2::http::types::Method::Put, &url, b"")
-                .map_err(SourceError::Unreachable)?;
+            let hop = fetch::send(knobas_adapter_sdk::http::Method::Put, &url, b"")?;
             if hop.status == 403 {
                 refused.push(RefusedWrite::of(ask, hop.body.trim()));
             }

@@ -71,6 +71,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         ])),
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: vec![
             "comment".to_owned(),

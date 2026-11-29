@@ -37,7 +37,7 @@ knobas calls it **every time a page is opened**, and once per `page` during sync
 | `blocks` | the page body |
 | `comments` | oldest first: id, author account, display name, RFC 3339 time, blocks |
 | `version` | the source's version number of this revision, or `None` |
-| `editor_name` | who made it, by display name |
+| `editor_name` | who made it, by display name; declare its path as the `page` kind's `editor_name` too ([reference/descriptor.md](reference/descriptor.md#the-pages-editor-name)), so the Docs search names it without drawing the page |
 | `labels` | the page's labels in the source's order |
 | `excerpt` | the blocks an excerpt include draws, or `None` |
 | `sections` | one per top-level heading of `blocks` ([Sections](#sections)) |
@@ -117,8 +117,9 @@ Both run as `project` does: no instance, no network, 5 s.
 1. a wiki claim comes with the `docs` export;
 2. the sync emits a page, and every page is drawn;
 3. no other kind is drawn, nor a page's payload asked as a kind nobody declares;
-4. sections are numbered 1, 2, … and each has its text or its refusal;
-5. with `update_page` declared: a refused section is refused by the edit for the same reason, an editable one is edited against the version drawn, and sections 0, one past the last and another kind's are missing;
-6. with `create_page` declared: a new page's body is not empty.
+4. with an `editor_name` path declared on the `page` kind: it reads the name the projection draws, on every page;
+5. sections are numbered 1, 2, … and each has its text or its refusal;
+6. with `update_page` declared: a refused section is refused by the edit for the same reason, an editable one is edited against the version drawn, and sections 0, one past the last and another kind's are missing;
+7. with `create_page` declared: a new page's body is not empty.
 
 [testing.md](testing.md) runs it against a live instance.

@@ -75,7 +75,31 @@ The sweep almost never runs for an established source. The engine starts a run w
 
 `sink.walked(done, of, unit)` drives the progress bar: before each unit of your outer walk and once after the last, `unit` a plural noun printed as is (`"pages"`). It returns nothing and cannot fail. A run that hands nothing still reports `0 of 0`.
 
+## Several requests at once
+
+A built-in Gitea or TeamCity adapter sends several requests at once inside a sync. Do the same with the SDK client's `send_all`: it hands every request to the host before it waits on any, and answers each one in the order given.
+
+```rust
+let client = Client::new(&self.base_url);
+let [comments, tags, history] = client
+    .send_all([
+        client.get(&format!("/pages/{key}/comments")),
+        client.get(&format!("/pages/{key}/tags")),
+        client.get(&format!("/pages/{key}/history")),
+    ])
+    .try_into()
+    .expect("three requests, three answers");
+let comments: Vec<Comment> = comments?.json()?;
+let tags: Vec<Tag> = tags?.json()?;
+```
+
+One request's failure is its own: the others' answers are kept, so a page whose tags 404 still gets its comments. The host drives the set together under the same rules as a built-in's requests: the source's rate (each request still waits on the instance's quota), and in a sync at most two to the instance in flight at once, so a person's read reaches a server busy with at most two of the sync's. A third waits for a place. A request to another declared host is not paced. The time a request waits does not count against the call's deadline ([http.md](http.md#pacing-and-time)).
+
+Send a set where the requests do not depend on each other: the records of one listing page, the parts of one record. A request whose URL comes from another's answer waits for it.
+
 ## Errors
+
+The SDK's client returns these for you ([http.md](http.md#the-sdks-client)); an adapter that reads a status itself returns the same.
 
 | The failure | Return |
 |---|---|

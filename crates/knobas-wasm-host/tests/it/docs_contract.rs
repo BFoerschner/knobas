@@ -65,6 +65,21 @@ async fn sections_numbered_from_zero_fail_naming_the_check() {
     assert_eq!(breach.check, Check::SectionsNumbered, "{breach}");
 }
 
+/// A declared editor path that names someone else than the projection
+/// does (#2654): the Docs search would name the wrong editor.
+#[tokio::test]
+async fn an_editor_path_that_answers_otherwise_than_the_projection_fails_naming_the_check() {
+    let breach = breached("names_another_editor").await;
+    assert_eq!(breach.check, Check::EditorNamed, "{breach}");
+    assert!(
+        breach
+            .to_string()
+            .starts_with("docs contract, editor named: "),
+        "{breach}"
+    );
+    assert!(breach.detail.contains("\"Hal Master\""), "{breach}");
+}
+
 /// The fixture's handbook refuses its one section for its formatting, and
 /// this component edits it anyway.
 #[tokio::test]

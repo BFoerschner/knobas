@@ -433,7 +433,10 @@ async fn after_a_run_knobas_holds_each_moved_branch_s_tree() {
     // main's top and docs/, then the topic's top and telemetry/: docs/ is
     // held by then, and not read again.
     assert_eq!(levels().len(), 4, "{:?}", levels());
-    assert_eq!(filled.requests, 4, "the host's count reaches the pass");
+    assert_eq!(
+        filled.requests, 5,
+        "the host's count reaches the pass: the four levels and main's README (#2680)"
+    );
     let distinct: i64 =
         sqlx::query_scalar("select count(*) from sync.git_tree where source_id = 'quay-trees'")
             .fetch_one(&pool)
@@ -694,4 +697,127 @@ async fn a_branch_s_view_is_answered_at_the_tip_the_mirror_holds() {
         [format!("/tips/{TOPIC_SHA}"), format!("/tips/{MOVED_SHA}")]
     );
     next.settled().await;
+}
+
+// -- files for the store and for Everything (#2680) ---------------------------
+
+/// The fixture's README on `main`, as its repository holds it.
+const README: &str = "# Quay operations\n\nHow the harbour runs its quay cranes.\n\n![Quay crane 4](docs/crane-4.png)\n\nThe berth manual is [docs/berth-manual.pdf](docs/berth-manual.pdf).\n";
+
+/// The README the store keeps for a repository page comes from the blob
+/// read: one request for `main`'s, the default branch's, after its tree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_readme_knobas_stores_comes_from_the_blob_read() {
+    let host = synced_code_host("quay-readme", serde_json::json!({ "code": true })).await;
+    let filled = host.refresh().await;
+    assert_eq!(filled.blobs, 1, "{filled:?}");
+    assert_eq!(
+        host.asked("/raw/"),
+        [format!("/raw/{MAIN_SHA}/README.md")],
+        "the default branch's README, at the commit its tree was stored at"
+    );
+    let stored: Vec<Vec<u8>> =
+        sqlx::query_scalar("select bytes from sync.git_blob where source_id = 'quay-readme'")
+            .fetch_all(&host.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, [README.as_bytes().to_vec()]);
+}
+
+/// The installed fixture's files read for *Everything* after its trees are
+/// stored, as the scheduler's passes after a run read them: the pass's
+/// count and the index the search reads.
+async fn files_read(
+    host: &Synced,
+) -> (
+    knobas_sync::code_files::Passed,
+    knobas_sync::code_files::Files,
+    tempfile::TempDir,
+) {
+    host.refresh().await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = knobas_sync::code_files::Files {
+        index: knobas_files::FileIndex::open(&dir.path().join("files-1")).unwrap(),
+        clones: None,
+    };
+    let passed = knobas_sync::code_files::refresh_within(
+        &host.pool,
+        &host.id,
+        host.source.as_ref(),
+        &files,
+        knobas_sync::code_files::Bounds::default(),
+        u64::MAX,
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    (passed, files, dir)
+}
+
+/// *Everything* finds the repository by a line of its README, its file
+/// shown.
+async fn found_by_its_readme(host: &Synced, files: &knobas_sync::code_files::Files) {
+    let answer = knobas_search::Searcher::new(host.pool.clone())
+        .with_files(files.index.clone())
+        .search(knobas_search::SearchQuery {
+            titles: false,
+            raw: "cranes".to_owned(),
+            limit: 40,
+            filters: knobas_search::SearchFilters::default(),
+        })
+        .await
+        .unwrap();
+    let hit = answer
+        .groups
+        .iter()
+        .filter(|group| group.kind == "repo")
+        .flat_map(|group| group.hits.iter())
+        .find(|hit| hit.row.title == "harbour/quay-ops")
+        .unwrap_or_else(|| panic!("the repository is found: {answer:?}"));
+    let found = hit.files.as_ref().expect("found by its files");
+    assert!(found.by_text >= 1, "{found:?}");
+    assert_eq!(found.branch, "main");
+    let shown = hit.excerpts[0].file.as_ref().expect("shown by a file");
+    assert_eq!(shown.path, "README.md");
+}
+
+/// The repository's files are read from one archive, which the host
+/// unpacked: no file read on its own, and a code search finds a line of
+/// the README.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_fixture_s_files_are_indexed_from_its_archive() {
+    let host = synced_code_host(
+        "quay-archive",
+        serde_json::json!({ "code": true, "tree": { "wide_files": 5 } }),
+    )
+    .await;
+    let (passed, files, _dir) = files_read(&host).await;
+    assert_eq!(
+        (passed.repositories, passed.archives, passed.reads),
+        (1, 1, 0),
+        "{passed:?}"
+    );
+    assert_eq!(host.asked("/archive/"), [format!("/archive/{MAIN_SHA}")]);
+    found_by_its_readme(&host, &files).await;
+}
+
+/// A source with no archive is read a file at a time through the blob
+/// read, and found all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fixture_without_the_archive_is_indexed_file_by_file() {
+    let host = synced_code_host(
+        "quay-no-archive",
+        serde_json::json!({ "code": true, "archive": "none", "tree": { "wide_files": 5 } }),
+    )
+    .await;
+    let (passed, files, _dir) = files_read(&host).await;
+    assert_eq!((passed.repositories, passed.archives), (1, 0), "{passed:?}");
+    assert_eq!(
+        (passed.files, passed.reads),
+        (8, 8),
+        "each of the tree's files, the README, the PDF, the PNG and five wide \
+         ones, read on its own: {passed:?}"
+    );
+    assert!(host.asked("/archive/").is_empty());
+    found_by_its_readme(&host, &files).await;
 }
