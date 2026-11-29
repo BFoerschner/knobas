@@ -59,6 +59,9 @@ struct Listener {
     /// Ask for the login only after the client answered a ping, so the
     /// first poll after joining is held the whole ping interval.
     ask_after_ping: bool,
+    /// Drop the session as soon as it takes a write, before the ack: a
+    /// server that restarts with the write taken.
+    forget_on_write: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Listener {
@@ -74,6 +77,7 @@ impl Listener {
             state: Arc::default(),
             wake: Arc::new(Notify::new()),
             ask_after_ping,
+            forget_on_write: Arc::default(),
         };
         let serving = listener.clone();
         tokio::spawn(async move {
@@ -218,6 +222,7 @@ impl Listener {
         if !state.sessions.contains_key(sid) {
             return Self::unknown();
         }
+        let mut forget = false;
         for packet in body.split('\u{1e}') {
             state.posted.push((sid.to_owned(), packet.to_owned()));
             let session = state.sessions.get_mut(sid).expect("checked");
@@ -252,6 +257,15 @@ impl Listener {
                             serde_json::json!({ "ok": false, "msg": "Incorrect username or password." })
                         }
                     }
+                    Some("bookRepair")
+                        if session.logged_in
+                            && self
+                                .forget_on_write
+                                .load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        forget = true;
+                        continue;
+                    }
                     Some("bookRepair") if session.logged_in => {
                         // Kuma's server pushes lists between acks; a client
                         // skips them.
@@ -267,6 +281,9 @@ impl Listener {
                 };
                 session.outbox.push_back(format!("43{id}[{ack}]"));
             }
+        }
+        if forget {
+            state.sessions.remove(sid);
         }
         drop(state);
         self.wake.notify_one();
@@ -400,6 +417,34 @@ async fn a_kept_session_the_listener_forgot_is_signed_in_again() {
     let logins = listener.posted("420");
     assert_eq!(logins.len(), 2, "{logins:?}");
     assert_eq!(logins[1].0, "kuma-2");
+}
+
+/// A kept session the listener drops after it took the write is the
+/// write's error, not a fresh sign-in: the write may have been acted on, so
+/// it is never sent a second time (merger's ruling on #2667).
+#[tokio::test]
+async fn a_session_dropped_after_it_took_the_write_does_not_send_the_write_again() {
+    let listener = Listener::start(false).await;
+    let source = source(&permitted(), &listener, serde_json::json!({}));
+    source.write(book_repair("survey-1")).await.expect("booked");
+    listener
+        .forget_on_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = source
+        .write(book_repair("survey-2"))
+        .await
+        .expect_err("the write's session is gone");
+    assert!(
+        refused.to_string().contains("may have been acted on"),
+        "{refused}"
+    );
+    assert_eq!(listener.opened(), 1, "no second session");
+    let writes = listener
+        .posted("42")
+        .into_iter()
+        .filter(|(_, packet)| packet.contains("survey-2"))
+        .count();
+    assert_eq!(writes, 1, "the write was sent once");
 }
 
 /// Without the `credential` permission the write is not offered, and the

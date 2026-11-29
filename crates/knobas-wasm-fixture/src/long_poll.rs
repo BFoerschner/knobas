@@ -18,7 +18,9 @@
 //! The session (its `sid` and the next ack id) is kept under [`SESSION`] in
 //! the source's kept memory (#2665), so a later write skips 1 to 4. A kept
 //! session the server no longer knows (`400`, socket.io's *Session ID
-//! unknown*) is dropped and signed in once more.
+//! unknown*) when the write is posted is dropped and signed in once more.
+//! One it drops after it took the write is the write's error: the write
+//! may have been acted on, so it is never sent twice.
 
 use knobas_adapter_sdk::{SourceError, WriteReceipt, credential, memory};
 use wasip2::http::types::Method;
@@ -169,8 +171,17 @@ fn call(
     session.next += 1;
     post(url, &session.sid, &format!("42{id}{event}"))?;
     let prefix = format!("43{id}");
+    // The server took the event: one it then forgets is no session to
+    // sign in again for, since the event may have been acted on.
     let ack = wait_for(url, &session.sid, |packet| {
         packet.strip_prefix(&prefix).map(str::to_owned)
+    })
+    .map_err(|fault| match fault {
+        Fault::Gone => Fault::Failed(SourceError::protocol(
+            "the server dropped the session after it took the event, which may have been \
+             acted on",
+        )),
+        failed @ Fault::Failed(_) => failed,
     })?;
     let ack: serde_json::Value = serde_json::from_str(&ack)
         .map_err(|e| SourceError::protocol(format!("the ack {ack:?} is not JSON: {e}")))?;
