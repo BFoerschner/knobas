@@ -123,25 +123,21 @@ macro_rules! link_set_rule_tickets {
 /// `pipeline_kinds (source_id, kind)` (#2707): what a link set's `pipeline`
 /// member may be. A pipeline's kind is its source's own word (`build_config`
 /// for TeamCity, `pipeline` for the fixture adapter), so it is read from the
-/// source's stored declarations (`sync.parent_declaration`, ADR-0019), as the
-/// Builds frame reads its pipelines by their frame and not by a list of kind
-/// names. Materialized: a few rows a statement, read once, and a statement
-/// that reads it in a join would otherwise have it inlined into every row.
-/// Every statement that expands [`link_set_member_fits!`] holds it;
-/// [`link_set_pattern_hits!`] holds its own.
+/// source's stored declarations ([`crate::stored_frame_kinds!`], ADR-0019),
+/// as the Builds frame reads its pipelines by their frame and not by a list
+/// of kind names. Materialized: a few rows a statement, read once, and a
+/// statement that reads it in a join would otherwise have it inlined into
+/// every row. Every statement that expands [`link_set_member_fits!`] holds
+/// it; [`link_set_pattern_hits!`] holds its own.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! link_set_pipeline_kinds {
     () => {
-        "pipeline_kinds as materialized (
-    select sc.id as source_id, kp.p->>'kind' as kind
-      from knobas.source_config sc
-      join sync.parent_declaration pd on pd.adapter_kind = sc.kind
-     cross join lateral jsonb_array_elements(
-       case when jsonb_typeof(pd.payload_paths) = 'array'
-            then pd.payload_paths else '[]'::jsonb end) as kp(p)
-     where kp.p->>'frame' = 'pipeline'
-)"
+        concat!(
+            "pipeline_kinds as materialized (select pf.source_id, pf.kind from ",
+            $crate::stored_frame_kinds!("'pipeline'"),
+            " pf)"
+        )
     };
 }
 

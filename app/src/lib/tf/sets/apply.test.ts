@@ -75,7 +75,7 @@ describe("what Save as a link set offers", () => {
         end("asset:db", "asset", "db"),
         end("kuma:5", "monitor", "payout health"),
         end("jira:PAY-228", "ticket", "Another ticket"),
-      ]),
+      ], ["build_config"]),
     ).toEqual([
       { kind: "repo", entity_id: "gitea:tidewater/payout-service", title: "tidewater/payout-service" },
       { kind: "repo", entity_id: "gitea:tidewater/ledger", title: "tidewater/ledger" },
@@ -87,9 +87,20 @@ describe("what Save as a link set offers", () => {
   });
 
   test("a repository linked directly keeps its own title", () => {
-    expect(offered([end("gitea:tidewater/ledger", "repo", "ledger"), end("gitea:tidewater/ledger#3", "pr", "PR")])).toEqual([
+    expect(offered([end("gitea:tidewater/ledger", "repo", "ledger"), end("gitea:tidewater/ledger#3", "pr", "PR")], ["build_config"])).toEqual([
       { kind: "repo", entity_id: "gitea:tidewater/ledger", title: "ledger" },
     ]);
+  });
+
+  test("a pipeline is a kind a CI adapter frames one, not any kind outside a list (#2707)", () => {
+    const links = [
+      end("quay:pipeline-1", "pipeline", "Crane"),
+      end("quay:run-1", "run", "#1"),
+      end("quay:survey-1", "survey", "Survey"),
+      end("vault:entry-9", "entry", "db password"),
+    ];
+    expect(offered(links, ["build_config", "pipeline"])).toEqual([{ kind: "pipeline", entity_id: "quay:pipeline-1", title: "Crane" }]);
+    expect(offered(links, ["build_config"])).toEqual([]);
   });
 });
 

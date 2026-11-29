@@ -44,6 +44,36 @@ macro_rules! stored_declaration {
     };
 }
 
+/// The kinds each configured source's stored declaration frames `$frame`
+/// (`'pipeline'` or `'run'`, a SQL string literal), as a table expression
+/// `(source_id, kind)`, one row a source and kind: how a statement that binds
+/// no declarations finds a source's pipelines or runs by their frame, not by
+/// a list of kind names (#2707). The declaration is the database's stored
+/// copy (`sync.parent_declaration`, ADR-0019) of the adapter the source is
+/// configured with; a kind listed twice gives its first entry, as
+/// [`stored_declaration!`] does.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! stored_frame_kinds {
+    ($frame:literal) => {
+        concat!(
+            "(select f.source_id, f.kind
+     from (select distinct on (sc.id, kp.p->>'kind') sc.id as source_id,
+                  kp.p->>'kind' as kind, kp.p->>'frame' as frame
+             from knobas.source_config sc
+             join sync.parent_declaration pd on pd.adapter_kind = sc.kind
+            cross join lateral jsonb_array_elements(
+              case when jsonb_typeof(pd.payload_paths) = 'array'
+                   then pd.payload_paths else '[]'::jsonb end) with ordinality as kp(p, ord)
+            where kp.p->>'kind' is not null
+            order by sc.id, kp.p->>'kind', kp.ord) f
+    where f.frame = ",
+            $frame,
+            ")"
+        )
+    };
+}
+
 /// Every configured source's stored `parent` key candidates (#2684), one row
 /// per source and kind that declares a parent key, as `(source_id, kind,
 /// c1_t, c2_t, c3_t, c1_o, c1_a, c2_o, c2_a, c3_o, c3_a, pairs)`: the database's stored
