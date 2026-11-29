@@ -358,7 +358,7 @@ pub(crate) async fn view_at_tip(
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
         descriptor.tree_shape = None;
         descriptor.tree_sections = None;
     }

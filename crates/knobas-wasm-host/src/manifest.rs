@@ -359,6 +359,7 @@ impl Manifest {
         manifest.interface()?;
         manifest.host_patterns()?;
         manifest.limits()?;
+        manifest.check_kept()?;
         manifest.check_permissions()?;
         let file = &manifest.artifact.file;
         // One normal component, and no `:`: on Windows `C:x.wasm` is a
@@ -401,16 +402,32 @@ impl Manifest {
         crate::limits::Limits::from_manifest(&self.limits).map_err(Refusal::Limits)
     }
 
+    /// A kept-memory bound comes from a manifest of 1.8.0 or later, whose
+    /// component can import `memory` (#2665): an older one would show the
+    /// reader a bound it can never use.
+    fn check_kept(&self) -> Result<(), Refusal> {
+        let interface = self.interface()?;
+        if self.limits.kept_kib.is_some() && interface.before(crate::FAMILIES_FROM) {
+            return Err(Refusal::Manifest(format!(
+                "limits.kept_kib is asked for from {PACKAGE}@{}, and the manifest names \
+                 {interface}",
+                crate::FAMILIES_FROM
+            )));
+        }
+        Ok(())
+    }
+
     /// The permission list holds no id twice and no blank sentence, and
     /// comes from a manifest of 1.8.0 or later, whose component can ask what
     /// it holds. An unknown id or a missing field never decodes.
     fn check_permissions(&self) -> Result<(), Refusal> {
         if !self.permissions.is_empty() {
             let interface = self.interface()?;
-            if interface.major == 1 && interface.minor < 8 {
+            if interface.before(crate::FAMILIES_FROM) {
                 return Err(Refusal::Manifest(format!(
-                    "permissions are asked for from {PACKAGE}@1.8.0, and the manifest names \
-                     {interface}"
+                    "permissions are asked for from {PACKAGE}@{}, and the manifest names \
+                     {interface}",
+                    crate::FAMILIES_FROM
                 )));
             }
         }
@@ -842,6 +859,28 @@ mod permission_tests {
             older,
             "the manifest is not well formed: permissions are asked for from \
              knobas:adapter@1.8.0, and the manifest names 1.7.0"
+        );
+    }
+
+    /// The kept memory's bound is a 1.8.0 key, gated as the permissions are:
+    /// a component built against 1.7.0 or earlier cannot import `memory`, so
+    /// install would show a bound it can never use.
+    #[test]
+    fn a_kept_memory_bound_is_refused_below_1_8() {
+        let kept = |interface: &str| {
+            Manifest::parse(&format!(
+                r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                    "interface_version": "{interface}",
+                    "artifact": {{"file": "vault.wasm", "sha256": "{}"}},
+                    "limits": {{"kept_kib": 2048}}}}"#,
+                "a".repeat(64)
+            ))
+        };
+        assert_eq!(kept("1.8.0").unwrap().limits.kept_kib, Some(2048));
+        assert_eq!(
+            kept("1.5.0").unwrap_err().to_string(),
+            "the manifest is not well formed: limits.kept_kib is asked for from \
+             knobas:adapter@1.8.0, and the manifest names 1.5.0"
         );
     }
 }

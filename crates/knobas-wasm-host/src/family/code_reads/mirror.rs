@@ -140,7 +140,7 @@ pub(crate) fn listing_kind(
 /// Drop `mirror_listings` from a component built against 1.7.0 or earlier,
 /// which could not have declared them.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
         descriptor.mirror_listings = Vec::new();
     }
 }

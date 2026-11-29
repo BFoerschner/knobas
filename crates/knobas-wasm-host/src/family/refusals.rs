@@ -76,7 +76,7 @@ pub(crate) fn undeclared_reason(
 /// not have declared, as `source::descriptor` drops `web_sign_in`: the
 /// reasons for writes not declared (#2663).
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
         descriptor.undeclared_reasons = Default::default();
     }
 }

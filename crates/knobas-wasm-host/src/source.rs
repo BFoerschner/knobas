@@ -801,7 +801,7 @@ pub(crate) async fn descriptor(
         crate::family::trim(adapter.version(), &mut descriptor);
         // 1.8.0's descriptor constants (#2654): an older component names
         // its editors by drawing the page and takes no alias.
-        if !reads_1_8_constants(adapter.version()) {
+        if adapter.version().before(crate::FAMILIES_FROM) {
             descriptor.search_aliases.clear();
             for paths in &mut descriptor.payload_paths {
                 paths.editor_name.clear();
@@ -810,13 +810,6 @@ pub(crate) async fn descriptor(
         Ok(descriptor)
     })
     .await
-}
-
-/// Whether a component built against `version` has the constants 1.8.0
-/// added to the descriptor read (#2654): a page's `editor_name` path and
-/// `search_aliases`. 1.8.0 and every later minor, and any later major.
-fn reads_1_8_constants(version: crate::Version) -> bool {
-    version.major > 1 || version.minor >= 8
 }
 
 /// A configured source of an external adapter.
