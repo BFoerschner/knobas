@@ -1549,6 +1549,17 @@ async fn apply_health_and_backoff(deps: &SchedulerDeps, source_id: &str, result:
         Ok(_) => {}
         Err(error) => tracing::warn!(source_id, %error, "recording credential health failed"),
     }
+    // A run that committed settles a held one (#2702): the reader accepted
+    // it, or the run no longer tombstones most of a kind. The accept was
+    // spent in the run's own transaction; this drops what the health line
+    // shows, and says so when there was something to drop.
+    if result.outcome == SyncOutcome::Ok {
+        match config::release_hold(&deps.pool, source_id).await {
+            Ok(Some(health)) => deps.events.source_health(health),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(source_id, %error, "dropping the held run's hold failed"),
+        }
+    }
 
     let backoff = if result.outcome == SyncOutcome::Ok {
         config::clear_backoff(&deps.pool, source_id).await

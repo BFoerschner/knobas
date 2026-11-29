@@ -69,6 +69,55 @@ pub struct CredentialHealth {
     /// When the credential expires, if the source says. Feeds §3's credential
     /// expiry countdown.
     pub secret_expires_at: Option<DateTime<Utc>>,
+    /// The run the engine held back because it would have tombstoned most
+    /// of a kind (#2702), until the reader accepts it once or a run commits.
+    /// Absent when no run is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hold: Option<TombstoneHold>,
+}
+
+/// A run the engine rolled back because it would have tombstoned more than
+/// half of a kind's live items, at least [`crate::HOLD_AT_LEAST`] of them
+/// (#2702, the tombstone hold).
+///
+/// The case it is for: a credential that stopped working, answered by the
+/// product as an anonymous guest with a `200` and a smaller listing. Nothing
+/// is tombstoned and the cursor does not move; the source's health line says
+/// what the run would have done, and the reader either fixes the credential
+/// or accepts the removal once (`accept_tombstones`), which lets the next
+/// run through. Stored as `knobas.source_config.tombstone_hold` (`0108`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct TombstoneHold {
+    /// The kind most of which the run would have tombstoned: of the kinds
+    /// past the threshold, the one with the most.
+    pub kind: String,
+    /// The kind's plural as its descriptor spells it, for the health line:
+    /// "pages".
+    pub plural: String,
+    /// How many of the kind's live items the run would have tombstoned.
+    pub tombstones: u64,
+    /// How many of the kind's items were live before the run.
+    pub live: u64,
+    /// The reader accepted it: the next run commits whatever it tombstones,
+    /// and the run after that is guarded again.
+    #[serde(default)]
+    pub accepted: bool,
+}
+
+impl TombstoneHold {
+    /// The source's health line for it: the count, the kind, and the two
+    /// ways on.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        format!(
+            "this run would have removed {} of {} {} from the mirror, so nothing was changed. \
+             If the source's credential changed or stopped working, re-enter it; if they \
+             were removed at the source, accept the removal once",
+            self.tombstones, self.live, self.plural
+        )
+    }
 }
 
 #[cfg(test)]
