@@ -1223,6 +1223,20 @@ test("the fixture's install adds the descriptor to list_adapters and add_source 
   expect(() => handlers["add_source"]!({ input: { id: "harbour", adapter_kind: "wasm-fixture" } })).toThrow();
 });
 
+test("the fixture's install previews the permissions a manifest asks for, and holds the install to them (#2659)", () => {
+  const handlers = demoHandlers();
+  type Preview = { confirm_sha256: string; permissions: { id: string; required: boolean; without: string }[] };
+  const plain = handlers["preview_install_adapter"]!({ manifest: "/releases/knobas-adapter.json" }) as Preview;
+  expect(plain.permissions).toEqual([]);
+  const asks = handlers["preview_install_adapter"]!({ manifest: "/releases/credential/knobas-adapter.json" }) as Preview;
+  expect(asks.permissions).toEqual([
+    { id: "credential", required: true, without: "Signing in to a harbour behind its SSO gateway fails." },
+  ]);
+  // The confirm covers them: the plain preview's hash does not install the one that asks.
+  expect(asks.confirm_sha256).not.toBe(plain.confirm_sha256);
+  expect(() => handlers["install_adapter"]!({ manifest: "/releases/credential/knobas-adapter.json", sha256: plain.confirm_sha256 })).toThrow();
+});
+
 test("the fixture's Jira credential expires inside the amber window from today, so the countdown is drawn (#1499)", () => {
   const handlers = demoHandlers();
   type Source = { id: string; health: { secret_expires_at: string | null } };

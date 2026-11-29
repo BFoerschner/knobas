@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { AdapterPreview } from "../../ipc/sources";
-import { limitsLine, reach, rolesLine, updateChanges } from "./adapter-preview";
+import { limitsLine, PERMISSIONS_NOTE, permissionLine, reach, rolesLine, updateChanges } from "./adapter-preview";
 
 function release(over: Partial<AdapterPreview> = {}): AdapterPreview {
   return {
@@ -16,6 +16,7 @@ function release(over: Partial<AdapterPreview> = {}): AdapterPreview {
     hosts: ["{base_url}", "api.example.com"],
     roles: [{ role: "ci", reads: ["run_log"] }],
     limits: { deadline_secs: 600, deadline_asked: false, memory_mib: 256, memory_asked: false },
+    permissions: [],
     ...over,
   };
 }
@@ -53,4 +54,30 @@ test("the limits say which the manifest asks for and which are the default", () 
 test("an adapter with no host and no role says so", () => {
   expect(reach([])).toBe("It may reach no host.");
   expect(rolesLine([])).toBe("None");
+});
+
+const CREDENTIAL = { id: "credential", required: true, without: "Signing in behind SSO fails." };
+const PASSWORDS = { id: "passwords", required: false, without: "No secret reads." };
+
+test("a required permission is a plain statement in knobas' words, the author's sentence quoted beside it (#2659)", () => {
+  expect(permissionLine(CREDENTIAL)).toBe(
+    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+  );
+  expect(permissionLine(PASSWORDS)).toBe(
+    "It fills the passwords role. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
+  );
+  expect(permissionLine({ id: "scratch", required: true, without: "x" })).toBe(
+    "It holds the permission scratch. Required. Without it: \u201cx\u201d",
+  );
+  expect(PERMISSIONS_NOTE).toBe("The quoted sentences are the author's. knobas enforces only a denial: what the adapter does not hold, it cannot use.");
+});
+
+test("an update says a permission it newly asks for or no longer asks for (#2659)", () => {
+  expect(updateChanges(release(), release({ permissions: [CREDENTIAL] }))).toEqual([
+    "It newly asks to see this source's credential, its secret and account.",
+  ]);
+  expect(updateChanges(release({ permissions: [CREDENTIAL, PASSWORDS] }), release({ permissions: [PASSWORDS] }))).toEqual([
+    "It no longer asks to see this source's credential, its secret and account.",
+  ]);
+  expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, without: "Other words." }] }))).toEqual([]);
 });

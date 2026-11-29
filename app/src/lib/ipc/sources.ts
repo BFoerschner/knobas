@@ -47,6 +47,7 @@ import type {
 
 export type {
   AdapterLimits,
+  AdapterPermission,
   AdapterPreview,
   AdapterSource,
   AdapterStatus,
