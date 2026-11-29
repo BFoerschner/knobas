@@ -46,6 +46,15 @@ impl Needles {
             .any(|n| bytes.windows(n.len()).any(|w| w == n.as_slice()))
     }
 
+    /// `text` with every spelling replaced by [`REDACTED`]: words the host
+    /// makes of a call, such as an error, before they reach a log.
+    #[must_use]
+    pub fn redact_text(&self, text: &str) -> String {
+        let mut out = Vec::with_capacity(text.len());
+        self.redact(text.as_bytes(), &mut out, true);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     /// Redact `buf` into `out`. Unless `last`, stop where fewer bytes are
     /// left than the longest spelling, and answer where: those bytes may be
     /// the start of a spelling that the next chunk completes.

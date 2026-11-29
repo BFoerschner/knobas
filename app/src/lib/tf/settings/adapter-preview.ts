@@ -57,7 +57,7 @@ function permissionDoes(id: string): string {
     case "credential":
       return "see this source's credential, its secret and account";
     case "passwords":
-      return "fill the passwords role";
+      return "read passwords from the hosts it names";
     default:
       return `hold the permission ${id}`;
   }
@@ -69,7 +69,8 @@ function permissionStatement(id: string): string {
     case "credential":
       return "It sees this source's credential, its secret and account.";
     case "passwords":
-      return "It fills the passwords role.";
+      // ADR-0056 as amended (#2668): what it reads and what knobas cannot check.
+      return "It reads passwords from the hosts above, and knobas cannot check what it does with them.";
     default:
       return `It holds the permission ${id}.`;
   }
@@ -78,12 +79,18 @@ function permissionStatement(id: string): string {
 /**
  * One permission the manifest asks for: what it lets the adapter do as a plain
  * statement, whether it is required, and the author's sentence on what stops
- * working without it, quoted as theirs. Until the reader can switch an
- * optional one, it is given with the rest (#2659).
+ * working without it, quoted as theirs. `held` is the reader's choice of an
+ * optional one where it is made already (Settings, an update that keeps it,
+ * #2661); a required one is held for as long as the adapter is installed.
  */
-export function permissionLine(permission: AdapterPermission): string {
-  const need = permission.required ? "Required." : "Optional, given with the rest.";
+export function permissionLine(permission: AdapterPermission, held?: boolean): string {
+  const need = permission.required ? "Required." : held === undefined ? "Optional." : held ? "Optional, held." : "Optional, not held.";
   return `${permissionStatement(permission.id)} ${need} Without it: \u201c${permission.without}\u201d`;
+}
+
+/** An optional permission's switch, named by what it lets `who` do: "Let it read passwords from the hosts it names". */
+export function permissionSwitchName(id: string, who = "it"): string {
+  return `Let ${who} ${permissionDoes(id)}`;
 }
 
 /** Said under the permissions: the sentences are the author's claim, and what knobas does is enforce the denial. */

@@ -33,6 +33,8 @@ enum Emit {
         of: Option<u64>,
         unit: String,
     },
+    /// An entry's one-time-code key (1.8.0, #2669), which has no answer.
+    OtpKey(String, knobas_source::passwords::OtpKey),
 }
 
 /// The sink a call's store holds: a channel to the engine's sink while a
@@ -192,6 +194,20 @@ impl sink::Host for HostState {
             let _ = items.send(Emit::Walked { done, of, unit }).await;
         }
     }
+
+    /// Handed on in order with the items, its text cleared once decoded
+    /// (ADR-0056). Ignored outside a sync and once the sync has failed, as a
+    /// reading is; the sync's pump drops one the source may not hand.
+    async fn otp_key(&mut self, entity: String, key: String) {
+        let key = crate::family::passwords::otp_key(&self.source_id, key);
+        if self.sink.failure.is_some() {
+            return;
+        }
+        if let (Some(items), Some(key)) = (&self.sink.items, key) {
+            let _waiting = limits::waiting();
+            let _ = items.send(Emit::OtpKey(entity, key)).await;
+        }
+    }
 }
 
 /// Each line cut and the call's lines paced ([`limits::LogBudget`]): the
@@ -199,6 +215,12 @@ impl sink::Host for HostState {
 /// the reader's log file (#1641).
 impl log::Host for HostState {
     async fn log(&mut self, level: log::Level, message: String) {
+        if self.quiet {
+            let mut message = message;
+            zeroize::Zeroize::zeroize(&mut message);
+            self.quieted += 1;
+            return;
+        }
         if !self.log.admit(std::time::Instant::now()) {
             return;
         }
@@ -839,6 +861,30 @@ impl WasmSource {
         &self.instance
     }
 
+    /// Its descriptor, as built.
+    pub(crate) fn descriptor_ref(&self) -> &SourceDescriptor {
+        &self.descriptor
+    }
+
+    /// The entity a code key was handed for, where the sink may have it
+    /// (#2669): an entity of this source, which fills the passwords role
+    /// under its permission. Any other key is dropped, saying only that.
+    fn keyed(&self, entity: &str) -> Option<knobas_source::EntityRef> {
+        let parsed = knobas_source::EntityRef::parse(entity)
+            .ok()
+            .filter(|e| e.namespace == self.instance.id);
+        let fills = crate::family::passwords::fills_role(&self.adapter, &self.descriptor);
+        if parsed.is_none() || !fills {
+            tracing::warn!(
+                source = self.instance.id.as_str(),
+                "the external adapter handed a one-time-code key this source may not keep; it \
+                 was dropped"
+            );
+            return None;
+        }
+        parsed
+    }
+
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
     /// `page` of a component that exports the docs projection gets the
     /// search text the host builds from its projection with the shared
@@ -886,6 +932,35 @@ impl WasmSource {
             .map(|(answer, _)| answer)
     }
 
+    /// [`Self::optional_read`] for a call that reads or writes a protected
+    /// value (#2668, #2669, ADR-0065 *The two permissions*): every log line
+    /// the component writes during the call is dropped, and none of its
+    /// requests is sent again. `P` may borrow, so the caller keeps the
+    /// arguments it zeroes after the call.
+    pub(crate) async fn secret_read<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+    ) -> Result<R::Ok, SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
+        self.optional_call_in::<P, R, ()>(
+            index,
+            params,
+            |state| {
+                state.quiet = true;
+                state.hooks.send_once();
+                state.notes.secret();
+            },
+            |_| (),
+        )
+        .await
+        .map(|(answer, _)| answer)
+    }
+
     /// [`Self::optional_read`] with `bytes` as the call's byte sink, handed
     /// back with what the component wrote into it: a byte read
     /// (`family::byte_reads::read_bytes`, #2672).
@@ -911,7 +986,8 @@ impl WasmSource {
 
     /// [`Self::optional_read`] in a store `prepare` sets up before the call,
     /// handed back with what `finish` takes from it after: a byte read's
-    /// sink, a tree read's held trees and request count (#2675).
+    /// sink, a tree read's held trees and request count (#2675), a secret
+    /// call's quiet log and single sends (#2668). `P` may borrow.
     pub(crate) async fn optional_call_in<P, R, T>(
         &self,
         index: ComponentExportIndex,
@@ -920,7 +996,7 @@ impl WasmSource {
         finish: impl FnOnce(&mut HostState) -> T,
     ) -> Result<(R::Ok, T), SourceError>
     where
-        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        P: ComponentNamedList + Lower + Send + Sync,
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
@@ -1024,10 +1100,19 @@ impl Source for WasmSource {
             while let Some(emit) = received.recv().await {
                 match emit {
                     Emit::Item(item, answer) => {
+                        if !crate::family::passwords::passes(&self.adapter, &item) {
+                            let _ = answer.send(Ok(()));
+                            continue;
+                        }
                         let item = self.indexed(item).await;
                         let _ = answer.send(sink.item(item).await);
                     }
                     Emit::Walked { done, of, unit } => sink.walked(done, of, &unit).await,
+                    Emit::OtpKey(entity, key) => {
+                        if let Some(entity) = self.keyed(&entity) {
+                            sink.otp_key(&entity, key).await;
+                        }
+                    }
                 }
             }
         };
@@ -1210,6 +1295,27 @@ impl Source for WasmSource {
         })
         .await?;
         Self::decode(answer, "query translation")
+    }
+
+    /// `passwords.read-secret` (1.8.0, #2668): one protected value, read
+    /// live and never twice, for a source that fills the passwords role
+    /// under its permission; *not offered* without a call for any other.
+    async fn read_secret(
+        &self,
+        ask: &knobas_source::passwords::SecretAsk,
+    ) -> Result<knobas_source::passwords::SecretAnswer, SourceError> {
+        crate::family::passwords::read_secret(self, ask).await
+    }
+
+    /// `passwords.passwords-write` (1.8.0, #2669): one direct write, sent
+    /// once and never queued, for a source that fills the passwords role
+    /// under its permission and declares the write; refused by name, with
+    /// nothing sent, for any other.
+    async fn passwords_write(
+        &self,
+        write: knobas_source::passwords::Write,
+    ) -> Result<knobas_source::passwords::Written, SourceError> {
+        crate::family::passwords::passwords_write(self, write).await
     }
 
     /// `refusals.refused-writes`' answer without its standing (#2652).

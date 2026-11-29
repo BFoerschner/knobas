@@ -424,7 +424,7 @@ A path counts as declared when its list has at least one candidate; for `parent`
 
 A `ticket-system` claim reads `ticket_fields` exactly when `write_ops` declares `edit_ticket`, and the component then exports `tickets` ([interface.md](interface.md#interface-tickets-exported-optional-since-160)).
 
-`passwords` is a built-in role too ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)), but no external adapter can fill it: install refuses a descriptor that claims it, or that carries the `passwords` field, with `This knobas hosts no external password adapters.` A claim and a field that disagree fail the role checks first.
+`passwords` is a built-in role too ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)). An external adapter fills it under the `passwords` permission (since 1.8.0): install refuses a descriptor that claims it, or that carries the `passwords` field, from a manifest that does not ask for that permission, with `the adapter claims the passwords role, and its manifest does not ask for the passwords permission, without which knobas lets no adapter read a password`. A claim and a field that disagree fail the role checks first. The claim's one required read is `read_secret`, the [`passwords`](interface.md#interface-passwords-exported-optional-since-180) export.
 
 An external adapter has no way to answer `artifact_bytes`: the interface carries no function for it, as [interface.md](interface.md#what-the-interface-does-not-carry) says. The claim passes the check and the read answers nothing.
 
@@ -450,9 +450,9 @@ A source whose items fit no built-in role claims a custom role named `<adapter_k
 | `descriptor.write_ops declares "edit_ticket", and no "ticket-system" claim reads "ticket_fields": ...` | The write without the read. |
 | `the "ticket-system" claim reads "ticket_fields", and descriptor.write_ops does not declare "edit_ticket": ...` | The read without the write. |
 
-The first refusal found wins, in claim order. At install each is prefixed `the adapter's role claims are refused: `. A `wiki` claim from a component without `docs` is refused separately: `the adapter claims the wiki role, and its component exports no docs projection (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages`. A `passwords` claim is refused after the role checks, as [the built-in roles](#the-built-in-roles) say.
+The first refusal found wins, in claim order. At install each is prefixed `the adapter's role claims are refused: `. A `wiki` claim from a component without `docs` is refused separately: `the adapter claims the wiki role, and its component exports no docs projection (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages`. A `passwords` claim without the permission is refused after the role checks, as [the built-in roles](#the-built-in-roles) say.
 
-Source: `MINIMUMS`, `check`, `check_kind`, `is_custom` and `ClaimError` in `crates/knobas-source/src/role.rs`; `crates/knobas-source/src/role/data.rs`; `Refusal` and `check_no_passwords` in `crates/knobas-wasm-host/src/manifest.rs`; ADR-0029.
+Source: `MINIMUMS`, `check`, `check_kind`, `is_custom` and `ClaimError` in `crates/knobas-source/src/role.rs`; `crates/knobas-source/src/role/data.rs`; `Refusal` and `check_passwords_permission` in `crates/knobas-wasm-host/src/manifest.rs`; ADR-0029.
 
 ### `source_actions`
 
@@ -505,7 +505,15 @@ Source: `crates/knobas-source/src/code_pages.rs`.
 
 ### `passwords`
 
-What a password source offers beyond the `passwords` role's minimum. It is present exactly when the descriptor claims that role, and install refuses both from an external adapter, as [the built-in roles](#the-built-in-roles) say. Leave it out.
+What a password source offers beyond the `passwords` role's minimum (`knobas_source::passwords::Offers`). It is present exactly when the descriptor claims that role, and install accepts both only from a manifest that asks for the `passwords` permission, as [the built-in roles](#the-built-in-roles) say. A source of an adapter the reader did not grant it has the claim and this field taken out of its descriptor.
+
+```json
+{"one_time_codes": true, "expiry": false, "usage_comments": false, "audit_log": true,
+ "history": null, "attachments": false, "access_requests": false,
+ "marks_protected_fields": false, "writes": ["edit_entry", "set_password"]}
+```
+
+The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. `one_time_codes` says the sync hands code keys through [`sink.otp-key`](interface.md#otp-key-func-entity-string-key-json); `writes` lists the direct writes [`passwords-write`](interface.md#passwords-write) performs, and the host refuses any other unsent. History, attachments and access requests need reads that do not cross yet: leave them off.
 
 ### `web_sign_in`
 

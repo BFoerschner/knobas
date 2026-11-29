@@ -34,6 +34,7 @@ world adapter {
     include refusals-exports;   // export refusals;
     include byte-reads-exports; // export bytes;
     include code-reads-exports; // export views; export trees; export tree-views;
+    include passwords-exports;  // export passwords;
     // ... one `<family>-exports` world per family
 }
 ```
@@ -42,7 +43,7 @@ From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, wi
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees` and `tree-views` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink` and `held-trees` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees`, `tree-views` and `passwords` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink` and `held-trees` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -254,7 +255,17 @@ An error here is the sink's, and the adapter returns it from `sync` unchanged. T
 
 Since 1.3.0. How far the run's outer walk has got: `done` units of `of`, with `none` when the adapter cannot know the total. `unit` is a plural noun the UI prints as it is, such as `"repositories"`. Call it before each unit and once after the last, so a run that hands no item still moves a progress bar. It returns nothing and cannot fail the sync. The host ignores it outside a sync and after the sink has failed. A component built against 1.0.0 to 1.2.0 does not import it and reports nothing.
 
-Source: `sink::Host` and `WasmSource::sync` in `crates/knobas-wasm-host/src/source.rs`, `Sink` in `crates/knobas-source/src/lib.rs`.
+### `otp-key: func(entity: string, key: json)`
+
+Since 1.8.0. The one-time-code key of the password entry `entity` (`Sink::otp_key`, [ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)): the one way a code key leaves an adapter. Hand it right after the entry's item, and never put it in the item: the battery's clause 17 fails a key found in any title, search text or payload, and an entry whose record says it has a readable code key exactly when a key was handed for it. `key` is an `OtpKey`:
+
+```json
+{"secret": "JBSWY3DPEHPK3PXP", "digits": 6, "period": 30, "algorithm": "SHA1"}
+```
+
+`secret` is Base32, upper case, without padding; `algorithm` is `"SHA1"`, `"SHA256"` or `"SHA512"`. The host clears the key's text once decoded and keeps the key in the OS keychain once the run commits: a run that walked every entry replaces the stored keys, any other adds to them. It writes the key to no table, file or log line. A key from a source that does not fill the passwords role under its permission, for an entity of another source, or one that does not decode is dropped, and the host's log says only that one was. It returns nothing and cannot fail the sync. The SDK wraps it as `Sink::otp_key`. A component built against 1.7.0 or earlier does not import it and hands no key.
+
+Source: `sink::Host` and `WasmSource::sync` in `crates/knobas-wasm-host/src/source.rs`, `Sink` in `crates/knobas-source/src/lib.rs`, `otp_key` in `crates/knobas-wasm-host/src/family/passwords.rs`.
 
 ## Interface `download-sink`, imported, since 1.1.0
 
@@ -740,6 +751,55 @@ The host does not check the functions' types at load. A function with the wrong 
 
 Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `tree_ask`, `tree_view` and `pure` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `crates/knobas-app/src/sources/stored_tree.rs`; `LiveSources::shown` in `crates/knobas-app/src/sources/live.rs`; `Adapter::tree_ask` and `Adapter::tree_view` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/tree_views.rs`; `crates/knobas-app/tests/it/external_code_host.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*.
 
+## Interface `passwords`, exported, optional, since 1.8.0
+
+```wit
+read-secret: func(instance: instance, ask: json) -> result<json, source-error>;
+passwords-write: func(instance: instance, write: json) -> result<json, source-error>;
+```
+
+`Source::read_secret`: one protected value of a password entry, read live ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)). The `passwords` role's one required read. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+```json
+{"entity": "vault:pw-gate", "which": {"kind": "password"}, "comment": null, "folder": "vault:pw-office"}
+```
+
+`which` is `{"kind": "password"}`, `{"kind": "field", "name": "PIN"}` for a custom field the record holds no value for, or `{"kind": "earlier", "id": "h1"}` for an earlier password the history named. `comment` is the usage comment the reader gave, where the source asked for one. `folder` is the entry's folder as the mirror holds it. The answer is a `SecretAnswer`, externally tagged:
+
+```json
+{"Value": "Tide-Gauge-7"}
+```
+
+or `{"CommentRequired": {"scope": ["Harbour", "Harbour office"]}}`, `{"ApprovalRequired": {"approver": "ana"}}`, `{"Refused": {"reason": "Access denied."}}` in the source's words, or `"NotOffered"` for an entity that is no entry.
+
+**Who it is called for.** The host calls it only for a source whose descriptor claims the `passwords` role, from an adapter the reader granted the `passwords` permission. Install refuses a component that claims the role, or carries `passwords`, from a manifest that does not ask for that permission (see [descriptor.md](descriptor.md#passwords)). A source of an adapter that does not hold it fills nothing of the role: the host takes the claim and `passwords` out of its descriptor, drops its `password_entry` and `password_folder` items at the sync, and answers `NotOffered` without a call.
+
+**One read, once.** Send at most one request for the value, and never send it again: on a password manager each read is a line in its audit log. The host sends none of the call's requests a second time, not even a read the server hung up on, which it sends once more for every other call. A sign-in request before the read is yours to make; knobas keeps no session for you yet.
+
+**What the host keeps of it.** While the call runs, the host drops every line the component writes to `log`, and writes only how many it dropped. It clears the answer's text once decoded. An answer that does not decode fails the read, naming the adapter, with every string the answer held redacted from the decoder's words. The app then keeps the value as it keeps a built-in's: for at most 30 seconds, written nowhere, copied to the clipboard on the Rust side.
+
+### `passwords-write`
+
+`Source::passwords_write`: a direct write to the password manager, sent once when the reader presses *Save* and answered before the dialog closes. It is never queued: a `passwords::Write` is no `WriteOp`, so the write queue cannot hold it. `write` is tagged on `write`:
+
+```json
+{"write": "set_password", "entity": "vault:pw-gate", "password": "Spring-Tide-9", "comment": null, "listed_in": "vault:pw-office"}
+```
+
+The other kinds are `create_entry`, `edit_entry` (only the fields that changed; `null` clears one, a field left out is unchanged; `otp_key` sets a code key) and `request_access`. The password and the code key are the reader's, in the clear. The answer is a `Written`, both fields optional:
+
+```json
+{"item": {"entity": "vault:pw-gate", "kind": "password_entry", "title": "Harbour office gate", "body_text": "harbourmaster", "author": null, "updated_at": null, "payload": {"username": "harbourmaster", "address": null, "folder": "vault:pw-office", "notes": null, "fields": [], "otp": null, "expires": null, "changed_by": null, "can_read": true, "can_modify": true}, "web_url": null, "deleted": false}, "otp_key": null}
+```
+
+`item` is the entry as a sync would emit it, which the app writes into the mirror under the source's run lock with no run after it. `otp_key` is a code key the write set, which the app keeps in the keychain at once.
+
+The host calls it only for a write the descriptor's `passwords.writes` lists, from a source that fills the role under its permission. Any other is refused by name, with `source "<id>" does not perform the password write <Kind>, so nothing was sent`, and the component is not called. As for `read-secret`, the host drops the call's log lines, sends none of its requests twice, and redacts a malformed answer; it clears its own copy of the write once the call returns, and takes the new password and code key out of the error the component answers, which may quote a server that quoted them. Send the write once. A write that went out and got no answer is `unconfirmed`, so the app keeps nothing and says so; one the server refused is `protocol` with its status.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `passwords`, answers `NotOffered` for every ask and refuses every write by name, so it cannot fill the role. The Rust SDK's `export!` exports the interface for every component built against 1.8.0; the SDK's default `Adapter::read_secret` answers `NotOffered`, and its default `Adapter::passwords_write` refuses every write by name.
+
+Source: `crates/knobas-wasm-host/wit/passwords.wit`; `read_secret`, `passwords_write`, `fills_role`, `withhold` and `passes` in `crates/knobas-wasm-host/src/family/passwords.rs`; `HostState::quiet` in `crates/knobas-wasm-host/src/lib.rs`; `SecretAsk`, `SecretAnswer`, `Write` and `Written` in `crates/knobas-source/src/passwords.rs`; `Adapter::read_secret` and `Adapter::passwords_write` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/passwords.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *The two permissions*.
+
 ## What the interface does not carry
 
 The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. The parity guard, `crates/knobas-wasm-host/tests/it/parity.rs`, lists every trait method as carried, open or excepted, and fails when a new method stands in none of the lists. The open list is the known gaps, tracked by [#2445](https://github.com/BFoerschner/knobas/issues/2445); it only shrinks, and nothing is excepted. Each open method has no WIT function, so every external adapter gets the trait's default:
@@ -748,20 +808,19 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 |---|---|
 | `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
 | `undeclared_reason` | `None`: an undeclared write is refused with the generic wording |
-| `read_secret`, `passwords_write` | `NotOffered`, and a refusal as undeclared: see the passwords role below |
 | `mirror_view`, `mirror_listing_kind`, `mirror_listing` | `None`: a page opened for the first time draws nothing from the mirror before the source's read lands |
 | `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
 | `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
 | `artifact_bytes` | `None`: reads no artifact bytes |
 | `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 
-The `Sink` trait's `walked_whole`, `otp_key` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, cannot hand over a code key, and cannot report a part of the source it left out.
+The `Sink` trait's `walked_whole` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, and cannot report a part of the source it left out.
 
-**The passwords role.** Install refuses a component whose descriptor claims the `passwords` role or carries `passwords`, with `This knobas hosts no external password adapters.` The role's required read, `read_secret`, has no export, so the host could not call it ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)).
+**The passwords role.** A component fills it under the `passwords` permission, through [`passwords`](#interface-passwords-exported-optional-since-180) and [`sink.otp-key`](#otp-key-func-entity-string-key-json).
 
 **Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
 
-Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else; `SOURCE` and `SINK` in `crates/knobas-wasm-host/tests/it/parity.rs`; `check_no_passwords` in `crates/knobas-wasm-host/src/manifest.rs`.
+Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else; `SOURCE` and `SINK` in `crates/knobas-wasm-host/tests/it/parity.rs`; `check_passwords_permission` in `crates/knobas-wasm-host/src/manifest.rs`.
 
 ## Version history
 
@@ -775,7 +834,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing` | #2648, #2652, #2665, #2666, #2672, #2674, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key` | #2648, #2652, #2665, #2666, #2672, #2674, #2668, #2669, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
@@ -804,6 +863,6 @@ The host does not care how a component was made. To build one without the SDK:
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes` and `view-with-standing` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `view-with-standing`, `read-secret` and `passwords-write` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.

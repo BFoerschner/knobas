@@ -1235,6 +1235,41 @@ test("the fixture's install previews the permissions a manifest asks for, and ho
   // The confirm covers them: the plain preview's hash does not install the one that asks.
   expect(asks.confirm_sha256).not.toBe(plain.confirm_sha256);
   expect(() => handlers["install_adapter"]!({ manifest: "/releases/credential/knobas-adapter.json", sha256: plain.confirm_sha256 })).toThrow();
+  // A password manager's adapter asks for the passwords permission (#2668).
+  const vault = handlers["preview_install_adapter"]!({ manifest: "/releases/vault/knobas-adapter.json" }) as Preview;
+  expect(vault.permissions).toEqual([
+    { id: "passwords", required: true, without: "No password of the harbour vault shows or copies." },
+  ]);
+});
+
+test("the fake installs going without an optional permission, lists what the adapter holds and switches it (#2660, #2661)", () => {
+  const handlers = demoHandlers();
+  type Row = { adapter_kind: string; permissions: { id: string; required: boolean; held: boolean }[] };
+  const manifest = "https://git.example/harbour/optional/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  expect(() => handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256, declined: ["credential"] })).toThrow();
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256, declined: ["passwords"] });
+  const held = () =>
+    (handlers["list_installed_adapters"]!({}) as Row[])
+      .find((r) => r.adapter_kind === "wasm-fixture")!
+      .permissions.map((p) => [p.id, p.required, p.held]);
+  expect(held()).toEqual([
+    ["credential", true, true],
+    ["passwords", false, false],
+  ]);
+  const switched = handlers["switch_adapter_permission"]!({ kind: "wasm-fixture", permission: "passwords", held: true }) as Row;
+  expect(switched.permissions.map((p) => p.held)).toEqual([true, true]);
+  expect(() => handlers["switch_adapter_permission"]!({ kind: "wasm-fixture", permission: "credential", held: false })).toThrow();
+  // An update keeps the choice.
+  handlers["switch_adapter_permission"]!({ kind: "wasm-fixture", permission: "passwords", held: false });
+  handlers["check_adapter_updates"]!({});
+  const { release } = handlers["preview_update_adapter"]!({ kind: "wasm-fixture" }) as { release: { confirm_sha256: string } };
+  handlers["update_adapter"]!({ kind: "wasm-fixture", sha256: release.confirm_sha256, declined: [] });
+  expect(held()).toEqual([
+    ["credential", true, true],
+    ["passwords", false, false],
+  ]);
+  handlers["uninstall_adapter"]!({ kind: "wasm-fixture", removals: [] });
 });
 
 test("the fake answers each static rule an installed adapter breaks: one an older knobas installed, under pre-rules/ (#2658)", () => {

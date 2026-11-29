@@ -139,12 +139,15 @@ pub enum Refusal {
          ({PACKAGE}/docs, 1.5.0), so knobas could draw none of its pages"
     )]
     NoDocsProjection { role: &'static str },
-    /// A component claims the Passwords role (ADR-0056). Its required read,
-    /// `read_secret`, has no export in the adapter interface: a password
-    /// manager signs in with an exchange the host cannot do for a sandboxed
-    /// adapter, and decrypts with a key it would have to see.
-    #[error("This knobas hosts no external password adapters.")]
-    NoPasswordAdapters,
+    /// A component claims the passwords role (ADR-0056), and its manifest
+    /// does not ask for the `passwords` permission (ADR-0065 *The two
+    /// permissions*, #2668): the reader was never told that it reads
+    /// passwords.
+    #[error(
+        "the adapter claims the passwords role, and its manifest does not ask for the \
+         passwords permission, without which knobas lets no adapter read a password"
+    )]
+    PasswordsUnasked,
     /// The descriptor breaks one of the static [`Rule`]s (#2658).
     #[error("the adapter's descriptor breaks {0}")]
     Rule(Broken),
@@ -422,14 +425,15 @@ pub fn check(manifest: Manifest, artifact: Vec<u8>) -> Result<Checked, Refusal> 
 
 /// The descriptor's half of the static checks: it names the manifest's
 /// kind and version, every host template names a key its `config_schema`
-/// declares (or `base_url`), its role claims hold, it claims no Passwords
-/// role, and it keeps every static [`Rule`] (#2658).
+/// declares (or `base_url`), its role claims hold, it claims the passwords
+/// role only under the passwords permission, and it keeps every static
+/// [`Rule`] (#2658).
 ///
 /// # Errors
 ///
 /// [`Refusal::Disagrees`], [`Refusal::Manifest`],
 /// [`Refusal::UndeclaredTemplate`], [`Refusal::Role`],
-/// [`Refusal::NoPasswordAdapters`] or [`Refusal::Rule`].
+/// [`Refusal::PasswordsUnasked`] or [`Refusal::Rule`].
 pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> Result<(), Refusal> {
     let disagrees = |field, manifest: &str, descriptor: &str| Refusal::Disagrees {
         field,
@@ -461,26 +465,37 @@ pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> R
         }
     }
     knobas_source::role::check(descriptor)?;
-    check_no_passwords(descriptor)?;
+    check_passwords_permission(manifest, descriptor)?;
     match broken_rules(descriptor).into_iter().next() {
         Some(broken) => Err(Refusal::Rule(broken)),
         None => Ok(()),
     }
 }
 
-/// A component may not claim the Passwords role (ADR-0056): its required
-/// read has no export, so the host could not call it.
+/// A component may claim the passwords role (ADR-0056) only when its
+/// manifest asks for the `passwords` permission, required or optional
+/// (ADR-0065 *The two permissions*, #2668): the install dialog then says, in
+/// plain words, that it reads passwords. Whether the reader holds it is the
+/// confirm's to say; a source of an adapter that does not fills nothing of
+/// the role, which the host enforces.
 ///
 /// # Errors
 ///
-/// [`Refusal::NoPasswordAdapters`].
-pub fn check_no_passwords(descriptor: &SourceDescriptor) -> Result<(), Refusal> {
+/// [`Refusal::PasswordsUnasked`].
+pub fn check_passwords_permission(
+    manifest: &Manifest,
+    descriptor: &SourceDescriptor,
+) -> Result<(), Refusal> {
     let claims = descriptor
         .roles
         .iter()
         .any(|claim| claim.role == knobas_source::role::PASSWORDS);
-    if claims || descriptor.passwords.is_some() {
-        return Err(Refusal::NoPasswordAdapters);
+    let asks = manifest
+        .permissions
+        .iter()
+        .any(|ask| ask.id == crate::permission::Permission::Passwords);
+    if (claims || descriptor.passwords.is_some()) && !asks {
+        return Err(Refusal::PasswordsUnasked);
     }
     Ok(())
 }
@@ -597,29 +612,54 @@ mod password_tests {
         ));
     }
 
-    /// ADR-0056: a component that claims the Passwords role, or says what it
-    /// offers as one, is refused at install by this sentence.
+    fn manifest(permissions: &str) -> Manifest {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "1.8.0",
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}},
+                "permissions": {permissions}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap()
+    }
+
+    /// ADR-0056 as ADR-0065 amends it (#2668): a component that claims the
+    /// passwords role, or says what it offers as one, installs only from a
+    /// manifest that asks for the `passwords` permission, required or not; one
+    /// that asks for another, or none, is refused by this sentence.
     #[test]
-    fn a_component_that_claims_passwords_is_refused() {
-        assert!(check_no_passwords(&descriptor(serde_json::json!({}))).is_ok());
+    fn a_passwords_claim_installs_only_under_the_passwords_permission() {
+        let plain = descriptor(serde_json::json!({}));
+        assert!(check_passwords_permission(&manifest("[]"), &plain).is_ok());
         let claimed = descriptor(serde_json::json!({
             "roles": [{"role": "passwords", "reads": ["read_secret"]}]
         }));
-        let refused = check_no_passwords(&claimed).unwrap_err();
-        assert!(matches!(refused, Refusal::NoPasswordAdapters));
-        assert_eq!(
-            refused.to_string(),
-            "This knobas hosts no external password adapters."
-        );
         let offers = descriptor(serde_json::json!({
             "passwords": {"one_time_codes": true, "expiry": false, "usage_comments": false,
                           "audit_log": false, "history": null, "attachments": false,
                           "access_requests": false}
         }));
-        assert!(matches!(
-            check_no_passwords(&offers),
-            Err(Refusal::NoPasswordAdapters)
-        ));
+        let credential =
+            manifest(r#"[{"id": "credential", "required": true, "without": "No sign-in."}]"#);
+        for unasked in [manifest("[]"), credential] {
+            for d in [&claimed, &offers] {
+                let refused = check_passwords_permission(&unasked, d).unwrap_err();
+                assert!(matches!(refused, Refusal::PasswordsUnasked), "{refused:?}");
+                assert_eq!(
+                    refused.to_string(),
+                    "the adapter claims the passwords role, and its manifest does not ask for \
+                     the passwords permission, without which knobas lets no adapter read a \
+                     password"
+                );
+            }
+        }
+        for required in ["true", "false"] {
+            let asked = manifest(&format!(
+                r#"[{{"id": "passwords", "required": {required}, "without": "No secret shows."}}]"#
+            ));
+            assert!(check_passwords_permission(&asked, &claimed).is_ok());
+            assert!(check_passwords_permission(&asked, &offers).is_ok());
+        }
     }
 }
 

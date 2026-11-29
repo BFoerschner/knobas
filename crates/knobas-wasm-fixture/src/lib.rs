@@ -151,6 +151,13 @@
 //! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
 //!   reads a survey's view from the listener unless a follow-up kept it, and
 //!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
+//! * **The vault** (#2668, [`family::passwords`]): the 1.8.0 build fills the
+//!   passwords role once a test patches [`family::passwords::VAULT`] in its
+//!   bytes to `passwords-role:yes`: two folders and two entries follow the
+//!   rest, and a secret is read live, with a base URL as one
+//!   `GET <base_url>/vault/<key>/<which>`. The gate's code key goes through
+//!   the sink beside its entry, and `set_password` and `edit_entry` are `PUT`s
+//!   under `<base_url>/vault/` (#2669).
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
@@ -554,6 +561,9 @@ impl Fixture {
         )))]
         if self.code {
             items.extend(code::items(&self.id));
+        }
+        if family::passwords::is_vault() {
+            items.extend(family::passwords::items(&self.id));
         }
         items
     }
@@ -1049,9 +1059,28 @@ impl Adapter for Fixture {
                 }
             }
             sink.walked(done, Some(of), "items");
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            let key = family::passwords::key_beside(self, &item).map(|k| (item.entity.clone(), k));
             match sink.item(item).map_err(refused) {
                 Err(_) if swallow => {}
                 answer => answer?,
+            }
+            // Beside its entry, never in its payload (#2669).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            if let Some((entity, key)) = key {
+                sink.otp_key(&entity, &key);
             }
         }
         sink.walked(of, Some(of), "items");
@@ -1380,6 +1409,34 @@ impl Adapter for Fixture {
         feature = "v1_6",
         feature = "v1_7"
     )))]
+    fn read_secret(
+        &self,
+        ask: &knobas_adapter_sdk::spi::passwords::SecretAsk,
+    ) -> Result<knobas_adapter_sdk::spi::passwords::SecretAnswer, SourceError> {
+        family::passwords::read_secret(self, ask)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn passwords_write(
+        &self,
+        write: knobas_adapter_sdk::spi::passwords::Write,
+    ) -> Result<knobas_adapter_sdk::spi::passwords::Written, SourceError> {
+        family::passwords::passwords_write(self, write)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
     fn file_bytes(
         &self,
         entity: &str,
@@ -1495,11 +1552,17 @@ impl Adapter for Fixture {
         if key == builds::OLDER_RUN {
             return Ok(RefreshAnswer::Item(self.run(builds::OLDER_RUN, "41")));
         }
-        Ok(self
+        // A vault's kinds are not refreshed (`passwords::kind_infos`).
+        match self
             .corpus()
             .into_iter()
             .find(|item| item.entity.to_string() == entity)
-            .map_or(RefreshAnswer::Gone, RefreshAnswer::Item))
+        {
+            Some(item) if knobas_adapter_sdk::spi::passwords::is_password_kind(&item.kind) => {
+                Ok(RefreshAnswer::NotOffered)
+            }
+            found => Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item)),
+        }
     }
 
     /// The notes a view left under `"behind"` (#2666).

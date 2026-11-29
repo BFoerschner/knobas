@@ -168,6 +168,7 @@ function ports(over: Partial<SettingsPorts> = {}): SettingsPorts {
     checkAdapterUpdates: vi.fn(() => Promise.resolve([])),
     previewUpdateAdapter: vi.fn(() => Promise.reject(new Error("not in this test"))),
     updateAdapter: vi.fn(() => Promise.reject(new Error("not in this test"))),
+    switchAdapterPermission: vi.fn(() => Promise.reject(new Error("not in this test"))),
     uninstallAdapter: vi.fn(() => Promise.resolve()),
     listen: vi.fn(() => Promise.resolve(() => {})),
     ticketViews: vi.fn(() => Promise.resolve(JIRA_VIEWS.map((row) => ({ ...row })))),
@@ -909,16 +910,49 @@ test("Add a source shows each permission an adapter asks for beside its hosts, a
   expect(terms.slice(3, 5)).toEqual(["Hosts", "Permissions"]);
   expect([...confirmDialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
     "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
-    "It fills the passwords role. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
+    "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d",
   ]);
-  // A required one is a statement: nothing to switch.
-  expect(confirmDialog().querySelectorAll('.tf-facts input[type="checkbox"]')).toHaveLength(0);
   expect(confirmDialog().querySelector(".tf-ext-perm-note")?.textContent).toBe(
     "The quoted sentences are the author's. knobas enforces only a denial: what the adapter does not hold, it cannot use.",
   );
   confirmButton("Install").click();
   await settle();
-  expect(p.installAdapter).toHaveBeenCalledWith("/releases/knobas-adapter.json", "c".repeat(64));
+  expect(p.installAdapter).toHaveBeenCalledWith("/releases/knobas-adapter.json", "c".repeat(64), []);
+});
+
+test("an optional permission has a switch at install and a required one none; switched off, the install goes without it (#2660)", async () => {
+  const p = ports({
+    previewInstallAdapter: vi.fn(() =>
+      Promise.resolve({
+        ...previewAnswer(),
+        permissions: [
+          { id: "credential", required: true, without: "Signing in behind SSO fails." },
+          { id: "passwords", required: false, without: "No secret reads." },
+        ],
+      }),
+    ),
+    installAdapter: vi.fn(() => Promise.resolve(installAnswer())),
+  });
+  await open([], p);
+  button("Add a source…").click();
+  await settle();
+  type("#tf-add-manifest", "/releases/knobas-adapter.json");
+  dialogButton("Install…").click();
+  await settle();
+
+  const [required, optional] = [...confirmDialog().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
+  expect(required!.querySelector('[role="switch"]')).toBeNull();
+  const toggle = optional!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+  expect(toggle.getAttribute("aria-label")).toBe("Let it read passwords from the hosts it names");
+  // Given unless the reader switches it off.
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(optional!.textContent).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d");
+  toggle.click();
+  flushSync();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  confirmButton("Install").click();
+  await settle();
+  expect(p.installAdapter).toHaveBeenCalledExactlyOnceWith("/releases/knobas-adapter.json", "c".repeat(64), ["passwords"]);
 });
 
 test("Cancel on Install <name>? installs nothing and offers nothing new (#2031)", async () => {
@@ -956,7 +990,7 @@ test("Add a source installs an adapter from a manifest, and it joins the radios 
   await settle();
 
   // Held to the artifact the preview showed (#2031).
-  expect(p.installAdapter).toHaveBeenCalledWith("/releases/knobas-adapter.json", "c".repeat(64));
+  expect(p.installAdapter).toHaveBeenCalledWith("/releases/knobas-adapter.json", "c".repeat(64), []);
   expect(target.querySelectorAll('.tf-dialog[role="dialog"]')).toHaveLength(1);
   expect(dialog().querySelector('[role="status"]#tf-add-manifest-note')?.textContent?.trim()).toBe(
     "Installed Harbour surveys 0.1.0. It may reach this source's address, api.example.com and the host in its mirror setting, and no other host.",
@@ -1736,6 +1770,7 @@ function adapterRow(over: Partial<AdapterStatus> = {}): AdapterStatus {
     sources: [],
     refused: null,
     fails: [],
+    permissions: [],
     update: null,
     ...over,
   };
@@ -1793,7 +1828,7 @@ test("an update available is said, and nothing updates until Update is pressed (
   await settle();
   // The same hosts, roles and limits: nothing to ask, and the switch is held to what was checked (#2031).
   expect(target.querySelector('.tf-dialog[role="dialog"]')).toBeNull();
-  expect(p.updateAdapter).toHaveBeenCalledWith("wasm-fixture", "8".repeat(64));
+  expect(p.updateAdapter).toHaveBeenCalledWith("wasm-fixture", "8".repeat(64), []);
   expect(adaptersSection().textContent).toContain("Harbour surveys 0.2.0");
   expect(adaptersSection().textContent).not.toContain("Update available");
 });
@@ -1836,7 +1871,7 @@ test("an update that may reach more hosts or claims more roles says what changed
   await settle();
   dialogButton("Update").click();
   await settle();
-  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64));
+  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64), []);
   expect(adaptersSection().textContent).toContain("Harbour surveys 0.2.0");
 });
 
@@ -1862,7 +1897,87 @@ test("an update that asks for a permission the adapter did not have shows it and
   ]);
   dialogButton("Update").click();
   await settle();
-  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64));
+  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64), []);
+});
+
+test("an update asks only about a permission that is new, and keeps the reader's earlier choice (#2660)", async () => {
+  const passwords = { id: "passwords", required: false, without: "No secret reads." };
+  const credential = { id: "credential", required: false, without: "Signing in behind SSO fails." };
+  const p = ports({
+    listInstalledAdapters: vi.fn(() =>
+      Promise.resolve([
+        adapterRow({
+          update: { state: "available", tag: "v0.2.0", adapter_version: "0.2.0" },
+          permissions: [{ ...passwords, held: false }],
+        }),
+      ]),
+    ),
+    previewUpdateAdapter: vi.fn(() =>
+      Promise.resolve({ ...updatePreview({ permissions: [passwords, credential] }), installed: { ...updatePreview().installed, permissions: [passwords] } }),
+    ),
+    updateAdapter: vi.fn(() => Promise.resolve(adapterRow({ tag: "v0.2.0", adapter_version: "0.2.0" }))),
+  });
+  await open([], p);
+  button("Update").click();
+  await settle();
+
+  const [kept, asked] = [...dialog().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
+  expect(kept!.querySelector('[role="switch"]')).toBeNull();
+  expect(kept!.textContent).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, not held. Without it: \u201cNo secret reads.\u201d");
+  const toggle = asked!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  toggle.click();
+  flushSync();
+  dialogButton("Update").click();
+  await settle();
+  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64), ["credential"]);
+});
+
+test("Installed adapters lists what each adapter holds, and an optional permission switches there (#2661)", async () => {
+  const credential = { id: "credential", required: true, without: "Signing in behind SSO fails." };
+  const passwords = { id: "passwords", required: false, without: "No secret reads." };
+  const p = ports({
+    listInstalledAdapters: vi.fn(() =>
+      Promise.resolve([adapterRow({ permissions: [{ ...credential, held: true }, { ...passwords, held: true }] })]),
+    ),
+    switchAdapterPermission: vi.fn(() =>
+      Promise.resolve(adapterRow({ permissions: [{ ...credential, held: true }, { ...passwords, held: false }] })),
+    ),
+  });
+  await open([], p);
+
+  const lines = () => [...adaptersSection().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
+  expect(lines().map((li) => li.textContent)).toEqual([
+    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+    "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, held. Without it: \u201cNo secret reads.\u201d",
+  ]);
+  // A required permission is listed without a switch.
+  expect(lines()[0]!.querySelector('[role="switch"]')).toBeNull();
+  const toggle = lines()[1]!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+  expect(toggle.getAttribute("aria-label")).toBe("Let Harbour surveys read passwords from the hosts it names");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+  toggle.click();
+  await settle();
+  expect(p.switchAdapterPermission).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "passwords", false);
+  expect(lines()[1]!.textContent).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, not held. Without it: \u201cNo secret reads.\u201d");
+  expect(lines()[1]!.querySelector('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
+});
+
+test("a switch the backend refuses says why and leaves the row as it was (#2661)", async () => {
+  const passwords = { id: "passwords", required: false, without: "No secret reads." };
+  const p = ports({
+    listInstalledAdapters: vi.fn(() => Promise.resolve([adapterRow({ permissions: [{ ...passwords, held: true }] })])),
+    switchAdapterPermission: vi.fn(() =>
+      Promise.reject({ code: "invalid", message: 'the adapter does not ask for the permission "passwords"', source_id: null }),
+    ),
+  });
+  await open([], p);
+  adaptersSection().querySelector<HTMLButtonElement>('.tf-ext-perms button[role="switch"]')!.click();
+  await settle();
+  expect(adaptersSection().querySelector('.tf-ext-perms button[role="switch"]')!.getAttribute("aria-checked")).toBe("true");
+  expect(toasts.items.at(-1)?.tone).toBe("err");
+  expect(toasts.items.at(-1)?.text).toBe('Could not change what Harbour surveys holds: the adapter does not ask for the permission "passwords"');
 });
 
 test("a refused update says why and that the installed version stays (#1209)", async () => {

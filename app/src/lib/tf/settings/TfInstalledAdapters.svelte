@@ -13,6 +13,17 @@
   they are the same it switches at once. Either way the switch is held to
   the release that was checked: its artifact, hosts and limits.
 
+  A release that newly asks for an optional permission has its switch in
+  that dialog, on until switched off; a permission the installed release
+  asked for keeps the reader's choice and is said, not asked again (#2660).
+
+  Each row lists the permissions the adapter asks for, in knobas' words with
+  the author's sentence, and whether it holds each (#2661). An optional one
+  has a switch: a press stores the choice and the backend builds the
+  adapter's sources again, so the component sees it on its next call. A
+  required one has none. The switch flipping is the press's answer; a
+  refusal is a toast and the row stays.
+
   An adapter refused at load or restore says why on its row (a restore whose
   release changed hash is one), and can still be uninstalled.
 
@@ -29,10 +40,10 @@
 -->
 <script lang="ts">
   import { ipcErrorMessage } from "../../ipc";
-  import type { AdapterStatus, UpdatePreview } from "../../ipc/sources";
+  import type { AdapterStatus, HeldPermission, UpdatePreview } from "../../ipc/sources";
   import { push } from "../../shell/toasts.svelte";
   import type { Layers } from "../layers.svelte";
-  import { updateChanges } from "./adapter-preview";
+  import { permissionLine, permissionSwitchName, updateChanges } from "./adapter-preview";
   import TfAdapterFacts from "./TfAdapterFacts.svelte";
   import TfDialog from "./TfDialog.svelte";
   import type { SettingsPorts } from "./ports";
@@ -46,7 +57,12 @@
   }: {
     ports: Pick<
       SettingsPorts,
-      "listInstalledAdapters" | "checkAdapterUpdates" | "previewUpdateAdapter" | "updateAdapter" | "uninstallAdapter"
+      | "listInstalledAdapters"
+      | "checkAdapterUpdates"
+      | "previewUpdateAdapter"
+      | "updateAdapter"
+      | "switchAdapterPermission"
+      | "uninstallAdapter"
     >;
     layers: Layers;
     /** Moves when an install may have added a row (*Add a source* closed). */
@@ -62,6 +78,10 @@
   let updating = $state<string | null>(null);
   /** The update whose changes *Update <name> to <release>?* shows, and what changed. */
   let confirming = $state<{ row: AdapterStatus; preview: UpdatePreview; changes: string[] } | null>(null);
+  /** The newly asked optional permissions the update dialog's switches turned off (#2660). */
+  let declined = $state<string[]>([]);
+  /** Whether a permission switch is being stored (#2661): one at a time. */
+  let switching = $state(false);
   /** The adapter whose *Uninstall…* is open, and each source's answer: purge or not. */
   let uninstalling = $state<AdapterStatus | null>(null);
   let purge = $state<Record<string, boolean>>({});
@@ -135,6 +155,7 @@
       updating = null;
     }
     const changes = updateChanges(preview.installed, preview.release);
+    declined = [];
     if (changes.length > 0) confirming = { row, preview, changes };
     else await switchTo(row, preview);
   }
@@ -143,7 +164,7 @@
   async function switchTo(row: AdapterStatus, preview: UpdatePreview) {
     updating = row.adapter_kind;
     try {
-      const next = await ports.updateAdapter(row.adapter_kind, preview.release.confirm_sha256);
+      const next = await ports.updateAdapter(row.adapter_kind, preview.release.confirm_sha256, declined);
       rows = rows.map((r) => (r.adapter_kind === next.adapter_kind ? next : r));
       onchanged();
       push({ text: `Updated ${next.name} to ${release(next)}` });
@@ -159,6 +180,20 @@
     if (asked === null) return;
     confirming = null;
     void switchTo(asked.row, asked.preview);
+  }
+
+  /** An optional permission's switch: stored, and the row as the backend answers it. */
+  async function flip(row: AdapterStatus, permission: HeldPermission) {
+    if (switching) return;
+    switching = true;
+    try {
+      const next = await ports.switchAdapterPermission(row.adapter_kind, permission.id, !permission.held);
+      rows = rows.map((r) => (r.adapter_kind === next.adapter_kind ? next : r));
+    } catch (cause) {
+      push({ text: `Could not change what ${row.name} holds: ${ipcErrorMessage(cause)}`, tone: "err" });
+    } finally {
+      switching = false;
+    }
   }
 
   function askUninstall(row: AdapterStatus) {
@@ -209,6 +244,27 @@
               <!-- Text: the check's own sentence, naming the rule and the declaration (#2658). -->
               <span class="tf-stg-si tf-stg-warnt tf-ext-fails">Breaks {fail}</span>
             {/each}
+            {#if row.permissions.length > 0}
+              <!-- Text: each `without` is a sentence the adapter's author wrote. -->
+              <ul class="tf-ext-perms tf-ext-held" class:tf-ext-sws={row.permissions.some((permission) => !permission.required)}>
+                {#each row.permissions as permission (permission.id)}
+                  {#if permission.required}
+                    <li>{permissionLine(permission)}</li>
+                  {:else}
+                    <li class="tf-ext-perm-sw">
+                      <button
+                        class="tf-stg-sw"
+                        role="switch"
+                        aria-checked={permission.held}
+                        aria-label={permissionSwitchName(permission.id, row.name)}
+                        aria-disabled={switching}
+                        onclick={() => void flip(row, permission)}><i></i></button
+                      ><span>{permissionLine(permission, permission.held)}</span>
+                    </li>
+                  {/if}
+                {/each}
+              </ul>
+            {/if}
           </span>
           <span class="tf-trail">
             {#if row.update?.state === "available" && row.refused === null}
@@ -263,7 +319,7 @@
       <ul class="tf-ext-changes">
         {#each asked.changes as line (line)}<li>{line}</li>{/each}
       </ul>
-      <TfAdapterFacts preview={next} />
+      <TfAdapterFacts preview={next} kept={asked.row.permissions} bind:declined />
       <p class="tf-dlg-note">{asked.row.name} stays on {asked.row.tag ?? asked.row.adapter_version} until you press Update.</p>
     {/snippet}
     {#snippet footer()}

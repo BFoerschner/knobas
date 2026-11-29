@@ -61,7 +61,7 @@ pub(crate) fn manifest_for(artifact: &[u8]) -> serde_json::Value {
 
 /// A release directory holding `artifact` as `fixture.wasm` and `manifest`
 /// as `knobas-adapter.json`; answers the directory and the manifest's path.
-fn release(artifact: &[u8], manifest: &str) -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn release(artifact: &[u8], manifest: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("fixture.wasm"), artifact).unwrap();
     let path = dir.path().join(manifest::FILE_NAME);
@@ -990,6 +990,7 @@ async fn an_install_of_another_artifact_than_the_one_confirmed_is_refused() {
         &knobas_app::sources::remote::Endpoints::default(),
         path.to_str().unwrap(),
         Some(&shown),
+        &[],
     )
     .await
     else {
@@ -1013,6 +1014,7 @@ async fn an_install_of_another_artifact_than_the_one_confirmed_is_refused() {
         &knobas_app::sources::remote::Endpoints::default(),
         path.to_str().unwrap(),
         Some(&confirmed),
+        &[],
     )
     .await
     .expect("the confirmed artifact installs");
@@ -1048,6 +1050,7 @@ async fn an_install_whose_manifest_widened_after_the_preview_is_refused() {
             &knobas_app::sources::remote::Endpoints::default(),
             path.to_str().unwrap(),
             Some(&shown.confirm_sha256),
+            &[],
         )
         .await
         else {
