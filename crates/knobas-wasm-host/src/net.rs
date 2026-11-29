@@ -445,6 +445,19 @@ impl Counted {
     }
 }
 
+/// Whether an address with no scheme names a host of its own: it starts,
+/// past the leading spaces and controls a URL parser skips and with the tabs
+/// and line breaks it drops, with two slashes of either direction, which a
+/// join to the instance's address reads as a new host.
+fn names_a_host(address: &str) -> bool {
+    let mut lead = address
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .skip_while(|c| *c <= ' ');
+    lead.next().is_some_and(|c| matches!(c, '/' | '\\'))
+        && lead.next().is_some_and(|c| matches!(c, '/' | '\\'))
+}
+
 /// Where a request may go, decided before it leaves.
 enum Verdict {
     Refused(String),
@@ -458,6 +471,34 @@ enum Verdict {
 }
 
 impl Policy {
+    /// Why the host will not hand the component `address`, an address a
+    /// source emitted for an attachment's bytes (#2673), or `None` where it
+    /// may: an `http(s)` address on a host the allowlist allows, or one with
+    /// no scheme, an id the component resolves against its own instance (a
+    /// password entry's attachment id). An address of any other scheme, or
+    /// with an account in it, is refused too, and so is one with no scheme
+    /// that names a host of its own (`//elsewhere.example/x`, or its
+    /// backslash spellings), which joined to the instance's address would
+    /// leave it. The component's requests stay under the allowlist whatever
+    /// this says; this keeps a foreign address from reaching the component
+    /// at all.
+    pub(crate) fn refuses_address(&self, address: &str) -> Option<String> {
+        if matches!(
+            url::Url::parse(address),
+            Err(url::ParseError::RelativeUrlWithoutBase)
+        ) && !names_a_host(address)
+        {
+            return None;
+        }
+        match Target::origin_of(address) {
+            Some(target) if self.allowlist.allows(&target) => None,
+            _ => Some(format!(
+                "the attachment address {address} is not on a host the adapter's manifest \
+                 declares, so knobas does not ask for it"
+            )),
+        }
+    }
+
     fn judge(&self, uri: &http::Uri) -> Verdict {
         let scheme = uri.scheme_str().unwrap_or_default();
         let authority = uri.authority().map_or("", http::uri::Authority::as_str);
@@ -1090,6 +1131,30 @@ pub fn fake_proxy(name: &str, proxy: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An address with no scheme is an id, unless it names a host of its
+    /// own, in any spelling a join to the instance's address reads as one
+    /// (#2673).
+    #[test]
+    fn an_id_that_names_a_host_of_its_own_is_no_id() {
+        for id in [
+            "gate-manual",
+            "attachments/BERTH-1/crane-4.png",
+            "/files/1",
+            "a//b",
+        ] {
+            assert!(!names_a_host(id), "{id}");
+        }
+        for address in [
+            "//elsewhere.example/x",
+            "\\\\elsewhere.example\\x",
+            "/\\elsewhere.example/x",
+            " //elsewhere.example/x",
+            "/\t/elsewhere.example/x",
+        ] {
+            assert!(names_a_host(address), "{address:?}");
+        }
+    }
 
     /// A body whose frames arrive when the test sends them.
     struct Gated(tokio::sync::mpsc::Receiver<Bytes>);

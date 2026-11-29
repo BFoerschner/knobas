@@ -60,7 +60,12 @@ use std::collections::BTreeMap;
 /// A cursor from a future knobas is not decoded and not guessed at: it falls
 /// through to [`Position::of`]'s unreadable arm, which costs one full emission
 /// and nothing else.
-const VERSION: u8 = 1;
+///
+/// Moved with the payload: a payload gaining a field is a new version, so the
+/// first run after an upgrade emits every monitor and the mirror holds the
+/// field for all of them, not only for the ones that changed. Version 2 is
+/// the monitor's `address` (#2686).
+const VERSION: u8 = 2;
 
 /// What the last run saw, per monitor.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -260,7 +265,7 @@ mod tests {
         assert_eq!(Position::parse(""), None);
         assert_eq!(Position::parse("2026-09-06T12:00:00Z"), None);
         assert_eq!(
-            Position::parse(&json!({ "version": 2, "monitors": {} }).to_string()),
+            Position::parse(&json!({ "version": 3, "monitors": {} }).to_string()),
             None,
             "a cursor from a later version is not guessed at"
         );

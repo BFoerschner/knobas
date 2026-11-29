@@ -478,6 +478,19 @@ pub enum ClaimError {
          a request would be offered with no write to send it"
     )]
     AccessWithoutRequest,
+    #[error(
+        "descriptor.passwords says one-time codes are {said}, and its otp_formats {formats}: \
+         a source that offers codes says where it finds their keys, and only such a source"
+    )]
+    OtpFormatsMismatch {
+        said: &'static str,
+        formats: &'static str,
+    },
+    #[error(
+        "descriptor.passwords.otp_formats declares {id:?} twice, or as the word for a key \
+         knobas could not read: each format id names one place, once"
+    )]
+    OtpFormatBadId { id: String },
 }
 
 /// The code-host read a descriptor answers with
@@ -602,6 +615,37 @@ fn check_passwords(d: &SourceDescriptor) -> Result<(), ClaimError> {
     }
     if offers.access_requests && !offers.writes(WriteKind::RequestAccess) {
         return Err(ClaimError::AccessWithoutRequest);
+    }
+    check_otp_formats(offers)
+}
+
+/// `one_time_codes` and `otp_formats` are one fact (#2670): Settings lists
+/// where a source finds its code keys from what it declares, so a source
+/// that offers codes declares at least one place, and one that offers none
+/// declares none. Each id once, and none [`OTP_UNREADABLE`](crate::passwords::OTP_UNREADABLE).
+fn check_otp_formats(offers: &crate::passwords::Offers) -> Result<(), ClaimError> {
+    match (offers.one_time_codes, offers.otp_formats.is_empty()) {
+        (true, true) => {
+            return Err(ClaimError::OtpFormatsMismatch {
+                said: "offered",
+                formats: "declares none",
+            });
+        }
+        (false, false) => {
+            return Err(ClaimError::OtpFormatsMismatch {
+                said: "not offered",
+                formats: "declares some",
+            });
+        }
+        _ => {}
+    }
+    let mut seen = std::collections::HashSet::new();
+    for format in &offers.otp_formats {
+        if format.id == crate::passwords::OTP_UNREADABLE || !seen.insert(format.id.as_str()) {
+            return Err(ClaimError::OtpFormatBadId {
+                id: format.id.clone(),
+            });
+        }
     }
     Ok(())
 }
@@ -820,11 +864,67 @@ mod tests {
         }
     }
 
+    /// One place a vault keeps a code's key, for a test's offers.
+    fn otp_format(id: &str) -> crate::passwords::OtpFormat {
+        crate::passwords::OtpFormat {
+            id: id.into(),
+            keeper: "The vault's own".into(),
+            field: "totp".into(),
+            form: "The key in Base32".into(),
+        }
+    }
+
+    /// Settings' table lists the formats a source declares (#2670), so one
+    /// that offers codes declares where it finds their keys, and one that
+    /// offers none declares no place; each id once, and none the word for a
+    /// key knobas could not read.
+    #[test]
+    fn one_time_codes_and_their_key_formats_are_one_fact() {
+        use crate::passwords::Offers;
+        let vault = |one_time_codes: bool, formats: &[&str]| {
+            password_source(
+                &["read_secret"],
+                Some(Offers {
+                    one_time_codes,
+                    otp_formats: formats.iter().map(|id| otp_format(id)).collect(),
+                    ..Offers::default()
+                }),
+            )
+        };
+        assert_eq!(check(&vault(true, &["vault", "otpauth"])), Ok(()));
+        assert_eq!(check(&vault(false, &[])), Ok(()));
+        assert_eq!(
+            check(&vault(true, &[])),
+            Err(ClaimError::OtpFormatsMismatch {
+                said: "offered",
+                formats: "declares none"
+            })
+        );
+        assert_eq!(
+            check(&vault(false, &["vault"])),
+            Err(ClaimError::OtpFormatsMismatch {
+                said: "not offered",
+                formats: "declares some"
+            })
+        );
+        assert_eq!(
+            check(&vault(true, &["vault", "vault"])),
+            Err(ClaimError::OtpFormatBadId { id: "vault".into() })
+        );
+        assert_eq!(
+            check(&vault(true, &["unreadable"])),
+            Err(ClaimError::OtpFormatBadId {
+                id: "unreadable".into()
+            })
+        );
+    }
+
     #[test]
     fn a_password_claim_needs_read_secret_and_its_offers() {
         use crate::passwords::{HistoryKind, Offers, WriteKind};
         let offers = Offers {
             one_time_codes: true,
+            otp_formats: vec![otp_format("vault")],
             ..Offers::default()
         };
         assert_eq!(

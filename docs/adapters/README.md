@@ -35,6 +35,7 @@ Two reference pages hold the exact shapes:
 | A Rust SDK: bindings, the SPI types, one trait to implement, the export macro | `crates/knobas-adapter-sdk` |
 | An HTTP client that reads answers as the built-in adapters' client does: redirects, a body cap, page walks, several requests at once (SDK 1.8.0) | `knobas_adapter_sdk::http`, [http.md](http.md#the-sdks-client) |
 | The shared HTML reader, for docs sources | `knobas_adapter_sdk::html` |
+| An HTML to Markdown converter, for a source that stores its prose as HTML (SDK 1.8.0) | `knobas_adapter_sdk::markdown`, [reference/descriptor.md](reference/descriptor.md#prose-stored-as-html) |
 | The checks: install's static checks, the contract battery, the role data check, the docs contract | `knobas-wasm-host`, `knobas-source` |
 | A reference component the host is tested with | `crates/knobas-wasm-fixture` |
 

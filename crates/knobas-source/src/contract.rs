@@ -689,8 +689,9 @@ where
     }
     // 17. Passwords (ADR-0056): the records are the role's and nothing else,
     //     no code key reached an item, a secret read answers for an entry and
-    //     only for one, and a write the source does not perform is refused
-    //     before anything is sent.
+    //     only for one, a write the source does not perform is refused
+    //     before anything is sent, and a code key's format is one the
+    //     descriptor declares.
     check_passwords(&*s, &d, &sink.0, &otp_keys).await;
     // The declared kind ids, which clauses 18, 21 to 23 and 26 check names
     // against.
@@ -1155,6 +1156,27 @@ pub async fn check_passwords(
             "clause 17 rule 3: a code key was handed over for {entity}, which the sync emitted \
              no entry for"
         );
+    }
+
+    // Rule 9 (#2670): an entry's code key was found in a format the
+    // descriptor declares, the one Settings' table lists it under, or it is
+    // a key knobas could not read.
+    for (item, record) in &entries {
+        if let Some(otp) = &record.otp {
+            assert!(
+                otp.format == OTP_UNREADABLE
+                    || offers.otp_formats.iter().any(|f| f.id == otp.format),
+                "clause 17 rule 9: {}'s record says its code key is in format {:?}, which \
+                 descriptor.passwords.otp_formats does not declare ({:?})",
+                item.entity,
+                otp.format,
+                offers
+                    .otp_formats
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     // Rule 4: an entry is found by its open text and nothing else: the body
@@ -2157,7 +2179,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             .iter()
             .find(|p| p.kind == item.kind)
             .unwrap_or(&nothing);
-        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 41] = [
+        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 43] = [
             (field::STATUS_NAME, &paths.status_name, Wanted::Text),
             (field::PRIORITY, &paths.priority, Wanted::Text),
             (field::ASSIGNEE, &paths.assignee, Wanted::Text),
@@ -2199,6 +2221,8 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::SUB_QUERY, &paths.sub_query, Wanted::Text),
             (field::SPRINT, &paths.sprint, Wanted::Object),
             (field::EDITOR_NAME, &paths.editor_name, Wanted::Text),
+            (field::ADDRESS, &paths.address, Wanted::Text),
+            (field::STATUS_TEXT, &paths.status_text, Wanted::Text),
         ];
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
@@ -2441,6 +2465,53 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                 for entry in entries {
                     for path in paths_in {
                         weigh(seen, slot, entry, path, wanted, "in a comment of");
+                    }
+                }
+            }
+        }
+        // The recorded links (#2685): `at` leads to an array of objects or
+        // to nothing, and inside each entry the other end (`outward` and
+        // `inward` in one slot, since an entry carries one of the two), the
+        // relation and the label are weighed in slots of their own, so a
+        // resolving `at` excuses none of them. A ticket with no links
+        // carries an empty array, evidence for `at` alone.
+        for candidate in &paths.links {
+            let seen = evidence.entry((&item.kind, field::LINKS)).or_default();
+            let found = at(&item.payload, &candidate.at);
+            if let Some(value) = found {
+                assert!(
+                    value
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object)),
+                    "descriptor.payload_paths declares links of kind {:?} at {:?}, which does \
+                     not lead to an array of objects on this adapter's own item {} -- a link \
+                     list must be one, or nothing at all. Payload: {}",
+                    item.kind,
+                    candidate.at.segments(),
+                    item.entity,
+                    item.payload
+                );
+                seen.resolved = true;
+            }
+            seen.names_a_missing_key |= names_a_missing_key(&item.payload, &candidate.at);
+            let entries = found
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let targets: Vec<PayloadPath> = candidate
+                .outward
+                .iter()
+                .chain(&candidate.inward)
+                .cloned()
+                .collect();
+            for (slot, paths_in) in [
+                ("link targets", &targets),
+                ("link relations", &candidate.relation),
+                ("link labels", &candidate.label),
+            ] {
+                let seen = evidence.entry((&item.kind, slot)).or_default();
+                for entry in entries {
+                    for path in paths_in {
+                        weigh(seen, slot, entry, path, Wanted::Text, "in a link of");
                     }
                 }
             }
@@ -2956,6 +3027,12 @@ mod tests {
         CommentsThatAreNoList,
         /// A parent's key declared at a key the parent objects lack (#2684).
         ParentKeyAtAMissingKey,
+        /// Recorded links declared at a string (#2685).
+        LinksThatAreNoList,
+        /// A monitor's address declared at a key its records lack (#2686).
+        AddressAtAMissingKey,
+        /// A run's status text declared at an array (#2686).
+        StatusTextThatIsNoText,
         /// Declares what a run is doing now at a key its records do not
         /// have (`stage`), on records with no `started`: runs not in flight,
         /// so the absent key is the source saying nothing (#1004).
@@ -3544,6 +3621,21 @@ mod tests {
                                 at: PayloadPath::of(["key"]),
                                 ..Default::default()
                             }],
+                            ..good
+                        }],
+                        Behavior::LinksThatAreNoList => vec![KindPaths {
+                            links: vec![knobas_spi_types::payload::LinkPath {
+                                at: PayloadPath::of(["key"]),
+                                ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::AddressAtAMissingKey => vec![KindPaths {
+                            address: vec![PayloadPath::of(["adress"])],
+                            ..good
+                        }],
+                        Behavior::StatusTextThatIsNoText => vec![KindPaths {
+                            status_text: vec![PayloadPath::of(["labels"])],
                             ..good
                         }],
                         Behavior::ParentKeyAtAMissingKey => vec![KindPaths {
@@ -4727,6 +4819,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_a_link_list_that_is_no_array_of_objects() {
+        rejects(
+            Behavior::LinksThatAreNoList,
+            "declares links of kind \"ticket\" at [\"key\"], which does not lead to an \
+             array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_address_at_a_key_no_record_has() {
+        rejects(
+            Behavior::AddressAtAMissingKey,
+            "declares address of kind \"ticket\" at a path no item of that kind resolves",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_status_text_that_is_no_text() {
+        rejects(
+            Behavior::StatusTextThatIsNoText,
+            "declares status_text of kind \"ticket\" at [\"labels\"], which leads to an array",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn rejects_a_parent_key_no_parent_object_has() {
         rejects(
             Behavior::ParentKeyAtAMissingKey,
@@ -5449,6 +5569,9 @@ mod password_tests {
         UnclaimedAnswers,
         /// Rule 8: an undeclared write sent and answered.
         UndeclaredWriteSent,
+        /// Rule 9: a code key found in a format the descriptor does not
+        /// declare.
+        UndeclaredOtpFormat,
     }
 
     const KEY: &str = "JBSWY3DPEHPK3PXP";
@@ -5497,6 +5620,12 @@ mod password_tests {
                 passwords: claimed.then(|| Offers {
                     one_time_codes: true,
                     writes: vec![WriteKind::SetPassword],
+                    otp_formats: vec![passwords::OtpFormat {
+                        id: "keepass".into(),
+                        keeper: "KeePass 2.47+, built in".into(),
+                        field: "TimeOtp-Secret-Base32".into(),
+                        form: "The key in Base32".into(),
+                    }],
                     ..Offers::default()
                 }),
             }
@@ -5540,7 +5669,11 @@ mod password_tests {
                     },
                 ],
                 otp: Some(OtpInfo {
-                    format: "keepass".into(),
+                    format: if self.0 == Pw::UndeclaredOtpFormat {
+                        "tray_totp".into()
+                    } else {
+                        "keepass".into()
+                    },
                     digits: 6,
                     period: 30,
                     algorithm: OtpAlgorithm::Sha1,
@@ -5740,6 +5873,12 @@ mod password_tests {
     #[should_panic(expected = "clause 17 rule 7")]
     async fn rule_7_a_source_with_no_claim_that_answers_a_secret() {
         clause(Pw::UnclaimedAnswers).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "clause 17 rule 9")]
+    async fn rule_9_a_code_key_in_a_format_the_descriptor_does_not_declare() {
+        clause(Pw::UndeclaredOtpFormat).await;
     }
 
     #[tokio::test]

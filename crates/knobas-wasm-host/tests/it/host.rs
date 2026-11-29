@@ -258,6 +258,8 @@ fn the_fixture_claims_its_custom_role_and_ci_with_every_optional_read() {
             "artifact_preview",
             "download",
             "run_chain",
+            // 1.8.0 (#2673): the run's image artifact crosses as its bytes.
+            "artifact_bytes",
         ]
     );
 }

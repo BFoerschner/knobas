@@ -19,7 +19,9 @@
 use std::collections::BTreeMap;
 
 use data_encoding::{BASE32_NOPAD, BASE64, HEXLOWER_PERMISSIVE};
-use knobas_source::passwords::{OTP_UNREADABLE, OtpAlgorithm, OtpInfo, OtpKey, SecretText};
+use knobas_source::passwords::{
+    OTP_UNREADABLE, OtpAlgorithm, OtpFormat, OtpInfo, OtpKey, SecretText,
+};
 
 /// The built-in plugin's fields.
 const KEEPASS_FIELDS: &[&str] = &[
@@ -34,6 +36,42 @@ const KEEPASS_FIELDS: &[&str] = &[
 const TRAY_SEED: &str = "TOTP Seed";
 const TRAY_SETTINGS: &str = "TOTP Settings";
 const OTP_FIELD: &str = "otp";
+
+/// Where this adapter finds a code's key, in the order it looks (#2670):
+/// the server's own field first, then the four plugins' (the table above).
+/// The descriptor declares them, and Settings lists them from there; each
+/// id is what [`OtpInfo::format`] says of a key found in it.
+#[must_use]
+pub fn formats() -> Vec<OtpFormat> {
+    let format = |id: &str, keeper: &str, field: &str, form: &str| OtpFormat {
+        id: id.to_owned(),
+        keeper: keeper.to_owned(),
+        field: field.to_owned(),
+        form: form.to_owned(),
+    };
+    vec![
+        format(
+            "pleasant",
+            "The server's own",
+            "TOTPSecret",
+            "The key in Base32, on the entry",
+        ),
+        format(
+            "keepass",
+            "KeePass 2.47+, built in",
+            "TimeOtp-Secret-Base32",
+            "The key in Base32",
+        ),
+        format(
+            "tray_totp",
+            "KeeTrayTOTP",
+            "TOTP Seed, TOTP Settings",
+            "Key and settings in two fields",
+        ),
+        format("keeotp", "KeeOtp", "otp", "key=…&step=30&size=6"),
+        format("otpauth", "KeePassXC style", "otp", "An otpauth:// link"),
+    ]
+}
 
 /// Whether a field's name is one a code key lives in.
 #[must_use]

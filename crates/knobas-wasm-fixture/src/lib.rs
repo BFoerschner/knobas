@@ -65,6 +65,13 @@
 //!   after the last, `of` the items this run hands (`"items"`), so a sync
 //!   from a cursor that hands nothing still reports `0 of 0`. The 1.0.0
 //!   build reports nothing.
+//! * **The sink notes** (1.8.0, #2653, [`family::sink_notes`]):
+//!   **`"walk_whole": "<kind>"`** has a sync handed a cursor walk that kind
+//!   whole again before what lies past the cursor, and say
+//!   `sink.walked-whole` once the walk has ended; with `"deleted"` that is
+//!   the survey the engine retires. **`"left_out": ["<why>", ...]`** has
+//!   it say each line after the walk, in order. The older builds read
+//!   neither and sync as they always did.
 //! * **`"fault": "swallow_sink"`** is a misbehaving adapter: it ignores what
 //!   `sink.item` answers and returns its cursor anyway, so the host's own
 //!   hold on a refused item is witnessed. Every refusal a sink answers,
@@ -121,7 +128,12 @@
 //! * **The tickets** (ADR-0054, [`tickets`]): with `"tickets": true` two berth
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
-//!   nor the 1.3.0 build has tickets.
+//!   nor the 1.3.0 build has tickets. The 1.8.0 build adds their board, a
+//!   saved view listing two of them and two tickets of the `DOCK` harbour,
+//!   which the source does not sync: **`"harbours"`** lists the harbours it
+//!   does, the config key the board declares as naming its projects (#2686).
+//! * **The monitor** (1.8.0, #2686, [`monitors`]): with `"monitor": true` a
+//!   quay lamp, whose declared address is at `beam.on`.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -210,6 +222,14 @@ mod fetch;
     feature = "v1_7"
 )))]
 mod long_poll;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod monitors;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod tickets;
 
@@ -305,6 +325,8 @@ pub struct Fixture {
     performs_undeclared: bool,
     /// The survey deleted at the source, which no read answers (#2101).
     deleted: Option<String>,
+    /// What a sync tells the sink beside its items (#2653).
+    sink_notes: family::sink_notes::Asks,
     /// Whether the descriptor declares `Capability::Refresh` (#2101).
     declares_refresh: bool,
     /// How the pages break the docs contract, if they do (#2444).
@@ -313,6 +335,18 @@ pub struct Fixture {
     /// Whether the corpus holds the berth tickets (ADR-0054).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     tickets: bool,
+    /// Whether the corpus holds the quay lamp (#2686).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    monitor: bool,
     /// Whether the corpus holds the code host's records (#2671).
     #[cfg_attr(
         any(
@@ -602,9 +636,13 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "descriptor_dwell_ms",
                 "performs_undeclared",
                 "deleted",
+                "walk_whole",
+                "left_out",
                 "declares_refresh",
                 "docs_breach",
                 "tickets",
+                "monitor",
+                "harbours",
                 "refusal_standing",
                 "view_standing",
                 "mirror_fetch",
@@ -742,7 +780,11 @@ impl Fixture {
         items.extend(docs::pages(&self.id, self.docs_breach.as_deref()));
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         if self.tickets {
-            items.extend(tickets::TICKETS.iter().map(|t| tickets::item(&self.id, t)));
+            items.extend(
+                tickets::TICKETS
+                    .iter()
+                    .map(|t| tickets::item(&self.id, &self.base_url, t)),
+            );
         }
         #[cfg(not(any(
             feature = "v1_0",
@@ -754,6 +796,27 @@ impl Fixture {
         if self.code {
             items.extend(code::items(&self.id));
             items.extend((2..=self.pulls).map(|number| code::pull(&self.id, number)));
+        }
+        // The berth board (#2686), with the tickets it lists.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.tickets {
+            items.push(tickets::board(&self.id));
+        }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.monitor {
+            items.push(monitors::item(&self.id));
         }
         if family::passwords::is_vault() {
             items.extend(family::passwords::items(&self.id));
@@ -938,6 +1001,7 @@ impl Adapter for Fixture {
                 .get("deleted")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            sink_notes: family::sink_notes::Asks::read(config),
             tickets: config
                 .get("tickets")
                 .and_then(serde_json::Value::as_bool)
@@ -958,6 +1022,10 @@ impl Adapter for Fixture {
                 .get("diff_gets")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0),
+            monitor: config
+                .get("monitor")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             mirror_fetch: config
                 .get("mirror_fetch")
                 .and_then(serde_json::Value::as_bool)
@@ -1093,6 +1161,11 @@ impl Adapter for Fixture {
             entity_kinds.extend(code::kinds());
             payload_paths.extend(code::payload_paths());
             roles.push(code::role());
+            // The berth board and the quay lamp (#2686).
+            entity_kinds.push(tickets::board_kind());
+            payload_paths.push(tickets::board_paths());
+            entity_kinds.push(monitors::kind());
+            payload_paths.push(monitors::payload_paths());
         }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
@@ -1240,6 +1313,12 @@ impl Adapter for Fixture {
             properties["rate_burst"] = serde_json::json!({
                 "type": "integer", "minimum": 1, "default": 4, "title": "Request burst"
             });
+            properties["monitor"] = serde_json::json!({ "type": "boolean" });
+            // The harbours the source syncs (#2686), the key the board
+            // declares as naming its projects.
+            properties["harbours"] = serde_json::json!({
+                "type": "array", "items": { "type": "string" }, "default": [], "title": "Harbours"
+            });
         }
         descriptor
     }
@@ -1326,8 +1405,9 @@ impl Adapter for Fixture {
         let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
         let corpus = self.corpus();
         let total = corpus.len();
-        let of = (total - from) as u64;
-        for (done, item) in (0u64..).zip(corpus.into_iter().skip(from)) {
+        let walk = self.sink_notes.walk(corpus, from);
+        let of = walk.len() as u64;
+        for (done, item) in (0u64..).zip(walk) {
             if let Some(url) = &self.sync_fetch {
                 let trace = fetch::get(url, &fetch::Options::default());
                 if trace.error.is_some() {
@@ -1360,6 +1440,14 @@ impl Adapter for Fixture {
             }
         }
         sink.walked(of, Some(of), "items");
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.sink_notes.tell(sink);
         Ok(total.to_string())
     }
 
@@ -1760,6 +1848,55 @@ impl Adapter for Fixture {
         sink: &mut knobas_adapter_sdk::ByteSink,
     ) -> Result<view::WithStanding<Option<knobas_adapter_sdk::ByteAnswer>>, SourceError> {
         family::byte_reads::file_bytes(self, entity, path, commit, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn artifact_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::artifact_bytes(self, entity, path, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn attachment_bytes(
+        &self,
+        entity: &str,
+        url: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::attachment_bytes(self, entity, url, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn download_attachment(
+        &self,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut knobas_adapter_sdk::DownloadSink,
+    ) -> Result<bool, SourceError> {
+        family::byte_reads::download_attachment(self, entity, url, name, sink)
     }
 
     #[cfg(not(any(
