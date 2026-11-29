@@ -64,7 +64,7 @@ test("a required permission is a plain statement in knobas' words, the author's 
     "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
   );
   expect(permissionLine(PASSWORDS)).toBe(
-    "It fills the passwords role. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
+    "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
   );
   expect(permissionLine({ id: "scratch", required: true, without: "x" })).toBe(
     "It holds the permission scratch. Required. Without it: \u201cx\u201d",
@@ -82,7 +82,7 @@ test("an update says a permission it newly asks for or no longer asks for (#2659
   expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, without: "Other words." }] }))).toEqual([]);
   // Made required: the update holds it whatever was chosen, so it is said and the dialog opens.
   expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, required: true }] }))).toEqual([
-    "It now needs to fill the passwords role, which was optional.",
+    "It now needs to read passwords from the hosts it names, which was optional.",
   ]);
   expect(updateChanges(release({ permissions: [CREDENTIAL] }), release({ permissions: [{ ...CREDENTIAL, required: false }] }))).toEqual([]);
 });

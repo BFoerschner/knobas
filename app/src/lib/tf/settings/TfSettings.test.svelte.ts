@@ -909,7 +909,7 @@ test("Add a source shows each permission an adapter asks for beside its hosts, a
   expect(terms.slice(3, 5)).toEqual(["Hosts", "Permissions"]);
   expect([...confirmDialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
     "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
-    "It fills the passwords role. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
+    "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
   ]);
   // A required one is a statement: nothing to switch.
   expect(confirmDialog().querySelectorAll('.tf-facts input[type="checkbox"]')).toHaveLength(0);

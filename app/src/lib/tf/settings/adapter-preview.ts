@@ -47,7 +47,7 @@ function permissionDoes(id: string): string {
     case "credential":
       return "see this source's credential, its secret and account";
     case "passwords":
-      return "fill the passwords role";
+      return "read passwords from the hosts it names";
     default:
       return `hold the permission ${id}`;
   }
@@ -59,7 +59,8 @@ function permissionStatement(id: string): string {
     case "credential":
       return "It sees this source's credential, its secret and account.";
     case "passwords":
-      return "It fills the passwords role.";
+      // ADR-0056 as amended (#2668): what it reads and what knobas cannot check.
+      return "It reads passwords from the hosts above, and knobas cannot check what it does with them.";
     default:
       return `It holds the permission ${id}.`;
   }
