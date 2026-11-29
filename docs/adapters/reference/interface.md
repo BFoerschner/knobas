@@ -19,6 +19,7 @@ world hosted {
 
     include refusals-imports;
     include byte-reads-imports; // import byte-sink;
+    include code-reads-imports; // import held-trees;
     // ... one `<family>-imports` world per family
 }
 
@@ -32,7 +33,7 @@ world adapter {
 
     include refusals-exports;   // export refusals;
     include byte-reads-exports; // export bytes;
-    include code-reads-exports; // export views; export mirrors;
+    include code-reads-exports; // export views; export trees; export tree-views; export mirrors;
     include passwords-exports;  // export passwords;
     // ... one `<family>-exports` world per family
 }
@@ -42,7 +43,7 @@ From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, wi
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `mirrors` and `passwords` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink` and `byte-sink` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees`, `tree-views`, `mirrors` and `passwords` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink` and `held-trees` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -82,6 +83,11 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `refusals.refused-writes` result | from | `knobas_source::view::WithStanding` of a list of `knobas_source::grants::RefusedWrite` |
 | `bytes.file-bytes` result | from | `knobas_source::view::WithStanding` of `"read"`, `{"too_large": {"size": N}}` or `null`; the bytes themselves cross through `byte-sink` |
 | `views.view-with-standing` result | from | `knobas_source::view::WithStanding` of an optional `knobas_source::view::SourceView` |
+| `views.view-at-tip` result | from | an optional `knobas_source::view::SourceView` |
+| `tree-views.tree-ask` result | from | an optional `knobas_source::tree::TreeAsk`: `{"branch", "commit", "place"}`, `place` one of `{"dir": path}`, `"every"`, `{"file": path}` |
+| `tree-views.tree-view` `tree` | to | `knobas_source::tree::StoredTree`: `commit`, `root`, `levels` (sha to entries), `repository_url`, `blobs` (sha to an array of bytes) |
+| `tree-views.tree-view` result | from | an optional `knobas_source::view::SourceView` |
+| `trees.read-tree` result | from | an optional `knobas_source::tree::TreeRead`: `{"read": {"root", "levels"}}` or `{"too_large": {"entries"}}`; `requests` may be left out, the host counts them |
 | `mirrors.mirror-view` and `mirrors.mirror-listing` parameters `payload` and `under` | to | records' payloads as this adapter emitted them and the mirror holds them |
 | `mirrors.mirror-view` and `mirrors.mirror-listing` results | from | `knobas_source::view::SourceView` |
 
@@ -290,6 +296,22 @@ The next bytes of the answer, in order. A write that takes what the read has wri
 The Rust SDK wraps it as `ByteSink`, which also tells the adapter the read's cap (`ByteSink::cap`).
 
 Source: `ByteSlot` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `ByteSink` in `crates/knobas-adapter-sdk/src/family/byte_reads.rs`.
+
+## Interface `held-trees`, imported, since 1.8.0
+
+Which trees knobas already holds, asked during `trees.read-tree`: what stands in for the `HeldTrees` a built-in's read is handed. The SDK hands it to `Adapter::read_tree` as `knobas_adapter_sdk::HeldTrees`. Outside a tree read both functions answer none.
+
+### `held: func(sha: string) -> option<u64>`
+
+The entries of the tree `sha` and of every level below it, where knobas holds its level. A level it holds is not read again, nor anything under it.
+
+### `estimate: func() -> option<u64>`
+
+How many entries a tree of this repository held last, where knobas holds any of its levels yet: what to weigh a level-by-level walk against reading the whole tree by, as knobas' Gitea adapter does.
+
+Each answer comes from the tree pass's own task; the wait for it is not counted against the call's deadline.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `HeldSlot` and `read_tree` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `HeldTrees` in `crates/knobas-adapter-sdk/src/family/code_reads.rs`.
 
 ## Interface `log`, imported
 
@@ -693,7 +715,60 @@ Say `"fixed"` only for a view that cannot change: a file at a full commit sha, w
 
 The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
-Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `view_with_standing` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `LiveSources::view` and `LiveSources::shown` in `crates/knobas-app/src/sources/live.rs`; `Adapter::view_with_standing` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/views.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+### `view-at-tip: func(instance: instance, entity: string, section: option<string>, payload: json, tip: string) -> result<json, source-error>`
+
+Since 1.8.0 (#2678). `Source::view_at_tip`: `section` of `entity`'s view read at `tip`, the commit the mirror holds at the head of the branch the section reads, without the reads that learn the tip; answer a `SourceView`, or `null` for a section this source does not read so. `payload` is the entity's mirror record. A page opened on a folder or a file of a branch's tree that the store does not draw is drawn from this answer, as of the sync that last saw the head, and `adapter.view` is read behind it (ADR-0042). It reads at the tip the mirror holds now, so after a run sees the branch move, the next such ask is at the new tip. A section knobas holds a read of is drawn from that read first (ADR-0042), and this is not called for it. A tip that is no commit of the repository is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+**The branch** is the one [`tree-views.tree-ask`](#interface-tree-views-exported-optional-since-180) names for a section that names no commit: knobas' `Source::tip_branch` is that branch, so one export answers both, and there is no separate function to export. A component without `tree-ask` reads no view at a tip.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export the function, reads no view at a tip: such a page waits on `adapter.view`. The SDK's default `Adapter::view_at_tip` answers `null`.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `view_with_standing`, `view_at_tip` and `tip_branch` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `mirror_tip` and `at_mirror_tip` in `crates/knobas-app/src/sources/stored_tree.rs`; `crates/knobas-wasm-host/tests/it/tips.rs`; `LiveSources::view` and `LiveSources::shown` in `crates/knobas-app/src/sources/live.rs`; `Adapter::view_with_standing` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/views.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+
+## Interface `trees`, exported, optional, since 1.8.0
+
+```wit
+read-tree: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>;
+```
+
+`Source::read_tree`: the levels of the tree at `commit` of `repository` (an entity id of the descriptor's [`tree_shape`](descriptor.md#tree_shape)`.repository` kind) that knobas does not hold, asking `held-trees`. The sync's tree pass calls it after a run for each branch whose head moved since its tree was stored, default branches first, on the background lane, so a person's reads go first. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+```json
+{"read": {"root": "4be1...", "levels": [{"sha": "4be1...", "entries": [{"name": "README.md", "mode": 33188, "size": 312, "sha": "9c0f..."}, {"name": "docs", "mode": 16384, "size": 0, "sha": "77aa..."}]}]}}
+```
+
+`root` is the commit's root tree sha. `levels` is every level under it that `held` does not know, the root's own first if it is not held, each with its entries in git's order: `mode` as git keeps it (`0o040000` a folder, whose level is stored by its `sha`; `0o160000` a submodule; `0o120000` a link; any other a file), `size` a file's bytes, `0` otherwise. With the held ones, the levels are the whole tree. `{"too_large": {"entries": N}}` is a tree of more than `cap` entries in all, each folder counted, read no further: knobas records the branch as too large and its tree pages read from the source, as for a built-in. `null` is "this adapter reads no tree". A commit the repository does not have is `protocol` with status 404: the pass skips that branch.
+
+**The limits a built-in's read has.** The host counts the requests the read sends, and that count is what the pass charges against its cap of 300 a run, whatever the answer says. A request past 300 in one read is refused with `connection-limit-reached` before it leaves, and the read then fails as `protocol` with status 429, naming the cap: the pass stops for this run, as it does when a forge answers 429, and the next run starts again. The pass's time budget, a minute a run, drops a read still running at its end, and the instance with it; the branches left are read by the next run.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `trees` or declares no `tree_shape`, stores no tree: each tree page waits on the source's view. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::read_tree` answers `null`.
+
+The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `read_tree` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `Counted` in `crates/knobas-wasm-host/src/net.rs`; `crates/knobas-source/src/tree.rs`; `crates/knobas-sync/src/stored_trees.rs`; `Adapter::read_tree` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/trees.rs`; `crates/knobas-app/tests/it/external_code_host.rs`.
+
+## Interface `tree-views`, exported, optional, since 1.8.0
+
+```wit
+tree-ask: func(instance: instance, entity: string, section: option<string>, payload: json) -> option<json>;
+tree-view: func(instance: instance, entity: string, section: option<string>, payload: json, tree: json) -> option<json>;
+```
+
+`Source::tree_ask` and `Source::tree_view`: how a page draws a tree section from the tree the sync stored (`trees.read-tree`), without a request. knobas asks `tree-ask` what `section` of `entity`'s view draws from the store, `payload` being the entity's mirror record, and gets the branch's entity id, the commit the section names (`null` for one read at the branch's head) and the place: a folder by its path (`""` the top), `"every"` file (*Go to file*), or a file by its path, drawn only where its bytes are stored too.
+
+```json
+{"branch": "quay:harbour/quay-ops@refs/heads/main", "commit": null, "place": {"dir": "docs"}}
+```
+
+knobas reads the levels the place needs, only where the branch's stored tree stands at that commit (or, naming none, at the head the mirror holds), and hands them to `tree-view`, which draws the section as `adapter.view` draws it at the same commit: the same entries, ids, trail and page, so the source's answer read behind it lands on the same view. A section at the branch's head is drawn as of the sync that last saw the head and read again behind (ADR-0042). Answer none where the levels do not hold the place.
+
+**No network, a short deadline.** Both are pure, as the docs projection is: each runs in a fresh instance whose store allows no host, so a request is refused before a socket opens; within the adapter's deadline held to five seconds of wall time, and its memory cap; with no kept memory and no follow-ups. A failure, a trap, or an answer that does not decode is logged, answers none, and the page waits on the source's view as before. A call costs what a docs projection does, a fresh instance per call: on an M2 Pro in the release profile, 0.08 ms warm (p95 0.12) for the ask and 0.09 ms (p95 0.13) for drawing `main`'s top, 0.18 and 0.22 ms on the first call after a load (`tests/it/guest_cost.rs`). *Go to file* over a stored tree of 100,000 entries answered in 0.10 s in the release profile and 0.8 s in a debug build, inside the five seconds.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `tree-views`, draws nothing from the store: each tree page waits on its view. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::tree_ask` and `Adapter::tree_view` answer none.
+
+The host does not check the functions' types at load. A function with the wrong type answers none when it is called, and the failure is logged.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `tree_ask`, `tree_view` and `pure` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `crates/knobas-app/src/sources/stored_tree.rs`; `LiveSources::shown` in `crates/knobas-app/src/sources/live.rs`; `Adapter::tree_ask` and `Adapter::tree_view` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/tree_views.rs`; `crates/knobas-app/tests/it/external_code_host.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*.
 
 ## Interface `mirrors`, exported, optional, since 1.8.0
 
@@ -773,9 +848,7 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 |---|---|
 | `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
 | `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
-| `tree_shape`, `read_tree`, `tree_ask`, `tree_view` | `None`: no tree is stored, and no section is drawn from one |
 | `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
-| `tip_branch`, `view_at_tip` | `None`: no view is drawn at the branch head the mirror holds |
 | `artifact_bytes` | `None`: reads no artifact bytes |
 | `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 

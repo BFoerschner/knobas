@@ -41,14 +41,9 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use knobas_source::Source;
-pub use knobas_source::tree::TREE_CAP;
 use knobas_source::tree::{HeldTrees, MODE_TREE, TreeLevel, TreeRead};
+pub use knobas_source::tree::{REQUESTS_PER_RUN, TREE_CAP};
 use sqlx::PgPool;
-
-/// The most requests one run's pass sends: at Gitea's ten a second, half a
-/// minute of the quota, which the priority lane gives up to a person's reads
-/// whenever they come.
-pub const REQUESTS_PER_RUN: u32 = 300;
 
 /// How long one run's pass spends reading trees, at most.
 pub const BUDGET: Duration = Duration::from_secs(60);

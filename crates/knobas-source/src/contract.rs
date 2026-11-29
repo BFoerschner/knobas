@@ -726,6 +726,168 @@ where
             panic!("descriptor.mirror_listings: {error}");
         }
     }
+    // 22. The tree shape (#2675): its kinds declared and its paths keys,
+    //     what `tree_shape` answers, and each path landing on a string or on
+    //     nothing on the records above -- see `check_tree_shape`.
+    if let Some(declared) = &d.tree_shape {
+        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
+        if let Err(error) = crate::tree::check(declared, &kinds)
+            .and_then(|()| check_tree_shape(declared, s.tree_shape(), &sink.0))
+        {
+            panic!("descriptor.tree_shape: {error}");
+        }
+    }
+    // 23. The tree sections (#2676): their kinds declared, `dir` and `file`
+    //     distinct, and a deep link by each spelling opens a file and a
+    //     folder of each kind's tree -- see `check_tree_sections`.
+    if let Some(declared) = &d.tree_sections {
+        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
+        if let Err(error) = crate::view::check_tree_sections(declared, &kinds) {
+            panic!("descriptor.tree_sections: {error}");
+        }
+        if let Err(error) = check_tree_sections(&*s, declared, &sink.0).await {
+            panic!("descriptor.tree_sections: {error}");
+        }
+    }
+}
+
+/// Clause 23 past [`crate::view::check_tree_sections`]'s rules: for the first
+/// record of each declared kind whose view draws its tree's top, the first
+/// file and the first folder of that top open by the declared spellings,
+/// `file` and `dir` followed by the name, as a deep link builds them before
+/// any listing named their sections: a `File` block of that path, and a
+/// `Tree` block. A kind whose view draws no top here is not weighed.
+///
+/// # Errors
+///
+/// The first section that did not open as its spelling says, in words.
+pub async fn check_tree_sections(
+    s: &dyn crate::Source,
+    declared: &crate::view::DeclaredTreeSections,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    use crate::view::{Block, EntryKind};
+    for kind in &declared.kinds {
+        let Some(item) = items.iter().find(|i| &i.kind == kind && !i.deleted) else {
+            continue;
+        };
+        let entity = item.entity.to_string();
+        let Ok(Some(view)) = s.view(&entity, None).await else {
+            continue;
+        };
+        let top = view
+            .sections
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .find_map(|b| match b {
+                Block::Tree { trail, entries, .. } if trail.len() <= 1 => Some(entries.clone()),
+                _ => None,
+            });
+        let Some(entries) = top else { continue };
+        let first = |wanted: EntryKind| entries.iter().find(|e| e.kind == wanted);
+        let entity = entity.as_str();
+        let blocks = |section: String| async move {
+            match s.view(entity, Some(&section)).await {
+                Ok(Some(view)) => Ok(view
+                    .sections
+                    .into_iter()
+                    .flat_map(|s| s.blocks)
+                    .collect::<Vec<_>>()),
+                other => Err(format!("{section:?} of {entity} answers {other:?}")),
+            }
+        };
+        if let Some(file) = first(EntryKind::File) {
+            let section = format!("{}{}", declared.sections.file, file.name);
+            let found = blocks(section.clone()).await?;
+            if !found
+                .iter()
+                .any(|b| matches!(b, Block::File { path, .. } if *path == file.name))
+            {
+                return Err(format!(
+                    "{section:?} of {} opens no file {:?}",
+                    item.entity, file.name
+                ));
+            }
+        }
+        if let Some(dir) = first(EntryKind::Dir) {
+            let section = format!("{}{}", declared.sections.dir, dir.name);
+            let found = blocks(section.clone()).await?;
+            if !found.iter().any(|b| matches!(b, Block::Tree { .. })) {
+                return Err(format!(
+                    "{section:?} of {} opens no folder {:?}",
+                    item.entity, dir.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Clause 22 past [`crate::tree::check`]'s rules: `answered`, what the
+/// source's `tree_shape` answers, is the declared shape (the WASM host
+/// answers the method with it, so a source that answers another one plans
+/// its tree pass from records it never said it keeps), and on `items`
+/// each declared path of a kind lands on a string or on nothing, and on a
+/// string on at least one record of each kind the corpus holds, as clause
+/// 6 weighs a declared path. The tree pass reads them as text
+/// (`payload #>> path`): a path into a number or an object plans nothing.
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_tree_shape(
+    declared: &crate::tree::DeclaredTreeShape,
+    answered: Option<crate::tree::TreeShape>,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    let answered = answered.map(|shape| shape.declared());
+    if answered.as_ref() != Some(declared) {
+        return Err(format!(
+            "the source's tree_shape answers {answered:?}, not the declared {declared:?}"
+        ));
+    }
+    let mut paths: Vec<(&str, &str, &[String])> = vec![
+        (
+            &declared.repository,
+            "default_branch",
+            &declared.default_branch,
+        ),
+        (&declared.branch, "branch_name", &declared.branch_name),
+        (&declared.branch, "branch_commit", &declared.branch_commit),
+    ];
+    if let Some(pull) = &declared.pull {
+        paths.push((&pull.kind, "pull.head", &pull.head));
+        paths.push((&pull.kind, "pull.state", &pull.state));
+    }
+    for (kind, what, path) in paths {
+        let mut landed = false;
+        let mut seen = false;
+        for item in items
+            .iter()
+            .filter(|item| item.kind == kind && !item.deleted)
+        {
+            seen = true;
+            let value = path
+                .iter()
+                .try_fold(&item.payload, |at, key| at.get(key.as_str()));
+            match value {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(_)) => landed = true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what} {path:?} lands on {other} on {}, not on a string",
+                        item.entity
+                    ));
+                }
+            }
+        }
+        if seen && !landed {
+            return Err(format!(
+                "{what} {path:?} lands on no string on any {kind:?} record the sync emitted"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Clause 21: `listings` in [`crate::mirror::check`]'s rules against the
@@ -2902,6 +3064,8 @@ mod tests {
                 mirror_listings: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
+                tree_shape: None,
+                tree_sections: None,
                 credential_spelling: match self.behavior {
                     Behavior::SpellsItsTokenInTheQuery => {
                         Some(crate::credential::Spelling::Query("api_key".into()))
@@ -5058,6 +5222,8 @@ mod password_tests {
                 mirror_listings: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
+                tree_shape: None,
+                tree_sections: None,
                 credential_spelling: None,
                 undeclared_reasons: Default::default(),
                 by_hand_by_default: true,
@@ -5313,6 +5479,287 @@ mod password_tests {
     #[should_panic(expected = "clause 17 rule 8")]
     async fn rule_8_an_undeclared_write_that_was_sent() {
         clause(Pw::UndeclaredWriteSent).await;
+    }
+}
+
+#[cfg(test)]
+mod tree_shape_tests {
+    use super::check_tree_shape;
+    use crate::tree::{PullShape, TreeShape};
+    use knobas_spi_types::entity::EntityRef;
+
+    fn shape() -> TreeShape {
+        TreeShape {
+            repository: "repo",
+            default_branch: &["default_branch"],
+            branch: "branch",
+            branch_name: &["name"],
+            branch_commit: &["head_sha"],
+            pull: Some(PullShape {
+                kind: "pr",
+                head: &["head"],
+                state: &["state"],
+                open: "open",
+            }),
+        }
+    }
+
+    fn item(key: &str, kind: &str, payload: serde_json::Value) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("s", key),
+            kind: kind.into(),
+            title: key.into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload,
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn corpus() -> Vec<crate::SyncItem> {
+        vec![
+            item("r", "repo", serde_json::json!({"default_branch": "main"})),
+            item(
+                "r@main",
+                "branch",
+                serde_json::json!({"name": "main", "head_sha": "4f1c"}),
+            ),
+            item("r@gone", "branch", serde_json::json!({"name": "gone"})),
+            item(
+                "r#1",
+                "pr",
+                serde_json::json!({"head": "topic", "state": "open"}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_shape_the_source_answers_and_its_records_hold_passes() {
+        assert_eq!(
+            check_tree_shape(&shape().declared(), Some(shape()), &corpus()),
+            Ok(())
+        );
+        assert_eq!(
+            check_tree_shape(&shape().declared(), Some(shape()), &[]),
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[test]
+    fn a_shape_the_source_does_not_answer_fails() {
+        let error = check_tree_shape(&shape().declared(), None, &corpus()).unwrap_err();
+        assert!(error.contains("tree_shape answers None"), "{error}");
+        let mut other = shape();
+        other.branch_commit = &["commit", "id"];
+        let error = check_tree_shape(&shape().declared(), Some(other), &corpus()).unwrap_err();
+        assert!(error.contains("not the declared"), "{error}");
+    }
+
+    #[test]
+    fn a_path_onto_no_string_fails_naming_it() {
+        let mut corpus = corpus();
+        corpus[1].payload["head_sha"] = serde_json::json!({"id": "4f1c"});
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("branch_commit") && error.contains("s:r@main"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[0].payload = serde_json::json!({"default": "main"});
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("default_branch") && error.contains("no string"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[3].payload["state"] = serde_json::json!(1);
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(error.contains("pull.state"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod tree_sections_tests {
+    use super::check_tree_sections;
+    use crate::view::{
+        Block, Crumb, DeclaredTreeSections, EntryKind, SourceView, TreeEntry, TreeSections,
+        ViewSection,
+    };
+    use knobas_spi_types::entity::EntityRef;
+
+    /// A tree whose top holds `docs/` and `README.md`, each opening by the
+    /// ids `opens` spells.
+    struct Tree {
+        opens: (&'static str, &'static str),
+        /// The file's id answers a listing instead of the file.
+        file_lists: bool,
+    }
+
+    fn view(block: Block) -> SourceView {
+        SourceView::new(vec![ViewSection {
+            id: "files".into(),
+            title: "Files".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![block],
+        }])
+    }
+
+    fn listing(entries: Vec<TreeEntry>) -> Block {
+        Block::Tree {
+            trail: vec![Crumb {
+                name: "repo".into(),
+                section: "files".into(),
+            }],
+            entries,
+            truncated: false,
+            url: None,
+            paths: None,
+            commit: None,
+            read_alone: None,
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::Source for Tree {
+        fn descriptor(&self) -> crate::SourceDescriptor {
+            unimplemented!("not read by the clause")
+        }
+        async fn test_connection(&self) -> Result<crate::ConnectionInfo, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn sync(
+            &self,
+            _cursor: Option<crate::Cursor>,
+            _sink: &mut (dyn crate::Sink + Send),
+        ) -> Result<crate::Cursor, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn write(
+            &self,
+            _op: crate::WriteOp,
+        ) -> Result<crate::WriteReceipt, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn reachable_transitions(
+            &self,
+            _entity: &str,
+        ) -> Result<Vec<String>, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn view(
+            &self,
+            _entity: &str,
+            section: Option<&str>,
+        ) -> Result<Option<SourceView>, crate::SourceError> {
+            let entry = |name: &str, kind| TreeEntry {
+                name: name.into(),
+                kind,
+                size: None,
+                section: Some(format!("opens:{name}")),
+            };
+            let (dir, file) = self.opens;
+            Ok(match section {
+                None => Some(view(listing(vec![
+                    entry("docs", EntryKind::Dir),
+                    entry("README.md", EntryKind::File),
+                ]))),
+                Some(id) if id == format!("{dir}docs") => Some(view(listing(Vec::new()))),
+                Some(id) if id == format!("{file}README.md") && self.file_lists => {
+                    Some(view(listing(Vec::new())))
+                }
+                Some(id) if id == format!("{file}README.md") => Some(view(Block::File {
+                    trail: Vec::new(),
+                    path: "README.md".into(),
+                    text: "# hi".into(),
+                    language: None,
+                    size: 4,
+                    truncated: false,
+                    binary: false,
+                    url: None,
+                    sha: None,
+                    commit: None,
+                })),
+                Some(_) => None,
+            })
+        }
+        fn view_standing(&self, _: &str, _: Option<&str>) -> crate::view::Standing {
+            crate::view::Standing::Live
+        }
+    }
+
+    fn repo() -> Vec<crate::SyncItem> {
+        vec![crate::SyncItem {
+            entity: EntityRef::new("s", "r"),
+            kind: "repo".into(),
+            title: "r".into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload: serde_json::json!({}),
+            web_url: None,
+            deleted: false,
+        }]
+    }
+
+    fn declared() -> DeclaredTreeSections {
+        DeclaredTreeSections {
+            kinds: vec!["repo".into()],
+            sections: TreeSections {
+                dir: "files:".into(),
+                file: "file:".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_and_a_folder_open_by_the_declared_spellings() {
+        let tree = Tree {
+            opens: ("files:", "file:"),
+            file_lists: false,
+        };
+        assert_eq!(
+            check_tree_sections(&tree, &declared(), &repo()).await,
+            Ok(())
+        );
+        assert_eq!(
+            check_tree_sections(&tree, &declared(), &[]).await,
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spelling_the_source_does_not_open_fails_naming_it() {
+        let file = Tree {
+            opens: ("files:", "blob:"),
+            file_lists: false,
+        };
+        let error = check_tree_sections(&file, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("\"file:README.md\""), "{error}");
+        let dir = Tree {
+            opens: ("tree:", "file:"),
+            file_lists: false,
+        };
+        let error = check_tree_sections(&dir, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("\"files:docs\""), "{error}");
+        let listed = Tree {
+            opens: ("files:", "file:"),
+            file_lists: true,
+        };
+        let error = check_tree_sections(&listed, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("opens no file"), "{error}");
     }
 }
 

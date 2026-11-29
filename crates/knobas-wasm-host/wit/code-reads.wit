@@ -10,8 +10,23 @@ package knobas:adapter@1.8.0;
 ///
 /// What a component of this family calls, which `world hosted` includes, so
 /// the host binds it statically; a component that does not call it never
-/// imports it. Empty until a function joins.
+/// imports it.
 world code-reads-imports {
+    import held-trees;
+}
+
+/// Which trees knobas already holds (#2675), asked during `trees.read-tree`:
+/// what stands in for the `HeldTrees` a built-in's read is handed, so a read
+/// fetches only the levels knobas does not hold. Outside a tree read both
+/// answer none.
+interface held-trees {
+    /// The entries of the tree `sha` and of every level below it, where
+    /// knobas holds its level; none where it does not.
+    held: func(sha: string) -> option<u64>;
+    /// How many entries a tree of this repository held last, where knobas
+    /// holds any of its levels yet: what to weigh a level-by-level walk
+    /// against reading the whole tree by.
+    estimate: func() -> option<u64>;
 }
 
 /// What a component of this family implements, which `world adapter`
@@ -20,6 +35,51 @@ world code-reads-imports {
 world code-reads-exports {
     export mirrors;
     export views;
+    export trees;
+    export tree-views;
+}
+
+/// Drawing from a stored tree (#2676): `knobas_source::Source::tree_ask` and
+/// `tree_view`, guest calls with no network and a short deadline, as the
+/// docs projection is: each runs in a fresh instance whose requests are all
+/// refused, within the adapter's deadline held to five seconds of wall time.
+/// A failure, a trap or an answer that does not decode is logged and answers
+/// none, and the page then waits on the source's view as before.
+interface tree-views {
+    use types.{json, instance};
+
+    /// What `section` of `entity`'s view draws from a stored tree, where it
+    /// draws one: `{"branch": entity id, "commit": sha | null, "place":
+    /// {"dir": path} | "every" | {"file": path}}`, or none. `payload` is the
+    /// entity's mirror record (a repository's names its default branch).
+    /// The branch it names is also the one whose tip `views.view-at-tip`
+    /// reads at, for a section that names no commit: knobas'
+    /// `Source::tip_branch` is that branch, so a component answers both with
+    /// this one call.
+    tree-ask: func(instance: instance, entity: string, section: option<string>, payload: json) -> option<json>;
+
+    /// `section` of `entity`'s view drawn from `tree`, the stored levels
+    /// `tree-ask` named (`knobas_source::tree::StoredTree`'s JSON: `commit`,
+    /// `root`, `levels` by sha, `repository_url`, `blobs` by sha as arrays
+    /// of bytes), as the source's own read at the same commit draws it: a
+    /// `SourceView`, or none where the levels do not hold the place.
+    tree-view: func(instance: instance, entity: string, section: option<string>, payload: json, tree: json) -> option<json>;
+}
+
+/// The stored tree's read (#2675): `knobas_source::Source::read_tree`.
+interface trees {
+    use types.{json, instance, source-error};
+
+    /// The levels of the tree at `commit` of `repository` (an entity id of
+    /// the descriptor's `tree_shape.repository` kind) that knobas does not
+    /// hold (`held-trees`), its answer JSON:
+    /// `{"read": {"root": sha, "levels": [{"sha", "entries": [{"name", "mode", "size", "sha"}]}]}}`,
+    /// each level in git's order, or `{"too_large": {"entries": N}}` for a
+    /// tree of more than `cap` entries in all, read no further, or `null`
+    /// for "this adapter reads no tree". Called by the sync's tree pass
+    /// after a run, on the background lane; the host counts the requests it
+    /// sends and refuses those past the pass's cap.
+    read-tree: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>;
 }
 
 /// A view and what it stands at, said with it (#2674):
@@ -38,6 +98,15 @@ interface views {
     /// it, knobas' kept reads read a view here; `source.view` answers the
     /// same view without its standing.
     view-with-standing: func(instance: instance, entity: string, section: option<string>) -> result<json, source-error>;
+
+    /// `knobas_source::Source::view_at_tip` (#2678): `section` of `entity`'s
+    /// view read at `tip`, the commit the mirror holds at the head of the
+    /// branch `tree-views.tree-ask` named for a section that names no
+    /// commit, without the reads that learn the tip. `payload` is the
+    /// entity's mirror record. Its answer JSON: a `SourceView`, or `null`
+    /// for a section this source does not read so. knobas draws it as of
+    /// the sync that read the tip and reads `source.view` behind it.
+    view-at-tip: func(instance: instance, entity: string, section: option<string>, payload: json, tip: string) -> result<json, source-error>;
 }
 
 /// A page drawn from the mirror before the source answers (#2677, ADR-0042):

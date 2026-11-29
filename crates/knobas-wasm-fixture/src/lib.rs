@@ -140,6 +140,13 @@
 //!   `GET <base_url>/raw/<reference>/<path>`, which a test counts.
 //!   **`"large_file_mib"`** adds `docs/hull-scan.bin`, that many MiB streamed
 //!   with no size, which only a byte read finds.
+//! * **The stored tree** (#2675, [`family::code_reads`]): the 1.8.0 build
+//!   declares the code host's `tree_shape` and reads a commit's tree, only
+//!   the levels knobas does not hold; the config's **`"tree"`** object
+//!   bends the read (`wide_files`, `extra_gets`, `spin`). It draws a tree
+//!   section from the stored levels as its own read does (#2676), and reads
+//!   a branch's view at a given tip (#2678); `code::MOVED_SHA` is a third
+//!   commit `crane-telemetry` can be moved to, which no sync emits.
 //! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
 //!   asks the listener who the login is once and keeps the answer;
 //!   `"kept_script": true` runs a script against the kept memory through
@@ -420,6 +427,19 @@ pub struct Fixture {
         allow(dead_code)
     )]
     large_file_mib: u64,
+    /// How the stored tree's read bends (#2675): the config's `"tree"`
+    /// object, `{}` where it says none.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    tree: serde_json::Value,
 }
 
 /// The size of one message of a log flood.
@@ -499,6 +519,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "notes",
                 "mirror",
                 "username",
+                "tree",
                 "credential_spelling",
                 "own_authorization",
                 "sign_in",
@@ -871,6 +892,11 @@ impl Adapter for Fixture {
                 .unwrap_or_default()
                 .to_owned(),
             large_file_mib: read("large_file_mib").unwrap_or(0),
+            tree: config
+                .get("tree")
+                .filter(|tree| tree.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
             received: serde_json::json!({
                 "id": instance.id,
                 "kind": instance.kind,
@@ -1000,6 +1026,7 @@ impl Adapter for Fixture {
                     "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
+                    "tree": { "type": "object" },
                 },
                 "additionalProperties": false,
             }),
@@ -1038,6 +1065,9 @@ impl Adapter for Fixture {
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
+            // Its tree shape (#2675) is the code-reads family's to declare.
+            tree_shape: None,
+            tree_sections: None,
             credential_spelling: self.credential_spelling.clone(),
             undeclared_reasons: Default::default(),
         };
@@ -1566,6 +1596,75 @@ impl Adapter for Fixture {
         sink: &mut knobas_adapter_sdk::ByteSink,
     ) -> Result<view::WithStanding<Option<knobas_adapter_sdk::ByteAnswer>>, SourceError> {
         family::byte_reads::file_bytes(self, entity, path, commit, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_tree(
+        &self,
+        repository: &str,
+        commit: &str,
+        held: &knobas_adapter_sdk::HeldTrees,
+        cap: u64,
+    ) -> Result<Option<knobas_adapter_sdk::spi::tree::TreeRead>, SourceError> {
+        family::code_reads::read_tree(self, repository, commit, held, cap)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_adapter_sdk::spi::tree::TreeAsk> {
+        family::code_reads::tree_ask(self, entity, section, payload)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_adapter_sdk::spi::tree::StoredTree,
+    ) -> Option<view::SourceView> {
+        let _ = payload;
+        family::code_reads::tree_view(self, entity, section, tree)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = payload;
+        family::code_reads::view_at_tip(self, entity, section, tip)
     }
 
     #[cfg(not(any(

@@ -358,6 +358,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         // answers a branch or a sha (a 303 to `/src/branch/` or
         // `/src/commit/`), and compare takes `<sha>^` as written or encoded.
         web_links: None,
+        tree_shape: None,
+        tree_sections: None,
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
