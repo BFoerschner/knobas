@@ -15,6 +15,18 @@ version.workspace = true
 # proxy's place on the external adapters' clients. Off in every shipped build.
 test-util = []
 
+# CI's check of a real external adapter (#2651, `scripts/xwiki-adapter-check.sh`):
+# a release's manifest and artifact held to install's static checks, by
+# calling `manifest::check` itself. A bin, not an example: an example builds
+# with this crate's dev-dependencies, `knobas-sync` and through it sqlx, which
+# the check needs none of.
+[[bin]]
+name = "knobas-adapter-check"
+path = "src/bin/knobas-adapter-check.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
