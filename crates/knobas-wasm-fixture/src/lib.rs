@@ -79,7 +79,10 @@
 //!   error that ended the walk) as JSON: in `detail` when the walk ended on
 //!   a response, in an `Unreachable` error when it did not (#1203).
 //!   `"first_byte_ms"`, `"post_mib"` and `"hold_body"` bend that request
-//!   ([`fetch::Options`]); `"fetch_times"` runs the fetch that many times
+//!   ([`fetch::Options`]), and `"spin_beside": "in_flight" | "read_pending"
+//!   | "read_pending_sleep"` hands it over and spins with it in flight, or
+//!   with a body read that found nothing left pending, or sleeps an hour on
+//!   a timer after that read and then spins (#2694); `"fetch_times"` runs the fetch that many times
 //!   in a row, as fast as the host lets it, and answers the last one: a
 //!   naive adapter, for the host's pacing (#1631); with
 //!   `"fetch_at_once": true` it sends them all before it waits on any and
@@ -490,6 +493,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "first_byte_ms",
                 "post_mib",
                 "hold_body",
+                "spin_beside",
                 "fetch_times",
                 "fetch_at_once",
                 "sync_fetch",
@@ -799,6 +803,11 @@ impl Adapter for Fixture {
                 .get("own_authorization")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            spin_beside: config
+                .get("spin_beside")
+                .and_then(serde_json::Value::as_str)
+                .and_then(fetch::SpinBeside::parse),
+            between_bytes_ms: None,
         };
         Self {
             fault: read_fault(&instance.config),
@@ -1006,6 +1015,7 @@ impl Adapter for Fixture {
                     "first_byte_ms": { "type": "integer" },
                     "post_mib": { "type": "integer" },
                     "hold_body": { "type": "boolean" },
+                    "spin_beside": { "type": "string", "enum": ["in_flight", "read_pending", "read_pending_sleep"] },
                     "fetch_times": { "type": "integer" },
                     "fetch_at_once": { "type": "boolean" },
                     "sync_fetch": { "type": "string" },
