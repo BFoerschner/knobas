@@ -72,7 +72,7 @@ const PASSWORDS = { id: "passwords", required: false, without: "No secret reads.
 
 test("a required permission is a plain statement in knobas' words, the author's sentence quoted beside it (#2659)", () => {
   expect(permissionLine(CREDENTIAL)).toBe(
-    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+    "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
   );
   expect(permissionLine(PASSWORDS)).toBe(
     "It fills the passwords role. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
@@ -85,10 +85,10 @@ test("a required permission is a plain statement in knobas' words, the author's 
 
 test("an update says a permission it newly asks for or no longer asks for (#2659)", () => {
   expect(updateChanges(release(), release({ permissions: [CREDENTIAL] }))).toEqual([
-    "It newly asks to see this source's credential, its secret and account.",
+    "It newly asks to see the password or token you give each of its sources, and the account beside it, so it can sign in by itself.",
   ]);
   expect(updateChanges(release({ permissions: [CREDENTIAL, PASSWORDS] }), release({ permissions: [PASSWORDS] }))).toEqual([
-    "It no longer asks to see this source's credential, its secret and account.",
+    "It no longer asks to see the password or token you give each of its sources, and the account beside it, so it can sign in by itself.",
   ]);
   expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, without: "Other words." }] }))).toEqual([]);
   // Made required: the update holds it whatever was chosen, so it is said and the dialog opens.

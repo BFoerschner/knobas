@@ -279,6 +279,20 @@ The ids the adapter holds, `credential` or `passwords`, in no set order. The ans
 
 Source: `permissions::Host` in `crates/knobas-wasm-host/src/family/credentials.rs`, `crates/knobas-wasm-host/src/permission.rs`.
 
+## Interface `credential`, imported, since 1.8.0
+
+In `wit/credentials.wit`. What the reader set for the source's credential (#2663), and with the `credential` permission the credential itself (#2664). Every call of a source asks the same, its `descriptor` included; a call that runs for no source (the descriptor probes at load, the docs projection) has nothing set. The SDK wraps it as `knobas_adapter_sdk::credential::{facts, reveal}`. A component built against 1.7.0 or earlier does not import it.
+
+### `facts: func() -> credential-facts`
+
+`{method: option<string>, secret: bool, account: bool}`: the auth method as `auth_methods` spells it (`Pat`, `ApiToken`, `UserPassword`, `OAuth`), none when the source has none, and whether a secret and an account are set. It reveals no part of a secret, a username or a password, and needs no permission. Ask it in `descriptor` to declare a write only when the account it needs is set, and give the reason in [`undeclared_reasons`](descriptor.md#undeclared_reasons) when it is not.
+
+### `reveal: func() -> result<credential-handed, string>`
+
+`{secret: option<string>, account: option<account>}`, `account` being `{username, password}`, when the adapter holds the `credential` permission. Without it, the error `this adapter does not hold the "credential" permission, so the host hands it no credential; ...`, which the component can show: never an empty credential in its place. With the permission, the host leaves an `Authorization` the component set on a request for the source's own address in place, and attaches nothing of its own to that request; a request without one gets the host's credential as before. The manifest's hosts still decide where any request may go, and the host still takes every spelling of the secret, and the account's password, out of what the source's address answers, the component's log lines and its errors. How a component signs in with it is [signing-in.md](../signing-in.md).
+
+Source: `credential::Host` in `crates/knobas-wasm-host/src/family/credentials.rs`; `Held` and `attach` in `crates/knobas-wasm-host/src/net.rs`; `crates/knobas-wasm-host/tests/it/credentials.rs`.
+
 ## Interface `source`, exported, required
 
 `knobas_source::Source`, one function per trait method that crosses, in the trait's order. Everything is on one resource:
@@ -566,6 +580,7 @@ Source: `check_tickets`, `optional_export` and `WasmAdapter::edits_tickets` in `
 
 ```wit
 refused-writes: func(instance: instance, asks: json) -> result<json, source-error>;
+undeclared-reason: func(instance: instance, op: json) -> option<string>;
 ```
 
 `Source::refused_writes`: the writes among `asks` this instance's login cannot make, each with its reason, and what the answer stands at, which a built-in says through `Source::refusal_standing` before the read. A surface that draws a write from `write_ops` asks after drawing it, and draws a refused one disabled with the reason: a Docs page's *Edit section…* and comment box, a ticket's edits, a run's *Run*. A free function that takes the instance, like `tickets`, under the adapter's deadline and memory cap with the HTTP its manifest grants.
@@ -590,9 +605,11 @@ A rebuilt source keeps nothing, and a write the source refuses drops its source'
 
 **A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `refusals`, refuses nothing, and every write it declares is drawn enabled. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::refused_writes` refuses nothing and says no standing, so it is called every time a surface asks.
 
-The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+**`undeclared-reason`** (#2663) is `Source::undeclared_reason`: why the instance does not declare the write `op` (a `WriteOp` as JSON), in words a person can act on, or none for the host's generic wording. The host asks only after it refused `op` as undeclared, on a fresh instance within the deadline and memory cap; the answer words the write queue's refusal and decides nothing, and a call that fails answers none. Answer what the descriptor's [`undeclared_reasons`](descriptor.md#undeclared_reasons) says for `op`: the battery, clause 20, holds the two together, and the SDK's default `Adapter::undeclared_reason` answers from that key. A component that leaves the function out (built against 1.7.0 or earlier) answers none.
 
-Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` in `crates/knobas-wasm-host/src/family/refusals.rs`; `crates/knobas-source/src/grants.rs` and `WithStanding` in `crates/knobas-source/src/view.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `Adapter::refused_writes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refusals.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+The host does not check the functions' types at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+
+Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` and `undeclared_reason` in `crates/knobas-wasm-host/src/family/refusals.rs`; `crates/knobas-source/src/grants.rs` and `WithStanding` in `crates/knobas-source/src/view.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `Adapter::refused_writes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refusals.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
 ## What the interface does not carry
 
@@ -601,7 +618,6 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 | Trait method | What an external adapter therefore answers |
 |---|---|
 | `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
-| `undeclared_reason` | `None`: an undeclared write is refused with the generic wording |
 | `read_secret`, `passwords_write` | `NotOffered`, and a refusal as undeclared: see the passwords role below |
 | `view_standing` | `Live`: no view is kept in memory |
 | `mirror_view`, `mirror_listing_kind`, `mirror_listing` | `None`: a page opened for the first time draws nothing from the mirror before the source's read lands |
@@ -617,7 +633,7 @@ The `Sink` trait's `walked_whole`, `otp_key` and `left_out` have no import eithe
 
 **The passwords role.** Install refuses a component whose descriptor claims the `passwords` role or carries `passwords`, with `This knobas hosts no external password adapters.` The role's required read, `read_secret`, has no export, so the host could not call it ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)).
 
-**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
+**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
 
 Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else; `SOURCE` and `SINK` in `crates/knobas-wasm-host/tests/it/parity.rs`; `check_no_passwords` in `crates/knobas-wasm-host/src/manifest.rs`.
 
@@ -633,7 +649,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; the `memory` import; the `follow-up-notes` import and the `follow-up` export | #2648, #2652, #2665, #2666, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons` | #2648, #2652, #2662, #2663, #2664, #2665, #2666, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 

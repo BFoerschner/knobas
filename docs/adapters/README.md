@@ -14,6 +14,7 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 | [concepts.md](concepts.md) | a word on another page means nothing to you yet |
 | [sync.md](sync.md) | you write `sync` and `refresh`: items, cursors, deletions, errors |
 | [http.md](http.md) | you write the first request |
+| [signing-in.md](signing-in.md) | the server takes no token, only a sign-in with a username and a password |
 | [writes.md](writes.md) | the adapter changes things in the source |
 | [memory.md](memory.md) | the adapter asks the same thing on every call, or should read ahead behind a page: what to keep between calls, for how long, and follow-up calls |
 | [docs-sources.md](docs-sources.md) | the adapter claims the wiki role |

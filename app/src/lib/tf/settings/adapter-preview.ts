@@ -55,7 +55,7 @@ function kibLabel(kib: number): string {
 function permissionDoes(id: string): string {
   switch (id) {
     case "credential":
-      return "see this source's credential, its secret and account";
+      return "see the password or token you give each of its sources, and the account beside it, so it can sign in by itself";
     case "passwords":
       return "fill the passwords role";
     default:
@@ -67,7 +67,7 @@ function permissionDoes(id: string): string {
 function permissionStatement(id: string): string {
   switch (id) {
     case "credential":
-      return "It sees this source's credential, its secret and account.";
+      return "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself.";
     case "passwords":
       return "It fills the passwords role.";
     default:
