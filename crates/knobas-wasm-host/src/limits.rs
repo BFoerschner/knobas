@@ -4,7 +4,7 @@
 //! **The deadline counts the time the component itself runs** (#2656,
 //! ADR-0065 *The deadline and the other limits*): the call's wall time less
 //! every stretch in which it waits on knobas. A request in flight (its wait
-//! on the instance's rate limit included, and each wait for the next piece
+//! on the instance's quota included, and each wait for the next piece
 //! of its body) and a wait on the sink do not count ([`waiting`]); its own
 //! code, instantiating it, writing a request's body (which a component may
 //! do after it hands the request over), and a wait on a timer it set do. A built-in's

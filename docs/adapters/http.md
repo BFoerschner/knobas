@@ -38,7 +38,7 @@ An `Authorization` header the component set on such a request is replaced. A `Us
 
 ## Pacing and time
 
-Requests to the source's address wait on the instance's own rate limit, shared with every built-in client and every other source for the same origin; where they ask for different rates, the stricter governs. A naive adapter that pages as fast as it can sends no more than a built-in one would. Requests to other declared hosts are not paced. A `Retry-After` is yours to read and honour.
+Requests to the source's address wait on the instance's own quota, shared with every built-in client and every other source for the same origin; where they ask for different rates, the stricter governs. A naive adapter that pages as fast as it can sends no more than a built-in one would. Requests to other declared hosts are not paced. A `Retry-After` is yours to read and honour.
 
 The rate comes from the same place as a built-in's, two config keys, `rate_per_sec` and `rate_burst`:
 
@@ -48,9 +48,9 @@ The rate comes from the same place as a built-in's, two config keys, `rate_per_s
 
 A key your schema does not declare is the host's: it adds it to the schema the source's page draws, and leaves it out of the `instance.config` your component is handed, so a strict config reader never meets it. A key you declare reaches you as any config key does.
 
-The call's deadline (ten minutes by default) counts the time your component itself runs: its own code, its start, writing a request's body, and a timer it waits on. It does not count a request in flight once its body is finished, a wait on the rate limit, or a wait on the sink, so a large sync is not stopped for the time it spends on the network or on the mirror. A component that loops is still stopped, and the source's health line says *stopped at its deadline of N s*.
+The call's deadline (ten minutes by default) counts the time your component itself runs: its own code, its start, writing a request's body, and a timer it waits on. It does not count a request in flight once its body is finished, a wait on the quota, or a wait on the sink, so a large sync is not stopped for the time it spends on the network or on the mirror. A component that loops is still stopped, and the source's health line says *stopped at its deadline of N s*.
 
-Each request has the built-ins' own bounds instead: 30 s from the moment it leaves until its response's head is in (10 s of it to connect), and 30 s between two pieces of its body. A request that has neither by then fails with `ConnectionReadTimeout`. The component's `request-options` timeouts are honoured where they are shorter. A wait on the rate limit ends after 45 s, less the time it stood aside for a person's requests, with `ConnectionLimitReached`. An outgoing body is buffered whole before it leaves, so it counts against the memory cap.
+Each request has the built-ins' own bounds instead: 30 s from the moment it leaves until its response's head is in (10 s of it to connect), and 30 s between two pieces of its body. A request that has neither by then fails with `ConnectionReadTimeout`. The component's `request-options` timeouts are honoured where they are shorter. A wait on the quota ends after 45 s, less the time it stood aside for a person's requests, with `ConnectionLimitReached`. An outgoing body is buffered whole before it leaves, so it counts against the memory cap.
 
 The pacing sets a floor on wall time, not on the deadline. The XWiki adapter makes four requests per page (record, comments, tags, rendering), so a full sync of a thousand pages takes at least 800 s at five a second; almost none of it counts against its deadline.
 
@@ -60,13 +60,13 @@ A transport failure reaches the component as a bare `wasi:http` error code, with
 
 - a write whose connection never opened (`ConnectionRefused`, a DNS failure, a connect timeout, TLS) did nothing: `Unreachable`, and the write queue sends it again;
 - a write that left and got no answer may have landed: `Unconfirmed`, and the queue holds it for a person to check. [writes.md](writes.md);
-- a write knobas' own rate limit stopped before it left (`ConnectionLimitReached`) did nothing either. Answer `Protocol` with no status, as a built-in does: the host has marked the call as stopped by knobas' quota, so the write queue sends it again rather than reading it as refused. `Unreachable` works too.
+- a write knobas' own quota stopped before it left (`ConnectionLimitReached`) did nothing either. Answer `Protocol` with no status, as a built-in does: the host has marked the call as stopped by knobas' quota, so the write queue sends it again rather than reading it as refused. `Unreachable` works too.
 
 ## What the host does for every request
 
 As the built-in adapters' client does:
 
-- **A read the server hung up on is sent once more.** A `GET` or `HEAD` whose connection the server closed before answering (a keep-alive connection its idle timeout closed as the request went out) goes out again on a fresh connection, once, through the rate limit like any request. A write never is: it may have been acted on, and you see the fault.
+- **A read the server hung up on is sent once more.** A `GET` or `HEAD` whose connection the server closed before answering (a keep-alive connection its idle timeout closed as the request went out) goes out again on a fresh connection, once, through the quota like any request. A write never is: it may have been acted on, and you see the fault.
 - **Idle write connections are dropped after 4 s**, before the commonest keep-alive timeout (Node's and Apache's 5 s) closes one under a write.
 - **knobas' `User-Agent`**: `knobas/<version> (<adapter_kind>/<adapter_version>)`, from your descriptor, on every request to every host. One the component sets is replaced.
 - **Compressed answers are decoded.** From the source's address the host asks for `gzip` and hands you the plain body; from another declared host a `gzip` answer is decoded and any other coding reaches you as it came.

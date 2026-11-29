@@ -83,7 +83,7 @@ Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/s
 
 The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component keeps outlives the call. An adapter carries state from one call to the next only in its cursor. A component that trapped leaves nothing behind.
 
-Every call has a deadline and a memory cap. The deadline counts the component's running time: instantiation, its own work and a timer it waits on. A request in flight (its wait on the rate limit and on each piece of its body included) and a wait on the sink or the download sink do not count; each request has its own timeouts instead ([http.md](../http.md#pacing-and-time)). A `docs` call's deadline is wall time. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
+Every call has a deadline and a memory cap. The deadline counts the component's running time: instantiation, its own work and a timer it waits on. A request in flight (its wait on the quota and on each piece of its body included) and a wait on the sink or the download sink do not count; each request has its own timeouts instead ([http.md](../http.md#pacing-and-time)). A `docs` call's deadline is wall time. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
 
 | Limit | Default | Most a manifest may ask for |
 |---|---|---|
@@ -101,7 +101,7 @@ Source: the module docs of `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-
 
 The host links all of WASI 0.2 and gives it an empty context: no preopened directory, no environment variable, no argument, stdio that goes nowhere, and a socket and name-lookup policy that refuses every address. Anything a component prints to stdout or stderr is lost; write to `log` instead. The wasip2 clocks work, and the fixture component waits on `wasi:clocks/monotonic-clock`.
 
-The only way out is `wasi:http` 0.2's outgoing handler. The host lets a request leave only for a host the adapter's manifest declares, attaches the source's credential itself to requests for the source's own address, redacts the secret out of responses from that address, and paces them on the instance's rate limit. The component never sees the secret. [http.md](../http.md) covers this in full.
+The only way out is `wasi:http` 0.2's outgoing handler. The host lets a request leave only for a host the adapter's manifest declares, attaches the source's credential itself to requests for the source's own address, redacts the secret out of responses from that address, and paces them on the instance's quota. The component never sees the secret. [http.md](../http.md) covers this in full.
 
 Two kinds of call get no way out at all. Their policy allows no host, so every request is refused before a socket opens, whatever the manifest declares:
 
