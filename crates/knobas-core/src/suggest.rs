@@ -498,11 +498,14 @@ const SOURCE_RECORDED_RELATION: &str = detection!(concat!(
                where o.id = i.source_id || ':' || side.other_key
                  and o.deleted_at is null) other
       where jsonb_typeof(l.e) = 'object'
-        and not exists (
-              select 1 from jsonb_array_elements(c.earlier) as x(p)
-               where jsonb_typeof(i.payload #> ",
+        -- The record answers to its first candidate leading to an array: no
+        -- earlier one may. Counted, so the driver's two suppressions stay
+        -- the statement's only ones (`every_rule_statement_is_built_from_
+        -- the_one_driver`).
+        and (select count(*) from jsonb_array_elements(c.earlier) as x(p)
+              where jsonb_typeof(i.payload #> ",
     crate::declared_segments!("x.p"),
-    ") = 'array')
+    ") = 'array') = 0
         and side.other_key is not null
         and side.relation is not null
         and ",
