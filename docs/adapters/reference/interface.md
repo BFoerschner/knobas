@@ -221,7 +221,7 @@ Where a byte read's bytes go (`bytes.file-bytes`, and every later byte read): ow
 
 ### `write: func(bytes: list<u8>) -> result<_, source-error>`
 
-The next bytes of the answer, in order. A write that takes what the read has written past its cap is refused with `sink`, and so is every later one. The host keeps none of it and answers the read as too large, with the bytes offered as its size, whatever the function then returns: return the error as it came. Called outside a byte read, it answers `sink` with `byte-sink was called outside a byte read`.
+The next bytes of the answer, in order. A write that takes what the read has written past its cap is refused with `sink`, and so is every later one. The host keeps none of it and answers the read as too large, with the bytes offered as its size, whatever the function then returns: return the error as it came. A component that traps instead, say on an unwrapped refusal, fails the read as any trap does, and is not answered as too large. Called outside a byte read, it answers `sink` with `byte-sink was called outside a byte read`.
 
 The Rust SDK wraps it as `ByteSink`, which also tells the adapter the read's cap (`ByteSink::cap`).
 

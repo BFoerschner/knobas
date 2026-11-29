@@ -1743,6 +1743,32 @@ pub(crate) async fn records_under(
 mod tests {
     use super::*;
 
+    /// A held view row reads back in both shapes (#2674): a plain view, as
+    /// every built-in's row and every row held before #2674 is, with no
+    /// standing; and `WithStanding`'s JSON, as `hold` writes an external
+    /// adapter's that said one. A plain view decodes as a `WithStanding` with
+    /// nothing in it, so the shape is told by both keys, never by trying.
+    #[test]
+    fn a_held_view_reads_back_plain_or_with_the_standing_said() {
+        let view = SourceView {
+            sections: Vec::new(),
+            actions: Vec::new(),
+        };
+        let plain = serde_json::to_value(Some(&view)).unwrap();
+        assert_eq!(held_view(plain), Some((Some(view.clone()), None)));
+        assert_eq!(held_view(serde_json::Value::Null), Some((None, None)));
+        for standing in [Standing::Live, Standing::Fixed, Standing::Moving] {
+            let said = serde_json::to_value(WithStanding::at(Some(&view), standing)).unwrap();
+            assert_eq!(held_view(said), Some((Some(view.clone()), Some(standing))));
+        }
+        let none_said = serde_json::to_value(WithStanding::at(None::<SourceView>, Standing::Fixed));
+        assert_eq!(
+            held_view(none_said.unwrap()),
+            Some((None, Some(Standing::Fixed)))
+        );
+        assert_eq!(held_view(serde_json::json!({ "sections": 3 })), None);
+    }
+
     /// A refusal with no words and no refusal are two answers: a read behind
     /// that moves from one to the other replaces the kept one.
     #[test]
