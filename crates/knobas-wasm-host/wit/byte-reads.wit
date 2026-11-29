@@ -1,0 +1,21 @@
+package knobas:adapter@1.8.0;
+
+/// Byte reads, a family of `knobas:adapter@1.8.0` (spec #2638): bytes the
+/// source holds, written into a host-owned sink as a download is: file,
+/// artifact and attachment bytes, an attachment download, and the archive
+/// read (milestone 3).
+///
+/// Its interfaces are declared in this file, and its functions join the
+/// two worlds below.
+///
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it. Empty until a function joins.
+world byte-reads-imports {
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.7 still loads. Empty until a function joins.
+world byte-reads-exports {
+}

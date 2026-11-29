@@ -354,6 +354,47 @@ pub fn check_docs(descriptor: &SourceDescriptor, projects: bool) -> Result<(), R
 }
 
 #[cfg(test)]
+mod interface_tests {
+    use super::*;
+
+    fn asking_for(version: &str) -> Manifest {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "{version}", "hosts": [],
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap()
+    }
+
+    /// A manifest that asks for 1.8.0 gets past the interface check (to the
+    /// hash, which the empty artifact fails); 1.9.0 and 2.0.0 are refused,
+    /// naming what this knobas hosts (#2648).
+    #[test]
+    fn a_manifest_asking_for_1_8_is_hosted_and_1_9_or_2_0_refused() {
+        let hosted = check(asking_for("1.8.0"), Vec::new()).err();
+        assert!(
+            matches!(hosted, Some(Refusal::HashMismatch { .. })),
+            "{hosted:?}"
+        );
+        for version in ["1.9.0", "2.0.0"] {
+            let refused = check(asking_for(version), Vec::new()).unwrap_err();
+            assert!(
+                matches!(refused, Refusal::UnsupportedInterface { .. }),
+                "{refused:?}"
+            );
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "the manifest asks for knobas:adapter@{version}, and this knobas hosts \
+                     knobas:adapter@1.x up to 1.8.0"
+                )
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod password_tests {
     use super::*;
 
