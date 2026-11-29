@@ -74,7 +74,7 @@ test("a required permission is a plain statement in knobas' words, the author's 
   expect(permissionLine(CREDENTIAL)).toBe(
     "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
   );
-  expect(permissionLine(PASSWORDS)).toBe("It fills the passwords role. Optional. Without it: \u201cNo secret reads.\u201d");
+  expect(permissionLine(PASSWORDS)).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d");
   expect(permissionLine({ id: "scratch", required: true, without: "x" })).toBe(
     "It holds the permission scratch. Required. Without it: \u201cx\u201d",
   );
@@ -91,16 +91,16 @@ test("an update says a permission it newly asks for or no longer asks for (#2659
   expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, without: "Other words." }] }))).toEqual([]);
   // Made required: the update holds it whatever was chosen, so it is said and the dialog opens.
   expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, required: true }] }))).toEqual([
-    "It now needs to fill the passwords role, which was optional.",
+    "It now needs to read passwords from the hosts it names, which was optional.",
   ]);
   expect(updateChanges(release({ permissions: [CREDENTIAL] }), release({ permissions: [{ ...CREDENTIAL, required: false }] }))).toEqual([]);
 });
 
 test("an optional permission says whether the adapter holds it once the reader chose, and its switch names what it lets the adapter do (#2660, #2661)", () => {
-  expect(permissionLine(PASSWORDS, true)).toBe("It fills the passwords role. Optional, held. Without it: \u201cNo secret reads.\u201d");
-  expect(permissionLine(PASSWORDS, false)).toBe("It fills the passwords role. Optional, not held. Without it: \u201cNo secret reads.\u201d");
+  expect(permissionLine(PASSWORDS, true)).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, held. Without it: \u201cNo secret reads.\u201d");
+  expect(permissionLine(PASSWORDS, false)).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, not held. Without it: \u201cNo secret reads.\u201d");
   // A required one is held for as long as the adapter is installed: nothing to say about a choice.
   expect(permissionLine(CREDENTIAL, true)).toBe(permissionLine(CREDENTIAL));
-  expect(permissionSwitchName("passwords")).toBe("Let it fill the passwords role");
+  expect(permissionSwitchName("passwords")).toBe("Let it read passwords from the hosts it names");
   expect(permissionSwitchName("credential", "Harbour surveys")).toBe("Let Harbour surveys see the password or token you give each of its sources, and the account beside it, so it can sign in by itself");
 });

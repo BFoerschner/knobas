@@ -83,7 +83,8 @@
 //! sent it ([`knobas_http::QuotaMark`]), so the write queue holds such a
 //! write for another try rather than reading it as refused. A `GET` or
 //! `HEAD` the server closed its connection on before answering is sent once
-//! more ([`knobas_http::retry::closed_before_answering`]); a write is not.
+//! more ([`knobas_http::retry::closed_before_answering`]); a write is not,
+//! nor any request of a secret read ([`Hooks::send_once`], #2668).
 //! A write's pooled connection goes after [`knobas_http::WRITE_POOL_IDLE`]
 //! idle. Every request carries knobas' `User-Agent`
 //! ([`knobas_http::user_agent`]) with the adapter's kind and version, in
@@ -358,11 +359,25 @@ fn authorization(value: &str) -> Result<Attach, SourceError> {
 pub struct Hooks {
     policy: Arc<Policy>,
     limits: Limits,
+    /// No request of the call is sent a second time, not even a read the
+    /// server hung up on: the call reads a protected value, and on a
+    /// password manager every read is a line in its audit log (#2668,
+    /// ADR-0056).
+    once: bool,
 }
 
 impl Hooks {
     pub fn new(policy: Arc<Policy>, limits: Limits) -> Self {
-        Self { policy, limits }
+        Self {
+            policy,
+            limits,
+            once: false,
+        }
+    }
+
+    /// Send each of the call's requests at most once.
+    pub fn send_once(&mut self) {
+        self.once = true;
     }
 
     /// The policy of the call's source.
@@ -471,6 +486,7 @@ impl WasiHttpHooks for Hooks {
         // being polled: the future handed back may be driven on a task of
         // its own, outside the call's lane (the priority lane, 2026-11-13).
         let lane = knobas_http::current_lane();
+        let once = self.once;
         // The call's running time, taken here for the same reason: the
         // request is a wait on knobas from when its body is written whole
         // until its head is in, and each wait for its body's next piece
@@ -481,7 +497,7 @@ impl WasiHttpHooks for Hooks {
         // built-in's does, so the queue tells it from a refusal.
         let mark = knobas_http::QuotaMark::current();
         Box::new(knobas_http::on_lane(lane, async move {
-            send(&policy, bounds, request, time, mark).await
+            send(&policy, bounds, request, time, mark, once).await
         }))
     }
 }
@@ -526,12 +542,15 @@ impl Bounds {
     }
 }
 
+/// `once`: no attempt after the first, not even a read the server hung up
+/// on ([`Hooks::send_once`]).
 async fn send(
     policy: &Policy,
     bounds: Bounds,
     request: http::Request<WasiBody>,
     time: Option<Arc<crate::limits::OwnTime>>,
     mark: Option<knobas_http::QuotaMark>,
+    once: bool,
 ) -> SendResult {
     let (for_instance, guarded) = match policy.judge(request.uri()) {
         Verdict::Refused(why) => {
@@ -589,7 +608,13 @@ async fn send(
         *request.method(),
         reqwest::Method::GET | reqwest::Method::HEAD
     );
-    let mut again = if reads { request.try_clone() } else { None };
+    // Nor a read of a protected value (#2668): one read is one line in a
+    // password manager's audit log, so the hang-up fails the read instead.
+    let mut again = if reads && !once {
+        request.try_clone()
+    } else {
+        None
+    };
     let mut first = true;
     let response = loop {
         // Last before the wire, so the quota is spent on a request that

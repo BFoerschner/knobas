@@ -763,6 +763,63 @@ pub trait Adapter: Sized + 'static {
     }
 
     // -- passwords
+
+    /// One protected value of a password entry, read live (1.8.0, #2668,
+    /// ADR-0056): `knobas_source::Source::read_secret`. The host calls it
+    /// only for a source whose descriptor claims the `passwords` role, from an
+    /// adapter the reader granted the `passwords` permission.
+    ///
+    /// Send at most one request for the value and never send it again: on a
+    /// password manager each read is a line in its audit log, and the host
+    /// sends none of this call's requests a second time either. Log nothing
+    /// of it: the host drops every line the call writes. Answer
+    /// [`SecretAnswer::NotOffered`](spi::passwords::SecretAnswer::NotOffered)
+    /// for an entity that is no entry.
+    ///
+    /// The default answers *not offered*, which is what a component built
+    /// against 1.7.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_secret(
+        &self,
+        ask: &knobas_source::passwords::SecretAsk,
+    ) -> Result<knobas_source::passwords::SecretAnswer, SourceError> {
+        let _ = ask;
+        Ok(knobas_source::passwords::SecretAnswer::NotOffered)
+    }
+
+    /// A direct write to the password manager (1.8.0, #2669, ADR-0056):
+    /// `knobas_source::Source::passwords_write`, sent once when the reader
+    /// presses *Save*, never queued. The host calls it only for a write the
+    /// descriptor's `passwords.writes` lists. Send the write once and never
+    /// again; a write that went out and got no answer is
+    /// [`SourceError::Unconfirmed`]. Answer the entry as a sync would emit it,
+    /// and a code key the write set, which the host keeps in the keychain.
+    ///
+    /// The default refuses every write by name, which is what a component
+    /// built against 1.7.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn passwords_write(
+        &self,
+        write: knobas_source::passwords::Write,
+    ) -> Result<knobas_source::passwords::Written, SourceError> {
+        Err(knobas_source::passwords::undeclared(
+            &self.descriptor().id,
+            write.kind(),
+        ))
+    }
+
     // -- credentials
     // -- memory
     // -- follow-up calls

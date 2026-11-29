@@ -57,7 +57,7 @@ function permissionDoes(id: string): string {
     case "credential":
       return "see the password or token you give each of its sources, and the account beside it, so it can sign in by itself";
     case "passwords":
-      return "fill the passwords role";
+      return "read passwords from the hosts it names";
     default:
       return `hold the permission ${id}`;
   }
@@ -69,7 +69,8 @@ function permissionStatement(id: string): string {
     case "credential":
       return "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself.";
     case "passwords":
-      return "It fills the passwords role.";
+      // ADR-0056 as amended (#2668): what it reads and what knobas cannot check.
+      return "It reads passwords from the hosts above, and knobas cannot check what it does with them.";
     default:
       return `It holds the permission ${id}.`;
   }
@@ -87,7 +88,7 @@ export function permissionLine(permission: AdapterPermission, held?: boolean): s
   return `${permissionStatement(permission.id)} ${need} Without it: \u201c${permission.without}\u201d`;
 }
 
-/** An optional permission's switch, named by what it lets `who` do: "Let it fill the passwords role". */
+/** An optional permission's switch, named by what it lets `who` do: "Let it read passwords from the hosts it names". */
 export function permissionSwitchName(id: string, who = "it"): string {
   return `Let ${who} ${permissionDoes(id)}`;
 }

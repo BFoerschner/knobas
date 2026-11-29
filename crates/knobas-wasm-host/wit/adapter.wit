@@ -118,7 +118,7 @@ interface types {
 
 /// Where a syncing adapter hands its items: `knobas_source::Sink`.
 interface sink {
-    use types.{sync-item, source-error};
+    use types.{sync-item, source-error, json};
 
     /// Accept one item, or fail the sync. An error is the sink's, and the
     /// adapter returns it from `sync` as it came.
@@ -132,6 +132,18 @@ interface sink {
     /// an item: it returns nothing and cannot fail the sync. A component
     /// built against an earlier 1.x does not import it, and reports nothing.
     walked: func(done: u64, of: option<u64>, unit: string);
+
+    /// The one-time-code key of the password entry `entity` (1.8.0, #2669,
+    /// ADR-0056): `Sink::otp_key`, the one way a code key leaves an adapter.
+    /// `key` is an `OtpKey` as JSON (`secret` in Base32, upper case, no
+    /// padding; `digits`; `period`; `algorithm` `"SHA1"`, `"SHA256"` or
+    /// `"SHA512"`). Hand it beside the entry's item, never in its payload.
+    /// The host keeps it in the OS keychain once the run commits, and writes
+    /// it nowhere else. A key from a source that does not fill the passwords
+    /// role under its permission, for an entity of another source, or one
+    /// that does not decode is dropped. It returns nothing and cannot fail
+    /// the sync. A component built against an earlier 1.x does not import it.
+    otp-key: func(entity: string, key: json);
 }
 
 /// Where a download's bytes go: `knobas_source::run::DownloadSink`, owned by

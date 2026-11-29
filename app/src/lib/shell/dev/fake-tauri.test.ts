@@ -1235,6 +1235,11 @@ test("the fixture's install previews the permissions a manifest asks for, and ho
   // The confirm covers them: the plain preview's hash does not install the one that asks.
   expect(asks.confirm_sha256).not.toBe(plain.confirm_sha256);
   expect(() => handlers["install_adapter"]!({ manifest: "/releases/credential/knobas-adapter.json", sha256: plain.confirm_sha256 })).toThrow();
+  // A password manager's adapter asks for the passwords permission (#2668).
+  const vault = handlers["preview_install_adapter"]!({ manifest: "/releases/vault/knobas-adapter.json" }) as Preview;
+  expect(vault.permissions).toEqual([
+    { id: "passwords", required: true, without: "No password of the harbour vault shows or copies." },
+  ]);
 });
 
 test("the fake installs going without an optional permission, lists what the adapter holds and switches it (#2660, #2661)", () => {

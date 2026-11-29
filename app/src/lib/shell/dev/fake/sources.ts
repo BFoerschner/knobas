@@ -527,6 +527,10 @@ function permissionsOf(manifest: string): AdapterPermission[] {
   if (manifest.includes("/optional/")) {
     return [SSO, { id: "passwords", required: false, without: "Without it you can read surveys, but knobas offers none of the vault's entries as passwords." }];
   }
+  // A password manager's adapter (#2668): it fills the passwords role only under this.
+  if (manifest.includes("/vault/")) {
+    return [{ id: "passwords", required: true, without: "No password of the harbour vault shows or copies." }];
+  }
   return manifest.includes("/credential/") ? [SSO] : [];
 }
 

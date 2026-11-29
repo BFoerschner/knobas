@@ -15,6 +15,7 @@ mod limits;
 mod memory;
 mod network;
 mod parity;
+mod passwords;
 mod permissions;
 mod reads;
 mod refresh;

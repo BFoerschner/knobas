@@ -49,16 +49,16 @@ pub(crate) fn error_from(
     needles: &crate::redact::Needles,
 ) -> impl Fn(wit::SourceError) -> SourceError + '_ {
     move |from| match error(from) {
-        SourceError::Unreachable(detail) => SourceError::Unreachable(needles.scrub(&detail)),
+        SourceError::Unreachable(detail) => SourceError::Unreachable(needles.redact_text(&detail)),
         SourceError::Unconfirmed { status, message } => SourceError::Unconfirmed {
             status,
-            message: needles.scrub(&message),
+            message: needles.redact_text(&message),
         },
         SourceError::Protocol { status, message } => SourceError::Protocol {
             status,
-            message: needles.scrub(&message),
+            message: needles.redact_text(&message),
         },
-        SourceError::Sink(detail) => SourceError::Sink(needles.scrub(&detail)),
+        SourceError::Sink(detail) => SourceError::Sink(needles.redact_text(&detail)),
         other => other,
     }
 }

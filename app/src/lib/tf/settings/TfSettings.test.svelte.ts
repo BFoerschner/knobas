@@ -910,7 +910,7 @@ test("Add a source shows each permission an adapter asks for beside its hosts, a
   expect(terms.slice(3, 5)).toEqual(["Hosts", "Permissions"]);
   expect([...confirmDialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
     "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
-    "It fills the passwords role. Optional. Without it: \u201cNo secret reads.\u201d",
+    "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d",
   ]);
   expect(confirmDialog().querySelector(".tf-ext-perm-note")?.textContent).toBe(
     "The quoted sentences are the author's. knobas enforces only a denial: what the adapter does not hold, it cannot use.",
@@ -943,10 +943,10 @@ test("an optional permission has a switch at install and a required one none; sw
   const [required, optional] = [...confirmDialog().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
   expect(required!.querySelector('[role="switch"]')).toBeNull();
   const toggle = optional!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
-  expect(toggle.getAttribute("aria-label")).toBe("Let it fill the passwords role");
+  expect(toggle.getAttribute("aria-label")).toBe("Let it read passwords from the hosts it names");
   // Given unless the reader switches it off.
   expect(toggle.getAttribute("aria-checked")).toBe("true");
-  expect(optional!.textContent).toBe("It fills the passwords role. Optional. Without it: \u201cNo secret reads.\u201d");
+  expect(optional!.textContent).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d");
   toggle.click();
   flushSync();
   expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -1923,7 +1923,7 @@ test("an update asks only about a permission that is new, and keeps the reader's
 
   const [kept, asked] = [...dialog().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
   expect(kept!.querySelector('[role="switch"]')).toBeNull();
-  expect(kept!.textContent).toBe("It fills the passwords role. Optional, not held. Without it: \u201cNo secret reads.\u201d");
+  expect(kept!.textContent).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, not held. Without it: \u201cNo secret reads.\u201d");
   const toggle = asked!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   toggle.click();
@@ -1949,18 +1949,18 @@ test("Installed adapters lists what each adapter holds, and an optional permissi
   const lines = () => [...adaptersSection().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
   expect(lines().map((li) => li.textContent)).toEqual([
     "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
-    "It fills the passwords role. Optional, held. Without it: \u201cNo secret reads.\u201d",
+    "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, held. Without it: \u201cNo secret reads.\u201d",
   ]);
   // A required permission is listed without a switch.
   expect(lines()[0]!.querySelector('[role="switch"]')).toBeNull();
   const toggle = lines()[1]!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
-  expect(toggle.getAttribute("aria-label")).toBe("Let Harbour surveys fill the passwords role");
+  expect(toggle.getAttribute("aria-label")).toBe("Let Harbour surveys read passwords from the hosts it names");
   expect(toggle.getAttribute("aria-checked")).toBe("true");
 
   toggle.click();
   await settle();
   expect(p.switchAdapterPermission).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "passwords", false);
-  expect(lines()[1]!.textContent).toBe("It fills the passwords role. Optional, not held. Without it: \u201cNo secret reads.\u201d");
+  expect(lines()[1]!.textContent).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, not held. Without it: \u201cNo secret reads.\u201d");
   expect(lines()[1]!.querySelector('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
 });
 

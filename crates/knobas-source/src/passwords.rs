@@ -732,7 +732,11 @@ impl std::fmt::Debug for Write {
 
 /// What a direct write answers once the source has: the entry as a sync
 /// would emit it, and a code key the write set.
-#[derive(Debug, Clone, Default)]
+///
+/// Serde, for the external adapter's `passwords-write` answer (#2669): both
+/// fields optional, `{"item": null, "otp_key": null}` or either left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Written {
     pub item: Option<SyncItem>,
     pub otp_key: Option<OtpKey>,
@@ -749,6 +753,25 @@ pub fn undeclared(source: &str, kind: WriteKind) -> crate::SourceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A written answer crosses as JSON with both fields optional; the key
+    /// keeps its secret, which only `expose` reads (#2669).
+    #[test]
+    fn a_written_answer_crosses_as_json_with_both_fields_optional() {
+        let empty: Written = serde_json::from_str("{}").unwrap();
+        assert!(empty.item.is_none() && empty.otp_key.is_none());
+        let keyed: Written = serde_json::from_value(serde_json::json!({
+            "otp_key": {"secret": "JBSWY3DPEHPK3PXP", "digits": 6, "period": 30,
+                        "algorithm": "SHA1"}
+        }))
+        .unwrap();
+        let key = keyed.otp_key.as_ref().unwrap();
+        assert_eq!(key.secret.expose(), "JBSWY3DPEHPK3PXP");
+        assert!(!format!("{keyed:?}").contains("JBSWY3DP"));
+        let wire = serde_json::to_value(&keyed).unwrap();
+        assert_eq!(wire["item"], serde_json::Value::Null);
+        assert_eq!(wire["otp_key"]["digits"], 6);
+    }
 
     /// Edit sends a cleared field as `null` ("Notes emptied"); a field it
     /// leaves out is unchanged. `null` read as "unchanged" made a cleared

@@ -61,7 +61,7 @@ pub(crate) fn manifest_for(artifact: &[u8]) -> serde_json::Value {
 
 /// A release directory holding `artifact` as `fixture.wasm` and `manifest`
 /// as `knobas-adapter.json`; answers the directory and the manifest's path.
-fn release(artifact: &[u8], manifest: &str) -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn release(artifact: &[u8], manifest: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("fixture.wasm"), artifact).unwrap();
     let path = dir.path().join(manifest::FILE_NAME);

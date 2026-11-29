@@ -46,11 +46,12 @@ impl Needles {
             .any(|n| bytes.windows(n.len()).any(|w| w == n.as_slice()))
     }
 
-    /// `text` with every spelling replaced by [`REDACTED`]: a component's
-    /// log line, which a component that holds the `credential` permission
-    /// could write the secret into (#2664).
+    /// `text` with every spelling replaced by [`REDACTED`]: words the host
+    /// makes of a call, such as an error, before they reach a log, and a
+    /// component's log line, which a component that holds the `credential`
+    /// permission could write the secret into (#2664).
     #[must_use]
-    pub fn scrub(&self, text: &str) -> String {
+    pub fn redact_text(&self, text: &str) -> String {
         if !self.found_in(text.as_bytes()) {
             return text.to_owned();
         }
