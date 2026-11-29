@@ -123,6 +123,14 @@ mod glue;
     feature = "v1_7"
 )))]
 pub use family::byte_reads::{ByteAnswer, ByteSink};
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub use family::code_reads::HeldTrees;
 
 pub use knobas_source as spi;
 pub use knobas_source::docs::html;
@@ -820,6 +828,127 @@ pub trait Adapter: Sized + 'static {
         Ok(knobas_source::view::WithStanding::unsaid(
             self.view(entity, section)?,
         ))
+    }
+
+    /// The levels of the tree at `commit` of `repository` that knobas does
+    /// not hold (1.8.0, #2675): `knobas_source::Source::read_tree`.
+    /// `repository` is an entity id of the descriptor's
+    /// `tree_shape.repository` kind. Answer the root's sha and every level
+    /// under it whose sha [`held`](knobas_source::tree::HeldTrees::held)
+    /// does not know, each in git's order: with the held ones, the whole
+    /// tree. A tree of more than `cap` entries in all (each directory
+    /// counted) is [`TreeRead::TooLarge`](knobas_source::tree::TreeRead::TooLarge),
+    /// read no further. Called by the sync's tree pass after a run, on the
+    /// background lane, with the request cap and the time budget a
+    /// built-in's read has: knobas counts the requests sent, so leave
+    /// `requests` at 0, and refuses those past the cap.
+    ///
+    /// Declare the descriptor's `tree_shape` with it, or the pass asks
+    /// nothing. The default reads no tree (`None`), which is what a
+    /// component built against 1.7.0 or earlier answers too: knobas then
+    /// stores no tree of its repositories, and each tree page waits on the
+    /// source's view.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_tree(
+        &self,
+        repository: &str,
+        commit: &str,
+        held: &HeldTrees,
+        cap: u64,
+    ) -> Result<Option<knobas_source::tree::TreeRead>, SourceError> {
+        let _ = (repository, commit, held, cap);
+        Ok(None)
+    }
+
+    /// What `section` of `entity`'s view draws from a stored tree, where it
+    /// draws one (1.8.0, #2676): `knobas_source::Source::tree_ask`. The
+    /// branch's entity id, the commit the section names (none for one read
+    /// at the branch's head), and the place: a folder, every file (*Go to
+    /// file*), or a file. `payload` is the entity's mirror record. Pure: it
+    /// runs with no network (every request is refused) and five seconds at
+    /// most, as the docs projection does. The branch it names is also the
+    /// one knobas reads the tip of for a section that names no commit.
+    ///
+    /// The default draws nothing from the store (`None`), which is what a
+    /// component built against 1.7.0 or earlier answers too: each tree page
+    /// then waits on [`view`](Adapter::view).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_source::tree::TreeAsk> {
+        let _ = (entity, section, payload);
+        None
+    }
+
+    /// `section` of `entity`'s view drawn from `tree`, the stored levels
+    /// [`tree_ask`](Adapter::tree_ask) named (1.8.0, #2676):
+    /// `knobas_source::Source::tree_view`, drawn as [`view`](Adapter::view)
+    /// draws the same section at the same commit, so the source's answer
+    /// read behind lands on the same view. `None` where the levels do not
+    /// hold the place. Pure, under the same limits as `tree_ask`.
+    ///
+    /// The default draws nothing (`None`).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_source::tree::StoredTree,
+    ) -> Option<view::SourceView> {
+        let _ = (entity, section, payload, tree);
+        None
+    }
+
+    /// `section` of `entity`'s view read at `tip` (1.8.0, #2678):
+    /// `knobas_source::Source::view_at_tip`. `tip` is the commit the mirror
+    /// holds at the head of the branch [`tree_ask`](Adapter::tree_ask) names
+    /// for a section that names no commit (knobas' `tip_branch` is that
+    /// branch, so there is nothing more to implement for it): answer what
+    /// [`view`](Adapter::view) draws while the branch stands at `tip`,
+    /// without the reads that learn the tip. knobas draws it as of the sync
+    /// that read the tip and reads [`view`](Adapter::view) behind it.
+    ///
+    /// The default is `None`, a section this source does not read so, which
+    /// is what a component built against 1.7.0 or earlier answers too: a
+    /// page then waits on [`view`](Adapter::view).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = (entity, section, payload, tip);
+        Ok(None)
     }
 
     // -- passwords

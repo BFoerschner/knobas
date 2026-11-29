@@ -18,6 +18,9 @@ use chrono::{TimeZone, Utc};
 use knobas_adapter_sdk::SyncItem;
 use knobas_adapter_sdk::spi::diff::{DiffFile, LineComment, LineThread};
 use knobas_adapter_sdk::spi::role::RoleClaim;
+use knobas_adapter_sdk::spi::tree::{
+    MODE_TREE, StoredTree, TreeAsk, TreeItem, TreeLevel, TreePlace,
+};
 use knobas_adapter_sdk::spi::view::{
     Block, Crumb, EntryKind, Fact, SourceView, TreeEntry, ViewSection,
 };
@@ -38,6 +41,14 @@ pub const TOPIC: &str = "crane-telemetry";
 pub const MAIN_SHA: &str = "4f1c2a9e0b7d3c5a8e6f1b2d4c7a9e0f3b5d8c1a";
 /// The commit `crane-telemetry` stands at, one past `main`.
 pub const TOPIC_SHA: &str = "9b3e7d1f5a2c8e4b6d0f3a7c1e5b9d2f4a8c6e0b";
+/// The commit `crane-telemetry` moves to (#2678), which no sync emits: a
+/// test moves the mirror's head there, as a run that saw a push would. It
+/// adds `telemetry/hoist.toml`.
+pub const MOVED_SHA: &str = "c7d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d7";
+/// The tree at [`MOVED_SHA`], as [`files`] names it.
+const MOVED: &str = "crane-telemetry@moved";
+/// `telemetry/hoist.toml`, added at [`MOVED_SHA`].
+const HOIST_TOML: &str = "[hoist-2]\ninterval_secs = 30\n";
 /// The pull request's number.
 pub const PR_NUMBER: u64 = 1;
 
@@ -72,7 +83,7 @@ fn files(branch: &str) -> Vec<File> {
         ("docs/berth-manual.pdf", BERTH_PDF.len() as u64, None),
         ("docs/crane-4.png", CRANE_PNG.len() as u64, None),
     ];
-    if branch == TOPIC {
+    if branch == TOPIC || branch == MOVED {
         files[0] = ("README.md", README_TOPIC.len() as u64, Some(README_TOPIC));
         files.push((
             "telemetry/crane.toml",
@@ -80,7 +91,23 @@ fn files(branch: &str) -> Vec<File> {
             Some(CRANE_TOML),
         ));
     }
+    if branch == MOVED {
+        files.push((
+            "telemetry/hoist.toml",
+            HOIST_TOML.len() as u64,
+            Some(HOIST_TOML),
+        ));
+    }
     files
+}
+
+/// The commit the tree [`files`] names for `branch` stands at.
+fn sha_of(branch: &str) -> &'static str {
+    match branch {
+        TOPIC => TOPIC_SHA,
+        MOVED => MOVED_SHA,
+        _ => MAIN_SHA,
+    }
 }
 
 /// Where a byte read of `key` at `commit` reads (#2672): the reference it
@@ -105,6 +132,7 @@ pub fn tree_ref(key: &str, commit: Option<&str>) -> Option<(&'static str, &'stat
     [
         (MAIN_SHA, MAIN),
         (TOPIC_SHA, TOPIC),
+        (MOVED_SHA, MOVED),
         (MAIN, MAIN),
         (TOPIC, TOPIC),
     ]
@@ -128,6 +156,18 @@ pub fn file_bytes(branch: &str, path: &str) -> Option<&'static [u8]> {
             .find(|(p, _)| *p == path)
             .map(|(_, bytes)| *bytes),
     }
+}
+
+/// `wanted` of `key`'s tree read at `tip` (#2678): the tree that commit
+/// holds, as [`view`] draws a branch's at its head. `None` for a key with no
+/// tree or a tip that is no commit of the repository; an error naming a
+/// section the tree does not have.
+pub fn view_at(key: &str, wanted: Option<&str>, tip: &str) -> Option<Result<SourceView, String>> {
+    if !is_sha(tip) {
+        return None;
+    }
+    let (_, revision) = tree_ref(key, Some(tip))?;
+    Some(tree_view(revision, wanted).ok_or_else(|| format!("{key} has no section {wanted:?}")))
 }
 
 /// `(sha, branch, title, unified diff)` per commit.
@@ -466,7 +506,7 @@ fn pr_diff_of(diff: &str) -> Block {
 /// (`file:<path>`). `None` for a section the tree does not hold.
 fn tree_view(branch: &str, wanted: Option<&str>) -> Option<SourceView> {
     let files = files(branch);
-    let sha = if branch == TOPIC { TOPIC_SHA } else { MAIN_SHA };
+    let sha = sha_of(branch);
     let trail_to = |path: &str| -> Vec<Crumb> {
         let mut trail = vec![Crumb {
             name: NAME.into(),
@@ -489,6 +529,12 @@ fn tree_view(branch: &str, wanted: Option<&str>) -> Option<SourceView> {
     };
     let block = match wanted {
         None | Some("files") => listing("", &files, trail_to(""), sha)?,
+        Some(PATHS) => every(
+            files
+                .iter()
+                .map(|(path, size, _)| ((*path).to_owned(), *size)),
+            sha,
+        ),
         Some(other) if other.starts_with("files:") => {
             let dir = &other["files:".len()..];
             listing(dir, &files, trail_to(dir), sha)?
@@ -562,8 +608,284 @@ fn listing(dir: &str, files: &[File], trail: Vec<Crumb>, sha: &str) -> Option<Bl
         entries: folders.chain(entries).collect(),
         truncated: false,
         url: None,
-        paths: None,
+        paths: Some(PATHS.into()),
         commit: Some(sha.into()),
         read_alone: None,
     })
+}
+
+/// The section that lists every file of a tree (*Go to file*, #2676).
+pub const PATHS: &str = "paths";
+
+/// Every file of a tree by its whole path, in the order given: what
+/// [`PATHS`] draws, from the source's files or from a stored tree.
+fn every(files: impl Iterator<Item = (String, u64)>, sha: &str) -> Block {
+    Block::Tree {
+        trail: vec![Crumb {
+            name: NAME.into(),
+            section: "files".into(),
+        }],
+        entries: files
+            .map(|(path, size)| TreeEntry {
+                section: Some(format!("file:{path}")),
+                name: path,
+                kind: EntryKind::File,
+                size: Some(size),
+            })
+            .collect(),
+        truncated: false,
+        url: None,
+        paths: None,
+        commit: Some(sha.into()),
+        read_alone: None,
+    }
+}
+
+/// The crumbs from the tree's top to `path`, its last a file's when
+/// `is_file`.
+fn trail(path: &str, is_file: bool) -> Vec<Crumb> {
+    let mut trail = vec![Crumb {
+        name: NAME.into(),
+        section: "files".into(),
+    }];
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    for (n, part) in parts.iter().enumerate() {
+        let so_far = parts[..=n].join("/");
+        trail.push(Crumb {
+            name: (*part).into(),
+            section: if is_file && n + 1 == parts.len() {
+                format!("file:{so_far}")
+            } else {
+                format!("files:{so_far}")
+            },
+        });
+    }
+    trail
+}
+
+/// What `section` of `key`'s view draws from a stored tree (#2676): the
+/// branch (a repository's default branch, by its record), no commit, since
+/// the fixture's ids name none, and the place: the top or a folder
+/// (`files`, `files:<dir>`), every file (`paths`) or a file (`file:<path>`).
+/// `None` for another key or section, and for the whole view.
+pub fn tree_ask(
+    source: &str,
+    key: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+) -> Option<TreeAsk> {
+    let branch = if key == REPO {
+        payload.get("default_branch")?.as_str()?.to_owned()
+    } else {
+        key.strip_prefix(&format!("{REPO}@refs/heads/"))?.to_owned()
+    };
+    let place = match section? {
+        "files" => TreePlace::Dir(String::new()),
+        PATHS => TreePlace::Every,
+        other => match (other.strip_prefix("files:"), other.strip_prefix("file:")) {
+            (Some(dir), _) if !dir.is_empty() => TreePlace::Dir(dir.to_owned()),
+            (_, Some(path)) if !path.is_empty() => TreePlace::File(path.to_owned()),
+            _ => return None,
+        },
+    };
+    Some(TreeAsk {
+        branch: format!("{source}:{}", branch_key(&branch)),
+        commit: None,
+        place,
+    })
+}
+
+/// `section` of `key`'s view drawn from `tree`, as [`view`] draws it at the
+/// same commit: a folder's listing from its level, every file in git's
+/// order, a file from its stored bytes. `None` where the levels do not hold
+/// the place, or a file's bytes are not stored.
+pub fn stored_view(key: &str, section: Option<&str>, tree: &StoredTree) -> Option<SourceView> {
+    let ask = tree_ask(
+        "",
+        key,
+        section,
+        &serde_json::json!({ "default_branch": MAIN }),
+    )?;
+    let sha = tree.commit.as_str();
+    let block = match &ask.place {
+        TreePlace::Dir(dir) => {
+            let prefix = if dir.is_empty() {
+                String::new()
+            } else {
+                format!("{dir}/")
+            };
+            let level = tree.dir(dir)?;
+            let mut folders: Vec<&TreeItem> = level.iter().filter(|i| i.is_tree()).collect();
+            let mut files: Vec<&TreeItem> = level.iter().filter(|i| !i.is_tree()).collect();
+            folders.sort_by(|a, b| a.name.cmp(&b.name));
+            files.sort_by(|a, b| a.name.cmp(&b.name));
+            let entries = folders
+                .into_iter()
+                .map(|item| TreeEntry {
+                    section: Some(format!("files:{prefix}{}", item.name)),
+                    name: item.name.clone(),
+                    kind: EntryKind::Dir,
+                    size: None,
+                })
+                .chain(files.into_iter().map(|item| TreeEntry {
+                    section: Some(format!("file:{prefix}{}", item.name)),
+                    name: item.name.clone(),
+                    kind: EntryKind::File,
+                    size: Some(item.size),
+                }))
+                .collect();
+            Block::Tree {
+                trail: trail(dir, false),
+                entries,
+                truncated: false,
+                url: None,
+                paths: Some(PATHS.into()),
+                commit: Some(sha.into()),
+                read_alone: None,
+            }
+        }
+        TreePlace::Every => every(
+            tree.walk()?
+                .into_iter()
+                .filter(|(_, item)| !item.is_tree())
+                .map(|(path, item)| (path, item.size)),
+            sha,
+        ),
+        TreePlace::File(path) => {
+            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+            let item = tree.dir(dir)?.iter().find(|item| item.name == name)?;
+            let bytes = tree.blobs.get(&item.sha)?;
+            let text = std::str::from_utf8(bytes).ok();
+            Block::File {
+                trail: trail(path, true),
+                path: path.clone(),
+                text: text.unwrap_or_default().into(),
+                language: path.ends_with(".md").then(|| "markdown".into()),
+                size: item.size,
+                truncated: false,
+                binary: text.is_none(),
+                url: None,
+                sha: None,
+                commit: Some(sha.into()),
+            }
+        }
+    };
+    Some(SourceView::new(vec![section_of(block)]))
+}
+
+fn section_of(block: Block) -> ViewSection {
+    section("files", "Files", vec![block])
+}
+
+/// A file's mode, as git keeps a file that is no link and not executable.
+pub const MODE_FILE: u32 = 0o100_644;
+
+/// A stand-in for git's object id (#2675): 40 hex digits from `bytes`, the
+/// same for the same bytes, so a folder both branches hold has one sha and
+/// is stored once. Not git's SHA-1: the fixture has no hasher, and only
+/// sameness matters here.
+pub fn object_id(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(40);
+    for seed in [
+        0x811c_9dc5_u32,
+        0x0100_0193,
+        0x2675_0001,
+        0x9e37_79b9,
+        0x85eb_ca6b,
+    ] {
+        let mut hash = seed;
+        for byte in bytes {
+            hash ^= u32::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+        out.push_str(&format!("{hash:08x}"));
+    }
+    out
+}
+
+/// The tree at `branch` as git keeps it (#2675): its root's sha and every
+/// level, each by its sha, entries in name order. `wide` adds a folder
+/// `wide/` of that many one-line files (`f000000.txt`...), for a tree past
+/// the stored cap or one *Go to file* walks at size.
+pub fn tree_levels(branch: &str, wide: u64) -> (String, Vec<TreeLevel>) {
+    let mut blobs: Vec<(String, u64, String)> = files(branch)
+        .into_iter()
+        .map(|(path, size, _)| {
+            let bytes = file_bytes(branch, path).unwrap_or_default();
+            (path.to_owned(), size, object_id(bytes))
+        })
+        .collect();
+    let line = object_id(b"wide\n");
+    blobs.extend((0..wide).map(|n| (format!("wide/f{n:06}.txt"), 5, line.clone())));
+    let mut levels = Vec::new();
+    let root = level("", &blobs, &mut levels);
+    (root, levels)
+}
+
+/// The entries in all of the tree at `branch` with `wide` more files, each
+/// folder counted as one, as `TREE_CAP` counts them.
+pub fn tree_entries(branch: &str, wide: u64) -> u64 {
+    let mut folders: Vec<String> = Vec::new();
+    for (path, ..) in files(branch) {
+        let mut at = 0;
+        while let Some(slash) = path[at..].find('/') {
+            let folder = &path[..at + slash];
+            if !folders.iter().any(|f| f == folder) {
+                folders.push(folder.to_owned());
+            }
+            at += slash + 1;
+        }
+    }
+    let wide_folder = u64::from(wide > 0);
+    files(branch).len() as u64 + folders.len() as u64 + wide + wide_folder
+}
+
+/// The level of the folder `dir` (`""` the top) of `blobs` and of every
+/// folder under it, pushed onto `levels` below-first; its sha.
+fn level(dir: &str, blobs: &[(String, u64, String)], levels: &mut Vec<TreeLevel>) -> String {
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    let mut entries: Vec<TreeItem> = Vec::new();
+    let mut folders: Vec<&str> = Vec::new();
+    for (path, size, sha) in blobs {
+        let Some(rest) = path.strip_prefix(&prefix) else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((folder, _)) => {
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+            }
+            None => entries.push(TreeItem {
+                name: rest.to_owned(),
+                mode: MODE_FILE,
+                size: *size,
+                sha: sha.clone(),
+            }),
+        }
+    }
+    for folder in folders {
+        let sha = level(&format!("{prefix}{folder}"), blobs, levels);
+        entries.push(TreeItem {
+            name: folder.to_owned(),
+            mode: MODE_TREE,
+            size: 0,
+            sha,
+        });
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut said = String::new();
+    for entry in &entries {
+        said.push_str(&format!("{:o} {} {}\n", entry.mode, entry.name, entry.sha));
+    }
+    let sha = object_id(said.as_bytes());
+    levels.push(TreeLevel {
+        sha: sha.clone(),
+        entries,
+    });
+    sha
 }

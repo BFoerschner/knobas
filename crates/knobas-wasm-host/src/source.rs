@@ -451,7 +451,7 @@ pub(crate) async fn project(
 
 /// The store a docs call runs in (#2442, #2443): its policy allows no host,
 /// so a request the component sends is refused before a socket opens.
-fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
+pub(crate) fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
     new_store(
         adapter,
         adapter.kind(),
@@ -462,14 +462,15 @@ fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
 
 /// A docs call's deadline: the adapter's, held to at most
 /// [`limits::PROJECTION_DEADLINE`].
-fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
+pub(crate) fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
     adapter.limits().deadline.min(limits::PROJECTION_DEADLINE)
 }
 
 /// One docs call (1.5.0): export `name` of a fresh instance, in a store
 /// that allows no host, called with `params` under the docs deadline and the
 /// adapter's memory cap. `None` for every failure, logged as `what` failed,
-/// so `so`. The mirror's drawing calls are made the same way (#2677).
+/// so `so`. The tree's (#2676) and the mirror's (#2677) drawing calls are
+/// made the same way.
 pub(crate) async fn docs_call<P, T: 'static>(
     adapter: &WasmAdapter,
     index: Option<&ComponentExportIndex>,
@@ -829,6 +830,8 @@ pub struct WasmSource {
     /// store as every other source built for its id with the same config,
     /// credential and permissions, and where its follow-ups run.
     origin: Arc<Origin>,
+    /// Its descriptor's `tree_shape`, as the tree pass reads one (#2675).
+    tree_shape: Option<knobas_source::tree::TreeShape>,
 }
 
 impl WasmSource {
@@ -839,12 +842,17 @@ impl WasmSource {
         policy: Arc<net::Policy>,
         origin: Arc<Origin>,
     ) -> Self {
+        let tree_shape = descriptor
+            .tree_shape
+            .as_ref()
+            .map(crate::interned::tree_shape);
         Self {
             adapter,
             instance,
             descriptor,
             policy,
             origin,
+            tree_shape,
         }
     }
 
@@ -866,6 +874,11 @@ impl WasmSource {
         &self.adapter
     }
 
+    /// The instance its calls are made for.
+    pub(crate) fn instance(&self) -> &wit::Instance {
+        &self.instance
+    }
+
     /// The source's id, for the host's log lines.
     pub(crate) fn id(&self) -> &str {
         &self.instance.id
@@ -880,11 +893,6 @@ impl WasmSource {
     /// Its descriptor, as built.
     pub(crate) fn descriptor_ref(&self) -> &SourceDescriptor {
         &self.descriptor
-    }
-
-    /// The instance it was built for, as the component is handed it.
-    pub(crate) fn instance(&self) -> &wit::Instance {
-        &self.instance
     }
 
     /// The entity a code key was handed for, where the sink may have it
@@ -968,9 +976,18 @@ impl WasmSource {
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
-        self.fresh_call::<P, R>(index, params, ByteSlot::none(), true)
-            .await
-            .map(|(answer, _)| answer)
+        self.optional_call_in::<P, R, ()>(
+            index,
+            params,
+            |state| {
+                state.quiet = true;
+                state.hooks.send_once();
+                state.notes.secret();
+            },
+            |_| (),
+        )
+        .await
+        .map(|(answer, _)| answer)
     }
 
     /// [`Self::optional_read`] with `bytes` as the call's byte sink, handed
@@ -987,19 +1004,26 @@ impl WasmSource {
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
-        self.fresh_call::<P, R>(index, params, bytes, false).await
+        self.optional_call_in::<P, R, _>(
+            index,
+            params,
+            |state| state.bytes = bytes,
+            |state| std::mem::replace(&mut state.bytes, ByteSlot::none()),
+        )
+        .await
     }
 
-    /// The one call behind [`Self::optional_call`] and
-    /// [`Self::secret_read`]: `secret` for a call that reads or writes a
-    /// protected value.
-    async fn fresh_call<P, R>(
+    /// [`Self::optional_read`] in a store `prepare` sets up before the call,
+    /// handed back with what `finish` takes from it after: a byte read's
+    /// sink, a tree read's held trees and request count (#2675), a secret
+    /// call's quiet log and single sends (#2668). `P` may borrow.
+    pub(crate) async fn optional_call_in<P, R, T>(
         &self,
         index: ComponentExportIndex,
         params: impl FnOnce(wit::Instance) -> P,
-        bytes: ByteSlot,
-        secret: bool,
-    ) -> Result<(R::Ok, ByteSlot), SourceError>
+        prepare: impl FnOnce(&mut HostState),
+        finish: impl FnOnce(&mut HostState) -> T,
+    ) -> Result<(R::Ok, T), SourceError>
     where
         P: ComponentNamedList + Lower + Send + Sync,
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
@@ -1008,12 +1032,7 @@ impl WasmSource {
         let params = params(self.instance.clone());
         limits::bounded(&self.adapter, async {
             let mut store = self.store(SinkSlot::none());
-            store.data_mut().bytes = bytes;
-            if secret {
-                store.data_mut().quiet = true;
-                store.data_mut().hooks.send_once();
-                store.data_mut().notes.secret();
-            }
+            prepare(store.data_mut());
             let instance = self
                 .adapter
                 .inner
@@ -1029,8 +1048,8 @@ impl WasmSource {
                 .call_async(&mut store, params)
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            let bytes = std::mem::replace(&mut store.data_mut().bytes, ByteSlot::none());
-            Ok((answer.one(), bytes))
+            let taken = finish(store.data_mut());
+            Ok((answer.one(), taken))
         })
         .await
     }
@@ -1413,6 +1432,66 @@ impl Source for WasmSource {
     fn bytes_standing(&self, entity: &str, path: &str, commit: Option<&str>) -> Standing {
         let _ = (entity, path, commit);
         Standing::Live
+    }
+
+    /// The descriptor's `tree_shape` (1.8.0, #2675), interned once when the
+    /// source was built; `None` for a component that declares none.
+    fn tree_shape(&self) -> Option<knobas_source::tree::TreeShape> {
+        self.tree_shape.clone()
+    }
+
+    /// `tree-views.tree-ask` (1.8.0, #2676), a drawing call with no host.
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_source::tree::TreeAsk> {
+        crate::family::code_reads::tree_ask(self, entity, section, payload)
+    }
+
+    /// The branch the tree ask names for a section that names no commit
+    /// (#2678): no export of its own.
+    fn tip_branch(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<String> {
+        crate::family::code_reads::tip_branch(self, entity, section, payload)
+    }
+
+    /// `views.view-at-tip` (1.8.0, #2678); `None` where it is not exported.
+    async fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
+        crate::family::code_reads::view_at_tip(self, entity, section, payload, tip).await
+    }
+
+    /// `tree-views.tree-view` (1.8.0, #2676), a drawing call with no host.
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_source::tree::StoredTree,
+    ) -> Option<knobas_source::view::SourceView> {
+        crate::family::code_reads::tree_view(self, entity, section, payload, tree)
+    }
+
+    /// `trees.read-tree` (1.8.0, #2675), under the tree pass's request cap.
+    async fn read_tree(
+        &self,
+        repository: &str,
+        commit: &str,
+        held: &dyn knobas_source::tree::HeldTrees,
+        cap: u64,
+    ) -> Result<Option<knobas_source::tree::TreeRead>, SourceError> {
+        crate::family::code_reads::read_tree(self, repository, commit, held, cap).await
     }
 
     /// `bytes.file-bytes` where the component exports it (1.8.0, #2672):

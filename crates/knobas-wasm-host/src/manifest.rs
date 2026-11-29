@@ -181,10 +181,10 @@ pub enum Rule {
     /// with a non-blank reason (battery clause 20, #2663).
     UndeclaredReasons,
     /// An `editor_name` path is declared on the `page` kind alone, never at
-    /// the record itself (battery clause 22, #2654).
+    /// the record itself (battery clause 24, #2654).
     EditorName,
     /// Each of `search_aliases` is spelled as an instance id, listed once
-    /// (battery clause 23, #2654).
+    /// (battery clause 25, #2654).
     SearchAliases,
 }
 

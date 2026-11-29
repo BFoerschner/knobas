@@ -339,7 +339,7 @@ pub struct SourceDescriptor {
     /// own alias table is, declared by an external adapter. Each names the
     /// adapter kind, so it narrows to every enabled source of it. A
     /// built-in's alias or kind shadows one; [`search_aliases::check`]
-    /// holds each to its spelling (contract battery clause 23). No
+    /// holds each to its spelling (contract battery clause 25). No
     /// built-in declares any: theirs are the table.
     ///
     /// `#[serde(default)]`, and off the wire when empty, so a descriptor
@@ -349,6 +349,35 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub search_aliases: Vec<String>,
+    /// Where an external adapter's records keep what the sync's tree pass
+    /// plans from (#2675, spec #2638): [`Source::tree_shape`] as a constant,
+    /// which the WASM host answers that method with
+    /// ([`tree::DeclaredTreeShape`]). [`tree::check`] holds it to its rules,
+    /// and contract battery clause 22 holds it to what `tree_shape` answers
+    /// and to the adapter's records. A built-in answers `tree_shape` itself
+    /// and declares none. Read on the Rust side; the shell never does, so
+    /// it is not on the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter that stores no tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub tree_shape: Option<tree::DeclaredTreeShape>,
+    /// How the trees of an external adapter's views name their sections by
+    /// path, and which kinds' views draw one (#2676, spec #2638): what the
+    /// app's adapter table holds for a built-in (`TreeSections`, #2298),
+    /// carried to the shell on an entity's detail so a deep link to a file
+    /// finds its section. [`view::check_tree_sections`] holds it to its
+    /// rules, and contract battery clause 23 opens a file and a folder of
+    /// each kind's tree by the spellings it declares. A built-in declares
+    /// none. Read on the Rust side; the detail carries the `TreeSections`
+    /// it names.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter whose trees name no sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub tree_sections: Option<view::DeclaredTreeSections>,
 }
 
 impl SourceDescriptor {
@@ -3142,6 +3171,8 @@ pub(crate) mod tests {
             mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
+            tree_sections: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -3208,6 +3239,8 @@ pub(crate) mod tests {
             mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
+            tree_sections: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
