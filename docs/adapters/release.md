@@ -52,7 +52,7 @@ An id asked twice is refused, and so is the list in a manifest older than 1.8.0,
 
 A knobas release hosts one major version of `knobas:adapter`, up to its own minor. It hosts a component of the same major and the same minor or an older one; a minor only adds, and a component built against an older minor still links, with the newer reads answering their defaults. Install refuses a component built against a newer minor than the reader's knobas hosts.
 
-The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_0`, `v1_3`, `v1_5`, `v1_6` and `v1_7` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0 and 1.7.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0, no ticket edits before 1.6.0, no web sign-in pages before 1.7.0, no refused writes, file bytes or kept views before 1.8.0).
+The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_0`, `v1_3`, `v1_5`, `v1_6` and `v1_7` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0 and 1.7.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0, no ticket edits before 1.6.0, no web sign-in pages before 1.7.0, no refused writes, file bytes, kept views, editor path or search aliases before 1.8.0).
 
 | Version | Added |
 |---|---|
@@ -64,7 +64,7 @@ The SDK's version is the interface version it binds, and you choose it by the kn
 | 1.5.0 | `docs`, the projection and the docs writes |
 | 1.6.0 | `tickets`, a ticket's fields and a field's choices, for the `edit_ticket` write |
 | 1.7.0 | the descriptor's `web_sign_in` and `web_links`, read by the host |
-| 1.8.0 | `refusals`, the writes a login cannot make, with whether knobas may keep the answer; the manifest's `permissions` and the `permissions` import; `bytes.file-bytes` through the `byte-sink` import; `views.view-with-standing`; more of spec #2638 to come |
+| 1.8.0 | `refusals`, the writes a login cannot make, with whether knobas may keep the answer; the manifest's `permissions` and the `permissions` import; `bytes.file-bytes` through the `byte-sink` import; `views.view-with-standing`; the descriptor's `editor_name` on the `page` kind and `search_aliases`; more of spec #2638 to come |
 
 ## Where a release lives
 
