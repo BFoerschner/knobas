@@ -170,6 +170,8 @@ function jiraBoard(
       new: id === 21,
       // prototype-6's `outside` (#879): tickets on the board in a project the source does not sync.
       unsynced: extra.outside ? [extra.outside] : [],
+      // The config key Jira's views declare (#2686), which *Sync WEB too* adds to.
+      projects_key: "projects",
     },
   });
   VIEWS.push({ ...seeded(`jira-board-${id}`, name, "Jira boards", "", "board"), columns, lanes, saved_view: ref });

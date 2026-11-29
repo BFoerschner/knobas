@@ -238,6 +238,9 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 at: PayloadPath::of(["waitsOn"]),
                 entry: PayloadPath::default(),
             }],
+            // TeamCity's one line on how a build went (#2686), which the
+            // Inbox draws under a failed build's line.
+            status_text: vec![PayloadPath::of(["statusText"])],
             ..KindPaths::default()
         },
         KindPaths {

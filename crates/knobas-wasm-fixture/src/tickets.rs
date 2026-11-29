@@ -72,7 +72,12 @@ pub const TICKETS: [Ticket; 3] = [
 /// Jira's record (its summary and status keep the names they had), so only the declaration can explain a read of either: the ticket's own
 /// key at `ref`, its parent at `moored_under.ref`, its thread at `remarks`
 /// (`by.handle`, `by.shown`, `stamped`, `says`), and whom an entry mentions
-/// at `pinged[].handle`. An older build keeps the record it always had.
+/// at `pinged[].handle`. It also records links between tickets at `ties`
+/// (#2685: the other end at `to.ref` or `from.ref`, the type at
+/// `sort.says` and `sort.named`), keeps BERTH-1's description as the HTML its
+/// source stores, converted to Markdown by the SDK and declared so (#2687),
+/// and lists the tickets on a board (#2686). An older build keeps the record
+/// it always had.
 const DECLARED: bool = cfg!(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -112,6 +117,93 @@ fn remarks(key: &str) -> serde_json::Value {
             "pinged": []
         }
     ])
+}
+
+/// The links a ticket's source records, in the fixture's words (#2685):
+/// BERTH-2 waits on BERTH-1, recorded on both, outward on BERTH-1 and
+/// inward on BERTH-2, as Jira records one link on both its issues.
+fn ties(key: &str) -> serde_json::Value {
+    let sort = serde_json::json!({ "says": "Waits on", "named": "Dependency" });
+    match key {
+        "BERTH-2" => serde_json::json!([{ "sort": sort, "to": { "ref": "BERTH-1" } }]),
+        "BERTH-1" => serde_json::json!([{ "sort": sort, "from": { "ref": "BERTH-2" } }]),
+        _ => serde_json::json!([]),
+    }
+}
+
+/// BERTH-1's description as its source stores it, HTML (#2687): a heading,
+/// a paragraph with emphasis and a link, a list with code, a quote, a table
+/// and a code block. The sync writes it as Markdown.
+pub const NOTES_HTML: &str = "<h2>Damage</h2><p>Panels <strong>3</strong> and <em>4</em> \
+are split; see the <a href=\"https://quay.example/survey/7\">survey</a>.</p>\
+<ul><li>Order panels</li><li>Fit them at <code>low tide</code></li></ul>\
+<blockquote><p>Do not moor at berth 7.</p></blockquote>\
+<table><tr><th>Panel</th><th>State</th></tr><tr><td>3</td><td>split</td></tr></table>\
+<pre><code>torque 120 Nm</code></pre>";
+
+/// A ticket's description, as Markdown (#2687): BERTH-1's stored HTML
+/// converted by the SDK, inside the component; none for the others.
+fn notes(key: &str) -> Option<String> {
+    (key == "BERTH-1").then(|| knobas_adapter_sdk::markdown::from_html(NOTES_HTML))
+}
+
+/// The board kind (#2686): a saved view of the ticket system, whose board
+/// lists tickets of two harbours, `BERTH` and `DOCK`. The source syncs the
+/// harbours its config lists at `harbours`, which the kind declares as the
+/// key naming its projects: the board's DOCK tickets are its *not synced*
+/// warning.
+pub const BOARD_KIND: &str = "berth_board";
+
+pub fn board_kind() -> KindInfo {
+    KindInfo {
+        id: BOARD_KIND.into(),
+        label: "Board".into(),
+        plural: "Boards".into(),
+        monogram: "BB".into(),
+        full_sync_exhaustive: true,
+        refreshes: true,
+        title_stays_in_mirror: false,
+    }
+}
+
+/// Where the board keeps its query, and the config key naming the
+/// harbours the source syncs (#2686): `harbours`, no key name of Jira's.
+pub fn board_paths() -> KindPaths {
+    KindPaths {
+        kind: BOARD_KIND.into(),
+        frame: Some(knobas_adapter_sdk::spi::Frame::SavedView),
+        system_name: Some("Quaywright".into()),
+        source_query: vec![PayloadPath::of(["says"])],
+        config_projects: Some("harbours".into()),
+        ..KindPaths::default()
+    }
+}
+
+/// The berth board: BERTH-1 and BERTH-2, which the source has, BERTH-9 of
+/// the harbour it syncs but has not got yet, and DOCK-4 and DOCK-5 of a
+/// harbour it does not sync.
+pub fn board(source: &str) -> SyncItem {
+    SyncItem {
+        entity: EntityRef::new(source, "board-7"),
+        kind: BOARD_KIND.into(),
+        title: "Quay 4 works".into(),
+        body_text: String::new(),
+        author: None,
+        updated_at: Utc.with_ymd_and_hms(2026, 11, 21, 9, 0, 0).single(),
+        payload: serde_json::json!({
+            "kind": "board",
+            "id": "7",
+            "says": "harbour in (BERTH, DOCK)",
+            "query": "harbour in (BERTH, DOCK)",
+            "columns": [
+                { "name": "To Do", "statuses": ["To Do"], "limit": null },
+                { "name": "Doing", "statuses": ["In Progress"], "limit": null },
+            ],
+            "keys": ["BERTH-1", "DOCK-4", "BERTH-2", "BERTH-9", "DOCK-5"],
+        }),
+        web_url: None,
+        deleted: false,
+    }
 }
 
 /// The workflow: from each status, where a ticket can go.
@@ -267,6 +359,23 @@ pub fn payload_paths() -> KindPaths {
             Vec::new()
         },
         project_key: at("project"),
+        links: if DECLARED {
+            vec![knobas_adapter_sdk::spi::LinkPath {
+                at: PayloadPath::of(["ties"]),
+                outward: vec![PayloadPath::of(["to", "ref"])],
+                inward: vec![PayloadPath::of(["from", "ref"])],
+                relation: vec![PayloadPath::of(["sort", "says"])],
+                label: vec![PayloadPath::of(["sort", "named"])],
+            }]
+        } else {
+            Vec::new()
+        },
+        description: if DECLARED { at("notes") } else { Vec::new() },
+        markup: if DECLARED {
+            knobas_adapter_sdk::spi::Markup::Markdown
+        } else {
+            knobas_adapter_sdk::spi::Markup::Text
+        },
         attachments: if ATTACHES {
             vec![AttachmentPath {
                 at: PayloadPath::of(["attachments"]),
@@ -327,6 +436,8 @@ pub fn item(source: &str, base_url: &str, ticket: &Ticket) -> SyncItem {
                 "project": "BERTH",
                 "moored_under": moored_under(key).map(|up| serde_json::json!({ "ref": up })),
                 "remarks": remarks(key),
+                "ties": ties(key),
+                "notes": notes(key),
             })
         } else {
             serde_json::json!({

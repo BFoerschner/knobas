@@ -289,6 +289,14 @@ pub struct SavedViewSource {
     /// and *Boards and filters*' "and 9 in WEB, not synced" (#878, R-13a.2).
     /// A missing ticket of a project the source syncs is a sync still to come.
     pub unsynced: Vec<Unsynced>,
+    /// The key of the source's config that lists the projects it syncs, as
+    /// its adapter's saved views declare it (#2686, Jira's `projects`): the
+    /// list *Sync WEB too* adds a project to. `None` where the adapter
+    /// declares none, and then [`unsynced`](Self::unsynced) is empty. Off
+    /// the wire then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub projects_key: Option<String>,
 }
 
 /// How many tickets on a saved view are in one project the source does not
@@ -456,18 +464,20 @@ const SAVED_VIEW_SOURCES: &str = concat!(
             coalesce(nullif(btrim(c.display_name), ''), v.source_id) as source_name,
             (select coalesce(sum(p.n), 0)::bigint from view_projects p
               where p.view_id = v.entity_id and p.live) as n,
-            -- R-3.23: the keys Jira returned minus the tickets knobas
-            -- has, per project; a project the source syncs is left
-            -- out, as a sync still to come rather than one not made.
-            -- The Jira adapter's config (`JiraConfig::projects`) is read
-            -- here and nowhere else in this crate. Only a
+            -- R-3.23: the keys the source returned minus the tickets
+            -- knobas has, per project; a project the source syncs is
+            -- left out, as a sync still to come rather than one not made.
+            -- Where the config lists the projects it syncs is the
+            -- adapter's to declare (#2686, `config_projects`, Jira's
+            -- `projects`), bound as `$2`, `{<adapter kind>: <key>}`. Only a
             -- source that names its projects leaves any out: an empty
-            -- `projects` syncs everything the credential sees, and a
+            -- list syncs everything the credential sees, and a Jira
             -- `jql_filter` source has none (the two are exclusive), so
             -- adding a project there would narrow it or be refused.
-            -- Failure direction (ADR-0007): a `projects` that is missing,
-            -- empty or not an array counts nothing -- a warn line lost,
-            -- never a *Sync WEB too* that narrows the source.
+            -- Failure direction (ADR-0007): an adapter that declares no
+            -- key, and a list that is missing, empty or not an array,
+            -- count nothing -- a warn line lost, never a *Sync WEB too*
+            -- that narrows the source.
             (select coalesce(jsonb_agg(jsonb_build_object('project', u.project, 'count', u.n)
                                        order by u.n desc, u.project), '[]'::jsonb)
                from view_projects u
@@ -476,13 +486,14 @@ const SAVED_VIEW_SOURCES: &str = concat!(
                 and exists (
                       select 1 from knobas.source_config c
                        where c.id = v.source_id
-                         and jsonb_typeof(c.config->'projects') = 'array'
-                         and jsonb_array_length(c.config->'projects') > 0)
+                         and jsonb_typeof(c.config -> ($2::jsonb ->> c.kind)) = 'array'
+                         and jsonb_array_length(c.config -> ($2::jsonb ->> c.kind)) > 0)
                 and not exists (
                       select 1 from knobas.source_config c
                        cross join lateral jsonb_array_elements_text(
-                             case when jsonb_typeof(c.config->'projects') = 'array'
-                                  then c.config->'projects' else '[]'::jsonb end) p(key)
+                             case when jsonb_typeof(c.config -> ($2::jsonb ->> c.kind)) = 'array'
+                                  then c.config -> ($2::jsonb ->> c.kind)
+                                  else '[]'::jsonb end) p(key)
                        where c.id = v.source_id and upper(p.key) = u.project)) as unsynced
        from sync.saved_view v
        join sync.item i on i.entity_id = v.entity_id
@@ -492,7 +503,8 @@ const SAVED_VIEW_SOURCES: &str = concat!(
 );
 
 /// [`SAVED_VIEW_SOURCES`], for the plan test (`tests/it/read_plans.rs`,
-/// #2193). It binds what `saved_view_sources` binds: the saved views' ids.
+/// #2193). It binds what `saved_view_sources` binds: the saved views' ids,
+/// and the projects key each adapter kind declares (#2686).
 #[doc(hidden)]
 #[must_use]
 pub fn planned_saved_view_sources() -> &'static str {
@@ -515,12 +527,20 @@ async fn saved_view_sources(
     if refs.is_empty() {
         return Ok(std::collections::HashMap::new());
     }
-    let rows = sqlx::query(SAVED_VIEW_SOURCES)
-        .bind(&refs)
-        .fetch_all(pool)
-        .await?;
     // Once, not once per row: `descriptors()` builds every template.
     let templates = registry.descriptors();
+    let projects_keys: std::collections::HashMap<String, String> = templates
+        .iter()
+        .filter_map(|t| {
+            let views = knobas_sync::saved_views::declared(t)?;
+            Some((t.adapter_kind.clone(), views.projects_key()?.to_owned()))
+        })
+        .collect();
+    let rows = sqlx::query(SAVED_VIEW_SOURCES)
+        .bind(&refs)
+        .bind(sqlx::types::Json(&projects_keys))
+        .fetch_all(pool)
+        .await?;
     let system = |adapter_kind: Option<String>, source_name: String| {
         templates
             .iter()
@@ -544,6 +564,9 @@ async fn saved_view_sources(
                 new: row.get("is_new"),
                 unsynced: serde_json::from_value(row.get("unsynced"))
                     .map_err(IpcError::internal)?,
+                projects_key: row
+                    .get::<Option<String>, _>("adapter_kind")
+                    .and_then(|kind| projects_keys.get(&kind).cloned()),
             };
             Ok((
                 row.get("entity_id"),

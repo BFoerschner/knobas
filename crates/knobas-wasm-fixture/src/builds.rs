@@ -42,7 +42,7 @@ pub fn pipeline_payload() -> Value {
 }
 
 pub fn run_payload(key: &str, number: &str) -> Value {
-    json!({
+    let mut payload = json!({
         "key": key,
         "pipeline": PIPELINE,
         "state": "failed",
@@ -50,8 +50,25 @@ pub fn run_payload(key: &str, number: &str) -> Value {
         "branch": "main",
         "started": "2026-10-18T09:00:00Z",
         "finished": "2026-10-18T09:04:00Z",
-    })
+    });
+    if DECLARED {
+        payload["verdict"] = json!(VERDICT);
+    }
+    payload
 }
+
+/// Whether this build declares the run's status text (#2686): the 1.8.0
+/// build, at `verdict`, no key name of TeamCity's (`statusText`).
+const DECLARED: bool = cfg!(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)));
+
+/// The run's status text, in the 1.8.0 build.
+pub const VERDICT: &str = "brake_limit failed: 1 of 2 tests";
 
 /// The kinds the descriptor declares for the frame.
 pub fn kinds() -> [KindInfo; 2] {
@@ -98,6 +115,7 @@ pub fn payload_paths() -> [KindPaths; 2] {
                     StateValue::of("passed", Tone::Ok),
                 ],
             }],
+            status_text: if DECLARED { at("verdict") } else { Vec::new() },
             ..KindPaths::default()
         },
     ]

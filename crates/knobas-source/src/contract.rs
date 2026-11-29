@@ -2100,7 +2100,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             .iter()
             .find(|p| p.kind == item.kind)
             .unwrap_or(&nothing);
-        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 41] = [
+        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 43] = [
             (field::STATUS_NAME, &paths.status_name, Wanted::Text),
             (field::PRIORITY, &paths.priority, Wanted::Text),
             (field::ASSIGNEE, &paths.assignee, Wanted::Text),
@@ -2142,6 +2142,8 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::SUB_QUERY, &paths.sub_query, Wanted::Text),
             (field::SPRINT, &paths.sprint, Wanted::Object),
             (field::EDITOR_NAME, &paths.editor_name, Wanted::Text),
+            (field::ADDRESS, &paths.address, Wanted::Text),
+            (field::STATUS_TEXT, &paths.status_text, Wanted::Text),
         ];
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
@@ -2384,6 +2386,53 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                 for entry in entries {
                     for path in paths_in {
                         weigh(seen, slot, entry, path, wanted, "in a comment of");
+                    }
+                }
+            }
+        }
+        // The recorded links (#2685): `at` leads to an array of objects or
+        // to nothing, and inside each entry the other end (`outward` and
+        // `inward` in one slot, since an entry carries one of the two), the
+        // relation and the label are weighed in slots of their own, so a
+        // resolving `at` excuses none of them. A ticket with no links
+        // carries an empty array, evidence for `at` alone.
+        for candidate in &paths.links {
+            let seen = evidence.entry((&item.kind, field::LINKS)).or_default();
+            let found = at(&item.payload, &candidate.at);
+            if let Some(value) = found {
+                assert!(
+                    value
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object)),
+                    "descriptor.payload_paths declares links of kind {:?} at {:?}, which does \
+                     not lead to an array of objects on this adapter's own item {} -- a link \
+                     list must be one, or nothing at all. Payload: {}",
+                    item.kind,
+                    candidate.at.segments(),
+                    item.entity,
+                    item.payload
+                );
+                seen.resolved = true;
+            }
+            seen.names_a_missing_key |= names_a_missing_key(&item.payload, &candidate.at);
+            let entries = found
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let targets: Vec<PayloadPath> = candidate
+                .outward
+                .iter()
+                .chain(&candidate.inward)
+                .cloned()
+                .collect();
+            for (slot, paths_in) in [
+                ("link targets", &targets),
+                ("link relations", &candidate.relation),
+                ("link labels", &candidate.label),
+            ] {
+                let seen = evidence.entry((&item.kind, slot)).or_default();
+                for entry in entries {
+                    for path in paths_in {
+                        weigh(seen, slot, entry, path, Wanted::Text, "in a link of");
                     }
                 }
             }
@@ -2899,6 +2948,12 @@ mod tests {
         CommentsThatAreNoList,
         /// A parent's key declared at a key the parent objects lack (#2684).
         ParentKeyAtAMissingKey,
+        /// Recorded links declared at a string (#2685).
+        LinksThatAreNoList,
+        /// A monitor's address declared at a key its records lack (#2686).
+        AddressAtAMissingKey,
+        /// A run's status text declared at an array (#2686).
+        StatusTextThatIsNoText,
         /// Declares what a run is doing now at a key its records do not
         /// have (`stage`), on records with no `started`: runs not in flight,
         /// so the absent key is the source saying nothing (#1004).
@@ -3486,6 +3541,21 @@ mod tests {
                                 at: PayloadPath::of(["key"]),
                                 ..Default::default()
                             }],
+                            ..good
+                        }],
+                        Behavior::LinksThatAreNoList => vec![KindPaths {
+                            links: vec![knobas_spi_types::payload::LinkPath {
+                                at: PayloadPath::of(["key"]),
+                                ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::AddressAtAMissingKey => vec![KindPaths {
+                            address: vec![PayloadPath::of(["adress"])],
+                            ..good
+                        }],
+                        Behavior::StatusTextThatIsNoText => vec![KindPaths {
+                            status_text: vec![PayloadPath::of(["labels"])],
                             ..good
                         }],
                         Behavior::ParentKeyAtAMissingKey => vec![KindPaths {
@@ -4664,6 +4734,34 @@ mod tests {
             Behavior::CommentsThatAreNoList,
             "declares comments of kind \"ticket\" at [\"key\"], which does not lead to an \
              array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_link_list_that_is_no_array_of_objects() {
+        rejects(
+            Behavior::LinksThatAreNoList,
+            "declares links of kind \"ticket\" at [\"key\"], which does not lead to an \
+             array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_address_at_a_key_no_record_has() {
+        rejects(
+            Behavior::AddressAtAMissingKey,
+            "declares address of kind \"ticket\" at a path no item of that kind resolves",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_status_text_that_is_no_text() {
+        rejects(
+            Behavior::StatusTextThatIsNoText,
+            "declares status_text of kind \"ticket\" at [\"labels\"], which leads to an array",
         )
         .await;
     }

@@ -105,6 +105,7 @@ fn declarations() -> knobas_core::payload::Declarations {
         .with("quay", vec![quay_run()])
         .with("loose", vec![loose_build()])
         .with("harbour", vec![harbour_ticket()])
+        .with("shipyard", vec![shipyard_build()])
         .with(
             "jira",
             vec![KindPaths {
@@ -193,6 +194,32 @@ fn teamcity_build() -> knobas_core::payload::KindPaths {
         // (ADR-0063).
         started: vec![PayloadPath::of(["startDate"])],
         finished: vec![PayloadPath::of(["finishDate"])],
+        // The one line on how it ended, which the Inbox draws (#2686).
+        status_text: vec![PayloadPath::of(["statusText"])],
+        ..KindPaths::default()
+    }
+}
+
+/// A CI server that keeps a build's facts under its own names (#2686):
+/// `verdict.tone`, `job`, and the status text at `verdict.note`. No key of
+/// it is TeamCity's.
+fn shipyard_build() -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+    use knobas_core::tone::Tone;
+    KindPaths {
+        kind: "build".to_owned(),
+        frame: Some(knobas_core::payload::Frame::Run),
+        state: vec![StatePath {
+            at: PayloadPath::of(["verdict", "tone"]),
+            open: false,
+            text_at: None,
+            values: vec![
+                StateValue::of("sunk", Tone::Err),
+                StateValue::of("afloat", Tone::Ok),
+            ],
+        }],
+        pipeline: vec![PayloadPath::of(["job"])],
+        status_text: vec![PayloadPath::of(["verdict", "note"])],
         ..KindPaths::default()
     }
 }
@@ -258,13 +285,15 @@ fn forge_kinds() -> Vec<knobas_core::payload::KindPaths> {
 }
 
 /// A CI server that calls its runs `run`, as the fixture adapter does
-/// (#2706): its outcome at `outcome` and its job at `job`. What makes the
+/// (#2706): its outcome at `outcome`, its job at `job` and its status text
+/// at `note`. What makes the
 /// kind a run is its frame, as the CI role finds a source's runs
 /// (`knobas_source::role`), never the name TeamCity gives its own.
 fn quay_run() -> knobas_core::payload::KindPaths {
     knobas_core::payload::KindPaths {
         kind: "run".to_owned(),
         frame: Some(knobas_core::payload::Frame::Run),
+        status_text: vec![knobas_core::payload::PayloadPath::of(["note"])],
         ..outcome_kind("run")
     }
 }
@@ -900,10 +929,10 @@ async fn a_failed_build_i_triggered_is_mine_and_a_green_one_is_nobodys() {
     );
 }
 
-/// `statusText` is the one literal read in the failed-build rule (#2364,
-/// ADR-0007): no role names it, so its miss direction is pinned here. A red
-/// build that carries none still raises the item and says only that it failed,
-/// never a borrowed or blank tail.
+/// The status text is declared (#2686, TeamCity's `statusText`), and no role
+/// requires it, so its miss direction is pinned here. A red build that
+/// carries none still raises the item and says only that it failed, never a
+/// borrowed or blank tail.
 #[tokio::test]
 async fn a_failed_build_with_no_status_text_says_only_that_it_failed() {
     let pool = &scratch().await;
@@ -952,6 +981,65 @@ async fn a_failed_build_with_no_status_text_says_only_that_it_failed() {
     let (reason, title, detail) = said(&silent);
     assert_eq!(reason, format!("{title} failed"));
     assert_eq!(detail, None, "no status text is no second reading");
+}
+
+/// The status text is read where the build's kind declares it (#2686): a
+/// build whose record shares no key name with TeamCity's draws its own
+/// declared line, and a TeamCity-shaped record under that source draws none,
+/// since nothing reads `statusText` by name any more.
+#[tokio::test]
+async fn a_failed_build_s_status_text_is_read_where_its_kind_declares_it() {
+    let pool = &scratch().await;
+    let mirrored = |key: &'static str, payload: serde_json::Value| Mirrored {
+        source: "shipyard",
+        kind: "build",
+        key,
+        author: Some(ME),
+        body: "",
+        payload,
+        updated: days_ago(1),
+    };
+    let own = item(
+        pool,
+        mirrored(
+            "hull:7",
+            serde_json::json!({
+                "verdict": { "tone": "sunk", "note": "Ballast check failed: 2 of 9" },
+                "job": "Hull_Checks",
+            }),
+        ),
+    )
+    .await;
+    let teamcity_shaped = item(
+        pool,
+        mirrored(
+            "hull:8",
+            serde_json::json!({
+                "verdict": { "tone": "sunk" },
+                "job": "Keel_Checks",
+                "statusText": "3 tests failed",
+            }),
+        ),
+    )
+    .await;
+
+    let items = stream(pool).await;
+    let detail = |id: &str| {
+        items
+            .iter()
+            .find(|i| i.key == format!("failed_build:{id}"))
+            .map(|i| i.detail.clone())
+            .expect("the build is on the stream")
+    };
+    assert_eq!(
+        detail(&own).as_deref(),
+        Some("Ballast check failed: 2 of 9")
+    );
+    assert_eq!(
+        detail(&teamcity_shaped),
+        None,
+        "TeamCity's key is not this source's status text"
+    );
 }
 
 /// Story 4, second arm: a build CI triggered on my pull request finds me
@@ -1093,7 +1181,7 @@ async fn a_failed_build_leaves_when_the_same_configuration_goes_green_again() {
 /// runs (#2706), not by the kind name `build`: `quay` calls its runs `run`
 /// and they raise the item, resolved by a newer green of the same job as
 /// TeamCity's are, on the planned rule and on the walk it replaced, with the
-/// rows stored and without. `loose` calls a kind `build` that frames no run,
+/// rows stored and without, and saying the status text the run kind declares. `loose` calls a kind `build` that frames no run,
 /// and its red is nobody's demand.
 #[tokio::test]
 async fn a_failed_run_is_found_by_its_frame_whatever_its_kind_is_called() {
@@ -1109,7 +1197,7 @@ async fn a_failed_run_is_found_by_its_frame_whatever_its_kind_is_called() {
         key,
         author: Some(ME),
         body: "",
-        payload: serde_json::json!({ "outcome": outcome, "job": job }),
+        payload: serde_json::json!({ "outcome": outcome, "job": job, "note": "brake test failed" }),
         updated: days_ago(days),
     };
     let red = item(pool, run("quay", "run", "run:7", "failed", "Crane", 2)).await;
@@ -1123,10 +1211,20 @@ async fn a_failed_run_is_found_by_its_frame_whatever_its_kind_is_called() {
             .unwrap();
     assert_eq!(stored, 3, "the database keeps each run's job");
 
-    let on_stream = keys(&stream(pool).await);
+    let items = stream(pool).await;
+    let on_stream = keys(&items);
     assert!(
         on_stream.contains(&format!("failed_build:{red}")),
         "a red run is a failed build whatever its kind is called: {on_stream:?}"
+    );
+    let detail = items
+        .iter()
+        .find(|i| i.key == format!("failed_build:{red}"))
+        .and_then(|i| i.detail.clone());
+    assert_eq!(
+        detail.as_deref(),
+        Some("brake test failed"),
+        "the status text its run kind declares"
     );
     assert!(
         !on_stream.contains(&format!("failed_build:{fixed}")),
