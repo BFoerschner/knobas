@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: accepted, widened by ADR-0065
 ---
 
 # An external adapter is a sandboxed WASM component installed from a release
+
+Widened 2026-11-29 by [ADR-0065](0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) (spec #2638): an external adapter does what a built-in can, and a power beyond the sandbox below is a [permission](../../CONTEXT.md#permission) the reader grants at install. The sandbox stays the default. The sentences below on the credential, on state, on Uptime Kuma and on the interface being a transcription of the trait are amended in place by the tickets that change that behaviour.
 
 Spec §3a made adapters compile-time Rust crates with "out of process later". A plugin pulled from someone else's repository runs on the machine that holds every credential knobas has. Decided 2026-10-18 (Björn, custom-sources grilling): **an [external adapter](../../CONTEXT.md#external-adapter) is one WASM component that knobas runs under wasmtime, installed from a release named by a manifest.**
 
