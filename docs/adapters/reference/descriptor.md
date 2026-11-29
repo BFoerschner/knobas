@@ -534,7 +534,7 @@ What a password source offers beyond the `passwords` role's minimum (`knobas_sou
  "marks_protected_fields": false, "writes": ["edit_entry", "set_password"]}
 ```
 
-The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. `one_time_codes` says the sync hands code keys through [`sink.otp-key`](interface.md#otp-key-func-entity-string-key-json); `writes` lists the direct writes [`passwords-write`](interface.md#passwords-write) performs, and the host refuses any other unsent. History, attachments and access requests need reads that do not cross yet: leave them off.
+The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. `one_time_codes` says the sync hands code keys through [`sink.otp-key`](interface.md#otp-key-funcentity-string-key-json); `writes` lists the direct writes [`passwords-write`](interface.md#passwords-write) performs, and the host refuses any other unsent. History, attachments and access requests need reads that do not cross yet: leave them off.
 
 ### `web_sign_in`
 
