@@ -1108,6 +1108,21 @@ async fn indexed(pool: &sqlx::PgPool, id: &str, lines: &[String], author: &str, 
     .unwrap();
 }
 
+/// Give a page the accounts its adapter says it mentions (#2683): the
+/// Confluence map writes them at the payload's `mentions`, which the Inbox's
+/// *mentioned* rule, and so *For you*, reads in place of the body's text.
+async fn mentions(pool: &sqlx::PgPool, id: &str, names: &[&str]) {
+    sqlx::query(
+        "update sync.item set payload = payload || jsonb_build_object('mentions', $2::jsonb) \
+           where entity_id = $1",
+    )
+    .bind(id)
+    .bind(json!(names))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 fn word() -> String {
     // A word no other test's page holds, so the whole mirror can be searched.
     format!("zq{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
@@ -1685,6 +1700,7 @@ async fn for_you_is_the_pages_that_mention_the_reader() {
         0,
     )
     .await;
+    mentions(&pool, &mentioning, &["mara"]).await;
     let quiet = page(
         &pool,
         &src,
@@ -2075,6 +2091,7 @@ async fn the_docs_reads_hold_only_the_wiki_fillers_pages() {
                 0,
             )
             .await;
+            mentions(&pool, id, &["mara"]).await;
         }
         pages.push((home, child));
     }
