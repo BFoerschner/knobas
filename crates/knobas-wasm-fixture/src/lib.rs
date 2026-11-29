@@ -140,7 +140,10 @@
 //! * **The stored tree** (#2675, [`family::code_reads`]): the 1.8.0 build
 //!   declares the code host's `tree_shape` and reads a commit's tree, only
 //!   the levels knobas does not hold; the config's **`"tree"`** object
-//!   bends the read (`wide_files`, `extra_gets`, `spin`).
+//!   bends the read (`wide_files`, `extra_gets`, `spin`). It draws a tree
+//!   section from the stored levels as its own read does (#2676), and reads
+//!   a branch's view at a given tip (#2678); `code::MOVED_SHA` is a third
+//!   commit `crane-telemetry` can be moved to, which no sync emits.
 //! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
 //!   asks the listener who the login is once and keeps the answer;
 //!   `"kept_script": true` runs a script against the kept memory through
@@ -1436,6 +1439,24 @@ impl Adapter for Fixture {
     ) -> Option<view::SourceView> {
         let _ = payload;
         family::code_reads::tree_view(self, entity, section, tree)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = payload;
+        family::code_reads::view_at_tip(self, entity, section, tip)
     }
 
     #[cfg(not(any(

@@ -597,3 +597,74 @@ async fn a_deep_link_to_a_file_opens_with_its_section_found() {
     .unwrap();
     assert_eq!(pr.tree, None, "a kind whose view draws no tree");
 }
+
+// -- at the tip the mirror holds (#2678) ---------------------------------------
+
+/// The names in a shown view's one tree block.
+fn listed(shown: &knobas_app::sources::live::ShownView) -> Vec<String> {
+    match &shown.view.sections[0].blocks[0] {
+        knobas_source::view::Block::Tree { entries, .. } => {
+            entries.iter().map(|e| e.name.clone()).collect()
+        }
+        other => panic!("a tree, got {other:?}"),
+    }
+}
+
+/// A branch's folder the store does not draw is answered at the tip the
+/// mirror holds, as of the sync that saw it, and checked behind; after the
+/// branch moves and a run sees it, the next ask is answered at the new tip:
+/// a file only that commit holds. (A section asked and held before the move
+/// is drawn from the held read first and read behind, as ADR-0042 orders
+/// it: the held reads before the mirror's tip.)
+#[tokio::test]
+async fn a_branch_s_view_is_answered_at_the_tip_the_mirror_holds() {
+    const MOVED_SHA: &str = "c7d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d7";
+    let host = synced_code_host("quay-tip", serde_json::json!({ "code": true })).await;
+    let topic = "quay-tip:harbour/quay-ops@refs/heads/crane-telemetry";
+    let synced = || async {
+        sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "select synced_at from sync.item where entity_id = $1",
+        )
+        .bind(topic)
+        .fetch_one(&host.pool)
+        .await
+        .unwrap()
+    };
+    let live = knobas_app::sources::live::LiveSources::default();
+    live.hold_in(host.pool.clone());
+    let shown = host.shown(&live, topic, "files:telemetry").await;
+    assert_eq!(listed(&shown), ["crane.toml"]);
+    assert_eq!(shown.held_at, Some(synced().await), "as of the sync");
+    assert_eq!(host.asked("/tips/"), [format!("/tips/{TOPIC_SHA}")]);
+    live.settled().await;
+
+    // A run saw the branch move.
+    sqlx::query(
+        "update sync.item set payload = jsonb_set(payload, '{head_sha}', to_jsonb($2::text)),
+                synced_at = now()
+          where entity_id = $1",
+    )
+    .bind(topic)
+    .bind(MOVED_SHA)
+    .execute(&host.pool)
+    .await
+    .unwrap();
+    let next = knobas_app::sources::live::LiveSources::default();
+    next.hold_in(host.pool.clone());
+    let moved = host.shown(&next, topic, "file:telemetry/hoist.toml").await;
+    assert!(
+        matches!(
+            &moved.view.sections[0].blocks[0],
+            knobas_source::view::Block::File { path, text, .. }
+                if path == "telemetry/hoist.toml" && text.contains("hoist-2")
+        ),
+        "{:?}",
+        moved.view
+    );
+    assert_eq!(moved.held_at, Some(synced().await));
+    assert_eq!(
+        host.asked("/tips/"),
+        [format!("/tips/{TOPIC_SHA}"), format!("/tips/{MOVED_SHA}")]
+    );
+    next.settled().await;
+}

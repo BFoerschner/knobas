@@ -818,6 +818,36 @@ pub trait Adapter: Sized + 'static {
         None
     }
 
+    /// `section` of `entity`'s view read at `tip` (1.8.0, #2678):
+    /// `knobas_source::Source::view_at_tip`. `tip` is the commit the mirror
+    /// holds at the head of the branch [`tree_ask`](Adapter::tree_ask) names
+    /// for a section that names no commit (knobas' `tip_branch` is that
+    /// branch, so there is nothing more to implement for it): answer what
+    /// [`view`](Adapter::view) draws while the branch stands at `tip`,
+    /// without the reads that learn the tip. knobas draws it as of the sync
+    /// that read the tip and reads [`view`](Adapter::view) behind it.
+    ///
+    /// The default is `None`, a section this source does not read so, which
+    /// is what a component built against 1.7.0 or earlier answers too: a
+    /// page then waits on [`view`](Adapter::view).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = (entity, section, payload, tip);
+        Ok(None)
+    }
+
     // -- passwords
     // -- credentials
     // -- memory

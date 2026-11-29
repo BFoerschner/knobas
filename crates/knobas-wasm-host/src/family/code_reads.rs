@@ -33,6 +33,8 @@ const TREE_VIEWS_EXPORT: &str = "knobas:adapter/tree-views";
 pub(crate) struct Exports {
     /// `views.view-with-standing` (1.8.0, #2674).
     view_with_standing: Option<ComponentExportIndex>,
+    /// `views.view-at-tip` (1.8.0, #2678).
+    view_at_tip: Option<ComponentExportIndex>,
     /// `trees.read-tree` (1.8.0, #2675).
     read_tree: Option<ComponentExportIndex>,
     /// `tree-views.tree-ask` and `tree-views.tree-view` (1.8.0, #2676).
@@ -49,6 +51,7 @@ impl Exports {
                 VIEWS_EXPORT,
                 "view-with-standing",
             )?,
+            view_at_tip: crate::optional_export(component, VIEWS_EXPORT, "view-at-tip")?,
             read_tree: crate::optional_export(component, TREES_EXPORT, "read-tree")?,
             tree_ask: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-ask")?,
             tree_view: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-view")?,
@@ -285,6 +288,53 @@ pub(crate) fn tree_view(
         ),
         &format!("the tree view of {entity}"),
     )
+}
+
+/// The branch whose head `section` of `entity`'s view reads (#2678): the
+/// branch `tree-views.tree-ask` names where the section names no commit, so
+/// one export answers both (spec #2638); none where it names a commit, draws
+/// nothing from a tree, or the component exports no ask.
+pub(crate) fn tip_branch(
+    source: &WasmSource,
+    entity: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+) -> Option<String> {
+    tree_ask(source, entity, section, payload)
+        .filter(|ask| ask.commit.is_none())
+        .map(|ask| ask.branch)
+}
+
+/// `views.view-at-tip` where the component exports it (#2678), on a fresh
+/// instance within the adapter's deadline and memory cap and with its HTTP
+/// allowance, as `source.view` is read; and the trait's default, none,
+/// where it does not: a component built against 1.7.0 or earlier.
+pub(crate) async fn view_at_tip(
+    source: &WasmSource,
+    entity: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+    tip: &str,
+) -> Result<Option<SourceView>, SourceError> {
+    let Some(index) = source.adapter().inner.families.code_reads.view_at_tip else {
+        return Ok(None);
+    };
+    type Answer = (Result<String, wit::SourceError>,);
+    let (entity, section, payload, tip) = (
+        entity.to_owned(),
+        section.map(str::to_owned),
+        convert::to_json(payload),
+        tip.to_owned(),
+    );
+    let answer = source
+        .optional_read::<(wit::Instance, String, Option<String>, String, String), Answer>(
+            index,
+            |instance| (instance, entity, section, payload, tip),
+        )
+        .await?;
+    source
+        .decode_named::<Option<SourceView>>(Some(answer.map_err(convert::error)?), "view")
+        .map(Option::flatten)
 }
 
 /// Drop from `descriptor` what a component built against `version` could

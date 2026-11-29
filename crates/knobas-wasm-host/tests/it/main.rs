@@ -19,6 +19,7 @@ mod reads;
 mod refresh;
 mod refusals;
 mod tickets;
+mod tips;
 mod tree_views;
 mod trees;
 mod views;

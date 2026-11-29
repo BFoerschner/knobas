@@ -46,6 +46,8 @@ const SOURCE: Lists<'static> = Lists {
         "read_tree",
         "tree_ask",
         "tree_view",
+        "tip_branch",
+        "view_at_tip",
     ],
     open: &[
         "refresh_under",
@@ -58,8 +60,6 @@ const SOURCE: Lists<'static> = Lists {
         "held_shape",
         "read_blob",
         "read_archive",
-        "tip_branch",
-        "view_at_tip",
         "artifact_bytes",
         "attachment_bytes",
         "download_attachment",

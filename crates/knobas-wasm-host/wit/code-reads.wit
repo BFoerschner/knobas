@@ -51,8 +51,10 @@ interface tree-views {
     /// draws one: `{"branch": entity id, "commit": sha | null, "place":
     /// {"dir": path} | "every" | {"file": path}}`, or none. `payload` is the
     /// entity's mirror record (a repository's names its default branch).
-    /// The branch it names is also the one `tip-branch` reads, for a section
-    /// that names no commit.
+    /// The branch it names is also the one whose tip `views.view-at-tip`
+    /// reads at, for a section that names no commit: knobas'
+    /// `Source::tip_branch` is that branch, so a component answers both with
+    /// this one call.
     tree-ask: func(instance: instance, entity: string, section: option<string>, payload: json) -> option<json>;
 
     /// `section` of `entity`'s view drawn from `tree`, the stored levels
@@ -95,4 +97,13 @@ interface views {
     /// it, knobas' kept reads read a view here; `source.view` answers the
     /// same view without its standing.
     view-with-standing: func(instance: instance, entity: string, section: option<string>) -> result<json, source-error>;
+
+    /// `knobas_source::Source::view_at_tip` (#2678): `section` of `entity`'s
+    /// view read at `tip`, the commit the mirror holds at the head of the
+    /// branch `tree-views.tree-ask` named for a section that names no
+    /// commit, without the reads that learn the tip. `payload` is the
+    /// entity's mirror record. Its answer JSON: a `SourceView`, or `null`
+    /// for a section this source does not read so. knobas draws it as of
+    /// the sync that read the tip and reads `source.view` behind it.
+    view-at-tip: func(instance: instance, entity: string, section: option<string>, payload: json, tip: string) -> result<json, source-error>;
 }

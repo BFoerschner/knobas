@@ -82,6 +82,7 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `refusals.refused-writes` result | from | `knobas_source::view::WithStanding` of a list of `knobas_source::grants::RefusedWrite` |
 | `bytes.file-bytes` result | from | `knobas_source::view::WithStanding` of `"read"`, `{"too_large": {"size": N}}` or `null`; the bytes themselves cross through `byte-sink` |
 | `views.view-with-standing` result | from | `knobas_source::view::WithStanding` of an optional `knobas_source::view::SourceView` |
+| `views.view-at-tip` result | from | an optional `knobas_source::view::SourceView` |
 | `tree-views.tree-ask` result | from | an optional `knobas_source::tree::TreeAsk`: `{"branch", "commit", "place"}`, `place` one of `{"dir": path}`, `"every"`, `{"file": path}` |
 | `tree-views.tree-view` `tree` | to | `knobas_source::tree::StoredTree`: `commit`, `root`, `levels` (sha to entries), `repository_url`, `blobs` (sha to an array of bytes) |
 | `tree-views.tree-view` result | from | an optional `knobas_source::view::SourceView` |
@@ -684,7 +685,15 @@ Say `"fixed"` only for a view that cannot change: a file at a full commit sha, w
 
 The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
-Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `view_with_standing` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `LiveSources::view` and `LiveSources::shown` in `crates/knobas-app/src/sources/live.rs`; `Adapter::view_with_standing` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/views.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+### `view-at-tip: func(instance: instance, entity: string, section: option<string>, payload: json, tip: string) -> result<json, source-error>`
+
+Since 1.8.0 (#2678). `Source::view_at_tip`: `section` of `entity`'s view read at `tip`, the commit the mirror holds at the head of the branch the section reads, without the reads that learn the tip; answer a `SourceView`, or `null` for a section this source does not read so. `payload` is the entity's mirror record. A page opened on a folder or a file of a branch's tree that the store does not draw is drawn from this answer, as of the sync that last saw the head, and `adapter.view` is read behind it (ADR-0042). It reads at the tip the mirror holds now, so after a run sees the branch move, the next such ask is at the new tip. A section knobas holds a read of is drawn from that read first (ADR-0042), and this is not called for it. A tip that is no commit of the repository is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+**The branch** is the one [`tree-views.tree-ask`](#interface-tree-views-exported-optional-since-180) names for a section that names no commit: knobas' `Source::tip_branch` is that branch, so one export answers both, and there is no separate function to export. A component without `tree-ask` reads no view at a tip.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export the function, reads no view at a tip: such a page waits on `adapter.view`. The SDK's default `Adapter::view_at_tip` answers `null`.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `view_with_standing`, `view_at_tip` and `tip_branch` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `mirror_tip` and `at_mirror_tip` in `crates/knobas-app/src/sources/stored_tree.rs`; `crates/knobas-wasm-host/tests/it/tips.rs`; `LiveSources::view` and `LiveSources::shown` in `crates/knobas-app/src/sources/live.rs`; `Adapter::view_with_standing` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/views.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
 ## Interface `trees`, exported, optional, since 1.8.0
 
@@ -743,7 +752,6 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 | `mirror_view`, `mirror_listing_kind`, `mirror_listing` | `None`: a page opened for the first time draws nothing from the mirror before the source's read lands |
 | `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
 | `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
-| `tip_branch`, `view_at_tip` | `None`: no view is drawn at the branch head the mirror holds |
 | `artifact_bytes` | `None`: reads no artifact bytes |
 | `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 

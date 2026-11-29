@@ -41,6 +41,14 @@ pub const TOPIC: &str = "crane-telemetry";
 pub const MAIN_SHA: &str = "4f1c2a9e0b7d3c5a8e6f1b2d4c7a9e0f3b5d8c1a";
 /// The commit `crane-telemetry` stands at, one past `main`.
 pub const TOPIC_SHA: &str = "9b3e7d1f5a2c8e4b6d0f3a7c1e5b9d2f4a8c6e0b";
+/// The commit `crane-telemetry` moves to (#2678), which no sync emits: a
+/// test moves the mirror's head there, as a run that saw a push would. It
+/// adds `telemetry/hoist.toml`.
+pub const MOVED_SHA: &str = "c7d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d7";
+/// The tree at [`MOVED_SHA`], as [`files`] names it.
+const MOVED: &str = "crane-telemetry@moved";
+/// `telemetry/hoist.toml`, added at [`MOVED_SHA`].
+const HOIST_TOML: &str = "[hoist-2]\ninterval_secs = 30\n";
 /// The pull request's number.
 pub const PR_NUMBER: u64 = 1;
 
@@ -75,7 +83,7 @@ fn files(branch: &str) -> Vec<File> {
         ("docs/berth-manual.pdf", BERTH_PDF.len() as u64, None),
         ("docs/crane-4.png", CRANE_PNG.len() as u64, None),
     ];
-    if branch == TOPIC {
+    if branch == TOPIC || branch == MOVED {
         files[0] = ("README.md", README_TOPIC.len() as u64, Some(README_TOPIC));
         files.push((
             "telemetry/crane.toml",
@@ -83,7 +91,23 @@ fn files(branch: &str) -> Vec<File> {
             Some(CRANE_TOML),
         ));
     }
+    if branch == MOVED {
+        files.push((
+            "telemetry/hoist.toml",
+            HOIST_TOML.len() as u64,
+            Some(HOIST_TOML),
+        ));
+    }
     files
+}
+
+/// The commit the tree [`files`] names for `branch` stands at.
+fn sha_of(branch: &str) -> &'static str {
+    match branch {
+        TOPIC => TOPIC_SHA,
+        MOVED => MOVED_SHA,
+        _ => MAIN_SHA,
+    }
 }
 
 /// Where a byte read of `key` at `commit` reads (#2672): the reference it
@@ -108,6 +132,7 @@ pub fn tree_ref(key: &str, commit: Option<&str>) -> Option<(&'static str, &'stat
     [
         (MAIN_SHA, MAIN),
         (TOPIC_SHA, TOPIC),
+        (MOVED_SHA, MOVED),
         (MAIN, MAIN),
         (TOPIC, TOPIC),
     ]
@@ -131,6 +156,18 @@ pub fn file_bytes(branch: &str, path: &str) -> Option<&'static [u8]> {
             .find(|(p, _)| *p == path)
             .map(|(_, bytes)| *bytes),
     }
+}
+
+/// `wanted` of `key`'s tree read at `tip` (#2678): the tree that commit
+/// holds, as [`view`] draws a branch's at its head. `None` for a key with no
+/// tree or a tip that is no commit of the repository; an error naming a
+/// section the tree does not have.
+pub fn view_at(key: &str, wanted: Option<&str>, tip: &str) -> Option<Result<SourceView, String>> {
+    if !is_sha(tip) {
+        return None;
+    }
+    let (_, revision) = tree_ref(key, Some(tip))?;
+    Some(tree_view(revision, wanted).ok_or_else(|| format!("{key} has no section {wanted:?}")))
 }
 
 /// `(sha, branch, title, unified diff)` per commit.
@@ -433,7 +470,7 @@ fn pr_diff() -> Block {
 /// (`file:<path>`). `None` for a section the tree does not hold.
 fn tree_view(branch: &str, wanted: Option<&str>) -> Option<SourceView> {
     let files = files(branch);
-    let sha = if branch == TOPIC { TOPIC_SHA } else { MAIN_SHA };
+    let sha = sha_of(branch);
     let trail_to = |path: &str| -> Vec<Crumb> {
         let mut trail = vec![Crumb {
             name: NAME.into(),

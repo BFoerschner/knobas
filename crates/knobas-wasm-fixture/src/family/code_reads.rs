@@ -207,6 +207,48 @@ pub(crate) fn tree_view(
     crate::code::stored_view(fixture.key(entity)?, section, tree)
 }
 
+/// A branch's or repository's tree read at `tip` (#2678): the tree that
+/// commit holds ([`crate::code::view_at`]). With a base URL it first sends
+/// `GET <base>/tips/<tip>`, how a test sees which tip was asked.
+///
+/// # Errors
+///
+/// [`SourceError::Protocol`] (404) for a tip that is no commit of the
+/// repository, or a section its tree does not have;
+/// [`SourceError::Unreachable`] when the instance does not answer.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub(crate) fn view_at_tip(
+    fixture: &Fixture,
+    entity: &str,
+    section: Option<&str>,
+    tip: &str,
+) -> Result<Option<SourceView>, SourceError> {
+    if !fixture.base_url.is_empty() {
+        let url = format!("{}/tips/{tip}", fixture.base_url);
+        fetch::send(&wasip2::http::types::Method::Get, &url, b"")
+            .map_err(SourceError::Unreachable)?;
+    }
+    let Some(key) = fixture.key(entity) else {
+        return Ok(None);
+    };
+    match crate::code::view_at(key, section, tip) {
+        None => Err(SourceError::Protocol {
+            status: Some(404),
+            message: format!("{entity} has no commit {tip}"),
+        }),
+        Some(answer) => answer.map(Some).map_err(|message| SourceError::Protocol {
+            status: Some(404),
+            message,
+        }),
+    }
+}
+
 /// This family's keys in the fixture's descriptor: its tree shape (#2675)
 /// and its trees' sections (#2676), which the host drops from a build
 /// older than 1.8.0.

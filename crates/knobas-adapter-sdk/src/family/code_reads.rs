@@ -72,7 +72,8 @@ impl<A: Adapter> TreesGuest for A {
 }
 
 /// `views.view-with-standing` (#2674): the adapter's view and its standing,
-/// encoded as `WithStanding`'s JSON.
+/// encoded as `WithStanding`'s JSON; `views.view-at-tip` (#2678): its view
+/// at a given tip, a `SourceView` or `null`.
 impl<A: Adapter> Guest for A {
     fn view_with_standing(
         instance: wit::Instance,
@@ -83,6 +84,25 @@ impl<A: Adapter> Guest for A {
             &A::new(convert::instance(instance)),
             &entity,
             section.as_deref(),
+        )
+        .map(|answer| to_json(&answer))
+        .map_err(error_to_wit)
+    }
+
+    fn view_at_tip(
+        instance: wit::Instance,
+        entity: String,
+        section: Option<String>,
+        payload: String,
+        tip: String,
+    ) -> Result<String, wit::SourceError> {
+        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
+        Adapter::view_at_tip(
+            &A::new(convert::instance(instance)),
+            &entity,
+            section.as_deref(),
+            &payload,
+            &tip,
         )
         .map(|answer| to_json(&answer))
         .map_err(error_to_wit)

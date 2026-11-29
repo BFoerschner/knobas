@@ -1281,6 +1281,25 @@ impl Source for WasmSource {
         crate::family::code_reads::tree_ask(self, entity, section, payload)
     }
 
+    fn tip_branch(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<String> {
+        crate::family::code_reads::tip_branch(self, entity, section, payload)
+    }
+
+    async fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
+        crate::family::code_reads::view_at_tip(self, entity, section, payload, tip).await
+    }
+
     fn tree_view(
         &self,
         entity: &str,
