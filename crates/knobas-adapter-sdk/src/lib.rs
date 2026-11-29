@@ -115,6 +115,15 @@ mod convert;
 mod family;
 mod glue;
 
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub use family::byte_reads::{ByteAnswer, ByteSink};
+
 pub use knobas_source as spi;
 pub use knobas_source::docs::html;
 pub use knobas_source::docs::html::{Hook, Hooked, Reading};
@@ -641,7 +650,75 @@ pub trait Adapter: Sized + 'static {
 
     // -- sink notes
     // -- byte reads
+
+    /// The bytes of the file at `path` in `entity`'s tree, written into
+    /// `sink`, and what the answer stands at (1.8.0, #2672):
+    /// `knobas_source::Source::file_bytes` and, said with the answer,
+    /// `bytes_standing` (ADR-0065 *How a pure answer crosses*). `commit` is a
+    /// file block's, handed back; `None` reads at the entity's own reference.
+    ///
+    /// Write the bytes as you read them, never more than
+    /// [`sink.cap()`](ByteSink::cap): past it the sink refuses the write and
+    /// knobas answers the read as too large, so return its error with `?`.
+    /// A file the source says is longer than the cap is
+    /// [`ByteAnswer::TooLarge`], with nothing written. A path that is no file
+    /// is [`SourceError::Protocol`]. Say
+    /// [`Standing::Fixed`](spi::view::Standing::Fixed) only for a read at a
+    /// full commit sha, and knobas keeps the bytes for the session; at a
+    /// branch, say `Moving` or nothing, and every look reads them again.
+    ///
+    /// The default reads no bytes (`None`) and says no standing, which is
+    /// what a component built against 1.7.0 or earlier answers too: knobas
+    /// then shows no image or PDF from its repositories.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn file_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        sink: &mut ByteSink,
+    ) -> Result<knobas_source::view::WithStanding<Option<ByteAnswer>>, SourceError> {
+        let _ = (entity, path, commit, sink);
+        Ok(knobas_source::view::WithStanding::unsaid(None))
+    }
+
     // -- code reads
+
+    /// [`view`](Adapter::view)'s answer, and what it stands at (1.8.0,
+    /// #2674): `knobas_source::Source::view` and, said with the answer,
+    /// `view_standing` (ADR-0065 *How a pure answer crosses*). Say
+    /// [`Standing::Fixed`](spi::view::Standing::Fixed) only for a view that
+    /// cannot change (a file at a full commit sha, nothing on it that a
+    /// credential narrows or that moves), and knobas keeps it for the
+    /// session; `Moving` is answered from memory and read again behind;
+    /// `Live`, or no standing, is read every time.
+    ///
+    /// The default is [`view`](Adapter::view)'s answer with no standing,
+    /// which is what a component built against 1.7.0 or earlier answers
+    /// too: every view is read every time.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<knobas_source::view::WithStanding<Option<view::SourceView>>, SourceError> {
+        Ok(knobas_source::view::WithStanding::unsaid(
+            self.view(entity, section)?,
+        ))
+    }
+
     // -- passwords
     // -- credentials
     // -- memory

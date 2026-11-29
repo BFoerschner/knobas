@@ -443,8 +443,9 @@ pub enum FileBytes {
     Read(Vec<u8>),
     /// The file is longer than the cap asked for, and none of it was kept.
     /// This is its size in bytes, or, from a read that stops past the cap
-    /// ([`Source::artifact_bytes`](crate::Source::artifact_bytes)), how much it
-    /// read: only a lower bound.
+    /// ([`Source::artifact_bytes`](crate::Source::artifact_bytes), an
+    /// external adapter's byte read that the host's cap stopped, #2672), how
+    /// much it read: only a lower bound.
     TooLarge { size: u64 },
 }
 

@@ -2,7 +2,7 @@
 //! as `wit/` has one file each. Compiled only against the current world:
 //! a component built against 1.7.0 or earlier has none of them.
 
-mod byte_reads;
+pub(crate) mod byte_reads;
 mod code_reads;
 pub(crate) mod credentials;
 pub(crate) mod follow_up;

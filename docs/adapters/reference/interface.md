@@ -18,6 +18,7 @@ world hosted {
     export source;
 
     include refusals-imports;
+    include byte-reads-imports; // import byte-sink;
     // ... one `<family>-imports` world per family
 }
 
@@ -30,6 +31,8 @@ world adapter {
     export tickets;
 
     include refusals-exports;   // export refusals;
+    include byte-reads-exports; // export bytes;
+    include code-reads-exports; // export views;
     // ... one `<family>-exports` world per family
 }
 ```
@@ -38,7 +41,7 @@ From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, wi
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets` and `refusals` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log` and `download-sink` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes` and `views` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink` and `byte-sink` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -76,6 +79,8 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `tickets.field-options` result | from | `knobas_source::ticket::FieldOptions` |
 | `refusals.refused-writes` parameter `asks` | to | a list of `knobas_source::grants::WriteAsk` |
 | `refusals.refused-writes` result | from | `knobas_source::view::WithStanding` of a list of `knobas_source::grants::RefusedWrite` |
+| `bytes.file-bytes` result | from | `knobas_source::view::WithStanding` of `"read"`, `{"too_large": {"size": N}}` or `null`; the bytes themselves cross through `byte-sink` |
+| `views.view-with-standing` result | from | `knobas_source::view::WithStanding` of an optional `knobas_source::view::SourceView` |
 
 Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/source.rs`.
 
@@ -260,6 +265,18 @@ The next bytes, in order. Each call waits until the host has written them.
 Called only during `downloads.download`; outside one, either function answers `protocol` with `download-sink was called outside a download`. A second `start` or a `write` before `start` fails the download with `protocol`. As with `sink.item`, the first error is remembered and the download fails with it whatever `download` returns.
 
 Source: `DownloadSlot` in `crates/knobas-wasm-host/src/source.rs`.
+
+## Interface `byte-sink`, imported, since 1.8.0
+
+Where a byte read's bytes go (`bytes.file-bytes`, and every later byte read): owned by the host, which keeps them in its own memory and holds the read's cap. Bytes never cross as JSON. Write each chunk as you read it, so the component never holds the file whole and is not stopped at its memory cap for a large one.
+
+### `write: func(bytes: list<u8>) -> result<_, source-error>`
+
+The next bytes of the answer, in order. A write that takes what the read has written past its cap is refused with `sink`, and so is every later one. The host keeps none of it and answers the read as too large, with the bytes offered as its size, whatever the function then returns: return the error as it came. A component that traps instead, say on an unwrapped refusal, fails the read as any trap does, and is not answered as too large. Called outside a byte read, it answers `sink` with `byte-sink was called outside a byte read`.
+
+The Rust SDK wraps it as `ByteSink`, which also tells the adapter the read's cap (`ByteSink::cap`).
+
+Source: `ByteSlot` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `ByteSink` in `crates/knobas-adapter-sdk/src/family/byte_reads.rs`.
 
 ## Interface `log`, imported
 
@@ -594,6 +611,60 @@ The host does not check the function's type at load. A function with the wrong t
 
 Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` in `crates/knobas-wasm-host/src/family/refusals.rs`; `crates/knobas-source/src/grants.rs` and `WithStanding` in `crates/knobas-source/src/view.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `Adapter::refused_writes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refusals.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
+## Interface `bytes`, exported, optional, since 1.8.0
+
+```wit
+file-bytes: func(instance: instance, entity: string, path: string, commit: option<string>, cap: u64) -> result<json, source-error>;
+```
+
+`Source::file_bytes`: the bytes of the file at `path` in `entity`'s tree, written into `byte-sink`, at most `cap` of them, and what the read stands at, which a built-in says through `Source::bytes_standing` before the read. A repository page draws a README's images and a PDF with it. `commit` is a file block's `commit`, handed back; `None` reads at the entity's own reference. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+```json
+{"answer": "read", "standing": "fixed"}
+```
+
+`answer` is `"read"`: what you wrote into the sink is the whole file. `{"too_large": {"size": 73400320}}` is a file longer than `cap`, its size as the source says it, with nothing written: say it from a length the source sends before you read the body. `null` is "this adapter reads no file bytes". A path that is no file there is `protocol` with status 404, which knobas shows as no file on that side.
+
+**The standing.** Say `"fixed"` only for a read at a full commit sha: knobas keeps the bytes for the session and reads them once. A read at a branch is `"moving"` or left out, and knobas reads it again every time: only a fixed read is kept.
+
+knobas reads a file at a commit its local clone of the repository holds from the clone, and calls the function only where the clone cannot answer.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `bytes`, reads no file bytes: knobas shows no image or PDF from its repositories. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::file_bytes` answers `null` with no standing.
+
+**For a later byte read.** Every byte read of this family writes into the same `byte-sink` and answers in the same shape, so artifact and attachment bytes cross as file bytes do.
+
+The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+
+Source: `crates/knobas-wasm-host/wit/byte-reads.wit`; `file_bytes` and `read_bytes` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `LiveSources::bytes_with_standing` in `crates/knobas-app/src/sources/live.rs`; `Adapter::file_bytes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/byte_reads.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+
+## Interface `views`, exported, optional, since 1.8.0
+
+```wit
+view-with-standing: func(instance: instance, entity: string, section: option<string>) -> result<json, source-error>;
+```
+
+`Source::view` and, said with its answer, `Source::view_standing`, which a built-in says before the read: the view of `entity` at `section`, as `adapter.view` answers it, and what it stands at. Where a component exports it, knobas' kept reads read a view here; `adapter.view` answers the same view without its standing. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+```json
+{"answer": {"sections": [{"id": "files", "title": "Files", "count": null, "deferred": false, "blocks": []}]}, "standing": "moving"}
+```
+
+**The standing.** knobas keeps it beside the view, so the next ask is answered from memory before anything is called:
+
+| `standing` | What knobas does with the view |
+|---|---|
+| `"live"`, or left out | reads it again every time |
+| `"moving"` | answers the next ask from memory and reads it again behind; the fresh view, and its standing, are the next ask's, and a page showing it is told when it moved |
+| `"fixed"` | keeps it for the session and never reads it again |
+
+Say `"fixed"` only for a view that cannot change: a file at a full commit sha, with nothing on it that a credential narrows or that moves. A page's view knobas holds between sessions keeps the standing it was read with: a fixed one is drawn as it is, and any other is drawn as of when it was read and read again behind.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `views`, answers its view through `adapter.view` with no standing, and every view is read every time. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::view_with_standing` is `Adapter::view`'s answer with no standing.
+
+The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `view_with_standing` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `LiveSources::view` and `LiveSources::shown` in `crates/knobas-app/src/sources/live.rs`; `Adapter::view_with_standing` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/views.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+
 ## What the interface does not carry
 
 The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. The parity guard, `crates/knobas-wasm-host/tests/it/parity.rs`, lists every trait method as carried, open or excepted, and fails when a new method stands in none of the lists. The open list is the known gaps, tracked by [#2445](https://github.com/BFoerschner/knobas/issues/2445); it only shrinks, and nothing is excepted. Each open method has no WIT function, so every external adapter gets the trait's default:
@@ -603,13 +674,11 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 | `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
 | `undeclared_reason` | `None`: an undeclared write is refused with the generic wording |
 | `read_secret`, `passwords_write` | `NotOffered`, and a refusal as undeclared: see the passwords role below |
-| `view_standing` | `Live`: no view is kept in memory |
 | `mirror_view`, `mirror_listing_kind`, `mirror_listing` | `None`: a page opened for the first time draws nothing from the mirror before the source's read lands |
 | `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
 | `tree_shape`, `read_tree`, `tree_ask`, `tree_view` | `None`: no tree is stored, and no section is drawn from one |
 | `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
 | `tip_branch`, `view_at_tip` | `None`: no view is drawn at the branch head the mirror holds |
-| `file_bytes`, `bytes_standing` | `None`, `Live`: reads no file bytes |
 | `artifact_bytes` | `None`: reads no artifact bytes |
 | `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 
@@ -633,7 +702,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; the `memory` import; the `follow-up-notes` import and the `follow-up` export | #2648, #2652, #2665, #2666, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing` | #2648, #2652, #2665, #2666, #2672, #2674, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
@@ -658,10 +727,10 @@ Only the Rust SDK, `crates/knobas-adapter-sdk`, is maintained. Nothing else in t
 The host does not care how a component was made. To build one without the SDK:
 
 1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.8.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
-2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `permissions`.
+2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `permissions` and `byte-sink`.
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options` and `refused-writes` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes` and `view-with-standing` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.

@@ -17,9 +17,8 @@
 //! # The read cache (#2239)
 //!
 //! In memory, never in the mirror's tables; a page's reads are also held
-//! between sessions (below, ADR-0042). A view the adapter says
-//! is [`Standing::Fixed`] before it is read (`Source::view_standing`: a file
-//! at a whole commit sha) is kept for the session, keyed by the built
+//! between sessions (below, ADR-0042). A view that stands
+//! [`Standing::Fixed`] (a file at a whole commit sha) is kept for the session, keyed by the built
 //! instance, the entity and the section, and the same ask again is answered
 //! from here with no request to the source. A [`Standing::Live`] view is
 //! read every time and kept nowhere. The cache is bounded by the bytes its
@@ -27,6 +26,12 @@
 //! view is read again on demand. A rebuilt source keys its views anew, and
 //! the old instance's are dropped with it: a new address may be another
 //! server, a new credential may read less.
+//!
+//! **A view's standing is kept beside it** (#2674, ADR-0065): a built-in
+//! says it before the read (`Source::view_standing`), an external adapter
+//! with its answer (`Source::view_with_standing`), and either way the cache
+//! is looked in first, so nothing is asked of the source before the read.
+//! A view held between sessions keeps the standing its source said with it.
 //!
 //! # Moving reads (#2242) and grants (#2241)
 //!
@@ -59,8 +64,9 @@
 //! # Bytes (#2256)
 //!
 //! A file's bytes ([`LiveSources::bytes`]: a README's image, a PDF) are kept
-//! the same way where the adapter says the read is fixed
-//! (`Source::bytes_standing`: at a whole sha), under the same bound,
+//! the same way where the read stands fixed (at a whole sha:
+//! `Source::bytes_standing` before the read for a built-in, the answer's own
+//! standing for an external adapter, #2672), under the same bound,
 //! measured by their length; a refusal over the cap is kept too, as the
 //! nothing it holds. A byte read at a moving name is read every time.
 //!
@@ -423,9 +429,15 @@ impl LiveSources {
         }
     }
 
-    /// The view of `entity` at `section`: from the cache where the adapter
-    /// says the answer is fixed or moving and the cache holds it -- a moving
-    /// one read again behind the answer -- and read live otherwise.
+    /// The view of `entity` at `section`: from the cache where the answer
+    /// kept there stands fixed or moving -- a moving one read again behind
+    /// the answer -- and read live otherwise.
+    ///
+    /// **The standing is kept beside the answer** (#2674, ADR-0065): taken
+    /// from the answer where the source says it with it, as an external
+    /// adapter does, else from `Source::view_standing`, as a built-in says
+    /// it ([`view_verdict`]). So the cache is looked in before the source is
+    /// asked anything, and no call runs before the read.
     ///
     /// # Errors
     ///
@@ -436,25 +448,23 @@ impl LiveSources {
         entity: &str,
         section: Option<&str>,
     ) -> Result<Option<SourceView>, SourceError> {
-        let standing = lent.source.view_standing(entity, section);
-        let behind = match standing {
-            Standing::Live => return lent.source.view(entity, section).await,
-            Standing::Fixed => false,
-            Standing::Moving => true,
-        };
-        let key = Key {
-            generation: lent.generation,
-            entity: entity.to_owned(),
-            ask: Ask::View(section.map(str::to_owned)),
-        };
-        if let Some(Answer::View(kept)) = self.reads().get(&key) {
-            if behind && !self.echo(&key) {
-                self.read_behind(&lent.source, vec![key]);
+        let key = Key::of_view(lent.generation, entity, section);
+        match self.reads().get(&key) {
+            Some(Answer::View(kept, Standing::Fixed)) => return Ok(kept),
+            Some(Answer::View(kept, Standing::Moving)) => {
+                if !self.echo(&key) {
+                    self.read_behind(&lent.source, vec![key]);
+                }
+                return Ok(kept);
             }
-            return Ok(kept);
+            // A live answer a page's read kept (ADR-0042) is not this read's.
+            _ => {}
         }
-        let view = lent.source.view(entity, section).await?;
-        self.reads().put(key, Answer::View(view.clone()));
+        let fresh = lent.source.view_with_standing(entity, section).await?;
+        let (view, standing) = view_verdict(fresh, lent.source.as_ref(), entity, section);
+        if standing != Standing::Live {
+            self.reads().put(key, Answer::View(view.clone(), standing));
+        }
         Ok(view)
     }
 
@@ -477,17 +487,13 @@ impl LiveSources {
         section: Option<&str>,
     ) -> Result<Shown, SourceError> {
         // A fixed view cannot move: kept and held like any other, never read
-        // behind, and never said to be from earlier.
-        let fixed = lent.source.view_standing(entity, section) == Standing::Fixed;
-        let key = Key {
-            generation: lent.generation,
-            entity: entity.to_owned(),
-            ask: Ask::View(section.map(str::to_owned)),
-        };
+        // behind, and never said to be from earlier. Its standing is kept
+        // beside it (#2674), so the cache is looked in first.
+        let key = Key::of_view(lent.generation, entity, section);
         let store = self.store();
         let kept = self.reads().get_at(&key);
-        if let Some((Answer::View(kept), at)) = kept {
-            if fixed {
+        if let Some((Answer::View(kept, standing), at)) = kept {
+            if standing == Standing::Fixed {
                 return Ok((kept, None, None));
             }
             // A tree past the stored cap says so on every answer of its top.
@@ -507,6 +513,11 @@ impl LiveSources {
             }
             return Ok((kept, Some(at), unkept));
         }
+        // Nothing kept: what the source says before the read stands until it
+        // answers -- a built-in's own standing; live for an external adapter,
+        // which says it with its answer.
+        let before = lent.source.view_standing(entity, section);
+        let fixed = before == Standing::Fixed;
         // A tree section the sync stored the branch's tree for (the
         // stored-trees pass, 2026-11-14): at a commit its id names, fixed and
         // drawn as such; at the branch's head, as of the sync that last saw
@@ -526,7 +537,8 @@ impl LiveSources {
             _ => None,
         };
         if fixed && let Some((view, _)) = drawn.as_ref() {
-            self.reads().put(key, Answer::View(Some(view.clone())));
+            self.reads()
+                .put(key, Answer::View(Some(view.clone()), Standing::Fixed));
             return Ok((Some(view.clone()), None, None));
         }
         let recipe = self.recipe_of(lent.generation);
@@ -540,16 +552,19 @@ impl LiveSources {
             && held.as_ref().is_none_or(|(held_at, _)| *held_at < at)
         {
             self.reads()
-                .put_at(key.clone(), Answer::View(Some(view.clone())), at);
+                .put_at(key.clone(), Answer::View(Some(view.clone()), before), at);
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(at), None));
         }
+        // Held with the standing its source said, it follows that standing as
+        // a built-in's follows its own (#2674).
         if let Some((at, answer)) = held
-            && let Ok(view) = serde_json::from_value::<Option<SourceView>>(answer)
+            && let Some((view, said)) = held_view(answer)
         {
+            let standing = said.unwrap_or(before);
             self.reads()
-                .put_at(key.clone(), Answer::View(view.clone()), at);
-            if fixed {
+                .put_at(key.clone(), Answer::View(view.clone(), standing), at);
+            if standing == Standing::Fixed {
                 return Ok((view, None, unkept));
             }
             self.read_behind(&lent.source, vec![key]);
@@ -568,8 +583,11 @@ impl LiveSources {
                 .await
             && let Some(view) = lent.source.mirror_view(entity, section, &payload)
         {
-            self.reads()
-                .put_at(key.clone(), Answer::View(Some(view.clone())), synced_at);
+            self.reads().put_at(
+                key.clone(),
+                Answer::View(Some(view.clone()), before),
+                synced_at,
+            );
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(synced_at), unkept));
         }
@@ -584,8 +602,11 @@ impl LiveSources {
                 .source
                 .mirror_listing(entity, section, &payload, &under)
         {
-            self.reads()
-                .put_at(key.clone(), Answer::View(Some(view.clone())), synced_at);
+            self.reads().put_at(
+                key.clone(),
+                Answer::View(Some(view.clone()), before),
+                synced_at,
+            );
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(synced_at), unkept));
         }
@@ -598,15 +619,21 @@ impl LiveSources {
             && let Some((view, synced_at)) =
                 super::stored_tree::at_mirror_tip(pool, lent.source.as_ref(), entity, section).await
         {
-            self.reads()
-                .put_at(key.clone(), Answer::View(Some(view.clone())), synced_at);
+            self.reads().put_at(
+                key.clone(),
+                Answer::View(Some(view.clone()), before),
+                synced_at,
+            );
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(synced_at), unkept));
         }
-        let view = lent.source.view(entity, section).await?;
+        let fresh = lent.source.view_with_standing(entity, section).await?;
         let read_at = Utc::now();
-        self.reads().put(key.clone(), Answer::View(view.clone()));
-        self.hold_behind(key, view.clone(), read_at);
+        let said = fresh.standing;
+        let (view, standing) = view_verdict(fresh, lent.source.as_ref(), entity, section);
+        self.reads()
+            .put(key.clone(), Answer::View(view.clone(), standing));
+        self.hold_behind(key, view.clone(), said, read_at);
         Ok((view, None, unkept))
     }
 
@@ -616,14 +643,20 @@ impl LiveSources {
     /// it. The session's next ask is answered from [`Self::reads`] meanwhile,
     /// and a hold never replaces a newer one (`knobas_sync::held_read::put`).
     /// Counted with the reads behind, so [`Self::settled`] waits for it.
-    fn hold_behind(&self, key: Key, view: Option<SourceView>, read_at: DateTime<Utc>) {
+    fn hold_behind(
+        &self,
+        key: Key,
+        view: Option<SourceView>,
+        said: Option<Standing>,
+        read_at: DateTime<Utc>,
+    ) {
         if self.store().is_none() {
             return;
         }
         self.0.pending.fetch_add(1, Ordering::SeqCst);
         let this = self.clone();
         tokio::spawn(async move {
-            this.hold(&key, &view, read_at).await;
+            this.hold(&key, &view, said, read_at).await;
             if this.0.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
                 this.0.idle.notify_waiters();
             }
@@ -631,8 +664,15 @@ impl LiveSources {
     }
 
     /// Hold `view`, read at `read_at` under `key`, for the next session,
-    /// where the app holds reads at all.
-    async fn hold(&self, key: &Key, view: &Option<SourceView>, read_at: DateTime<Utc>) {
+    /// where the app holds reads at all; with the standing its source `said`
+    /// with it, where it said one (#2674), which [`held_view`] reads back.
+    async fn hold(
+        &self,
+        key: &Key,
+        view: &Option<SourceView>,
+        said: Option<Standing>,
+        read_at: DateTime<Utc>,
+    ) {
         let Ask::View(section) = &key.ask else {
             return;
         };
@@ -640,7 +680,11 @@ impl LiveSources {
         else {
             return;
         };
-        let Ok(answer) = serde_json::to_value(view) else {
+        let answer = match said {
+            Some(standing) => serde_json::to_value(WithStanding::at(view, standing)),
+            None => serde_json::to_value(view),
+        };
+        let Ok(answer) = answer else {
             return;
         };
         super::held::put(
@@ -884,9 +928,9 @@ impl LiveSources {
     }
 
     /// The bytes of the file at `path` in `entity`'s tree, at `commit`, as
-    /// `Source::file_bytes` answers them under `cap`: from the cache where
-    /// the adapter says the read is fixed and the cache holds it, read live
-    /// otherwise (#2256). `None` is an adapter that reads no bytes.
+    /// `Source::file_bytes` answers them under `cap`: from the cache where a
+    /// read stood fixed and the cache holds it, read live otherwise (#2256).
+    /// `None` is an adapter that reads no bytes.
     ///
     /// # Errors
     ///
@@ -899,16 +943,32 @@ impl LiveSources {
         commit: Option<&str>,
         cap: u64,
     ) -> Result<Option<Arc<FileBytes>>, SourceError> {
-        let read = || async {
-            Ok(lent
-                .source
-                .file_bytes(entity, path, commit, cap)
-                .await?
-                .map(Arc::new))
-        };
-        if lent.source.bytes_standing(entity, path, commit) != Standing::Fixed {
-            return read().await;
-        }
+        Ok(self
+            .bytes_with_standing(lent, entity, path, commit, cap)
+            .await?
+            .0)
+    }
+
+    /// [`Self::bytes`], and what the read stands at.
+    ///
+    /// **Only a fixed read is kept, and its standing comes with it** (#2672,
+    /// ADR-0065): taken from the answer where the source says it with it, as
+    /// an external adapter does, else from `Source::bytes_standing`, as a
+    /// built-in says it. So the cache is looked in before the source is
+    /// asked anything, and whatever it holds stands fixed. A read at a
+    /// moving name is read every time.
+    ///
+    /// # Errors
+    ///
+    /// The adapter's; a failed read is never kept.
+    pub(crate) async fn bytes_with_standing(
+        &self,
+        lent: &Lent,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        cap: u64,
+    ) -> Result<(Option<Arc<FileBytes>>, Standing), SourceError> {
         let key = Key {
             generation: lent.generation,
             entity: entity.to_owned(),
@@ -919,15 +979,22 @@ impl LiveSources {
             },
         };
         if let Some(Answer::Bytes(kept)) = self.reads().get(&key) {
-            return Ok(kept);
+            return Ok((kept, Standing::Fixed));
         }
-        let answer = read().await?;
-        self.reads().put(key, Answer::Bytes(answer.clone()));
-        Ok(answer)
+        let fresh = lent
+            .source
+            .file_bytes_with_standing(entity, path, commit, cap)
+            .await?;
+        let standing = bytes_verdict(fresh.standing, lent.source.as_ref(), entity, path, commit);
+        let answer = fresh.answer.map(Arc::new);
+        if standing == Standing::Fixed {
+            self.reads().put(key, Answer::Bytes(answer.clone()));
+        }
+        Ok((answer, standing))
     }
 
-    /// A pipeline's kept run over the file at `path`, where the bytes are
-    /// read at a whole sha (`bytes_standing` *Fixed*; #2264). `pipeline`
+    /// A pipeline's kept run over the file at `path`: kept only where the
+    /// bytes it ran over stood fixed (#2264, [`Self::keep_run`]). `pipeline`
     /// names the steps and their limits.
     pub(crate) fn kept_run(
         &self,
@@ -937,14 +1004,17 @@ impl LiveSources {
         commit: Option<&str>,
         pipeline: &str,
     ) -> Option<Arc<crate::file_pipeline::PipeRun>> {
-        let key = Self::piped_key(lent, entity, path, commit, pipeline)?;
+        let key = Self::piped_key(lent, entity, path, commit, pipeline);
         match self.reads().get(&key) {
             Some(Answer::Piped(kept)) => Some(kept),
             _ => None,
         }
     }
 
-    /// Keep `run` as [`Self::kept_run`] finds it; over moving bytes, nothing.
+    /// Keep `run` as [`Self::kept_run`] finds it, where the bytes it ran
+    /// over stood fixed (`standing`, as [`Self::bytes_with_standing`]
+    /// answered it); over moving bytes, nothing.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn keep_run(
         &self,
         lent: &Lent,
@@ -952,9 +1022,11 @@ impl LiveSources {
         path: &str,
         commit: Option<&str>,
         pipeline: &str,
+        standing: Standing,
         run: Arc<crate::file_pipeline::PipeRun>,
     ) {
-        if let Some(key) = Self::piped_key(lent, entity, path, commit, pipeline) {
+        if standing == Standing::Fixed {
+            let key = Self::piped_key(lent, entity, path, commit, pipeline);
             self.reads().put(key, Answer::Piped(run));
         }
     }
@@ -965,8 +1037,8 @@ impl LiveSources {
         path: &str,
         commit: Option<&str>,
         pipeline: &str,
-    ) -> Option<Key> {
-        (lent.source.bytes_standing(entity, path, commit) == Standing::Fixed).then(|| Key {
+    ) -> Key {
+        Key {
             generation: lent.generation,
             entity: entity.to_owned(),
             ask: Ask::Piped {
@@ -974,7 +1046,7 @@ impl LiveSources {
                 commit: commit.map(str::to_owned),
                 pipeline: pipeline.to_owned(),
             },
-        })
+        }
     }
 
     /// The asks among `asks` the source's credential cannot make, as
@@ -1098,11 +1170,19 @@ impl LiveSources {
                     .reads()
                     .at_of(key)
                     .is_some_and(|at| Utc::now() - at > HELD_AFTER);
-                match source.view(&key.entity, section.as_deref()).await {
-                    Ok(view) => {
+                match source
+                    .view_with_standing(&key.entity, section.as_deref())
+                    .await
+                {
+                    Ok(fresh) => {
                         let read_at = Utc::now();
-                        let moved = this.reads().replace(key, Answer::View(view.clone()));
-                        this.hold(key, &view, read_at).await;
+                        let said = fresh.standing;
+                        let (view, standing) =
+                            view_verdict(fresh, source.as_ref(), &key.entity, section.as_deref());
+                        let moved = this
+                            .reads()
+                            .replace(key, Answer::View(view.clone(), standing));
+                        this.hold(key, &view, said, read_at).await;
                         if moved || held {
                             this.told(key);
                             this.tell(ViewFresh {
@@ -1351,6 +1431,14 @@ enum Ask {
 }
 
 impl Key {
+    fn of_view(generation: u64, entity: &str, section: Option<&str>) -> Self {
+        Self {
+            generation,
+            entity: entity.to_owned(),
+            ask: Ask::View(section.map(str::to_owned)),
+        }
+    }
+
     fn of_ask(generation: u64, ask: &WriteAsk) -> Self {
         Self {
             generation,
@@ -1363,8 +1451,46 @@ impl Key {
     }
 }
 
-/// A kept answer: a view, whether one write is refused and why, or a file's
-/// bytes.
+/// A view's answer and what it stands at: the standing said with the
+/// answer, else the source's own `view_standing` for the pair (#2674).
+fn view_verdict(
+    fresh: WithStanding<Option<SourceView>>,
+    source: &dyn Source,
+    entity: &str,
+    section: Option<&str>,
+) -> (Option<SourceView>, Standing) {
+    let standing = fresh
+        .standing
+        .unwrap_or_else(|| source.view_standing(entity, section));
+    (fresh.answer, standing)
+}
+
+/// What a byte read stands at: the standing said with the answer, else the
+/// source's own `bytes_standing` for the read (#2672).
+fn bytes_verdict(
+    said: Option<Standing>,
+    source: &dyn Source,
+    entity: &str,
+    path: &str,
+    commit: Option<&str>,
+) -> Standing {
+    said.unwrap_or_else(|| source.bytes_standing(entity, path, commit))
+}
+
+/// A view held between sessions, and the standing its source said with it
+/// where it said one: [`LiveSources::hold`] writes such a view as
+/// `WithStanding`'s JSON (#2674), and every other as the view alone.
+fn held_view(answer: serde_json::Value) -> Option<(Option<SourceView>, Option<Standing>)> {
+    let said = answer
+        .as_object()
+        .is_some_and(|held| held.contains_key("answer") && held.contains_key("standing"));
+    if said {
+        let held: WithStanding<Option<SourceView>> = serde_json::from_value(answer).ok()?;
+        return Some((held.answer, held.standing));
+    }
+    serde_json::from_value(answer).ok().map(|view| (view, None))
+}
+
 /// One ask's verdict in a refused-writes answer, and what it stands at:
 /// the standing said with the answer, else the source's own
 /// `refusal_standing` for the ask (#2652).
@@ -1380,9 +1506,12 @@ fn verdict(
     (refusal, standing)
 }
 
+/// A kept answer: a view, whether one write is refused and why, or a file's
+/// bytes.
 #[derive(Clone)]
 enum Answer {
-    View(Option<SourceView>),
+    /// A view, and what it stands at, kept beside it (#2674).
+    View(Option<SourceView>, Standing),
     /// Whether one write is refused and why, and what the answer stands
     /// at, kept beside it (#2652).
     Refused(Option<RefusedWrite>, Standing),
@@ -1399,7 +1528,12 @@ impl Answer {
     /// with no digest, since a byte read is kept only where it cannot move.
     fn measure(&self) -> Option<(usize, u64)> {
         let json = match self {
-            Self::View(view) => serde_json::to_vec(view).ok()?,
+            // A standing that moved is a moved answer, as for a refusal.
+            Self::View(view, standing) => [
+                serde_json::to_vec(view).ok()?,
+                format!(" {standing:?}").into_bytes(),
+            ]
+            .concat(),
             Self::Json(json) => serde_json::to_vec(json.as_ref()).ok()?,
             // Refused with no words is not the same answer as taken, and a
             // standing that moved is a moved answer, so a read behind keeps
@@ -1608,6 +1742,32 @@ pub(crate) async fn records_under(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held view row reads back in both shapes (#2674): a plain view, as
+    /// every built-in's row and every row held before #2674 is, with no
+    /// standing; and `WithStanding`'s JSON, as `hold` writes an external
+    /// adapter's that said one. A plain view decodes as a `WithStanding` with
+    /// nothing in it, so the shape is told by both keys, never by trying.
+    #[test]
+    fn a_held_view_reads_back_plain_or_with_the_standing_said() {
+        let view = SourceView {
+            sections: Vec::new(),
+            actions: Vec::new(),
+        };
+        let plain = serde_json::to_value(Some(&view)).unwrap();
+        assert_eq!(held_view(plain), Some((Some(view.clone()), None)));
+        assert_eq!(held_view(serde_json::Value::Null), Some((None, None)));
+        for standing in [Standing::Live, Standing::Fixed, Standing::Moving] {
+            let said = serde_json::to_value(WithStanding::at(Some(&view), standing)).unwrap();
+            assert_eq!(held_view(said), Some((Some(view.clone()), Some(standing))));
+        }
+        let none_said = serde_json::to_value(WithStanding::at(None::<SourceView>, Standing::Fixed));
+        assert_eq!(
+            held_view(none_said.unwrap()),
+            Some((None, Some(Standing::Fixed)))
+        );
+        assert_eq!(held_view(serde_json::json!({ "sections": 3 })), None);
+    }
 
     /// A refusal with no words and no refusal are two answers: a read behind
     /// that moves from one to the other replaces the kept one.

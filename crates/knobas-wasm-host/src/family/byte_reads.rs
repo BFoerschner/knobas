@@ -6,26 +6,213 @@
 //! which `WasmSource`'s method calls in one line; the `Host` impl of an
 //! import on `HostState`; and in [`trim`], the descriptor keys a component
 //! built against 1.7.0 or earlier could not have declared.
+//!
+//! # The byte sink (#2672)
+//!
+//! Every byte read crosses the same way: the call's store holds a
+//! [`ByteSlot`] with the read's cap, the component writes each chunk into
+//! `byte-sink.write` as it reads, and the slot collects them in the host's
+//! memory, never the component's. A write past the cap is refused, and the
+//! read is answered as too large whatever the component then says. The
+//! component answers only what the bytes are ([`Wrote`]) and their standing.
+//! A later byte read calls [`read_bytes`] with its own export's index and
+//! arguments, and gets the same [`FileBytes`] answer.
 
-use knobas_source::SourceDescriptor;
-use wasmtime::component::Component;
+use knobas_source::view::{FileBytes, WithStanding};
+use knobas_source::{SourceDescriptor, SourceError};
+use wasmtime::component::{Component, ComponentExportIndex, ComponentNamedList, Lower};
 
-use crate::{LoadError, Version};
+use crate::bindings::knobas::adapter::byte_sink;
+use crate::source::WasmSource;
+use crate::{HostState, LoadError, Version, convert, wit};
+
+/// The interface the family's exports are in.
+const BYTES_EXPORT: &str = "knobas:adapter/bytes";
 
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
-pub(crate) struct Exports {}
+pub(crate) struct Exports {
+    /// `bytes.file-bytes` (1.8.0, #2672).
+    file_bytes: Option<ComponentExportIndex>,
+}
 
 impl Exports {
     /// Find the family's exports in `component` (`crate::optional_export`).
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
-        let _ = component;
-        Ok(Self {})
+        Ok(Self {
+            file_bytes: crate::optional_export(component, BYTES_EXPORT, "file-bytes")?,
+        })
     }
+}
+
+/// What a byte read's answer says of the bytes it wrote, as the component
+/// answers it: `"read"` or `{"too_large": {"size": N}}`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Wrote {
+    /// What it wrote into the sink is the whole answer.
+    Read,
+    /// Longer than the cap, its size as the source says it; nothing kept.
+    TooLarge { size: u64 },
+}
+
+/// The byte sink a call's store holds: the bytes a byte read has written,
+/// up to its cap, and none for every other call.
+pub(crate) struct ByteSlot {
+    /// The read's cap; `None` outside a byte read.
+    cap: Option<u64>,
+    written: Vec<u8>,
+    /// How many bytes were offered in all, once a write went past the cap;
+    /// the read is then too large, whatever the component answers.
+    over: Option<u64>,
+}
+
+impl ByteSlot {
+    pub(crate) fn none() -> Self {
+        Self {
+            cap: None,
+            written: Vec::new(),
+            over: None,
+        }
+    }
+
+    /// The slot of a byte read that keeps at most `cap` bytes.
+    fn to(cap: u64) -> Self {
+        Self {
+            cap: Some(cap),
+            ..Self::none()
+        }
+    }
+
+    /// Keep `bytes`, or refuse them past the cap, dropping what was kept.
+    fn write(&mut self, bytes: &[u8]) -> Result<(), wit::SourceError> {
+        let Some(cap) = self.cap else {
+            return Err(wit::SourceError::Sink(
+                "byte-sink was called outside a byte read".to_owned(),
+            ));
+        };
+        let offered = bytes.len() as u64;
+        if let Some(over) = &mut self.over {
+            *over = over.saturating_add(offered);
+            return Err(past(cap));
+        }
+        let total = self.written.len() as u64 + offered;
+        if total > cap {
+            self.over = Some(total);
+            self.written = Vec::new();
+            return Err(past(cap));
+        }
+        self.written.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// The read's answer: too large where a write went past the cap,
+    /// whatever `answered`; else the component's answer, its `"read"` being
+    /// the bytes written.
+    fn answer(
+        self,
+        source: &WasmSource,
+        answered: Result<String, wit::SourceError>,
+    ) -> Result<WithStanding<Option<FileBytes>>, SourceError> {
+        if let Some(size) = self.over {
+            return Ok(WithStanding::unsaid(Some(FileBytes::TooLarge { size })));
+        }
+        let said: WithStanding<Option<Wrote>> = source
+            .decode_named(Some(answered.map_err(convert::error)?), "byte read")?
+            .unwrap_or_else(|| WithStanding::unsaid(None));
+        let answer = said.answer.map(|wrote| match wrote {
+            Wrote::Read => FileBytes::Read(self.written),
+            Wrote::TooLarge { size } => FileBytes::TooLarge { size },
+        });
+        Ok(WithStanding {
+            answer,
+            standing: said.standing,
+        })
+    }
+}
+
+/// The sink's refusal of a write past `cap`.
+fn past(cap: u64) -> wit::SourceError {
+    wit::SourceError::Sink(format!(
+        "the byte read is past its cap of {cap} bytes; knobas keeps none of it"
+    ))
+}
+
+impl byte_sink::Host for HostState {
+    async fn write(&mut self, bytes: Vec<u8>) -> Result<(), wit::SourceError> {
+        self.bytes.write(&bytes)
+    }
+}
+
+/// One byte read through the sink: the export at `index` called on a fresh
+/// instance with the arguments `params` builds, within the adapter's
+/// deadline and memory cap and with its HTTP allowance, its bytes collected
+/// up to `cap`. Every byte read of the family answers through here.
+pub(crate) async fn read_bytes<P>(
+    source: &WasmSource,
+    index: ComponentExportIndex,
+    cap: u64,
+    params: impl FnOnce(wit::Instance) -> P,
+) -> Result<WithStanding<Option<FileBytes>>, SourceError>
+where
+    P: ComponentNamedList + Lower + Send + Sync + 'static,
+{
+    type Answer = (Result<String, wit::SourceError>,);
+    let (answered, slot) = source
+        .optional_call::<P, Answer>(index, params, ByteSlot::to(cap))
+        .await?;
+    slot.answer(source, answered)
+}
+
+/// `bytes.file-bytes` where the component exports it (#2672), and the
+/// trait's default, no bytes and no standing, where it does not: a component
+/// built against 1.7.0 or earlier.
+pub(crate) async fn file_bytes(
+    source: &WasmSource,
+    entity: &str,
+    path: &str,
+    commit: Option<&str>,
+    cap: u64,
+) -> Result<WithStanding<Option<FileBytes>>, SourceError> {
+    let Some(index) = source.adapter().inner.families.byte_reads.file_bytes else {
+        return Ok(WithStanding::unsaid(None));
+    };
+    let (entity, path, commit) = (
+        entity.to_owned(),
+        path.to_owned(),
+        commit.map(str::to_owned),
+    );
+    read_bytes(source, index, cap, move |instance| {
+        (instance, entity, path, commit, cap)
+    })
+    .await
 }
 
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     let _ = (version, descriptor);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Past the cap nothing is kept, every later write is refused, and the
+    /// size counts every byte offered.
+    #[test]
+    fn a_write_past_the_cap_keeps_nothing_and_counts_what_was_offered() {
+        let mut slot = ByteSlot::to(10);
+        assert!(slot.write(&[1; 6]).is_ok());
+        assert!(slot.write(&[1; 4]).is_ok(), "at the cap exactly");
+        assert!(slot.write(&[1; 1]).is_err());
+        assert!(slot.write(&[1; 5]).is_err());
+        assert_eq!(slot.over, Some(16));
+        assert!(slot.written.is_empty());
+    }
+
+    #[test]
+    fn a_write_outside_a_byte_read_is_refused() {
+        assert!(ByteSlot::none().write(b"x").is_err());
+    }
 }
