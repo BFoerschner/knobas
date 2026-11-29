@@ -74,6 +74,18 @@
 //! memory cap. A response body streams through to the component and is
 //! never buffered here.
 //!
+//! **The built-ins' connection handling** (#2657). A request that knobas'
+//! own quota stopped before it left marks the
+//! [`watch_local_quota`](knobas_http::watch_local_quota) of the call that
+//! sent it ([`knobas_http::QuotaMark`]), so the write queue holds such a
+//! write for another try rather than reading it as refused. A `GET` or
+//! `HEAD` the server closed its connection on before answering is sent once
+//! more ([`knobas_http::retry::closed_before_answering`]); a write is not.
+//! A write's pooled connection goes after [`knobas_http::WRITE_POOL_IDLE`]
+//! idle. Every request carries knobas' `User-Agent`
+//! ([`knobas_http::user_agent`]) with the adapter's kind and version, in
+//! place of any the component set.
+//!
 //! **The transport** is the workspace's reqwest, rustls with the platform
 //! verifier and the system proxy, as the built-in adapters' is. It follows
 //! no redirect and keeps no cookie. A transport error reaches the component
@@ -110,6 +122,9 @@ pub struct Policy {
     limiter: Option<InstanceLimiter>,
     credential: Option<http::HeaderValue>,
     needles: Needles,
+    /// knobas' `User-Agent` with the adapter's kind and version, stamped on
+    /// every request (#2657).
+    agent: Option<http::HeaderValue>,
 }
 
 impl std::fmt::Debug for Policy {
@@ -139,11 +154,14 @@ impl Policy {
             limiter: None,
             credential: None,
             needles: Needles::default(),
+            agent: None,
         }
     }
 
     /// One source's policy: `patterns` resolved over its address and
-    /// config (only the keys `config_schema` declares), and its credential.
+    /// config (only the keys the `template`'s `config_schema` declares), its
+    /// credential, and the `User-Agent` naming the template's kind and
+    /// version.
     ///
     /// # Errors
     ///
@@ -153,13 +171,13 @@ impl Policy {
     pub fn for_source(
         instance: &SourceInstance,
         patterns: &[HostPattern],
-        config_schema: &serde_json::Value,
+        template: &knobas_source::SourceDescriptor,
     ) -> Result<Self, SourceError> {
         let allowlist = Allowlist::resolve(
             patterns,
             &instance.base_url,
             &instance.config,
-            &declared_keys(config_schema),
+            &declared_keys(&template.config_schema),
         );
         let (credential, spellings) = credential(instance)?;
         let defaults = HttpConfig::default();
@@ -177,6 +195,11 @@ impl Policy {
             .ok(),
             credential,
             needles: Needles::new(spellings),
+            agent: http::HeaderValue::from_str(&knobas_http::user_agent(
+                &template.adapter_kind,
+                &template.adapter_version,
+            ))
+            .ok(),
         })
     }
 }
@@ -311,9 +334,13 @@ impl WasiHttpHooks for Hooks {
         // each wait for its body's next piece after (#2656).
         let time = crate::limits::call_time();
         let waiting = time.as_ref().map(crate::limits::OwnTime::wait);
+        // And the write queue's watch for knobas' own quota (#2657): a
+        // request the quota stops before it leaves marks it, as a
+        // built-in's does, so the queue tells it from a refusal.
+        let mark = knobas_http::QuotaMark::current();
         Box::new(knobas_http::on_lane(lane, async move {
             let _waiting = waiting;
-            send(&policy, bounds, request, time).await
+            send(&policy, bounds, request, time, mark).await
         }))
     }
 }
@@ -334,10 +361,6 @@ struct Bounds {
     between: Duration,
     /// The most an outgoing body may hold.
     body_bytes: usize,
-    /// The longest wait on the instance's limiter: the built-ins'
-    /// [`knobas_http::SEND_BUDGET`], less the time it stood aside for a
-    /// person's requests, as theirs is.
-    pacing_wait: Duration,
 }
 
 impl Bounds {
@@ -358,7 +381,6 @@ impl Bounds {
             head,
             between,
             body_bytes: usize::try_from(limits.memory_bytes()).unwrap_or(usize::MAX),
-            pacing_wait: knobas_http::SEND_BUDGET,
         }
     }
 }
@@ -368,6 +390,7 @@ async fn send(
     bounds: Bounds,
     request: http::Request<WasiBody>,
     time: Option<Arc<crate::limits::OwnTime>>,
+    mark: Option<knobas_http::QuotaMark>,
 ) -> SendResult {
     let (for_instance, guarded) = match policy.judge(request.uri()) {
         Verdict::Refused(why) => {
@@ -390,9 +413,16 @@ async fn send(
             return Err(HttpError::ConnectionRefused);
         }
     }
+    let budget = send_budget(request.uri());
     let (mut parts, body) = request.into_parts();
     if for_instance {
         policy.attach(&mut parts.headers);
+    }
+    // In place of any the component set, to every host it may reach.
+    if let Some(agent) = &policy.agent {
+        parts
+            .headers
+            .insert(http::header::USER_AGENT, agent.clone());
     }
     let body: Bytes = http_body_util::Limited::new(body, bounds.body_bytes)
         .collect()
@@ -402,31 +432,56 @@ async fn send(
             Err(_) => HttpError::HttpRequestBodySize(None),
         })?
         .to_bytes();
-    let request = reqwest::Request::try_from(http::Request::from_parts(parts, body))
+    let mut request = reqwest::Request::try_from(http::Request::from_parts(parts, body))
         .map_err(|_| HttpError::HttpRequestUriInvalid)?;
-    // Last before the wire, so the quota is spent on a request that leaves.
-    // A person's request keeps its place among the origin's until its head
-    // is in, so a sync stands aside for the whole of it (the priority lane).
-    let sending = match (&policy.limiter, for_instance) {
-        (Some(limiter), true) => Some(
-            limiter
-                .until_ready_sending(bounds.pacing_wait)
-                .await
-                .map_err(|quota| {
+    // A read the server closed its connection on before answering is sent
+    // once more, as a built-in's is (#1818, #2657): a pooled keep-alive
+    // connection its idle timeout closed as the request went out. A write
+    // never is: it may have been acted on.
+    let reads = matches!(
+        *request.method(),
+        reqwest::Method::GET | reqwest::Method::HEAD
+    );
+    let mut again = if reads { request.try_clone() } else { None };
+    let mut first = true;
+    let response = loop {
+        // Last before the wire, so the quota is spent on a request that
+        // leaves, the second attempt's too. A person's request keeps its
+        // place among the origin's until its head is in, so a sync stands
+        // aside for the whole of it (the priority lane).
+        let sending = match (&policy.limiter, for_instance) {
+            (Some(limiter), true) => {
+                Some(limiter.until_ready_sending(budget).await.map_err(|quota| {
                     tracing::warn!(source = %policy.source_id, "{quota}");
+                    // Nothing of it left the machine (#2657); a second
+                    // attempt is not marked, as a built-in's retry is not.
+                    if first && let Some(mark) = &mark {
+                        mark.stopped_on(&quota);
+                    }
                     HttpError::ConnectionLimitReached
-                })?,
-        ),
-        _ => None,
+                })?)
+            }
+            _ => None,
+        };
+        let sent = tokio::time::timeout(bounds.head, client(guarded, !reads)?.execute(request))
+            .await
+            .map_err(|_| HttpError::ConnectionReadTimeout)?;
+        drop(sending);
+        first = false;
+        match sent {
+            Ok(response) => break response,
+            Err(error)
+                if knobas_http::retry::closed_before_answering(&error) && again.is_some() =>
+            {
+                tracing::debug!(source = %policy.source_id, %error, "an external adapter's read was hung up on; sent once more");
+                request = again.take().expect("checked");
+            }
+            Err(error) => {
+                tracing::debug!(source = %policy.source_id, %error, "an external adapter's request failed");
+                return Err(transport_error(&error));
+            }
+        }
     };
-    let sent = tokio::time::timeout(bounds.head, client(guarded)?.execute(request))
-        .await
-        .map_err(|_| HttpError::ConnectionReadTimeout)?;
-    drop(sending);
-    let response = sent.map_err(|error| {
-        tracing::debug!(source = %policy.source_id, %error, "an external adapter's request failed");
-        transport_error(&error)
-    })?;
     let mut response: http::Response<reqwest::Body> = response.into();
     let body = std::mem::replace(response.body_mut(), reqwest::Body::from(Bytes::new()));
     let body = body.map_err(|_| HttpError::HttpResponseIncomplete);
@@ -544,15 +599,24 @@ fn transport_error(error: &reqwest::Error) -> HttpError {
     }
 }
 
-/// The process's two clients for external adapters: one for guarded
-/// requests, one for the rest. Two, so a connection the second pooled to a
-/// name the reader typed never carries a guarded request.
-fn client(guarded: bool) -> Result<&'static reqwest::Client, HttpError> {
-    static PLAIN: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    static GUARDED: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    let cell = if guarded { &GUARDED } else { &PLAIN };
+/// The process's four clients for external adapters: for guarded requests
+/// and for the rest, so a connection pooled to a name the reader typed never
+/// carries a guarded request; and of each, one for reads and one for
+/// writes, whose pooled connections go after [`knobas_http::WRITE_POOL_IDLE`]
+/// idle, as a built-in's write client's do (#1821, #2657): a server closes
+/// an idle connection when its keep-alive timeout fires, and a write sent on
+/// it then is read and never answered.
+fn client(guarded: bool, writes: bool) -> Result<&'static reqwest::Client, HttpError> {
+    static CLIENTS: [OnceLock<Option<reqwest::Client>>; 4] = [const { OnceLock::new() }; 4];
+    let cell = &CLIENTS[usize::from(guarded) * 2 + usize::from(writes)];
     cell.get_or_init(|| {
-        let builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        let builder = if writes {
+            builder.pool_idle_timeout(knobas_http::WRITE_POOL_IDLE)
+        } else {
+            builder
+        };
+        let builder = builder
             // Explicit, for `knobas-http`'s reason: the platform verifier.
             .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
@@ -698,6 +762,45 @@ pub fn fake_dns_hangs(name: &str) {
 #[cfg(feature = "test-util")]
 pub fn fake_dns_slow(name: &str, delay: Duration) {
     locked(slow_names()).insert(name.to_ascii_lowercase(), Some(delay));
+}
+
+/// The longest a request for `uri`'s instance waits on its limiter: the
+/// built-ins' [`knobas_http::SEND_BUDGET`], less the time it stood aside
+/// for a person's requests, as theirs is.
+#[cfg(not(feature = "test-util"))]
+fn send_budget(_uri: &http::Uri) -> Duration {
+    knobas_http::SEND_BUDGET
+}
+
+#[cfg(feature = "test-util")]
+fn send_budget(uri: &http::Uri) -> Duration {
+    let origin = format!(
+        "{}://{}",
+        uri.scheme_str().unwrap_or_default(),
+        uri.authority().map_or("", http::uri::Authority::as_str)
+    );
+    locked(fake_budgets())
+        .get(&origin)
+        .copied()
+        .unwrap_or(knobas_http::SEND_BUDGET)
+}
+
+#[cfg(feature = "test-util")]
+type FakeBudgets = Mutex<std::collections::HashMap<String, Duration>>;
+
+#[cfg(feature = "test-util")]
+fn fake_budgets() -> &'static FakeBudgets {
+    static BUDGETS: OnceLock<FakeBudgets> = OnceLock::new();
+    BUDGETS.get_or_init(Mutex::default)
+}
+
+/// Hold every later request of the external adapters for `origin`'s
+/// instance to `budget` on its limiter, in place of
+/// [`knobas_http::SEND_BUDGET`]. For tests: a quota stop in milliseconds
+/// rather than 45 s, as `HttpClient::with_send_budget` gives a built-in's.
+#[cfg(feature = "test-util")]
+pub fn fake_send_budget(origin: &str, budget: Duration) {
+    locked(fake_budgets()).insert(origin.trim_end_matches('/').to_owned(), budget);
 }
 
 #[cfg(feature = "test-util")]

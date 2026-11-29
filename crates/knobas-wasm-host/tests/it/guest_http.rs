@@ -25,6 +25,8 @@ const PLAIN: &str = "Seven berths free at the north quay.\n";
 /// One request the server saw.
 #[derive(Debug, Clone)]
 struct Seen {
+    method: String,
+    path: String,
     headers: Vec<(String, String)>,
     at: Instant,
 }
@@ -45,7 +47,9 @@ impl Seen {
 /// - `/gzip` answers [`GZIPPED`] with `content-encoding: gzip`, whatever
 ///   was asked;
 /// - `/br` answers four bytes with `content-encoding: br`, whatever was
-///   asked.
+///   asked;
+/// - `/hangup` reads the first request for it whole and closes the
+///   connection without a word, and answers `200 again` to every later one.
 struct Server {
     url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -84,23 +88,44 @@ async fn exchange(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>)
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     }
-    let text = String::from_utf8_lossy(&buf).into_owned();
+    let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let text = String::from_utf8_lossy(&buf[..head_end]).into_owned();
     let mut lines = text.split("\r\n");
-    let path = lines
-        .next()
-        .and_then(|l| l.split(' ').nth(1))
-        .unwrap_or("/")
-        .to_owned();
-    let headers = lines
+    let mut start = lines.next().unwrap_or_default().split(' ');
+    let method = start.next().unwrap_or_default().to_owned();
+    let path = start.next().unwrap_or("/").to_owned();
+    let headers: Vec<(String, String)> = lines
         .take_while(|l| !l.is_empty())
         .filter_map(|l| l.split_once(':'))
         .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
         .collect();
-    log.lock().unwrap().push(Seen {
-        headers,
-        at: Instant::now(),
-    });
+    let length: usize = headers
+        .iter()
+        .find(|(n, _)| n == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    while buf.len() < head_end + length {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let first_hangup = {
+        let mut log = log.lock().unwrap();
+        let first = path == "/hangup" && log.iter().all(|seen| seen.path != "/hangup");
+        log.push(Seen {
+            method,
+            path: path.clone(),
+            headers,
+            at: Instant::now(),
+        });
+        first
+    };
+    if first_hangup {
+        return;
+    }
     let (coding, body): (Option<&str>, Vec<u8>) = match path.as_str() {
+        "/hangup" => (None, b"again".to_vec()),
         "/gzip" => (Some("gzip"), GZIPPED.to_vec()),
         "/br" => (Some("br"), b"\x0b\x02\x80\x00".to_vec()),
         held => {
@@ -522,4 +547,68 @@ async fn a_request_the_server_never_answers_ends_at_the_per_request_timeout() {
         took >= per_request && took < per_request + Duration::from_secs(1),
         "ended after {took:?}"
     );
+}
+
+// -- the built-ins' connection handling (#2657) ---------------------------------
+
+/// **A read the server hung up on is sent once more** (#2657), as a
+/// built-in's is (#1818): the first `GET` reaches the server, which closes
+/// the connection without answering, as a keep-alive connection its idle
+/// timeout closed looks; the host sends it again, and the component reads
+/// the second answer.
+#[tokio::test]
+async fn a_read_the_server_hung_up_on_is_sent_once_more() {
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/hangup", server.url) }),
+    );
+    let answer = fetched(&*source).await.expect("the second answer");
+    assert_eq!(answer["hops"][0]["body"], "again", "{answer}");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|s| s.method == "GET"), "{seen:?}");
+}
+
+/// **A write the server hung up on is not** (#2657): it may have been acted
+/// on, so it reaches the server once and the component sees the fault.
+#[tokio::test]
+async fn a_write_the_server_hung_up_on_is_not_sent_again() {
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/hangup", server.url), "post_mib": 1 }),
+    );
+    let fault = fetched(&*source).await.expect_err("no answer came");
+    assert!(fault.contains("hangup"), "{fault}");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].method, "POST");
+}
+
+/// **Every request carries knobas' `User-Agent`** (#2657), as a built-in's
+/// does: `knobas/<version> (<adapter_kind>/<adapter_version>)`, so an admin
+/// reading the access log can tell what is calling, an external adapter
+/// included. To another declared host as well as to the instance.
+#[tokio::test]
+async fn a_component_s_request_carries_knobas_user_agent() {
+    let instance = Server::start().await;
+    let mirror = Server::start().await;
+    let expected = format!("knobas/{} (wasm-fixture/0.1.0)", env!("CARGO_PKG_VERSION"));
+    for (server, url) in [
+        (&instance, format!("{}/hold/0", instance.url)),
+        (&mirror, format!("{}/hold/0", mirror.url)),
+    ] {
+        let source = build(
+            &instance.url,
+            serde_json::json!({ "fetch": url, "mirror": mirror.url }),
+        );
+        fetched(&*source).await.expect("answered");
+        let seen = server.seen();
+        assert_eq!(
+            seen.last().and_then(|s| s.header("user-agent")),
+            Some(expected.as_str()),
+            "{seen:?}"
+        );
+    }
 }

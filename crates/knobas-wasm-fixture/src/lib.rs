@@ -34,7 +34,9 @@
 //!   The 1.5.0 build also writes pages (#2443): `update_page` is `PUT
 //!   <base_url>/pages/<key>` and `create_page` `POST <base_url>/pages`, the
 //!   op's fields as JSON, and a created page's id is the answer's body; the
-//!   markup they carry is the docs writes' ([`docs::edit_section`]).
+//!   markup they carry is the docs writes' ([`docs::edit_section`]). A
+//!   page write knobas' own quota stopped (`connection-limit-reached`) is
+//!   a status-less `Protocol`, as a built-in reports it (#2657).
 //! * **Built with `--features v1_0`** it is the same adapter against the
 //!   frozen 1.0.0 world (the SDK's `v1_0`), which has no `downloads`, `query` or
 //!   `sink.walked`: what the host's hold on 1.0.0 components is tested with.
@@ -433,8 +435,18 @@ impl Fixture {
                 )));
             }
         };
-        let hop = fetch::send(&method, &url, sent.to_string().as_bytes())
-            .map_err(SourceError::Unreachable)?;
+        // Knobas' own quota stopped it before it left (#2657): a
+        // status-less `Protocol`, as a built-in's client reports the same
+        // stop, which the host's mark tells from a refusal.
+        let hop = fetch::send(&method, &url, sent.to_string().as_bytes()).map_err(|error| {
+            if error.contains("ConnectionLimitReached") {
+                SourceError::protocol(format!(
+                    "knobas' local rate limit had no room for {url}, so it was not sent"
+                ))
+            } else {
+                SourceError::Unreachable(error)
+            }
+        })?;
         if !(200..300).contains(&hop.status) {
             return Err(SourceError::protocol(format!(
                 "{url} answered {}: {}",

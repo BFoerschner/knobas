@@ -123,7 +123,6 @@
 //! flight is not the sync's own wait either: it is the server's time on the
 //! sync's earlier requests, which each request's own timeout bounds.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::num::NonZeroU32;
@@ -353,7 +352,9 @@ impl std::error::Error for LocalQuota {}
 
 tokio::task_local! {
     /// The quota a call under [`watch_local_quota`] stopped on, if one did.
-    static STOPPED: Cell<Option<LocalQuota>>;
+    /// Shared, so a [`QuotaMark`] taken on the call's task can set it from
+    /// another (#2657).
+    static STOPPED: Arc<Mutex<Option<LocalQuota>>>;
 }
 
 /// Run `call`, and hand back beside its output the [`LocalQuota`] an
@@ -371,22 +372,58 @@ tokio::task_local! {
 /// stopped on the quota, and the last one to do so wins. A send that reached
 /// the source and then ran out of budget on the limiter before a retry is
 /// not marked: it ends with what the source answered. A send on a task
-/// spawned from `call`, a wait in the wasm host, or a send outside any watch
-/// is not seen. A watch inside a watch keeps its mark to itself.
+/// spawned from `call`, or a send outside any watch, is not seen, unless it
+/// marks a [`QuotaMark`] taken on `call`'s task, as the wasm host's sends do
+/// (#2657). A watch inside a watch keeps its mark to itself.
 pub async fn watch_local_quota<F: Future>(call: F) -> (F::Output, Option<LocalQuota>) {
-    STOPPED
-        .scope(Cell::new(None), async move {
-            let output = call.await;
-            (output, STOPPED.with(Cell::take))
-        })
-        .await
+    let stopped = Arc::new(Mutex::new(None));
+    let output = STOPPED.scope(Arc::clone(&stopped), call).await;
+    let quota = stopped
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    (output, quota)
 }
 
 /// Mark the [`watch_local_quota`] this send runs under, if any, as stopped
 /// on `quota`.
 pub(crate) fn stopped_on(quota: &LocalQuota) {
     // Outside a watch nobody is asking, which is not an error.
-    let _ = STOPPED.try_with(|stopped| stopped.set(Some(quota.clone())));
+    if let Some(mark) = QuotaMark::current() {
+        mark.stopped_on(quota);
+    }
+}
+
+/// The [`watch_local_quota`] a call runs under, for a send on a task of
+/// its own to mark (#2657).
+///
+/// The wasm host sends a component's requests on tasks `wasi:http` spawns,
+/// which do not inherit the watch. It takes the mark on the call's task,
+/// where the request is handed over, and marks it when the request's wait
+/// on the quota runs out before the request leaves, as
+/// [`HttpClient::send`](crate::HttpClient::send) marks the watch for a
+/// first attempt that never left.
+#[derive(Clone)]
+pub struct QuotaMark(Arc<Mutex<Option<LocalQuota>>>);
+
+impl std::fmt::Debug for QuotaMark {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("QuotaMark").finish_non_exhaustive()
+    }
+}
+
+impl QuotaMark {
+    /// The watch the task this runs on is under, or `None` outside one.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        STOPPED.try_with(|stopped| Self(Arc::clone(stopped))).ok()
+    }
+
+    /// Mark the watch as stopped on `quota`: what it hands back, unless a
+    /// later stop marks it again.
+    pub fn stopped_on(&self, quota: &LocalQuota) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(quota.clone());
+    }
 }
 
 /// Who a request is for, which decides who takes the next request the

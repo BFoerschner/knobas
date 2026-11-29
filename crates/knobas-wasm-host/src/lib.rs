@@ -61,7 +61,7 @@ mod source;
 pub use source::WasmSource;
 
 #[cfg(feature = "test-util")]
-pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy};
+pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy, fake_send_budget};
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -576,7 +576,7 @@ impl WasmAdapter {
         let policy = Arc::new(net::Policy::for_source(
             &instance,
             &self.hosts,
-            &self.inner.template.config_schema,
+            &self.inner.template,
         )?);
         let wit_instance = convert::instance(&instance);
         let descriptor = block_on(source::descriptor(

@@ -51,7 +51,17 @@ The pacing sets a floor on wall time, not on the deadline. The XWiki adapter mak
 A transport failure reaches the component as a bare `wasi:http` error code, with no text quoting the request: `ConnectionRefused`, `DnsError`, `ConnectionTimeout` and so on. A request the allowlist refused looks like `ConnectionRefused`. Map them as [sync.md](sync.md#errors) says, with one difference for writes:
 
 - a write whose connection never opened (`ConnectionRefused`, a DNS failure, a connect timeout, TLS) did nothing: `Unreachable`, and the write queue sends it again;
-- a write that left and got no answer may have landed: `Unconfirmed`, and the queue holds it for a person to check. [writes.md](writes.md).
+- a write that left and got no answer may have landed: `Unconfirmed`, and the queue holds it for a person to check. [writes.md](writes.md);
+- a write knobas' own rate limit stopped before it left (`ConnectionLimitReached`) did nothing either. Answer `Protocol` with no status, as a built-in does: the host has marked the call as stopped by knobas' quota, so the write queue sends it again rather than reading it as refused. `Unreachable` works too.
+
+## What the host does for every request
+
+As the built-in adapters' client does:
+
+- **A read the server hung up on is sent once more.** A `GET` or `HEAD` whose connection the server closed before answering (a keep-alive connection its idle timeout closed as the request went out) goes out again on a fresh connection, once, through the rate limit like any request. A write never is: it may have been acted on, and you see the fault.
+- **Idle write connections are dropped after 4 s**, before the commonest keep-alive timeout (Node's and Apache's 5 s) closes one under a write.
+- **knobas' `User-Agent`**: `knobas/<version> (<adapter_kind>/<adapter_version>)`, from your descriptor, on every request to every host. One the component sets is replaced.
+- **Compressed answers are decoded.** From the source's address the host asks for `gzip` and hands you the plain body; from another declared host a `gzip` answer is decoded and any other coding reaches you as it came.
 
 ## Checking who you are
 

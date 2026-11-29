@@ -476,3 +476,62 @@ fn a_component_built_before_docs_gets_neither_a_projection_nor_writes() {
     assert!(AdapterRegistry::doc_projection(&registry, "harbour-elsewhere").is_none());
     assert!(AdapterRegistry::doc_writes(&registry, "harbour-elsewhere").is_none());
 }
+
+/// **A component's write that knobas' own quota stopped waits to be sent
+/// again** (#2657), as a built-in's does (#1729): nothing left the machine,
+/// so nothing was refused.
+///
+/// A built-in client for the fixture's instance at one a second with a
+/// burst of one, its burst spent, holds the shared quota; the component's
+/// `PUT` cannot pass it within the send budget (shortened to 50 ms for this
+/// origin), the host answers it `connection-limit-reached`, and the fixture
+/// reports a status-less `Protocol`, which is also what a refusal looks
+/// like. The host marks the write queue's watch, so the queue holds the
+/// write on the ladder rather than refusing it, and the instance saw no
+/// `PUT`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_component_write_the_quota_stopped_waits_to_be_sent_again() {
+    let (url, received) = instance_server("").await;
+    let (pool, id) = synced_at(&reaching_its_instance(), &url).await;
+    let rules = format!("{id}:page-rules");
+    with_body(&pool, &rules, SECTIONS).await;
+    let registry = reaching_its_instance();
+    let payload = docs_edit_section_payload(&pool, &registry, &rules, 1, Some(3), "Six knots.")
+        .await
+        .expect("the component makes the edit");
+
+    knobas_wasm_host::fake_send_budget(&url, std::time::Duration::from_millis(50));
+    let strict = knobas_http::HttpClient::new(knobas_http::HttpConfig {
+        base_url: url.clone(),
+        requests_per_second: 1,
+        burst: 1,
+        ..knobas_http::HttpConfig::default()
+    })
+    .unwrap();
+    strict
+        .send(strict.request(knobas_http::Method::GET, "/spent"))
+        .await
+        .expect("the strict client spends the burst");
+
+    let row = submitted(&deps(&pool, registry).await, &id, payload).await;
+    assert_eq!(
+        row.state,
+        knobas_core::write_queue::WriteState::Pending,
+        "{row:?}"
+    );
+    assert_eq!(
+        row.wait_reason,
+        Some(knobas_core::write_queue::WaitReason::Unreachable),
+        "{row:?}"
+    );
+    assert!(
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(method, ..)| method != "PUT"),
+        "nothing left the machine: {:?}",
+        received.lock().unwrap()
+    );
+    drop(strict);
+}
