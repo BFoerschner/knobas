@@ -713,17 +713,67 @@ where
         panic!("{error}");
     }
     check_undeclared_answers(&*s, &d);
-    // 21. The editor's name (#2654): declared on the `page` kind alone and
+    // 21. The mirror listings (#2677): their kinds declared, no section
+    //     holding two kinds, and what `mirror_listing_kind` answers for each
+    //     record of a declared kind -- see `check_mirror_listings`.
+    if !d.mirror_listings.is_empty() {
+        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
+        if let Err(error) =
+            check_mirror_listings(&d.mirror_listings, &kinds, &sink.0, &|entity, section| {
+                s.mirror_listing_kind(entity, section)
+            })
+        {
+            panic!("descriptor.mirror_listings: {error}");
+        }
+    }
+    // 22. The editor's name (#2654): declared on the `page` kind alone and
     //     never at the record itself -- see `docs::check_editor_name`. Where
     //     it lands on the pages above is clause 6's.
     if let Err(error) = crate::docs::check_editor_name(&d) {
         panic!("descriptor.payload_paths: {error}");
     }
-    // 22. Search aliases (#2654): each spelled as an instance id is, listed
+    // 23. Search aliases (#2654): each spelled as an instance id is, listed
     //     once -- see `search_aliases::check`.
     if let Err(error) = crate::search_aliases::check(&d) {
         panic!("descriptor.search_aliases: {error}");
     }
+}
+
+/// Clause 21: `listings` in [`crate::mirror::check`]'s rules against the
+/// descriptor's `kinds`, and `answered`, what the source's
+/// `mirror_listing_kind` answers, naming the declared held kind for each
+/// section of each record in `items` of the listing's kind: the WASM host
+/// answers the method with the declaration, so a source that answers
+/// otherwise draws a page from records it never said it lists.
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_mirror_listings(
+    listings: &[crate::mirror::MirrorListing],
+    kinds: &[&str],
+    items: &[crate::SyncItem],
+    answered: &dyn Fn(&str, Option<&str>) -> Option<&'static str>,
+) -> Result<(), String> {
+    crate::mirror::check(listings, kinds)?;
+    for listing in listings {
+        let section = listing.section.as_deref();
+        for item in items
+            .iter()
+            .filter(|item| item.kind == listing.kind && !item.deleted)
+        {
+            let entity = item.entity.to_string();
+            let answer = answered(&entity, section);
+            if answer != Some(listing.holds.as_str()) {
+                return Err(format!(
+                    "mirror_listing_kind({entity}, {section:?}) answers {answer:?}, not the \
+                     declared {:?}",
+                    listing.holds
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Clause 17 rule 2: the first code key handed over that appears in an
@@ -2870,6 +2920,7 @@ mod tests {
                     _ => Vec::new(),
                 },
                 url_forms: Vec::new(),
+                mirror_listings: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
                 credential_spelling: match self.behavior {
@@ -3809,7 +3860,7 @@ mod tests {
             .expect("an adapter that declares an op it supports must pass, uncalled");
     }
 
-    // -- clauses 21 and 22: the editor's name and search aliases (#2654) ----
+    // -- clauses 22 and 23: the editor's name and search aliases (#2654) ----
 
     /// An editor's name declared off a page is never read: the Docs search
     /// asks it of a page alone.
@@ -5078,6 +5129,7 @@ mod password_tests {
                 clone_from: vec![],
                 url_forms: vec![],
                 code_pages: None,
+                mirror_listings: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
                 credential_spelling: None,
@@ -5336,5 +5388,68 @@ mod password_tests {
     #[should_panic(expected = "clause 17 rule 8")]
     async fn rule_8_an_undeclared_write_that_was_sent() {
         clause(Pw::UndeclaredWriteSent).await;
+    }
+}
+
+#[cfg(test)]
+mod mirror_listing_tests {
+    use super::check_mirror_listings;
+    use crate::mirror::MirrorListing;
+    use knobas_spi_types::entity::EntityRef;
+
+    fn item(key: &str, kind: &str) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("quay", key),
+            kind: kind.to_owned(),
+            title: key.to_owned(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload: serde_json::json!({}),
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn branches() -> Vec<MirrorListing> {
+        vec![MirrorListing {
+            kind: "repo".to_owned(),
+            section: Some("branches".to_owned()),
+            holds: "branch".to_owned(),
+        }]
+    }
+
+    const KINDS: [&str; 2] = ["repo", "branch"];
+
+    #[test]
+    fn a_source_answering_its_declaration_passes() {
+        let items = [
+            item("harbour/quay-ops", "repo"),
+            item("harbour/quay-ops@main", "branch"),
+        ];
+        let answered =
+            |_: &str, section: Option<&str>| (section == Some("branches")).then_some("branch");
+        assert_eq!(
+            check_mirror_listings(&branches(), &KINDS, &items, &answered),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_source_answering_otherwise_for_a_record_of_the_kind_fails_naming_it() {
+        let items = [item("harbour/quay-ops", "repo")];
+        let error = check_mirror_listings(&branches(), &KINDS, &items, &|_, _| None).unwrap_err();
+        assert!(error.contains("quay:harbour/quay-ops"), "{error}");
+        assert!(error.contains("answers None"), "{error}");
+        let error =
+            check_mirror_listings(&branches(), &KINDS, &items, &|_, _| Some("repo")).unwrap_err();
+        assert!(error.contains("not the declared \"branch\""), "{error}");
+    }
+
+    #[test]
+    fn a_declaration_out_of_its_rules_fails_before_any_record_is_asked() {
+        let error =
+            check_mirror_listings(&branches(), &["repo"], &[], &|_, _| unreachable!()).unwrap_err();
+        assert!(error.contains("holds \"branch\""), "{error}");
     }
 }

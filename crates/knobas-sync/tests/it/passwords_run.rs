@@ -66,6 +66,7 @@ impl Source for Vault {
             clone_from: vec![],
             url_forms: vec![],
             code_pages: None,
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
             credential_spelling: None,

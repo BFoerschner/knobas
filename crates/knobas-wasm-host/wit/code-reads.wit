@@ -18,6 +18,7 @@ world code-reads-imports {
 /// includes and the host looks up as optional, so a component built against
 /// 1.0 to 1.7 still loads.
 world code-reads-exports {
+    export mirrors;
     export views;
 }
 
@@ -37,4 +38,31 @@ interface views {
     /// it, knobas' kept reads read a view here; `source.view` answers the
     /// same view without its standing.
     view-with-standing: func(instance: instance, entity: string, section: option<string>) -> result<json, source-error>;
+}
+
+/// A page drawn from the mirror before the source answers (#2677, ADR-0042):
+/// `knobas_source::Source::mirror_view` and `mirror_listing`. Both are pure
+/// drawing calls: the host grants them no HTTP (a request is refused before
+/// it leaves) and the docs projection's deadline, keeps no memory for them
+/// and drops the notes they leave. A call that fails draws nothing, and the
+/// page waits for the source.
+interface mirrors {
+    use types.{json, instance};
+
+    /// The view of `entity` at `section` as far as `payload`, the record
+    /// the mirror holds for it as the sync wrote it, can draw it: a
+    /// `SourceView` JSON, said to be from the last sync until the source's
+    /// read lands over it. Draw only what the record holds; a section it
+    /// cannot fill says so in a muted line, and offers no action. None
+    /// draws nothing.
+    mirror-view: func(instance: instance, entity: string, section: option<string>, payload: json) -> option<json>;
+    /// The view of `entity` at `section` drawn from `payload` and `under`,
+    /// the records of every entity of the kind the descriptor's
+    /// `mirror_listings` names for the section that the mirror holds under
+    /// `entity`, in no order: a `SourceView` JSON, with the rows the
+    /// source's read draws, so where nothing moved since the sync its
+    /// answer lands on the same view. None draws nothing; so should an
+    /// entity whose kind lists no such section, since the host tells a
+    /// listing by its section alone.
+    mirror-listing: func(instance: instance, entity: string, section: option<string>, payload: json, under: list<json>) -> option<json>;
 }

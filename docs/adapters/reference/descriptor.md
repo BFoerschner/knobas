@@ -10,7 +10,7 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 
 | When | What is read | What refuses it |
 |---|---|---|
-| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
+| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules; from one built against 1.8.0, `mirror_listings` that break theirs. A template that declares `edit_ticket` from a component that does not export `tickets`. |
 | Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field; a descriptor that breaks a static rule ([testing.md](../testing.md#static-what-install-checks)), among them an `editor_name` off the `page` kind and a malformed `search_aliases`. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
@@ -138,6 +138,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `code_pages` | `CodePages` object | no | absent |
 | `by_hand_by_default` | boolean | no | `false` |
 | `passwords` | `passwords::Offers` object | no | absent; install refuses it |
+| `mirror_listings` | array of `MirrorListing` | no | `[]`; read since 1.8.0 |
 | `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
 | `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
 | `credential_spelling` | `Spelling` object | no | absent (`Bearer`); read since 1.8.0 |
@@ -383,7 +384,7 @@ Read since 1.8.0. The Docs search names each hit's last editor. For a built-in w
 
 It must answer what your projection answers as `DocContent.editor_name` for every page, a blank name being none on both sides. Three checks hold it:
 
-- install refuses it on any kind but `page`, or at the empty path: `the adapter's descriptor breaks the editor name rule (payload_paths): kind "…" declares an `editor_name`, which only the `page` kind may …` (the battery's clause 21 is the same check);
+- install refuses it on any kind but `page`, or at the empty path: `the adapter's descriptor breaks the editor name rule (payload_paths): kind "…" declares an `editor_name`, which only the `page` kind may …` (the battery's clause 22 is the same check);
 - the battery's clause 6 holds each candidate to your pages with every other path: a string or nothing;
 - the docs contract's *editor named* check reads it off every page your sync emitted and compares it with the projection's `editor_name`.
 
@@ -557,6 +558,29 @@ A component built against 1.6.0 or earlier has the key dropped, and its site off
 
 Source: `crates/knobas-source/src/web_sign_in.rs`; `own_user` and `fill_from` in `crates/knobas-app/src/site.rs`; `WasmAdapter::declares_web_sign_in` in `crates/knobas-wasm-host/src/lib.rs`; [ADR-0050](../../adr/0050-a-sources-site-is-a-web-view-of-its-own-with-no-way-into-knobas.md).
 
+### `mirror_listings`
+
+Read since 1.8.0 (#2677). Which sections of a page are drawn from the records the mirror holds under the entity, and of which kind those records are, so a page opened for the first time shows its listing before the source answers, as a built-in's repository shows its branches. A built-in answers `Source::mirror_listing_kind` itself; an external adapter declares the answers here, and the host answers that method with them. The listing itself is drawn by the [`mirrors.mirror-listing`](interface.md#interface-mirrors-exported-optional-since-180) export.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `kind` | string | The kind of the entity whose page shows the section. |
+| `section` | string, optional | The section, as the view names it; left out, the view's default. |
+| `holds` | string | The kind of the records under the entity the listing is drawn from: those whose declared `parent` in `payload_paths` names it. |
+
+```json
+[{"kind": "repo", "section": "branches", "holds": "branch"},
+ {"kind": "repo", "section": "commits", "holds": "commit"}]
+```
+
+**knobas tells a listing by its section.** An entity id does not say its kind, so the host answers a section with the kind the entries naming it hold, for an entity of any kind; `mirror-listing` answers none for an entity whose kind lists no such section. Check the entity's kind there: an entity of another kind is handed the records of the held kind whose parent names it, and a listing drawn from them is drawn wrong. A listing of the view's default (`section` left out) is asked for every page of every kind that `mirror-view` draws nothing for, the first time it is opened.
+
+`mirror::check` holds it to these rules at load and in the battery, clause 21, and names the first one broken: each `kind` and `holds` is one `entity_kinds` declares; no section is blank; no kind declares a section twice; no section holds two kinds. The battery also holds it to what `Source::mirror_listing_kind` answers for each record of a declared kind the sync emitted.
+
+Declare it with the `mirrors` export; without the export the host answers none, and knobas asks for no listing. A component built against 1.7.0 or earlier has the key dropped.
+
+Source: `MirrorListing`, `listing_kind` and `check` in `crates/knobas-source/src/mirror.rs`; `check_mirror_listings` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/family/code_reads/mirror.rs`.
+
 ### `web_links`
 
 Read since 1.7.0. Where the source's own website shows one item of a kind, and its front page. knobas builds the address from the instance's typed base URL and a template declared here, never from a mirrored value, so a template cannot name another host.
@@ -626,7 +650,7 @@ Read since 1.8.0. The short names `in:` and `source:` take for your adapter's so
 ["xw", "xwiki"]
 ```
 
-Each alias is spelled as an instance id is: a lowercase ASCII letter, then lowercase letters, digits and `-`, at most 32 characters, so the search reads it as one token after `in:`. Each is listed once. Install refuses one that breaks this (`the adapter's descriptor breaks the search aliases rule (search_aliases): alias "…" …`), and so does the battery, clause 22.
+Each alias is spelled as an instance id is: a lowercase ASCII letter, then lowercase letters, digits and `-`, at most 32 characters, so the search reads it as one token after `in:`. Each is listed once. Install refuses one that breaks this (`the adapter's descriptor breaks the search aliases rule (search_aliases): alias "…" …`), and so does the battery, clause 23.
 
 How `in:<word>` resolves, first match winning:
 

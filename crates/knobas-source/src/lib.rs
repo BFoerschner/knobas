@@ -35,6 +35,7 @@ pub mod fingerprint;
 pub mod grants;
 pub mod held;
 pub mod instance;
+pub mod mirror;
 pub mod passwords;
 pub mod pipeline;
 pub mod query;
@@ -267,6 +268,20 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub passwords: Option<passwords::Offers>,
+    /// Which kind each section's mirror listing holds, for an external
+    /// adapter (#2677, spec #2638, [`mirror`]): [`Source::mirror_listing_kind`]
+    /// as a constant, which the WASM host answers that method with.
+    /// [`mirror::check`] holds it to its rules, and contract battery clause
+    /// 21 holds it to what `mirror_listing_kind` answers for the adapter's
+    /// records. A built-in answers `mirror_listing_kind` itself and declares
+    /// none. Read on the Rust side; the shell never does, so it is not on
+    /// the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter that draws no listing from the mirror.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub mirror_listings: Vec<mirror::MirrorListing>,
     /// Where the source's own website shows its sign-in form (ADR-0050,
     /// ux29, [`web_sign_in`]): a saved web sign-in is filled there by itself
     /// once per landing. [`web_sign_in::check`] holds it to its rules
@@ -324,7 +339,7 @@ pub struct SourceDescriptor {
     /// own alias table is, declared by an external adapter. Each names the
     /// adapter kind, so it narrows to every enabled source of it. A
     /// built-in's alias or kind shadows one; [`search_aliases::check`]
-    /// holds each to its spelling (contract battery clause 22). No
+    /// holds each to its spelling (contract battery clause 23). No
     /// built-in declares any: theirs are the table.
     ///
     /// `#[serde(default)]`, and off the wire when empty, so a descriptor
@@ -3124,6 +3139,7 @@ pub(crate) mod tests {
             source_actions: Vec::new(),
             clone_from: Vec::new(),
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
             credential_spelling: None,
@@ -3189,6 +3205,7 @@ pub(crate) mod tests {
             source_actions: Vec::new(),
             clone_from: Vec::new(),
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
             credential_spelling: None,

@@ -58,3 +58,5 @@ pub(crate) fn view_with_standing(
 pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     let _ = descriptor;
 }
+
+pub(crate) mod mirror;

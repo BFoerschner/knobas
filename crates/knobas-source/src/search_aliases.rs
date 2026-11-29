@@ -12,7 +12,7 @@
 //! lowercase ASCII letter, then lowercase letters, digits and `-`, at most
 //! [`MAX_LEN`] characters, so the search's grammar reads it as one token
 //! after `in:`. Each is listed once. [`check`] holds a declaration to these
-//! rules (contract battery clause 22), and install refuses one that breaks
+//! rules (contract battery clause 23), and install refuses one that breaks
 //! them.
 //!
 //! **What a collision does** (the ruling of #2654). An exact source id comes

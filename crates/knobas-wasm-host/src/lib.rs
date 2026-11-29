@@ -374,6 +374,17 @@ impl WasmAdapter {
         {
             return Err(LoadError::Descriptor(format!("web_sign_in: {error}")));
         }
+        // Its mirror listings (#2677), the battery's static half of clause 21.
+        {
+            let kinds: Vec<&str> = template
+                .entity_kinds
+                .iter()
+                .map(|k| k.id.as_str())
+                .collect();
+            if let Err(error) = knobas_source::mirror::check(&template.mirror_listings, &kinds) {
+                return Err(LoadError::Descriptor(format!("mirror_listings: {error}")));
+            }
+        }
         if let Some(links) = &template.web_links {
             let kinds: Vec<&str> = template
                 .entity_kinds
