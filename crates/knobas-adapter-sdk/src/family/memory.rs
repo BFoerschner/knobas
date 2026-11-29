@@ -24,8 +24,9 @@ pub fn get_text(name: &str) -> Option<String> {
 
 /// Keep `value` under `name` for this source's later calls, in place of
 /// what was kept there. `Err`, naming why, when the source's kept memory
-/// would pass the bound its manifest declares (`limits.kept_kib`), or when
-/// the call runs for no source; nothing is kept then.
+/// would pass the bound its manifest declares (`limits.kept_kib`), when the
+/// source was built again since the call began, or when the call runs for
+/// no source; nothing is kept then.
 pub fn set(name: &str, value: &[u8]) -> Result<(), String> {
     memory::set(name, value)
 }

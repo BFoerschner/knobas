@@ -1,4 +1,4 @@
-//! Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638): work that outlives a call: the follow-up export, called with the note an answer carried.
+//! Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638): work that outlives a call: the follow-up export, called with each note the component left during a call.
 //!
 //! The SDK's glue for `wit/follow-up.wit`, compiled only against the current
 //! world. A function of this family puts here: the generated `Guest` impl

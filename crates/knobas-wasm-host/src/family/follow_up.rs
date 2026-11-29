@@ -1,4 +1,4 @@
-//! Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638): work that outlives a call: the follow-up export, called with the note an answer carried.
+//! Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638): work that outlives a call: the follow-up export, called with each note the component left during a call.
 //!
 //! The host's half of `wit/follow-up.wit` (ADR-0065 *Follow-up calls*,
 //! #2666). A call of a source holds [`Notes`] in its store: the notes the
@@ -131,7 +131,7 @@ impl Notes {
     fn leave(&mut self, note: String) -> bool {
         let refusal = match &self.origin {
             None => Some("the call runs for no source"),
-            Some(origin) if origin.adapter.inner.families.follow_up.follow_up.is_none() => {
+            Some(origin) if !origin.adapter.follows_up() => {
                 Some("the component exports no follow-up")
             }
             Some(_) if note.len() > MAX_NOTE_BYTES => Some("the note is longer than 64 KiB"),
