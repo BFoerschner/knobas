@@ -37,6 +37,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         code_pages: None,
         web_links: Some(web_links()),
         mirror_listings: Vec::new(),
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(web_sign_in()),
         // Each read may be a line in the server's audit log under the
         // person's name: nothing is read in the background.

@@ -359,6 +359,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         // `/src/commit/`), and compare takes `<sha>^` as written or encoded.
         web_links: None,
         mirror_listings: Vec::new(),
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::at(&[
             "/user/login",
         ])),

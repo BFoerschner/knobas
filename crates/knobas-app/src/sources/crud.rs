@@ -4,6 +4,7 @@
 //! Plain functions over a pool and a store, not commands: every decision lives
 //! here so it can be tested, and `commands/sources.rs` is decode-call-map.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use knobas_secrets::SecretStore;
@@ -184,7 +185,7 @@ pub async fn instance_write_ops(
     cfg: &knobas_sync::config::SourceConfigRow,
 ) -> Vec<String> {
     match instance_offers(secrets, registry, cfg).await {
-        InstanceOffers::Ops(ops) => ops,
+        InstanceOffers::Ops(ops, _) => ops,
         InstanceOffers::KeychainSilent => Vec::new(),
     }
 }
@@ -193,8 +194,9 @@ pub async fn instance_write_ops(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceOffers {
     /// The instance's own `write_ops`, empty for one that has no credential
-    /// or whose adapter would not build.
-    Ops(Vec<String>),
+    /// or whose adapter would not build; and its descriptor's reasons for
+    /// the writes it does not declare (#2663).
+    Ops(Vec<String>, BTreeMap<String, String>),
     /// The keychain would not open, so this machine learned nothing about the
     /// instance (#1944). Not a verdict: the sync waits the same fault out.
     KeychainSilent,
@@ -220,7 +222,7 @@ pub async fn instance_offers(
         .await
         {
             Ok(Some(stored)) => stored.into(),
-            Ok(None) => return InstanceOffers::Ops(Vec::new()),
+            Ok(None) => return InstanceOffers::Ops(Vec::new(), BTreeMap::new()),
             Err(_) => return InstanceOffers::KeychainSilent,
         },
     };
@@ -237,11 +239,13 @@ pub async fn instance_offers(
         ),
     )
     .await;
-    InstanceOffers::Ops(
-        built
-            .map(|source| source.descriptor().write_ops)
-            .unwrap_or_default(),
-    )
+    match built {
+        Ok(source) => {
+            let descriptor = source.descriptor();
+            InstanceOffers::Ops(descriptor.write_ops, descriptor.undeclared_reasons)
+        }
+        Err(_) => InstanceOffers::Ops(Vec::new(), BTreeMap::new()),
+    }
 }
 
 /// Create a source: secret first, then the row.

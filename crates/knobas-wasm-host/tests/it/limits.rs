@@ -247,18 +247,23 @@ pub(crate) fn logged() -> &'static std::sync::Mutex<Vec<Line>> {
     struct Fields {
         source: Option<String>,
         message: String,
+        /// Every other field, ` name=value` each: an error a line carries
+        /// beside its message (#2662).
+        rest: String,
     }
     impl tracing::field::Visit for Fields {
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
             if field.name() == "source" {
                 self.source = Some(value.to_owned());
+            } else {
+                self.rest.push_str(&format!(" {}={value}", field.name()));
             }
         }
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
             match field.name() {
                 "message" => self.message = format!("{value:?}"),
                 "source" => self.source = Some(format!("{value:?}")),
-                _ => {}
+                name => self.rest.push_str(&format!(" {name}={value:?}")),
             }
         }
     }
@@ -271,7 +276,10 @@ pub(crate) fn logged() -> &'static std::sync::Mutex<Vec<Line>> {
             let mut fields = Fields::default();
             event.record(&mut fields);
             if let Some(source) = fields.source {
-                LINES.lock().unwrap().push((source, fields.message));
+                LINES
+                    .lock()
+                    .unwrap()
+                    .push((source, fields.message + &fields.rest));
             }
         }
     }

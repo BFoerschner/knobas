@@ -128,6 +128,8 @@ fn descriptor(id: &str, kind: &str, write_ops: &[String]) -> SourceDescriptor {
         mirror_listings: Vec::new(),
         web_sign_in: None,
         web_links: None,
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         code_pages: None,
         by_hand_by_default: false,
         passwords: None,

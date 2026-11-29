@@ -371,7 +371,7 @@ pub fn edit_section(
 /// What a payload's misbehaving keys ask for, before anything is drawn.
 fn misbehave(payload: &Value) {
     if let Some(url) = payload["fetch"].as_str() {
-        let trace = crate::fetch::get(url, crate::fetch::Options::default());
+        let trace = crate::fetch::get(url, &crate::fetch::Options::default());
         if let Some(error) = trace.error {
             panic!("the projection's request was refused: {error}");
         }

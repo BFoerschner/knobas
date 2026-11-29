@@ -360,6 +360,35 @@ pub struct Fixture {
         allow(dead_code)
     )]
     refusal_standing: String,
+    /// How its descriptor says the credential is spelled (#2662), from the
+    /// config's `"credential_spelling"`, in every build.
+    credential_spelling: Option<knobas_adapter_sdk::spi::credential::Spelling>,
+    /// Where `test_connection` signs in by a password grant before it
+    /// fetches (#2664, [`family::credentials`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    sign_in: Option<String>,
+    /// Whether the sign-in logs the password it was handed, for the host's
+    /// redactor (#2664).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    log_revealed: bool,
     /// What every view says it stands at (#2674); empty where the config
     /// does not say, which says no standing and asks the instance nothing.
     #[cfg_attr(
@@ -464,6 +493,10 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "notes",
                 "mirror",
                 "username",
+                "credential_spelling",
+                "own_authorization",
+                "sign_in",
+                "log_revealed",
             ]
             .contains(&k.as_str())
     }) {
@@ -495,6 +528,27 @@ impl Fixture {
                 "the fixture was told to be unreachable".into(),
             ))),
         }
+    }
+
+    /// Whether it comments (#2663): only with an account set, and only in
+    /// a build whose host can say so.
+    fn comments(&self) -> bool {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        return family::credentials::comments(self);
+        #[cfg(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ))]
+        false
     }
 
     fn healthy(&self) -> Result<(), SourceError> {
@@ -720,6 +774,10 @@ impl Adapter for Fixture {
                 .get("hold_body")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            authorization: config
+                .get("own_authorization")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         };
         Self {
             fault: read_fault(&instance.config),
@@ -795,6 +853,17 @@ impl Adapter for Fixture {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("moving")
                 .to_owned(),
+            credential_spelling: config
+                .get("credential_spelling")
+                .and_then(|spelling| serde_json::from_value(spelling.clone()).ok()),
+            sign_in: config
+                .get("sign_in")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            log_revealed: config
+                .get("log_revealed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             view_standing: config
                 .get("view_standing")
                 .and_then(serde_json::Value::as_str)
@@ -968,8 +1037,21 @@ impl Adapter for Fixture {
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
+            credential_spelling: self.credential_spelling.clone(),
+            undeclared_reasons: Default::default(),
         };
         family::describe(&mut descriptor);
+        // Its comment, when an account is set, and a reason for it when not
+        // (#2663); no write at all where its sign-in has no permission
+        // (#2664).
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        family::credentials::gate(self, &mut descriptor);
         // Its default rate (#2655): the host paces its sources at it unless
         // the reader sets one under the same keys.
         #[cfg(not(any(
@@ -994,16 +1076,26 @@ impl Adapter for Fixture {
     fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
         self.healthy()?;
         flood(self.log_flood);
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(url) = &self.sign_in {
+            return family::credentials::signed_in(self, url);
+        }
         if let Some(url) = &self.fetch {
             let trace = if self.fetch_at_once {
-                fetch::get_at_once(url, self.fetch_times, self.fetch_options)
+                fetch::get_at_once(url, self.fetch_times, &self.fetch_options)
             } else {
-                let mut trace = fetch::get(url, self.fetch_options);
+                let mut trace = fetch::get(url, &self.fetch_options);
                 for _ in 1..self.fetch_times {
                     if trace.error.is_some() {
                         break;
                     }
-                    trace = fetch::get(url, self.fetch_options);
+                    trace = fetch::get(url, &self.fetch_options);
                 }
                 trace
             };
@@ -1062,7 +1154,7 @@ impl Adapter for Fixture {
         let of = (total - from) as u64;
         for (done, item) in (0u64..).zip(corpus.into_iter().skip(from)) {
             if let Some(url) = &self.sync_fetch {
-                let trace = fetch::get(url, fetch::Options::default());
+                let trace = fetch::get(url, &fetch::Options::default());
                 if trace.error.is_some() {
                     return Err(SourceError::Unreachable(trace.to_json().to_string()));
                 }
@@ -1130,6 +1222,10 @@ impl Adapter for Fixture {
             }
             #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
             WriteOp::UpdatePage { .. } | WriteOp::CreatePage { .. } => self.send_page(&op),
+            // Declared only with an account (#2663).
+            WriteOp::Comment { .. } if self.comments() => Ok(WriteReceipt {
+                remote_id: Some("comment".into()),
+            }),
             #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
             WriteOp::Transition {
                 ref entity,
@@ -1565,6 +1661,19 @@ impl Adapter for Fixture {
         under: &[serde_json::Value],
     ) -> Option<view::SourceView> {
         family::code_reads::mirror::mirror_listing(self, entity, section, payload, under)
+    }
+
+    /// Why it does not declare `op` (#2663): no account for its comment, or
+    /// no permission for its sign-in (#2664).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
+        family::credentials::undeclared_reason(self, op.identifier())
     }
 
     /// (#1208) A payload's `"survey_query"` string as one `label`
