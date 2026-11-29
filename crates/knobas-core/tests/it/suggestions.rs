@@ -162,10 +162,12 @@ const KUMA: &str = "kuma";
 
 /// One mirrored monitor, with the address it watches.
 ///
-/// The keys this rule reads, spelled as `knobas_source_kuma::map::payload`
-/// spells them -- not all eleven it writes, but including the one that matters
-/// here: a monitor with no URL carries `url: null` rather than omitting the
-/// key, because the adapter builds the object from `Option`s.
+/// The keys spelled as `knobas_source_kuma::map::payload` spells them -- not
+/// all it writes, but including the ones that matter here: the `address` the
+/// rule reads through Kuma's declaration (#2686), which `map` writes as the
+/// URL where there is one, and the `url` and `hostname` beside it. A monitor
+/// with no URL carries `url: null` rather than omitting the key, because the
+/// adapter builds the object from `Option`s.
 async fn monitor(pool: &PgPool, key: &str, name: &str, url: Option<&str>) -> String {
     monitor_payload(
         pool,
@@ -176,6 +178,7 @@ async fn monitor(pool: &PgPool, key: &str, name: &str, url: Option<&str>) -> Str
             "name": name,
             "url": url,
             "hostname": serde_json::Value::Null,
+            "address": url,
             "state": "up",
         }),
     )
@@ -183,14 +186,42 @@ async fn monitor(pool: &PgPool, key: &str, name: &str, url: Option<&str>) -> Str
 }
 
 /// A monitor whose payload is written out in full -- what the shapes the rule
-/// must *miss* are seeded with.
+/// must *miss* are seeded with -- under the [`KUMA`] source, configured with
+/// the Kuma adapter and its stored declaration: the monitor's `address`
+/// (#2686), as `knobas_source_kuma`'s descriptor declares it.
 async fn monitor_payload(
     pool: &PgPool,
     key: &str,
     name: &str,
     payload: serde_json::Value,
 ) -> String {
+    declare_address(pool, KUMA, "kuma", serde_json::json!([["address"]])).await;
     from(pool, KUMA, "monitor", key, name, "", payload).await
+}
+
+/// The source `source`, configured with the adapter `adapter`, whose stored
+/// declaration says its monitors watch the address at `address`, a list of
+/// candidate paths (#2686).
+async fn declare_address(pool: &PgPool, source: &str, adapter: &str, address: serde_json::Value) {
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ($1, $2, $1, 'http://127.0.0.1:1', 'pat')
+         on conflict (id) do nothing",
+    )
+    .bind(source)
+    .bind(adapter)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ($1, $2)
+         on conflict (adapter_kind) do update set payload_paths = excluded.payload_paths",
+    )
+    .bind(adapter)
+    .bind(serde_json::json!([{ "kind": "monitor", "address": address }]))
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// One property as the estate stores one: **tagged**, and the tag is stored.
@@ -983,6 +1014,7 @@ async fn a_monitor_proposes_the_asset_whose_hostname_it_watches_and_nothing_else
             "name": "knobas-teamcity",
             "url": "https://status.invalid/",
             "hostname": "teamcity",
+            "address": "https://status.invalid/",
             "state": "up",
         }),
     )
@@ -996,6 +1028,7 @@ async fn a_monitor_proposes_the_asset_whose_hostname_it_watches_and_nothing_else
             "name": "a url naming no host",
             "url": "/status",
             "hostname": "teamcity",
+            "address": "/status",
             "state": "up",
         }),
     )
@@ -1009,6 +1042,7 @@ async fn a_monitor_proposes_the_asset_whose_hostname_it_watches_and_nothing_else
             "name": "a blank ping check",
             "url": serde_json::Value::Null,
             "hostname": "   ",
+            "address": "   ",
             "state": "up",
         }),
     )
@@ -1126,6 +1160,7 @@ async fn a_ping_monitor_proposes_the_asset_whose_ip_it_watches() {
             "type": "ping",
             "url": serde_json::Value::Null,
             "hostname": "10.0.0.7",
+            "address": "10.0.0.7",
             "state": "up",
         }),
     )
@@ -1167,6 +1202,47 @@ async fn a_ping_monitor_proposes_the_asset_whose_ip_it_watches() {
     );
 }
 
+/// What a monitor watches is its adapter's to declare (#2686): a monitor
+/// whose payload shares no key name with Kuma's proposes the asset its
+/// declared address names, and one carrying Kuma's keys under that source
+/// proposes nothing, since nothing reads `url` or `hostname` any more.
+#[tokio::test]
+async fn a_monitor_proposes_the_asset_at_its_own_declared_address() {
+    let pool = scratch().await;
+    declare_address(&pool, "lighthouse", "lighthouse", serde_json::json!([["beam", "on"]])).await;
+    let beaming = from(
+        &pool,
+        "lighthouse",
+        "monitor",
+        "lamp-1",
+        "harbour lamp",
+        "",
+        serde_json::json!({ "beam": { "on": "https://quay.example:8443/health" } }),
+    )
+    .await;
+    let kuma_shaped = from(
+        &pool,
+        "lighthouse",
+        "monitor",
+        "lamp-2",
+        "kuma-shaped lamp",
+        "",
+        serde_json::json!({ "url": "http://pier:3000/", "hostname": "pier", "address": "pier" }),
+    )
+    .await;
+    let quay = asset(&pool, "quay", Some("quay.example")).await;
+    let pier = asset(&pool, "pier", Some("pier")).await;
+
+    let written = run_rule(&pool, "monitor_url_host").await;
+
+    assert_eq!(written, 1);
+    assert_eq!(
+        pairs(&tray(&pool).await),
+        [(quay, beaming)].into_iter().collect(),
+        "only the declared address is read: {kuma_shaped} watches nothing {pier} states"
+    );
+}
+
 /// An asset that states one address in **both** properties is proposed once,
 /// and the reason names the `hostname`.
 ///
@@ -1191,6 +1267,7 @@ async fn an_asset_stating_one_address_in_both_properties_is_proposed_once() {
             "type": "ping",
             "url": serde_json::Value::Null,
             "hostname": "10.0.0.7",
+            "address": "10.0.0.7",
             "state": "up",
         }),
     )
@@ -1344,7 +1421,7 @@ async fn an_address_that_is_not_a_string_proposes_nothing() {
         &pool,
         "1",
         "odd",
-        serde_json::json!({ "id": "1", "name": "odd", "url": 3000, "state": "up" }),
+        serde_json::json!({ "id": "1", "name": "odd", "url": 3000, "address": 3000, "state": "up" }),
     )
     .await;
     let numeric_ping = monitor_payload(
@@ -1356,6 +1433,7 @@ async fn an_address_that_is_not_a_string_proposes_nothing() {
             "name": "odd ping",
             "url": serde_json::Value::Null,
             "hostname": 3000,
+            "address": [3000],
             "state": "up",
         }),
     )

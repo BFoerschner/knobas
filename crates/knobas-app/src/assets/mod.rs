@@ -2985,70 +2985,66 @@ struct Reading {
 ///
 /// # This is a payload read outside an adapter (ADR-0007, #277)
 ///
-/// Two columns are read through the declaration passed in (the source's
+/// Three columns are read through the declaration passed in (the source's
 /// paths for its monitor kind): the response time, its `response_time`
 /// (#1224), which the monitoring role requires, as
-/// `knobas_sync::samples::sample_of` reads it; and the type, its
-/// `monitor_type` (#1020, read so since #2364; Kuma's `type`). A source that
-/// declares no path for one draws nothing in that column. For the rest
-/// `KindPaths` has no slot shaped like them -- no "what it watches", no "a ratio per window" -- so
-/// the interim discipline applies in full, and this function meets all three
-/// requirements the way `knobas_sync::samples::sample_of` does:
+/// `knobas_sync::samples::sample_of` reads it; the type, its `monitor_type`
+/// (#1020, read so since #2364; Kuma's `type`); and the target, its
+/// `address` (#2686; Kuma's `address`). A source that declares no path for
+/// one draws nothing in that column. For the rest `KindPaths` has no slot
+/// shaped like them -- no "a ratio per window" -- so the interim discipline
+/// applies in full, and this function meets all three requirements the way
+/// `knobas_sync::samples::sample_of` does:
 ///
 /// 1. **It misses, never guesses.** Every field is `None` (or, for the ratios,
 ///    absent from the list) unless the payload holds the shape it expects: a
-///    non-string type, a non-number or undeclared reading, a `uptime` that is
-///    not an object,
-///    a ratio that is not a number -- each one is left out rather than
-///    coerced. A blank string is a miss too, for `estate_file.rs`' reason:
-///    *nothing here* and *somebody meant to fill this in* must not read alike.
+///    non-string type or address, a non-number or undeclared reading, a
+///    `uptime` that is not an object, a ratio that is not a number -- each one
+///    is left out rather than coerced. A blank string is a miss too, for
+///    `estate_file.rs`' reason: *nothing here* and *somebody meant to fill
+///    this in* must not read alike.
 /// 2. **One named place**, this function, reached from [`monitor_roster`] and
 ///    from nowhere else. The state is not read here: [`monitor_roster`] takes
 ///    the declared `status_name` as the *fallback* for a value the samples
 ///    normally supply, as the pane's own monitoring section does (#445,
 ///    #2364, [`MONITOR_READINGS`]).
 /// 3. **The failure direction is absence.** A drifted key, and a source that
-///    declares no `response_time`, draws an empty cell
-///    in the roster -- never a target that is somebody else's host, never a
-///    ratio invented from a string.
+///    declares no `response_time` or `address`, draws an empty cell in the
+///    roster -- never a target that is somebody else's host, never a ratio
+///    invented from a string.
 ///
-/// # The target is one column
+/// # The target is the declared address
 ///
-/// The URL where there is one, else the hostname, with `:port` after it where
-/// there is a port. Kuma gives an HTTP monitor a URL and no hostname and a
+/// What the monitor watches, as one string. Kuma's `map` writes it as the
+/// URL where there is one, else the hostname, with `:port` after it where
+/// there is a port: Kuma gives an HTTP monitor a URL and no hostname and a
 /// ping a hostname and no URL, so the three keys are one fact under three
-/// spellings and the roster draws it in one column.
+/// spellings, made one by the adapter, and the roster draws it in one
+/// column.
 ///
-/// # One predicate, two encodings
+/// # One declaration, two readers
 ///
-/// *"The URL where there is one, else the hostname"* is also what
-/// `knobas_core::suggest`'s `MONITOR_URL_HOST` means by **what a monitor
-/// watches**, and it says so in its own doc (#479). The two are written in
-/// different languages -- this in Rust over a `serde_json::Value`, that as a
-/// `coalesce` of two `jsonb_typeof`-guarded reads inside a detection statement
-/// -- and neither compiler will say when they stop agreeing, the way
-/// `knobas_sync::attach` and [`monitor_plan`] already have to say it to each
-/// other. **A change to which keys mean "what this monitor watches" is a change
-/// to both.**
+/// The address is also what `knobas_core::suggest`'s `MONITOR_URL_HOST`
+/// means by **what a monitor watches**, and it says so in its own doc
+/// (#479). Both read the same declared path, this in Rust over a
+/// `serde_json::Value` ([`knobas_core::payload::resolve_string`]), that in
+/// SQL over the stored declaration, so neither can pick a key the other
+/// does not.
 ///
 /// What the two then *do* with that address differs, and deliberately: the
 /// roster shows a reader where the check points, port and all, while the rule
 /// joins on a host and stops at the port so that `http://gitea:3000` matches an
-/// asset whose hostname is `gitea`. Same key, different question.
+/// asset whose hostname is `gitea`. Same address, different question.
 fn reading_of(
     payload: &serde_json::Value,
     declared: Option<&knobas_core::payload::KindPaths>,
 ) -> Reading {
     let response_time = declared.map_or(&[][..], |paths| paths.response_time.as_slice());
-    let hostname = text_at(payload, "hostname");
-    let target = text_at(payload, "url").or_else(|| match (hostname, text_at(payload, "port")) {
-        (Some(host), Some(port)) => Some(format!("{host}:{port}")),
-        (host, _) => host,
-    });
+    let address = declared.map_or(&[][..], |paths| paths.address.as_slice());
     Reading {
         monitor_type: declared
             .and_then(|paths| knobas_core::payload::resolve_string(payload, &paths.monitor_type)),
-        target,
+        target: knobas_core::payload::resolve_string(payload, address),
         response_time_ms: knobas_core::payload::resolve_number(payload, response_time),
         uptime: payload
             .get("uptime")
@@ -3067,16 +3063,6 @@ fn reading_of(
             .unwrap_or_default(),
         cert_days_remaining: number_at(payload, "cert_days_remaining"),
     }
-}
-
-/// One string off a payload, or nothing -- including for a blank one.
-fn text_at(payload: &serde_json::Value, key: &str) -> Option<String> {
-    payload
-        .get(key)
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }
 
 /// One number off a payload, or nothing.

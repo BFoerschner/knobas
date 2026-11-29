@@ -100,11 +100,13 @@ async fn seed_mirror(pool: &PgPool) {
     .execute(&mut *tx)
     .await
     .unwrap();
-    // The Jira source and its adapter's stored declaration, which the
-    // recorded-relation rule reads its links' paths from (#2685).
+    // The Jira and Kuma sources and their adapters' stored declarations,
+    // which the recorded-relation rule reads its links' paths from (#2685)
+    // and the monitor rule its address (#2686).
     sqlx::query(
         "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
-         values ('jira', 'jira', 'Jira', 'http://127.0.0.1:1', 'pat')",
+         values ('jira', 'jira', 'Jira', 'http://127.0.0.1:1', 'pat'),
+                ('kuma', 'kuma', 'Kuma', 'http://127.0.0.1:1', 'pat')",
     )
     .execute(&mut *tx)
     .await
@@ -114,7 +116,8 @@ async fn seed_mirror(pool: &PgPool) {
            values ('jira', '[{"kind": "ticket", "links": [{"at": ["fields", "issuelinks"],
                      "outward": [["outwardIssue", "key"]], "inward": [["inwardIssue", "key"]],
                      "relation": [["type", "outward"], ["type", "name"]],
-                     "label": [["type", "name"]]}]}]')"#,
+                     "label": [["type", "name"]]}]}]'),
+                  ('kuma', '[{"kind": "monitor", "address": [["url"]]}]')"#,
     )
     .execute(&mut *tx)
     .await

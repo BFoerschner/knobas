@@ -553,31 +553,32 @@ macro_rules! host_of {
 /// the candidate's `from_id` is the asset and its `to_id` the monitor
 /// (`app/src/lib/detail/relations.ts` gives the sentence and its inverse).
 ///
-/// # What a monitor watches: the URL where there is one, else the hostname
+/// # What a monitor watches: its declared address
 ///
-/// One definition, shared with `knobas_app::assets::reading_of`, which draws
-/// the Monitors roster's *target* column from the same pair of keys and whose
-/// doc points back here. Kuma gives an HTTP check a `url` and no `hostname`
-/// and a `ping` a `hostname` and no `url`, so the two keys are one fact under
-/// two spellings and a rule that read only the first could not see a ping at
+/// The adapter says where (#2686, [`KindPaths::address`](crate::payload::KindPaths::address)): Uptime Kuma's
+/// `address`, which its `map` writes as the URL where there is one, else the
+/// hostname (and port). One definition, shared with
+/// `knobas_app::assets::reading_of`, which draws the Monitors roster's
+/// *target* column from the same declaration and whose doc points back
+/// here. Read from the stored declarations
+/// ([`crate::stored_declaration!`]), since a pass binds none: a source with
+/// none stored, or a monitor kind that declares no address, proposes
+/// nothing. Kuma gives an HTTP check a `url` and no `hostname` and a `ping`
+/// a `hostname` and no `url`, so the two keys are one fact under two
+/// spellings and a rule that read only the first could not see a ping at
 /// all -- which is what #479 was: three of the eight monitors
 /// `testenv/monitors.json` then seeded were pings carrying the Hetzner
 /// servers' addresses in `hostname`, and the three real servers were out of
 /// reach. (The servers were decommissioned in #634; the one ping left watches
 /// the notebook's address.)
 ///
-/// `coalesce` and **not** a union: a monitor carrying both is matched on the
-/// URL only, the way `reading_of` prefers the URL. A blank `url`, or one that
-/// is not a string, is *not one* -- the sibling's reading, where `text_at`
-/// misses on a blank as well as on an absent key -- and the hostname beside it
-/// is then what the monitor watches.
-///
-/// The `coalesce` is over the **address**, and `host_of!` is applied to what it
-/// picks. That ordering is the whole of "the two agree": a monitor that has a
-/// URL is matched on that URL *even when the URL turns out to name no host*,
-/// rather than quietly falling through to a hostname the sibling would never
-/// have shown. Coalescing the two *hosts* instead would put the divergence
-/// exactly where nobody would look for it.
+/// The URL-else-hostname choice is the adapter's now, made once in Kuma's
+/// `map` (`address`): a monitor carrying both is matched on the URL only, a
+/// blank URL is *not one* and the hostname is then what the monitor watches,
+/// and a URL that names no host is matched on that URL anyway, never on a
+/// hostname the roster would not have shown. `host_of!` is applied to the
+/// one address the declaration picks, so the roster and this rule cannot
+/// disagree about which key a monitor watches.
 ///
 /// # How an asset states an address: two properties and a route
 ///
@@ -679,30 +680,27 @@ macro_rules! host_of {
 ///
 /// # ADR-0007
 ///
-/// A **payload read outside an adapter**, and it takes that discipline in
-/// full, as `SOURCE_RECORDED_RELATION` does: one named statement, a
-/// `jsonb_typeof` guard on each of the four keys it reads -- the monitor's
-/// `url` and its `hostname`, the asset's `hostname` and its `ip` -- and a
-/// failure direction of *absence*. A monitor with neither key, with either of
-/// them not a string, or with one naming no host contributes no candidate
+/// The monitor's side is a **declared read** (#2686), the asset's a read of
+/// what knobas wrote, and both take the discipline in full: one named
+/// statement, a `jsonb_typeof` guard on each of the three values it reads --
+/// the monitor's declared address, the asset's `hostname` and its `ip` --
+/// and a failure direction of *absence*. A monitor whose address does not
+/// read as a non-blank string, or names no host, contributes no candidate
 /// rather than a guessed one, and so does an asset whose property carries a
 /// `value` that is not a string. Neither bag is a typed column: `payload` is
 /// what a source sent and `properties` is what knobas wrote, and the database
 /// vouches for the shape of neither.
 const MONITOR_URL_HOST: &str = detection!(concat!(
     "with watched as (
-         select m.entity_id, ",
-    host_of!(
-        "coalesce(
-                    nullif(btrim(case when jsonb_typeof(m.payload->'url') = 'string'
-                                      then m.payload->>'url' end), ''),
-                    nullif(btrim(case when jsonb_typeof(m.payload->'hostname') = 'string'
-                                      then m.payload->>'hostname' end), ''))"
-    ),
+         select i.entity_id, ",
+    host_of!(crate::declared_string!("dd.decl", "address")),
     " as host
-           from sync.item m
-          where m.kind = 'monitor' and ",
-    live!("m"),
+           from sync.item i
+           cross join lateral ",
+    crate::stored_declaration!("i"),
+    " dd
+          where i.kind = 'monitor' and ",
+    live!("i"),
     "
      ),
      stated as (
