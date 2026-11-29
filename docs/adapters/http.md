@@ -124,6 +124,6 @@ As the built-in adapters' client does:
 
 ## Checking who you are
 
-A product that serves a failed login as a guest gives no status to classify. Find the response that names the authenticated user and compare it with the configured one. For XWiki it is the `XWiki-User` header, present on every authenticated response and on none other. The cheapest request that carries it is the adapter's who-am-I. A guest answer is `Unauthorized`.
+A product that serves a failed login as a guest gives no status to classify. Find the response that names the authenticated user and compare it with the configured one. For XWiki it is the `XWiki-User` header, present on every authenticated response and on none other. Check it on every answer you act on, every listing above all, not only on a who-am-I at the start: a who-am-I kept between calls outlives a password changed in the product ([memory.md](memory.md)). A guest answer is `Unauthorized`. The XWiki adapter's v0.2.1 holds every listing to that header.
 
 Be careful with wrong passwords in tests. XWiki locks an account behind a captcha after three failed logins in five minutes, and basic auth cannot answer a captcha: every later request is the guest's, the right password included. The XWiki adapter's check runs the battery's unauthorized case as a user that does not exist, so it never locks out the real one.

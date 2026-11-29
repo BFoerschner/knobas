@@ -156,7 +156,9 @@
 //!   a branch's view at a given tip (#2678); `code::MOVED_SHA` is a third
 //!   commit `crane-telemetry` can be moved to, which no sync emits.
 //! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
-//!   asks the listener who the login is once and keeps the answer;
+//!   asks the listener who the login is once and keeps the answer, and a
+//!   sync diffs the listener's survey listing for deletions only once that
+//!   answer names the kept login (#2703);
 //!   `"kept_script": true` runs a script against the kept memory through
 //!   `reachable_transitions`. Only the 1.8.0 build has either.
 //! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
@@ -799,11 +801,33 @@ impl Fixture {
         feature = "v1_6",
         feature = "v1_7"
     )))]
-    fn ask_who(&self) -> Result<(), SourceError> {
+    fn ask_who(&self) -> Result<Option<String>, SourceError> {
         if self.who_am_i {
-            family::memory::who_am_i(&self.base_url)?;
+            return family::memory::who_am_i(&self.base_url).map(Some);
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The surveys a sync hands over as deleted: those the listener's
+    /// listing, held to the login it was served as, lacks (#2703). Nothing
+    /// without `"who_am_i"`.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn unlisted(&self) -> Result<Vec<&'static str>, SourceError> {
+        let Some(who) = self.ask_who()? else {
+            return Ok(Vec::new());
+        };
+        let listed = family::memory::listing(&self.base_url, &who)?;
+        Ok(SURVEYS
+            .iter()
+            .map(|(key, _, _)| *key)
+            .filter(|key| !listed.iter().any(|l| l == key))
+            .collect())
     }
 
     fn no_workflow(&self) -> SourceError {
@@ -1242,7 +1266,15 @@ impl Adapter for Fixture {
             feature = "v1_6",
             feature = "v1_7"
         )))]
-        self.ask_who()?;
+        let gone = self.unlisted()?;
+        #[cfg(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ))]
+        let gone: Vec<&str> = Vec::new();
         let from = match cursor.as_deref() {
             None => 0,
             Some(c) => c
@@ -1259,6 +1291,9 @@ impl Adapter for Fixture {
         let total = corpus.len();
         let of = (total - from) as u64;
         for (done, item) in (0u64..).zip(corpus.into_iter().skip(from)) {
+            if item.kind == "survey" && gone.contains(&item.entity.key.as_str()) {
+                continue;
+            }
             if let Some(url) = &self.sync_fetch {
                 let trace = fetch::get(url, &fetch::Options::default());
                 if trace.error.is_some() {
@@ -1288,6 +1323,13 @@ impl Adapter for Fixture {
             )))]
             if let Some((entity, key)) = key {
                 sink.otp_key(&entity, &key);
+            }
+        }
+        for key in gone {
+            if let Some(survey) = SURVEYS.iter().find(|(k, _, _)| *k == key) {
+                let mut tombstone = self.survey(*survey);
+                tombstone.deleted = true;
+                sink.item(tombstone).map_err(refused)?;
             }
         }
         sink.walked(of, Some(of), "items");
