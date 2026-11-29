@@ -117,8 +117,7 @@ mod current {
         if fixture.base_url.is_empty() {
             return Ok(());
         }
-        let hop = fetch::send(&wasip2::http::types::Method::Get, url, b"")
-            .map_err(SourceError::Unreachable)?;
+        let hop = fetch::send(knobas_adapter_sdk::http::Method::Get, url, b"")?;
         if (200..300).contains(&hop.status) {
             Ok(())
         } else {
