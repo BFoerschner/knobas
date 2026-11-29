@@ -199,6 +199,22 @@ pub fn send_with(
     one(url, &Options::default(), Some((method, body)), headers)
 }
 
+/// `GET url`, one request and no redirect followed, answered whatever its
+/// status (#2667): a long poll's, which reads a `400` itself.
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub fn get_one(url: &str) -> Result<Hop, String> {
+    one(url, &Options::default(), None, &[])
+}
+
 /// `GET url` `times` times, every request sent before the first is waited
 /// on, then each answer read in turn; no redirect followed (#2650).
 pub fn get_at_once(url: &str, times: u64, options: &Options) -> Trace {

@@ -154,6 +154,11 @@
 //! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
 //!   reads a survey's view from the listener unless a follow-up kept it, and
 //!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
+//! * **A long-poll session** (#2667, [`long_poll`]): with `"long_poll":
+//!   "<url>"` the 1.8.0 build performs [`BOOK_REPAIR`] through a socket.io
+//!   session over HTTP long polling there, as Uptime Kuma's client does: it
+//!   signs in with the account the host reveals (the `credential`
+//!   permission) and keeps the session for the next write.
 //! * **The vault** (#2668, [`family::passwords`]): the 1.8.0 build fills the
 //!   passwords role once a test patches [`family::passwords::VAULT`] in its
 //!   bytes to `passwords-role:yes`: two folders and two entries follow the
@@ -178,6 +183,14 @@ mod code;
 mod docs;
 mod family;
 mod fetch;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod long_poll;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod tickets;
 
@@ -386,6 +399,19 @@ pub struct Fixture {
         allow(dead_code)
     )]
     sign_in: Option<String>,
+    /// Where [`BOOK_REPAIR`] goes through a sign-in session over HTTP long
+    /// polling (#2667, [`long_poll`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    long_poll: Option<String>,
     /// Whether the sign-in logs the password it was handed, for the host's
     /// redactor (#2664).
     #[cfg_attr(
@@ -521,6 +547,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "credential_spelling",
                 "own_authorization",
                 "sign_in",
+                "long_poll",
                 "log_revealed",
             ]
             .contains(&k.as_str())
@@ -888,6 +915,10 @@ impl Adapter for Fixture {
                 .and_then(|spelling| serde_json::from_value(spelling.clone()).ok()),
             sign_in: config
                 .get("sign_in")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            long_poll: config
+                .get("long_poll")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
             log_revealed: config
@@ -1258,6 +1289,16 @@ impl Adapter for Fixture {
                         .iter()
                         .any(|(k, _, _)| Some(*k) == self.key(&entity)) =>
             {
+                #[cfg(not(any(
+                    feature = "v1_0",
+                    feature = "v1_3",
+                    feature = "v1_5",
+                    feature = "v1_6",
+                    feature = "v1_7"
+                )))]
+                if let (Some(url), Some(key)) = (&self.long_poll, self.key(&entity)) {
+                    return long_poll::book_repair(url, key);
+                }
                 Ok(WriteReceipt { remote_id: None })
             }
             #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
