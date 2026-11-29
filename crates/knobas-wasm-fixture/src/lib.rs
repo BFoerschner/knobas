@@ -275,25 +275,25 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
     if let Some(key) = object.keys().find(|k| {
         !rate_keys.contains(&k.as_str())
             && ![
-            "fault",
-            "fetch",
-            "first_byte_ms",
-            "post_mib",
-            "fetch_times",
-            "fetch_at_once",
-            "sync_fetch",
-            "download_mib",
-            "log_flood",
-            "descriptor_dwell_ms",
-            "performs_undeclared",
-            "deleted",
-            "declares_refresh",
-            "docs_breach",
-            "tickets",
-            "mirror",
-            "username",
-        ]
-        .contains(&k.as_str())
+                "fault",
+                "fetch",
+                "first_byte_ms",
+                "post_mib",
+                "fetch_times",
+                "fetch_at_once",
+                "sync_fetch",
+                "download_mib",
+                "log_flood",
+                "descriptor_dwell_ms",
+                "performs_undeclared",
+                "deleted",
+                "declares_refresh",
+                "docs_breach",
+                "tickets",
+                "mirror",
+                "username",
+            ]
+            .contains(&k.as_str())
     }) {
         return Err(format!(
             "config has a key the fixture does not know: {key:?}"
