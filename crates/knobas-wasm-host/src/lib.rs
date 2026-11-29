@@ -244,6 +244,8 @@ struct Inner {
     refresh: Option<ComponentExportIndex>,
     /// `docs.project`, when the component exports it (1.5.0, #2442).
     project: Option<ComponentExportIndex>,
+    /// How many docs projection calls [`WasmAdapter::project`] made.
+    projected: std::sync::atomic::AtomicU64,
     /// `docs.edit-section` and `docs.body-from-text`, which a component
     /// that exports `docs` exports with `project` (1.5.0, #2443).
     edit_section: Option<ComponentExportIndex>,
@@ -342,6 +344,7 @@ impl WasmAdapter {
                 translate_query,
                 refresh,
                 project,
+                projected: std::sync::atomic::AtomicU64::new(0),
                 edit_section,
                 body_from_text,
                 ticket_fields,
@@ -570,9 +573,23 @@ impl WasmAdapter {
         kind: &str,
         payload: &serde_json::Value,
     ) -> Option<knobas_source::docs::DocContent> {
-        self.projects()
-            .then(|| block_on(source::project(self, kind, payload)))
-            .flatten()
+        if !self.projects() {
+            return None;
+        }
+        self.inner
+            .projected
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        block_on(source::project(self, kind, payload))
+    }
+
+    /// How many docs projection calls [`Self::project`] has made since the
+    /// adapter loaded, every clone of it counted together: what a test of
+    /// a read that must draw no page counts (#2654).
+    #[must_use]
+    pub fn projections(&self) -> u64 {
+        self.inner
+            .projected
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The docs section edit (1.5.0, #2443), a built-in adapter's
