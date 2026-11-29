@@ -7,7 +7,7 @@
 # refuses the one readers have installed would otherwise show first at a
 # reader's install. This builds `BFoerschner/knobas-adapter-xwiki` with its own
 # build script, against its own SDK pin, and runs `knobas-adapter-check` over
-# the manifest and component it wrote. That binary calls
+# the manifest and component it wrote, then over the release's own two assets. That binary calls
 # `knobas_wasm_host::manifest::check`, the function install calls, so every
 # rule install holds is held here without a copy. Install's only other refusal,
 # a kind a built-in or an installed adapter already has, needs a registry and
@@ -54,9 +54,24 @@ git -C "$dir" checkout -q --detach --force "$XWIKI_ADAPTER_COMMIT"
 echo "== building the component"
 env -C "$dir" -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR scripts/build.sh
 
-echo "== install's checks under this host"
-if ! env -C "$root" -u RUSTUP_TOOLCHAIN cargo run -q -p knobas-wasm-host \
-        --bin knobas-adapter-check -- "$dir/dist/knobas-adapter.json"; then
-    echo "error: this host refuses the $pin, which readers have installed (reason above)" >&2
-    exit 1
-fi
+# The release's own two assets as well: the bytes readers installed. A build
+# here is not byte-identical to the one the adapter's release run made
+# (another machine, another path), so the release is held to the checks
+# beside it rather than compared with it.
+echo "== the release's assets"
+mkdir -p "$dir/release"
+for asset in knobas-adapter.json knobas_adapter_xwiki.wasm; do
+    curl -fsSL --retry 3 -o "$dir/release/$asset" \
+        "$repo/releases/download/$XWIKI_ADAPTER_TAG/$asset"
+done
+
+status=0
+for what in "built at the pin:dist" "as released:release"; do
+    echo "== install's checks under this host, ${what%%:*}"
+    if ! env -C "$root" -u RUSTUP_TOOLCHAIN cargo run -q -p knobas-wasm-host \
+            --bin knobas-adapter-check -- "$dir/${what##*:}/knobas-adapter.json"; then
+        echo "error: this host refuses the $pin, ${what%%:*}, which readers have installed (reason above)" >&2
+        status=1
+    fi
+done
+exit "$status"

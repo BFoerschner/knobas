@@ -47,7 +47,7 @@ The same call is a binary in `knobas-wasm-host`, so you can run it without a che
 
 ### knobas holds the XWiki adapter to these checks
 
-knobas' CI builds the [XWiki adapter](https://github.com/BFoerschner/knobas-adapter-xwiki) at a pinned release, with its own build script and its own SDK pin, and runs `knobas-adapter-check` over the result under the host at the commit under test (the `xwiki-adapter` workflow; `just xwiki-adapter` runs it locally, and the pin is at the top of `scripts/xwiki-adapter-check.sh`). It runs whenever a change touches the host, the crates the host depends on, the lockfile or the toolchain.
+knobas' CI builds the [XWiki adapter](https://github.com/BFoerschner/knobas-adapter-xwiki) at a pinned release, with its own build script and its own SDK pin, and runs `knobas-adapter-check` over the result, and over the release's own two assets, under the host at the commit under test (the `xwiki-adapter` workflow; `just xwiki-adapter` runs it locally, and the pin is at the top of `scripts/xwiki-adapter-check.sh`). It runs whenever a change touches the host, the crates the host depends on, the lockfile or the toolchain.
 
 What it proves: a change to knobas that would make install refuse an adapter readers already have, built on an older interface version, fails before a release ships it. What it does not prove: anything the live layers below check. It reaches no XWiki and runs no sync, so it says nothing about your adapter, nor about whether a host change alters what a loaded adapter does at run time. Keep running your own checks against your own build.
 

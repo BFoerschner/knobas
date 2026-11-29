@@ -1,5 +1,5 @@
-# The XWiki adapter, built at its pin and held to install's static checks
-# under the host at the commit under test (#2651, spec #2638 story 73).
+# The XWiki adapter, built at its pin, and its release's assets, held to
+# install's static checks under the host at the commit under test (#2651, spec #2638 story 73).
 #
 # knobas builds no real external adapter of its own. An interface or host
 # change that refuses the one readers have installed would otherwise show
