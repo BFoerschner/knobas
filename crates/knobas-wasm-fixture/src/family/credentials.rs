@@ -81,9 +81,10 @@ mod current {
         credential::facts().account
     }
 
-    /// Whether it signs in its own way and was denied the permission to.
+    /// Whether it signs in its own way (a password grant, a long-poll
+    /// session) and was denied the permission to.
     fn denied(fixture: &Fixture) -> bool {
-        fixture.sign_in.is_some() && !holds(CREDENTIAL)
+        (fixture.sign_in.is_some() || fixture.long_poll.is_some()) && !holds(CREDENTIAL)
     }
 
     /// Its descriptor's writes as its credential and its permission allow

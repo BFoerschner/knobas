@@ -4,10 +4,12 @@
 //! handed. The host decides which requests leave, and with what credential.
 //!
 //! [`Options`] bend the request for the host's bounds (#1204): a first-byte
-//! timeout in its `request-options`. Two of them are probes of a component
+//! timeout in its `request-options`. Three of them are probes of a component
 //! that misbehaves, which no client does, so they go out by hand through
-//! `wasi:http` ([`probe`]): a `POST` of a body of some MiB written 4 KiB at a
-//! time so the component never holds it, and a body never finished (#2656).
+//! `wasi:http` ([`probe`], [`spin_beside`]): a `POST` of a body of some MiB
+//! written 4 KiB at a time so the component never holds it, a body never
+//! finished (#2656), and a request left open while the component spins
+//! (#2694).
 //!
 //! [`get_at_once`] sends several `GET`s before it waits on any, with the
 //! client's [`Client::send_all`] (#2650, #2689).
@@ -34,6 +36,71 @@ pub struct Options {
     /// off a request for the instance (#2662) unless the adapter holds the
     /// `credential` permission (#2664).
     pub authorization: Option<String>,
+    /// Hand the request over and spin beside it, never answering: a
+    /// component that runs while one of its waits on knobas is open (#2694).
+    pub spin_beside: Option<SpinBeside>,
+    /// `request-options`' between-bytes timeout, in milliseconds.
+    pub between_bytes_ms: Option<u64>,
+}
+
+/// What the component leaves open on knobas while it spins (#2694).
+#[derive(Clone, Copy)]
+pub enum SpinBeside {
+    /// The request itself, its head not yet in.
+    InFlight,
+    /// A read of the body that found nothing, read once without blocking
+    /// and never again.
+    ReadPending,
+    /// That read, with a between-bytes timeout of [`SHORT_GAP_MS`], and
+    /// then an hour's sleep on a timer before the spin: a component that
+    /// hangs with the read left pending.
+    ReadPendingThenSleep,
+}
+
+/// The between-bytes timeout [`SpinBeside::ReadPendingThenSleep`] asks for.
+pub const SHORT_GAP_MS: u64 = 500;
+
+impl SpinBeside {
+    /// The config's word for it.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "in_flight" => Some(Self::InFlight),
+            "read_pending" => Some(Self::ReadPending),
+            "read_pending_sleep" => Some(Self::ReadPendingThenSleep),
+            _ => None,
+        }
+    }
+}
+
+/// Send `GET url`, leave `how` open, and spin: only the deadline stops it.
+fn spin_beside(url: &str, options: &Options, how: SpinBeside) -> Result<Hop, String> {
+    let mut options = options.clone();
+    if let SpinBeside::ReadPendingThenSleep = how {
+        options.between_bytes_ms = Some(SHORT_GAP_MS);
+    }
+    let pending = start(url, &options)?;
+    if let SpinBeside::ReadPending | SpinBeside::ReadPendingThenSleep = how {
+        pending.subscribe().block();
+        let response = pending
+            .get()
+            .ok_or("no response after the wait")?
+            .map_err(|()| "the response was taken twice".to_owned())?
+            .map_err(|e| format!("{e:?}"))?;
+        let incoming = response.consume().map_err(|()| "no body".to_owned())?;
+        let stream = incoming
+            .stream()
+            .map_err(|()| "no body stream".to_owned())?;
+        let found = stream.read(64 * 1024).map_err(|e| format!("{e:?}"))?;
+        std::hint::black_box(found);
+        // Kept, unread, while the component spins.
+        std::mem::forget(stream);
+        std::mem::forget(incoming);
+    }
+    if let SpinBeside::ReadPendingThenSleep = how {
+        wasip2::clocks::monotonic_clock::subscribe_duration(3_600 * 1_000_000_000).block();
+    }
+    std::mem::forget(pending);
+    crate::spin()
 }
 
 /// One request and what came back.
@@ -72,6 +139,14 @@ impl Trace {
 /// `GET url` (or what `options` make of it), the client following its
 /// redirects; the answer whatever its status.
 pub fn get(url: &str, options: &Options) -> Trace {
+    if let Some(how) = options.spin_beside {
+        return Trace {
+            hops: Vec::new(),
+            error: spin_beside(url, options, how)
+                .err()
+                .map(|error| format!("{url}: {error}")),
+        };
+    }
     if options.hold_body || options.post_mib.is_some() {
         return probe(url, options);
     }
@@ -115,6 +190,23 @@ pub fn send_with(
         request = request.header(name, value);
     }
     client.exchange(request).map(hop)
+}
+
+/// `GET url`, one request through the client, answered whatever its
+/// status (#2667): a long poll's, which reads a `400` itself.
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub fn get_one(url: &str) -> Result<Hop, SourceError> {
+    let client = Client::new("");
+    client.exchange(client.get(url)).map(hop)
 }
 
 /// `GET url` `times` times, every request handed over before the first
@@ -210,14 +302,19 @@ fn start(url: &str, options: &Options) -> Result<outgoing_handler::FutureIncomin
             .map_err(|()| "method refused".to_owned())?;
     }
     let body = request.body().map_err(|()| "no request body".to_owned())?;
-    let request_options = match options.first_byte_ms {
-        None => None,
-        Some(ms) => {
-            let set = RequestOptions::new();
+    let request_options = if options.first_byte_ms.is_none() && options.between_bytes_ms.is_none() {
+        None
+    } else {
+        let set = RequestOptions::new();
+        if let Some(ms) = options.first_byte_ms {
             set.set_first_byte_timeout(Some(ms * 1_000_000))
                 .map_err(|()| "first-byte timeout refused".to_owned())?;
-            Some(set)
         }
+        if let Some(ms) = options.between_bytes_ms {
+            set.set_between_bytes_timeout(Some(ms * 1_000_000))
+                .map_err(|()| "between-bytes timeout refused".to_owned())?;
+        }
+        Some(set)
     };
     let pending =
         outgoing_handler::handle(request, request_options).map_err(|e| format!("{e:?}"))?;

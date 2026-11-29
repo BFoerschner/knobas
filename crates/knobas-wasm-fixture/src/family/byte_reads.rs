@@ -131,9 +131,7 @@ mod current {
             return Ok(());
         }
         let url = format!("{}{path}", fixture.base_url);
-        fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map(drop)
-            .map_err(SourceError::Unreachable)
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"").map(drop)
     }
 
     /// The blob read (#2680): the bytes of the file at `path` of the tree at
