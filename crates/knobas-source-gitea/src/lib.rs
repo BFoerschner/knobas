@@ -458,6 +458,7 @@ fn payload_paths() -> Vec<KindPaths> {
             kind: KIND_REPO.to_owned(),
             at: PayloadPath::of(at.iter().copied()),
             names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     vec![
@@ -574,6 +575,7 @@ fn ticket_paths() -> KindPaths {
             kind: KIND_TICKET.to_owned(),
             at: PayloadPath::of(["knobas", "parent"]),
             names: vec![PayloadPath::of(["knobas", "key"])],
+            key: Vec::new(),
         }],
         project_key: vec![PayloadPath::of(["repository", "full_name"])],
         project_name: vec![PayloadPath::of(["repository", "name"])],
@@ -911,6 +913,7 @@ mod tests {
                 kind: KIND_REPO.to_owned(),
                 at: PayloadPath::of(at.iter().copied()),
                 names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+                key: Vec::new(),
             }]
         };
         assert_eq!(declared(KIND_BRANCH), repo(&["repository"]));

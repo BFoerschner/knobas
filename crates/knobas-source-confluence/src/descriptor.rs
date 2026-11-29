@@ -197,6 +197,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             kind: crate::KIND_PAGE.to_owned(),
             at: PayloadPath::of(["ancestors"]),
             names: vec![PayloadPath::of(["title"])],
+            key: Vec::new(),
         }],
         position: vec![PayloadPath::of([crate::map::POSITION])],
         ..KindPaths::default()
@@ -391,6 +392,7 @@ mod tests {
                 kind: "page".to_owned(),
                 at: PayloadPath::of(["ancestors"]),
                 names: vec![PayloadPath::of(["title"])],
+                key: Vec::new(),
             }]
         );
     }

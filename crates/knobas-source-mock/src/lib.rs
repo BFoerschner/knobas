@@ -1141,6 +1141,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             kind: "repo".to_owned(),
             at: PayloadPath::of(["repository"]),
             names: vec![PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     vec![
@@ -1161,6 +1162,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: "ticket".to_owned(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["key"])],
+                key: Vec::new(),
             }],
             project_key: vec![PayloadPath::of(["fields", "project", "key"])],
             project_name: vec![PayloadPath::of(["fields", "project", "name"])],
@@ -1260,6 +1262,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: "page".to_owned(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["title"])],
+                key: Vec::new(),
             }],
             ..KindPaths::default()
         },

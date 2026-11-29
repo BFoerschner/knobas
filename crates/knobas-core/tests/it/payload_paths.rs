@@ -484,6 +484,7 @@ fn parent_declarations() -> Declarations {
         kind: "repo".to_owned(),
         at: PayloadPath::of(at.iter().copied()),
         names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+        key: Vec::new(),
     };
     Declarations::empty()
         .with(
@@ -509,6 +510,7 @@ fn parent_declarations() -> Declarations {
                     kind: "page".to_owned(),
                     at: PayloadPath::of(["ancestors"]),
                     names: vec![PayloadPath::of(["title"])],
+                    key: Vec::new(),
                 }],
                 ..KindPaths::default()
             }],
@@ -522,11 +524,13 @@ fn parent_declarations() -> Declarations {
                         kind: "ticket".to_owned(),
                         at: PayloadPath::of(["fields", "epic"]),
                         names: vec![PayloadPath::of(["key"])],
+                        key: Vec::new(),
                     },
                     ParentPath {
                         kind: "ticket".to_owned(),
                         at: PayloadPath::of(["fields", "parent"]),
                         names: vec![PayloadPath::of(["key"])],
+                        key: Vec::new(),
                     },
                 ],
                 ..KindPaths::default()
@@ -636,6 +640,7 @@ async fn a_parent_at_that_leads_to_neither_shape_misses_in_both() {
                 kind: "repo".to_owned(),
                 at: PayloadPath::of(Vec::<String>::new()),
                 names: vec![PayloadPath::of(["name"])],
+                key: Vec::new(),
             }],
             ..KindPaths::default()
         }],

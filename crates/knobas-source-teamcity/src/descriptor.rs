@@ -204,6 +204,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: KIND_BUILD_CONFIG.to_owned(),
                 at: PayloadPath::of(["buildType"]),
                 names: vec![PayloadPath::of(["name"]), PayloadPath::of(["id"])],
+                key: Vec::new(),
             }],
             revision: vec![ListPath {
                 at: PayloadPath::of(["revisions", "revision"]),
@@ -356,6 +357,7 @@ mod tests {
                 kind: "build_config".to_owned(),
                 at: PayloadPath::of(["buildType"]),
                 names: vec![PayloadPath::of(["name"]), PayloadPath::of(["id"])],
+                key: Vec::new(),
             }]
         );
         assert!(declared("build_config").is_empty());

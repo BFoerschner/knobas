@@ -305,11 +305,13 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 },
                 ParentPath {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 },
             ],
             ..KindPaths::default()
@@ -606,11 +608,13 @@ mod tests {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 },
                 ParentPath {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 },
             ]
         );

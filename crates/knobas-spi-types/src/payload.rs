@@ -153,6 +153,83 @@ pub struct ParentPath {
     /// Where each name the parent answers to sits inside a parent object.
     #[serde(default)]
     pub names: Vec<PayloadPath>,
+    /// Where the parent's **key** sits inside the parent object (#2684):
+    /// what its entity id is made of, `<source>:<key>`, in the child's own
+    /// source. Not a name: a name is what a parent answers to (a page's
+    /// title), and a key is what knobas joins on (#2364). Context membership
+    /// seeds an epic's children by it, and the reach walk finds a sub-task's
+    /// parent by it ([`resolve_parent_key`]). Jira's `key`. Empty for a
+    /// parent that is not an item of the same source, or one the adapter
+    /// does not key, and a miss seeds nothing.
+    ///
+    /// Off the wire when empty, so a declaration stored before the field
+    /// is stored unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PayloadPath>>", optional)]
+    pub key: Vec<PayloadPath>,
+}
+
+/// Where a record keeps **its thread** (#2682), and what each entry says:
+/// who wrote it, when, the text, and whom it mentions.
+///
+/// * `at` leads to an **array of objects**, oldest first, in the source's
+///   order. Anything else is a miss: no thread, never an empty one.
+/// * `author` is where the account that wrote an entry sits inside it, as
+///   the source spells the account, so it can be matched against the
+///   configured usernames as [`KindPaths::assignee`] is. Jira's
+///   `author.name`.
+/// * `author_name` is the name to call that account by, as
+///   [`KindPaths::assignee_name`] is the assignee's: Jira's
+///   `author.displayName`. Only ever drawn.
+/// * `created` is when the entry was written, an ISO 8601 instant
+///   ([`parse_instant`]). Jira's `created`.
+/// * `body` is the text as the source wrote it, drawn by the kind's
+///   [`KindPaths::markup`]. An entry with no readable text is left out.
+/// * `mentions` (#2683) are the accounts the entry mentions, spelled as
+///   `author` is, a list the adapter fills from its own spelling of a
+///   mention (Jira's `[~name]`, Gitea's `@name`): knobas reads no name out
+///   of the text. The Inbox's *mentioned* rule reads it.
+///
+/// Every list is candidates read inside one entry, as
+/// [`KindPaths::project_key`] is: the first non-blank string wins
+/// ([`resolve_comments`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct CommentPath {
+    /// Where the array of entries is.
+    pub at: PayloadPath,
+    /// Where an entry's account sits inside it.
+    #[serde(default)]
+    pub author: Vec<PayloadPath>,
+    /// Where the name to call the author by sits inside an entry.
+    #[serde(default)]
+    pub author_name: Vec<PayloadPath>,
+    /// Where an entry's time sits inside it.
+    #[serde(default)]
+    pub created: Vec<PayloadPath>,
+    /// Where an entry's text sits inside it.
+    #[serde(default)]
+    pub body: Vec<PayloadPath>,
+    /// Where the accounts an entry mentions sit inside it. Off the wire when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ListPath>>", optional)]
+    pub mentions: Vec<ListPath>,
+}
+
+/// One entry of a thread, as [`resolve_comments`] reads it off the record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedComment {
+    /// The account that wrote it, as the source spells it.
+    pub author: Option<String>,
+    /// The name to call that account by.
+    pub author_name: Option<String>,
+    /// When it was written; `None` where the stamp is absent or no instant.
+    pub created: Option<chrono::DateTime<chrono::Utc>>,
+    /// The text, trimmed of nothing: as the source wrote it.
+    pub body: String,
+    /// The accounts the adapter says it mentions, in its order.
+    pub mentions: Vec<String>,
 }
 
 /// Where the **chain of projects** an item sits in is, and what each project
@@ -681,6 +758,15 @@ pub struct KindPaths {
     /// attachments, and a miss lists none.
     #[serde(default)]
     pub attachments: Vec<AttachmentPath>,
+    /// A ticket's thread (#2682): Jira's `fields.comment.comments`, each
+    /// entry's author, time, text and mentions declared inside it. The job's
+    /// conversation reads it, and the Inbox's *mentioned* rule reads each
+    /// entry's mentions (#2683). Empty for every kind with no thread, and a
+    /// miss is no comments. Off the wire when empty, so a source that
+    /// declares none stores the declaration it stored before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<CommentPath>>", optional)]
+    pub comments: Vec<CommentPath>,
 }
 
 /// How a run was started, in the shell's words (#961, #1146).
@@ -958,6 +1044,8 @@ pub mod field {
     pub const SUB_QUERY: &str = "sub_query";
     pub const SPRINT: &str = "sprint";
     pub const ATTACHMENTS: &str = "attachments";
+    /// Off the wire when empty, as `assignee_name` is, so not in [`ALL`].
+    pub const COMMENTS: &str = "comments";
 
     /// Every field that says where to look, in declaration order: plain
     /// paths, `reviewers`' list paths, `parent`'s parent declarations and
@@ -1276,6 +1364,65 @@ pub fn resolve_attachments(
             })
         })
         .collect()
+}
+
+/// A record's thread ([`CommentPath`], #2682): the first candidate whose
+/// non-empty `at` leads to an array, each object entry of it whose `body`
+/// reads, in the record's order. Empty when nothing is declared or nothing
+/// reads: a miss is no comments, never a wrong one.
+#[must_use]
+pub fn resolve_comments(
+    payload: &serde_json::Value,
+    candidates: &[CommentPath],
+) -> Vec<ResolvedComment> {
+    let Some((candidate, entries)) = candidates.iter().find_map(|c| {
+        if c.at.segments().is_empty() {
+            return None;
+        }
+        at(payload, &c.at)?.as_array().map(|a| (c, a))
+    }) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|e| e.is_object())
+        .filter_map(|e| {
+            let body = candidate.body.iter().find_map(|path| {
+                let text = at(e, path)?.as_str()?;
+                (!text.trim().is_empty()).then(|| text.to_owned())
+            })?;
+            Some(ResolvedComment {
+                author: resolve_string(e, &candidate.author),
+                author_name: resolve_string(e, &candidate.author_name),
+                created: resolve_string(e, &candidate.created).and_then(|t| parse_instant(&t)),
+                body,
+                mentions: resolve_list(e, &candidate.mentions),
+            })
+        })
+        .collect()
+}
+
+/// The key of the parent a record names ([`ParentPath::key`], #2684), the
+/// Rust side of [`declared_parent_key!`](crate::declared_parent_key).
+///
+/// Candidates in declaration order; the first whose non-empty `at` leads to
+/// a parent object (an object, or the last object of an array: the direct
+/// parent) carrying a usable string at one of its `key` paths wins. A
+/// candidate whose parent carries none passes to the next, so a keyless
+/// `fields.parent` falls through to Jira's `epic`. `None` is no parent key.
+#[must_use]
+pub fn resolve_parent_key(payload: &serde_json::Value, candidates: &[ParentPath]) -> Option<String> {
+    candidates.iter().find_map(|candidate| {
+        if candidate.at.segments().is_empty() {
+            return None;
+        }
+        let parent = match at(payload, &candidate.at)? {
+            object @ serde_json::Value::Object(_) => object,
+            serde_json::Value::Array(chain) => chain.iter().rev().find(|e| e.is_object())?,
+            _ => return None,
+        };
+        resolve_string(parent, &candidate.key)
+    })
 }
 
 /// The first candidate that lands on a usable string.
@@ -2001,6 +2148,51 @@ macro_rules! declared_names_as_parent {
     };
 }
 
+/// SQL for "the key of the parent this record names" (#2684), a text or
+/// `null`: [`resolve_parent_key`]'s rule. Of the declared `parent`
+/// candidates in declaration order, the first whose non-empty `at` leads to
+/// a parent object -- an object, or the last object of an array -- carrying
+/// a non-blank string at one of its `key` paths. `$decl` is where the
+/// declarations are, as for [`declared_string!`]; the row's alias must be
+/// `i`. `crates/knobas-core/tests/it/payload_paths.rs` holds the two sides
+/// to one answer.
+///
+/// What context membership seeds an epic's children by and the reach walk
+/// finds a sub-task's parent by, in place of the fixed `fields.parent.key`
+/// and `epic.key` they read before. A record whose kind declares no key, or
+/// whose parent carries none, has no parent key: the walk is short, never
+/// wrong (ADR-0007's direction).
+#[macro_export]
+macro_rules! declared_parent_key {
+    ($decl:literal) => {
+        concat!(
+            "(select btrim(pk.obj #>> pk.ksegs) from \
+              (select t.ord, k.kord, k.ksegs, \
+                      case jsonb_typeof(i.payload #> a.segs) \
+                        when 'object' then i.payload #> a.segs \
+                        when 'array' then (select x.e from jsonb_array_elements(i.payload #> a.segs) \
+                                             with ordinality as x(e, n) \
+                                            where jsonb_typeof(x.e) = 'object' \
+                                            order by x.n desc limit 1) end as obj \
+                 from jsonb_array_elements(",
+            $crate::declared_array!($decl, "parent"),
+            ") with ordinality as t(p, ord) \
+                cross join lateral (select ",
+            $crate::declared_segments!("t.p->'at'"),
+            " as segs) a \
+                cross join lateral (select ",
+            $crate::declared_segments!("kq.kp"),
+            " as ksegs, kq.kord from jsonb_array_elements(\
+                   case when jsonb_typeof(t.p->'key') = 'array' then t.p->'key' \
+                        else '[]'::jsonb end) with ordinality as kq(kp, kord)) k \
+                where cardinality(a.segs) > 0) pk \
+             where jsonb_typeof(pk.obj #> pk.ksegs) = 'string' \
+               and nullif(btrim(pk.obj #>> pk.ksegs), '') is not null \
+             order by pk.ord, pk.kord limit 1)"
+        )
+    };
+}
+
 /// Every declared source's ticket candidates for one field, as
 /// `(source_id, segs, ord)`: [`declared_candidates!`] walked once a source
 /// rather than once a row (#753), for a statement that reads the field over
@@ -2399,6 +2591,7 @@ mod tests {
                 kind: "build_config".to_owned(),
                 at: PayloadPath::of(["buildType"]),
                 names: vec![PayloadPath::of(["name"]), PayloadPath::of(["id"])],
+                key: Vec::new(),
             }]
         );
         assert_eq!(
@@ -2676,5 +2869,180 @@ mod tests {
             parse_instant("2026-08-12T10:00:00.000+0200"),
             Some("2026-08-12T08:00:00Z".parse().unwrap())
         );
+    }
+
+    fn jira_comments() -> Vec<CommentPath> {
+        vec![CommentPath {
+            at: PayloadPath::of(["fields", "comment", "comments"]),
+            author: vec![
+                PayloadPath::of(["author", "name"]),
+                PayloadPath::of(["author", "key"]),
+            ],
+            author_name: vec![PayloadPath::of(["author", "displayName"])],
+            created: vec![PayloadPath::of(["created"])],
+            body: vec![PayloadPath::of(["body"])],
+            mentions: Vec::new(),
+        }]
+    }
+
+    /// A thread is read where the kind declares it (#2682): each entry's
+    /// account, name, time and text at its own declared paths, in the
+    /// record's order. Two shapes that share no key name read alike, so
+    /// only the declaration can explain either.
+    #[test]
+    fn a_thread_is_read_at_the_declared_paths_whatever_the_keys_are_called() {
+        let jira = serde_json::json!({ "fields": { "comment": { "comments": [
+            { "author": { "name": "priya", "displayName": "Priya Nair" },
+              "created": "2026-08-12T09:40:00.000+0200", "body": "Yes. [~mara]" },
+            { "author": { "key": "JIRAUSER1" }, "body": "Seen." }
+        ] } } });
+        let read = resolve_comments(&jira, &jira_comments());
+        assert_eq!(read.len(), 2);
+        assert_eq!(read[0].author.as_deref(), Some("priya"));
+        assert_eq!(read[0].author_name.as_deref(), Some("Priya Nair"));
+        assert_eq!(read[0].created, Some("2026-08-12T07:40:00Z".parse().unwrap()));
+        assert_eq!(read[0].body, "Yes. [~mara]");
+        assert_eq!(read[1].author.as_deref(), Some("JIRAUSER1"));
+        assert_eq!(read[1].author_name, None);
+        assert_eq!(read[1].created, None);
+
+        let other = serde_json::json!({ "remarks": [
+            { "by": { "handle": "priya", "shown": "Priya Nair" },
+              "stamped": "2026-08-12T07:40:00Z", "says": "Yes. [~mara]" }
+        ] });
+        let paths = [CommentPath {
+            at: PayloadPath::of(["remarks"]),
+            author: vec![PayloadPath::of(["by", "handle"])],
+            author_name: vec![PayloadPath::of(["by", "shown"])],
+            created: vec![PayloadPath::of(["stamped"])],
+            body: vec![PayloadPath::of(["says"])],
+            mentions: Vec::new(),
+        }];
+        assert_eq!(resolve_comments(&other, &paths), read[..1].to_vec());
+        assert!(resolve_comments(&other, &jira_comments()).is_empty());
+        assert!(resolve_comments(&jira, &paths).is_empty());
+    }
+
+    /// An entry with no readable text is no comment, a stamp that is not an
+    /// instant is no time, and a list that is not an array, or no
+    /// declaration at all, is no thread (ADR-0007's miss).
+    #[test]
+    fn a_comment_without_text_is_left_out_and_a_misshapen_thread_is_none() {
+        let payload = serde_json::json!({ "fields": { "comment": { "comments": [
+            { "body": "  " }, { "body": 4 }, "loose", { "body": "x", "created": "yesterday" }
+        ] } } });
+        let read = resolve_comments(&payload, &jira_comments());
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].body, "x");
+        assert_eq!(read[0].created, None);
+        assert!(resolve_comments(&payload, &[]).is_empty());
+        let odd = serde_json::json!({ "fields": { "comment": { "comments": { "body": "x" } } } });
+        assert!(resolve_comments(&odd, &jira_comments()).is_empty());
+    }
+
+    /// The accounts a comment mentions (#2683) are a list the adapter fills,
+    /// read as [`resolve_list`] reads one; knobas reads no name out of the
+    /// text.
+    #[test]
+    fn a_comments_mentions_are_the_declared_list_and_never_its_text() {
+        let payload = serde_json::json!({ "notes": [
+            { "txt": "ping @mara and [~priya]", "pinged": [{ "acct": "lindqvist" }] },
+            { "txt": "@mara" }
+        ] });
+        let paths = [CommentPath {
+            at: PayloadPath::of(["notes"]),
+            body: vec![PayloadPath::of(["txt"])],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["pinged"]),
+                entry: PayloadPath::of(["acct"]),
+            }],
+            ..CommentPath::default()
+        }];
+        let read = resolve_comments(&payload, &paths);
+        assert_eq!(read[0].mentions, vec!["lindqvist".to_owned()]);
+        assert!(read[1].mentions.is_empty(), "no list, no mention");
+    }
+
+    /// A parent's key (#2684) is read inside the parent object the winning
+    /// candidate leads to; a candidate whose object carries no key passes
+    /// to the next, as Jira's `fields.parent` falls through to `epic`, and
+    /// an array's direct parent is its last object.
+    #[test]
+    fn a_parents_key_is_read_inside_the_declared_parent() {
+        let jira = [
+            ParentPath {
+                kind: "ticket".into(),
+                at: PayloadPath::of(["fields", "parent"]),
+                names: vec![PayloadPath::of(["key"])],
+                key: vec![PayloadPath::of(["key"])],
+            },
+            ParentPath {
+                kind: "ticket".into(),
+                at: PayloadPath::of(["epic"]),
+                names: vec![PayloadPath::of(["key"])],
+                key: vec![PayloadPath::of(["key"])],
+            },
+        ];
+        let of = |v: serde_json::Value| resolve_parent_key(&v, &jira);
+        assert_eq!(
+            of(serde_json::json!({ "fields": { "parent": { "key": "PAY-219" } }, "epic": { "key": "PAY-200" } })),
+            Some("PAY-219".to_owned())
+        );
+        assert_eq!(
+            of(serde_json::json!({ "fields": { "parent": {} }, "epic": { "key": "PAY-200" } })),
+            Some("PAY-200".to_owned())
+        );
+        assert_eq!(of(serde_json::json!({ "fields": { "parent": "PAY-1" } })), None);
+        assert_eq!(of(serde_json::json!({ "fields": {} })), None);
+
+        let other = [ParentPath {
+            kind: "ticket".into(),
+            at: PayloadPath::of(["moored_under"]),
+            names: vec![PayloadPath::of(["ref"])],
+            key: vec![PayloadPath::of(["ref"])],
+        }];
+        let berth = serde_json::json!({ "moored_under": { "ref": "BERTH-3" } });
+        assert_eq!(resolve_parent_key(&berth, &other), Some("BERTH-3".to_owned()));
+        assert_eq!(resolve_parent_key(&berth, &jira), None);
+
+        let chain = [ParentPath {
+            kind: "page".into(),
+            at: PayloadPath::of(["ancestors"]),
+            names: vec![PayloadPath::of(["title"])],
+            key: vec![PayloadPath::of(["id"])],
+        }];
+        let page = serde_json::json!({ "ancestors": [{ "id": "1" }, { "id": "2" }, 7] });
+        assert_eq!(resolve_parent_key(&page, &chain), Some("2".to_owned()));
+
+        let keyless = [ParentPath { key: Vec::new(), ..jira[0].clone() }];
+        assert_eq!(
+            resolve_parent_key(&serde_json::json!({ "fields": { "parent": { "key": "PAY-1" } } }), &keyless),
+            None,
+            "a parent declared with no key path names no key: names are not keys (#2364)"
+        );
+    }
+
+    /// The new paths stay off the wire where a source declares none, so a
+    /// declaration stored before them is stored unchanged (ADR-0019).
+    #[test]
+    fn an_undeclared_thread_or_parent_key_is_not_written() {
+        let parent = ParentPath {
+            kind: "repo".into(),
+            at: PayloadPath::of(["repository"]),
+            names: vec![PayloadPath::of(["name"])],
+            key: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&parent).unwrap(),
+            serde_json::json!({ "kind": "repo", "at": ["repository"], "names": [["name"]] })
+        );
+        let wire = serde_json::to_value(KindPaths::default()).unwrap();
+        assert!(wire.get("comments").is_none(), "{wire}");
+        let comment = serde_json::to_value(CommentPath {
+            at: PayloadPath::of(["c"]),
+            ..CommentPath::default()
+        })
+        .unwrap();
+        assert!(comment.get("mentions").is_none(), "{comment}");
     }
 }

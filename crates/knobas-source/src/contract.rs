@@ -2978,6 +2978,7 @@ mod tests {
                         kind: kind.to_owned(),
                         at: PayloadPath::of(at.iter().copied()),
                         names: vec![PayloadPath::of([name])],
+                        key: Vec::new(),
                     };
                     // The conforming adapter's tickets sit under an epic, a
                     // ticket itself -- so its parent kind is one it emits.

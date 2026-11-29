@@ -116,6 +116,7 @@ pub fn payload_paths() -> KindPaths {
             kind: KIND.into(),
             at: PayloadPath::of(["parent"]),
             names: vec![PayloadPath::of(["key"])],
+            key: Vec::new(),
         }],
         project_key: at("project"),
         ..KindPaths::default()

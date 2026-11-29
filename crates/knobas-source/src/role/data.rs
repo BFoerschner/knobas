@@ -357,6 +357,7 @@ mod tests {
                     kind: "ticket".into(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 }],
                 ..KindPaths::default()
             }],
