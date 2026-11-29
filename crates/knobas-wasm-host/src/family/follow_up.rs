@@ -114,7 +114,7 @@ pub(crate) struct Notes {
     budget: Arc<AtomicU32>,
     left: Vec<String>,
     dropped: BTreeMap<&'static str, u32>,
-    /// The call reads a protected value (#2668): it leaves no follow-up, whose
+    /// The call reads or writes a protected value (#2668): it leaves no follow-up, whose
     /// log lines would not be dropped and whose note could carry the value.
     secret: bool,
 }
@@ -139,7 +139,9 @@ impl Notes {
     /// A note left during this call: kept for after it, or dropped naming why.
     fn leave(&mut self, note: String) -> bool {
         let refusal = match &self.origin {
-            _ if self.secret => Some("a call that reads a protected value leaves no follow-up"),
+            _ if self.secret => {
+                Some("a call that reads or writes a protected value leaves no follow-up")
+            }
             None => Some("the call runs for no source"),
             Some(origin) if !origin.adapter.follows_up() => {
                 Some("the component exports no follow-up")

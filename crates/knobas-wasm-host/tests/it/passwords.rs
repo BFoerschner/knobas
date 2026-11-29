@@ -269,8 +269,9 @@ async fn the_log_lines_of_a_reveal_are_dropped() {
         "the value reached the log: {ours:?}"
     );
     assert!(
-        ours.iter().any(|line| line
-            .contains("wrote 1 log lines while it read a protected value; they were dropped")),
+        ours.iter().any(|line| line.contains(
+            "wrote 1 log lines while it read or wrote a protected value; they were dropped"
+        )),
         "{ours:?}"
     );
     assert!(
@@ -574,7 +575,8 @@ async fn a_reveal_leaves_no_follow_up() {
             .unwrap()
             .iter()
             .any(|(source, line)| source == ID
-                && line.contains("a call that reads a protected value leaves no follow-up")),
+                && line
+                    .contains("a call that reads or writes a protected value leaves no follow-up")),
         "the drop is said"
     );
 }

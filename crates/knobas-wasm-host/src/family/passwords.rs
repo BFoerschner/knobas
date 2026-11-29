@@ -101,19 +101,13 @@ pub(crate) async fn read_secret(
     if !fills_role(source.adapter(), source.descriptor_ref()) {
         return Ok(SecretAnswer::NotOffered);
     }
-    type Answer = (Result<String, wit::SourceError>,);
-    let ask = convert::to_json(ask);
-    let answer = source
-        .secret_read::<(wit::Instance, String), Answer>(index, |instance| (instance, ask))
-        .await?;
-    let mut text = answer.map_err(convert::error)?;
-    let decoded = decode(
-        source.adapter().kind(),
-        &text,
+    secret_call(
+        source,
+        index,
+        convert::to_json(ask),
         "its secret read answered no secret answer",
-    );
-    text.zeroize();
-    decoded
+    )
+    .await
 }
 
 /// `passwords.passwords-write` (#2669, ADR-0056): one direct write, sent
@@ -140,17 +134,35 @@ pub(crate) async fn passwords_write(
     if !fills_role(source.adapter(), descriptor) || !declared {
         return Err(refused());
     }
-    type Answer = (Result<String, wit::SourceError>,);
-    let write = convert::to_json(&write);
-    let answer = source
-        .secret_read::<(wit::Instance, String), Answer>(index, |instance| (instance, write))
-        .await?;
-    let mut text = answer.map_err(convert::error)?;
-    let decoded = decode(
-        source.adapter().kind(),
-        &text,
+    secret_call(
+        source,
+        index,
+        convert::to_json(&write),
         "its password write answered no written entry",
-    );
+    )
+    .await
+}
+
+/// The secret call at `index` with the JSON argument `argument`, its answer
+/// decoded ([`decode`], `what` naming the answer it should have been). The
+/// host keeps the argument, which carries the reader's new password and code
+/// key for a write, and clears it after the call, as it clears the answer's
+/// text once decoded (ADR-0056).
+async fn secret_call<T: serde::de::DeserializeOwned>(
+    source: &WasmSource,
+    index: ComponentExportIndex,
+    mut argument: String,
+    what: &str,
+) -> Result<T, SourceError> {
+    type Answer = (Result<String, wit::SourceError>,);
+    let answer = source
+        .secret_read::<(wit::Instance, &str), Answer>(index, |instance| {
+            (instance, argument.as_str())
+        })
+        .await;
+    argument.zeroize();
+    let mut text = answer?.map_err(convert::error)?;
+    let decoded = decode(source.adapter().kind(), &text, what);
     text.zeroize();
     decoded
 }
@@ -179,7 +191,9 @@ fn decode<T: serde::de::DeserializeOwned>(
     what: &str,
 ) -> Result<T, SourceError> {
     serde_json::from_str::<T>(text).map_err(|error| {
-        let words = returned(text).redact_text(&error.to_string());
+        let mut said = error.to_string();
+        let words = returned(text).redact_text(&said);
+        said.zeroize();
         SourceError::protocol(format!("{kind} adapter: {what}: {words}"))
     })
 }

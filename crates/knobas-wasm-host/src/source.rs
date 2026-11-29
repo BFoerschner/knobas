@@ -917,16 +917,18 @@ impl WasmSource {
         self.optional_call::<P, R>(index, params, false).await
     }
 
-    /// [`Self::optional_read`] for a read of a protected value (#2668,
-    /// ADR-0065 *The two permissions*): every log line the component writes
-    /// during the call is dropped, and none of its requests is sent again.
+    /// [`Self::optional_read`] for a call that reads or writes a protected
+    /// value (#2668, #2669, ADR-0065 *The two permissions*): every log line
+    /// the component writes during the call is dropped, and none of its
+    /// requests is sent again. `P` may borrow, so the caller keeps the
+    /// arguments it zeroes after the call.
     pub(crate) async fn secret_read<P, R>(
         &self,
         index: ComponentExportIndex,
         params: impl FnOnce(wit::Instance) -> P,
     ) -> Result<R::Ok, SourceError>
     where
-        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        P: ComponentNamedList + Lower + Send + Sync,
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
@@ -940,7 +942,7 @@ impl WasmSource {
         secret: bool,
     ) -> Result<R::Ok, SourceError>
     where
-        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        P: ComponentNamedList + Lower + Send + Sync,
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
@@ -1224,7 +1226,6 @@ impl Source for WasmSource {
         Self::decode(answer, "query translation")
     }
 
-    /// `refusals.refused-writes`' answer without its standing (#2652).
     /// `passwords.read-secret` (1.8.0, #2668): one protected value, read
     /// live and never twice, for a source that fills the passwords role
     /// under its permission; *not offered* without a call for any other.
@@ -1246,6 +1247,7 @@ impl Source for WasmSource {
         crate::family::passwords::passwords_write(self, write).await
     }
 
+    /// `refusals.refused-writes`' answer without its standing (#2652).
     async fn refused_writes(
         &self,
         asks: &[knobas_source::grants::WriteAsk],
