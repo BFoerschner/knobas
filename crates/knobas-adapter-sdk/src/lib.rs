@@ -105,6 +105,14 @@
 extern crate self as knobas_adapter_sdk;
 
 mod convert;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod family;
 mod glue;
 
 pub use knobas_source as spi;
@@ -168,12 +176,12 @@ pub const INTERFACE_VERSION: &str = "1.0.0";
 #[doc(hidden)]
 pub mod bindings {
     #[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
     wit_bindgen::generate!({
         world: "adapter",
         path: "../knobas-wasm-host/wit",
@@ -542,6 +550,19 @@ pub trait Adapter: Sized + 'static {
         let _ = (entity, target, sink);
         Ok(false)
     }
+
+    // The families of 1.8.0 (spec #2638). A family's methods go under its
+    // line, each with a default and gated on the current world (none of
+    // `v1_0` to `v1_7`); its glue is in `family/<name>.rs`.
+    //
+    // -- refusals
+    // -- sink notes
+    // -- byte reads
+    // -- code reads
+    // -- passwords
+    // -- credentials
+    // -- memory
+    // -- follow-up calls
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a
@@ -640,12 +661,12 @@ mod tests {
         let wit = include_str!("../../knobas-wasm-host/wit/adapter.wit");
         assert_eq!(env!("CARGO_PKG_VERSION"), wit_version(wit));
         #[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
         assert_eq!(super::INTERFACE_VERSION, wit_version(wit));
         #[cfg(all(
             feature = "v1_7",

@@ -51,6 +51,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 pub mod allow;
 mod convert;
 pub mod docs_contract;
+mod family;
 pub mod limits;
 pub mod manifest;
 mod net;
@@ -243,6 +244,12 @@ struct Inner {
     /// component exports them (1.6.0, ADR-0054).
     pub(crate) ticket_fields: Option<ComponentExportIndex>,
     pub(crate) field_options: Option<ComponentExportIndex>,
+    /// The optional exports of 1.8.0's families ([`family`], spec #2638).
+    #[expect(
+        dead_code,
+        reason = "read once a family's first function crosses (spec #2638)"
+    )]
+    families: family::Families,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -315,6 +322,7 @@ impl WasmAdapter {
         let body_from_text = optional_export(&component, DOCS_EXPORT, "body-from-text")?;
         let ticket_fields = optional_export(&component, TICKETS_EXPORT, "ticket-fields")?;
         let field_options = optional_export(&component, TICKETS_EXPORT, "field-options")?;
+        let families = family::Families::lookup(&component)?;
         let mut adapter = Self {
             inner: Arc::new(Inner {
                 engine,
@@ -329,6 +337,7 @@ impl WasmAdapter {
                 body_from_text,
                 ticket_fields,
                 field_options,
+                families,
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),

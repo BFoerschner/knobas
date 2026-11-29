@@ -106,6 +106,7 @@
 mod builds;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod docs;
+mod family;
 mod fetch;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod tickets;
@@ -555,7 +556,7 @@ impl Adapter for Fixture {
             payload_paths.push(tickets::payload_paths());
             roles.push(tickets::role());
         }
-        SourceDescriptor {
+        let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
             name: self.name.clone(),
@@ -633,7 +634,9 @@ impl Adapter for Fixture {
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
-        }
+        };
+        family::describe(&mut descriptor);
+        descriptor
     }
 
     fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
