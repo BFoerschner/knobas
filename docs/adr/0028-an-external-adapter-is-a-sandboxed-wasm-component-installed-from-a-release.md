@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, widened by ADR-0065
 ---
 
 # An external adapter is a sandboxed WASM component installed from a release
