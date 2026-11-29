@@ -2,7 +2,7 @@
 //! wasmtime, is one more [`Source`].
 //!
 //! An external adapter is one WASM component built against the WIT world in
-//! `wit/adapter.wit`, `knobas:adapter@1.5.0`. [`WasmAdapter::load`] compiles
+//! `wit/`, `knobas:adapter@1.8.0`. [`WasmAdapter::load`] compiles
 //! it, refuses one built against a version this knobas cannot host, and
 //! reads its descriptor. A 1.0.0 to 1.4.0 component is hosted too: what
 //! the later minors added is an import it does not use (`download-sink` in
