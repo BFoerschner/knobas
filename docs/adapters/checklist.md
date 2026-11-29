@@ -78,7 +78,7 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor is not well formed: …` | the descriptor's JSON; it must answer without config or network |
 | `the descriptor names adapter_kind … and the manifest …` | `adapter_kind` or `adapter_version` disagree |
 | `the manifest's host template {key} names no key the descriptor's config_schema declares (nor base_url)` | declare the key, or use `{base_url}` |
-| `the manifest's limits are refused: …` | over 3600 s or 1024 MiB, or zero |
+| `the manifest's limits are refused: …` | over 3600 s, 1024 MiB or 65536 KiB kept, or zero |
 | `the adapter's role claims are refused: …` | the kind, path or read the message names ([reference/descriptor.md](reference/descriptor.md#why-a-claim-is-refused)) |
 | `the adapter claims the wiki role, and its component exports no docs projection …` | build against 1.5.0 or later and implement `project` |
 | `the adapter's descriptor breaks the write ops rule (write_ops): …` | an op knobas does not know, or `Capability::Write` and `write_ops` disagree |

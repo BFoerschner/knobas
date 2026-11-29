@@ -71,7 +71,7 @@ Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/s
 
 ## What each call runs in
 
-The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component keeps outlives the call. An adapter carries state from one call to the next only in its cursor. A component that trapped leaves nothing behind.
+The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component holds in its own memory outlives the call. An adapter carries state from one call to the next in its cursor and, from 1.8.0, in the source's kept memory ([`memory`](#interface-memory-imported-since-180)). A component that trapped leaves nothing behind but what it put there.
 
 Every call has a wall-clock deadline and a memory cap. The deadline covers instantiation, the component's own work and every host call it waits on, the sink and HTTP requests included. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
 
@@ -79,6 +79,7 @@ Every call has a wall-clock deadline and a memory cap. The deadline covers insta
 |---|---|---|
 | Deadline per call | 600 s | 3600 s |
 | Memory per call | 256 MiB | 1024 MiB |
+| Kept memory per source, every name and value together (`kept_kib`, since 1.8.0) | 1024 KiB | 65536 KiB |
 | Deadline of a `docs` call | the adapter's deadline, held to at most 5 s | |
 | One log line | cut to 4 KiB | |
 | Log lines per call | 100, then one per second; the rest dropped and counted | |
@@ -165,6 +166,28 @@ A sync item as it crosses, for a wiki page:
 `run-chain-step` is `knobas_source::pipeline::RunChainStep`: `pipeline` is the step's pipeline as an `EntityRef` string, and `run` its run, which converts as a sync item does. `write-receipt` is `knobas_source::WriteReceipt`; [writes.md](../writes.md) says when `remote-id` is set.
 
 Source: `crates/knobas-wasm-host/wit/adapter.wit`, `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-spi-types/src/entity.rs`, `crates/knobas-adapter-sdk/src/convert.rs`.
+
+## Interface `memory`, imported, since 1.8.0
+
+The source's kept memory ([ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md), *The kept memory*): named values the host keeps for one source between calls. Each call still runs in a fresh instance. What a call keeps, every later call of the same source reads, whichever of the app's builds of the source it runs in (a sync, a write and a refresh each build one), and two calls running at once see each other's writes. No permission is needed. [memory.md](../memory.md) says what to keep and for how long.
+
+The store is the host's memory and nothing else. It is dropped when the source is built again with another base URL, config, credential or permission, when the adapter is updated or removed, and when knobas quits. It is never written to disk or to a backup. Its bound is the manifest's `limits.kept_kib`, counted over the bytes of every name and value together.
+
+### `get: func(name: string) -> option<list<u8>>`
+
+The value kept under `name`, or `none`. A call that runs for no source (the docs projection, a check at load) has no kept memory and gets `none`.
+
+### `set: func(name: string, value: list<u8>) -> result<_, string>`
+
+Keeps `value` under `name`, in place of what was there. The error, a sentence naming why, comes back when the store would pass its bound with the value (replacing a value frees what it held first), when the call runs for no source, or when the source was built again since the call began. Nothing is kept then.
+
+### `remove: func(name: string)`
+
+Forgets what is kept under `name`, if anything is.
+
+The SDK wraps all three as `knobas_adapter_sdk::memory::{get, get_text, set, set_text, remove}`. A component built against 1.7.0 or earlier does not import the interface.
+
+Source: `memory::Host` and `Slots` in `crates/knobas-wasm-host/src/family/memory.rs`, `WasmAdapter::build` in `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-wasm-host/wit/memory.wit`.
 
 ## Interface `sink`, imported
 
@@ -515,7 +538,7 @@ The `Sink` trait's `walked_whole`, `otp_key` and `left_out` have no import eithe
 
 **The passwords role.** Install refuses a component whose descriptor claims the `passwords` role or carries `passwords`, with `This knobas hosts no external password adapters.` The role's required read, `read_secret`, has no export, so the host could not call it ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)).
 
-**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, memory between calls, work that outlives a call, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
+**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, work that outlives a call, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
 
 Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else; `SOURCE` and `SINK` in `crates/knobas-wasm-host/tests/it/parity.rs`; `check_no_passwords` in `crates/knobas-wasm-host/src/manifest.rs`.
 

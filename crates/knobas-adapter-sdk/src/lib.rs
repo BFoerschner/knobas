@@ -287,6 +287,24 @@ pub mod log {
     pub use crate::bindings::knobas::adapter::log::{Level, log};
 }
 
+/// What the host keeps for this source between calls (1.8.0, #2665,
+/// ADR-0065 *The kept memory*): named values every later call of the source
+/// reads, and every call running at once shares. Each call still runs in a
+/// fresh instance. The store is in memory only, bounded by the manifest's
+/// `limits.kept_kib`, and gone when the source's config, credential or
+/// permissions change, when the adapter is updated, and when knobas quits:
+/// keep only what can be fetched again. Needs no permission.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub mod memory {
+    pub use crate::family::memory::{get, get_text, remove, set, set_text};
+}
+
 /// Where [`Adapter::sync`] hands its items: `knobas_source::Sink`, owned by
 /// the host.
 pub struct Sink {
@@ -345,9 +363,10 @@ impl DownloadSink {
 /// What each method answers, and what the contract battery holds it to, is
 /// the `Source` method of the same name; only the shape differs. A
 /// component makes blocking calls, so every method is synchronous. The host
-/// makes one instance for each call, with [`new`](Adapter::new), so an
-/// adapter keeps no state between calls but what its cursor carries. The
-/// optional reads default as `Source`'s do.
+/// makes one instance for each call, with [`new`](Adapter::new): what an
+/// adapter keeps between calls is its cursor and, from 1.8.0, what it puts
+/// in the source's kept memory (`memory`). The optional reads default as
+/// `Source`'s do.
 pub trait Adapter: Sized + 'static {
     /// The instance one call runs against.
     fn new(instance: Instance) -> Self;

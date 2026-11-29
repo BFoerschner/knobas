@@ -22,7 +22,16 @@ memory_mib: number,
 /**
  * Whether the manifest asks for the memory cap; `false` is the default.
  */
-memory_asked: boolean, };
+memory_asked: boolean, 
+/**
+ * The bound of each source's kept memory, in KiB (#2665): what the
+ * adapter may keep in the reader's memory between calls.
+ */
+kept_kib: number, 
+/**
+ * Whether the manifest asks for the bound; `false` is the default.
+ */
+kept_asked: boolean, };
 
 /**
  * What the reader is shown before an install or an update (#2031): every

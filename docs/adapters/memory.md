@@ -1,0 +1,54 @@
+# Keeping values between calls
+
+Every call into your component runs in a fresh instance, so a value your code computes is gone when the call returns. From interface 1.8.0 the host keeps a small store of named values for each source, the **kept memory**. Use it for what you would otherwise ask the server on every call: who the login is, a session's cookie or token, a lookup table that changes once a day.
+
+```rust
+use knobas_adapter_sdk::memory;
+
+fn who_am_i(base_url: &str) -> Result<String, SourceError> {
+    if let Some(who) = memory::get_text("who-am-i") {
+        return Ok(who);
+    }
+    let who = fetch_current_user(base_url)?;
+    // A refusal only costs the next call a request; don't fail this one for it.
+    let _ = memory::set_text("who-am-i", &who);
+    Ok(who)
+}
+```
+
+The functions are in [reference/interface.md](reference/interface.md#interface-memory-imported-since-180). The fixture's `who_am_i` in `crates/knobas-wasm-fixture/src/family/memory.rs` does exactly this.
+
+## What the host promises
+
+- **One store per source.** Two sources of your adapter never see each other's values. A sync, a write and a refresh of the same source share one store, though each runs in instances of its own.
+- **Calls running at once share it.** A value one call sets, a call already running reads at its next `get`. There is no lock and no compare-and-set: two calls that both miss will both fetch, and the later `set` wins. Keep values that are safe to fetch twice.
+- **It is bounded.** The bytes of every name and value together stay under the manifest's `limits.kept_kib` (1024 KiB by default, 65536 at most). The reader sees the bound at install. A `set` past it returns an error and keeps nothing.
+- **No permission.** Every component built against 1.8.0 can use it.
+
+## When it is gone
+
+The store lives in knobas' memory and is never written to disk or to a backup. It starts empty:
+
+- when knobas starts;
+- when the source is built again with another base URL, config or credential (the reader edited the source, or entered a new secret);
+- when the reader switches one of the adapter's permissions;
+- when the adapter is updated or removed.
+
+A call that was running while its source was rebuilt reads nothing more from the old store, and its `set` returns an error. So treat every `get` as allowed to miss, and keep only what you can fetch again.
+
+## What to keep, and for how long
+
+| Keep | For how long |
+|---|---|
+| Who the login is, the server's version, the account's id | until the store drops it: they change only with the credential or the base URL, and a change to either empties the store |
+| A session cookie or token from a sign-in | until it expires: keep the expiry beside it (`session-expires`) and sign in again past it, or when a request with it answers 401 |
+| A list that changes rarely (a project's fields, a wiki's spaces) | a bounded time: keep when you fetched it, and fetch again once it is older than you can stand to be wrong |
+| Something a later call is likely to ask for | until it is read, then `remove` it, so the store does not fill with what nobody asks for |
+
+Do not keep:
+
+- **What the mirror already holds.** A synced item is knobas' to keep. The kept memory is for what the server answers about itself and the session, not a second copy of its records.
+- **Anything you cannot fetch again.** The store is gone at the next start.
+- **The reader's secret.** The host attaches the credential itself ([http.md](http.md)). A session a sign-in handed you is fine: it lives no longer than knobas runs.
+
+Names are yours. Prefix them by what they hold (`session:`, `fields:<project>`), so a `remove` of one kind cannot take another.

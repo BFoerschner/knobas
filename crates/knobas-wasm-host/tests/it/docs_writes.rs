@@ -122,6 +122,7 @@ fn a_section_edit_that_traps_or_spins_makes_nothing() {
     let adapter = load_fixture().with_limits(Limits {
         deadline: Duration::from_secs(1),
         memory_mib: 32,
+        ..Limits::default()
     });
     for key in ["trap", "spin"] {
         let mut asks = payload(SECTIONS);

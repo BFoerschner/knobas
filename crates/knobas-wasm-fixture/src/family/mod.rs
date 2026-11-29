@@ -7,7 +7,7 @@ mod byte_reads;
 mod code_reads;
 mod credentials;
 mod follow_up;
-mod memory;
+pub(crate) mod memory;
 mod passwords;
 mod refusals;
 mod sink_notes;

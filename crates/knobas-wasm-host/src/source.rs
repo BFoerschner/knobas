@@ -15,6 +15,7 @@ use wasmtime::component::{
 };
 
 use crate::bindings::knobas::adapter::{download_sink, log, sink};
+use crate::family::memory::Kept;
 use crate::{HostState, WasmAdapter, bindings, convert, limits, net, new_store, wit};
 
 /// How many walk readings the sync's channel holds beside its one item.
@@ -217,14 +218,17 @@ fn failed(adapter: &WasmAdapter, error: &wasmtime::Error) -> SourceError {
 }
 
 /// A fresh store, the component instantiated in it, and its `adapter`
-/// constructed from `instance`.
+/// constructed from `instance`. `kept` is the source's kept memory (#2665),
+/// none for a call that runs for no source.
 async fn open(
     adapter: &WasmAdapter,
     instance: &wit::Instance,
     sink: SinkSlot,
     policy: Arc<net::Policy>,
+    kept: Option<Arc<Kept>>,
 ) -> Result<(Store<HostState>, bindings::Hosted, ResourceAny), SourceError> {
     let mut store = new_store(adapter, &instance.id, sink, policy);
+    store.data_mut().kept = kept;
     let bindings = adapter
         .inner
         .pre
@@ -251,6 +255,7 @@ macro_rules! call {
                 &$self.instance,
                 SinkSlot::none(),
                 Arc::clone(&$self.policy),
+                Some(Arc::clone(&$self.kept)),
             )
             .await?;
             bindings
@@ -732,7 +737,7 @@ pub(crate) async fn descriptor(
 ) -> Result<SourceDescriptor, SourceError> {
     limits::bounded(adapter, async {
         let (mut store, bindings, resource) =
-            open(adapter, &instance, SinkSlot::none(), policy).await?;
+            open(adapter, &instance, SinkSlot::none(), policy, None).await?;
         let text = bindings
             .knobas_adapter_source()
             .adapter()
@@ -769,6 +774,9 @@ pub struct WasmSource {
     descriptor: SourceDescriptor,
     /// What its calls may reach, and the credential the host attaches.
     policy: Arc<net::Policy>,
+    /// Its kept memory (#2665): the same store as every other source built
+    /// for its id with the same config, credential and permissions.
+    kept: Arc<Kept>,
 }
 
 impl WasmSource {
@@ -777,13 +785,27 @@ impl WasmSource {
         instance: wit::Instance,
         descriptor: SourceDescriptor,
         policy: Arc<net::Policy>,
+        kept: Arc<Kept>,
     ) -> Self {
         Self {
             adapter,
             instance,
             descriptor,
             policy,
+            kept,
         }
+    }
+
+    /// A fresh store for one of its calls, with `sink` and its kept memory.
+    fn store(&self, sink: SinkSlot) -> Store<HostState> {
+        let mut store = new_store(
+            &self.adapter,
+            &self.instance.id,
+            sink,
+            Arc::clone(&self.policy),
+        );
+        store.data_mut().kept = Some(Arc::clone(&self.kept));
+        store
     }
 
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
@@ -829,12 +851,7 @@ impl WasmSource {
     {
         let params = params(self.instance.clone());
         limits::bounded(&self.adapter, async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
             let instance = self
                 .adapter
                 .inner
@@ -909,6 +926,7 @@ impl Source for WasmSource {
                 &self.instance,
                 slot,
                 Arc::clone(&self.policy),
+                Some(Arc::clone(&self.kept)),
             )
             .await?;
             let answer = bindings
@@ -966,12 +984,7 @@ impl Source for WasmSource {
             return Ok(RefreshAnswer::NotOffered);
         }
         let answer = limits::bounded(&self.adapter, async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
             let func = refresh_func(&self.adapter, &mut store).await?;
             let (answer,) = func
                 .call_async(&mut store, (&self.instance, entity))
@@ -1078,12 +1091,7 @@ impl Source for WasmSource {
             return Ok(None);
         };
         let answer = limits::bounded(&self.adapter, async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
             let instance = self
                 .adapter
                 .inner
@@ -1179,12 +1187,7 @@ impl Source for WasmSource {
         let target = convert::to_json(target);
         let (chunks, mut received) = mpsc::channel::<Chunk>(1);
         let run = async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
             store.data_mut().download = DownloadSlot::to(chunks);
             let func = download_func(&self.adapter, &mut store).await?;
             let (answer,) = func

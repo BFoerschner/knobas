@@ -724,7 +724,7 @@ function previewAnswer(): AdapterPreview {
       { role: "wasm-fixture:survey-desk", reads: [] },
       { role: "ci", reads: ["run_log"] },
     ],
-    limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 256, memory_asked: false },
+    limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 256, memory_asked: false, kept_kib: 1024, kept_asked: false },
   };
 }
 
@@ -879,7 +879,7 @@ test("Add a source shows an adapter's roles, hosts and limits before it installs
     ["From", "/releases/knobas-adapter.json"],
     ["Roles", "wasm-fixture:survey-desk, CI"],
     ["Hosts", "It may reach this source's address, api.example.com and the host in its mirror setting, and no other host."],
-    ["Limits", "30s per call (asked for), 256 MiB of memory (the default)"],
+    ["Limits", "30s per call (asked for), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)"],
   ]);
 });
 
@@ -1770,7 +1770,7 @@ test("an update that may reach more hosts or claims more roles says what changed
         updatePreview({
           hosts: ["{base_url}", "archive.harbour.example"],
           roles: [...previewAnswer().roles, { role: "ticket-system", reads: [] }],
-          limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 512, memory_asked: true },
+          limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 512, memory_asked: true, kept_kib: 1024, kept_asked: false },
         }),
       ),
     ),

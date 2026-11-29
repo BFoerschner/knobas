@@ -10,7 +10,7 @@
 //!   "interface_version": "1.0.0",
 //!   "artifact": { "file": "knobas_wasm_fixture.wasm", "sha256": "<64 hex digits>" },
 //!   "hosts": ["{base_url}"],
-//!   "limits": { "deadline_secs": 60, "memory_mib": 256 }
+//!   "limits": { "deadline_secs": 60, "memory_mib": 256, "kept_kib": 1024 }
 //! }
 //! ```
 //!
@@ -30,7 +30,8 @@
 //! is a fixed host or a whole-entry template `{key}`, and a template's key
 //! must be `base_url` or a key the descriptor's `config_schema` declares.
 //! `limits` ask for a per-call deadline and memory cap beyond the host's
-//! defaults (#1204, [`crate::limits`]). One above the host's maximum, or
+//! defaults (#1204, [`crate::limits`]), and a bound on each source's kept
+//! memory (#2665). One above the host's maximum, or
 //! zero, is refused as not well formed.
 
 use knobas_source::SourceDescriptor;
@@ -82,6 +83,9 @@ pub struct Limits {
     /// A memory cap per instance, in MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<u32>,
+    /// The bound of each source's kept memory, in KiB (#2665).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_kib: Option<u32>,
 }
 
 /// Why an install was refused: the static check that failed, and what it

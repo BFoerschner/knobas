@@ -37,7 +37,13 @@ export function rolesLine(roles: RoleClaim[]): string {
 export function limitsLine(limits: AdapterLimits): string {
   const deadline = `${secondsLabel(limits.deadline_secs)} per call (${limits.deadline_asked ? "asked for" : "the default"})`;
   const memory = `${limits.memory_mib} MiB of memory (${limits.memory_asked ? "asked for" : "the default"})`;
-  return `${deadline}, ${memory}`;
+  const kept = `${kibLabel(limits.kept_kib)} kept per source between calls (${limits.kept_asked ? "asked for" : "the default"})`;
+  return `${deadline}, ${memory}, ${kept}`;
+}
+
+/** A size in KiB as the manifest gives it: whole MiB as MiB, else KiB. */
+function kibLabel(kib: number): string {
+  return kib % 1024 === 0 ? `${kib / 1024} MiB` : `${kib} KiB`;
 }
 
 /**
@@ -64,6 +70,9 @@ export function updateChanges(installed: AdapterPreview, release: AdapterPreview
   }
   if (was.memory_mib !== next.memory_mib) {
     lines.push(`Each call may use ${next.memory_mib} MiB of memory, was ${was.memory_mib} MiB.`);
+  }
+  if (was.kept_kib !== next.kept_kib) {
+    lines.push(`Each source may keep ${kibLabel(next.kept_kib)} between calls, was ${kibLabel(was.kept_kib)}.`);
   }
   return lines;
 }

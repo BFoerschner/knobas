@@ -9,6 +9,7 @@ mod guest_cost;
 mod guest_http;
 mod host;
 mod limits;
+mod memory;
 mod network;
 mod parity;
 mod reads;

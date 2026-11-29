@@ -221,6 +221,9 @@ pub struct WasmAdapter {
     hosts: Arc<[allow::HostPattern]>,
     /// The deadline and memory cap of every call into it.
     limits: limits::Limits,
+    /// Each of its sources' kept memory (#2665), shared by every copy of
+    /// this adapter and dropped with the last.
+    slots: Arc<family::memory::Slots>,
 }
 
 struct Inner {
@@ -341,6 +344,7 @@ impl WasmAdapter {
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
+            slots: Arc::default(),
         };
         // Twice: the template's id is the adapter kind (`descriptor_template`'s
         // rule for a compiled-in adapter), which only the first answer names.
@@ -405,6 +409,16 @@ impl WasmAdapter {
     #[must_use]
     pub fn with_limits(mut self, limits: limits::Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// This adapter with stores of its own for its sources' kept memory,
+    /// as a fresh load has: what [`load_fixture`] hands each caller, whose
+    /// compiled component is loaded once for the process.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    fn with_fresh_memory(mut self) -> Self {
+        self.slots = Arc::default();
         self
     }
 
@@ -578,6 +592,11 @@ impl WasmAdapter {
             &self.hosts,
             &self.inner.template.config_schema,
         )?);
+        let kept = self.slots.kept(
+            &instance.id,
+            family::memory::fingerprint(&instance, &[]),
+            self.limits.kept_bytes(),
+        );
         let wit_instance = convert::instance(&instance);
         let descriptor = block_on(source::descriptor(
             self,
@@ -599,6 +618,7 @@ impl WasmAdapter {
             wit_instance,
             descriptor,
             policy,
+            kept,
         )))
     }
 
@@ -689,6 +709,9 @@ pub(crate) struct HostState {
     source_id: String,
     /// What the component may still write to the log.
     log: limits::LogBudget,
+    /// The kept memory of the source the call runs for (#2665); none for a
+    /// call that runs for no source.
+    kept: Option<Arc<family::memory::Kept>>,
 }
 
 impl Drop for HostState {
@@ -717,6 +740,7 @@ impl HostState {
             download: source::DownloadSlot::none(),
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
+            kept: None,
         }
     }
 
@@ -983,8 +1007,9 @@ pub fn fixture_component_v1_3() -> std::path::PathBuf {
 /// The fixture component, loaded; panics naming the recipe that builds it.
 ///
 /// Compiled once per test binary and cloned after: a compile is most of
-/// what a test of the fixture costs, and a clone shares nothing a call can
-/// change (each call has a store of its own).
+/// what a test of the fixture costs. A clone shares nothing a call can
+/// change: each call has a store of its own, and each caller gets kept
+/// memory of its own (#2665), as a fresh load would.
 #[cfg(feature = "test-util")]
 #[must_use]
 pub fn load_fixture() -> WasmAdapter {
@@ -1001,6 +1026,7 @@ pub fn load_fixture() -> WasmAdapter {
             })
         })
         .clone()
+        .with_fresh_memory()
 }
 
 #[cfg(test)]
