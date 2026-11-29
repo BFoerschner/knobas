@@ -204,13 +204,7 @@ pub(crate) fn passwords_write(fixture: &Fixture, write: Write) -> Result<Written
             return Ok(());
         }
         let url = format!("{}/vault/{path}", fixture.base_url);
-        let hop =
-            fetch::send(&wasip2::http::types::Method::Put, &url, body).map_err(|message| {
-                SourceError::Unconfirmed {
-                    status: None,
-                    message,
-                }
-            })?;
+        let hop = fetch::send(knobas_adapter_sdk::http::Method::Put, &url, body)?;
         match hop.status {
             200..=299 => Ok(()),
             status => Err(SourceError::Protocol {
@@ -304,14 +298,17 @@ pub(crate) fn read_secret(fixture: &Fixture, ask: &SecretAsk) -> Result<SecretAn
         )))
     } else {
         let url = format!("{}/vault/{key}/{which}", fixture.base_url);
-        let hop = fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map_err(SourceError::Unreachable)?;
+        // Sent once by the host, and read so (#2688): a vault that hung up
+        // did not answer, as a built-in's secret read sent with `no_retry`.
+        let client = knobas_adapter_sdk::http::Client::new("");
+        let hop = client.exchange(client.get(&url).sent_once())?;
+        let body = hop.text();
         match hop.status {
-            200 => SecretAnswer::Value(passwords::SecretText::new(hop.body)),
+            200 => SecretAnswer::Value(passwords::SecretText::new(body)),
             403 => SecretAnswer::Refused {
-                reason: hop.body.trim().to_owned(),
+                reason: body.trim().to_owned(),
             },
-            400 if hop.body.contains("Comment required.") => SecretAnswer::CommentRequired {
+            400 if body.contains("Comment required.") => SecretAnswer::CommentRequired {
                 scope: vec![HARBOUR.1.to_owned(), OFFICE.1.to_owned()],
             },
             404 => SecretAnswer::NotOffered,

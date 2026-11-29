@@ -21,6 +21,7 @@ mod permissions;
 mod reads;
 mod refresh;
 mod refusals;
+mod sdk_http;
 mod tickets;
 mod tips;
 mod tree_views;

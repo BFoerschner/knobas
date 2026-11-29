@@ -24,6 +24,17 @@ serde_json.workspace = true
 # (2026-09-10). Re-exported for the export macro, so an adapter crate does
 # not depend on it itself.
 wit-bindgen = { version = "=0.62.0", default-features = false, features = ["macros", "realloc", "std"] }
+# The guest half of `wasi:http` 0.2, which the HTTP client (`http`, #2688)
+# sends through. Pinned to the copy Rust's own std for `wasm32-wasip2`
+# resolves, as the fixture's is. It builds on the host target too, where its
+# imports are never called: the client sends nothing off wasm.
+wasip2 = "=1.0.4"
+
+[dev-dependencies]
+# The built-ins' client, which the SDK's tests hold the HTTP client's fault
+# readings and page walk to, case by case. Never a dependency of the SDK
+# itself: it does not build for `wasm32-wasip2`.
+knobas-http = { path = "../knobas-http" }
 
 [features]
 # Build against the frozen 1.0.0 world (`wit-1.0.0/`) instead: no

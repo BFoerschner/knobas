@@ -56,11 +56,11 @@ pub(crate) fn detail() -> Option<String> {
     feature = "v1_7"
 )))]
 mod current {
+    use knobas_adapter_sdk::http::Method;
     use knobas_adapter_sdk::log::{Level, log};
     use knobas_adapter_sdk::permissions::{CREDENTIAL, holds};
     use knobas_adapter_sdk::spi::Capability;
     use knobas_adapter_sdk::{ConnectionInfo, SourceDescriptor, SourceError, credential, memory};
-    use wasip2::http::types::Method;
 
     use crate::{Fixture, fetch};
 
@@ -169,12 +169,11 @@ mod current {
                 form(&account.password)
             );
             let hop = fetch::send_with(
-                &Method::Post,
+                Method::Post,
                 url,
                 body.as_bytes(),
                 &[("content-type", "application/x-www-form-urlencoded")],
-            )
-            .map_err(SourceError::Unreachable)?;
+            )?;
             if hop.status != 200 {
                 return Err(SourceError::Unauthorized {
                     status: Some(hop.status),
