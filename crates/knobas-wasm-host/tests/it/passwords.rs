@@ -482,11 +482,21 @@ async fn an_edit_answers_the_code_key_it_set() {
 }
 
 /// A write the descriptor does not list is refused by name, and nothing
-/// reaches the vault: the host does not call the component.
+/// reaches the vault: the host does not call the component, which would
+/// send it (`"performs_undeclared"`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_undeclared_write_is_refused_with_nothing_sent() {
     let (address, received, _) = stand_in(Answers::Value("")).await;
-    let source = reaching(&address, "vault");
+    let source = vault(vec![Permission::Passwords])
+        .with_hosts(vec![
+            knobas_wasm_host::allow::HostPattern::parse(&address).unwrap(),
+        ])
+        .build(instance(
+            "vault",
+            &format!("http://{address}"),
+            json!({ "performs_undeclared": true }),
+        ))
+        .expect("the vault builds");
     let answer = source
         .passwords_write(Write::RequestAccess {
             entity: GATE.to_owned(),

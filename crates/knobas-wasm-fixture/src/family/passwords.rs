@@ -182,7 +182,8 @@ pub(crate) fn key_beside(fixture: &Fixture, item: &SyncItem) -> Option<OtpKey> {
 /// without a base URL not sent at all. A `2xx` answers the entry as a sync
 /// would emit it, and the code key the edit set; any other status is
 /// refused with it; no answer is [`SourceError::Unconfirmed`]. Every other
-/// write, and every write of a fixture that is no vault, is refused by name.
+/// write, and every write of a fixture that is no vault, is refused by name,
+/// unless `"performs_undeclared"` has it sent to `<base>/vault/undeclared/`.
 #[cfg_attr(
     any(
         feature = "v1_0",
@@ -249,6 +250,12 @@ pub(crate) fn passwords_write(fixture: &Fixture, write: Write) -> Result<Written
                 item: Some(item),
                 otp_key: key.map(otp_key),
             })
+        }
+        // A guest that performs a write it does not declare (#1950's
+        // `"performs_undeclared"`): the host's own refusal is witnessed.
+        other if fixture.performs_undeclared => {
+            send(&format!("undeclared/{:?}", other.kind()), b"")?;
+            Ok(Written::default())
         }
         _ => Err(undeclared),
     }
