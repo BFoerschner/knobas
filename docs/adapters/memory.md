@@ -4,6 +4,8 @@ Every call into your component runs in a fresh instance, so a value your code co
 
 Who the login is may be kept too, but only as the name you compare answers with, never as proof of who answered. Knobas' credential is not the only thing that changes who the server serves: a password changed in the product, a disabled account or a captcha lockout leave the credential, and so the store, as they were. Some servers then answer as the guest, with `200` and less in it. So every answer you act on, and every listing you diff for deletions above all, must itself show it was served as the configured login ([sync.md](sync.md#deletions-on-an-incremental-run)). An answer served as anyone else is a failed call: forget the kept login and raise `SourceError::Unauthorized`.
 
+The who-am-I answer is an answer too, so check it before you keep it. Where the source's config or account names the login, compare with that, and you need not keep the login at all. Where the credential is a token alone, refuse a guest's or an anonymous answer (Confluence answers `"type":"anonymous"`) rather than keep it: a guest's name, once kept, matches every later guest answer.
+
 ```rust
 use knobas_adapter_sdk::memory;
 
@@ -12,6 +14,10 @@ fn who_am_i(base_url: &str) -> Result<String, SourceError> {
         return Ok(who);
     }
     let who = fetch_current_user(base_url)?;
+    // Never keep the guest's name: every guest answer would then match it.
+    if is_guest(&who) {
+        return Err(SourceError::Unauthorized { status: None });
+    }
     // A refusal only costs the next call a request; don't fail this one for it.
     let _ = memory::set_text("who-am-i", &who);
     Ok(who)
