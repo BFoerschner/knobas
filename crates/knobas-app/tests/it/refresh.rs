@@ -321,6 +321,7 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
         url_forms: Vec::new(),
         web_sign_in: None,
         web_links: None,
+        tree_shape: None,
         code_pages: None,
         by_hand_by_default: false,
         passwords: None,

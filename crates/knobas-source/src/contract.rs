@@ -648,6 +648,84 @@ where
             panic!("descriptor.web_links: {error}");
         }
     }
+    // 19. The tree shape (#2675): its kinds declared and its paths keys,
+    //     what `tree_shape` answers, and each path landing on a string or on
+    //     nothing on the records above -- see `check_tree_shape`.
+    if let Some(declared) = &d.tree_shape {
+        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
+        if let Err(error) = crate::tree::check(declared, &kinds)
+            .and_then(|()| check_tree_shape(declared, s.tree_shape(), &sink.0))
+        {
+            panic!("descriptor.tree_shape: {error}");
+        }
+    }
+}
+
+/// Clause 19 past [`crate::tree::check`]'s rules: `answered`, what the
+/// source's `tree_shape` answers, is the declared shape (the WASM host
+/// answers the method with it, so a source that answers another one plans
+/// its tree pass from records it never said it keeps), and on `items`
+/// each declared path of a kind lands on a string or on nothing, and on a
+/// string on at least one record of each kind the corpus holds, as clause
+/// 6 weighs a declared path. The tree pass reads them as text
+/// (`payload #>> path`): a path into a number or an object plans nothing.
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_tree_shape(
+    declared: &crate::tree::DeclaredTreeShape,
+    answered: Option<crate::tree::TreeShape>,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    let answered = answered.map(|shape| shape.declared());
+    if answered.as_ref() != Some(declared) {
+        return Err(format!(
+            "the source's tree_shape answers {answered:?}, not the declared {declared:?}"
+        ));
+    }
+    let mut paths: Vec<(&str, &str, &[String])> = vec![
+        (
+            &declared.repository,
+            "default_branch",
+            &declared.default_branch,
+        ),
+        (&declared.branch, "branch_name", &declared.branch_name),
+        (&declared.branch, "branch_commit", &declared.branch_commit),
+    ];
+    if let Some(pull) = &declared.pull {
+        paths.push((&pull.kind, "pull.head", &pull.head));
+        paths.push((&pull.kind, "pull.state", &pull.state));
+    }
+    for (kind, what, path) in paths {
+        let mut landed = false;
+        let mut seen = false;
+        for item in items
+            .iter()
+            .filter(|item| item.kind == kind && !item.deleted)
+        {
+            seen = true;
+            let value = path
+                .iter()
+                .try_fold(&item.payload, |at, key| at.get(key.as_str()));
+            match value {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(_)) => landed = true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what} {path:?} lands on {other} on {}, not on a string",
+                        item.entity
+                    ));
+                }
+            }
+        }
+        if seen && !landed {
+            return Err(format!(
+                "{what} {path:?} lands on no string on any {kind:?} record the sync emitted"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Clause 17 rule 2: the first code key handed over that appears in an
@@ -2774,6 +2852,7 @@ mod tests {
                 url_forms: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
+                tree_shape: None,
                 code_pages: None,
                 by_hand_by_default: false,
                 passwords: None,
@@ -4834,6 +4913,7 @@ mod password_tests {
                 code_pages: None,
                 web_sign_in: None,
                 web_links: None,
+                tree_shape: None,
                 by_hand_by_default: true,
                 passwords: claimed.then(|| Offers {
                     one_time_codes: true,
@@ -5087,5 +5167,106 @@ mod password_tests {
     #[should_panic(expected = "clause 17 rule 8")]
     async fn rule_8_an_undeclared_write_that_was_sent() {
         clause(Pw::UndeclaredWriteSent).await;
+    }
+}
+
+#[cfg(test)]
+mod tree_shape_tests {
+    use super::check_tree_shape;
+    use crate::tree::{PullShape, TreeShape};
+    use knobas_spi_types::entity::EntityRef;
+
+    fn shape() -> TreeShape {
+        TreeShape {
+            repository: "repo",
+            default_branch: &["default_branch"],
+            branch: "branch",
+            branch_name: &["name"],
+            branch_commit: &["head_sha"],
+            pull: Some(PullShape {
+                kind: "pr",
+                head: &["head"],
+                state: &["state"],
+                open: "open",
+            }),
+        }
+    }
+
+    fn item(key: &str, kind: &str, payload: serde_json::Value) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("s", key),
+            kind: kind.into(),
+            title: key.into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload,
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn corpus() -> Vec<crate::SyncItem> {
+        vec![
+            item("r", "repo", serde_json::json!({"default_branch": "main"})),
+            item(
+                "r@main",
+                "branch",
+                serde_json::json!({"name": "main", "head_sha": "4f1c"}),
+            ),
+            item("r@gone", "branch", serde_json::json!({"name": "gone"})),
+            item(
+                "r#1",
+                "pr",
+                serde_json::json!({"head": "topic", "state": "open"}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_shape_the_source_answers_and_its_records_hold_passes() {
+        assert_eq!(
+            check_tree_shape(&shape().declared(), Some(shape()), &corpus()),
+            Ok(())
+        );
+        assert_eq!(
+            check_tree_shape(&shape().declared(), Some(shape()), &[]),
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[test]
+    fn a_shape_the_source_does_not_answer_fails() {
+        let error = check_tree_shape(&shape().declared(), None, &corpus()).unwrap_err();
+        assert!(error.contains("tree_shape answers None"), "{error}");
+        let mut other = shape();
+        other.branch_commit = &["commit", "id"];
+        let error = check_tree_shape(&shape().declared(), Some(other), &corpus()).unwrap_err();
+        assert!(error.contains("not the declared"), "{error}");
+    }
+
+    #[test]
+    fn a_path_onto_no_string_fails_naming_it() {
+        let mut corpus = corpus();
+        corpus[1].payload["head_sha"] = serde_json::json!({"id": "4f1c"});
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("branch_commit") && error.contains("s:r@main"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[0].payload = serde_json::json!({"default": "main"});
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("default_branch") && error.contains("no string"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[3].payload["state"] = serde_json::json!(1);
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(error.contains("pull.state"), "{error}");
     }
 }

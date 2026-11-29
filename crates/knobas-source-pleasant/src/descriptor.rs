@@ -36,6 +36,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         url_forms: Vec::new(),
         code_pages: None,
         web_links: Some(web_links()),
+        tree_shape: None,
         web_sign_in: Some(web_sign_in()),
         // Each read may be a line in the server's audit log under the
         // person's name: nothing is read in the background.

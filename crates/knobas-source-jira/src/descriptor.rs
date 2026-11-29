@@ -57,6 +57,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         clone_from: Vec::new(),
         url_forms: Vec::new(),
         web_links: None,
+        tree_shape: None,
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::at(&[
             "/login.jsp",
         ])),

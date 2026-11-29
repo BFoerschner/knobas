@@ -19,6 +19,7 @@ mod reads;
 mod refresh;
 mod refusals;
 mod tickets;
+mod trees;
 mod views;
 mod walk;
 mod web_sign_in;

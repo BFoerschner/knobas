@@ -137,6 +137,10 @@
 //!   `GET <base_url>/raw/<reference>/<path>`, which a test counts.
 //!   **`"large_file_mib"`** adds `docs/hull-scan.bin`, that many MiB streamed
 //!   with no size, which only a byte read finds.
+//! * **The stored tree** (#2675, [`family::code_reads`]): the 1.8.0 build
+//!   declares the code host's `tree_shape` and reads a commit's tree, only
+//!   the levels knobas does not hold; the config's **`"tree"`** object
+//!   bends the read (`wide_files`, `extra_gets`, `spin`).
 //! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
 //!   asks the listener who the login is once and keeps the answer;
 //!   `"kept_script": true` runs a script against the kept memory through
@@ -352,6 +356,19 @@ pub struct Fixture {
         allow(dead_code)
     )]
     large_file_mib: u64,
+    /// How the stored tree's read bends (#2675): the config's `"tree"`
+    /// object, `{}` where it says none.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    tree: serde_json::Value,
 }
 
 /// The size of one message of a log flood.
@@ -429,6 +446,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "notes",
                 "mirror",
                 "username",
+                "tree",
             ]
             .contains(&k.as_str())
     }) {
@@ -755,6 +773,11 @@ impl Adapter for Fixture {
                 .unwrap_or_default()
                 .to_owned(),
             large_file_mib: read("large_file_mib").unwrap_or(0),
+            tree: config
+                .get("tree")
+                .filter(|tree| tree.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
             received: serde_json::json!({
                 "id": instance.id,
                 "kind": instance.kind,
@@ -882,6 +905,7 @@ impl Adapter for Fixture {
                     "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
+                    "tree": { "type": "object" },
                 },
                 "additionalProperties": false,
             }),
@@ -919,6 +943,8 @@ impl Adapter for Fixture {
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
+            // Its tree shape (#2675) is the code-reads family's to declare.
+            tree_shape: None,
         };
         family::describe(&mut descriptor);
         // Its default rate (#2655): the host paces its sources at it unless
@@ -1358,6 +1384,23 @@ impl Adapter for Fixture {
         sink: &mut knobas_adapter_sdk::ByteSink,
     ) -> Result<view::WithStanding<Option<knobas_adapter_sdk::ByteAnswer>>, SourceError> {
         family::byte_reads::file_bytes(self, entity, path, commit, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_tree(
+        &self,
+        repository: &str,
+        commit: &str,
+        held: &knobas_adapter_sdk::HeldTrees,
+        cap: u64,
+    ) -> Result<Option<knobas_adapter_sdk::spi::tree::TreeRead>, SourceError> {
+        family::code_reads::read_tree(self, repository, commit, held, cap)
     }
 
     #[cfg(not(any(

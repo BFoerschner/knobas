@@ -68,6 +68,7 @@ impl Source for Vault {
             code_pages: None,
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
             by_hand_by_default: true,
             passwords: Some(Offers {
                 one_time_codes: true,

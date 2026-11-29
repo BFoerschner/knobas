@@ -42,6 +42,8 @@ const SOURCE: Lists<'static> = Lists {
         "file_bytes",
         "bytes_standing",
         "file_bytes_with_standing",
+        "tree_shape",
+        "read_tree",
     ],
     open: &[
         "refresh_under",
@@ -52,8 +54,6 @@ const SOURCE: Lists<'static> = Lists {
         "mirror_listing_kind",
         "mirror_listing",
         "held_shape",
-        "tree_shape",
-        "read_tree",
         "tree_ask",
         "tree_view",
         "read_blob",

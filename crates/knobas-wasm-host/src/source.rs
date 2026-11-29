@@ -790,6 +790,8 @@ pub struct WasmSource {
     /// store as every other source built for its id with the same config,
     /// credential and permissions, and where its follow-ups run.
     origin: Arc<Origin>,
+    /// Its descriptor's `tree_shape`, as the tree pass reads one (#2675).
+    tree_shape: Option<knobas_source::tree::TreeShape>,
 }
 
 impl WasmSource {
@@ -800,12 +802,17 @@ impl WasmSource {
         policy: Arc<net::Policy>,
         origin: Arc<Origin>,
     ) -> Self {
+        let tree_shape = descriptor
+            .tree_shape
+            .as_ref()
+            .map(crate::interned::tree_shape);
         Self {
             adapter,
             instance,
             descriptor,
             policy,
             origin,
+            tree_shape,
         }
     }
 
@@ -888,10 +895,34 @@ impl WasmSource {
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
+        self.optional_call_in::<P, R, _>(
+            index,
+            params,
+            |state| state.bytes = bytes,
+            |state| std::mem::replace(&mut state.bytes, ByteSlot::none()),
+        )
+        .await
+    }
+
+    /// [`Self::optional_read`] in a store `prepare` sets up before the call,
+    /// handed back with what `finish` takes from it after: a byte read's
+    /// sink, a tree read's held trees and request count (#2675).
+    pub(crate) async fn optional_call_in<P, R, T>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+        prepare: impl FnOnce(&mut HostState),
+        finish: impl FnOnce(&mut HostState) -> T,
+    ) -> Result<(R::Ok, T), SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
         let params = params(self.instance.clone());
         limits::bounded(&self.adapter, async {
             let mut store = self.store(SinkSlot::none());
-            store.data_mut().bytes = bytes;
+            prepare(store.data_mut());
             let instance = self
                 .adapter
                 .inner
@@ -907,8 +938,8 @@ impl WasmSource {
                 .call_async(&mut store, params)
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            let bytes = std::mem::replace(&mut store.data_mut().bytes, ByteSlot::none());
-            Ok((answer.one(), bytes))
+            let taken = finish(store.data_mut());
+            Ok((answer.one(), taken))
         })
         .await
     }
@@ -1232,6 +1263,20 @@ impl Source for WasmSource {
     /// the bytes it wrote into the host's sink, held to `cap` by the host,
     /// and its standing as it says it; no bytes and no standing where it does
     /// not.
+    fn tree_shape(&self) -> Option<knobas_source::tree::TreeShape> {
+        self.tree_shape.clone()
+    }
+
+    async fn read_tree(
+        &self,
+        repository: &str,
+        commit: &str,
+        held: &dyn knobas_source::tree::HeldTrees,
+        cap: u64,
+    ) -> Result<Option<knobas_source::tree::TreeRead>, SourceError> {
+        crate::family::code_reads::read_tree(self, repository, commit, held, cap).await
+    }
+
     async fn file_bytes_with_standing(
         &self,
         entity: &str,

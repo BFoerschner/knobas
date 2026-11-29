@@ -52,6 +52,7 @@ pub mod allow;
 mod convert;
 pub mod docs_contract;
 mod family;
+mod interned;
 pub mod limits;
 pub mod manifest;
 mod net;
@@ -379,6 +380,17 @@ impl WasmAdapter {
                 .collect();
             if let Err(error) = knobas_source::web_links::check(links, &kinds) {
                 return Err(LoadError::Descriptor(format!("web_links: {error}")));
+            }
+        }
+        // Its tree shape (#2675), the battery's static half of clause 19.
+        if let Some(shape) = &template.tree_shape {
+            let kinds: Vec<&str> = template
+                .entity_kinds
+                .iter()
+                .map(|k| k.id.as_str())
+                .collect();
+            if let Err(error) = knobas_source::tree::check(shape, &kinds) {
+                return Err(LoadError::Descriptor(format!("tree_shape: {error}")));
             }
         }
         let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
@@ -785,6 +797,9 @@ pub(crate) struct HostState {
     download: source::DownloadSlot,
     /// Where a byte read's bytes go (#2672); none for every other call.
     bytes: family::byte_reads::ByteSlot,
+    /// What a tree read's `held-trees` asks (#2675); none for every other
+    /// call.
+    trees: family::code_reads::HeldSlot,
     /// The instance id, for the component's log lines.
     source_id: String,
     /// What the component may still write to the log.
@@ -827,6 +842,7 @@ impl HostState {
             sink,
             download: source::DownloadSlot::none(),
             bytes: family::byte_reads::ByteSlot::none(),
+            trees: family::code_reads::HeldSlot::none(),
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
             kept: None,

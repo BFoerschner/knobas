@@ -286,3 +286,166 @@ async fn the_app_asks_its_local_clone_first() {
         raw()
     );
 }
+
+// -- the stored tree (#2675) ---------------------------------------------------
+
+const TOPIC_SHA: &str = "9b3e7d1f5a2c8e4b6d0f3a7c1e5b9d2f4a8c6e0b";
+
+/// The installed fixture's code host `id` with `config`, synced, then built
+/// again on a stand-in instance that records what it is asked, as the tree
+/// pass after a run reads it; the pool, that source, and the tree levels the
+/// stand-in was asked for. Each test names its own source: the tree pass
+/// runs one pass a source id at a time across the process.
+async fn synced_code_host(
+    id: &str,
+    config: serde_json::Value,
+) -> (
+    sqlx::PgPool,
+    Box<dyn knobas_source::Source>,
+    tempfile::TempDir,
+    impl Fn() -> Vec<String>,
+) {
+    use knobas_sync::scheduler::AdapterRegistry as _;
+    let (pool, connector) = scratch("code-trees").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let synced = add_source(&pool, &registry, id, config.clone()).await;
+    // The declared parents, as bring-up writes them, so the sync names each
+    // branch's repository (`sync.item_parent`), which the tree pass plans by.
+    knobas_search::Searcher::declaring(pool.clone(), registry.descriptors())
+        .await
+        .unwrap();
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, synced.as_ref())
+        .await
+        .unwrap();
+    let (url, received) = crate::external_docs::instance_server("").await;
+    let source = registry
+        .build(knobas_source::instance::SourceInstance {
+            id: id.to_owned(),
+            kind: "wasm-fixture".to_owned(),
+            display_name: "Harbour surveys".to_owned(),
+            base_url: url,
+            auth: None,
+            secret: None,
+            account: None,
+            config,
+        })
+        .unwrap();
+    let levels = move || {
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "GET" && path.starts_with("/trees/"))
+            .map(|(_, path, _)| path.clone())
+            .collect()
+    };
+    (pool, source, store, levels)
+}
+
+/// `(branch, commit, root stored?, entries)` of every stored row of `id`.
+async fn stored(pool: &sqlx::PgPool, id: &str) -> Vec<(String, String, bool, i64)> {
+    sqlx::query_as(
+        "select branch, commit_sha, root is not null, entries from sync.branch_tree
+          where source_id = $1 order by branch",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// After the run that brought both branches in, the tree pass holds each
+/// branch's tree at the commit the mirror holds, `docs/` stored once for
+/// both; a pass with nothing moved reads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_run_knobas_holds_each_moved_branch_s_tree() {
+    let (pool, source, _store, levels) =
+        synced_code_host("quay-trees", serde_json::json!({ "code": true })).await;
+    let filled = knobas_sync::stored_trees::refresh(&pool, "quay-trees", source.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(filled.branches, 2, "{filled:?}");
+    assert_eq!(
+        stored(&pool, "quay-trees").await,
+        [
+            ("crane-telemetry".to_owned(), TOPIC_SHA.to_owned(), true, 6),
+            ("main".to_owned(), MAIN_SHA.to_owned(), true, 4),
+        ]
+    );
+    // main's top and docs/, then the topic's top and telemetry/: docs/ is
+    // held by then, and not read again.
+    assert_eq!(levels().len(), 4, "{:?}", levels());
+    assert_eq!(filled.requests, 4, "the host's count reaches the pass");
+    let distinct: i64 =
+        sqlx::query_scalar("select count(*) from sync.git_tree where source_id = 'quay-trees'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(distinct, 4);
+
+    let again = knobas_sync::stored_trees::refresh(&pool, "quay-trees", source.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(again.branches, 0, "{again:?}");
+    assert_eq!(levels().len(), 4, "a tree knobas holds is not read again");
+}
+
+/// A tree past the stored cap is recorded as too large, with no root, as
+/// for a built-in: the row says how many entries it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tree_past_the_stored_cap_is_recorded_as_too_large() {
+    let cap = knobas_sync::stored_trees::TREE_CAP;
+    let (pool, source, _store, _levels) = synced_code_host(
+        "quay-wide",
+        serde_json::json!({
+            "code": true,
+            "tree": { "wide_files": cap },
+        }),
+    )
+    .await;
+    let filled = knobas_sync::stored_trees::refresh(&pool, "quay-wide", source.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(filled.too_large, 2, "{filled:?}");
+    let rows = stored(&pool, "quay-wide").await;
+    assert!(
+        rows.iter()
+            .all(|(_, _, root, entries)| !root && *entries > cap as i64),
+        "{rows:?}"
+    );
+}
+
+/// The tree pass's time budget holds an external read as it holds a
+/// built-in's: a read that never returns is dropped at the budget, its
+/// instance with it, and the branches are left for the next run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_past_the_time_budget_is_dropped_and_its_branches_left() {
+    let (pool, source, _store, _levels) = synced_code_host(
+        "quay-spin",
+        serde_json::json!({
+            "code": true,
+            "tree": { "spin": true },
+        }),
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let filled = knobas_sync::stored_trees::refresh_within(
+        &pool,
+        "quay-spin",
+        source.as_ref(),
+        knobas_sync::stored_trees::REQUESTS_PER_RUN,
+        std::time::Duration::from_millis(500),
+    )
+    .await
+    .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(filled.left, 2, "{filled:?}");
+    assert!(stored(&pool, "quay-spin").await.is_empty());
+}

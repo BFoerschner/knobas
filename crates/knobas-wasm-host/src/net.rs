@@ -256,11 +256,68 @@ fn credential(
 pub struct Hooks {
     policy: Arc<Policy>,
     limits: Limits,
+    /// The requests the call sends, where they are counted and capped: a
+    /// tree read's (#2675).
+    counted: Option<Arc<Counted>>,
 }
 
 impl Hooks {
     pub fn new(policy: Arc<Policy>, limits: Limits) -> Self {
-        Self { policy, limits }
+        Self {
+            policy,
+            limits,
+            counted: None,
+        }
+    }
+
+    /// Count the call's requests in `counted`, and refuse those past its
+    /// cap.
+    pub(crate) fn count(&mut self, counted: Arc<Counted>) {
+        self.counted = Some(counted);
+    }
+}
+
+/// The requests one call has sent, and the most it may (#2675): a request
+/// past the cap is refused with `connection-limit-reached` before it
+/// leaves, so an external adapter's tree read keeps to the tree pass's
+/// request cap as a built-in's does, counted by the host rather than taken
+/// from the component's word.
+#[derive(Debug)]
+pub(crate) struct Counted {
+    asked: std::sync::atomic::AtomicU32,
+    cap: u32,
+}
+
+impl Counted {
+    pub(crate) fn new(cap: u32) -> Arc<Self> {
+        Arc::new(Self {
+            asked: std::sync::atomic::AtomicU32::new(0),
+            cap,
+        })
+    }
+
+    /// Admit one more request: `false` past the cap.
+    fn admit(&self) -> bool {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1)
+            <= self.cap
+    }
+
+    /// The requests that left.
+    pub(crate) fn sent(&self) -> u32 {
+        self.asked
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(self.cap)
+    }
+
+    /// Whether the call asked to send more than its cap.
+    pub(crate) fn past_cap(&self) -> bool {
+        self.asked.load(std::sync::atomic::Ordering::Relaxed) > self.cap
+    }
+
+    pub(crate) fn cap(&self) -> u32 {
+        self.cap
     }
 }
 
@@ -323,6 +380,17 @@ impl WasiHttpHooks for Hooks {
         options: Option<RequestOptions>,
         _fut: Box<dyn Future<Output = Result<(), HttpError>> + Send>,
     ) -> Box<dyn Future<Output = SendResult> + Send> {
+        if let Some(counted) = &self.counted
+            && !counted.admit()
+        {
+            tracing::warn!(
+                source = %self.policy.source_id,
+                "an external adapter's request is refused: the call has sent the {} requests \
+                 it may",
+                counted.cap()
+            );
+            return Box::new(std::future::ready(Err(HttpError::ConnectionLimitReached)));
+        }
         let policy = Arc::clone(&self.policy);
         let bounds = Bounds::new(options.as_ref(), self.limits);
         // The lane of the call that asked, taken here, where the call is

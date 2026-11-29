@@ -289,6 +289,20 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub web_links: Option<web_links::WebLinks>,
+    /// Where an external adapter's records keep what the sync's tree pass
+    /// plans from (#2675, spec #2638): [`Source::tree_shape`] as a constant,
+    /// which the WASM host answers that method with
+    /// ([`tree::DeclaredTreeShape`]). [`tree::check`] holds it to its rules,
+    /// and contract battery clause 19 holds it to what `tree_shape` answers
+    /// and to the adapter's records. A built-in answers `tree_shape` itself
+    /// and declares none. Read on the Rust side; the shell never does, so
+    /// it is not on the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter that stores no tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub tree_shape: Option<tree::DeclaredTreeShape>,
 }
 
 impl SourceDescriptor {
@@ -3076,6 +3090,7 @@ mod tests {
             url_forms: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
@@ -3138,6 +3153,7 @@ mod tests {
             url_forms: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
             code_pages: None,
             ..a_descriptor()
         };

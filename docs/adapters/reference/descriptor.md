@@ -10,7 +10,7 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 
 | When | What is read | What refuses it |
 |---|---|---|
-| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
+| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules; from one built against 1.8.0, a `tree_shape` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
 | Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
@@ -140,6 +140,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `passwords` | `passwords::Offers` object | no | absent; install refuses it |
 | `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
 | `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
+| `tree_shape` | `DeclaredTreeShape` object | no | absent; read since 1.8.0 |
 
 ### `id`
 
@@ -552,6 +553,31 @@ Read since 1.7.0. Where the source's own website shows one item of a kind, and i
 Today the only surface that reads it is the Secrets page's *Open web interface*, which no external adapter can fill. A component built against 1.6.0 or earlier has the key dropped, and its site opens at its base URL.
 
 Source: `crates/knobas-source/src/web_links.rs`; `crates/knobas-app/src/passwords/web.rs`; `WasmAdapter::declares_web_links` in `crates/knobas-wasm-host/src/lib.rs`.
+
+### `tree_shape`
+
+Read since 1.8.0 (#2675). Where a code host's records keep what the sync's tree pass plans from, so knobas stores each branch's tree after a run and a tree page opens without a request. A built-in answers `Source::tree_shape` with these as constants; an external adapter declares them here, and the host answers that method with them. Each path is a list of keys into the kind's stored payload, read as text.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `repository` | string | The repository kind. |
+| `default_branch` | array of string | Where a repository's record names its default branch. |
+| `branch` | string | The branch kind. Its records name their repository through the kind's declared `parent` in `payload_paths`. |
+| `branch_name` | array of string | Where a branch's record names the branch. |
+| `branch_commit` | array of string | Where a branch's record names the commit at its head, a whole sha: a branch whose head moved since its tree was stored is read again. |
+| `pull` | object, optional | The pull request kind: `kind`, `head` (where its record names the branch it is opened from), `state` and `open` (the state that is open). Such a branch's tree is read before the rest. |
+
+```json
+{"repository": "repo", "default_branch": ["default_branch"], "branch": "branch",
+ "branch_name": ["name"], "branch_commit": ["head_sha"],
+ "pull": {"kind": "pr", "head": ["head"], "state": ["state"], "open": "open"}}
+```
+
+`tree::check` holds it to these rules at load and in the battery, clause 19, and names the first one broken: each kind it names is one `entity_kinds` declares; each path names at least one key and no blank one; `open` is not blank. The battery also holds it to what `Source::tree_shape` answers, and each path to landing on a string, or on nothing, on the records the sync emitted, and on a string on at least one record of each kind the corpus holds.
+
+Declare it with the `trees.read-tree` export ([interface.md](interface.md#interface-trees-exported-optional-since-180)); without the export the pass asks the source for nothing. A component built against 1.7.0 or earlier has the key dropped, and knobas stores no tree of its repositories.
+
+Source: `DeclaredTreeShape` and `check` in `crates/knobas-source/src/tree.rs`; `check_tree_shape` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/interned.rs`; `crates/knobas-sync/src/stored_trees.rs`.
 
 ## `SourceError`
 

@@ -10,8 +10,23 @@ package knobas:adapter@1.8.0;
 ///
 /// What a component of this family calls, which `world hosted` includes, so
 /// the host binds it statically; a component that does not call it never
-/// imports it. Empty until a function joins.
+/// imports it.
 world code-reads-imports {
+    import held-trees;
+}
+
+/// Which trees knobas already holds (#2675), asked during `trees.read-tree`:
+/// what stands in for the `HeldTrees` a built-in's read is handed, so a read
+/// fetches only the levels knobas does not hold. Outside a tree read both
+/// answer none.
+interface held-trees {
+    /// The entries of the tree `sha` and of every level below it, where
+    /// knobas holds its level; none where it does not.
+    held: func(sha: string) -> option<u64>;
+    /// How many entries a tree of this repository held last, where knobas
+    /// holds any of its levels yet: what to weigh a level-by-level walk
+    /// against reading the whole tree by.
+    estimate: func() -> option<u64>;
 }
 
 /// What a component of this family implements, which `world adapter`
@@ -19,6 +34,23 @@ world code-reads-imports {
 /// 1.0 to 1.7 still loads.
 world code-reads-exports {
     export views;
+    export trees;
+}
+
+/// The stored tree's read (#2675): `knobas_source::Source::read_tree`.
+interface trees {
+    use types.{json, instance, source-error};
+
+    /// The levels of the tree at `commit` of `repository` (an entity id of
+    /// the descriptor's `tree_shape.repository` kind) that knobas does not
+    /// hold (`held-trees`), its answer JSON:
+    /// `{"read": {"root": sha, "levels": [{"sha", "entries": [{"name", "mode", "size", "sha"}]}]}}`,
+    /// each level in git's order, or `{"too_large": {"entries": N}}` for a
+    /// tree of more than `cap` entries in all, read no further, or `null`
+    /// for "this adapter reads no tree". Called by the sync's tree pass
+    /// after a run, on the background lane; the host counts the requests it
+    /// sends and refuses those past the pass's cap.
+    read-tree: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>;
 }
 
 /// A view and what it stands at, said with it (#2674):

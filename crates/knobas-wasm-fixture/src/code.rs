@@ -18,6 +18,7 @@ use chrono::{TimeZone, Utc};
 use knobas_adapter_sdk::SyncItem;
 use knobas_adapter_sdk::spi::diff::{DiffFile, LineComment, LineThread};
 use knobas_adapter_sdk::spi::role::RoleClaim;
+use knobas_adapter_sdk::spi::tree::{MODE_TREE, TreeItem, TreeLevel};
 use knobas_adapter_sdk::spi::view::{
     Block, Crumb, EntryKind, Fact, SourceView, TreeEntry, ViewSection,
 };
@@ -530,4 +531,117 @@ fn listing(dir: &str, files: &[File], trail: Vec<Crumb>, sha: &str) -> Option<Bl
         commit: Some(sha.into()),
         read_alone: None,
     })
+}
+
+/// A file's mode, as git keeps a file that is no link and not executable.
+pub const MODE_FILE: u32 = 0o100_644;
+
+/// A stand-in for git's object id (#2675): 40 hex digits from `bytes`, the
+/// same for the same bytes, so a folder both branches hold has one sha and
+/// is stored once. Not git's SHA-1: the fixture has no hasher, and only
+/// sameness matters here.
+pub fn object_id(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(40);
+    for seed in [
+        0x811c_9dc5_u32,
+        0x0100_0193,
+        0x2675_0001,
+        0x9e37_79b9,
+        0x85eb_ca6b,
+    ] {
+        let mut hash = seed;
+        for byte in bytes {
+            hash ^= u32::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+        out.push_str(&format!("{hash:08x}"));
+    }
+    out
+}
+
+/// The tree at `branch` as git keeps it (#2675): its root's sha and every
+/// level, each by its sha, entries in name order. `wide` adds a folder
+/// `wide/` of that many one-line files (`f000000.txt`...), for a tree past
+/// the stored cap or one *Go to file* walks at size.
+pub fn tree_levels(branch: &str, wide: u64) -> (String, Vec<TreeLevel>) {
+    let mut blobs: Vec<(String, u64, String)> = files(branch)
+        .into_iter()
+        .map(|(path, size, _)| {
+            let bytes = file_bytes(branch, path).unwrap_or_default();
+            (path.to_owned(), size, object_id(bytes))
+        })
+        .collect();
+    let line = object_id(b"wide\n");
+    blobs.extend((0..wide).map(|n| (format!("wide/f{n:06}.txt"), 5, line.clone())));
+    let mut levels = Vec::new();
+    let root = level("", &blobs, &mut levels);
+    (root, levels)
+}
+
+/// The entries in all of the tree at `branch` with `wide` more files, each
+/// folder counted as one, as `TREE_CAP` counts them.
+pub fn tree_entries(branch: &str, wide: u64) -> u64 {
+    let mut folders: Vec<String> = Vec::new();
+    for (path, ..) in files(branch) {
+        let mut at = 0;
+        while let Some(slash) = path[at..].find('/') {
+            let folder = &path[..at + slash];
+            if !folders.iter().any(|f| f == folder) {
+                folders.push(folder.to_owned());
+            }
+            at += slash + 1;
+        }
+    }
+    let wide_folder = u64::from(wide > 0);
+    files(branch).len() as u64 + folders.len() as u64 + wide + wide_folder
+}
+
+/// The level of the folder `dir` (`""` the top) of `blobs` and of every
+/// folder under it, pushed onto `levels` below-first; its sha.
+fn level(dir: &str, blobs: &[(String, u64, String)], levels: &mut Vec<TreeLevel>) -> String {
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    let mut entries: Vec<TreeItem> = Vec::new();
+    let mut folders: Vec<&str> = Vec::new();
+    for (path, size, sha) in blobs {
+        let Some(rest) = path.strip_prefix(&prefix) else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((folder, _)) => {
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+            }
+            None => entries.push(TreeItem {
+                name: rest.to_owned(),
+                mode: MODE_FILE,
+                size: *size,
+                sha: sha.clone(),
+            }),
+        }
+    }
+    for folder in folders {
+        let sha = level(&format!("{prefix}{folder}"), blobs, levels);
+        entries.push(TreeItem {
+            name: folder.to_owned(),
+            mode: MODE_TREE,
+            size: 0,
+            sha,
+        });
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut said = String::new();
+    for entry in &entries {
+        said.push_str(&format!("{:o} {} {}\n", entry.mode, entry.name, entry.sha));
+    }
+    let sha = object_id(said.as_bytes());
+    levels.push(TreeLevel {
+        sha: sha.clone(),
+        entries,
+    });
+    sha
 }
