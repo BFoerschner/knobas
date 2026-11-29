@@ -1516,28 +1516,25 @@ async fn teamcity_s_builds_are_its_runs_on_the_inbox_the_signals_and_the_proposa
     knobas_core::suggest::detect_rule(pool, rule)
         .await
         .expect("the pass");
-    let proposed: Vec<(String, String)> = knobas_core::suggest::proposals(pool, &[], None, 200)
+    let tray = knobas_core::suggest::proposals(pool, &[], None, 200)
         .await
-        .expect("the tray")
-        .into_iter()
-        .map(|e| (e.link.from_id, e.link.to_id))
-        .collect();
-    assert!(
-        proposed.contains(&(build.clone(), ticket.to_owned())),
-        "fixture build {FIXTURE_BUILD} proposes {ticket}: {proposed:?}"
-    );
+        .expect("the tray");
+    let proposal = tray
+        .iter()
+        .find(|e| e.link.from_id == build && e.link.to_id == ticket)
+        .unwrap_or_else(|| {
+            panic!(
+                "fixture build {FIXTURE_BUILD} proposes {ticket}: {:?}",
+                tray.iter()
+                    .map(|e| (&e.link.from_id, &e.link.to_id))
+                    .collect::<Vec<_>>()
+            )
+        });
 
-    knobas_core::link::create(
-        pool,
-        &knobas_core::entity::EntityRef::parse(&build).unwrap(),
-        &knobas_core::entity::EntityRef::parse(ticket).unwrap(),
-        "related",
-        knobas_core::link::Origin::Manual,
-        None,
-        "user",
-    )
-    .await
-    .unwrap();
+    // Accepted, the build is confirm-linked to the ticket.
+    knobas_core::suggest::accept(pool, proposal.link.id)
+        .await
+        .expect("the proposal is accepted");
     let signals: Vec<String> = sqlx::query_scalar(concat!(
         "select s.kind from ",
         knobas_core::ticket_signals!("$1", "$2", "(select $3::text as tid)", "null"),
