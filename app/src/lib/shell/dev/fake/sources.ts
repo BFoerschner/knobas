@@ -778,13 +778,6 @@ function syncAll(): number[] {
   return runs.map((run) => run.run_id);
 }
 
-/**
- * Reads `?fake-sources-healthy` before the bridge is installed: no source needs
- * the reader. The README's screenshots (`docs/screenshots/shots.txt`) ask for it,
- * because the refusing TeamCity and the missing Kuma token draw in err tone at
- * the foot of every page, which a shot of the credential flow wants and a picture
- * of Builds does not.
- */
 /** `?pw-second`'s source and its adapter (#2670): an external vault that fills the passwords role beside Pleasant. */
 const VAULT_ADAPTER: SourceDescriptor = descriptor({
   id: "harbour-vault",
@@ -805,6 +798,13 @@ const VAULT_ADAPTER: SourceDescriptor = descriptor({
   passwords: VAULT_OFFERS,
 });
 
+/**
+ * Reads `?fake-sources-healthy` before the bridge is installed: no source needs
+ * the reader. The README's screenshots (`docs/screenshots/shots.txt`) ask for it,
+ * because the refusing TeamCity and the missing Kuma token draw in err tone at
+ * the foot of every page, which a shot of the credential flow wants and a picture
+ * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670).
+ */
 export function seed(params: URLSearchParams): void {
   if (params.has("pw-second") && !FIXTURE_SOURCES.some((source) => source.id === VAULT_SOURCE)) {
     FIXTURE_SOURCES.push({

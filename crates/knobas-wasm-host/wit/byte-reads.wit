@@ -63,7 +63,8 @@ interface bytes {
     /// declared `content`, a password entry's attachment id). The host
     /// refuses, without a call, an `http(s)` address on a host the manifest
     /// does not declare and an address of any other scheme; an address with
-    /// no scheme is an id the component resolves itself. An attachment is
+    /// no scheme is an id the component resolves itself, unless it starts
+    /// with two slashes and so names a host of its own. An attachment is
     /// kept once read, as its address names one file, so a `standing` is
     /// ignored. For a source that fills the passwords role, the call is a
     /// secret call: its log lines are dropped and none of its requests is

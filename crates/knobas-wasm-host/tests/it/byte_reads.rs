@@ -287,6 +287,7 @@ async fn an_attachment_address_outside_the_allowed_hosts_is_refused_unsent() {
     for foreign in [
         "https://elsewhere.example/attachments/BERTH-1/crane-4.png",
         "file:///etc/passwd",
+        "//elsewhere.example/attachments/BERTH-1/crane-4.png",
     ] {
         let read = source
             .attachment_bytes(TICKET, foreign, ATTACHMENT_CAP)
@@ -403,6 +404,20 @@ async fn older_components_read_no_artifact_or_attachment_and_keep_their_download
     // 1.0.0 has no downloads at all, and reads none of these either.
     let first = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_0()).unwrap();
     let source = code_host(&first, json!({}));
+    assert_eq!(
+        source
+            .artifact_bytes(RUN, "crane-4.png", ATTACHMENT_CAP)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        source
+            .attachment_bytes(TICKET, TICKET_PNG, ATTACHMENT_CAP)
+            .await
+            .unwrap(),
+        None
+    );
     let mut kept = Kept::default();
     assert!(
         !source
