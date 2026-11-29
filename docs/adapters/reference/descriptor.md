@@ -506,12 +506,12 @@ Source: `crates/knobas-source/src/code_pages.rs`.
 What a password source offers beyond the `passwords` role's minimum (`knobas_source::passwords::Offers`). It is present exactly when the descriptor claims that role, and install accepts both only from a manifest that asks for the `passwords` permission, as [the built-in roles](#the-built-in-roles) say. A source of an adapter the reader did not grant it has the claim and this field taken out of its descriptor.
 
 ```json
-{"one_time_codes": false, "expiry": false, "usage_comments": false, "audit_log": true,
+{"one_time_codes": true, "expiry": false, "usage_comments": false, "audit_log": true,
  "history": null, "attachments": false, "access_requests": false,
- "marks_protected_fields": false, "writes": []}
+ "marks_protected_fields": false, "writes": ["edit_entry", "set_password"]}
 ```
 
-The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. An external adapter cannot offer `one_time_codes` or a direct write yet: their crossing is still open.
+The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. `one_time_codes` says the sync hands code keys through [`sink.otp-key`](interface.md#otp-key-func-entity-string-key-json); `writes` lists the direct writes [`passwords-write`](interface.md#passwords-write) performs, and the host refuses any other unsent. History, attachments and access requests need reads that do not cross yet: leave them off.
 
 ### `web_sign_in`
 
