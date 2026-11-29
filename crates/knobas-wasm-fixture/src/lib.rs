@@ -957,11 +957,11 @@ impl Adapter for Fixture {
                 home: Some(WEB_HOME.into()),
                 pages: [("survey".to_owned(), WEB_SURVEY.to_owned())].into(),
             }),
+            mirror_listings: Vec::new(),
             // Its site's sign-in page (ADR-0050, ux29), declared by every
             // build: the host reads it from a 1.7.0 component and drops it
             // from the older ones, which keep *Fill sign-in* alone. It signs
             // in with the source's own credential (ux30).
-            mirror_listings: Vec::new(),
             web_sign_in: Some(
                 knobas_adapter_sdk::WebSignInPages::at(&["/login"]).with_credential(),
             ),

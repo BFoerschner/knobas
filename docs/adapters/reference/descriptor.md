@@ -553,7 +553,7 @@ Read since 1.8.0 (#2677). Which sections of a page are drawn from the records th
  {"kind": "repo", "section": "commits", "holds": "commit"}]
 ```
 
-**knobas tells a listing by its section.** An entity id does not say its kind, so the host answers a section with the kind the entries naming it hold, for an entity of any kind; `mirror-listing` answers none for an entity whose kind lists no such section.
+**knobas tells a listing by its section.** An entity id does not say its kind, so the host answers a section with the kind the entries naming it hold, for an entity of any kind; `mirror-listing` answers none for an entity whose kind lists no such section. Check the entity's kind there: an entity of another kind is handed the records of the held kind whose parent names it, and a listing drawn from them is drawn wrong. A listing of the view's default (`section` left out) is asked for every page of every kind that `mirror-view` draws nothing for, the first time it is opened.
 
 `mirror::check` holds it to these rules at load and in the battery, clause 20, and names the first one broken: each `kind` and `holds` is one `entity_kinds` declares; no section is blank; no kind declares a section twice; no section holds two kinds. The battery also holds it to what `Source::mirror_listing_kind` answers for each record of a declared kind the sync emitted.
 

@@ -5,7 +5,9 @@
 //! [`Exports::lookup`] at load; the forwarding its `Source` method makes,
 //! which `WasmSource`'s method calls in one line; the `Host` impl of an
 //! import on `HostState`; and in [`trim`], the descriptor keys a component
-//! built against 1.7.0 or earlier could not have declared.
+//! built against 1.7.0 or earlier could not have declared. A function that
+//! outgrows a few lines here gets a submodule, as [`mirror`] does: its
+//! exports a field of [`Exports`], its trim called from [`trim`].
 
 use knobas_source::view::{SourceView, WithStanding};
 use knobas_source::{Source, SourceDescriptor, SourceError};

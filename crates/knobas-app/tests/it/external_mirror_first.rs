@@ -108,6 +108,21 @@ async fn synced_at(pool: &PgPool, entity: &str) -> chrono::DateTime<chrono::Utc>
         .unwrap()
 }
 
+/// The newest sync among `repo`'s record and its source's records of
+/// `kind`: the fixture has one repository, so every such record is under it.
+async fn newest_sync(pool: &PgPool, repo: &str, kind: &str) -> chrono::DateTime<chrono::Utc> {
+    sqlx::query_scalar(
+        "select max(synced_at) from sync.item
+          where source_id = (select source_id from sync.item where entity_id = $1)
+            and (entity_id = $1 or kind = $2)",
+    )
+    .bind(repo)
+    .bind(kind)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 fn section_ids(view: &SourceView) -> Vec<&str> {
     view.sections.iter().map(|s| s.id.as_str()).collect()
 }
@@ -187,6 +202,7 @@ async fn a_pull_request_draws_from_its_record_first_and_its_files_need_no_reques
         ],
         "a follow-up fetched each changed file's diff"
     );
+    let asked_before_the_press = received.lock().unwrap().len();
     let files = shown(&pool, &registry, &live, pr, Some("diff")).await;
     let Some(Block::Diff { files, .. }) = files.view.sections[0].blocks.first() else {
         panic!("Files is a diff: {:?}", files.view)
@@ -194,9 +210,10 @@ async fn a_pull_request_draws_from_its_record_first_and_its_files_need_no_reques
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["README.md", "telemetry/crane.toml"]);
     assert_eq!(
-        diffs_asked(&received),
-        fetched,
-        "the press was answered from the kept diffs, with no request"
+        received.lock().unwrap().len(),
+        asked_before_the_press,
+        "the press was answered from the kept diffs, with no request: {:?}",
+        received.lock().unwrap()
     );
 }
 
@@ -236,13 +253,18 @@ async fn branch_and_commit_listings_draw_from_the_mirror_and_a_survey_waits() {
     live.hold_in(pool.clone());
 
     let branches = shown(&pool, &registry, &live, repo, Some("branches")).await;
-    assert!(
-        branches.held_at.is_some(),
-        "from the last sync: {branches:?}"
+    assert_eq!(
+        branches.held_at,
+        Some(newest_sync(&pool, repo, "branch").await),
+        "from the last sync among the records drawn: {branches:?}"
     );
     assert_eq!(row_titles(&branches.view), ["main", "crane-telemetry"]);
     let commits = shown(&pool, &registry, &live, repo, Some("commits")).await;
-    assert!(commits.held_at.is_some(), "from the last sync: {commits:?}");
+    assert_eq!(
+        commits.held_at,
+        Some(newest_sync(&pool, repo, "commit").await),
+        "from the last sync among the records drawn: {commits:?}"
+    );
     assert_eq!(
         row_titles(&commits.view),
         ["Add the quay operations handbook"]
