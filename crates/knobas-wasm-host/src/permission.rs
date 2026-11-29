@@ -103,7 +103,11 @@ pub fn held_at_install(asks: &[Ask]) -> Vec<Permission> {
 /// for (the confirm showed it), and one it asked for and held. An optional
 /// one the reader went without stays without.
 #[must_use]
-pub fn held_after_update(was_asked: &[Ask], was_held: &[Permission], asks: &[Ask]) -> Vec<Permission> {
+pub fn held_after_update(
+    was_asked: &[Ask],
+    was_held: &[Permission],
+    asks: &[Ask],
+) -> Vec<Permission> {
     asks.iter()
         .filter(|ask| {
             ask.required
@@ -131,8 +135,14 @@ mod tests {
         for p in Permission::ALL {
             assert_eq!(Permission::from_id(p.id()), Some(p));
         }
-        assert_eq!(Permission::from_id("credential"), Some(Permission::Credential));
-        assert_eq!(Permission::from_id("passwords"), Some(Permission::Passwords));
+        assert_eq!(
+            Permission::from_id("credential"),
+            Some(Permission::Credential)
+        );
+        assert_eq!(
+            Permission::from_id("passwords"),
+            Some(Permission::Passwords)
+        );
         assert_eq!(
             Permission::try_from("disk".to_owned()).unwrap_err(),
             "permission \"disk\" is not one this knobas knows (credential, passwords)"

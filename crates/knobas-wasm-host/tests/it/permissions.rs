@@ -24,14 +24,19 @@ fn instance() -> SourceInstance {
 /// back; `None` from a build that cannot ask.
 async fn told(adapter: &WasmAdapter) -> Option<serde_json::Value> {
     let source = adapter.build(instance()).expect("the fixture builds");
-    let info = source.test_connection().await.expect("the fixture connects");
-    info.detail
-        .map(|detail| serde_json::from_str::<serde_json::Value>(&detail).unwrap()["permissions"].clone())
+    let info = source
+        .test_connection()
+        .await
+        .expect("the fixture connects");
+    info.detail.map(|detail| {
+        serde_json::from_str::<serde_json::Value>(&detail).unwrap()["permissions"].clone()
+    })
 }
 
 #[tokio::test]
 async fn the_component_reads_the_permissions_its_adapter_holds() {
-    let holds_both = load_fixture().with_permissions(vec![Permission::Credential, Permission::Passwords]);
+    let holds_both =
+        load_fixture().with_permissions(vec![Permission::Credential, Permission::Passwords]);
     assert!(holds_both.holds(Permission::Credential));
     assert_eq!(
         told(&holds_both).await,
@@ -39,7 +44,10 @@ async fn the_component_reads_the_permissions_its_adapter_holds() {
     );
     let holds_one = load_fixture().with_permissions(vec![Permission::Passwords]);
     assert!(!holds_one.holds(Permission::Credential));
-    assert_eq!(told(&holds_one).await, Some(serde_json::json!(["passwords"])));
+    assert_eq!(
+        told(&holds_one).await,
+        Some(serde_json::json!(["passwords"]))
+    );
 }
 
 #[tokio::test]

@@ -241,7 +241,10 @@ impl Manifest {
                     ask.id.id()
                 )));
             }
-            if self.permissions[..at].iter().any(|earlier| earlier.id == ask.id) {
+            if self.permissions[..at]
+                .iter()
+                .any(|earlier| earlier.id == ask.id)
+            {
                 return Err(Refusal::Manifest(format!(
                     "permission {:?} is asked for twice",
                     ask.id.id()
@@ -573,7 +576,10 @@ mod permission_tests {
             "1.8.0",
             r#"[{"id": "disk", "required": true, "without": "No files."}]"#,
         );
-        assert!(unknown.starts_with("the manifest is not well formed: "), "{unknown}");
+        assert!(
+            unknown.starts_with("the manifest is not well formed: "),
+            "{unknown}"
+        );
         assert!(
             unknown.contains(
                 "permission \"disk\" is not one this knobas knows (credential, passwords)"
@@ -592,7 +598,10 @@ mod permission_tests {
              stops working without it"
         );
         let undecided = refusal("1.8.0", r#"[{"id": "credential", "without": "x"}]"#);
-        assert!(undecided.contains("missing field `required`"), "{undecided}");
+        assert!(
+            undecided.contains("missing field `required`"),
+            "{undecided}"
+        );
         let twice = refusal(
             "1.8.0",
             r#"[{"id": "credential", "required": true, "without": "a"},
