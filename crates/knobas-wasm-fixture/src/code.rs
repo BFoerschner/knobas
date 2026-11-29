@@ -164,11 +164,25 @@ pub fn payload_paths() -> [KindPaths; 4] {
     ]
 }
 
-/// The code-host claim: every read of the minimum.
+/// The code-host claim: every read of the minimum, spelled out as the other
+/// role corpora spell theirs. Not read from `role::minimum`: that links the
+/// whole minimum table into the component, whose wiki writes spell
+/// `update_page` a second time, and the install and update tests that patch
+/// the descriptor's one `update_page` (#2658) then find two. A read added to
+/// the minimum fails
+/// `code_host::the_fixture_claims_the_code_host_and_passes_install_s_role_check`.
 pub fn role() -> RoleClaim {
-    let min = knobas_adapter_sdk::spi::role::minimum(knobas_adapter_sdk::spi::role::CODE_HOST)
-        .expect("code-host is a built-in role");
-    RoleClaim::new(min.role, min.reads.iter().copied())
+    RoleClaim::new(
+        knobas_adapter_sdk::spi::role::CODE_HOST,
+        [
+            "pull_request_diff",
+            "commit_diff",
+            "repository_tree",
+            "file_contents",
+            "line_threads",
+            knobas_adapter_sdk::spi::role::CLONE_URLS,
+        ],
+    )
 }
 
 fn branch_key(name: &str) -> String {
