@@ -40,6 +40,7 @@ async fn finish_ok(pool: &PgPool, run_id: i64, upserted: i64) {
             counts: ok_counts(upserted),
             error: None,
             left_out: None,
+            spent_hold: false,
         },
     )
     .await
@@ -55,6 +56,7 @@ async fn finish_failed(pool: &PgPool, run_id: i64, outcome: SyncOutcome, error: 
             counts: RunCounts::default(),
             error: Some(error.to_owned()),
             left_out: None,
+            spent_hold: false,
         },
     )
     .await
@@ -92,6 +94,7 @@ async fn a_run_is_open_while_it_runs_and_closed_with_its_counts() {
             },
             error: None,
             left_out: None,
+            spent_hold: false,
         },
     )
     .await

@@ -154,6 +154,12 @@ pub struct SyncReport {
     #[serde(skip)]
     #[ts(skip)]
     pub otp_keys: RunOtpKeys,
+    /// Whether the run spent the reader's accept of a held run (#2702) and
+    /// dropped the hold in its own commit: the scheduler tells the source's
+    /// health, which no longer carries it. Not on the wire.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub spent_hold: bool,
 }
 
 /// The code keys one run collected, and whether it walked the entry kind
@@ -596,6 +602,7 @@ async fn run_inner(
         previous,
         left_out,
         otp_keys,
+        spent_hold,
     } = locked;
     let report = SyncReport {
         source_id,
@@ -605,6 +612,7 @@ async fn run_inner(
         cursor,
         left_out,
         otp_keys,
+        spent_hold,
     };
 
     let changed_nothing = report.upserted == 0
@@ -732,6 +740,7 @@ struct Locked {
     previous: Option<Cursor>,
     left_out: Option<String>,
     otp_keys: RunOtpKeys,
+    spent_hold: bool,
 }
 
 /// Everything that happens under the source's advisory lock.
@@ -935,16 +944,22 @@ async fn run_locked(
     .await?;
 
     // A committed run spends the reader's accept, in its own transaction, so
-    // exactly one run goes through on it (#2702). The hold itself stays for
-    // the scheduler to drop once it has judged the run
-    // (`config::release_hold`), which is what tells the health line.
+    // exactly one run goes through on it (#2702), and drops the hold it
+    // spent there too (the final whole-branch review of #2638, finding 12):
+    // a hold that no longer stands is never offered for accepting again,
+    // even where the scheduler's release after the run fails. An accept
+    // pressed while this run ran, which it did not read, is stripped; a hold
+    // this run did not spend stays for the scheduler to drop once it has
+    // judged the run (`config::release_hold`).
     sqlx::query(
         "update knobas.source_config
-            set cursor = $1, tombstone_hold = tombstone_hold - 'accepted'
+            set cursor = $1,
+                tombstone_hold = case when $3 then null else tombstone_hold - 'accepted' end
           where id = $2",
     )
     .bind(&cursor)
     .bind(source_id)
+    .bind(accepted)
     .execute(&mut **tx)
     .await?;
 
@@ -956,6 +971,7 @@ async fn run_locked(
         previous,
         left_out,
         otp_keys,
+        spent_hold: accepted,
     })
 }
 

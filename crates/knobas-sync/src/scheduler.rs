@@ -941,6 +941,7 @@ async fn run_keeping_the_adapter(
                     counts: run_log::RunCounts::of(&report),
                     error: None,
                     left_out: report.left_out,
+                    spent_hold: report.spent_hold,
                 },
                 Some(adapter),
             ),
@@ -952,6 +953,7 @@ async fn run_keeping_the_adapter(
                         counts: run_log::RunCounts::default(),
                         error: Some(failure.message()),
                         left_out: None,
+                        spent_hold: false,
                     },
                     None,
                 )
@@ -1544,18 +1546,31 @@ async fn apply_health_and_backoff(deps: &SchedulerDeps, source_id: &str, result:
         // one state is cleared.
         None => config::clear_unreachable(&deps.pool, source_id).await,
     };
+    let mut told = false;
     match recorded {
-        Ok(Some((health, changed))) if changed => deps.events.source_health(health),
+        Ok(Some((health, changed))) if changed => {
+            deps.events.source_health(health);
+            told = true;
+        }
         Ok(_) => {}
         Err(error) => tracing::warn!(source_id, %error, "recording credential health failed"),
     }
     // A run that committed settles a held one (#2702): the reader accepted
-    // it, or the run no longer tombstones most of a kind. The accept was
-    // spent in the run's own transaction; this drops what the health line
-    // shows, and says so when there was something to drop.
+    // it, or the run no longer tombstones most of a kind. An accepted hold
+    // was spent and dropped in the run's own transaction, and the health is
+    // told without it where the verdict above did not tell it (a hold a
+    // refresh kept moves no state); any other hold is dropped here, and the
+    // health told when there was something to drop.
     if result.outcome == SyncOutcome::Ok {
         match config::release_hold(&deps.pool, source_id).await {
             Ok(Some(health)) => deps.events.source_health(health),
+            Ok(None) if result.spent_hold && !told => {
+                match config::health_of(&deps.pool, source_id).await {
+                    Ok(Some(health)) => deps.events.source_health(health),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(source_id, %error, "reading the health failed"),
+                }
+            }
             Ok(None) => {}
             Err(error) => tracing::warn!(source_id, %error, "dropping the held run's hold failed"),
         }
@@ -3222,6 +3237,7 @@ fn stopped() -> RunResult {
         counts: run_log::RunCounts::default(),
         error: Some(RUN_STOPPED_MESSAGE.to_owned()),
         left_out: None,
+        spent_hold: false,
     }
 }
 

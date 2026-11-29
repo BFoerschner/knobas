@@ -186,10 +186,14 @@ impl AdapterRegistry for Registry {
     }
 }
 
-struct Quiet;
-impl SyncEvents for Quiet {
+/// The events a scheduled run sends, of which the health ones are kept.
+#[derive(Default)]
+struct Told(Mutex<Vec<knobas_sync::config::CredentialHealth>>);
+impl SyncEvents for Told {
     fn sync_state(&self, _status: knobas_sync::scheduler::SourceSyncStatus) {}
-    fn source_health(&self, _health: knobas_sync::config::CredentialHealth) {}
+    fn source_health(&self, health: knobas_sync::config::CredentialHealth) {
+        self.0.lock().unwrap().push(health);
+    }
     fn activity_new(&self, _row: knobas_core::activity::ActivityRow) {}
 }
 
@@ -209,6 +213,7 @@ struct Fixture {
     deps: SchedulerDeps,
     id: String,
     next: Arc<Mutex<Next>>,
+    told: Arc<Told>,
 }
 
 impl Fixture {
@@ -244,12 +249,13 @@ impl Fixture {
             id: id.clone(),
             next: Arc::clone(&next),
         };
+        let told = Arc::new(Told::default());
         let deps = SchedulerDeps {
             pool: pool.clone(),
             connections: Arc::new(Connections(knobas_db::test_util::test_connector().await)),
             registry: Arc::new(Registry(wiki)),
             secrets: store,
-            events: Arc::new(Quiet),
+            events: Arc::clone(&told) as Arc<dyn SyncEvents>,
             timing: knobas_sync::scheduler::SchedulerTiming::default(),
             quit: knobas_sync::scheduler::Quit::default(),
         };
@@ -258,6 +264,7 @@ impl Fixture {
             deps,
             id,
             next,
+            told,
         }
     }
 
@@ -646,4 +653,53 @@ async fn a_refresh_under_a_parent_under_the_threshold_commits() {
     );
     assert_eq!(wiki.live().await, 10);
     assert_eq!(wiki.cursor().await.as_deref(), Some("walked"));
+}
+
+/// The accepted run's own commit drops the hold it spent (the final
+/// whole-branch review of #2638, finding 12), so nothing offers *Accept
+/// removal* again for a hold that no longer stands, whether or not the
+/// scheduler's release after it ran.
+#[tokio::test]
+async fn an_accepted_run_drops_its_hold_in_its_own_commit() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    config::accept_tombstones(&wiki.pool, &wiki.id)
+        .await
+        .unwrap()
+        .expect("a hold to accept");
+    wiki.engine_run().await.expect("the accepted run commits");
+    assert!(wiki.health().await.hold.is_none(), "{:?}", wiki.health().await);
+}
+
+/// A hold a refresh kept leaves the credential's state as it was, so the
+/// accepted run that drops it changes no state; the source's health is told
+/// all the same, without the hold.
+#[tokio::test]
+async fn the_accepted_run_tells_the_health_without_the_hold_it_spent() {
+    let wiki = Fixture::seeded(20).await;
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    assert!(matches!(wiki.refresh("P-1").await, Err(SyncError::Held(_))));
+    config::accept_tombstones(&wiki.pool, &wiki.id)
+        .await
+        .unwrap()
+        .expect("a hold to accept");
+    wiki.told.0.lock().unwrap().clear();
+    wiki.hands(Next {
+        live: keys("P", 20),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    let told = wiki.told.0.lock().unwrap().clone();
+    let last = told.last().expect("the run told the source's health");
+    assert!(last.hold.is_none(), "{told:?}");
+    assert!(wiki.health().await.hold.is_none());
 }

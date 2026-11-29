@@ -649,6 +649,22 @@ pub async fn clear_unreachable(
     Ok(row.map(|r| r.into_health(id)))
 }
 
+/// One source's health as stored, or `None` for no such source.
+///
+/// # Errors
+/// [`sqlx::Error`] if the query fails.
+pub async fn health_of(pool: &PgPool, id: &str) -> Result<Option<CredentialHealth>, sqlx::Error> {
+    let row: Option<HealthRow> = sqlx::query_as(
+        "select auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold,
+                false as changed
+           from knobas.source_config where id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.into_health(id).0))
+}
+
 /// The cheap poll the top strip's sync monograms use (interfaces §2.2).
 ///
 /// # Errors

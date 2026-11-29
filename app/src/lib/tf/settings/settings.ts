@@ -229,7 +229,10 @@ export function sourceState(
   status: SourceSyncStatus | null,
   now: Date = new Date(),
 ): SourceState {
+  // A run in flight wins over a hold (final review of #2638, finding 12):
+  // the run the reader's accept started reads Syncing…, not the hold in red.
   const hold = health?.hold;
+  if (hold && status?.running) return { tone: "run", text: "Syncing…", failed: false };
   if (hold) {
     const words = holdWords(hold);
     return { tone: "err", text: words.charAt(0).toUpperCase() + words.slice(1), failed: true };

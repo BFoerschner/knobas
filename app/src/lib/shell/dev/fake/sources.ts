@@ -883,8 +883,10 @@ export function handlers(): Handlers {
       return { ...source, ...set };
     },
     backfill_source: () => 94,
-    // The accept is answered and kept on the fixture, so the page draws the
-    // accepted hold; no run removes anything here.
+    // The accept is answered and kept on the fixture, and starts the run it
+    // lets through, as the command does: a running `sync:state`, whose end a
+    // moment later drops the hold (`?fake-sync-held` keeps it going, for a
+    // screenshot). No run removes anything here.
     accept_tombstones: (args) => {
       const id = String(args["sourceId"] ?? "");
       const source = FIXTURE_SOURCES.find((row) => row.id === id);
@@ -892,6 +894,15 @@ export function handlers(): Handlers {
       if (!source || !hold) throw { code: "not_found", message: `source ${id} has no held run to accept`, source_id: id };
       source.health = { ...source.health, hold: { ...hold, accepted: true } };
       bridge?.emit("source:health", source.health);
+      bridge?.emit("sync:state", { ...fakeStatus(source), running: true, run_id: 95 });
+      if (!new URLSearchParams(location.search).has("fake-sync-held")) {
+        setTimeout(() => {
+          const { hold: _spent, ...rest } = source.health;
+          source.health = { ...rest, state: "ok", detail: null };
+          bridge?.emit("source:health", source.health);
+          bridge?.emit("sync:state", { ...fakeStatus(source), run_id: 95 });
+        }, 4000);
+      }
       return 95;
     },
     // Writes are answered, never performed: the fixture has no keychain and no

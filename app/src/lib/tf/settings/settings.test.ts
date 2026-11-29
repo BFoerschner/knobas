@@ -106,6 +106,16 @@ test("a run held back for removing most of a kind says so on its row, not Sign-i
   );
 });
 
+test("the accepted run in flight reads Syncing…, not a held row in red (final review of #2638, finding 12)", () => {
+  const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [] };
+  const hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: true };
+  expect(sourceState(source, { ...health("unauthorized"), hold }, status({ running: true }), NOW)).toEqual({
+    tone: "run",
+    text: "Syncing…",
+    failed: false,
+  });
+});
+
 test("a sync that left part of the source out says what on a warn row, not Sign-in failed (#2374)", () => {
   const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [] };
   const why = "boards unavailable: Jira Software is unlicensed or refuses this account (403)";
