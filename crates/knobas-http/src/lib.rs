@@ -104,7 +104,8 @@ pub use classify::{BodyMessage, ForbiddenReading, reqwest_error, response_error,
 pub use credential::{CredentialRules, TokenSpelling, credential};
 pub use limiter::{
     BACKGROUND_FLOOR, BACKGROUND_IN_FLIGHT, INTERACTIVE_LINGER, InstanceLimiter, Lane, LocalQuota,
-    STAND_ASIDE_CEILING, Sending, behind, current_lane, is_behind, on_lane, watch_local_quota,
+    QuotaMark, STAND_ASIDE_CEILING, Sending, behind, current_lane, is_behind, on_lane,
+    watch_local_quota,
 };
 pub use walk::{NextLink, Offset, PageNumber, PageWalk, Paged, Protocol, Walked};
 
@@ -186,6 +187,19 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// is large on purpose goes through [`HttpClient::send_streaming`], which is
 /// not capped.
 pub const MAX_BODY: u64 = 32 * 1024 * 1024;
+
+/// The `User-Agent` every request of knobas carries:
+/// `knobas/<version> (<adapter_kind>/<adapter_version>)`, so an admin
+/// reading their access log can tell what is calling them. Every
+/// [`HttpClient`] sends it, and the wasm host stamps it on an external
+/// adapter's requests with the component's kind and version (#2657).
+#[must_use]
+pub fn user_agent(adapter_kind: &str, adapter_version: &str) -> String {
+    format!(
+        "knobas/{} ({adapter_kind}/{adapter_version})",
+        env!("CARGO_PKG_VERSION")
+    )
+}
 
 /// How an adapter authenticates. The secret lives in the OS keychain and
 /// arrives here per instance; it is never logged and never stored.
@@ -410,12 +424,7 @@ impl HttpClient {
         // TeamCity answers XML without this and every adapter wants JSON, so
         // it is a default rather than something three adapters remember.
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-        let agent = format!(
-            "knobas/{} ({}/{})",
-            env!("CARGO_PKG_VERSION"),
-            config.adapter_kind,
-            config.adapter_version
-        );
+        let agent = user_agent(&config.adapter_kind, &config.adapter_version);
         headers.insert(
             USER_AGENT,
             HeaderValue::from_str(&agent)

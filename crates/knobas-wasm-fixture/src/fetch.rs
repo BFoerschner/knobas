@@ -21,6 +21,9 @@ pub struct Options {
     pub first_byte_ms: Option<u64>,
     /// `POST` this many MiB instead of a `GET`.
     pub post_mib: Option<u64>,
+    /// Neither finish nor drop the request's body, and wait on the answer
+    /// all the same: a component that hangs on its own request (#2656).
+    pub hold_body: bool,
 }
 
 /// Redirects the fixture follows before it gives up.
@@ -186,6 +189,12 @@ fn start(
     };
     let pending =
         outgoing_handler::handle(request, request_options).map_err(|e| format!("{e:?}"))?;
+    if options.hold_body {
+        // The host never learns the body is done, so the request never
+        // leaves, and the answer waited on never comes.
+        std::mem::forget(body);
+        return Ok(pending);
+    }
     if let Some(mib) = options.post_mib {
         let out = body.write().map_err(|()| "no body stream".to_owned())?;
         let chunk = [b'q'; 4096];

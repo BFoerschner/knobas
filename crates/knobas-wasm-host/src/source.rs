@@ -133,20 +133,27 @@ impl DownloadSlot {
     }
 }
 
+/// A wait on the engine's download sink is a wait on knobas, which the
+/// call's deadline does not count (#2656).
 impl download_sink::Host for HostState {
     async fn start(&mut self, file_name: String) -> Result<(), wit::SourceError> {
+        let _waiting = limits::waiting();
         self.download.send(Piece::Start(file_name)).await
     }
 
     async fn write(&mut self, bytes: Vec<u8>) -> Result<(), wit::SourceError> {
+        let _waiting = limits::waiting();
         self.download.send(Piece::Bytes(bytes)).await
     }
 }
 
 impl wit::Host for HostState {}
 
+/// A wait on the engine's sink is a wait on knobas, which the call's
+/// deadline does not count (#2656).
 impl sink::Host for HostState {
     async fn item(&mut self, item: wit::SyncItem) -> Result<(), wit::SourceError> {
+        let _waiting = limits::waiting();
         if let Some(failure) = &self.sink.failure {
             return Err(convert::to_wit_error(failure));
         }
@@ -179,6 +186,7 @@ impl sink::Host for HostState {
             return;
         }
         if let Some(items) = &self.sink.items {
+            let _waiting = limits::waiting();
             let _ = items.send(Emit::Walked { done, of, unit }).await;
         }
     }
@@ -992,9 +1000,10 @@ impl Source for WasmSource {
                 }
             }
         };
-        // The deadline holds the whole sync, the sink's time included: a
-        // pump that outlived it would hand the engine items of a call that
-        // was stopped.
+        // The deadline holds the whole sync, the pump with it: a pump that
+        // outlived it would hand the engine items of a call that was
+        // stopped. It counts the component's own time, not its waits on the
+        // sink (#2656).
         limits::bounded(&self.adapter, async {
             let (result, ()) = tokio::join!(run, pump);
             result
