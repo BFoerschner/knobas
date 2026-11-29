@@ -99,6 +99,24 @@ async fn the_view_is_read_at_the_tip_it_is_given() {
     );
 }
 
+/// A component may put the source's secret in the view's error (one handed
+/// the credential can): the error comes back without it, as every other
+/// call's does, since its text reaches the log and the health line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_at_a_tip_s_error_comes_back_without_the_secret() {
+    let listener = Listener::start().await;
+    let source = code_host(&listener);
+    let error = source
+        .view_at_tip(TOPIC, Some("files"), &record(), "tok-2678")
+        .await
+        .expect_err("no such commit");
+    assert!(
+        matches!(&error, SourceError::Protocol { status: Some(404), message }
+            if message.contains("has no commit [redacted]") && !message.contains("tok-2678")),
+        "{error:?}"
+    );
+}
+
 /// A component built against any frozen world names no tip branch and
 /// reads no view at a tip: it loads and gets the defaults.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

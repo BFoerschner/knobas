@@ -270,6 +270,24 @@ async fn a_commit_the_repository_does_not_have_fails_that_read() {
     );
 }
 
+/// A component may put the source's secret in a tree read's error (one
+/// handed the credential can): the error comes back without it, as every
+/// other call's does, since its text reaches the log and the health line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tree_read_s_error_comes_back_without_the_secret() {
+    let listener = Listener::start().await;
+    let source = code_host(&listener, json!({}));
+    let error = source
+        .read_tree(REPO, "tok-2675", &Held::default(), TREE_CAP)
+        .await
+        .expect_err("no such commit");
+    assert!(
+        matches!(&error, SourceError::Protocol { status: Some(404), message }
+            if message.contains("has no commit [redacted]") && !message.contains("tok-2675")),
+        "{error:?}"
+    );
+}
+
 /// A component built against any frozen world declares no tree shape (the
 /// host drops the key the fixture writes in every build) and exports no
 /// tree read: it loads and gets the defaults.

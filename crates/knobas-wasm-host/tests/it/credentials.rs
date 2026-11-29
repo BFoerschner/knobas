@@ -378,8 +378,8 @@ async fn a_source_with_an_account_performs_its_comment() {
     assert_eq!(receipt.remote_id.as_deref(), Some("comment"));
 }
 
-/// A component built before `undeclared-reason` existed loads and answers
-/// the trait's default, as its descriptor's reasons are dropped.
+/// A component built against 1.7.0 or earlier loads and gives no reason,
+/// as its descriptor's reasons are dropped.
 #[test]
 fn an_older_component_answers_no_reason() {
     let older = built(&fixture_v1_7(), &["{base_url}"], surveys());

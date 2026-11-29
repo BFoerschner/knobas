@@ -801,7 +801,7 @@ pub(crate) async fn descriptor(
         crate::family::trim(adapter.version(), &mut descriptor);
         // 1.8.0's descriptor constants (#2654): an older component names
         // its editors by drawing the page and takes no alias.
-        if !reads_1_8_constants(adapter.version()) {
+        if adapter.version().before(crate::FAMILIES_FROM) {
             descriptor.search_aliases.clear();
             for paths in &mut descriptor.payload_paths {
                 paths.editor_name.clear();
@@ -810,13 +810,6 @@ pub(crate) async fn descriptor(
         Ok(descriptor)
     })
     .await
-}
-
-/// Whether a component built against `version` has the constants 1.8.0
-/// added to the descriptor read (#2654): a page's `editor_name` path and
-/// `search_aliases`. 1.8.0 and every later minor, and any later major.
-fn reads_1_8_constants(version: crate::Version) -> bool {
-    version.major > 1 || version.minor >= 8
 }
 
 /// A configured source of an external adapter.
@@ -879,11 +872,6 @@ impl WasmSource {
         &self.instance
     }
 
-    /// The source's id, for the host's log lines.
-    pub(crate) fn id(&self) -> &str {
-        &self.instance.id
-    }
-
     /// Every spelling of the source's secret the host takes out of what the
     /// component hands it (#2664).
     pub(crate) fn needles(&self) -> &crate::redact::Needles {
@@ -944,8 +932,9 @@ impl WasmSource {
     /// One call of an optional export at `index` on a fresh instance of the
     /// component, within the adapter's deadline and memory cap and with its
     /// HTTP allowance: the reads of `tickets` (1.6.0) and of the 1.8.0
-    /// families (`family::refusals`), typed `P` to `R`,
-    /// `params` building the arguments from the instance record.
+    /// families (the refused writes, the byte reads, the views with their
+    /// standing and at a tip), typed `P` to `R`, `params` building the
+    /// arguments from the instance record.
     pub(crate) async fn optional_read<P, R>(
         &self,
         index: ComponentExportIndex,
@@ -1054,8 +1043,9 @@ impl WasmSource {
         .await
     }
 
-    /// A `tickets` or `refusals` answer decoded as the SPI type `what`
-    /// names, a failure to decode naming the adapter (ADR-0054).
+    /// An answer of `tickets` or of a 1.8.0 family's read (the refused
+    /// writes, the byte reads, the views, the tree read) decoded as the SPI
+    /// type `what` names, a failure to decode naming the adapter (ADR-0054).
     pub(crate) fn decode_named<T: serde::de::DeserializeOwned>(
         &self,
         answer: Option<String>,
@@ -1404,11 +1394,13 @@ impl Source for WasmSource {
         crate::family::refusals::refused_writes(self, asks).await
     }
 
-    /// `refusals.undeclared-reason` where the component exports it (1.8.0,
-    /// #2663), and `None` where it does not: a component built against
-    /// 1.7.0 or earlier, whose refusal keeps the generic wording.
+    /// What the descriptor's `undeclared_reasons` says for `op` (#2663): a
+    /// descriptor constant, so no guest call carries it (ADR-0065 *How a
+    /// pure answer crosses*) and the queue's refusal reads the reason the
+    /// surfaces draw. `None` for a component built against 1.7.0 or
+    /// earlier, whose descriptor has the key dropped.
     fn undeclared_reason(&self, op: &knobas_source::WriteOp) -> Option<String> {
-        crate::family::refusals::undeclared_reason(self, convert::to_json(op))
+        crate::family::refusals::undeclared_reason(&self.descriptor, op)
     }
 
     /// `bytes.file-bytes`' answer without its standing (#2672).

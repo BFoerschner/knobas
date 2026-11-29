@@ -82,7 +82,7 @@ fn method_name(method: AuthMethod) -> String {
 /// credential's spelling (#2662). An older component's credential goes as
 /// `Authorization: Bearer`, as it always did.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
         descriptor.credential_spelling = None;
     }
 }
