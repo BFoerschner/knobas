@@ -1406,7 +1406,7 @@ pub fn resolve_comments(
 /// Rust side of [`declared_parent_key!`](crate::declared_parent_key).
 ///
 /// Candidates in declaration order; the first whose non-empty `at` leads to
-/// a parent object (an object, or the last object of an array: the direct
+/// a parent (an object, or the last element of an array: the direct
 /// parent) carrying a usable string at one of its `key` paths wins. A
 /// candidate whose parent carries none passes to the next, so a keyless
 /// `fields.parent` falls through to Jira's `epic`. `None` is no parent key.
@@ -1418,7 +1418,7 @@ pub fn resolve_parent_key(payload: &serde_json::Value, candidates: &[ParentPath]
         }
         let parent = match at(payload, &candidate.at)? {
             object @ serde_json::Value::Object(_) => object,
-            serde_json::Value::Array(chain) => chain.iter().rev().find(|e| e.is_object())?,
+            serde_json::Value::Array(chain) => chain.last()?,
             _ => return None,
         };
         resolve_string(parent, &candidate.key)
@@ -2151,44 +2151,104 @@ macro_rules! declared_names_as_parent {
 /// SQL for "the key of the parent this record names" (#2684), a text or
 /// `null`: [`resolve_parent_key`]'s rule. Of the declared `parent`
 /// candidates in declaration order, the first whose non-empty `at` leads to
-/// a parent object -- an object, or the last object of an array -- carrying
-/// a non-blank string at one of its `key` paths. `$decl` is where the
+/// a parent -- an object, or the last element of an array -- carrying a
+/// non-blank string at one of its `key` paths. `$decl` is where the
 /// declarations are, as for [`declared_string!`]; the row's alias must be
 /// `i`. `crates/knobas-core/tests/it/payload_paths.rs` holds the two sides
 /// to one answer.
 ///
-/// What context membership seeds an epic's children by and the reach walk
-/// finds a sub-task's parent by, in place of the fixed `fields.parent.key`
-/// and `epic.key` they read before. A record whose kind declares no key, or
-/// whose parent carries none, has no parent key: the walk is short, never
-/// wrong (ADR-0007's direction).
+/// What the reach walk finds a sub-task's parent by, in place of the fixed
+/// `fields.parent.key` it read before; context membership reads the same
+/// rule over a source's items in bulk (`knobas_core::recorded_parent_key_is!`).
+/// A record whose kind declares no key, or whose parent carries none, has
+/// no parent key: the walk is short, never wrong (ADR-0007's direction).
 #[macro_export]
 macro_rules! declared_parent_key {
     ($decl:literal) => {
         concat!(
-            "(select btrim(pk.obj #>> pk.ksegs) from \
-              (select t.ord, k.kord, k.ksegs, \
-                      case jsonb_typeof(i.payload #> a.segs) \
-                        when 'object' then i.payload #> a.segs \
-                        when 'array' then (select x.e from jsonb_array_elements(i.payload #> a.segs) \
-                                             with ordinality as x(e, n) \
-                                            where jsonb_typeof(x.e) = 'object' \
-                                            order by x.n desc limit 1) end as obj \
-                 from jsonb_array_elements(",
+            "(select ",
+            $crate::parent_key_at!("pkc.full_o", "pkc.full_a"),
+            " from ",
+            $crate::declared_parent_key_candidates!($decl),
+            " pkc where ",
+            $crate::parent_key_at!("pkc.full_o", "pkc.full_a"),
+            " is not null order by pkc.ord, pkc.kord limit 1)"
+        )
+    };
+}
+
+/// The `parent` candidates `$decl` declares for the row `i`, one row per
+/// candidate and key path, as `(ord, kord, full_o, full_a)`: the whole path
+/// to the key where `at` leads to an object (`at` then `key`), and where it
+/// leads to an array (`at`, `-1`, then `key`: the last element, the direct
+/// parent). A candidate with the empty `at` is left out: it addresses the
+/// record itself, which is never its own parent.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! declared_parent_key_candidates {
+    ($decl:literal) => {
+        concat!(
+            "(select t.ord, kq.kord, ",
+            $crate::declared_segments!("t.p->'at'"),
+            " || ",
+            $crate::declared_segments!("kq.kp"),
+            " as full_o, ",
+            $crate::declared_segments!("t.p->'at'"),
+            " || '{-1}'::text[] || ",
+            $crate::declared_segments!("kq.kp"),
+            " as full_a from jsonb_array_elements(",
             $crate::declared_array!($decl, "parent"),
             ") with ordinality as t(p, ord) \
-                cross join lateral (select ",
+             cross join lateral jsonb_array_elements(\
+               case when jsonb_typeof(t.p->'key') = 'array' then t.p->'key' \
+                    else '[]'::jsonb end) with ordinality as kq(kp, kord) \
+             where cardinality(",
             $crate::declared_segments!("t.p->'at'"),
-            " as segs) a \
-                cross join lateral (select ",
-            $crate::declared_segments!("kq.kp"),
-            " as ksegs, kq.kord from jsonb_array_elements(\
-                   case when jsonb_typeof(t.p->'key') = 'array' then t.p->'key' \
-                        else '[]'::jsonb end) with ordinality as kq(kp, kord)) k \
-                where cardinality(a.segs) > 0) pk \
-             where jsonb_typeof(pk.obj #> pk.ksegs) = 'string' \
-               and nullif(btrim(pk.obj #>> pk.ksegs), '') is not null \
-             order by pk.ord, pk.kord limit 1)"
+            ") > 0)"
+        )
+    };
+}
+
+/// The parent key the row `i` carries at one candidate's two whole paths,
+/// `$o` (where `at` leads to an object) and `$a` (where it leads to an
+/// array), each a SQL expression of type `text[]`
+/// ([`declared_parent_key_candidates!`] shaped): the non-blank string at
+/// either, trimmed, or `null`. At most one of the two can land, since an
+/// object answers no `-1` and an array no key name. A null path reads
+/// nothing, so an unused slot is a miss. `@slot <alias>, <c>` reads the
+/// columns `<alias>.<c>_o` and `<alias>.<c>_a`, after `<alias>.<c>_t`, the
+/// candidate's `at`, has led to an object or an array: one read of the
+/// payload for a record that names no parent there, as the fixed read it
+/// replaces made.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! parent_key_at {
+    ($o:literal, $a:literal) => {
+        concat!(
+            "(case when jsonb_typeof(coalesce(i.payload #> ",
+            $o,
+            ", i.payload #> ",
+            $a,
+            ")) = 'string' then nullif(btrim(coalesce(i.payload #>> ",
+            $o,
+            ", i.payload #>> ",
+            $a,
+            ")), '') end)"
+        )
+    };
+    (@slot $pk:literal, $c:literal) => {
+        concat!(
+            "(case when jsonb_typeof(i.payload #> ",
+            $pk, ".", $c, "_t",
+            ") in ('object', 'array') then (case when jsonb_typeof(coalesce(i.payload #> ",
+            $pk, ".", $c, "_o",
+            ", i.payload #> ",
+            $pk, ".", $c, "_a",
+            ")) = 'string' then nullif(btrim(coalesce(i.payload #>> ",
+            $pk, ".", $c, "_o",
+            ", i.payload #>> ",
+            $pk, ".", $c, "_a",
+            ")), '') end) end)"
         )
     };
 }
@@ -2966,7 +3026,7 @@ mod tests {
     /// A parent's key (#2684) is read inside the parent object the winning
     /// candidate leads to; a candidate whose object carries no key passes
     /// to the next, as Jira's `fields.parent` falls through to `epic`, and
-    /// an array's direct parent is its last object.
+    /// an array's direct parent is its last element.
     #[test]
     fn a_parents_key_is_read_inside_the_declared_parent() {
         let jira = [
@@ -3011,8 +3071,10 @@ mod tests {
             names: vec![PayloadPath::of(["title"])],
             key: vec![PayloadPath::of(["id"])],
         }];
-        let page = serde_json::json!({ "ancestors": [{ "id": "1" }, { "id": "2" }, 7] });
+        let page = serde_json::json!({ "ancestors": [{ "id": "1" }, { "id": "2" }] });
         assert_eq!(resolve_parent_key(&page, &chain), Some("2".to_owned()));
+        let odd = serde_json::json!({ "ancestors": [{ "id": "1" }, 7] });
+        assert_eq!(resolve_parent_key(&odd, &chain), None, "the direct parent is the last element");
 
         let keyless = [ParentPath { key: Vec::new(), ..jira[0].clone() }];
         assert_eq!(

@@ -305,13 +305,13 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
-                    key: Vec::new(),
+                    key: vec![PayloadPath::of(["key"])],
                 },
                 ParentPath {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
-                    key: Vec::new(),
+                    key: vec![PayloadPath::of(["key"])],
                 },
             ],
             ..KindPaths::default()
@@ -608,13 +608,13 @@ mod tests {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
-                    key: Vec::new(),
+                    key: vec![PayloadPath::of(["key"])],
                 },
                 ParentPath {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
-                    key: Vec::new(),
+                    key: vec![PayloadPath::of(["key"])],
                 },
             ]
         );
@@ -649,6 +649,12 @@ mod tests {
             resolve_parents(&sub_task, declared)[0].names,
             vec!["PAY-219".to_owned()]
         );
+        // The parent's key (#2684), what contexts and the reach walk join
+        // on: the same two places, the direct parent first.
+        use knobas_core::payload::resolve_parent_key;
+        assert_eq!(resolve_parent_key(&child, declared).as_deref(), Some("PAY-200"));
+        assert_eq!(resolve_parent_key(&classic, declared).as_deref(), Some("PAY-200"));
+        assert_eq!(resolve_parent_key(&sub_task, declared).as_deref(), Some("PAY-219"));
 
         let epic: serde_json::Value =
             serde_json::from_str(include_str!("../tests/golden/issue-epic.json")).unwrap();

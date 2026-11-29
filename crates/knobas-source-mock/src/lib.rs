@@ -1162,7 +1162,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: "ticket".to_owned(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["key"])],
-                key: Vec::new(),
+                key: vec![PayloadPath::of(["key"])],
             }],
             project_key: vec![PayloadPath::of(["fields", "project", "key"])],
             project_name: vec![PayloadPath::of(["fields", "project", "name"])],

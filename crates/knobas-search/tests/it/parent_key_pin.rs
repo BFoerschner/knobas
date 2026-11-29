@@ -1,16 +1,15 @@
-//! `recorded_parent_key!` held to the Jira descriptor's `ticket` parent
-//! candidates (#649), against a real PostgreSQL.
+//! The Jira descriptor's declared parent key held to its `ticket` parent
+//! candidates (#649, #2684), against a real PostgreSQL.
 //!
-//! Contexts read a ticket's parent through `knobas_core::recorded_parent_key!`,
-//! a `coalesce` written by hand: `fields.parent.key`, then the classic
-//! `epic.key` (#641). `under:` resolves the same relation through the
-//! descriptor's `ParentPath` candidates, in the order the deputy's ruling of
-//! 2026-10-12 on #598 set: the walk `sync.item_parent` stores (ADR-0019) is
-//! `declared_parent_names!` over those candidates, and `resolve_parents` is
-//! its Rust twin. Until this file only the macro's doc comment kept the two in
-//! step ("the order is what the two are held to"). This is the pin, in the
-//! shape of `knobas-core`'s `tests/it/payload_paths.rs`: the macro's arms are
-//! compared with the declaration, and the SQL is run.
+//! Contexts and the reach walk read a ticket's parent key where its kind
+//! declares it (`ParentPath::key`, #2684): `knobas_core::declared_parent_key!`
+//! in SQL, `resolve_parent_key` in Rust. Until #2684 the read was a
+//! `coalesce` written by hand, `fields.parent.key` then the classic
+//! `epic.key` (#641), and this file pinned its arms to the candidates
+//! `under:` resolves through. Now the Jira descriptor declares the key on
+//! those same candidates, so this pins what the hand-written read answered:
+//! the same two places, in the same order, each keyed by the name `under:`
+//! matches.
 //!
 //! It lives here, beside `item_parent.rs` and `under_jira.rs`, because it reads
 //! the Jira descriptor: `knobas-core` cannot depend on an adapter without a
@@ -19,7 +18,7 @@
 //!
 //! The two rules are not the same rule, by design, and the last test states
 //! where they part: `declared_parents!` takes the first candidate that is an
-//! object, `coalesce` the first that yields a key, so a keyless
+//! object, the key the first that carries a key, so a keyless
 //! `fields.parent: {}` stops `under:` and falls through to `epic` here.
 
 use knobas_core::payload::{Declarations, ParentPath, resolve_parents};
@@ -36,60 +35,19 @@ fn ticket_candidates() -> Vec<ParentPath> {
         .parent
 }
 
-/// One candidate as the path to the key `coalesce` would have to read: its
-/// `at`, then its first name -- the name a context matches on.
+/// One candidate as the whole path to its key: its `at`, then its first
+/// declared key.
 fn key_path(candidate: &ParentPath) -> Vec<String> {
-    let first_name = candidate
-        .names
+    let key = candidate
+        .key
         .first()
-        .unwrap_or_else(|| panic!("{candidate:?} declares no name"));
+        .unwrap_or_else(|| panic!("{candidate:?} declares no key"));
     candidate
         .at
         .segments()
         .iter()
-        .chain(first_name.segments())
+        .chain(key.segments())
         .cloned()
-        .collect()
-}
-
-/// The macro's `coalesce` arms, each as the path it reads.
-///
-/// A strict reading of the one form the macro is written in --
-/// `coalesce(i.payload->'a'->…->>'z', …)` -- that panics on anything else, so
-/// an arm rewritten in another spelling fails here loudly rather than parsing
-/// to a wrong path.
-fn macro_arms() -> Vec<Vec<String>> {
-    let sql = knobas_core::recorded_parent_key!();
-    let inner = sql
-        .strip_prefix("coalesce(")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .unwrap_or_else(|| panic!("not a coalesce: {sql}"));
-    inner
-        .split(", ")
-        .map(|arm| {
-            let mut rest = arm
-                .strip_prefix("i.payload")
-                .unwrap_or_else(|| panic!("an arm not over i.payload: {arm}"));
-            let mut path = Vec::new();
-            loop {
-                let (last, tail) = if let Some(tail) = rest.strip_prefix("->>'") {
-                    (true, tail)
-                } else if let Some(tail) = rest.strip_prefix("->'") {
-                    (false, tail)
-                } else {
-                    panic!("an arm not of the form ->'seg'…->>'key': {arm}");
-                };
-                let (segment, after) = tail
-                    .split_once('\'')
-                    .unwrap_or_else(|| panic!("an unterminated segment: {arm}"));
-                path.push(segment.to_owned());
-                rest = after;
-                if last {
-                    assert!(rest.is_empty(), "text after ->> in {arm}");
-                    return path;
-                }
-            }
-        })
         .collect()
 }
 
@@ -149,18 +107,21 @@ async fn ticket(pool: &PgPool, key: &str, payload: &serde_json::Value) -> String
     id
 }
 
-/// What `recorded_parent_key!` reads off one item, through the database.
+/// What `declared_parent_key!` reads off one item under the Jira
+/// descriptor's declarations, through the database.
 async fn recorded_in_sql(pool: &PgPool, entity_id: &str) -> Option<String> {
     const RECORDED: &str = concat!(
         "select ",
-        knobas_core::recorded_parent_key!(),
-        " from sync.live_item i where i.entity_id = $1"
+        knobas_core::declared_parent_key!("$1"),
+        " from sync.live_item i where i.entity_id = $2"
     );
+    let declarations = Declarations::empty().with(SOURCE, descriptor_template().payload_paths);
     sqlx::query_scalar(RECORDED)
+        .bind(declarations.as_param())
         .bind(entity_id)
         .fetch_one(pool)
         .await
-        .unwrap_or_else(|e| panic!("recorded_parent_key! must run on {entity_id}: {e}"))
+        .unwrap_or_else(|e| panic!("declared_parent_key! must run on {entity_id}: {e}"))
 }
 
 /// One column of a parent table expression over one item, under the Jira
@@ -175,16 +136,22 @@ async fn under_in_sql(pool: &PgPool, statement: &'static str, entity_id: &str) -
         .unwrap_or_else(|e| panic!("{statement} must run on {entity_id}: {e}"))
 }
 
-/// The arms are the descriptor's candidates, each one's `at` plus its first
-/// name, in the same order. A candidate gained, lost or moved on either side
-/// fails here.
+/// The key each candidate declares is the name `under:` matches it by, and
+/// the two candidates are the two places the hand-written read took, in its
+/// order: `fields.parent.key`, then `epic.key`.
 #[test]
-fn the_macros_arms_are_the_ticket_parent_candidates_in_declared_order() {
-    let declared: Vec<Vec<String>> = ticket_candidates().iter().map(key_path).collect();
+fn each_candidate_is_keyed_by_its_first_name_in_the_old_order() {
+    let candidates = ticket_candidates();
+    for candidate in &candidates {
+        assert_eq!(candidate.key.first(), candidate.names.first(), "{candidate:?}");
+    }
+    let declared: Vec<Vec<String>> = candidates.iter().map(key_path).collect();
     assert_eq!(
-        macro_arms(),
         declared,
-        "recorded_parent_key! must read the Jira ticket's parent candidates, in order"
+        vec![
+            vec!["fields".to_owned(), "parent".to_owned(), "key".to_owned()],
+            vec!["epic".to_owned(), "key".to_owned()],
+        ]
     );
 }
 
@@ -213,7 +180,7 @@ async fn the_first_candidate_carrying_a_key_wins_in_sql_and_for_under() {
         assert_eq!(
             recorded_in_sql(&pool, &id).await.as_deref(),
             Some(expected.as_str()),
-            "recorded_parent_key! on {payload}"
+            "declared_parent_key! on {payload}"
         );
         let under = resolve_parents(&payload, &candidates);
         assert_eq!(under.len(), 1, "{under:?}");
@@ -223,7 +190,7 @@ async fn the_first_candidate_carrying_a_key_wins_in_sql_and_for_under() {
 
 /// The documented divergence, stated by a test. A keyless `fields.parent: {}`
 /// is an object, so `under:` stops at it -- one parent that answers to no
-/// name, in Rust and in SQL -- and never reads `epic`. `coalesce` asks for a
+/// name, in Rust and in SQL -- and never reads `epic`. The key read asks for a
 /// key, finds none there, and takes `epic`'s. Jira sends no such record; if it
 /// ever did, a context would seed the child under its epic while `under:`
 /// would not find it there.

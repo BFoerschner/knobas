@@ -44,6 +44,112 @@ macro_rules! stored_declaration {
     };
 }
 
+/// Every configured source's stored `parent` key candidates (#2684), one row
+/// per source and kind that declares a parent key, as `(source_id, kind,
+/// c1_t, c2_t, c3_t, c1_o, c1_a, c2_o, c2_a, c3_o, c3_a, pairs)`: the database's stored
+/// declarations (`sync.parent_declaration`, ADR-0019), resolved once a
+/// statement for a statement that reads the parent key of a source's items
+/// in bulk ([`stored_parent_key!`]).
+///
+/// `pairs` is every candidate and key path in declaration order, each the
+/// two whole paths [`crate::declared_parent_key_candidates!`] gives it
+/// (`[full_o, full_a]`), and `c1` to `c3` are the first three as `text[]`,
+/// with `_t` the candidate's own `at`, null where there are fewer. A kind listed twice gives its first entry,
+/// as [`stored_declaration!`] does.
+#[macro_export]
+macro_rules! stored_parent_keys {
+    () => {
+        concat!(
+            "(select g.source_id, g.kind,
+                     array(select jsonb_array_elements_text(g.ats->0)) as c1_t,
+                     case when jsonb_array_length(g.pairs) > 1
+                          then array(select jsonb_array_elements_text(g.ats->1)) end as c2_t,
+                     case when jsonb_array_length(g.pairs) > 2
+                          then array(select jsonb_array_elements_text(g.ats->2)) end as c3_t,
+                     array(select jsonb_array_elements_text(g.pairs->0->0)) as c1_o,
+                     array(select jsonb_array_elements_text(g.pairs->0->1)) as c1_a,
+                     case when jsonb_array_length(g.pairs) > 1
+                          then array(select jsonb_array_elements_text(g.pairs->1->0)) end as c2_o,
+                     case when jsonb_array_length(g.pairs) > 1
+                          then array(select jsonb_array_elements_text(g.pairs->1->1)) end as c2_a,
+                     case when jsonb_array_length(g.pairs) > 2
+                          then array(select jsonb_array_elements_text(g.pairs->2->0)) end as c3_o,
+                     case when jsonb_array_length(g.pairs) > 2
+                          then array(select jsonb_array_elements_text(g.pairs->2->1)) end as c3_a,
+                     g.pairs
+                from (select c.source_id, c.kind,
+                             jsonb_agg(jsonb_build_array(to_jsonb(c.full_o), to_jsonb(c.full_a))
+                                       order by c.ord, c.kord) as pairs,
+                             jsonb_agg(to_jsonb(c.at_segs) order by c.ord, c.kord) as ats
+                        from (select d.source_id, d.kind, t.ord, kq.kord, ",
+            $crate::declared_segments!("t.p->'at'"),
+            " as at_segs, ",
+            $crate::declared_segments!("t.p->'at'"),
+            " || ",
+            $crate::declared_segments!("kq.kp"),
+            " as full_o, ",
+            $crate::declared_segments!("t.p->'at'"),
+            " || '{-1}'::text[] || ",
+            $crate::declared_segments!("kq.kp"),
+            " as full_a
+               from (select distinct on (sc.id, kp.p->>'kind') sc.id as source_id,
+                            kp.p->>'kind' as kind, kp.p
+                       from knobas.source_config sc
+                       join sync.parent_declaration pd on pd.adapter_kind = sc.kind
+                      cross join lateral jsonb_array_elements(
+                        case when jsonb_typeof(pd.payload_paths) = 'array'
+                             then pd.payload_paths else '[]'::jsonb end) with ordinality as kp(p, ord)
+                      where kp.p->>'kind' is not null
+                      order by sc.id, kp.p->>'kind', kp.ord) d
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(d.p->'parent') = 'array' then d.p->'parent'
+                     else '[]'::jsonb end) with ordinality as t(p, ord)
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(t.p->'key') = 'array' then t.p->'key'
+                     else '[]'::jsonb end) with ordinality as kq(kp, kord)
+              where cardinality(",
+            $crate::declared_segments!("t.p->'at'"),
+            ") > 0) c
+                       group by c.source_id, c.kind) g)"
+        )
+    };
+}
+
+/// The parent key of the row `i` under its source's and kind's row `$pk` of
+/// [`stored_parent_keys!`] (#2684): [`crate::declared_parent_key!`]'s rule,
+/// the first candidate whose parent carries a key, as one expression.
+///
+/// The first three candidates are spelled out, so an item costs a few path
+/// reads and no subquery, and the seeds can compare it as the fixed read
+/// they replace did; a kind declaring more reads the rest through `pairs`.
+/// Walking the declaration once an item cost the epic seed 300 ms where the
+/// fixed read took 15 ms on 40,000 tickets, and a join over the candidates
+/// 70 ms.
+#[macro_export]
+macro_rules! stored_parent_key {
+    ($pk:literal) => {
+        concat!(
+            "coalesce(",
+            $crate::parent_key_at!(@slot $pk, "c1"),
+            ", ",
+            $crate::parent_key_at!(@slot $pk, "c2"),
+            ", ",
+            $crate::parent_key_at!(@slot $pk, "c3"),
+            ", case when jsonb_array_length(",
+            $pk,
+            ".pairs) > 3 then (select ",
+            $crate::parent_key_at!("pkr.o", "pkr.a"),
+            " from (select array(select jsonb_array_elements_text(e.v->0)) as o,
+                           array(select jsonb_array_elements_text(e.v->1)) as a, e.n
+                      from jsonb_array_elements(",
+            $pk,
+            ".pairs) with ordinality as e(v, n) where e.n > 3) pkr where ",
+            $crate::parent_key_at!("pkr.o", "pkr.a"),
+            " is not null order by pkr.n limit 1) end)"
+        )
+    };
+}
+
 /// A row's declared string for `$field`, stored where it can be and walked
 /// where it cannot: the stored value of `i`'s `$field` whose `paths` are the
 /// candidates `$decl` gives `i`'s source and kind, and `$walk` -- the read
