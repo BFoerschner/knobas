@@ -300,3 +300,72 @@ fn the_adapters_listing_offers_an_external_source_s_rate_as_jira_s() {
         assert_eq!(field["default"], default, "{key}");
     }
 }
+
+/// **`in:` takes the alias an external adapter declares** (#2654): the
+/// fixture lists `fx`, so `in:fx` narrows a search to its sources, and an
+/// item of another source with the same word is left out. A word no adapter
+/// lists is an unknown token, as before.
+#[tokio::test]
+async fn in_takes_the_alias_the_fixture_declares() {
+    let pool = pool().await;
+    let uniq = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+    let id = format!("wasm-{uniq}");
+    let other = format!("gitea-{uniq}");
+    for (source, kind) in [(&id, "wasm-fixture"), (&other, "gitea")] {
+        sqlx::query(
+            "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+             values ($1, $2, $1, '', 'none')",
+        )
+        .bind(source)
+        .bind(kind)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let word = format!("bollard{uniq}");
+    let entity = format!("{other}:1");
+    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'repo', $2)")
+        .bind(&entity)
+        .bind(&word)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into sync.item
+           (entity_id, source_id, kind, title, body_text, item_updated_at, synced_at, payload)
+         values ($1, $2, 'repo', $3, $3, now(), now(), '{}'::jsonb)",
+    )
+    .bind(&entity)
+    .bind(&other)
+    .bind(&word)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let registry = Registry::with_external(vec![knobas_wasm_host::load_fixture()]);
+    let search = |raw: String| {
+        let (pool, registry) = (pool.clone(), registry.clone());
+        async move {
+            knobas_app::commands::search::search_inner(
+                &pool,
+                &registry,
+                knobas_search::SearchQuery {
+                    titles: false,
+                    raw,
+                    limit: 20,
+                    filters: knobas_search::SearchFilters::default(),
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(search(word.clone()).await.total, 1, "the word is the other source's");
+    let narrowed = search(format!("{word} in:fx")).await;
+    assert!(narrowed.interpreted.unknown_tokens.is_empty(), "{narrowed:?}");
+    assert!(narrowed.interpreted.filters.sources.contains(&id), "{narrowed:?}");
+    assert!(!narrowed.interpreted.filters.sources.contains(&other), "{narrowed:?}");
+    assert_eq!(narrowed.total, 0, "{narrowed:?}");
+    let unknown = search(format!("{word} in:fy")).await;
+    assert_eq!(unknown.interpreted.unknown_tokens.len(), 1, "{unknown:?}");
+}
