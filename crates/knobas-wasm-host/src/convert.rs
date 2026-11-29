@@ -24,8 +24,10 @@ pub(crate) fn instance(instance: &SourceInstance) -> wit::Instance {
     }
 }
 
-/// A component's error, variant for variant.
-pub(crate) fn error(error: wit::SourceError) -> SourceError {
+/// A component's error, variant for variant. Private: a call reaches it
+/// only through [`error_from`], so no new family can map a component's
+/// error without taking the secret out of its text.
+fn error(error: wit::SourceError) -> SourceError {
     match error {
         wit::SourceError::Unauthorized(status) => SourceError::Unauthorized { status },
         wit::SourceError::Unreachable(detail) => SourceError::Unreachable(detail),
