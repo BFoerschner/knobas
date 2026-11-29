@@ -175,8 +175,9 @@ async fn an_external_ticket_s_html_description_draws_as_markdown() {
     );
 }
 
-/// The board lists two DOCK tickets the source does not have, and the
-/// source syncs the harbours its config lists at `harbours`, the key the
+/// The board lists two DOCK tickets the source does not have and one BERTH
+/// ticket it has not got yet, and the source syncs the harbours its config
+/// lists at `harbours`, the key the
 /// board declares as naming its projects (#2686): DOCK is the board's
 /// *not synced* warning, and *Sync DOCK too* adds to `harbours`.
 #[tokio::test]
@@ -202,7 +203,11 @@ async fn an_external_board_s_unsynced_projects_are_read_through_its_declared_con
         .iter()
         .map(|u| (u.project.as_str(), u.count))
         .collect();
-    assert_eq!(unsynced, [("DOCK", 2)]);
+    assert_eq!(
+        unsynced,
+        [("DOCK", 2)],
+        "BERTH-9 is a harbour the source syncs, a sync still to come"
+    );
     assert_eq!(board.projects_key.as_deref(), Some("harbours"));
 }
 

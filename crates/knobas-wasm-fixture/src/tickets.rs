@@ -177,8 +177,9 @@ pub fn board_paths() -> KindPaths {
     }
 }
 
-/// The berth board: BERTH-1 and BERTH-2, which the source has, and DOCK-4
-/// and DOCK-5 of a harbour it does not sync.
+/// The berth board: BERTH-1 and BERTH-2, which the source has, BERTH-9 of
+/// the harbour it syncs but has not got yet, and DOCK-4 and DOCK-5 of a
+/// harbour it does not sync.
 pub fn board(source: &str) -> SyncItem {
     SyncItem {
         entity: EntityRef::new(source, "board-7"),
@@ -196,7 +197,7 @@ pub fn board(source: &str) -> SyncItem {
                 { "name": "To Do", "statuses": ["To Do"], "limit": null },
                 { "name": "Doing", "statuses": ["In Progress"], "limit": null },
             ],
-            "keys": ["BERTH-1", "DOCK-4", "BERTH-2", "DOCK-5"],
+            "keys": ["BERTH-1", "DOCK-4", "BERTH-2", "BERTH-9", "DOCK-5"],
         }),
         web_url: None,
         deleted: false,
