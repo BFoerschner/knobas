@@ -65,6 +65,13 @@
 //!   after the last, `of` the items this run hands (`"items"`), so a sync
 //!   from a cursor that hands nothing still reports `0 of 0`. The 1.0.0
 //!   build reports nothing.
+//! * **The sink notes** (1.8.0, #2653, [`family::sink_notes`]):
+//!   **`"walk_whole": "<kind>"`** has a sync handed a cursor walk that kind
+//!   whole again before what lies past the cursor, and say
+//!   `sink.walked-whole` once the walk has ended; with `"deleted"` that is
+//!   the survey the engine retires. **`"left_out": ["<why>", ...]`** has
+//!   it say each line after the walk, in order. The older builds read
+//!   neither and sync as they always did.
 //! * **`"fault": "swallow_sink"`** is a misbehaving adapter: it ignores what
 //!   `sink.item` answers and returns its cursor anyway, so the host's own
 //!   hold on a refused item is witnessed. Every refusal a sink answers,
@@ -295,6 +302,8 @@ pub struct Fixture {
     performs_undeclared: bool,
     /// The survey deleted at the source, which no read answers (#2101).
     deleted: Option<String>,
+    /// What a sync tells the sink beside its items (#2653).
+    sink_notes: family::sink_notes::Asks,
     /// Whether the descriptor declares `Capability::Refresh` (#2101).
     declares_refresh: bool,
     /// How the pages break the docs contract, if they do (#2444).
@@ -553,6 +562,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "descriptor_dwell_ms",
                 "performs_undeclared",
                 "deleted",
+                "walk_whole",
+                "left_out",
                 "declares_refresh",
                 "docs_breach",
                 "tickets",
@@ -889,6 +900,7 @@ impl Adapter for Fixture {
                 .get("deleted")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            sink_notes: family::sink_notes::Asks::read(config),
             tickets: config
                 .get("tickets")
                 .and_then(serde_json::Value::as_bool)
@@ -1261,8 +1273,9 @@ impl Adapter for Fixture {
         let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
         let corpus = self.corpus();
         let total = corpus.len();
-        let of = (total - from) as u64;
-        for (done, item) in (0u64..).zip(corpus.into_iter().skip(from)) {
+        let walk = self.sink_notes.walk(corpus, from);
+        let of = walk.len() as u64;
+        for (done, item) in (0u64..).zip(walk) {
             if let Some(url) = &self.sync_fetch {
                 let trace = fetch::get(url, &fetch::Options::default());
                 if trace.error.is_some() {
@@ -1295,6 +1308,14 @@ impl Adapter for Fixture {
             }
         }
         sink.walked(of, Some(of), "items");
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.sink_notes.tell(sink);
         Ok(total.to_string())
     }
 

@@ -24,6 +24,7 @@ mod reads;
 mod refresh;
 mod refusals;
 mod sdk_http;
+mod sink_notes;
 mod tickets;
 mod tips;
 mod tree_views;
