@@ -69,7 +69,7 @@ A `Source` method that reads nothing from the network crosses in one of three wa
 
 ### The deadline and the other limits
 
-- **The deadline counts the time the component itself runs.** A request in flight, a pacing wait and a wait on the sink do not count; its own code, its start and a timer it waits on do. An adapter that hangs or loops is still stopped, its run ends failed, and the health line says why.
+- **The deadline counts the time the component itself runs.** A request in flight, a pacing wait and a wait on the sink do not count; its own code, its start and a timer it waits on do. A request is left out only while the component waits on it: its own code counts while a request is in flight or a read of a body has found nothing yet, and such a read stops being left out at its stall timeout (#2694). An adapter that hangs or loops is still stopped, its run ends failed, and the health line says why.
 - **Each request keeps the per-request timeout of the built-ins' client.** The docs projection keeps its 5 s.
 - **The host paces a component's requests at the source's configured rate.** The descriptor gives the default, and the reader's setting overrides it, as for a built-in. The per-origin limiter and its lanes stay as they are.
 - **The memory cap stays as the manifest declares it.**
