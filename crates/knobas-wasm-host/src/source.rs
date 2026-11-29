@@ -1390,14 +1390,13 @@ impl Source for WasmSource {
         Standing::Live
     }
 
-    /// `bytes.file-bytes` where the component exports it (1.8.0, #2672):
-    /// the bytes it wrote into the host's sink, held to `cap` by the host,
-    /// and its standing as it says it; no bytes and no standing where it does
-    /// not.
+    /// The descriptor's `tree_shape` (1.8.0, #2675), interned once when the
+    /// source was built; `None` for a component that declares none.
     fn tree_shape(&self) -> Option<knobas_source::tree::TreeShape> {
         self.tree_shape.clone()
     }
 
+    /// `tree-views.tree-ask` (1.8.0, #2676), a drawing call with no host.
     fn tree_ask(
         &self,
         entity: &str,
@@ -1407,6 +1406,8 @@ impl Source for WasmSource {
         crate::family::code_reads::tree_ask(self, entity, section, payload)
     }
 
+    /// The branch the tree ask names for a section that names no commit
+    /// (#2678): no export of its own.
     fn tip_branch(
         &self,
         entity: &str,
@@ -1416,6 +1417,7 @@ impl Source for WasmSource {
         crate::family::code_reads::tip_branch(self, entity, section, payload)
     }
 
+    /// `views.view-at-tip` (1.8.0, #2678); `None` where it is not exported.
     async fn view_at_tip(
         &self,
         entity: &str,
@@ -1426,6 +1428,7 @@ impl Source for WasmSource {
         crate::family::code_reads::view_at_tip(self, entity, section, payload, tip).await
     }
 
+    /// `tree-views.tree-view` (1.8.0, #2676), a drawing call with no host.
     fn tree_view(
         &self,
         entity: &str,
@@ -1436,6 +1439,7 @@ impl Source for WasmSource {
         crate::family::code_reads::tree_view(self, entity, section, payload, tree)
     }
 
+    /// `trees.read-tree` (1.8.0, #2675), under the tree pass's request cap.
     async fn read_tree(
         &self,
         repository: &str,
@@ -1446,6 +1450,10 @@ impl Source for WasmSource {
         crate::family::code_reads::read_tree(self, repository, commit, held, cap).await
     }
 
+    /// `bytes.file-bytes` where the component exports it (1.8.0, #2672):
+    /// the bytes it wrote into the host's sink, held to `cap` by the host,
+    /// and its standing as it says it; no bytes and no standing where it does
+    /// not.
     async fn file_bytes_with_standing(
         &self,
         entity: &str,
