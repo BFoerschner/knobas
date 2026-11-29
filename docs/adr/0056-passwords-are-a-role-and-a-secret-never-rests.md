@@ -82,6 +82,15 @@ value** in `CONTEXT.md`, so the word *secret* names the surface and its mirrored
 words changed: every rule above holds for a protected value as it did for a secret, and the role id `passwords`, the
 kind ids `password_entry` and `password_folder`, and `Source::read_secret` stay as they are, so no migration follows.
 
+## Amended 2026-11-29 (spec #2638, #2668): who may fill the role
+
+*External (WASM) adapters may not fill it yet* no longer holds. [ADR-0065](0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *The two permissions* opens the role to an external adapter under the `passwords` permission:
+
+- **Who.** A built-in adapter, and an external adapter whose manifest asks for the `passwords` permission and whose reader granted it. Install refuses a component that claims the role, or carries `SourceDescriptor::passwords`, from a manifest that does not ask (`manifest::check_passwords_permission`). The install dialog shows the ask in plain words: the adapter reads passwords from the hosts it names, and knobas cannot check what it does with them. Such an adapter is not confined to one host.
+- **The host enforces a denial.** A source of an adapter that does not hold the permission fills nothing of the role: its claim and `passwords` are taken out of its descriptor, its entries and folders are dropped at the sync, and `read_secret` answers *not offered* with no call into the component.
+- **The rules above hold unchanged.** An external `read_secret` (the `passwords` export, `knobas:adapter@1.8.0`) is one call of the app's one caller, so a press is still at most one request; the host sends none of the call's requests a second time, not even a read the server hung up on. While the read runs, the host drops every log line the component writes, and every string of an answer that does not decode is redacted from the error. The value is then held, shown and copied as a built-in's is.
+- The direct writes and the code keys follow in the same spec (#2669): until then an external password source reveals and copies only.
+
 ## Consequences
 
 - The knobas-source SPI gains `passwords`, `Source::read_secret`, `Source::passwords_write`, `Sink::otp_key`,
