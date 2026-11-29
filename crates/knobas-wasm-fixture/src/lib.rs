@@ -1332,7 +1332,7 @@ impl Adapter for Fixture {
                     feature = "v1_7"
                 )))]
                 if let (Some(url), Some(key)) = (&self.long_poll, self.key(&entity)) {
-                    return long_poll::book_repair(url, key);
+                    return long_poll::book_a_repair(url, key);
                 }
                 Ok(WriteReceipt { remote_id: None })
             }

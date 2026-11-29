@@ -81,7 +81,10 @@ impl From<SourceError> for Fault {
 /// [`SourceError::Unauthorized`] for a refused login; the host's refusal as
 /// [`SourceError::Protocol`] without the `credential` permission; a refused
 /// write's message as [`SourceError::Protocol`].
-pub(crate) fn book_repair(url: &str, key: &str) -> Result<WriteReceipt, SourceError> {
+///
+/// Not named `book_repair`: an install test patches that action id in the
+/// component's bytes, where it must occur once, symbol names included.
+pub(crate) fn book_a_repair(url: &str, key: &str) -> Result<WriteReceipt, SourceError> {
     let event = serde_json::json!(["bookRepair", key]);
     if let Some(mut session) = Session::kept() {
         match emit(url, &mut session, &event) {
