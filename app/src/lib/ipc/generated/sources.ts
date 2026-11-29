@@ -949,7 +949,19 @@ attachments: Array<AttachmentPath>,
  * miss is no comments. Off the wire when empty, so a source that
  * declares none stores the declaration it stored before.
  */
-comments?: Array<CommentPath>, };
+comments?: Array<CommentPath>, 
+/**
+ * The accounts the record mentions **outside its declared thread**
+ * (#2683): in its title, a ticket's description, a page's body. Spelled
+ * as [`assignee`](Self::assignee) is, a list the adapter fills from its
+ * own spelling of a mention, as [`CommentPath::mentions`] is for an
+ * entry: knobas reads no name out of the text. The Inbox's *mentioned*
+ * rule reads it, and dates such a mention by the record's
+ * [`created`](Self::created) where that reads, else by the item's own
+ * date. Every candidate is read, as [`reviewers`](Self::reviewers) is.
+ * Off the wire when empty, for [`comments`](Self::comments)' reason.
+ */
+mentions?: Array<ListPath>, };
 
 /**
  * One entity kind that declares a state, and its offered words: declared

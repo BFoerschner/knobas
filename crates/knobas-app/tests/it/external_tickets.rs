@@ -126,7 +126,9 @@ async fn an_external_comment_that_pings_the_reader_reaches_the_inbox() {
     use knobas_core::inbox::{Category, Shelf};
 
     let (pool, registry, _store) = synced("tickets-mention").await;
-    let now = chrono::Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
+    let now = chrono::Utc
+        .with_ymd_and_hms(2026, 11, 25, 12, 0, 0)
+        .unwrap();
     let mentions = async |who: &str| -> Vec<(String, String)> {
         knobas_app::inbox::stream(&pool, &registry, &[who.to_owned()], now, Shelf::Stream)
             .await
@@ -146,11 +148,12 @@ async fn an_external_comment_that_pings_the_reader_reaches_the_inbox() {
     knobas_app::commands::search::declare(&pool, &registry)
         .await
         .unwrap();
-    let stored: i64 =
-        sqlx::query_scalar("select count(*) from sync.item_mention where entity_id like 'berths:%'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let stored: i64 = sqlx::query_scalar(
+        "select count(*) from sync.item_mention where entity_id like 'berths:%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(stored, 1, "the one ping, stored once the declaration is");
     assert_eq!(mentions("harbourmaster").await, pinged, "stored");
     assert!(mentions("pilot-ana").await.is_empty());

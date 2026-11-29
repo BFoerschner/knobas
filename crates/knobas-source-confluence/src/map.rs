@@ -674,7 +674,10 @@ mod tests {
         }]);
         let raw: RawContent = serde_json::from_value(raw.raw).unwrap();
         let item = to_sync_item("confluence", "http://x.example", &raw);
-        assert_eq!(item.payload["mentions"], json!(["ops.lead", "mara.lindqvist"]));
+        assert_eq!(
+            item.payload["mentions"],
+            json!(["ops.lead", "mara.lindqvist"])
+        );
 
         let quiet = to_sync_item("confluence", "http://x.example", &a_page());
         assert_eq!(quiet.payload["mentions"], json!([]));

@@ -182,7 +182,10 @@ fn sprint(value: &serde_json::Value) -> Option<serde_json::Value> {
 /// does not use.
 fn with_mentions(mut payload: serde_json::Value) -> serde_json::Value {
     let text_at = |payload: &serde_json::Value, key: &str| {
-        payload["fields"][key].as_str().unwrap_or_default().to_owned()
+        payload["fields"][key]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
     };
     let own = mentions_in(&format!(
         "{}\n{}",
@@ -665,8 +668,14 @@ mod tests {
             .unwrap()
         };
         raw.set_comments(vec![
-            comment("1", "[~mara.lindqvist] and [~jonas.becker], see [~mara.lindqvist]"),
-            comment("2", "mara.lindqvist wrote it; ask @jonas.becker or [~unclosed"),
+            comment(
+                "1",
+                "[~mara.lindqvist] and [~jonas.becker], see [~mara.lindqvist]",
+            ),
+            comment(
+                "2",
+                "mara.lindqvist wrote it; ask @jonas.becker or [~unclosed",
+            ),
         ]);
         raw.raw["fields"]["description"] = serde_json::json!("Owned by [~priya].");
         let item = to_sync_item("jira", "https://jira.tidewater.example", None, None, &raw);

@@ -93,8 +93,7 @@ pub(crate) fn mentions_in(text: &str) -> Vec<String> {
         let rest = &text[i + 1..];
         let end = rest.find(|c: char| !login_char(c)).unwrap_or(rest.len());
         let name = rest[..end].trim_end_matches(['.', '-']);
-        if name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && !names.iter().any(|n| n == name)
+        if name.starts_with(|c: char| c.is_ascii_alphanumeric()) && !names.iter().any(|n| n == name)
         {
             names.push(name.to_owned());
         }
@@ -105,12 +104,19 @@ pub(crate) fn mentions_in(text: &str) -> Vec<String> {
 /// The `knobas` object's thread and mentions (#2683) for a record whose
 /// title, body and discussion these are: what the descriptor declares at
 /// `knobas.comments` and `knobas.mentions`.
-fn discussion(title: &str, body: Option<&str>, comments: &[model::Comment]) -> [(&'static str, Value); 2] {
+fn discussion(
+    title: &str,
+    body: Option<&str>,
+    comments: &[model::Comment],
+) -> [(&'static str, Value); 2] {
     [
         ("comments", thread(comments)),
         (
             "mentions",
-            serde_json::json!(mentions_in(&format!("{title}\n{}", body.unwrap_or_default()))),
+            serde_json::json!(mentions_in(&format!(
+                "{title}\n{}",
+                body.unwrap_or_default()
+            ))),
         ),
     ]
 }

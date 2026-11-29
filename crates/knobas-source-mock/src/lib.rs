@@ -709,7 +709,8 @@ fn ticket_payload(t: &Ticket) -> serde_json::Value {
     // writes them beside the text: the dataset's spelling is `@name`.
     if let Some(entries) = payload["comments"].as_array_mut() {
         for entry in entries.iter_mut().filter(|e| e.is_object()) {
-            entry["mentions"] = serde_json::json!(mentions_in(entry["text"].as_str().unwrap_or("")));
+            entry["mentions"] =
+                serde_json::json!(mentions_in(entry["text"].as_str().unwrap_or("")));
         }
     }
     payload["mentions"] = serde_json::json!(mentions_in(&format!(

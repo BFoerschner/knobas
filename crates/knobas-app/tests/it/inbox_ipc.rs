@@ -154,23 +154,26 @@ fn descriptor(id: &str, kind: &str, write_ops: &[String]) -> SourceDescriptor {
         // assignments -- which is what
         // `a_source_that_declares_no_paths_produces_no_assignments_and_no_review_requests`
         // asserts in `knobas-core/tests/it/inbox.rs`.
-        payload_paths: vec![knobas_source::KindPaths {
-            kind: "pr".to_owned(),
-            reviewers: vec![knobas_source::ListPath {
-                at: knobas_source::PayloadPath::of(["requested_reviewers"]),
-                entry: knobas_source::PayloadPath::of(["login"]),
-            }],
-            ..knobas_source::KindPaths::default()
-        }, knobas_source::KindPaths {
-            // A page's mentions where Confluence keeps them (#2683): the
-            // accounts its body and comments name, beside the record.
-            kind: "page".to_owned(),
-            mentions: vec![knobas_source::ListPath {
-                at: knobas_source::PayloadPath::of(["mentions"]),
-                entry: knobas_source::PayloadPath::default(),
-            }],
-            ..knobas_source::KindPaths::default()
-        }],
+        payload_paths: vec![
+            knobas_source::KindPaths {
+                kind: "pr".to_owned(),
+                reviewers: vec![knobas_source::ListPath {
+                    at: knobas_source::PayloadPath::of(["requested_reviewers"]),
+                    entry: knobas_source::PayloadPath::of(["login"]),
+                }],
+                ..knobas_source::KindPaths::default()
+            },
+            knobas_source::KindPaths {
+                // A page's mentions where Confluence keeps them (#2683): the
+                // accounts its body and comments name, beside the record.
+                kind: "page".to_owned(),
+                mentions: vec![knobas_source::ListPath {
+                    at: knobas_source::PayloadPath::of(["mentions"]),
+                    entry: knobas_source::PayloadPath::default(),
+                }],
+                ..knobas_source::KindPaths::default()
+            },
+        ],
     }
 }
 

@@ -647,7 +647,11 @@ async fn a_mention_is_an_account_the_record_declares_and_not_a_name_in_its_text(
         updated: days_ago(1),
     };
     // A spelling neither Gitea's nor Jira's: the adapter said who it is.
-    let mine = item(pool, declared("PAY-1", "hey harbour master", serde_json::json!([ME]))).await;
+    let mine = item(
+        pool,
+        declared("PAY-1", "hey harbour master", serde_json::json!([ME])),
+    )
+    .await;
     let text = item(
         pool,
         declared(
@@ -657,7 +661,11 @@ async fn a_mention_is_an_account_the_record_declares_and_not_a_name_in_its_text(
         ),
     )
     .await;
-    let other = item(pool, declared("PAY-3", "@mara.lindqvist", serde_json::json!([THEM]))).await;
+    let other = item(
+        pool,
+        declared("PAY-3", "@mara.lindqvist", serde_json::json!([THEM])),
+    )
+    .await;
 
     let keys = keys(&stream(pool).await);
     assert!(keys.contains(&format!("mention:{mine}")), "{keys:?}");
@@ -2145,13 +2153,13 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
     )
     .await;
 
-    let stored: Vec<(String, String, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "select entity_id, mention, at from sync.item_mention order by 1, 2",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let named = |id: &String, who: &str, at: Option<DateTime<Utc>>| (id.clone(), who.to_owned(), at);
+    let stored: Vec<(String, String, Option<DateTime<Utc>>)> =
+        sqlx::query_as("select entity_id, mention, at from sync.item_mention order by 1, 2")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let named =
+        |id: &String, who: &str, at: Option<DateTime<Utc>>| (id.clone(), who.to_owned(), at);
     assert_eq!(
         stored,
         [
@@ -2174,30 +2182,39 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
     ];
     mine.sort();
     assert_eq!(mentions_of(pool, &me()).await, mine);
-    assert_eq!(mentions_of(pool, &[THEM.to_owned()]).await, [described.clone()]);
+    assert_eq!(
+        mentions_of(pool, &[THEM.to_owned()]).await,
+        std::slice::from_ref(&described)
+    );
     assert!(mentions_of(pool, &[]).await.is_empty());
 
     // A ticket rewritten moves its names with it.
-    sqlx::query("update sync.item set payload = jsonb_set(payload, '{mentions}', $2) where entity_id = $1")
-        .bind(&described)
-        .bind(serde_json::json!([THEM]))
-        .execute(pool)
-        .await
-        .unwrap();
-    let mut mine = vec![commented.clone(), twice.clone(), undated.clone(), walked.clone()];
+    sqlx::query(
+        "update sync.item set payload = jsonb_set(payload, '{mentions}', $2) where entity_id = $1",
+    )
+    .bind(&described)
+    .bind(serde_json::json!([THEM]))
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut mine = vec![
+        commented.clone(),
+        twice.clone(),
+        undated.clone(),
+        walked.clone(),
+    ];
     mine.sort();
     assert_eq!(mentions_of(pool, &me()).await, mine);
 
     // The harbour's declarations arrive: its tickets are stored and read
     // from the table, and answer as the walk did.
     declare(pool, "harbour", &[harbour_ticket()]).await;
-    let harbour_rows: i64 = sqlx::query_scalar(
-        "select count(*) from sync.item_mention where entity_id = $1",
-    )
-    .bind(&walked)
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let harbour_rows: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_mention where entity_id = $1")
+            .bind(&walked)
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert_eq!(harbour_rows, 1, "the harbour's remark, one name");
     assert_eq!(mentions_of(pool, &me()).await, mine);
 
@@ -2234,11 +2251,12 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
         .execute(pool)
         .await
         .unwrap();
-    let left: i64 = sqlx::query_scalar("select count(*) from sync.item_mention where entity_id = $1")
-        .bind(&twice)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_mention where entity_id = $1")
+            .bind(&twice)
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert_eq!(left, 0);
     let mut mine = vec![commented, undated, walked];
     mine.sort();
