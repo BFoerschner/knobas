@@ -5370,6 +5370,8 @@ mod tree_sections_tests {
     /// ids `opens` spells.
     struct Tree {
         opens: (&'static str, &'static str),
+        /// The file's id answers a listing instead of the file.
+        file_lists: bool,
     }
 
     fn view(block: Block) -> SourceView {
@@ -5442,6 +5444,9 @@ mod tree_sections_tests {
                     entry("README.md", EntryKind::File),
                 ]))),
                 Some(id) if id == format!("{dir}docs") => Some(view(listing(Vec::new()))),
+                Some(id) if id == format!("{file}README.md") && self.file_lists => {
+                    Some(view(listing(Vec::new())))
+                }
                 Some(id) if id == format!("{file}README.md") => Some(view(Block::File {
                     trail: Vec::new(),
                     path: "README.md".into(),
@@ -5490,6 +5495,7 @@ mod tree_sections_tests {
     async fn a_file_and_a_folder_open_by_the_declared_spellings() {
         let tree = Tree {
             opens: ("files:", "file:"),
+            file_lists: false,
         };
         assert_eq!(
             check_tree_sections(&tree, &declared(), &repo()).await,
@@ -5506,6 +5512,7 @@ mod tree_sections_tests {
     async fn a_spelling_the_source_does_not_open_fails_naming_it() {
         let file = Tree {
             opens: ("files:", "blob:"),
+            file_lists: false,
         };
         let error = check_tree_sections(&file, &declared(), &repo())
             .await
@@ -5513,10 +5520,19 @@ mod tree_sections_tests {
         assert!(error.contains("\"file:README.md\""), "{error}");
         let dir = Tree {
             opens: ("tree:", "file:"),
+            file_lists: false,
         };
         let error = check_tree_sections(&dir, &declared(), &repo())
             .await
             .unwrap_err();
         assert!(error.contains("\"files:docs\""), "{error}");
+        let listed = Tree {
+            opens: ("files:", "file:"),
+            file_lists: true,
+        };
+        let error = check_tree_sections(&listed, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("opens no file"), "{error}");
     }
 }
