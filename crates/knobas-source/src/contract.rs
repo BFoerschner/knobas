@@ -5356,3 +5356,167 @@ mod tree_shape_tests {
         assert!(error.contains("pull.state"), "{error}");
     }
 }
+
+#[cfg(test)]
+mod tree_sections_tests {
+    use super::check_tree_sections;
+    use crate::view::{
+        Block, Crumb, DeclaredTreeSections, EntryKind, SourceView, TreeEntry, TreeSections,
+        ViewSection,
+    };
+    use knobas_spi_types::entity::EntityRef;
+
+    /// A tree whose top holds `docs/` and `README.md`, each opening by the
+    /// ids `opens` spells.
+    struct Tree {
+        opens: (&'static str, &'static str),
+    }
+
+    fn view(block: Block) -> SourceView {
+        SourceView::new(vec![ViewSection {
+            id: "files".into(),
+            title: "Files".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![block],
+        }])
+    }
+
+    fn listing(entries: Vec<TreeEntry>) -> Block {
+        Block::Tree {
+            trail: vec![Crumb {
+                name: "repo".into(),
+                section: "files".into(),
+            }],
+            entries,
+            truncated: false,
+            url: None,
+            paths: None,
+            commit: None,
+            read_alone: None,
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::Source for Tree {
+        fn descriptor(&self) -> crate::SourceDescriptor {
+            unimplemented!("not read by the clause")
+        }
+        async fn test_connection(&self) -> Result<crate::ConnectionInfo, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn sync(
+            &self,
+            _cursor: Option<crate::Cursor>,
+            _sink: &mut (dyn crate::Sink + Send),
+        ) -> Result<crate::Cursor, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn write(
+            &self,
+            _op: crate::WriteOp,
+        ) -> Result<crate::WriteReceipt, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn reachable_transitions(
+            &self,
+            _entity: &str,
+        ) -> Result<Vec<String>, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn view(
+            &self,
+            _entity: &str,
+            section: Option<&str>,
+        ) -> Result<Option<SourceView>, crate::SourceError> {
+            let entry = |name: &str, kind| TreeEntry {
+                name: name.into(),
+                kind,
+                size: None,
+                section: Some(format!("opens:{name}")),
+            };
+            let (dir, file) = self.opens;
+            Ok(match section {
+                None => Some(view(listing(vec![
+                    entry("docs", EntryKind::Dir),
+                    entry("README.md", EntryKind::File),
+                ]))),
+                Some(id) if id == format!("{dir}docs") => Some(view(listing(Vec::new()))),
+                Some(id) if id == format!("{file}README.md") => Some(view(Block::File {
+                    trail: Vec::new(),
+                    path: "README.md".into(),
+                    text: "# hi".into(),
+                    language: None,
+                    size: 4,
+                    truncated: false,
+                    binary: false,
+                    url: None,
+                    sha: None,
+                    commit: None,
+                })),
+                Some(_) => None,
+            })
+        }
+        fn view_standing(&self, _: &str, _: Option<&str>) -> crate::view::Standing {
+            crate::view::Standing::Live
+        }
+    }
+
+    fn repo() -> Vec<crate::SyncItem> {
+        vec![crate::SyncItem {
+            entity: EntityRef::new("s", "r"),
+            kind: "repo".into(),
+            title: "r".into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload: serde_json::json!({}),
+            web_url: None,
+            deleted: false,
+        }]
+    }
+
+    fn declared() -> DeclaredTreeSections {
+        DeclaredTreeSections {
+            kinds: vec!["repo".into()],
+            sections: TreeSections {
+                dir: "files:".into(),
+                file: "file:".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_and_a_folder_open_by_the_declared_spellings() {
+        let tree = Tree {
+            opens: ("files:", "file:"),
+        };
+        assert_eq!(
+            check_tree_sections(&tree, &declared(), &repo()).await,
+            Ok(())
+        );
+        assert_eq!(
+            check_tree_sections(&tree, &declared(), &[]).await,
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spelling_the_source_does_not_open_fails_naming_it() {
+        let file = Tree {
+            opens: ("files:", "blob:"),
+        };
+        let error = check_tree_sections(&file, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("\"file:README.md\""), "{error}");
+        let dir = Tree {
+            opens: ("tree:", "file:"),
+        };
+        let error = check_tree_sections(&dir, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("\"files:docs\""), "{error}");
+    }
+}
