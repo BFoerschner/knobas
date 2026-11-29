@@ -100,15 +100,21 @@ pub(crate) async fn read_secret(
         .secret_read::<(wit::Instance, String), Answer>(index, |instance| (instance, ask))
         .await?;
     let mut text = answer.map_err(convert::error)?;
-    let decoded = serde_json::from_str::<SecretAnswer>(&text).map_err(|error| {
-        let words = returned(&text).redact_text(&error.to_string());
-        SourceError::protocol(format!(
-            "{} adapter: its secret read answered no secret answer: {words}",
-            source.adapter().kind()
-        ))
-    });
+    let decoded = decode(source.adapter().kind(), &text);
     text.zeroize();
     decoded
+}
+
+/// The answer `text` of adapter `kind`'s secret read, decoded; one that does
+/// not decode is an error naming the adapter, the decoder's words with every
+/// string of `text` redacted.
+fn decode(kind: &str, text: &str) -> Result<SecretAnswer, SourceError> {
+    serde_json::from_str::<SecretAnswer>(text).map_err(|error| {
+        let words = returned(text).redact_text(&error.to_string());
+        SourceError::protocol(format!(
+            "{kind} adapter: its secret read answered no secret answer: {words}"
+        ))
+    })
 }
 
 /// Every string in the answer `text`, as the needles of the call's
@@ -150,7 +156,8 @@ mod tests {
     use super::*;
 
     /// A malformed answer's strings are taken out of the decoder's words,
-    /// keys included: serde names an unknown variant by its key.
+    /// keys included: serde names an unknown variant by its key. A good
+    /// answer decodes as it was sent.
     #[test]
     fn every_string_of_a_malformed_answer_is_redacted() {
         let text = r#"{"hunter2-very-secret": {"why": "s3cret"}}"#;
@@ -158,9 +165,17 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("hunter2-very-secret"), "serde quotes it");
-        let words = returned(text).redact_text(&error);
+        let words = decode("vault", text).unwrap_err().to_string();
         assert!(!words.contains("hunter2"), "{words}");
-        assert!(words.contains("[redacted]"), "{words}");
+        assert!(
+            words.contains("vault adapter: its secret read answered no secret answer: ")
+                && words.contains("[redacted]"),
+            "{words}"
+        );
+        assert!(matches!(
+            decode("vault", r#"{"Value": "Tide-Gauge-7"}"#),
+            Ok(SecretAnswer::Value(v)) if v.expose() == "Tide-Gauge-7"
+        ));
         assert_eq!(
             returned("no json hunter2").redact_text("at no json hunter2!"),
             "at [redacted]!"
