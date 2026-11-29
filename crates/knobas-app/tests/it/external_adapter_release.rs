@@ -334,6 +334,7 @@ async fn a_newer_tag_shows_update_available_and_nothing_changes_until_the_reader
     let updated = installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -401,6 +402,7 @@ async fn an_update_whose_static_checks_fail_stays_on_the_old_version_with_the_re
     let Err(error) = installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -448,6 +450,7 @@ async fn an_update_whose_write_ops_break_the_rule_is_refused_naming_it() {
     let Err(error) = installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -599,6 +602,7 @@ async fn an_update_to_another_artifact_than_the_one_confirmed_is_refused() {
     let Err(error) = installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -648,6 +652,7 @@ async fn an_update_whose_hosts_widened_after_the_preview_is_refused() {
     let Err(error) = installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -995,9 +1000,10 @@ async fn a_public_github_repository_installs_its_latest_release() {
     let registry = Registry::default();
     let endpoints = Endpoints::default();
 
-    let installed = install::install_from(&pool, &registry, store.path(), &endpoints, &repo, None, &[])
-        .await
-        .unwrap_or_else(|error| panic!("{repo} must install: {error}"));
+    let installed =
+        install::install_from(&pool, &registry, store.path(), &endpoints, &repo, None, &[])
+            .await
+            .unwrap_or_else(|error| panic!("{repo} must install: {error}"));
     assert!(installed.tag.is_some(), "a release has a tag");
     assert!(install::artifact_path(store.path(), &installed.artifact_sha256).is_file());
     let list = installed::check_updates(&pool, &registry, &endpoints)
@@ -1025,6 +1031,7 @@ async fn an_update_that_cannot_reach_its_release_is_a_failed_check() {
     let Err(error) = installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -1310,6 +1317,7 @@ async fn an_update_asking_for_a_new_permission_shows_it_and_needs_a_fresh_confir
         let Err(error) = installed::update(
             &pool,
             &registry,
+            &knobas_app::sources::live::LiveSources::default(),
             store.path(),
             &forge.endpoints(),
             "wasm-fixture",
@@ -1332,6 +1340,7 @@ async fn an_update_asking_for_a_new_permission_shows_it_and_needs_a_fresh_confir
     installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -1507,6 +1516,7 @@ async fn an_update_keeps_earlier_choices_and_asks_only_about_what_is_new() {
     installed::update(
         &pool,
         &registry,
+        &knobas_app::sources::live::LiveSources::default(),
         store.path(),
         &forge.endpoints(),
         "wasm-fixture",
@@ -1579,6 +1589,57 @@ impl knobas_sync::scheduler::AdapterRegistry for Counting {
     }
 }
 
+/// A source `surveys` of the installed fixture, read as a page reads it:
+/// through the live reads, over a registry that counts its builds.
+struct LiveReads {
+    pool: PgPool,
+    counting: Arc<Counting>,
+    secrets: Arc<dyn knobas_secrets::SecretStore>,
+    live: knobas_app::sources::live::LiveSources,
+}
+
+impl LiveReads {
+    async fn of(pool: &PgPool, registry: &Registry) -> Self {
+        sqlx::query(
+            "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, config)
+             values ('surveys', 'wasm-fixture', 'Harbour surveys', '', 'none', '{\"fault\": \"none\"}')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        Self {
+            pool: pool.clone(),
+            counting: Arc::new(Counting {
+                inner: registry.clone(),
+                builds: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            secrets: Arc::new(knobas_secrets::MemoryStore::new()),
+            live: knobas_app::sources::live::LiveSources::default(),
+        }
+    }
+
+    async fn read(&self) {
+        let reads: Arc<dyn knobas_sync::scheduler::AdapterRegistry> = self.counting.clone();
+        knobas_app::sources::crud::view(
+            &self.pool,
+            &self.secrets,
+            &reads,
+            &self.live,
+            "surveys:survey-2",
+            None,
+        )
+        .await
+        .expect("the survey reads")
+        .expect("a survey has a view");
+    }
+
+    fn builds(&self) -> usize {
+        self.counting
+            .builds
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Switching an optional permission in Settings stores the choice and
 /// rebuilds the adapter's sources: the component holds the new choice on its
 /// next call, the live reads build their source again, and a restart loads
@@ -1600,35 +1661,25 @@ async fn switching_an_optional_permission_stores_it_and_rebuilds_the_sources() {
     )
     .await
     .unwrap();
-    sqlx::query(
-        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, config)
-         values ('surveys', 'wasm-fixture', 'Harbour surveys', '', 'none', '{\"fault\": \"none\"}')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let counting = Arc::new(Counting {
-        inner: registry.clone(),
-        builds: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let reads: Arc<dyn knobas_sync::scheduler::AdapterRegistry> = counting.clone();
-    let secrets: Arc<dyn knobas_secrets::SecretStore> =
-        Arc::new(knobas_secrets::MemoryStore::new());
-    let live = knobas_app::sources::live::LiveSources::default();
-    let read = || async {
-        knobas_app::sources::crud::view(&pool, &secrets, &reads, &live, "surveys:survey-2", None)
-            .await
-            .expect("the survey reads")
-            .expect("a survey has a view");
-    };
-    read().await;
-    read().await;
-    let builds = || counting.builds.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(builds(), 1, "the live reads keep the source they built");
+    let reads = LiveReads::of(&pool, &registry).await;
+    reads.read().await;
+    reads.read().await;
+    assert_eq!(
+        reads.builds(),
+        1,
+        "the live reads keep the source they built"
+    );
 
-    let status = installed::switch_permission(&pool, &registry, &live, "wasm-fixture", "passwords", false)
-        .await
-        .expect("an optional permission switches");
+    let status = installed::switch_permission(
+        &pool,
+        &registry,
+        &reads.live,
+        "wasm-fixture",
+        "passwords",
+        false,
+    )
+    .await
+    .expect("an optional permission switches");
     assert_eq!(
         status.permissions,
         [
@@ -1637,8 +1688,12 @@ async fn switching_an_optional_permission_stores_it_and_rebuilds_the_sources() {
         ]
     );
     assert_eq!(told(&registry).await, serde_json::json!(["credential"]));
-    read().await;
-    assert_eq!(builds(), 2, "the switch rebuilt the live reads' source");
+    reads.read().await;
+    assert_eq!(
+        reads.builds(),
+        2,
+        "the switch rebuilt the live reads' source"
+    );
 
     let restarted = Registry::default();
     install::load_installed(&pool, &restarted, store.path())
@@ -1646,9 +1701,16 @@ async fn switching_an_optional_permission_stores_it_and_rebuilds_the_sources() {
         .unwrap();
     assert_eq!(told(&restarted).await, serde_json::json!(["credential"]));
 
-    installed::switch_permission(&pool, &registry, &live, "wasm-fixture", "passwords", true)
-        .await
-        .unwrap();
+    installed::switch_permission(
+        &pool,
+        &registry,
+        &reads.live,
+        "wasm-fixture",
+        "passwords",
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         told(&registry).await,
         serde_json::json!(["credential", "passwords"])
@@ -1661,7 +1723,9 @@ async fn switching_an_optional_permission_stores_it_and_rebuilds_the_sources() {
 #[tokio::test]
 async fn a_required_or_unasked_permission_does_not_switch() {
     let forge = Forge::start().await;
-    forge.publish("v0.1.0", &fixture_bytes(), asks_credential).await;
+    forge
+        .publish("v0.1.0", &fixture_bytes(), asks_credential)
+        .await;
     let (pool, _connector) = scratch("permissions-no-switch").await;
     let store = tempfile::tempdir().unwrap();
     let registry = Registry::default();
@@ -1714,5 +1778,40 @@ async fn a_required_or_unasked_permission_does_not_switch() {
     assert_eq!(
         only(&pool, &registry).await.permissions,
         [held_line("credential", true, SIGN_IN, true)]
+    );
+}
+
+/// An update switches the live reads too: a page's next read builds its
+/// source again from the new release, not from the one it built before.
+#[tokio::test]
+async fn an_update_rebuilds_the_live_reads_source() {
+    let forge = Forge::start().await;
+    forge.publish("v0.1.0", &fixture_bytes(), |_| {}).await;
+    let (pool, _connector) = scratch("update-live").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_from(&pool, &registry, store.path(), &forge, &forge.repo_url()).await;
+    let reads = LiveReads::of(&pool, &registry).await;
+    reads.read().await;
+    assert_eq!(reads.builds(), 1);
+    forge.publish("v0.2.0", &newer_bytes(), |_| {}).await;
+
+    installed::update(
+        &pool,
+        &registry,
+        &reads.live,
+        store.path(),
+        &forge.endpoints(),
+        "wasm-fixture",
+        None,
+        &[],
+    )
+    .await
+    .expect("the newer release switches");
+    reads.read().await;
+    assert_eq!(
+        reads.builds(),
+        2,
+        "the update rebuilt the live reads' source"
     );
 }

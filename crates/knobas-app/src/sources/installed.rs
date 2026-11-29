@@ -413,7 +413,8 @@ pub async fn preview_update(
 
 /// Update the adapter of `kind` to its origin's latest release: every
 /// static check first, then the artifact stored, the row moved and the
-/// registry's adapter replaced. A refusal changes nothing installed, and is
+/// registry's adapter replaced, and its sources built again
+/// (`rebuild_sources`). A refusal changes nothing installed, and is
 /// recorded beside the update check. `confirmed` is the release's
 /// `confirm_sha256` the reader was shown ([`preview_update`]); a release it
 /// does not match is refused. `declined` are the optional permissions the
@@ -426,9 +427,13 @@ pub async fn preview_update(
 /// [`InstallError::KindChanged`] when the release is another adapter,
 /// [`InstallError::ReleaseChanged`] when it is not the confirmed one, or
 /// what could not be fetched or stored.
+// The command's whole state, then what the reader confirmed: a struct for
+// the first four would be one more name for `SourcesState`'s fields.
+#[allow(clippy::too_many_arguments)]
 pub async fn update(
     pool: &PgPool,
     registry: &Registry,
+    live: &super::live::LiveSources,
     store: &Path,
     endpoints: &Endpoints,
     kind: &str,
@@ -441,12 +446,8 @@ pub async fn update(
     install::held_to(&fetched, confirmed, &was_held)?;
     let install::Fetched { tag, checked } = fetched;
     let m = &checked.manifest;
-    let held = permission::held_after_update(
-        &installed.permissions,
-        &was_held,
-        &m.permissions,
-        declined,
-    )?;
+    let held =
+        permission::held_after_update(&installed.permissions, &was_held, &m.permissions, declined)?;
     install::store_artifact(store, &m.artifact.sha256, &checked.artifact)
         .await
         .map_err(InstallError::Store)?;
@@ -470,6 +471,7 @@ pub async fn update(
     .await?;
     // Cannot fail: the kind is installed, so no compiled-in row has it.
     registry.replace(checked.adapter.with_permissions(held))?;
+    rebuild_sources(pool, live, kind).await?;
     tracing::info!(%kind, ?tag, sha256 = %m.artifact.sha256, "external adapter updated");
     if installed.artifact_sha256 != m.artifact.sha256 {
         drop_unused_artifact(pool, store, &installed.artifact_sha256).await;
@@ -515,13 +517,26 @@ pub async fn switch_permission(
         // Cannot fail: the kind is loaded, so no compiled-in row has it.
         registry.replace(adapter.with_permissions(held))?;
     }
-    for source in sources_of(pool, kind).await? {
-        live.forget(&source.id);
-    }
+    rebuild_sources(pool, live, kind).await?;
     tracing::info!(%kind, permission = %id, on, "external adapter permission switched");
     status(pool, registry, row(pool, kind).await?)
         .await
         .map_err(Into::into)
+}
+
+/// Build every source of the adapter of `kind` again from the registry's
+/// adapter: the live reads drop the instance each holds, so a page's next
+/// read builds it from the adapter now loaded. The scheduler builds one per
+/// run, so its next run does anyway.
+async fn rebuild_sources(
+    pool: &PgPool,
+    live: &super::live::LiveSources,
+    kind: &str,
+) -> Result<(), sqlx::Error> {
+    for source in sources_of(pool, kind).await? {
+        live.forget(&source.id);
+    }
+    Ok(())
 }
 
 /// Remove the stored artifact of `sha256` once no install pins it.

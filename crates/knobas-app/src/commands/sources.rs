@@ -264,6 +264,7 @@ pub async fn update_adapter<R: tauri::Runtime>(
     crate::sources::installed::update(
         &state.pool,
         &installs.registry,
+        &state.live,
         &installs.store,
         &installs.endpoints,
         &kind,
