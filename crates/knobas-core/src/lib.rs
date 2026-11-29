@@ -43,7 +43,7 @@ pub use error::CoreError;
 // that crate's root), so they are re-exported here by name.
 pub use knobas_spi_types::{
     body_text_shown, declared_array, declared_candidates, declared_comments, declared_flag,
-    declared_integer, declared_list, declared_list_candidates, declared_names_as_parent,
+    declared_integer, declared_list, declared_list_candidates, declared_mentions, declared_names_as_parent,
     declared_parent_key, declared_parent_key_candidates, declared_parent_names,
     declared_parent_path, declared_parents, declared_project_path, declared_segments,
     declared_state, declared_state_candidates, declared_string, declared_ticket_paths,
