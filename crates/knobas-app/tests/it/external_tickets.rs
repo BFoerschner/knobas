@@ -7,7 +7,8 @@
 //!
 //! * the job's conversation (#2682), drawn from `remarks`;
 //! * an epic's context and the reach walk (#2684), seeded from the parent
-//!   key at `moored_under.ref`.
+//!   key at `moored_under.ref`;
+//! * the Inbox's mentions (#2683), read from each remark's `pinged` list.
 
 use knobas_app::conversation::thread;
 use knobas_app::sources::Registry;
@@ -110,4 +111,47 @@ async fn an_external_epic_s_children_join_its_context_and_its_reach() {
         .map(|r| r.entity_id)
         .collect();
     assert_eq!(reached, ["berths:BERTH-1"]);
+}
+
+/// **A comment that mentions the reader in neither `@name` nor `[~name]`
+/// reaches the Inbox, dated by that comment** (#2683). Ana's remark on
+/// BERTH-1 hands the order to the harbourmaster in words, and the fixture
+/// says whom it pinged. The reader `harbourmaster` has a mention of BERTH-1
+/// at the remark's stamp, whether the declaration is walked (bound, never
+/// stored) or read from the names the database stores once it is; the
+/// fixture's other people have none, and nor does `rigger-tom`.
+#[tokio::test]
+async fn an_external_comment_that_pings_the_reader_reaches_the_inbox() {
+    use chrono::TimeZone;
+    use knobas_core::inbox::{Category, Shelf};
+
+    let (pool, registry, _store) = synced("tickets-mention").await;
+    let now = chrono::Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
+    let mentions = async |who: &str| -> Vec<(String, String)> {
+        knobas_app::inbox::stream(&pool, &registry, &[who.to_owned()], now, Shelf::Stream)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.item.category == Category::Mention)
+            .map(|e| (e.item.key, e.item.occurred_at.to_rfc3339()))
+            .collect()
+    };
+    let pinged = vec![(
+        "mention:berths:BERTH-1".to_owned(),
+        "2026-11-20T08:00:00+00:00".to_owned(),
+    )];
+    assert_eq!(mentions("harbourmaster").await, pinged, "walked");
+    assert!(mentions("rigger-tom").await.is_empty());
+
+    knobas_app::commands::search::declare(&pool, &registry)
+        .await
+        .unwrap();
+    let stored: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_mention where entity_id like 'berths:%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 1, "the one ping, stored once the declaration is");
+    assert_eq!(mentions("harbourmaster").await, pinged, "stored");
+    assert!(mentions("pilot-ana").await.is_empty());
 }

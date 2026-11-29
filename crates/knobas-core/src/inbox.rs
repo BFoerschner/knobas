@@ -468,6 +468,21 @@ macro_rules! reviewers_not_stored {
 ///   never stored: a test's, an adapter not yet written down): the walk,
 ///   [`crate::declared_mentions!`] over that source's items of the kind.
 ///
+/// The walk is a materialized CTE of its own: written inline beside the
+/// stored half, its cost estimate drew the stream's join to
+/// `knobas.inbox_state` into a nested loop over it on tables never analyzed
+/// (`knobas-app`'s `tests/it/read_plans.rs`). It reads no item where no
+/// bound declaration is left unstored.
+///
+/// **One row per mention, not per item**: an item that names me twice, or
+/// under two of my names, is two rows, and [`shelved!`]'s `distinct on`
+/// keeps the newest, which is the item's date: the window and *done* are
+/// tested per row before it, so the newest row survives exactly when the
+/// newest mention does. Aggregated here, the halves were estimated at a
+/// row or two on tables never analyzed, and the stream's join to
+/// `knobas.inbox_state` became a nested loop over it (`knobas-app`'s
+/// `tests/it/read_plans.rs`).
+///
 /// No payload is opened for the first half, and no body for either: 0079's
 /// stored names were looked up and then matched again in every body that
 /// held them. [`MENTION_WALKED`] is the walk over every item, which
@@ -475,39 +490,45 @@ macro_rules! reviewers_not_stored {
 macro_rules! mention {
     () => {
         concat!(
-            r"select 'mention', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
-                     'you are mentioned here',
-                     i.at, i.web_url, null::text
-                from (select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
-                             max(coalesce(named.at, i.item_updated_at, i.synced_at)) as at
-                        from (select mt.entity_id, mt.paths, mt.at
-                                from sync.item_mention mt
-                               where mt.mention = any($1)
-                              offset 0) named
-                        join sync.item i on i.entity_id = named.entity_id
-                       where named.paths = sync.mention_paths($4::jsonb #> array[i.source_id, i.kind])
-                       group by i.entity_id, i.source_id, i.kind, i.title, i.web_url
-                      union all
-                      select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
-                             max(coalesce(",
+            r"(with walked as materialized (
+               select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
+                      coalesce(",
             stamp_of!("m.created"),
-            r", i.item_updated_at, i.synced_at)) as at
-                        from sync.item i
-                       cross join lateral ",
+            r", i.item_updated_at, i.synced_at) as at
+                 from sync.item i
+                cross join lateral ",
             $crate::declared_mentions!("$4"),
             r" m
-                       where (i.source_id, i.kind) in (",
+                where i.source_id = any (array(select n.s from (",
             mentions_not_stored!(),
-            r")
-                         and m.mention = any($1)
-                       group by i.entity_id, i.source_id, i.kind, i.title, i.web_url
-                      offset 0) i
-               where ",
+            r") n(s, k)))
+                  and (i.source_id || chr(1) || i.kind) = any (array(
+                        select n.s || chr(1) || n.k from (",
+            mentions_not_stored!(),
+            r") n(s, k)))
+                  and m.mention = any($1)
+             )
+             select 'mention', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
+                    'you are mentioned here',
+                    i.at, i.web_url, null::text
+               from (select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
+                            coalesce(named.at, i.item_updated_at, i.synced_at) as at
+                       from (select mt.entity_id, mt.paths, mt.at
+                               from sync.item_mention mt
+                              where mt.mention = any($1)
+                             offset 0) named
+                       join sync.item i on i.entity_id = named.entity_id
+                      where named.paths = sync.mention_paths($4::jsonb #> array[i.source_id, i.kind])
+                     union all
+                     select w.entity_id, w.source_id, w.kind, w.title, w.web_url, w.at
+                       from walked w
+                     offset 0) i
+              where ",
             live_once!("i"),
             r"
-                 and i.at >= $2 - make_interval(days => ",
+                and i.at >= $2 - make_interval(days => ",
             window_days!(),
-            r")"
+            r"))"
         )
     };
 }
@@ -518,7 +539,10 @@ macro_rules! mention {
 /// payloads. The test is the one `sync.resolve_item_mentions` (migration
 /// `0108`) writes by: it stores under every stored declaration that
 /// declares a mention (`sync.declares_mentions`), keyed by
-/// `sync.mention_paths`.
+/// `sync.mention_paths`. The stored declarations are read once, as an
+/// array no row of the bound ones is correlated with, and [`mention!`]
+/// reads the pairs as two arrays too, so the walk is one pass over those
+/// sources' items, and none where there is no such pair.
 macro_rules! mentions_not_stored {
     () => {
         "select s.key, k.key
@@ -527,14 +551,13 @@ macro_rules! mentions_not_stored {
           cross join lateral jsonb_each(case when jsonb_typeof(s.kinds) = 'object'
                                              then s.kinds else '{}'::jsonb end) as k(key, p)
           where sync.declares_mentions(k.p)
-            and sync.mention_paths(k.p) <> all (array(
-                  select sync.mention_paths(kp.p)
+            and jsonb_build_array(k.key, sync.mention_paths(k.p)) <> all (array(
+                  select jsonb_build_array(kp.p->>'kind', sync.mention_paths(kp.p))
                     from sync.parent_declaration spd
                    cross join lateral jsonb_array_elements(
                            case when jsonb_typeof(spd.payload_paths) = 'array'
                                 then spd.payload_paths else '[]'::jsonb end) as kp(p)
-                   where kp.p->>'kind' = k.key
-                     and sync.declares_mentions(kp.p)))"
+                   where sync.declares_mentions(kp.p)))"
     };
 }
 
