@@ -209,16 +209,19 @@ async fn older_components_load_and_draw_nothing_from_the_mirror() {
     }
 }
 
-/// A template whose `mirror_listings` break their rules is refused at load,
-/// naming the key: here a listing of a blank section.
+/// A template whose `mirror_listings` break their rules still loads (#2658:
+/// a rule a release tightens must not strand an installed adapter), and the
+/// mirror listings rule names it, which install refuses and Settings lists:
+/// here a listing of a blank section.
 #[test]
-fn a_template_whose_listings_break_their_rules_is_refused_at_load() {
+fn a_template_whose_listings_break_their_rules_loads_and_breaks_the_rule() {
     let blank = knobas_wasm_host::patched_fixture("branches", "        ");
-    match WasmAdapter::from_bytes(&blank) {
-        Err(knobas_wasm_host::LoadError::Descriptor(why)) => {
-            assert!(why.starts_with("mirror_listings: "), "{why}");
-            assert!(why.contains("blank section"), "{why}");
-        }
-        other => panic!("refused at load, not {:?}", other.map(|_| ())),
-    }
+    let adapter = WasmAdapter::from_bytes(&blank).expect("it loads");
+    let broken = knobas_wasm_host::manifest::broken_rules(&adapter.template());
+    assert_eq!(
+        broken.iter().map(|b| b.rule).collect::<Vec<_>>(),
+        [knobas_wasm_host::manifest::Rule::MirrorListings],
+        "{broken:?}"
+    );
+    assert!(broken[0].reason.contains("blank section"), "{broken:?}");
 }

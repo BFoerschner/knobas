@@ -269,6 +269,20 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             // them (#2308): wiki markup, which the shell converts to draw.
             description: vec![PayloadPath::of(["fields", "description"])],
             markup: knobas_source::Markup::JiraWiki,
+            // The thread (#2682), as `BASE_FIELDS`' `comment` serves it and
+            // the sync's completion fills it beyond what `/search` inlines:
+            // the author by login, else key, named by display name.
+            comments: vec![knobas_source::CommentPath {
+                at: PayloadPath::of(["fields", "comment", "comments"]),
+                author: vec![
+                    PayloadPath::of(["author", "name"]),
+                    PayloadPath::of(["author", "key"]),
+                ],
+                author_name: vec![PayloadPath::of(["author", "displayName"])],
+                created: vec![PayloadPath::of(["created"])],
+                body: vec![PayloadPath::of(["body"])],
+                mentions: Vec::new(),
+            }],
             labels: vec![ListPath {
                 at: PayloadPath::of(["fields", "labels"]),
                 entry: PayloadPath::default(),
@@ -308,11 +322,13 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
                 ParentPath {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
             ],
             ..KindPaths::default()
@@ -609,11 +625,13 @@ mod tests {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
                 ParentPath {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
             ]
         );
@@ -647,6 +665,21 @@ mod tests {
         assert_eq!(
             resolve_parents(&sub_task, declared)[0].names,
             vec!["PAY-219".to_owned()]
+        );
+        // The parent's key (#2684), what contexts and the reach walk join
+        // on: the same two places, the direct parent first.
+        use knobas_core::payload::resolve_parent_key;
+        assert_eq!(
+            resolve_parent_key(&child, declared).as_deref(),
+            Some("PAY-200")
+        );
+        assert_eq!(
+            resolve_parent_key(&classic, declared).as_deref(),
+            Some("PAY-200")
+        );
+        assert_eq!(
+            resolve_parent_key(&sub_task, declared).as_deref(),
+            Some("PAY-219")
         );
 
         let epic: serde_json::Value =

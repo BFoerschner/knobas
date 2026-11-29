@@ -744,6 +744,7 @@ mod tests {
             kind: parent_kind.to_owned(),
             at: PayloadPath::of(["repository"]),
             names: vec![PayloadPath::of(["full_name"])],
+            key: Vec::new(),
         }];
         let paths = |kind: &str| KindPaths {
             kind: kind.to_owned(),
@@ -1047,6 +1048,7 @@ mod tests {
                 kind: "ticket".into(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["key"])],
+                key: Vec::new(),
             }],
             project_key: at("project"),
             ..KindPaths::default()
@@ -1104,6 +1106,7 @@ mod tests {
                     kind: "ticket".into(),
                     at: PayloadPath::of(["parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 }],
                 project_key: at("project"),
                 ..KindPaths::default()

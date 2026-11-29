@@ -53,6 +53,7 @@ This spec defines two. The kept memory and follow-up calls need none.
 - **The store is shared by concurrent calls** of the same source.
 - **It is bounded by a size the manifest declares with its other limits.** A write past the bound is refused to the component.
 - **It is dropped when the source is rebuilt** (its config, its credential or a permission changed) **or the process ends**, and never written to disk or to a backup.
+- **A secret call keeps it** (amended 2026-11-29, early review of spec #2638). `read-secret` and `passwords-write` run with the log silenced, each request sent once and follow-up notes dropped, but with the kept memory writable: a password manager's session lives there, so a read need not sign in again each time. The guide tells an author never to keep a protected value there (`docs/adapters/memory.md`, *Do not keep*); the host does not police it, as it cannot tell a session from a password.
 
 ### Follow-up calls
 

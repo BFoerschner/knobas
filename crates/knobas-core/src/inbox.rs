@@ -554,10 +554,8 @@ macro_rules! mention {
 /// comment naming somebody else -- raised "you are mentioned here" afresh,
 /// past *done* and inside the window, and opening it showed nothing new.
 ///
-/// Where the record carries a thread, in either spelling the conversation
-/// reads (`knobas_app::conversation`'s `COMMENTS`: Jira's
-/// `fields.comment.comments[]` with `body` and `created`, the mock adapter's
-/// `comments[]` with `text` and `when`):
+/// Where the record carries the thread its kind declares (#2682, the
+/// conversation's read: `KindPaths::comments`, bound at `$4`):
 ///
 /// 1. the newest dated comment that names me, by the rule's own per-name
 ///    expression;
@@ -568,32 +566,33 @@ macro_rules! mention {
 ///    rather than raised on every move of the ticket;
 /// 3. else the item's own date, as before.
 ///
-/// An item with no thread in the payload (Gitea, whose comments are folded
-/// into `body_text` only; Confluence, whose comment walk re-emits the page)
-/// keeps the item's date: nothing finer is on the record. A stamp that is not
-/// a timestamp is no stamp (`pg_input_is_valid`), so one bad record cannot
-/// fail the stream.
+/// An item with no declared thread in the payload (Gitea, whose comments are
+/// folded into `body_text` only; Confluence, whose comment walk re-emits the
+/// page) keeps the item's date: nothing finer is on the record. A stamp that
+/// is not a timestamp is no stamp (`pg_input_is_valid`), so one bad record
+/// cannot fail the stream.
 macro_rules! mentioned_at {
     () => {
         concat!(
-            r"(select case when t.comments is null
+            r"(select case when not ",
+            $crate::declares_a_thread!("$4"),
+            r"
                           then coalesce(i.item_updated_at, i.synced_at)
                           else coalesce(
-                            (select max(coalesce(", stamp_of!("e.entry->>'created'"), ", ", stamp_of!("e.entry->>'when'"), r"))
-                               from jsonb_array_elements(t.comments) as e(entry)
-                              where coalesce(e.entry->>'body', e.entry->>'text') ~ any (array(select ",
+                            (select max(",
+            stamp_of!("e.created"),
+            r")
+                               from ",
+            $crate::declared_comments!("$4"),
+            r" e
+                              where e.body ~ any (array(select ",
             mention_of!("u"),
             r" from unnest($1::text[]) as u))),
                             ",
             stamp_of!($crate::declared_string!("$4", "created")),
             r",
                             coalesce(i.item_updated_at, i.synced_at))
-                     end as at
-                from (select coalesce(
-                        case when jsonb_typeof(i.payload #> '{fields,comment,comments}') = 'array'
-                             then i.payload #> '{fields,comment,comments}' end,
-                        case when jsonb_typeof(i.payload -> 'comments') = 'array'
-                             then i.payload -> 'comments' end) as comments) t)"
+                     end as at)"
         )
     };
 }
