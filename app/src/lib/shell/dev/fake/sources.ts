@@ -492,9 +492,15 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
   // Its one write is its source action, *Book repair…* (#1407).
   write_ops: ["source_action"],
   entity_kinds: [{ id: "survey", label: "Survey", plural: "Surveys", monogram: "SV", full_sync_exhaustive: true }],
+  // The rate's two fields are the host's (#2655): it offers them for a
+  // component that declares neither, as a built-in's form has them.
   config_schema: {
     type: "object",
-    properties: { fault: { type: "string", enum: ["none", "unauthorized", "unreachable", "swallow_sink"] } },
+    properties: {
+      fault: { type: "string", enum: ["none", "unauthorized", "unreachable", "swallow_sink"] },
+      rate_per_sec: { type: "integer", minimum: 1, default: 5, title: "Requests per second", description: "How fast knobas sends this source's requests to its server." },
+      rate_burst: { type: "integer", minimum: 1, default: 10, title: "Request burst", description: "How fast knobas sends this source's requests to its server." },
+    },
     additionalProperties: false,
   },
 });
