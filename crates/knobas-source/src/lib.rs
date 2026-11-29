@@ -2478,7 +2478,9 @@ pub trait Source: Send + Sync {
     /// the fixed vocabulary in [`view`], read live when a detail opens and
     /// never stored in the database. What
     /// [`view_standing`](Source::view_standing) says is fixed the app keeps in
-    /// memory (ADR-0032).
+    /// memory (ADR-0032). A caller that keeps the answer asks
+    /// [`view_with_standing`](Source::view_with_standing) instead, which an
+    /// external adapter's standing comes with.
     ///
     /// `entity` is an [`EntityRef`] in string form, the address
     /// [`reachable_transitions`](Source::reachable_transitions) takes.
@@ -2516,10 +2518,30 @@ pub trait Source: Send + Sync {
     /// only where the pair names something that cannot change -- a file at a
     /// full commit sha -- and the answer carries nothing that can: no
     /// toolbar a credential narrows, no status that moves. Pure: it reads
-    /// nothing from the source.
+    /// nothing from the source. An adapter that says the standing with the
+    /// answer instead ([`view_with_standing`](Source::view_with_standing))
+    /// leaves it at the default.
     fn view_standing(&self, entity: &str, section: Option<&str>) -> view::Standing {
         let _ = (entity, section);
         view::Standing::Live
+    }
+    /// [`view`](Source::view)'s answer, and what it stands at where the
+    /// source says so with the answer (#2674, ADR-0065 *How a pure answer
+    /// crosses*): what the app's kept-read layer asks, and keeps the
+    /// standing beside the answer. `None` leaves it to
+    /// [`view_standing`](Source::view_standing).
+    ///
+    /// The default is `view`'s answer with no standing, which is how every
+    /// built-in adapter answers. An external adapter, which cannot be asked
+    /// before the read, overrides it.
+    async fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<view::WithStanding<Option<view::SourceView>>, SourceError> {
+        Ok(view::WithStanding::unsaid(
+            self.view(entity, section).await?,
+        ))
     }
     /// The view of `entity` at `section` as far as the mirror's own record of
     /// it can draw it, reading nothing (ADR-0042, the second smoothness pass
@@ -2714,7 +2736,9 @@ pub trait Source: Send + Sync {
     /// [`SourceError::Protocol`].
     ///
     /// `Ok(None)` is **this adapter reads no file bytes**, and is the
-    /// default.
+    /// default. A caller that keeps the answer asks
+    /// [`file_bytes_with_standing`](Source::file_bytes_with_standing)
+    /// instead, which an external adapter's standing comes with.
     async fn file_bytes(
         &self,
         entity: &str,
@@ -2729,10 +2753,33 @@ pub trait Source: Send + Sync {
     /// arguments stands at, as [`view_standing`](Source::view_standing) says
     /// it of a view (ADR-0032, #2256): [`Standing::Fixed`](view::Standing::Fixed)
     /// only where `commit` names a commit no push can change. The default is
-    /// [`Standing::Live`](view::Standing::Live). Pure: it reads nothing.
+    /// [`Standing::Live`](view::Standing::Live). Pure: it reads nothing. An
+    /// adapter that says the standing with the answer instead
+    /// ([`file_bytes_with_standing`](Source::file_bytes_with_standing))
+    /// leaves it at the default.
     fn bytes_standing(&self, entity: &str, path: &str, commit: Option<&str>) -> view::Standing {
         let _ = (entity, path, commit);
         view::Standing::Live
+    }
+    /// [`file_bytes`](Source::file_bytes)' answer, and what it stands at
+    /// where the source says so with the answer (#2672, ADR-0065 *How a pure
+    /// answer crosses*): what the app's kept-read layer asks, keeping the
+    /// bytes where the standing is [`Standing::Fixed`](view::Standing::Fixed).
+    /// `None` leaves it to [`bytes_standing`](Source::bytes_standing).
+    ///
+    /// The default is `file_bytes`' answer with no standing, which is how
+    /// every built-in adapter answers. An external adapter, which cannot be
+    /// asked before the read, overrides it.
+    async fn file_bytes_with_standing(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        cap: u64,
+    ) -> Result<view::WithStanding<Option<view::FileBytes>>, SourceError> {
+        Ok(view::WithStanding::unsaid(
+            self.file_bytes(entity, path, commit, cap).await?,
+        ))
     }
     /// A pipeline's settings, read live (ADR-0022, issue #851): the
     /// repositories it builds, its triggers and its parameters, scrubbed of

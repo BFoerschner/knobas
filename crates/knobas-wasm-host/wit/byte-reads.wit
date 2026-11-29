@@ -10,12 +10,49 @@ package knobas:adapter@1.8.0;
 ///
 /// What a component of this family calls, which `world hosted` includes, so
 /// the host binds it statically; a component that does not call it never
-/// imports it. Empty until a function joins.
+/// imports it.
 world byte-reads-imports {
+    import byte-sink;
+}
+
+/// Where a byte read's bytes go (#2672), owned by the host, as
+/// `download-sink` is for a download: the component writes each chunk as it
+/// reads, so it never holds the file whole, and the host holds the cap. A
+/// byte read of this family writes here and nowhere else; bytes never cross
+/// as JSON.
+interface byte-sink {
+    use types.{source-error};
+
+    /// The next bytes of the answer, in order. A write that takes what the
+    /// read has written past the call's cap is refused with `sink`, and so
+    /// is every later one: the host keeps none of it and answers the read
+    /// as too large, with how much was offered as its size, whatever the
+    /// component then answers. Called outside a byte read, it is refused.
+    write: func(bytes: list<u8>) -> result<_, source-error>;
+}
+
+/// The byte reads a component answers (#2672). Each writes the bytes into
+/// `byte-sink` and answers JSON:
+/// `{"answer": "read" | {"too_large": {"size": N}} | null, "standing": "live" | "fixed" | "moving"}`.
+/// `"read"` is: what it wrote is the whole answer. `too_large` is a file
+/// longer than the cap, its size as the source says it, with nothing
+/// written. `null` is "this adapter reads none", as the trait's default.
+/// `standing` is optional; one that is left out is `live`
+/// (ADR-0065 *How a pure answer crosses*).
+interface bytes {
+    use types.{json, instance, source-error};
+
+    /// `knobas_source::Source::file_bytes`: the bytes of the file at `path`
+    /// in `entity`'s tree, read at `commit` (a file block's, handed back) or,
+    /// with none, at the entity's own reference, at most `cap` of them. A
+    /// read at a full commit sha may say `fixed`; one at a branch never. A
+    /// path that is no file is a `protocol` error.
+    file-bytes: func(instance: instance, entity: string, path: string, commit: option<string>, cap: u64) -> result<json, source-error>;
 }
 
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
-/// 1.0 to 1.7 still loads. Empty until a function joins.
+/// 1.0 to 1.7 still loads.
 world byte-reads-exports {
+    export bytes;
 }

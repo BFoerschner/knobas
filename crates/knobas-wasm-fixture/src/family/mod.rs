@@ -3,8 +3,8 @@
 
 use knobas_adapter_sdk::SourceDescriptor;
 
-mod byte_reads;
-mod code_reads;
+pub(crate) mod byte_reads;
+pub(crate) mod code_reads;
 pub(crate) mod credentials;
 pub(crate) mod follow_up;
 pub(crate) mod memory;
