@@ -64,7 +64,7 @@ The SDK's version is the interface version it binds, and you choose it by the kn
 | 1.5.0 | `docs`, the projection and the docs writes |
 | 1.6.0 | `tickets`, a ticket's fields and a field's choices, for the `edit_ticket` write |
 | 1.7.0 | the descriptor's `web_sign_in` and `web_links`, read by the host |
-| 1.8.0 | `refusals`, the writes a login cannot make, with whether knobas may keep the answer, and why a write is not declared; the manifest's `permissions` and the `permissions` import; `bytes.file-bytes` through the `byte-sink` import; `views.view-with-standing`; the `credential` import and the descriptor's `credential_spelling` and `undeclared_reasons`; the descriptor's `tree_shape` and `trees.read-tree` with the `held-trees` import; the descriptor's `tree_sections` and `tree-views`; `views.view-at-tip`; more of spec #2638 to come |
+| 1.8.0 | `refusals`, the writes a login cannot make, with whether knobas may keep the answer, and why a write is not declared; the manifest's `permissions` and the `permissions` import; `bytes.file-bytes` through the `byte-sink` import; `views.view-with-standing`; the `credential` import and the descriptor's `credential_spelling` and `undeclared_reasons`; the descriptor's `tree_shape` and `trees.read-tree` with the `held-trees` import; the descriptor's `tree_sections` and `tree-views`; `views.view-at-tip`; `trees.read-blob` and `trees.read-archive` through the `byte-sink` import; more of spec #2638 to come |
 
 ## Where a release lives
 

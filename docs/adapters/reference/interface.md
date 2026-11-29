@@ -88,6 +88,7 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `tree-views.tree-view` `tree` | to | `knobas_source::tree::StoredTree`: `commit`, `root`, `levels` (sha to entries), `repository_url`, `blobs` (sha to an array of bytes) |
 | `tree-views.tree-view` result | from | an optional `knobas_source::view::SourceView` |
 | `trees.read-tree` result | from | an optional `knobas_source::tree::TreeRead`: `{"read": {"root", "levels"}}` or `{"too_large": {"entries"}}`; `requests` may be left out, the host counts them |
+| `trees.read-blob` and `trees.read-archive` results | from | a byte read's answer, `{"answer": "read" \| {"too_large": {"size": N}} \| null}`; the bytes themselves cross through `byte-sink` |
 | `mirrors.mirror-view` and `mirrors.mirror-listing` parameters `payload` and `under` | to | records' payloads as this adapter emitted them and the mirror holds them |
 | `mirrors.mirror-view` and `mirrors.mirror-listing` results | from | `knobas_source::view::SourceView` |
 
@@ -287,7 +288,7 @@ Source: `DownloadSlot` in `crates/knobas-wasm-host/src/source.rs`.
 
 ## Interface `byte-sink`, imported, since 1.8.0
 
-Where a byte read's bytes go (`bytes.file-bytes`, and every later byte read): owned by the host, which keeps them in its own memory and holds the read's cap. Bytes never cross as JSON. Write each chunk as you read it, so the component never holds the file whole and is not stopped at its memory cap for a large one.
+Where a byte read's bytes go (`bytes.file-bytes`, `trees.read-blob`, `trees.read-archive`, and every later byte read): owned by the host, which keeps them in its own memory and holds the read's cap. Bytes never cross as JSON. Write each chunk as you read it, so the component never holds the file whole and is not stopped at its memory cap for a large one.
 
 ### `write: func(bytes: list<u8>) -> result<_, source-error>`
 
@@ -747,6 +748,26 @@ The host does not check the function's type at load. A function with the wrong t
 
 Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `read_tree` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `Counted` in `crates/knobas-wasm-host/src/net.rs`; `crates/knobas-source/src/tree.rs`; `crates/knobas-sync/src/stored_trees.rs`; `Adapter::read_tree` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/trees.rs`; `crates/knobas-app/tests/it/external_code_host.rs`.
 
+### `read-blob: func(instance: instance, repository: string, commit: string, path: string, cap: u64) -> result<json, source-error>`
+
+Since 1.8.0 (#2680). `Source::read_blob`: the bytes of the file at `path` of `repository`'s tree at `commit`, a full sha, written into [`byte-sink`](#interface-byte-sink-imported-since-180) as you read them, at most `cap` of them. knobas stores a default branch's README with it after the tree pass stores the branch's tree (one request a repository, inside the pass's cap of 300), and reads a repository's files for *Everything* with it where `read-archive` answers no archive. The answer is a byte read's:
+
+```json
+{"answer": "read"}
+```
+
+`"read"`: what you wrote is the whole file. `{"too_large": {"size": N}}` is a file longer than `cap`, with nothing written, and so is one the sink refused past the cap: knobas stores nothing for it. `null` reads none. A path that is no file there is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+### `read-archive: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>`
+
+Since 1.8.0 (#2680). `Source::read_archive`: `repository`'s tree at `commit` as one archive, streamed into [`byte-sink`](#interface-byte-sink-imported-since-180) as you read it. knobas' files pass asks for it when a repository has more than three files it wants and the archive is no larger than reading them one by one would be. Send the archive the source makes of a commit: a tar, gzipped or not, each entry under one top folder, as a forge's `.tar.gz` names them. A component gets no disk and at most its memory cap, so write each chunk as it arrives and never hold the archive. The host keeps it in an anonymous temporary file of its own, up to `cap` (1 GiB), unpacks it once the function has returned, drops each entry's top folder, and hands the files pass every regular file it wants, skipping one larger than 512 KiB unread. One request is the point; the host counts the requests the read sent and answers that count.
+
+`{"answer": "read"}`: the archive is all written. `{"answer": null}` is "this source has no archive": the pass reads the files one at a time through `read-blob`. An archive past the cap, one the function answers `too_large`, and bytes that are no tar fail the read as `protocol`, and the pass reads the files one at a time as well.
+
+**A component that leaves them out.** A component built against 1.7.0 or earlier, or one that does not export the functions, stores no file and has no archive: knobas stores no README of its repositories and reads none of their files for *Everything*. The Rust SDK's `export!` exports both for every component built against 1.8.0; the SDK's default `Adapter::read_blob` reads none and its default `Adapter::read_archive` has no archive, both `null`. A component that answers no archive but reads blobs is read file by file.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `read_blob`, `read_archive` and `unpack` in `crates/knobas-wasm-host/src/family/code_reads/archive.rs`; `ByteSlot::spooled` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `crates/knobas-sync/src/code_files.rs` and `store_readmes` in `crates/knobas-sync/src/stored_trees.rs`; `Adapter::read_blob` and `Adapter::read_archive` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/archives.rs`; `crates/knobas-app/tests/it/external_code_host.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *No disk, no other channel*.
+
 ## Interface `tree-views`, exported, optional, since 1.8.0
 
 ```wit
@@ -848,7 +869,6 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 |---|---|
 | `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
 | `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
-| `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
 | `artifact_bytes` | `None`: reads no artifact bytes |
 | `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 
