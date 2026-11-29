@@ -212,12 +212,28 @@ export function stoppedAt(error: string | null | undefined): string | null {
   return m ? m[1]! : null;
 }
 
+/**
+ * A run the tombstone hold held back (#2702), in a row's or the status bar's
+ * words: what it would have removed, or that the removal is accepted. It is
+ * logged `unauthorized`, but no sign-in failed, so neither says so.
+ */
+export function holdWords(hold: NonNullable<CredentialHealth["hold"]>): string {
+  return hold.accepted
+    ? `removal of ${hold.tombstones} ${hold.plural} accepted`
+    : `sync held, would remove ${hold.tombstones} of ${hold.live} ${hold.plural}`;
+}
+
 export function sourceState(
   source: Pick<SourceSummary, "enabled" | "last_run" | "role_misses" | "auth_kind">,
   health: CredentialHealth | null,
   status: SourceSyncStatus | null,
   now: Date = new Date(),
 ): SourceState {
+  const hold = health?.hold;
+  if (hold) {
+    const words = holdWords(hold);
+    return { tone: "err", text: words.charAt(0).toUpperCase() + words.slice(1), failed: true };
+  }
   const failure = health ? FAILED[health.state] : undefined;
   if (failure) return { tone: "err", text: failure(secretNoun(source.auth_kind)), failed: true };
   if (status?.running) return { tone: "run", text: "Syncing…", failed: false };

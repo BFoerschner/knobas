@@ -93,6 +93,19 @@ test("a row says Synced, Sign-in failed or what else holds it, with a dot in the
   });
 });
 
+test("a run held back for removing most of a kind says so on its row, not Sign-in failed (#2702)", () => {
+  const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [] };
+  const hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
+  expect(sourceState(source, { ...health("unauthorized"), hold }, status(), NOW)).toEqual({
+    tone: "err",
+    text: "Sync held, would remove 16 of 20 builds",
+    failed: true,
+  });
+  expect(sourceState(source, { ...health("unauthorized"), hold: { ...hold, accepted: true } }, status(), NOW).text).toBe(
+    "Removal of 16 builds accepted",
+  );
+});
+
 test("a sync that left part of the source out says what on a warn row, not Sign-in failed (#2374)", () => {
   const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [] };
   const why = "boards unavailable: Jira Software is unlicensed or refuses this account (403)";
