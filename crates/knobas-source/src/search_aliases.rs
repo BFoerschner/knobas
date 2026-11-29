@@ -50,9 +50,7 @@ pub fn check(descriptor: &SourceDescriptor) -> Result<(), AliasError> {
     for alias in &descriptor.search_aliases {
         let mut chars = alias.chars();
         let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-        if !first_ok
-            || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
+        if !first_ok || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
             return Err(AliasError::Shape(alias.clone()));
         }
         if alias.chars().count() > MAX_LEN {

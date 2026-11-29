@@ -475,7 +475,12 @@ async fn searched_editors(
         .hits
         .iter()
         .filter(|hit| hit.entity_id.starts_with(&format!("{id}:")))
-        .map(|hit| (hit.title.clone(), hit.editor_name.clone().unwrap_or_default()))
+        .map(|hit| {
+            (
+                hit.title.clone(),
+                hit.editor_name.clone().unwrap_or_default(),
+            )
+        })
         .collect();
     named.sort();
     (named, adapter.projections() - before, found.hits.len())
@@ -492,8 +497,7 @@ async fn a_docs_search_names_each_editor_from_the_declared_path_and_draws_no_pag
         ("Berthing rules".to_owned(), "Hal Master".to_owned()),
         ("Harbour handbook".to_owned(), "Hal Master".to_owned()),
     ];
-    let (named, drawn, _) =
-        searched_editors(&knobas_wasm_host::load_fixture(), "harbour").await;
+    let (named, drawn, _) = searched_editors(&knobas_wasm_host::load_fixture(), "harbour").await;
     assert_eq!(named, both);
     assert_eq!(drawn, 0, "no page is drawn to name an editor");
 

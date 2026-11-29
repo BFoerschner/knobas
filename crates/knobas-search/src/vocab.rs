@@ -764,7 +764,10 @@ mod tests {
         v.sources.push(source("ledger", "notebook", false));
         v.sources.push(source("quay", "xwiki", true));
         v.aliasing([
-            ("xwiki".to_owned(), vec!["xw".into(), "wiki".into(), "gitea".into(), "docs".into()]),
+            (
+                "xwiki".to_owned(),
+                vec!["xw".into(), "wiki".into(), "gitea".into(), "docs".into()],
+            ),
             ("notebook".to_owned(), vec!["docs".into(), "bk".into()]),
         ])
     }

@@ -50,7 +50,9 @@ pub enum EditorNameError {
          reads it off a page and off nothing else"
     )]
     NotAPage(String),
-    #[error("the `page` kind declares an `editor_name` at the empty path, which is the record itself")]
+    #[error(
+        "the `page` kind declares an `editor_name` at the empty path, which is the record itself"
+    )]
     EmptyPath,
 }
 
@@ -729,7 +731,10 @@ mod tests {
         let mut d = crate::tests::a_descriptor();
         d.payload_paths = vec![crate::KindPaths {
             kind: kind.into(),
-            editor_name: paths.iter().map(|p| crate::PayloadPath::of(p.iter().copied())).collect(),
+            editor_name: paths
+                .iter()
+                .map(|p| crate::PayloadPath::of(p.iter().copied()))
+                .collect(),
             ..crate::KindPaths::default()
         }];
         d
@@ -738,7 +743,10 @@ mod tests {
     #[test]
     fn a_page_s_editor_path_passes_and_none_declared_passes() {
         assert_eq!(check_editor_name(&crate::tests::a_descriptor()), Ok(()));
-        assert_eq!(check_editor_name(&declaring(PAGE_KIND, &[&["editor"]])), Ok(()));
+        assert_eq!(
+            check_editor_name(&declaring(PAGE_KIND, &[&["editor"]])),
+            Ok(())
+        );
         assert_eq!(check_editor_name(&declaring("ticket", &[])), Ok(()));
     }
 

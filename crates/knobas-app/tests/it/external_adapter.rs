@@ -360,11 +360,24 @@ async fn in_takes_the_alias_the_fixture_declares() {
             .unwrap()
         }
     };
-    assert_eq!(search(word.clone()).await.total, 1, "the word is the other source's");
+    assert_eq!(
+        search(word.clone()).await.total,
+        1,
+        "the word is the other source's"
+    );
     let narrowed = search(format!("{word} in:fx")).await;
-    assert!(narrowed.interpreted.unknown_tokens.is_empty(), "{narrowed:?}");
-    assert!(narrowed.interpreted.filters.sources.contains(&id), "{narrowed:?}");
-    assert!(!narrowed.interpreted.filters.sources.contains(&other), "{narrowed:?}");
+    assert!(
+        narrowed.interpreted.unknown_tokens.is_empty(),
+        "{narrowed:?}"
+    );
+    assert!(
+        narrowed.interpreted.filters.sources.contains(&id),
+        "{narrowed:?}"
+    );
+    assert!(
+        !narrowed.interpreted.filters.sources.contains(&other),
+        "{narrowed:?}"
+    );
     assert_eq!(narrowed.total, 0, "{narrowed:?}");
     let unknown = search(format!("{word} in:fy")).await;
     assert_eq!(unknown.interpreted.unknown_tokens.len(), 1, "{unknown:?}");

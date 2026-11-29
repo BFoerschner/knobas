@@ -619,6 +619,18 @@ reporter: Array<PayloadPath>,
  */
 reporter_name?: Array<PayloadPath>, 
 /**
+ * The display name of who made a page's revision (#2654), declared on
+ * the Docs frame's `page` kind and nowhere else: what the Docs search
+ * names a hit's last editor by, read off the mirror without the page
+ * being drawn. It must answer what the adapter's docs projection
+ * answers as `editor_name`. Read as [`resolve_string`] reads, so a
+ * blank name is a miss. Empty: the search draws the page to learn it.
+ *
+ * Off the wire when empty, for [`assignee_name`](Self::assignee_name)'s
+ * reason.
+ */
+editor_name?: Array<PayloadPath>, 
+/**
  * When a ticket was filed (#2403), an ISO 8601 instant as
  * [`started`](Self::started) is written: Jira's `fields.created`,
  * Gitea's `created_at`. Empty for every kind with no such date.
@@ -1575,7 +1587,22 @@ web_sign_in?: WebSignInPages,
  * -- an external adapter's JSON among them -- decodes as a source whose
  * site opens at its base URL.
  */
-web_links?: WebLinks, };
+web_links?: WebLinks, 
+/**
+ * The short names `in:` and `source:` take for this adapter's sources
+ * (#2654, [`search_aliases`]): what a built-in's row in the search's
+ * own alias table is, declared by an external adapter. Each names the
+ * adapter kind, so it narrows to every enabled source of it. A
+ * built-in's alias or kind shadows one; [`search_aliases::check`]
+ * holds each to its spelling (contract battery clause 20). No
+ * built-in declares any: theirs are the table.
+ *
+ * `#[serde(default)]`, and off the wire when empty, so a descriptor
+ * from a peer that predates this -- an external adapter's JSON built
+ * before `knobas:adapter@1.8.0` among them -- decodes as an adapter
+ * with no alias.
+ */
+search_aliases?: Array<string>, };
 
 /**
  * An unsaved (or saved) source to test a connection for.
