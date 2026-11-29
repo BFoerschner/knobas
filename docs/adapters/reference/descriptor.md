@@ -140,6 +140,8 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `passwords` | `passwords::Offers` object | no | absent; install refuses it |
 | `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
 | `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
+| `credential_spelling` | `Spelling` object | no | absent (`Bearer`); read since 1.8.0 |
+| `undeclared_reasons` | object, op to string | no | `{}`; read since 1.8.0 |
 | `search_aliases` | array of string | no | `[]`; read since 1.8.0 |
 
 ### `id`
@@ -174,7 +176,7 @@ The adapter's own version, a string. It must equal the manifest's `adapter_versi
 
 ### `auth_methods`
 
-The ways the adapter can authenticate. The Add-source form offers them; the chosen method's secret goes to the OS keychain and never into the configuration. The host attaches the credential itself, only to requests whose scheme, host and port are the source's base URL, replacing any `Authorization` the component set.
+The ways the adapter can authenticate. The Add-source form offers them; the chosen method's secret goes to the OS keychain and never into the configuration. The host attaches the credential itself, only to requests whose scheme, host and port are the source's base URL, removing any `Authorization` the component set. A token goes where [`credential_spelling`](#credential_spelling) says; the table is what it does without one.
 
 | Method | What the host sends |
 |---|---|
@@ -189,9 +191,9 @@ Source: `credential` and the module docs in `crates/knobas-wasm-host/src/net.rs`
 
 ### `accepts_account`
 
-Whether the adapter can use a second credential, a username and password stored beside the main secret. For an external adapter, leave it `false`: the account never reaches the component, since the `instance` record carries none, and the host attaches no account to any request.
+Whether the adapter can use a second credential, a username and password stored beside the main secret. Settings then offers the account's fields on the source's page and the Add-source form, for an external adapter as for Uptime Kuma. The host attaches no account to any request, and the `instance` record carries none. From 1.8.0 the component learns whether one is set from `credential.facts()` (to declare a write only when it is, as the fixture does with its comment), and is handed it by `credential.reveal()` when the adapter holds the `credential` permission ([signing-in.md](../signing-in.md)). Built against 1.7.0 or earlier, leave it `false`: such a component cannot tell.
 
-Source: `convert::instance` in `crates/knobas-wasm-host/src/convert.rs`, `credential` in `crates/knobas-wasm-host/src/net.rs`.
+Source: `family/credentials.rs` in `crates/knobas-wasm-host/src/`, `credential` in `crates/knobas-wasm-host/src/net.rs`.
 
 ### `min_sync_interval_secs`
 
@@ -381,7 +383,7 @@ Read since 1.8.0. The Docs search names each hit's last editor. For a built-in w
 
 It must answer what your projection answers as `DocContent.editor_name` for every page, a blank name being none on both sides. Three checks hold it:
 
-- install refuses it on any kind but `page`, or at the empty path: `the adapter's descriptor breaks the editor name rule (payload_paths): kind "…" declares an `editor_name`, which only the `page` kind may …` (the battery's clause 19 is the same check);
+- install refuses it on any kind but `page`, or at the empty path: `the adapter's descriptor breaks the editor name rule (payload_paths): kind "…" declares an `editor_name`, which only the `page` kind may …` (the battery's clause 21 is the same check);
 - the battery's clause 6 holds each candidate to your pages with every other path: a string or nothing;
 - the docs contract's *editor named* check reads it off every page your sync emitted and compares it with the projection's `editor_name`.
 
@@ -579,6 +581,42 @@ Today the only surface that reads it is the Secrets page's *Open web interface*,
 
 Source: `crates/knobas-source/src/web_links.rs`; `crates/knobas-app/src/passwords/web.rs`; `WasmAdapter::declares_web_links` in `crates/knobas-wasm-host/src/lib.rs`.
 
+### `credential_spelling`
+
+Read since 1.8.0 (#2662). How the source's server wants a token (`Pat`, `ApiToken`) spelled. Absent is `Authorization: Bearer <secret>`. One of:
+
+| JSON | What the host sends |
+|---|---|
+| `{"scheme": "<word>"}` | `Authorization: <word> <secret>` |
+| `{"basic": "<username>"}` | `Authorization: Basic` of `<username>:<secret>`; `""` is the empty username |
+| `{"header": "<name>"}` | `<name>: <secret>` |
+| `{"query": "<name>"}` | `<name>=<secret>` in the address's query, form-encoded |
+
+`credential::check_descriptor` holds it to these rules at install (the *credential spelling* rule) and in the battery, clause 19, and names the first one broken:
+
+- a scheme word is an HTTP token (letters, digits and ``!#$%&'*+-.^_`|~``) and not `Basic`, which takes a username: declare `basic`;
+- a Basic username holds no `:` and no control character;
+- a header name is an HTTP token and none the host or the transport sets: `Host`, `Content-Length`, `Content-Type`, `Transfer-Encoding`, `Connection`, `User-Agent`, `Accept-Encoding`. `Authorization` is allowed: the token with no scheme word;
+- a query parameter's name is non-empty and only `A-Z a-z 0-9 - . _ ~`;
+- `auth_methods` offers `Pat` or `ApiToken`: the spelling applies to nothing else.
+
+An instance's descriptor may spell it otherwise than the template; the instance's wins, and one that breaks the rules refuses the build. A component built against 1.7.0 or earlier has the key dropped. More in [http.md](../http.md#where-the-server-wants-the-token).
+
+Source: `crates/knobas-source/src/credential.rs`; `credential` in `crates/knobas-wasm-host/src/net.rs`.
+
+### `undeclared_reasons`
+
+Read since 1.8.0 (#2663). For a write op this instance does not declare, why, in words a person can act on, keyed by the op's identifier:
+
+```json
+{"comment": "Comments go in under an account: add one to this source's credential in Settings."}
+```
+
+A surface draws such a write disabled with the reason, and the refused-writes read refuses it with the reason without asking the component. The write queue refuses it at the button with `source "<id>" does not offer "<op>": <reason>`, and the flush words its refusal with [`undeclared-reason`](interface.md#refusals), which should answer the same reason: the SDK's default answers from this key. The Docs reader draws `comment`, `update_page` and `create_page` where the template gives a reason, so an instance that does declare it (an account set) offers it.
+
+`contract::check_undeclared_reasons` holds it at install (the *undeclared reasons* rule) and in the battery, clause 20: each key is a write op the SPI knows, none is one `write_ops` declares, and no reason is blank. The battery also asks `undeclared_reason` for each and requires the same reason back. A component built against 1.7.0 or earlier has the key dropped.
+
+Source: `check_undeclared_reasons` in `crates/knobas-source/src/contract.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `submittable` in `crates/knobas-app/src/sources/write_queue.rs`.
 ### `search_aliases`
 
 Read since 1.8.0. The short names `in:` and `source:` take for your adapter's sources, as `in:ji` takes the Jiras and `in:cf` Confluence. An alias names your adapter kind, so `in:<alias>` narrows a search to every enabled source of it, a second one added later included.
@@ -587,7 +625,7 @@ Read since 1.8.0. The short names `in:` and `source:` take for your adapter's so
 ["xw", "xwiki"]
 ```
 
-Each alias is spelled as an instance id is: a lowercase ASCII letter, then lowercase letters, digits and `-`, at most 32 characters, so the search reads it as one token after `in:`. Each is listed once. Install refuses one that breaks this (`the adapter's descriptor breaks the search aliases rule (search_aliases): alias "…" …`), and so does the battery, clause 20.
+Each alias is spelled as an instance id is: a lowercase ASCII letter, then lowercase letters, digits and `-`, at most 32 characters, so the search reads it as one token after `in:`. Each is listed once. Install refuses one that breaks this (`the adapter's descriptor breaks the search aliases rule (search_aliases): alias "…" …`), and so does the battery, clause 22.
 
 How `in:<word>` resolves, first match winning:
 

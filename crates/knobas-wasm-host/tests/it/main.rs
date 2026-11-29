@@ -3,6 +3,7 @@
 mod adapter_check;
 mod byte_reads;
 mod code_host;
+mod credentials;
 mod docs;
 mod docs_contract;
 mod docs_writes;

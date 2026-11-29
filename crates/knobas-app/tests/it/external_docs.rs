@@ -340,7 +340,8 @@ async fn a_section_edit_on_a_component_page_lands_at_its_source_with_the_whole_b
     with_body(&pool, &rules, SECTIONS).await;
     let registry = reaching_its_instance();
     let page = docs_page_inner(&pool, &registry, &rules).await.unwrap();
-    assert_eq!(page.writes, ["update_page", "create_page"]);
+    // Its comment too, which it gives a reason for without an account (#2663).
+    assert_eq!(page.writes, ["comment", "update_page", "create_page"]);
     assert_eq!(page.sections[0].text.as_deref(), Some("Five knots."));
 
     let payload =
@@ -624,14 +625,70 @@ async fn a_page_the_component_s_login_may_not_edit_has_its_edit_refused_with_the
     let rules = format!("{id}:page-rules");
     let refused = refused_on(&pool, &registry, &live, &rules).await;
     assert_eq!(
-        refused,
+        edits(&refused),
         [knobas_source::grants::RefusedWrite::of(
             &knobas_source::grants::WriteAsk::new(&rules, "update_page"),
             "Only the harbour master may edit Berthing rules; this login is a deckhand's.",
         )]
     );
     let handbook = format!("{id}:page-handbook");
-    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
+}
+
+/// The refusals of a page's edit alone: its comment has its own (#2663).
+fn edits(
+    refused: &[knobas_source::grants::RefusedWrite],
+) -> Vec<knobas_source::grants::RefusedWrite> {
+    refused
+        .iter()
+        .filter(|refusal| refusal.op == "update_page")
+        .cloned()
+        .collect()
+}
+
+/// #2663: the fixture comments only with an account. A page of a source
+/// without one draws *Comment* (the template gives a reason for it), and the
+/// read the Docs view asks refuses it with the fixture's words, asking the
+/// component nothing for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_comment_the_component_offers_only_with_an_account_is_drawn_refused_with_its_reason() {
+    let registry = Registry::with_external(vec![knobas_wasm_host::load_fixture()]);
+    let (pool, id) = synced(&registry).await;
+    let registry: std::sync::Arc<dyn AdapterRegistry> = std::sync::Arc::new(registry);
+    let live = knobas_app::sources::live::LiveSources::default();
+    let handbook = format!("{id}:page-handbook");
+    let page = docs_page_inner(&pool, registry.as_ref(), &handbook)
+        .await
+        .expect("the page opens");
+    assert!(
+        page.writes.contains(&"comment".to_owned()),
+        "{:?}",
+        page.writes
+    );
+    assert_eq!(
+        refused_on(&pool, &registry, &live, &handbook).await,
+        [knobas_source::grants::RefusedWrite::of(
+            &knobas_source::grants::WriteAsk::new(&handbook, "comment"),
+            "Comments go in under an account: add one to this source's credential in Settings.",
+        )]
+    );
+}
+
+/// #2663: Settings offers an account's fields from the adapter's template,
+/// for an external adapter as for Uptime Kuma: the fixture's says it
+/// accepts one.
+#[test]
+fn an_external_adapter_whose_descriptor_accepts_an_account_is_offered_one() {
+    let registry = Registry::with_external(vec![knobas_wasm_host::load_fixture()]);
+    let template = registry
+        .descriptors()
+        .into_iter()
+        .find(|template| template.adapter_kind == "wasm-fixture")
+        .expect("the fixture's template is listed");
+    assert!(template.accepts_account);
 }
 
 /// The fixture over its instance, its answers standing at `standing`, and
@@ -672,13 +729,22 @@ async fn a_moving_answer_is_shown_from_memory_and_asked_again_behind() {
     let (pool, registry, id, probes) = probing("moving").await;
     let live = knobas_app::sources::live::LiveSources::default();
     let handbook = format!("{id}:page-handbook");
-    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
     assert_eq!(probes(), 1);
-    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
     live.settled().await;
     assert_eq!(probes(), 1, "from memory, not asked behind within a minute");
     live.age_reads(knobas_app::sources::live::GRANTS_FRESH);
-    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
     live.settled().await;
     assert_eq!(probes(), 2, "from memory, and asked again behind");
 }

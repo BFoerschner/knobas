@@ -409,6 +409,58 @@ pub fn check_source_action_ids(d: &crate::SourceDescriptor) -> Result<(), String
     Ok(())
 }
 
+/// Clause 20's static half (#2663): each op `undeclared_reasons` names is a
+/// [`WriteOp`] identifier the SPI knows and one `write_ops` does not
+/// declare, and each reason is non-blank. Install holds an external adapter
+/// to it, and the battery panics with its sentence.
+///
+/// [`WriteOp`]: crate::WriteOp
+///
+/// # Errors
+///
+/// A sentence naming `descriptor.undeclared_reasons` and what is wrong.
+pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let known = known_write_ops(&d.id);
+    for (op, reason) in &d.undeclared_reasons {
+        if !known.iter().any(|(k, _)| *k == op.as_str()) {
+            return Err(format!(
+                "descriptor.undeclared_reasons names {op:?}, which is not a WriteOp identifier \
+                 the SPI knows"
+            ));
+        }
+        if d.write_ops.iter().any(|w| w == op) {
+            return Err(format!(
+                "descriptor.undeclared_reasons gives a reason for {op:?}, which write_ops \
+                 declares -- a reason is for a write the source does not offer"
+            ));
+        }
+        if reason.trim().is_empty() {
+            return Err(format!(
+                "descriptor.undeclared_reasons gives {op:?} a blank reason -- it is what the \
+                 person reads on the disabled write"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clause 20's other half: for each op the descriptor gives a reason for,
+/// [`crate::Source::undeclared_reason`] answers that reason, so the drawn
+/// write and the write queue's refusal say the same.
+fn check_undeclared_answers(source: &dyn crate::Source, d: &crate::SourceDescriptor) {
+    for (id, op) in known_write_ops(&d.id) {
+        if let Some(reason) = d.undeclared_reasons.get(id) {
+            let answered = source.undeclared_reason(&op);
+            assert_eq!(
+                answered.as_deref(),
+                Some(reason.as_str()),
+                "undeclared_reason for {id:?} must answer what descriptor.undeclared_reasons \
+                 says, {reason:?}"
+            );
+        }
+    }
+}
+
 /// The id clause 11 asks an adapter to perform as a source action, which it
 /// must not declare. Named after the battery, so no adapter's real action
 /// is called this.
@@ -648,13 +700,26 @@ where
             panic!("descriptor.web_links: {error}");
         }
     }
-    // 19. The editor's name (#2654): declared on the `page` kind alone and
+    // 19. The credential's spelling (#2662): a scheme word, a Basic
+    //     username, a header or a query parameter the host can attach, for
+    //     a token method -- see `credential::check_descriptor`.
+    if let Err(error) = crate::credential::check_descriptor(&d) {
+        panic!("descriptor.credential_spelling: {error}");
+    }
+    // 20. The reasons for writes not declared (#2663): each a known op
+    //     `write_ops` leaves out, non-blank, and what `undeclared_reason`
+    //     answers for it.
+    if let Err(error) = check_undeclared_reasons(&d) {
+        panic!("{error}");
+    }
+    check_undeclared_answers(&*s, &d);
+    // 21. The editor's name (#2654): declared on the `page` kind alone and
     //     never at the record itself -- see `docs::check_editor_name`. Where
     //     it lands on the pages above is clause 6's.
     if let Err(error) = crate::docs::check_editor_name(&d) {
         panic!("descriptor.payload_paths: {error}");
     }
-    // 20. Search aliases (#2654): each spelled as an instance id is, listed
+    // 22. Search aliases (#2654): each spelled as an instance id is, listed
     //     once -- see `search_aliases::check`.
     if let Err(error) = crate::search_aliases::check(&d) {
         panic!("descriptor.search_aliases: {error}");
@@ -2330,6 +2395,17 @@ mod tests {
     enum Behavior {
         /// Honours the whole contract, declaring no write ops.
         Good,
+        /// Spells its token as a query parameter (#2662), well formed.
+        SpellsItsTokenInTheQuery,
+        /// Spells its token in a header the host sets (#2662).
+        SpellsItsTokenAsUserAgent,
+        /// Gives a reason for a write it does not declare (#2663), and
+        /// `undeclared_reason` answers it by the trait's default.
+        GivesAReasonForComment,
+        /// Gives a reason for a write it declares (#2663).
+        GivesAReasonForADeclaredWrite,
+        /// Gives a reason that `undeclared_reason` contradicts (#2663).
+        AnswersAnotherReason,
         /// Honours the whole contract and declares `comment`, shaped like Task
         /// 7's mock. Its `write` panics, so the battery accepting it is proof
         /// that the declared-op guard skipped it rather than performing a real
@@ -2676,6 +2752,7 @@ mod tests {
                 // the two that exist to violate exactly that.
                 capabilities: match self.behavior {
                     Behavior::DeclaresAWriteOp
+                    | Behavior::GivesAReasonForADeclaredWrite
                     | Behavior::DeclaresTransition
                     | Behavior::UnknownWriteOpId
                     | Behavior::WriteCapabilityWithoutOps
@@ -2756,9 +2833,9 @@ mod tests {
                 // expects a refusal -- except where the behavior needs otherwise.
                 write_ops: match self.behavior {
                     Behavior::UnknownWriteOpId => vec!["Comment".into()],
-                    Behavior::DeclaresAWriteOp | Behavior::WriteOpsWithoutCapability => {
-                        vec!["comment".into()]
-                    }
+                    Behavior::DeclaresAWriteOp
+                    | Behavior::WriteOpsWithoutCapability
+                    | Behavior::GivesAReasonForADeclaredWrite => vec!["comment".into()],
                     Behavior::DeclaresTransition => vec!["transition".into()],
                     Behavior::EditsTickets
                     | Behavior::EditsTicketsAnsweringNone
@@ -2795,6 +2872,26 @@ mod tests {
                 url_forms: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
+                credential_spelling: match self.behavior {
+                    Behavior::SpellsItsTokenInTheQuery => {
+                        Some(crate::credential::Spelling::Query("api_key".into()))
+                    }
+                    Behavior::SpellsItsTokenAsUserAgent => {
+                        Some(crate::credential::Spelling::Header("User-Agent".into()))
+                    }
+                    _ => None,
+                },
+                undeclared_reasons: match self.behavior {
+                    Behavior::GivesAReasonForComment | Behavior::AnswersAnotherReason => [(
+                        "comment".to_owned(),
+                        "Add an account to comment.".to_owned(),
+                    )]
+                    .into(),
+                    Behavior::GivesAReasonForADeclaredWrite => {
+                        [("comment".to_owned(), "No.".to_owned())].into()
+                    }
+                    _ => Default::default(),
+                },
                 code_pages: None,
                 by_hand_by_default: false,
                 search_aliases: match self.behavior {
@@ -3335,6 +3432,16 @@ mod tests {
             })
         }
 
+        fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
+            if self.behavior == Behavior::AnswersAnotherReason {
+                return Some("Ask someone else.".into());
+            }
+            self.descriptor()
+                .undeclared_reasons
+                .get(op.identifier())
+                .cloned()
+        }
+
         async fn write(&self, op: WriteOp) -> Result<crate::WriteReceipt, SourceError> {
             if self.behavior == Behavior::DeclaresAWriteOp
                 && self
@@ -3616,6 +3723,71 @@ mod tests {
         );
     }
 
+    // -- clauses 19 and 20: the credential's spelling (#2662), the reasons
+    //    for writes not declared (#2663) --------------------------------------
+
+    #[tokio::test]
+    async fn accepts_a_well_formed_spelling() {
+        run(Behavior::SpellsItsTokenInTheQuery)
+            .await
+            .expect("a query parameter for a token");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_spelling_in_a_header_the_host_sets() {
+        rejects(
+            Behavior::SpellsItsTokenAsUserAgent,
+            "descriptor.credential_spelling: the header \"User-Agent\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepts_a_reason_for_a_write_it_does_not_declare() {
+        run(Behavior::GivesAReasonForComment)
+            .await
+            .expect("a reason the trait's default answers");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_reason_for_a_write_it_declares() {
+        rejects(
+            Behavior::GivesAReasonForADeclaredWrite,
+            "gives a reason for \"comment\", which write_ops declares",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_undeclared_reason_its_answer_contradicts() {
+        rejects(
+            Behavior::AnswersAnotherReason,
+            "undeclared_reason for \"comment\" must answer",
+        )
+        .await;
+    }
+
+    #[test]
+    fn an_undeclared_reason_names_a_known_op_with_words() {
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        d.undeclared_reasons = [("comentt".to_owned(), "x".to_owned())].into();
+        assert!(
+            super::check_undeclared_reasons(&d)
+                .unwrap_err()
+                .contains("not a WriteOp identifier")
+        );
+        d.undeclared_reasons = [("comment".to_owned(), "  ".to_owned())].into();
+        assert!(
+            super::check_undeclared_reasons(&d)
+                .unwrap_err()
+                .contains("a blank reason")
+        );
+    }
+
     /// Without this the negative cases below prove nothing: a battery that
     /// panics unconditionally would pass all of them.
     #[tokio::test]
@@ -3637,7 +3809,7 @@ mod tests {
             .expect("an adapter that declares an op it supports must pass, uncalled");
     }
 
-    // -- clauses 19 and 20: the editor's name and search aliases (#2654) ----
+    // -- clauses 21 and 22: the editor's name and search aliases (#2654) ----
 
     /// An editor's name declared off a page is never read: the Docs search
     /// asks it of a page alone.
@@ -4908,6 +5080,8 @@ mod password_tests {
                 code_pages: None,
                 web_sign_in: None,
                 web_links: None,
+                credential_spelling: None,
+                undeclared_reasons: Default::default(),
                 by_hand_by_default: true,
                 search_aliases: Vec::new(),
                 passwords: claimed.then(|| Offers {

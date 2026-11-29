@@ -23,6 +23,8 @@ const REFUSALS_EXPORT: &str = "knobas:adapter/refusals";
 pub(crate) struct Exports {
     /// `refusals.refused-writes` (1.8.0, #2652).
     refused_writes: Option<ComponentExportIndex>,
+    /// `refusals.undeclared-reason` (1.8.0, #2663).
+    undeclared_reason: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -30,6 +32,11 @@ impl Exports {
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
             refused_writes: crate::optional_export(component, REFUSALS_EXPORT, "refused-writes")?,
+            undeclared_reason: crate::optional_export(
+                component,
+                REFUSALS_EXPORT,
+                "undeclared-reason",
+            )?,
         })
     }
 }
@@ -53,12 +60,44 @@ pub(crate) async fn refused_writes(
         .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, asks))
         .await?;
     source
-        .decode_named(Some(answer.map_err(convert::error)?), "refused writes")
+        .decode_named(
+            Some(answer.map_err(convert::error_from(source.needles()))?),
+            "refused writes",
+        )
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(Vec::new())))
 }
 
+/// `refusals.undeclared-reason` where the component exports it (#2663), on
+/// a fresh instance within the adapter's deadline and memory cap; `None`
+/// where it does not (a component built against 1.7.0 or earlier). The
+/// trait's method is synchronous, so the call runs on a thread of its own
+/// ([`crate::block_on`]), as the descriptor's does. It words a refusal and
+/// decides nothing: a call that fails is logged and answers `None`, the
+/// generic wording.
+/// `op` is the op as JSON: this module only words a refusal, and never
+/// holds an op it could send.
+pub(crate) fn undeclared_reason(source: &WasmSource, op: String) -> Option<String> {
+    let index = source.adapter().inner.families.refusals.undeclared_reason?;
+    type Answer = (Option<String>,);
+    crate::block_on(
+        source.optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, op)),
+    )
+    .inspect_err(|error| {
+        tracing::debug!(
+            source = %source.id(),
+            %error,
+            "the external adapter's undeclared-reason failed; the generic wording stands"
+        );
+    })
+    .ok()
+    .flatten()
+}
+
 /// Drop from `descriptor` what a component built against `version` could
-/// not have declared, as `source::descriptor` drops `web_sign_in`.
+/// not have declared, as `source::descriptor` drops `web_sign_in`: the
+/// reasons for writes not declared (#2663).
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    let _ = (version, descriptor);
+    if version.major == 1 && version.minor < 8 {
+        descriptor.undeclared_reasons = Default::default();
+    }
 }

@@ -48,11 +48,13 @@ For a person before a tag, and for an agent building an adapter end to end: work
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to six rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to eight rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
   - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
   - [ ] **code pages**: each of `code_pages` starts with `/` and carries only its page's placeholders;
+  - [ ] **credential spelling**: a `credential_spelling` is one the host can attach, for `Pat` or `ApiToken` ([reference/descriptor.md](reference/descriptor.md#credential_spelling));
+  - [ ] **undeclared reasons**: each of `undeclared_reasons` names an op knobas knows that `write_ops` leaves out, with a reason that is not blank;
   - [ ] **editor name**: an `editor_name` path is declared on the `page` kind alone, and none is the empty path;
   - [ ] **search aliases**: each of `search_aliases` is a lowercase letter then lowercase letters, digits and `-`, at most 32 characters, listed once.
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
@@ -88,6 +90,8 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor breaks the source actions rule (source_actions): …` | `source_actions` without `source_action` in `write_ops`, or the other way round, or a blank or repeated id |
 | `the adapter's descriptor breaks the URL forms rule (url_forms): …` | the form the message quotes ([reference/descriptor.md](reference/descriptor.md)) |
 | `the adapter's descriptor breaks the code pages rule (code_pages): …` | the page the message names |
+| `the adapter's descriptor breaks the credential spelling rule (credential_spelling): …` | the rule the message names ([reference/descriptor.md](reference/descriptor.md#credential_spelling)) |
+| `the adapter's descriptor breaks the undeclared reasons rule (undeclared_reasons): …` | an op knobas does not know, one `write_ops` declares, or a blank reason |
 | `the adapter's descriptor breaks the editor name rule (payload_paths): …` | declare `editor_name` on the `page` kind only, at a path that is not empty |
 | `the adapter's descriptor breaks the search aliases rule (search_aliases): …` | the alias the message quotes: its spelling, or a second listing of it |
 

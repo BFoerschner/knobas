@@ -68,6 +68,8 @@ impl Source for Vault {
             code_pages: None,
             web_sign_in: None,
             web_links: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             by_hand_by_default: true,
             search_aliases: Vec::new(),
             passwords: Some(Offers {

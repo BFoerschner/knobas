@@ -30,6 +30,14 @@ interface refusals {
     /// refuses before it changes anything. A failed read is an error, never
     /// an answer that refuses nothing, where the answer is kept.
     refused-writes: func(instance: instance, asks: json) -> result<json, source-error>;
+
+    /// Why the instance does not declare the write `op`, in words a person
+    /// can act on, or none to keep the host's generic wording (#2663):
+    /// `knobas_source::Source::undeclared_reason`. `op` is a `WriteOp` as
+    /// JSON. Asked only after the host refused `op` as undeclared; the
+    /// answer words the refusal and never decides it. What the descriptor's
+    /// `undeclared_reasons` says for `op` is what this should answer.
+    undeclared-reason: func(instance: instance, op: json) -> option<string>;
 }
 
 /// What a component of this family implements, which `world adapter`

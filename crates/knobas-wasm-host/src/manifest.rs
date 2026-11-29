@@ -174,21 +174,29 @@ pub enum Rule {
     /// Each of `code_pages` starts with `/` and carries only its page's
     /// placeholders (battery clause 14).
     CodePages,
+    /// `credential_spelling` is one the host can attach, for a token
+    /// method (battery clause 19, #2662).
+    CredentialSpelling,
+    /// Each of `undeclared_reasons` names a known op `write_ops` leaves out,
+    /// with a non-blank reason (battery clause 20, #2663).
+    UndeclaredReasons,
     /// An `editor_name` path is declared on the `page` kind alone, never at
-    /// the record itself (battery clause 19, #2654).
+    /// the record itself (battery clause 21, #2654).
     EditorName,
     /// Each of `search_aliases` is spelled as an instance id, listed once
-    /// (battery clause 20, #2654).
+    /// (battery clause 22, #2654).
     SearchAliases,
 }
 
 impl Rule {
     /// Every rule, in the order install checks them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
         Self::CodePages,
+        Self::CredentialSpelling,
+        Self::UndeclaredReasons,
         Self::EditorName,
         Self::SearchAliases,
     ];
@@ -201,6 +209,8 @@ impl Rule {
             Self::SourceActions => "source actions",
             Self::UrlForms => "URL forms",
             Self::CodePages => "code pages",
+            Self::CredentialSpelling => "credential spelling",
+            Self::UndeclaredReasons => "undeclared reasons",
             Self::EditorName => "editor name",
             Self::SearchAliases => "search aliases",
         }
@@ -214,6 +224,8 @@ impl Rule {
             Self::SourceActions => "source_actions",
             Self::UrlForms => "url_forms",
             Self::CodePages => "code_pages",
+            Self::CredentialSpelling => "credential_spelling",
+            Self::UndeclaredReasons => "undeclared_reasons",
             Self::EditorName => "payload_paths",
             Self::SearchAliases => "search_aliases",
         }
@@ -233,6 +245,10 @@ impl Rule {
                 .code_pages
                 .as_ref()
                 .map_or(Ok(()), knobas_source::code_pages::check),
+            Self::CredentialSpelling => knobas_source::credential::check_descriptor(descriptor),
+            Self::UndeclaredReasons => {
+                knobas_source::contract::check_undeclared_reasons(descriptor)
+            }
             Self::EditorName => {
                 knobas_source::docs::check_editor_name(descriptor).map_err(|e| e.to_string())
             }
@@ -835,6 +851,12 @@ mod rule_tests {
                                 "range": "/{repo}/compare/{base}...{head}",
                                 "pull_request": "/{repo}/pulls/{pr}" }
             }),
+            Rule::CredentialSpelling => serde_json::json!({
+                "auth_methods": ["Pat"], "credential_spelling": { "query": "api key" }
+            }),
+            Rule::UndeclaredReasons => serde_json::json!({
+                "undeclared_reasons": { "comment": "Add an account." }
+            }),
             Rule::EditorName => serde_json::json!({
                 "payload_paths": [{ "kind": "berth", "editor_name": [["by", "name"]] }]
             }),
@@ -866,6 +888,17 @@ mod rule_tests {
             (
                 Rule::CodePages,
                 "the adapter's descriptor breaks the code pages rule (code_pages): ",
+            ),
+            (
+                Rule::CredentialSpelling,
+                "the adapter's descriptor breaks the credential spelling rule \
+                 (credential_spelling): the query parameter \"api key\"",
+            ),
+            (
+                Rule::UndeclaredReasons,
+                "the adapter's descriptor breaks the undeclared reasons rule \
+                 (undeclared_reasons): descriptor.undeclared_reasons gives a reason for \
+                 \"comment\", which write_ops declares",
             ),
             (
                 Rule::EditorName,
@@ -920,6 +953,8 @@ mod rule_tests {
         all.capabilities.clear();
         all.source_actions.push("book_repair".to_owned());
         all.url_forms = breaking(Rule::UrlForms).url_forms;
+        all.credential_spelling = breaking(Rule::CredentialSpelling).credential_spelling;
+        all.undeclared_reasons = breaking(Rule::UndeclaredReasons).undeclared_reasons;
         all.payload_paths = breaking(Rule::EditorName).payload_paths;
         all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
         let broken = broken_rules(&all);

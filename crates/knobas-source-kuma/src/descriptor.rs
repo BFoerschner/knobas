@@ -138,6 +138,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         url_forms: Vec::new(),
         // A single-page app: its sign-in dialog stands on whatever page loads (ADR-0050).
         web_links: None,
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::any_page()),
         code_pages: None,
         by_hand_by_default: false,

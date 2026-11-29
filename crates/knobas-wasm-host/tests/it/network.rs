@@ -12,20 +12,22 @@ use knobas_wasm_host::allow::HostPattern;
 use knobas_wasm_host::limits::Limits;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const TOKEN: &str = "tok-1203-quayside-7f3a";
-const PASSWORD: &str = "pw-1203-harbour-c41d";
+pub(crate) const TOKEN: &str = "tok-1203-quayside-7f3a";
+pub(crate) const PASSWORD: &str = "pw-1203-harbour-c41d";
+/// The pass the stand-in's `/token` hands a sign-in (#2664).
+pub(crate) const PASS: &str = "pass-2664-gangway-91be";
 
 /// One request a server saw: its path, its headers (lower-cased names) and
 /// when it arrived.
 #[derive(Debug, Clone)]
-struct Seen {
-    path: String,
-    headers: Vec<(String, String)>,
+pub(crate) struct Seen {
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
     at: std::time::Instant,
 }
 
 impl Seen {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(n, _)| n == name)
@@ -33,16 +35,18 @@ impl Seen {
     }
 }
 
-/// A local HTTP/1.1 server. `/redirect` answers 302 to `redirect_to`; every
-/// other path echoes the request's headers back, in the body and in one
-/// `x-echo-authorization` header, as a careless server would.
-struct Server {
-    url: String,
+/// A local HTTP/1.1 server. `/redirect` answers 302 to `redirect_to`;
+/// `/token` answers a password grant with `{"access_token": "`[`PASS`]`"}`
+/// (#2664); every other path echoes the request's path and headers back, in
+/// the body and in one `x-echo-authorization` header, as a careless server
+/// would.
+pub(crate) struct Server {
+    pub(crate) url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Server {
-    async fn start(redirect_to: Option<String>) -> Self {
+    pub(crate) async fn start(redirect_to: Option<String>) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         // The port stays bound for the rest of the test process: the rate
@@ -92,11 +96,17 @@ impl Server {
                             "HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\n\
                              connection: close\r\n\r\n"
                         ),
+                        ("/token", _) => {
+                            let body = format!("{{\"access_token\": \"{PASS}\"}}");
+                            format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        }
                         _ => {
-                            let body: String = seen
-                                .headers
-                                .iter()
-                                .map(|(n, v)| format!("{n}: {v}\n"))
+                            let body: String = std::iter::once(format!("request: {}\n", seen.path))
+                                .chain(seen.headers.iter().map(|(n, v)| format!("{n}: {v}\n")))
                                 .collect();
                             let auth = seen.header("authorization").unwrap_or("none");
                             format!(
@@ -119,7 +129,7 @@ impl Server {
         Self { url, seen }
     }
 
-    fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 
@@ -133,14 +143,18 @@ impl Server {
     }
 }
 
-fn hosts(entries: &[&str]) -> Vec<HostPattern> {
+pub(crate) fn hosts(entries: &[&str]) -> Vec<HostPattern> {
     entries
         .iter()
         .map(|e| HostPattern::parse(e).unwrap())
         .collect()
 }
 
-fn instance(base_url: &str, auth: AuthMethod, config: serde_json::Value) -> SourceInstance {
+pub(crate) fn instance(
+    base_url: &str,
+    auth: AuthMethod,
+    config: serde_json::Value,
+) -> SourceInstance {
     SourceInstance {
         id: "surveys".to_owned(),
         kind: "wasm-fixture".to_owned(),

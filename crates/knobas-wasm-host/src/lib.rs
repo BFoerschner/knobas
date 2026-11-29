@@ -664,10 +664,14 @@ impl WasmAdapter {
         }
         knobas_source::instance::validate_instance_id(&instance.id)
             .map_err(|error| SourceError::protocol(error.to_string()))?;
+        let signs_itself = self.holds(permission::Permission::Credential);
+        let template_spelling = self.inner.template.credential_spelling.as_ref();
         let policy = Arc::new(net::Policy::for_source(
             &instance,
             &self.hosts,
             &self.inner.template,
+            template_spelling,
+            signs_itself,
         )?);
         let kept = self.slots.kept(
             &instance.id,
@@ -702,6 +706,19 @@ impl WasmAdapter {
                 instance.id
             )));
         }
+        // The instance's own spelling, where it says another than the
+        // template's (#2662): the descriptor call above saw the template's.
+        let policy = if descriptor.credential_spelling.as_ref() == template_spelling {
+            policy
+        } else {
+            Arc::new(net::Policy::for_source(
+                &instance,
+                &self.hosts,
+                &self.inner.template,
+                descriptor.credential_spelling.as_ref(),
+                signs_itself,
+            )?)
+        };
         rate::offer(&mut descriptor.config_schema);
         let origin = Arc::new(family::follow_up::Origin::new(
             self,

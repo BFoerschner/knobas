@@ -358,6 +358,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         // answers a branch or a sha (a 303 to `/src/branch/` or
         // `/src/commit/`), and compare takes `<sha>^` as written or encoded.
         web_links: None,
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::at(&[
             "/user/login",
         ])),

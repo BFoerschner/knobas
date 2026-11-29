@@ -106,6 +106,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use knobas_http::{HttpConfig, InstanceLimiter};
+use knobas_source::credential::Spelling;
 use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, SourceError};
 use wasmtime_wasi_http::{Error as HttpError, RequestOptions, WasiBody, WasiHttpHooks};
@@ -124,7 +125,16 @@ pub struct Policy {
     /// The instance origin's share of the rate limit, held for as long as
     /// the source is: what a request for the instance waits on.
     limiter: Option<InstanceLimiter>,
-    credential: Option<http::HeaderValue>,
+    /// What the host puts on a request for the instance, as the
+    /// descriptor's spelling says (#2662).
+    credential: Option<Attach>,
+    /// The source's credential as the reader set it, for the `credential`
+    /// import (#2663, #2664): what it tells, and with the permission, hands.
+    held: Held,
+    /// The adapter holds the `credential` permission (#2664): a request on
+    /// which the component set its own `Authorization` keeps it, and the
+    /// host attaches nothing to it.
+    signs_itself: bool,
     needles: Needles,
     /// knobas' `User-Agent` with the adapter's kind and version, stamped on
     /// every request (#2657).
@@ -142,6 +152,7 @@ impl std::fmt::Debug for Policy {
                 "credential",
                 &self.credential.as_ref().map(|_| "<redacted>"),
             )
+            .field("signs_itself", &self.signs_itself)
             .finish_non_exhaustive()
     }
 }
@@ -157,6 +168,8 @@ impl Policy {
             instance: None,
             limiter: None,
             credential: None,
+            held: Held::default(),
+            signs_itself: false,
             needles: Needles::default(),
             agent: None,
         }
@@ -164,18 +177,22 @@ impl Policy {
 
     /// One source's policy: `patterns` resolved over its address and
     /// config (only the keys the `template`'s `config_schema` declares), its
-    /// credential, and the `User-Agent` naming the template's kind and
-    /// version.
+    /// credential spelled as `spelling` says (#2662; `None` is `Bearer`),
+    /// and the `User-Agent` naming the template's kind and version.
+    /// `signs_itself` when the adapter holds the `credential` permission
+    /// (#2664).
     ///
     /// # Errors
     ///
     /// [`SourceError::Protocol`] for an auth method the host cannot attach
-    /// (`OAuth`), `UserPassword` without a `username` in the config, or a
-    /// secret that cannot be a header.
+    /// (`OAuth`), `UserPassword` without a `username` in the config, a
+    /// spelling that breaks its rules, or a secret that cannot be a header.
     pub fn for_source(
         instance: &SourceInstance,
         patterns: &[HostPattern],
         template: &knobas_source::SourceDescriptor,
+        spelling: Option<&Spelling>,
+        signs_itself: bool,
     ) -> Result<Self, SourceError> {
         let allowlist = Allowlist::resolve(
             patterns,
@@ -183,7 +200,16 @@ impl Policy {
             &instance.config,
             &declared_keys(&template.config_schema),
         );
-        let (credential, spellings) = credential(instance)?;
+        let (credential, mut spellings) = credential(instance, spelling)?;
+        if signs_itself && let Some(account) = &instance.account {
+            // The component is handed the account too, and may send it:
+            // as it is, or as the Basic pair a sign-in by Basic carries.
+            spellings.extend(spelled(&account.password));
+            spellings.push(
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("{}:{}", account.username, account.password)),
+            );
+        }
         // The reader's setting, the descriptor's default, or the http
         // crate's (#2655).
         let (per_second, burst) = crate::rate::of(&template.config_schema, &instance.config);
@@ -195,6 +221,12 @@ impl Policy {
             // http(s) URL is no request's destination.
             limiter: InstanceLimiter::for_url(&instance.base_url, per_second, burst).ok(),
             credential,
+            held: Held {
+                method: instance.auth,
+                secret: instance.secret.clone(),
+                account: instance.account.clone(),
+            },
+            signs_itself,
             needles: Needles::new(spellings),
             agent: http::HeaderValue::from_str(&knobas_http::user_agent(
                 &template.adapter_kind,
@@ -205,19 +237,88 @@ impl Policy {
     }
 }
 
-/// The `Authorization` value for `instance`, and every spelling of the
-/// secret it carries. `None` without a method or a secret: such a source
-/// sends no credential, and the server's 401 says so.
+/// Where the credential goes on a request for the instance (#2662).
+enum Attach {
+    /// A header: `Authorization` with its scheme word, or the server's own.
+    Header(http::HeaderName, http::HeaderValue),
+    /// A query parameter: its name, and the secret form-encoded.
+    Query { name: String, value: String },
+}
+
+/// The source's credential as the reader set it: what the `credential`
+/// import tells (#2663) and, with the permission, hands (#2664).
+#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) method: Option<AuthMethod>,
+    pub(crate) secret: Option<String>,
+    pub(crate) account: Option<knobas_source::instance::Account>,
+}
+
+impl Policy {
+    /// The credential the reader set for the source.
+    pub(crate) fn held(&self) -> &Held {
+        &self.held
+    }
+
+    /// Every spelling of the source's secret the host takes out.
+    pub(crate) fn needles(&self) -> &Needles {
+        &self.needles
+    }
+}
+
+/// The spellings of `secret` an echo is likeliest to use: as it is,
+/// form-encoded (both cases of its escapes) and JSON-escaped.
+fn spelled(secret: &str) -> Vec<String> {
+    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    let json = serde_json::to_string(secret).expect("a string serializes");
+    vec![
+        secret.to_owned(),
+        encoded.to_ascii_lowercase(),
+        encoded,
+        json[1..json.len() - 1].to_owned(),
+    ]
+}
+
+/// What the host attaches for `instance`, spelled as `spelling` says, and
+/// every spelling of the secret it carries. `None` without a method or a
+/// secret: such a source sends no credential, and the server's 401 says so.
 fn credential(
     instance: &SourceInstance,
-) -> Result<(Option<http::HeaderValue>, Vec<String>), SourceError> {
+    spelling: Option<&Spelling>,
+) -> Result<(Option<Attach>, Vec<String>), SourceError> {
+    if let Some(spelling) = spelling {
+        knobas_source::credential::check(spelling).map_err(|why| {
+            SourceError::protocol(format!("the descriptor's credential_spelling: {why}"))
+        })?;
+    }
     let (Some(method), Some(secret)) = (instance.auth, instance.secret.as_deref()) else {
         return Ok((None, Vec::new()));
     };
-    let (value, mut spellings) = match method {
-        AuthMethod::Pat | AuthMethod::ApiToken => {
-            (format!("Bearer {secret}"), vec![secret.to_owned()])
-        }
+    let basic = |username: &str| {
+        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{secret}"))
+    };
+    let mut spellings = spelled(secret);
+    let attach = match method {
+        AuthMethod::Pat | AuthMethod::ApiToken => match spelling {
+            None => authorization(&format!("Bearer {secret}"))?,
+            Some(Spelling::Scheme(word)) => authorization(&format!("{word} {secret}"))?,
+            Some(Spelling::Basic(username)) => {
+                let pair = basic(username);
+                let attach = authorization(&format!("Basic {pair}"))?;
+                spellings.push(pair);
+                attach
+            }
+            Some(Spelling::Header(name)) => Attach::Header(
+                http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+                    SourceError::protocol(format!("{name:?} cannot be a header name"))
+                })?,
+                sensitive(secret)?,
+            ),
+            Some(Spelling::Query(name)) => Attach::Query {
+                name: name.clone(),
+                value: url::form_urlencoded::byte_serialize(secret.as_bytes()).collect(),
+            },
+        },
         AuthMethod::UserPassword => {
             let username = instance
                 .config
@@ -230,9 +331,10 @@ fn credential(
                          configuration",
                     )
                 })?;
-            let pair =
-                base64::engine::general_purpose::STANDARD.encode(format!("{username}:{secret}"));
-            (format!("Basic {pair}"), vec![secret.to_owned(), pair])
+            let pair = basic(username);
+            let attach = authorization(&format!("Basic {pair}"))?;
+            spellings.push(pair);
+            attach
         }
         AuthMethod::OAuth => {
             return Err(SourceError::protocol(
@@ -240,17 +342,22 @@ fn credential(
             ));
         }
     };
-    // The spellings an echo is likeliest to use: form-encoded (both cases of
-    // its escapes) and JSON-escaped.
-    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
-    spellings.push(encoded.to_ascii_lowercase());
-    spellings.push(encoded);
-    let json = serde_json::to_string(secret).expect("a string serializes");
-    spellings.push(json[1..json.len() - 1].to_owned());
-    let mut header = http::HeaderValue::from_str(&value)
+    Ok((Some(attach), spellings))
+}
+
+/// `value` as a header value no log line prints.
+fn sensitive(value: &str) -> Result<http::HeaderValue, SourceError> {
+    let mut header = http::HeaderValue::from_str(value)
         .map_err(|_| SourceError::protocol("the secret cannot be sent in a header"))?;
     header.set_sensitive(true);
-    Ok((Some(header), spellings))
+    Ok(header)
+}
+
+fn authorization(value: &str) -> Result<Attach, SourceError> {
+    Ok(Attach::Header(
+        http::header::AUTHORIZATION,
+        sensitive(value)?,
+    ))
 }
 
 /// The `wasi:http` hooks of one call's store.
@@ -276,6 +383,11 @@ impl Hooks {
     /// Send each of the call's requests at most once.
     pub fn send_once(&mut self) {
         self.once = true;
+    }
+
+    /// The policy of the call's source.
+    pub(crate) fn policy(&self) -> &Policy {
+        &self.policy
     }
 }
 
@@ -307,15 +419,50 @@ impl Policy {
         }
     }
 
-    /// Put the credential on a request for the instance, in place of any
-    /// the component set.
-    fn attach(&self, headers: &mut http::HeaderMap) {
-        headers.remove(http::header::AUTHORIZATION);
-        headers.remove(http::header::ACCEPT_ENCODING);
-        if let Some(credential) = &self.credential {
-            headers.insert(http::header::AUTHORIZATION, credential.clone());
+    /// Put the credential on a request for the instance, where its
+    /// spelling says, in place of any the component set there and of any
+    /// `Authorization` it set (#2662). An adapter that holds the
+    /// `credential` permission and set its own `Authorization` signs the
+    /// request itself (#2664): that header stays, and nothing of the
+    /// host's is attached.
+    fn attach(&self, parts: &mut http::request::Parts) {
+        parts.headers.remove(http::header::ACCEPT_ENCODING);
+        if self.signs_itself && parts.headers.contains_key(http::header::AUTHORIZATION) {
+            return;
+        }
+        parts.headers.remove(http::header::AUTHORIZATION);
+        match &self.credential {
+            None => {}
+            Some(Attach::Header(name, value)) => {
+                parts.headers.insert(name.clone(), value.clone());
+            }
+            Some(Attach::Query { name, value }) => {
+                parts.uri = with_query(&parts.uri, name, value);
+            }
         }
     }
+}
+
+/// `uri` with `name=value` in its query, in place of any parameter of that
+/// name; the other parameters stay as the component wrote them.
+fn with_query(uri: &http::Uri, name: &str, value: &str) -> http::Uri {
+    let mut kept: Vec<&str> = uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| {
+            !pair.is_empty()
+                && url::form_urlencoded::parse(pair.as_bytes())
+                    .next()
+                    .is_none_or(|(key, _)| key != name)
+        })
+        .collect();
+    let ours = format!("{name}={value}");
+    kept.push(&ours);
+    let path_and_query = format!("{}?{}", uri.path(), kept.join("&"));
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = path_and_query.parse().ok();
+    http::Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
 }
 
 type SendResult = Result<
@@ -434,7 +581,7 @@ async fn send(
     let budget = send_budget(request.uri());
     let (mut parts, body) = request.into_parts();
     if for_instance {
-        policy.attach(&mut parts.headers);
+        policy.attach(&mut parts);
     }
     // In place of any the component set, to every host it may reach.
     if let Some(agent) = &policy.agent {
@@ -503,10 +650,14 @@ async fn send(
             Err(error)
                 if knobas_http::retry::closed_before_answering(&error) && again.is_some() =>
             {
+                // Never the URL: a credential spelled as a query parameter
+                // is in it (#2662).
+                let error = error.without_url();
                 tracing::debug!(source = %policy.source_id, %error, "an external adapter's read was hung up on; sent once more");
                 request = again.take().expect("checked");
             }
             Err(error) => {
+                let error = error.without_url();
                 tracing::debug!(source = %policy.source_id, %error, "an external adapter's request failed");
                 return Err(transport_error(&error));
             }
@@ -870,6 +1021,37 @@ mod tests {
                 .poll_recv(cx)
                 .map(|bytes| bytes.map(|b| Ok(http_body::Frame::data(b))))
         }
+    }
+
+    /// With the `credential` permission the component holds the account and
+    /// may sign in by Basic: the account's password and its Basic pair are
+    /// both taken out of what the host prints. Without it, neither is a
+    /// needle, since the component never sees the account.
+    #[test]
+    fn with_the_permission_the_account_s_basic_pair_is_a_needle() {
+        let instance = SourceInstance {
+            id: "surveys".to_owned(),
+            kind: "external".to_owned(),
+            display_name: "Surveys".to_owned(),
+            base_url: "https://surveys.example".to_owned(),
+            auth: Some(AuthMethod::Pat),
+            secret: Some("tok-1".to_owned()),
+            account: Some(knobas_source::instance::Account {
+                username: "harbourmaster".to_owned(),
+                password: "pw-quay".to_owned(),
+            }),
+            config: serde_json::json!({}),
+        };
+        let pair = base64::engine::general_purpose::STANDARD.encode("harbourmaster:pw-quay");
+        let line = format!("sent Basic {pair} after pw-quay");
+        let template = crate::placeholder_descriptor();
+        let held = Policy::for_source(&instance, &[], &template, None, true).unwrap();
+        assert_eq!(
+            held.needles().redact_text(&line),
+            "sent Basic [redacted] after [redacted]"
+        );
+        let not_held = Policy::for_source(&instance, &[], &template, None, false).unwrap();
+        assert_eq!(not_held.needles().redact_text(&line), line);
     }
 
     const GAP: Duration = Duration::from_millis(100);

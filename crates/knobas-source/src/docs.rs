@@ -57,7 +57,7 @@ pub enum EditorNameError {
 }
 
 /// Hold the declared `editor_name` paths ([`KindPaths::editor_name`](crate::KindPaths::editor_name))
-/// to their rules (#2654, contract battery clause 19): declared on
+/// to their rules (#2654, contract battery clause 21): declared on
 /// [`PAGE_KIND`] alone, and no candidate the empty path, which is the record
 /// and never a name. Where each lands on the adapter's own pages is clause
 /// 6's, with every other declared path.
