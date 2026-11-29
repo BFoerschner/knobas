@@ -59,11 +59,7 @@ const SOURCE: Lists<'static> = Lists {
         "refresh_under",
         "held_shape",
     ],
-    open: &[
-        "artifact_bytes",
-        "attachment_bytes",
-        "download_attachment",
-    ],
+    open: &["artifact_bytes", "attachment_bytes", "download_attachment"],
     excepted: &[],
 };
 

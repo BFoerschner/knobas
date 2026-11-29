@@ -571,7 +571,7 @@ impl WasiHttpHooks for Hooks {
         // its cap as it holds a built-in's.
         let tally = knobas_http::counted::Tally::current();
         Box::new(knobas_http::on_lane(lane, async move {
-            send(&policy, bounds, request, time, (mark, tally), once).await
+            send(&policy, bounds, request, time, mark, tally, once).await
         }))
     }
 }
@@ -624,10 +624,8 @@ async fn send(
     bounds: Bounds,
     request: http::Request<WasiBody>,
     time: Option<Arc<crate::limits::OwnTime>>,
-    (mark, tally): (
-        Option<knobas_http::QuotaMark>,
-        Option<knobas_http::counted::Tally>,
-    ),
+    mark: Option<knobas_http::QuotaMark>,
+    tally: Option<knobas_http::counted::Tally>,
     once: bool,
 ) -> SendResult {
     let (for_instance, guarded) = match policy.judge(request.uri()) {

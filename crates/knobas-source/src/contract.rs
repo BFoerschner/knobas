@@ -692,7 +692,7 @@ where
     //     only for one, and a write the source does not perform is refused
     //     before anything is sent.
     check_passwords(&*s, &d, &sink.0, &otp_keys).await;
-    // The declared kind ids, which clauses 18 and 21 to 23 check names
+    // The declared kind ids, which clauses 18, 21 to 23 and 26 check names
     // against.
     let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
     // 18. The web links (ux30): each template after the base URL, one per
@@ -761,13 +761,11 @@ where
     //     what `held_shape` answers, and each path landing where the
     //     held-sections pass reads it on the records above -- see
     //     `check_held_shape`.
-    if let Some(declared) = &d.held_shape {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        if let Err(error) = crate::held::check(declared, &kinds)
+    if let Some(declared) = &d.held_shape
+        && let Err(error) = crate::held::check(declared, &kinds)
             .and_then(|()| check_held_shape(declared, s.held_shape(), &sink.0))
-        {
-            panic!("descriptor.held_shape: {error}");
-        }
+    {
+        panic!("descriptor.held_shape: {error}");
     }
 }
 

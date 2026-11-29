@@ -910,6 +910,18 @@ impl WasmSource {
         parsed
     }
 
+    /// `item` as it crosses into the engine, the one way for an item of a
+    /// run, a refresh and a walk under a parent (#2681): `None` for one the
+    /// sink is not handed (a password entry or folder from an adapter
+    /// without the permission, [`crate::family::passwords::passes`]), else
+    /// [`Self::indexed`].
+    pub(crate) async fn crossed(&self, item: SyncItem) -> Option<SyncItem> {
+        if !crate::family::passwords::passes(&self.adapter, &item) {
+            return None;
+        }
+        Some(self.indexed(item).await)
+    }
+
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
     /// `page` of a component that exports the docs projection gets the
     /// search text the host builds from its projection with the shared
@@ -917,7 +929,7 @@ impl WasmSource {
     /// space is its declared `project_key`. A page the projection does not
     /// draw is found by its title alone. Every other item, and every item
     /// of a component built against 1.4.0 or earlier, is kept as sent.
-    pub(crate) async fn indexed(&self, mut item: SyncItem) -> SyncItem {
+    async fn indexed(&self, mut item: SyncItem) -> SyncItem {
         if item.kind != PAGE_KIND || item.deleted || !self.adapter.projects() {
             return item;
         }
@@ -1127,11 +1139,10 @@ impl Source for WasmSource {
             while let Some(emit) = received.recv().await {
                 match emit {
                     Emit::Item(item, answer) => {
-                        if !crate::family::passwords::passes(&self.adapter, &item) {
+                        let Some(item) = self.crossed(item).await else {
                             let _ = answer.send(Ok(()));
                             continue;
-                        }
-                        let item = self.indexed(item).await;
+                        };
                         let _ = answer.send(sink.item(item).await);
                     }
                     Emit::Walked { done, of, unit } => sink.walked(done, of, &unit).await,
@@ -1167,8 +1178,10 @@ impl Source for WasmSource {
     /// the trait's default, *not offered*, where it does not: a component
     /// built against 1.3.0 or earlier is never called, so its source falls
     /// back to a run. Within the adapter's deadline, as every call is
-    /// (#1204). An item crosses as `sink.item`'s does, and one that does not
-    /// decode fails the read.
+    /// (#1204). An item crosses as `sink.item`'s does ([`Self::crossed`]),
+    /// and one that does not decode fails the read. One the sink would drop
+    /// (a password entry from an adapter without the permission) is *not
+    /// offered*: the run that follows drops it too.
     async fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         if !self.adapter.refreshes() {
             return Ok(RefreshAnswer::NotOffered);
@@ -1184,9 +1197,10 @@ impl Source for WasmSource {
         })
         .await?;
         Ok(match answer {
-            WitRefreshAnswer::Item(item) => {
-                RefreshAnswer::Item(self.indexed(convert::sync_item(item)?).await)
-            }
+            WitRefreshAnswer::Item(item) => match self.crossed(convert::sync_item(item)?).await {
+                Some(item) => RefreshAnswer::Item(item),
+                None => RefreshAnswer::NotOffered,
+            },
             WitRefreshAnswer::Gone => RefreshAnswer::Gone,
             WitRefreshAnswer::NotOffered => RefreshAnswer::NotOffered,
         })
@@ -1444,8 +1458,6 @@ impl Source for WasmSource {
         Standing::Live
     }
 
-    /// The descriptor's `tree_shape` (1.8.0, #2675), interned once when the
-    /// source was built; `None` for a component that declares none.
     /// The descriptor's `held_shape` (1.8.0, #2679): which section of which
     /// kind the sync holds between sessions, read through `view` as a
     /// built-in's is, its requests counted against the pass's cap.
@@ -1453,6 +1465,8 @@ impl Source for WasmSource {
         self.held_shape.clone()
     }
 
+    /// The descriptor's `tree_shape` (1.8.0, #2675), interned once when the
+    /// source was built; `None` for a component that declares none.
     fn tree_shape(&self) -> Option<knobas_source::tree::TreeShape> {
         self.tree_shape.clone()
     }

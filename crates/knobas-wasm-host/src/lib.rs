@@ -398,26 +398,15 @@ impl WasmAdapter {
         {
             return Err(LoadError::Descriptor(format!("web_sign_in: {error}")));
         }
-        // The mirror listings, the tree shape and the tree sections (#2675,
-        // #2676, #2677) are `manifest::Rule`s: install refuses them, and an
-        // installed adapter that breaks one loads and Settings names it
-        // (#2658).
+        // The mirror listings, the tree shape, the tree sections and the held
+        // shape (#2675, #2676, #2677, #2679) are `manifest::Rule`s: install
+        // refuses them, and an installed adapter that breaks one loads and
+        // Settings names it (#2658).
         if let Some(links) = &template.web_links
             && let Err(error) =
                 knobas_source::web_links::check(links, &manifest::kind_ids(&template))
         {
             return Err(LoadError::Descriptor(format!("web_links: {error}")));
-        }
-        // Its held shape (#2679), the battery's static half of clause 26.
-        if let Some(shape) = &template.held_shape {
-            let kinds: Vec<&str> = template
-                .entity_kinds
-                .iter()
-                .map(|k| k.id.as_str())
-                .collect();
-            if let Err(error) = knobas_source::held::check(shape, &kinds) {
-                return Err(LoadError::Descriptor(format!("held_shape: {error}")));
-            }
         }
         let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
         inner.template = template;

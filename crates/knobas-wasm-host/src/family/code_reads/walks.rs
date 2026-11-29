@@ -4,7 +4,9 @@
 //! `walks.refresh-under` is a read of the source, made as `refresh.refresh`
 //! is: on a fresh instance within the adapter's deadline and memory cap,
 //! with its HTTP allowance and its kept memory. Each item crosses as
-//! `sink.item`'s does, and one that does not decode fails the read. A
+//! `sink.item`'s does (`WasmSource::crossed`: a password entry from an
+//! adapter without the permission is dropped), and one that does not
+//! decode fails the read. A
 //! component that does not export it walks nothing: every parent is *not
 //! offered*, and its source falls back to a run after a landed write, as
 //! before.
@@ -88,7 +90,7 @@ pub(crate) async fn refresh_under(
         WitUnderAnswer::Walked(WitWalked { items, cursor }) => {
             let mut walked = Vec::with_capacity(items.len());
             for item in items {
-                walked.push(source.indexed(convert::sync_item(item)?).await);
+                walked.extend(source.crossed(convert::sync_item(item)?).await);
             }
             Ok(UnderAnswer::Walked {
                 items: walked,
