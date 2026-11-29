@@ -153,6 +153,8 @@ enum Answers {
     Value(&'static str),
     /// Reads the request, then closes the connection without a word.
     HangUp,
+    /// `422` with the body.
+    Refuse(&'static str),
 }
 
 /// A stand-in vault: the requests it was sent (method and path), counted
@@ -184,6 +186,13 @@ async fn stand_in(answers: Answers) -> (String, Arc<Mutex<Vec<String>>>, Arc<Ato
                     Answers::Value(body) => {
                         let reply = format!(
                             "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(reply.as_bytes()).await;
+                    }
+                    Answers::Refuse(body) => {
+                        let reply = format!(
+                            "HTTP/1.1 422 Unprocessable Entity\r\ncontent-length: {}\r\n\r\n{body}",
                             body.len()
                         );
                         let _ = socket.write_all(reply.as_bytes()).await;
@@ -452,6 +461,26 @@ async fn a_password_write_the_vault_hung_up_on_is_never_sent_again() {
     );
     assert_eq!(received.lock().unwrap().len(), 1, "one request");
     assert_eq!(connections.load(Ordering::SeqCst), 1, "on one connection");
+}
+
+/// A vault that refuses a password quoting it: the fixture fails the write
+/// with the vault's words, and the host takes the password out of them
+/// before the error reaches the app, which logs and shows it (ADR-0056).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_that_quotes_the_new_password_is_redacted() {
+    let (address, received, _) =
+        stand_in(Answers::Refuse("the password Spring-Tide-9 is too short")).await;
+    let source = reaching(&address, "vault");
+    let answer = source.passwords_write(set_password("Spring-Tide-9")).await;
+    let Err(SourceError::Protocol {
+        status: Some(422),
+        message,
+    }) = answer
+    else {
+        panic!("refused with the vault's status: {:?}", answer.map(|_| ()));
+    };
+    assert_eq!(message, "the password [redacted] is too short");
+    assert_eq!(received.lock().unwrap().len(), 1, "one request");
 }
 
 /// An edit that sets a code key answers it, and the entry it answers says

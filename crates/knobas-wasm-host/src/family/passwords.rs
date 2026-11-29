@@ -105,6 +105,7 @@ pub(crate) async fn read_secret(
         source,
         index,
         convert::to_json(ask),
+        Needles::default(),
         "its secret read answered no secret answer",
     )
     .await
@@ -134,24 +135,48 @@ pub(crate) async fn passwords_write(
     if !fills_role(source.adapter(), descriptor) || !declared {
         return Err(refused());
     }
+    let protected = protected_in(&write);
     secret_call(
         source,
         index,
         convert::to_json(&write),
+        protected,
         "its password write answered no written entry",
     )
     .await
+}
+
+/// The protected values a write carries, the new password and code key, as
+/// the needles of its call's redactor: a component's error may quote the
+/// server, and a server's refusal may quote the password it refused.
+fn protected_in(write: &Write) -> Needles {
+    let (password, key) = match write {
+        Write::CreateEntry {
+            password, otp_key, ..
+        } => (Some(password), otp_key.as_ref()),
+        Write::EditEntry { otp_key, .. } => (None, otp_key.as_ref()),
+        Write::SetPassword { password, .. } => (Some(password), None),
+        Write::RequestAccess { .. } => (None, None),
+    };
+    Needles::new(
+        password
+            .into_iter()
+            .chain(key)
+            .map(|value| value.expose().to_owned()),
+    )
 }
 
 /// The secret call at `index` with the JSON argument `argument`, its answer
 /// decoded ([`decode`], `what` naming the answer it should have been). The
 /// host keeps the argument, which carries the reader's new password and code
 /// key for a write, and clears it after the call, as it clears the answer's
-/// text once decoded (ADR-0056).
+/// text once decoded (ADR-0056). `protected`, the values the argument
+/// carries, is redacted from the component's error and the decoder's words.
 async fn secret_call<T: serde::de::DeserializeOwned>(
     source: &WasmSource,
     index: ComponentExportIndex,
     mut argument: String,
+    protected: Needles,
     what: &str,
 ) -> Result<T, SourceError> {
     type Answer = (Result<String, wit::SourceError>,);
@@ -161,10 +186,45 @@ async fn secret_call<T: serde::de::DeserializeOwned>(
         })
         .await;
     argument.zeroize();
-    let mut text = answer?.map_err(convert::error)?;
-    let decoded = decode(source.adapter().kind(), &text, what);
+    let mut text = answer?.map_err(|error| convert::error(redacted(error, &protected)))?;
+    let decoded = decode(source.adapter().kind(), &text, what)
+        .map_err(|error| redacted_error(error, &protected));
     text.zeroize();
     decoded
+}
+
+/// The component's error with every spelling of `protected` taken out of
+/// its words.
+fn redacted(error: wit::SourceError, protected: &Needles) -> wit::SourceError {
+    let words = |text: String| protected.redact_text(&text);
+    match error {
+        wit::SourceError::Unreachable(detail) => wit::SourceError::Unreachable(words(detail)),
+        wit::SourceError::Unconfirmed(wit::Fault { status, message }) => {
+            wit::SourceError::Unconfirmed(wit::Fault {
+                status,
+                message: words(message),
+            })
+        }
+        wit::SourceError::Protocol(wit::Fault { status, message }) => {
+            wit::SourceError::Protocol(wit::Fault {
+                status,
+                message: words(message),
+            })
+        }
+        wit::SourceError::Sink(detail) => wit::SourceError::Sink(words(detail)),
+        other @ (wit::SourceError::Unauthorized(_) | wit::SourceError::Moved(_)) => other,
+    }
+}
+
+/// [`decode`]'s error with every spelling of `protected` taken out too.
+fn redacted_error(error: SourceError, protected: &Needles) -> SourceError {
+    match error {
+        SourceError::Protocol { status, message } => SourceError::Protocol {
+            status,
+            message: protected.redact_text(&message),
+        },
+        other => other,
+    }
 }
 
 /// The code key `key` (JSON) a sync handed for `entity` (#2669), decoded,
