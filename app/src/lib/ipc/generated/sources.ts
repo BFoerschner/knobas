@@ -1622,7 +1622,7 @@ undeclared_reasons?: { [key in string]: string },
  * own alias table is, declared by an external adapter. Each names the
  * adapter kind, so it narrows to every enabled source of it. A
  * built-in's alias or kind shadows one; [`search_aliases::check`]
- * holds each to its spelling (contract battery clause 23). No
+ * holds each to its spelling (contract battery clause 25). No
  * built-in declares any: theirs are the table.
  *
  * `#[serde(default)]`, and off the wire when empty, so a descriptor
