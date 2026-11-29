@@ -479,6 +479,7 @@ fn fake_descriptor(id: &str) -> SourceDescriptor {
         undeclared_reasons: Default::default(),
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         // Every op these tests queue, and no other: the flush refuses one the
         // source does not declare before handing it over (#1950), and

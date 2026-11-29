@@ -59,7 +59,7 @@ mod current {
             return true;
         }
         let url = format!("{}/mirror/{key}", fixture.base_url);
-        fetch::send(&wasip2::http::types::Method::Get, &url, b"").is_ok()
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"").is_ok()
     }
 
     /// The pull request's page from its record: *Overview*'s branches and
@@ -276,9 +276,7 @@ mod current {
             fixture.base_url,
             code::PR_NUMBER
         );
-        fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map(drop)
-            .map_err(SourceError::Unreachable)
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"").map(drop)
     }
 
     /// The follow-up of a note `diff:1:<path>`: fetch the file's diff and

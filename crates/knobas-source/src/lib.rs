@@ -41,6 +41,7 @@ pub mod pipeline;
 pub mod query;
 pub mod role;
 pub mod run;
+pub mod search_aliases;
 pub mod ticket;
 pub mod tree;
 pub mod url_forms;
@@ -333,6 +334,21 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[ts(as = "Option<std::collections::BTreeMap<String, String>>", optional)]
     pub undeclared_reasons: std::collections::BTreeMap<String, String>,
+    /// The short names `in:` and `source:` take for this adapter's sources
+    /// (#2654, [`search_aliases`]): what a built-in's row in the search's
+    /// own alias table is, declared by an external adapter. Each names the
+    /// adapter kind, so it narrows to every enabled source of it. A
+    /// built-in's alias or kind shadows one; [`search_aliases::check`]
+    /// holds each to its spelling (contract battery clause 25). No
+    /// built-in declares any: theirs are the table.
+    ///
+    /// `#[serde(default)]`, and off the wire when empty, so a descriptor
+    /// from a peer that predates this -- an external adapter's JSON built
+    /// before `knobas:adapter@1.8.0` among them -- decodes as an adapter
+    /// with no alias.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub search_aliases: Vec<String>,
     /// Where an external adapter's records keep what the sync's tree pass
     /// plans from (#2675, spec #2638): [`Source::tree_shape`] as a constant,
     /// which the WASM host answers that method with
@@ -3134,10 +3150,11 @@ pub trait Sink {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn a_descriptor() -> SourceDescriptor {
+    /// A Jira-like descriptor, for a test of a declaration's rules.
+    pub(crate) fn a_descriptor() -> SourceDescriptor {
         SourceDescriptor {
             id: "jira".into(),
             adapter_kind: "jira".into(),
@@ -3160,6 +3177,7 @@ mod tests {
             undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: vec!["comment".into()],
             entity_kinds: vec![KindInfo {

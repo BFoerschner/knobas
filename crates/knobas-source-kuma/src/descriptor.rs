@@ -146,6 +146,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::any_page()),
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: Vec::new(),
         entity_kinds: vec![KindInfo {

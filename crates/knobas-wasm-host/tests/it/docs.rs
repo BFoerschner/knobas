@@ -472,3 +472,39 @@ fn a_wiki_claim_from_a_component_without_the_projection_is_refused_at_install() 
          (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages"
     );
 }
+
+/// A page's editor path and the search aliases are 1.8.0's (#2654): the
+/// fixture declares both in every build, the template and a built source
+/// carry them from a 1.8.0 build, and the host drops both from an older one,
+/// which then behaves as before.
+#[test]
+fn the_editor_path_and_the_aliases_are_read_from_1_8_and_dropped_before() {
+    use knobas_source::PayloadPath;
+    let page_editor = |d: &knobas_source::SourceDescriptor| {
+        d.payload_paths
+            .iter()
+            .find(|p| p.kind == knobas_source::docs::PAGE_KIND)
+            .map(|p| p.editor_name.clone())
+    };
+    let current = load_fixture();
+    for d in [
+        current.template(),
+        current.build(instance()).unwrap().descriptor(),
+    ] {
+        assert_eq!(page_editor(&d), Some(vec![PayloadPath::of(["editor"])]));
+        assert_eq!(d.search_aliases, ["fx", "harbour"]);
+    }
+    for (path, version) in [
+        (knobas_wasm_host::fixture_component_v1_5(), "1.5.0"),
+        (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
+    ] {
+        let older = WasmAdapter::load(&path).unwrap();
+        for d in [
+            older.template(),
+            older.build(instance()).unwrap().descriptor(),
+        ] {
+            assert_eq!(page_editor(&d), Some(Vec::new()), "{version}");
+            assert!(d.search_aliases.is_empty(), "{version}");
+        }
+    }
+}

@@ -42,6 +42,44 @@ pub const PAGE_KIND: &str = "page";
 /// source (no secret, no network).
 pub type DocProjection = fn(kind: &str, payload: &serde_json::Value) -> Option<DocContent>;
 
+/// Why a declared editor path is refused (#2654).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EditorNameError {
+    #[error(
+        "kind {0:?} declares an `editor_name`, which only the `page` kind may: the Docs search \
+         reads it off a page and off nothing else"
+    )]
+    NotAPage(String),
+    #[error(
+        "the `page` kind declares an `editor_name` at the empty path, which is the record itself"
+    )]
+    EmptyPath,
+}
+
+/// Hold the declared `editor_name` paths ([`KindPaths::editor_name`](crate::KindPaths::editor_name))
+/// to their rules (#2654, contract battery clause 24): declared on
+/// [`PAGE_KIND`] alone, and no candidate the empty path, which is the record
+/// and never a name. Where each lands on the adapter's own pages is clause
+/// 6's, with every other declared path.
+///
+/// # Errors
+///
+/// The first declaration that breaks one.
+pub fn check_editor_name(descriptor: &crate::SourceDescriptor) -> Result<(), EditorNameError> {
+    for paths in &descriptor.payload_paths {
+        if paths.editor_name.is_empty() {
+            continue;
+        }
+        if paths.kind != PAGE_KIND {
+            return Err(EditorNameError::NotAPage(paths.kind.clone()));
+        }
+        if paths.editor_name.iter().any(|p| p.segments().is_empty()) {
+            return Err(EditorNameError::EmptyPath);
+        }
+    }
+    Ok(())
+}
+
 /// What a page's own record says beyond the normalized fields: its body, its
 /// comments, its version and its labels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,6 +726,41 @@ pub mod indexed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn declaring(kind: &str, paths: &[&[&str]]) -> crate::SourceDescriptor {
+        let mut d = crate::tests::a_descriptor();
+        d.payload_paths = vec![crate::KindPaths {
+            kind: kind.into(),
+            editor_name: paths
+                .iter()
+                .map(|p| crate::PayloadPath::of(p.iter().copied()))
+                .collect(),
+            ..crate::KindPaths::default()
+        }];
+        d
+    }
+
+    #[test]
+    fn a_page_s_editor_path_passes_and_none_declared_passes() {
+        assert_eq!(check_editor_name(&crate::tests::a_descriptor()), Ok(()));
+        assert_eq!(
+            check_editor_name(&declaring(PAGE_KIND, &[&["editor"]])),
+            Ok(())
+        );
+        assert_eq!(check_editor_name(&declaring("ticket", &[])), Ok(()));
+    }
+
+    #[test]
+    fn an_editor_path_on_another_kind_or_at_the_record_itself_is_refused() {
+        assert_eq!(
+            check_editor_name(&declaring("ticket", &[&["editor"]])),
+            Err(EditorNameError::NotAPage("ticket".into()))
+        );
+        assert_eq!(
+            check_editor_name(&declaring(PAGE_KIND, &[&["editor"], &[]])),
+            Err(EditorNameError::EmptyPath)
+        );
+    }
 
     #[test]
     fn blocks_cross_as_a_union_on_type() {

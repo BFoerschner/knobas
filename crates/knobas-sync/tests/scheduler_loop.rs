@@ -109,6 +109,7 @@ impl Source for Slow {
             undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             // The comment its writes are: the flush refuses an op the source
             // does not declare (#1950).

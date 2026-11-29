@@ -70,7 +70,7 @@ The XWiki adapter answers a new page's full name for `create_page` and the comme
 
 Two of these need care.
 
-**Unconfirmed, not Unreachable, for a write that left.** Sending a comment twice posts it twice. Once the request is out, a timeout or a dropped connection is `Unconfirmed`. Only a connection that never opened is `Unreachable`. The XWiki adapter's `http::send` decides by the `wasi:http` error code and the method ([http.md](http.md#errors-from-the-transport)).
+**Unconfirmed, not Unreachable, for a write that left.** Sending a comment twice posts it twice. Once the request is out, a timeout or a dropped connection is `Unconfirmed`. Only a connection that never opened is `Unreachable`. The SDK's client reads it so for every write ([http.md](http.md#errors-from-the-transport)).
 
 **Moved, for an edit against an old version.** `UpdatePage { base_version }` is the version the reader's edit was made against, from your projection's `version`. Read the target's current version before writing. When it differs, answer `Moved { base: <the version the source holds now>, current: <its body at that version> }` and write nothing. *Apply anyway* re-sends the edit against `base`, so spell `base` the way `base_version` can be read back. The XWiki adapter compares XWiki's major version; its REST API has no conditional write, so a change landing between its read and its `PUT` is not caught.
 

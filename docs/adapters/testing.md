@@ -17,7 +17,7 @@ There is no `knobas adapter check` command. The checks are library functions in 
 
 ## Unit tests on the host
 
-Make the crate an `rlib` and link the component with `cargo rustc --crate-type cdylib` for `wasm32-wasip2` only. A `cdylib` cannot link on the host, where the WIT imports do not exist; an `rlib` test binary links, because tests do not reach the imports. Keep the HTTP module's `send` behind `#[cfg(target_family = "wasm")]` with a host stub that fails, and test everything else.
+Make the crate an `rlib` and link the component with `cargo rustc --crate-type cdylib` for `wasm32-wasip2` only. A `cdylib` cannot link on the host, where the WIT imports do not exist; an `rlib` test binary links, because tests do not reach the imports. The SDK's HTTP client fails every request as `Unreachable` on the host, so test everything but the requests there.
 
 Record real responses once and test against them: the XWiki adapter's `adapter/testdata/` holds five pages as XWiki rendered them, and the projection's tests assert the blocks they draw. A recording certifies your parsing, not the product ([ADR-0013](../adr/0013-the-real-instance-is-the-witness-a-mock-certifies-nothing.md)); the live layers below are what do.
 
@@ -41,7 +41,7 @@ let artifact = std::fs::read(dir.join(&manifest.artifact.file))?;
 let checked = knobas_wasm_host::manifest::check(manifest, artifact)?;
 ```
 
-In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the six static rules (write ops, source actions, URL forms, code pages, credential spelling, undeclared reasons: the contract battery's clauses 5, 11, 12, 14, 19 and 20, whose descriptor-only halves run here too), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
+In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the eight static rules (write ops, source actions, URL forms, code pages, credential spelling, undeclared reasons, editor name, search aliases: the contract battery's clauses 5, 11, 12, 14, 19, 20, 24 and 25, whose descriptor-only halves run here too), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
 
 The same call is a binary in `knobas-wasm-host`, so you can run it without a check crate of your own: `cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json` from a knobas checkout. It exits 0 with a line naming your adapter when install would take it, and 1 with install's reason when install would refuse it.
 
@@ -101,6 +101,8 @@ The battery is safe against a live instance: it never performs a write you decla
 | 21 | the mirror listings are well formed (each kind declared, no section holding two kinds), and `mirror_listing_kind` answers the declared held kind for each record of a listed kind |
 | 22 | the tree shape names declared kinds, `tree_shape` answers it, and each path lands on a string or on nothing, on a string for at least one record of each kind |
 | 23 | the tree sections name declared kinds, and the first file and folder of each such kind's top open by the declared spellings |
+| 24 | an `editor_name` path is declared on the `page` kind alone, never at the empty path |
+| 25 | each search alias is spelled as an instance id, and listed once |
 
 ## Writes
 
