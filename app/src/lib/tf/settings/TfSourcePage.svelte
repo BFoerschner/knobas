@@ -448,6 +448,31 @@
     }
   }
 
+  /** *Accept removal* (#2702): the held run's removal, once; the run it starts carries it out. */
+  async function acceptRemoval() {
+    const hold = health?.hold;
+    if (!hold || hold.accepted || accepting) return;
+    accepting = true;
+    onstarted();
+    const run = createSourceSyncs({
+      syncStatus: ports.syncStatus,
+      listen: ports.listen,
+      syncNow: async (id) => {
+        const started = await ports.acceptTombstones(id);
+        onhealth({ ...health!, hold: { ...hold, accepted: true } });
+        push({ text: `Removal accepted. Syncing ${name}…`, subject: `sync:${id}` });
+        return started;
+      },
+    }).of(source.id);
+    await run.start(name);
+    accepting = false;
+    if (run.failed !== null) {
+      onstopped();
+      push({ text: `Could not accept the removal for ${name}: ${run.failed}`, tone: "err" });
+    }
+  }
+  let accepting = $state(false);
+
   async function backfill() {
     onstarted();
     try {
@@ -617,6 +642,9 @@
   <div class="tf-stg-alert" role="alert">
     <span class="tf-dot tf-err"></span><span>{alert}</span>
     <button class="tf-btn tf-sm tf-primary" onclick={openReenter}>{credentialFix(source.auth_kind, health?.state)}…</button>
+    {#if health?.hold && !health.hold.accepted}
+      <button class="tf-btn tf-sm" aria-disabled={accepting ? "true" : undefined} onclick={() => void acceptRemoval()}>Accept removal</button>
+    {/if}
   </div>
 {/if}
 {#each missLines as line (line)}

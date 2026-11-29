@@ -403,6 +403,15 @@ export function credentialAlert(
   status: SourceSyncStatus | null,
   now: Date = new Date(),
 ): string | null {
+  // A run held back for removing most of a kind (#2702) is logged
+  // `unauthorized`, but the credential was not refused: say what was held.
+  const hold = health?.hold;
+  if (hold?.accepted) {
+    return `Removal accepted. The next sync of ${name} removes the ${hold.tombstones} ${hold.plural} it no longer finds.`;
+  }
+  if (hold) {
+    return `A sync of ${name} would have removed ${hold.tombstones} of ${hold.live} ${hold.plural}, so nothing changed. If the ${word.toLowerCase()} changed or stopped working, re-enter it; if they were removed in ${name}, accept the removal.`;
+  }
   if (health?.state === "unauthorized") {
     const at = status?.last_outcome === "unauthorized" ? status.last_finished_at : health.checked_at;
     return `Sign-in failed ${ago(at, now)} (401). Writes to ${name} wait in the queue until you re-enter the ${word.toLowerCase()}.`;

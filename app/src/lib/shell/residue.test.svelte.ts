@@ -812,6 +812,7 @@ function settingsPorts() {
     listSyncRuns: () => deferred([]),
     updateSource: () => new Promise<never>(() => {}),
     backfillSource: () => deferred(1),
+    acceptTombstones: () => deferred(1),
     deleteSource: () => deferred(undefined),
     setSourceSecret: () => new Promise<never>(() => {}),
     testSource: () => new Promise<never>(() => {}),
