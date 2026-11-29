@@ -323,7 +323,12 @@ impl Line {
             return;
         }
         let mut alt = Line::default();
-        alt.text(&node.attr("alt").map(html::decode_entities).unwrap_or_default());
+        alt.text(
+            &node
+                .attr("alt")
+                .map(html::decode_entities)
+                .unwrap_or_default(),
+        );
         self.raw(&format!("![{}]({})", alt.out, destination(&src)));
     }
 
@@ -446,7 +451,10 @@ fn language(node: &Node) -> Option<String> {
     let class = html::decode_entities(node.attr("class")?);
     class
         .split_whitespace()
-        .find_map(|c| c.strip_prefix("language-").or_else(|| c.strip_prefix("lang-")))
+        .find_map(|c| {
+            c.strip_prefix("language-")
+                .or_else(|| c.strip_prefix("lang-"))
+        })
         .filter(|l| {
             !l.is_empty()
                 && l.chars()

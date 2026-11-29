@@ -357,7 +357,10 @@ async fn the_links_address_status_text_and_projects_key_cross_from_1_8_on() {
             .unwrap_or_else(|| panic!("{kind} declared: {current:?}"))
     };
     assert_eq!(of("ticket").links[0].at.segments(), ["ties"]);
-    assert_eq!(of("berth_board").config_projects.as_deref(), Some("harbours"));
+    assert_eq!(
+        of("berth_board").config_projects.as_deref(),
+        Some("harbours")
+    );
     assert_eq!(of("monitor").address[0].segments(), ["beam", "on"]);
     assert_eq!(of("run").status_text[0].segments(), ["verdict"]);
 

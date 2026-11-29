@@ -821,8 +821,26 @@ async fn links_a_source_records_at_its_own_declared_paths_become_proposals() {
         ]}),
     )
     .await;
-    let moored = from(&pool, "harbour", "ticket", "BERTH-2", "Barge", "", serde_json::json!({})).await;
-    let tug = from(&pool, "harbour", "ticket", "BERTH-3", "Tug", "", serde_json::json!({})).await;
+    let moored = from(
+        &pool,
+        "harbour",
+        "ticket",
+        "BERTH-2",
+        "Barge",
+        "",
+        serde_json::json!({}),
+    )
+    .await;
+    let tug = from(
+        &pool,
+        "harbour",
+        "ticket",
+        "BERTH-3",
+        "Tug",
+        "",
+        serde_json::json!({}),
+    )
+    .await;
     // Jira's shape under the harbour source: its declaration names no
     // `fields.issuelinks`, so this proposes nothing.
     let jira_shaped = from(
@@ -840,14 +858,13 @@ async fn links_a_source_records_at_its_own_declared_paths_become_proposals() {
 
     run_rule(&pool, "source_recorded_relation").await;
 
-    let stored: std::collections::BTreeSet<(String, String, String, String)> = sqlx::query_as(
-        "select from_id, to_id, relation, reason from knobas.proposed_link",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap()
-    .into_iter()
-    .collect();
+    let stored: std::collections::BTreeSet<(String, String, String, String)> =
+        sqlx::query_as("select from_id, to_id, relation, reason from knobas.proposed_link")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
     assert_eq!(
         stored,
         [
@@ -1209,7 +1226,13 @@ async fn a_ping_monitor_proposes_the_asset_whose_ip_it_watches() {
 #[tokio::test]
 async fn a_monitor_proposes_the_asset_at_its_own_declared_address() {
     let pool = scratch().await;
-    declare_address(&pool, "lighthouse", "lighthouse", serde_json::json!([["beam", "on"]])).await;
+    declare_address(
+        &pool,
+        "lighthouse",
+        "lighthouse",
+        serde_json::json!([["beam", "on"]]),
+    )
+    .await;
     let beaming = from(
         &pool,
         "lighthouse",

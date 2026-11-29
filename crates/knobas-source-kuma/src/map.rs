@@ -200,7 +200,10 @@ monitor_status{monitor_id=\"99\",monitor_name=\"future\",monitor_type=\"http\",m
     /// monitor with none of them or only blank ones.
     #[test]
     fn a_monitor_s_address_is_its_url_else_its_host_and_port() {
-        assert_eq!(item("8").payload["address"], "http://host.docker.internal:8299/");
+        assert_eq!(
+            item("8").payload["address"],
+            "http://host.docker.internal:8299/"
+        );
         assert_eq!(item("1").payload["address"], "203.0.113.10");
         let monitor = |url: Option<&str>, hostname: Option<&str>, port: Option<&str>| Monitor {
             url: url.map(str::to_owned),

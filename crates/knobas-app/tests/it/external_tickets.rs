@@ -134,17 +134,13 @@ async fn an_external_ticket_s_recorded_links_become_link_proposals() {
     knobas_core::suggest::detect_rule(&pool, rule)
         .await
         .expect("the pass");
-    let proposed: Vec<(String, String, String, Option<String>)> = knobas_core::suggest::proposals(
-        &pool,
-        &[],
-        None,
-        200,
-    )
-    .await
-    .expect("the tray")
-    .into_iter()
-    .map(|e| (e.link.from_id, e.link.to_id, e.link.relation, e.link.reason))
-    .collect();
+    let proposed: Vec<(String, String, String, Option<String>)> =
+        knobas_core::suggest::proposals(&pool, &[], None, 200)
+            .await
+            .expect("the tray")
+            .into_iter()
+            .map(|e| (e.link.from_id, e.link.to_id, e.link.relation, e.link.reason))
+            .collect();
     assert_eq!(
         proposed,
         [(
@@ -215,8 +211,11 @@ async fn an_external_board_s_unsynced_projects_are_read_through_its_declared_con
 /// proposed as monitored by it (#2686).
 #[tokio::test]
 async fn an_external_monitor_s_declared_address_feeds_asset_proposals() {
-    let (pool, registry, _store) =
-        synced_with("tickets-monitor", serde_json::json!({ "tickets": true, "monitor": true })).await;
+    let (pool, registry, _store) = synced_with(
+        "tickets-monitor",
+        serde_json::json!({ "tickets": true, "monitor": true }),
+    )
+    .await;
     knobas_app::commands::search::declare(&pool, &registry)
         .await
         .unwrap();
@@ -249,6 +248,10 @@ async fn an_external_monitor_s_declared_address_feeds_asset_proposals() {
             .collect();
     assert_eq!(
         proposed,
-        [(quay.id, "berths:lamp-1".to_owned(), "monitored-by".to_owned())]
+        [(
+            quay.id,
+            "berths:lamp-1".to_owned(),
+            "monitored-by".to_owned()
+        )]
     );
 }
