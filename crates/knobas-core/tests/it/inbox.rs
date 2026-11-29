@@ -1217,7 +1217,7 @@ async fn a_failed_run_is_found_by_its_frame_whatever_its_kind_is_called() {
     );
     assert_eq!(
         failed_builds(pool, &me(), &declarations(), "rows stored").await,
-        [red.clone()]
+        std::slice::from_ref(&red)
     );
     sqlx::query("delete from sync.parent_declaration")
         .execute(pool)
