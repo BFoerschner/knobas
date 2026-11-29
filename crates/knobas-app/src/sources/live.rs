@@ -1025,10 +1025,7 @@ impl LiveSources {
             };
             let mut reads = self.reads();
             for ask in &ask_now {
-                let refusal = fresh.answer.iter().find(|r| r.refuses(ask)).cloned();
-                let standing = fresh
-                    .standing
-                    .unwrap_or_else(|| lent.source.refusal_standing(ask));
+                let (refusal, standing) = verdict(&fresh, lent.source.as_ref(), ask);
                 if standing != Standing::Live {
                     reads.put(
                         Key::of_ask(lent.generation, ask),
@@ -1133,10 +1130,7 @@ impl LiveSources {
                     Ok(fresh) => {
                         let mut reads = this.reads();
                         for (key, ask) in &asks {
-                            let refusal = fresh.answer.iter().find(|r| r.refuses(ask)).cloned();
-                            let standing = fresh
-                                .standing
-                                .unwrap_or_else(|| source.refusal_standing(ask));
+                            let (refusal, standing) = verdict(&fresh, source.as_ref(), ask);
                             // An answer that now says it is live is kept no
                             // more: the next ask asks.
                             if standing == Standing::Live {
@@ -1371,6 +1365,21 @@ impl Key {
 
 /// A kept answer: a view, whether one write is refused and why, or a file's
 /// bytes.
+/// One ask's verdict in a refused-writes answer, and what it stands at:
+/// the standing said with the answer, else the source's own
+/// `refusal_standing` for the ask (#2652).
+fn verdict(
+    fresh: &WithStanding<Vec<RefusedWrite>>,
+    source: &dyn Source,
+    ask: &WriteAsk,
+) -> (Option<RefusedWrite>, Standing) {
+    let refusal = fresh.answer.iter().find(|r| r.refuses(ask)).cloned();
+    let standing = fresh
+        .standing
+        .unwrap_or_else(|| source.refusal_standing(ask));
+    (refusal, standing)
+}
+
 #[derive(Clone)]
 enum Answer {
     View(Option<SourceView>),

@@ -2324,11 +2324,15 @@ pub trait Source: Send + Sync {
     ///
     /// The default answers nothing: the right answer for an adapter whose
     /// credential cannot be narrower than the adapter (a mock, Uptime Kuma,
-    /// whose account holds every right), and what every WASM guest answers.
-    /// An adapter whose credential can be narrower overrides it, finding out
-    /// as the paragraph above allows; an adapter that does not override it
-    /// answers nothing. Where the app keeps the answer
-    /// ([`refusal_standing`](Source::refusal_standing) not `Live`), a failed
+    /// whose account holds every right), and what a WASM guest that does
+    /// not export `refusals` answers. An adapter whose credential can be
+    /// narrower overrides it, finding out as the paragraph above allows; an
+    /// adapter that does not override it answers nothing. A caller that keeps
+    /// the answer asks
+    /// [`refused_writes_with_standing`](Source::refused_writes_with_standing)
+    /// instead, which an external adapter's standing comes with. Where the
+    /// app keeps the answer (its standing, said with it or by
+    /// [`refusal_standing`](Source::refusal_standing), not `Live`), a failed
     /// read or probe is an error, never an answer that refuses nothing
     /// (#2306): the app asks a kept answer again behind, so a failure
     /// answered as taken would stand. An adapter asked every time may leave
