@@ -627,7 +627,7 @@ impl Fixture {
     /// answer's body.
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn send_page(&self, op: &WriteOp) -> Result<WriteReceipt, SourceError> {
-        use wasip2::http::types::Method;
+        use knobas_adapter_sdk::http::Method;
         let (method, url, sent) = match op {
             WriteOp::UpdatePage {
                 entity,
@@ -665,18 +665,11 @@ impl Fixture {
                 )));
             }
         };
-        // Knobas' own quota stopped it before it left (#2657): a
-        // status-less `Protocol`, as a built-in's client reports the same
-        // stop, which the host's mark tells from a refusal.
-        let hop = fetch::send(&method, &url, sent.to_string().as_bytes()).map_err(|error| {
-            if error.contains("ConnectionLimitReached") {
-                SourceError::protocol(format!(
-                    "knobas' local rate limit had no room for {url}, so it was not sent"
-                ))
-            } else {
-                SourceError::Unreachable(error)
-            }
-        })?;
+        // The client reads a failure as a built-in's does (#2688): knobas'
+        // own quota stopping it before it left is a status-less `Protocol`
+        // (#2657), which the host's mark tells from a refusal; a write that
+        // left and got no answer is `Unconfirmed`.
+        let hop = fetch::send(method, &url, sent.to_string().as_bytes())?;
         if !(200..300).contains(&hop.status) {
             return Err(SourceError::protocol(format!(
                 "{url} answered {}: {}",

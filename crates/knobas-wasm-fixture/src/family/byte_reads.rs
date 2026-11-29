@@ -74,8 +74,7 @@ mod current {
         };
         if !fixture.base_url.is_empty() {
             let url = format!("{}/raw/{reference}/{path}", fixture.base_url);
-            fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-                .map_err(SourceError::Unreachable)?;
+            fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"")?;
         }
         if path == LARGE_FILE && fixture.large_file_mib > 0 {
             let chunk = vec![b'h'; CHUNK];

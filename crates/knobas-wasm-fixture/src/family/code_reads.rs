@@ -45,8 +45,7 @@ pub(crate) fn view_with_standing(
     if !fixture.view_standing.is_empty() && !fixture.base_url.is_empty() {
         let key = fixture.key(entity).unwrap_or(entity);
         let url = format!("{}/views/{key}", fixture.base_url);
-        fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map_err(SourceError::Unreachable)?;
+        fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"")?;
     }
     Ok(WithStanding {
         answer: fixture.view(entity, section)?,

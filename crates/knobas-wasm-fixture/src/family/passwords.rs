@@ -204,13 +204,7 @@ pub(crate) fn passwords_write(fixture: &Fixture, write: Write) -> Result<Written
             return Ok(());
         }
         let url = format!("{}/vault/{path}", fixture.base_url);
-        let hop =
-            fetch::send(&wasip2::http::types::Method::Put, &url, body).map_err(|message| {
-                SourceError::Unconfirmed {
-                    status: None,
-                    message,
-                }
-            })?;
+        let hop = fetch::send(knobas_adapter_sdk::http::Method::Put, &url, body)?;
         match hop.status {
             200..=299 => Ok(()),
             status => Err(SourceError::Protocol {
@@ -304,8 +298,7 @@ pub(crate) fn read_secret(fixture: &Fixture, ask: &SecretAsk) -> Result<SecretAn
         )))
     } else {
         let url = format!("{}/vault/{key}/{which}", fixture.base_url);
-        let hop = fetch::send(&wasip2::http::types::Method::Get, &url, b"")
-            .map_err(SourceError::Unreachable)?;
+        let hop = fetch::send(knobas_adapter_sdk::http::Method::Get, &url, b"")?;
         match hop.status {
             200 => SecretAnswer::Value(passwords::SecretText::new(hop.body)),
             403 => SecretAnswer::Refused {

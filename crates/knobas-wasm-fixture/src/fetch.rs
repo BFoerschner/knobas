@@ -1,17 +1,23 @@
-//! The fixture's one network read (#1203): `GET` a URL through
-//! `wasi:http/outgoing-handler`, following redirects itself, and keep every
-//! hop's status, headers and body, so a test can see all the component was
+//! The fixture's network reads, through the SDK's HTTP client (#2688):
+//! `GET` a URL, the client following its redirects, and keep the answer's
+//! status, headers and body, so a test can see all the component was
 //! handed. The host decides which requests leave, and with what credential.
 //!
 //! [`Options`] bend the request for the host's bounds (#1204): a first-byte
-//! timeout in its `request-options`, or a `POST` of a body of some MiB,
-//! written 4 KiB at a time so the component never holds it.
+//! timeout in its `request-options`. Two of them are probes of a component
+//! that misbehaves, which no client does, so they go out by hand through
+//! `wasi:http` ([`probe`]): a `POST` of a body of some MiB written 4 KiB at a
+//! time so the component never holds it, and a body never finished (#2656).
 //!
-//! [`get_at_once`] sends several `GET`s before it waits on any, for whether
-//! the host drives them together (#2650).
+//! [`get_at_once`] sends several `GET`s before it waits on any, with the
+//! client's [`Client::send_all`] (#2650, #2689).
 
+use knobas_adapter_sdk::SourceError;
+use knobas_adapter_sdk::http::{Client, Method, Request, Response};
 use wasip2::http::outgoing_handler;
-use wasip2::http::types::{Fields, Method, OutgoingBody, OutgoingRequest, RequestOptions, Scheme};
+use wasip2::http::types::{
+    Fields, Method as WasiMethod, OutgoingBody, OutgoingRequest, RequestOptions, Scheme,
+};
 use wasip2::io::streams::StreamError;
 
 /// How the fetch's first request is sent.
@@ -29,9 +35,6 @@ pub struct Options {
     /// `credential` permission (#2664).
     pub authorization: Option<String>,
 }
-
-/// Redirects the fixture follows before it gives up.
-const MAX_HOPS: usize = 4;
 
 /// One request and what came back.
 pub struct Hop {
@@ -66,97 +69,112 @@ impl Trace {
     }
 }
 
-/// `GET url` (or what `options` make of it), following up to [`MAX_HOPS`]
-/// absolute redirects.
+/// `GET url` (or what `options` make of it), the client following its
+/// redirects; the answer whatever its status.
 pub fn get(url: &str, options: &Options) -> Trace {
-    let mut trace = Trace {
-        hops: Vec::new(),
-        error: None,
-    };
-    let mut next = url.to_owned();
-    for _ in 0..MAX_HOPS {
-        match one(&next, options, None, &[]) {
-            Err(error) => {
-                trace.error = Some(format!("{next}: {error}"));
-                return trace;
-            }
-            Ok(hop) => {
-                let location = (300..400).contains(&hop.status).then(|| {
-                    hop.headers
-                        .iter()
-                        .find(|(name, _)| name.eq_ignore_ascii_case("location"))
-                        .map(|(_, value)| value.clone())
-                });
-                trace.hops.push(hop);
-                match location.flatten() {
-                    Some(location) => next = location,
-                    None => return trace,
-                }
-            }
-        }
+    if options.hold_body || options.post_mib.is_some() {
+        return probe(url, options);
     }
-    trace.error = Some(format!("more than {MAX_HOPS} redirects"));
-    trace
+    let client = Client::new("");
+    match client.exchange(request(&client, url, options)) {
+        Ok(response) => Trace {
+            hops: vec![hop(response)],
+            error: None,
+        },
+        Err(error) => Trace {
+            hops: Vec::new(),
+            error: Some(format!("{url}: {error}")),
+        },
+    }
 }
 
-/// `method url` with `body` (#2443): one request, no redirect followed,
-/// for the docs writes, which send a page to the instance.
+/// `method url` with `body` (#2443): one request through the client, the
+/// answer whatever its status, for the writes, which send a page to the
+/// instance. A failure is the client's reading of it.
 #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
-pub fn send(method: &Method, url: &str, body: &[u8]) -> Result<Hop, String> {
-    one(url, &Options::default(), Some((method, body)), &[])
+pub fn send(method: Method, url: &str, body: &[u8]) -> Result<Hop, SourceError> {
+    send_with(method, url, body, &[])
 }
 
 /// [`send`] with `headers` of the component's own (#2664): a sign-in's
 /// form body, a pass it signs its next requests with. A `content-type`
 /// among them stands in for the JSON one.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
 pub fn send_with(
-    method: &Method,
+    method: Method,
     url: &str,
     body: &[u8],
     headers: &[(&str, &str)],
-) -> Result<Hop, String> {
-    one(url, &Options::default(), Some((method, body)), headers)
+) -> Result<Hop, SourceError> {
+    let client = Client::new("");
+    let mut request = client.request(method, url);
+    if !body.is_empty() || !method.is_read() {
+        request = request.body("application/json", body);
+    }
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    client.exchange(request).map(hop)
 }
 
-/// `GET url` `times` times, every request sent before the first is waited
-/// on, then each answer read in turn; no redirect followed (#2650).
+/// `GET url` `times` times, every request handed over before the first
+/// is waited on, then each answer read in turn (#2650, #2689).
 pub fn get_at_once(url: &str, times: u64, options: &Options) -> Trace {
+    let client = Client::new("");
     let mut trace = Trace {
         hops: Vec::new(),
         error: None,
     };
-    let pending: Result<Vec<_>, String> =
-        (0..times).map(|_| start(url, options, None, &[])).collect();
-    let answers = pending.and_then(|pending| {
-        pending
-            .into_iter()
-            .map(|pending| finish(url, &pending))
-            .collect::<Result<Vec<_>, String>>()
-    });
-    match answers {
-        Ok(hops) => trace.hops = hops,
-        Err(error) => trace.error = Some(format!("{url}: {error}")),
+    let answers = client.send_all((0..times).map(|_| request(&client, url, options)));
+    for answer in answers {
+        match answer {
+            Ok(response) => trace.hops.push(hop(response)),
+            Err(error) => {
+                trace.error = Some(format!("{url}: {error}"));
+                break;
+            }
+        }
     }
     trace
 }
 
-fn one(
-    url: &str,
-    options: &Options,
-    send: Option<(&Method, &[u8])>,
-    extra: &[(&str, &str)],
-) -> Result<Hop, String> {
-    let pending = start(url, options, send, extra)?;
+fn request(client: &Client, url: &str, options: &Options) -> Request {
+    let mut request = client.get(url);
+    if let Some(ms) = options.first_byte_ms {
+        request = request.first_byte_timeout(std::time::Duration::from_millis(ms));
+    }
+    if let Some(authorization) = &options.authorization {
+        request = request.header("authorization", authorization);
+    }
+    request
+}
+
+fn hop(response: Response) -> Hop {
+    Hop {
+        body: response.text(),
+        url: response.url,
+        status: response.status,
+        headers: response.headers,
+    }
+}
+
+/// The misbehaving request `options` ask for, by hand: one `GET`, or the
+/// `POST` of `post_mib`, no redirect followed.
+fn probe(url: &str, options: &Options) -> Trace {
+    match one(url, options) {
+        Ok(hop) => Trace {
+            hops: vec![hop],
+            error: None,
+        },
+        Err(error) => Trace {
+            hops: Vec::new(),
+            error: Some(format!("{url}: {error}")),
+        },
+    }
+}
+
+fn one(url: &str, options: &Options) -> Result<Hop, String> {
+    let pending = start(url, options)?;
     finish(url, &pending)
 }
 
@@ -165,8 +183,6 @@ fn one(
 fn start(
     url: &str,
     options: &Options,
-    send: Option<(&Method, &[u8])>,
-    extra: &[(&str, &str)],
 ) -> Result<outgoing_handler::FutureIncomingResponse, String> {
     let (scheme, rest) = url
         .split_once("://")
@@ -176,30 +192,6 @@ fn start(
         None => (rest, "/"),
     };
     let headers = Fields::new();
-    if let Some((_, bytes)) = send {
-        // A length, so the instance reads the body without a chunked frame.
-        headers
-            .append("content-length", bytes.len().to_string().as_bytes())
-            .map_err(|e| format!("content-length refused: {e:?}"))?;
-        if !extra
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        {
-            headers
-                .append("content-type", b"application/json")
-                .map_err(|e| format!("content-type refused: {e:?}"))?;
-        }
-    }
-    for (name, value) in extra {
-        headers
-            .append(name, value.as_bytes())
-            .map_err(|e| format!("{name} refused: {e:?}"))?;
-    }
-    if let Some(authorization) = &options.authorization {
-        headers
-            .append("authorization", authorization.as_bytes())
-            .map_err(|e| format!("authorization refused: {e:?}"))?;
-    }
     let request = OutgoingRequest::new(headers);
     let scheme = match scheme {
         "http" => Scheme::Http,
@@ -217,12 +209,7 @@ fn start(
         .map_err(|()| "path refused".to_owned())?;
     if options.post_mib.is_some() {
         request
-            .set_method(&Method::Post)
-            .map_err(|()| "method refused".to_owned())?;
-    }
-    if let Some((method, _)) = send {
-        request
-            .set_method(method)
+            .set_method(&WasiMethod::Post)
             .map_err(|()| "method refused".to_owned())?;
     }
     let body = request.body().map_err(|()| "no request body".to_owned())?;
@@ -251,14 +238,6 @@ fn start(
             if out.blocking_write_and_flush(&chunk).is_err() {
                 break;
             }
-        }
-        drop(out);
-    }
-    if let Some((_, bytes)) = send {
-        let out = body.write().map_err(|()| "no body stream".to_owned())?;
-        for chunk in bytes.chunks(4096) {
-            out.blocking_write_and_flush(chunk)
-                .map_err(|e| format!("writing the body: {e:?}"))?;
         }
         drop(out);
     }
