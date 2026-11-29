@@ -61,6 +61,49 @@ async fn with_payload(
     from(pool, SOURCE, kind, key, title, "", payload).await
 }
 
+/// The source `source`, configured with the adapter `adapter`, whose stored
+/// declaration (`sync.parent_declaration`, as bring-up writes it) declares
+/// `kinds`, a `KindPaths` list as JSON.
+async fn declare(pool: &PgPool, source: &str, adapter: &str, kinds: serde_json::Value) {
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ($1, $2, $1, 'http://127.0.0.1:1', 'pat')
+         on conflict (id) do nothing",
+    )
+    .bind(source)
+    .bind(adapter)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ($1, $2)
+         on conflict (adapter_kind) do update set payload_paths = excluded.payload_paths",
+    )
+    .bind(adapter)
+    .bind(kinds)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// [`declare`] with `kind` framed a run (#2706): what the build-parameters
+/// rule reads a source's runs by, as TeamCity's descriptor frames `build`.
+async fn declare_run(pool: &PgPool, source: &str, adapter: &str, kind: &str) {
+    declare(
+        pool,
+        source,
+        adapter,
+        serde_json::json!([{ "kind": kind, "frame": "run" }]),
+    )
+    .await;
+}
+
+/// The source [`SOURCE`] with its builds framed runs, as the fixtures below
+/// write builds under it.
+async fn declare_builds(pool: &PgPool) {
+    declare_run(pool, SOURCE, "jira", "build").await;
+}
+
 /// An entity that exists but has never been mirrored -- knobas' own kinds, and
 /// anything a link may point at that detection cannot see.
 async fn entity_only(pool: &PgPool, namespace: &str, kind: &str, key: &str) -> String {
@@ -353,6 +396,7 @@ async fn a_commit_message_proposes_the_ticket_it_mentions_and_nothing_else() {
 #[tokio::test]
 async fn a_builds_parameters_propose_the_ticket_they_name_and_nothing_else() {
     let pool = scratch().await;
+    declare_builds(&pool).await;
     let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
     // What an adapter puts in a build's `body_text`: the branch it ran on and
     // its status text.
@@ -385,6 +429,53 @@ async fn a_builds_parameters_propose_the_ticket_they_name_and_nothing_else() {
         entries[0].link.reason.as_deref(),
         Some("this build's parameters name PAY-231")
     );
+}
+
+/// The build-parameters rule reads a source's runs by their frame, as the CI
+/// role finds them (#2706), not by the kind name `build`: a CI that calls its
+/// runs `run` (the fixture adapter's name) proposes from them, and a kind
+/// called `build` that frames no run proposes nothing.
+#[tokio::test]
+async fn a_runs_parameters_propose_whatever_its_kind_is_called() {
+    let pool = scratch().await;
+    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
+    declare_run(&pool, "quay", "quay", "run").await;
+    declare(
+        &pool,
+        "loose",
+        "loose",
+        serde_json::json!([{ "kind": "build" }]),
+    )
+    .await;
+    let run = from(
+        &pool,
+        "quay",
+        "run",
+        "run-42",
+        "Crane telemetry #42",
+        "failed\nrefs/heads/feature/PAY-231-brake",
+        serde_json::json!({}),
+    )
+    .await;
+    let unframed = from(
+        &pool,
+        "loose",
+        "build",
+        "build-7",
+        "Verify #7",
+        "failed\nrefs/heads/feature/PAY-231-brake",
+        serde_json::json!({}),
+    )
+    .await;
+
+    run_rule(&pool, "build_parameter_key").await;
+
+    let entries = tray(&pool).await;
+    assert_eq!(
+        pairs(&entries),
+        [(run, ticket.clone())].into_iter().collect()
+    );
+    assert!(between(&entries, &unframed, &ticket).is_none());
 }
 
 #[tokio::test]
@@ -443,6 +534,7 @@ async fn each_exact_key_rule_reads_only_its_own_kind() {
         ("page_text_key", "page"),
     ] {
         let pool = scratch().await;
+        declare_builds(&pool).await;
         let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
         let mut by_kind = std::collections::BTreeMap::new();
         by_kind.insert(
@@ -501,6 +593,10 @@ async fn no_key_rule_proposes_from_a_dead_item_or_to_a_withdrawn_ticket() {
     .execute(&pool)
     .await
     .unwrap();
+    // Builds framed runs, on the turned-off source's adapter too, so that
+    // only its being off keeps its build out.
+    declare_builds(&pool).await;
+    declare_run(&pool, "off", "gitea", "build").await;
 
     let ticket = item(&pool, "ticket", "PAY-1", "Payout retry storm", "").await;
     let gone = withdraw(item(&pool, "ticket", "PAY-2", "Ledger drift", "").await).await;

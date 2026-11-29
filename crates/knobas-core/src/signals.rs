@@ -42,10 +42,12 @@
 //! pull request's number (the `#N` its key ends in, the grammar interfaces
 //! §4.2 gives proposal keys; a key without one says *PR open*).
 //!
-//! The read names no adapter. It names two kinds (`build`, `pr`) and the
-//! shell's tones, and reads states and reviewers only through the paths a
-//! source declares (ADR-0007): a source that declares no state contributes
-//! no build or pull-request signal, the miss direction, never a guess.
+//! The read names no adapter. It names one kind (`pr`) and the shell's
+//! tones, finds a source's builds as the kinds its declaration frames a run
+//! (`crate::run_kinds!`, #2706: TeamCity's `build`, the fixture adapter's
+//! `run`), and reads states and reviewers only through the paths a source
+//! declares (ADR-0007): a source that declares no state contributes no build
+//! or pull-request signal, the miss direction, never a guess.
 //!
 //! # Keys compared bytewise
 //!
@@ -190,7 +192,10 @@ pub struct Signal {
 macro_rules! ticket_signals {
     ($decl:literal, $me:literal, $tickets:expr, $kinds:literal) => {
         concat!(
-            "(with state_paths as materialized (",
+            "(with runs as materialized ",
+            $crate::run_kinds!($decl),
+            ",
+              state_paths as materialized (",
             $crate::state_paths!($decl),
             "),
               t as (select d.tid
@@ -231,7 +236,8 @@ macro_rules! ticket_signals {
                           from reach r cross join lateral (",
             $crate::item_by_key!("r.id"),
             ") i
-                         where i.kind = 'build' and ",
+                         where (i.source_id, i.kind) in (select k.source_id, k.kind from runs k)
+                           and ",
             $crate::live_by_key!("i"),
             ") b order by b.tid, b.cfg, b.at desc, b.tone),
               prs as (select n1.tid, substring(i.entity_id from '#([0-9]+)$') as num,
@@ -370,7 +376,10 @@ macro_rules! wants_signal {
 macro_rules! signal_ends {
     ($decl:literal, $me:literal, $kinds:literal) => {
         concat!(
-            "(with state_paths as materialized (",
+            "(with runs as materialized ",
+            $crate::run_kinds!($decl),
+            ",
+              state_paths as materialized (",
             $crate::state_paths!($decl),
             "),
               eb as materialized (",
@@ -415,7 +424,8 @@ macro_rules! signal_ends {
 
 /// The live builds whose declared state is in the `err` tone and that are an
 /// end of a confirmed link, as `(id)`: [`signal_ends!`]' start for
-/// `failing-build`, reading `state_paths` ([`state_paths!`]). The `case` reads
+/// `failing-build`, reading `runs` ([`crate::run_kinds!`], a build is an item
+/// of a kind its source frames a run) and `state_paths` ([`state_paths!`]). The `case` reads
 /// the state first, so only a red build is probed for being live and for its
 /// links: beside the `case`, the planner put the two liveness lookups first,
 /// two probes for each of the 5,000 builds where 600 are red (#1148). The
@@ -427,7 +437,8 @@ macro_rules! err_builds {
     () => {
         concat!(
             "select i.entity_id as id from sync.item i
-              where i.kind = 'build' and case when ",
+              where (i.source_id, i.kind) in (select k.source_id, k.kind from runs k)
+                and case when ",
             $crate::resolved_state!(),
             "->>'tone' = 'err'
                 then ",
@@ -491,8 +502,9 @@ macro_rules! asked_of {
     };
 }
 
-/// Every declared source's `state` candidates for builds and pull requests,
-/// read once a statement: `(source_id, kind, segs, ord, tsegs, m)`, one row
+/// Every declared source's `state` candidates for its runs (the kinds it
+/// frames a run, [`crate::run_kinds!`]) and pull requests, read once a
+/// statement: `(source_id, kind, segs, ord, tsegs, m)`, one row
 /// per candidate (`tsegs` its `text_at`, #2468), `m` its map as a jsonb object from each value's text (the value
 /// as jsonb, `"open"` or `true`) to `{text, tone}`, the first entry kept where
 /// a map names a value twice. A value without a tone is kept, its `tone`
@@ -511,13 +523,16 @@ macro_rules! state_paths {
     ($decl:literal) => {
         concat!(
             "select i.source_id, i.kind, c.segs, c.ord, c.tsegs, m.m
-               from (select d.source_id, k.kind
+               from (select r.source_id, r.kind from ",
+            $crate::run_kinds!($decl),
+            " r
+                     union
+                     select d.source_id, 'pr'
                        from jsonb_object_keys(case when jsonb_typeof(",
             $decl,
             "::jsonb) = 'object' then ",
             $decl,
-            "::jsonb else '{}'::jsonb end) as d(source_id)
-                      cross join (values ('build'), ('pr')) as k(kind)) i
+            "::jsonb else '{}'::jsonb end) as d(source_id)) i
               cross join lateral ",
             $crate::declared_state_candidates!($decl),
             " c

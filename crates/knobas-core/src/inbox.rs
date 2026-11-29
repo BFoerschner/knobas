@@ -629,6 +629,13 @@ macro_rules! mention_of {
 ///
 /// Three statements, each of which is the difference between a rule and noise.
 ///
+/// **What a build is**: an item of a kind its source frames a run, found once
+/// a statement as the CTE `runs` ([`crate::run_kinds!`], #2706), as the CI
+/// role finds a source's runs. TeamCity calls its runs `build`, the fixture
+/// adapter `run`; a kind called `build` that frames no run is not one. The
+/// pipeline candidates and the stored pipelines are read per source and run
+/// kind.
+///
 /// **What "failed" means**: the build's declared state chip
 /// ([`crate::resolved_state!`] over `state_paths`, #2364) is in the `err`
 /// tone, and a green one is in the `ok` tone, the reading the room signals'
@@ -724,15 +731,15 @@ macro_rules! mention_of {
 macro_rules! failed_build {
     () => {
         concat!(
-            "(with state_paths as materialized (",
+            "(with runs as materialized ",
+            $crate::run_kinds!("$4"),
+            ",
+             state_paths as materialized (",
             $crate::state_paths!("$4"),
             "),
              pipeline_paths as materialized (
-               select i.source_id, c.segs, c.ord
-                 from (select d.source_id, 'build'::text as kind
-                         from jsonb_object_keys(case when jsonb_typeof($4::jsonb) = 'object'
-                                                     then $4::jsonb else '{}'::jsonb end)
-                              as d(source_id)) i
+               select i.source_id, i.kind, c.segs, c.ord
+                 from runs i
                 cross join lateral ",
             $crate::declared_candidates!("$4", "pipeline"),
             " c),
@@ -740,13 +747,14 @@ macro_rules! failed_build {
             $crate::row_keys!("$4"),
             ",
              pipeline_stored as materialized (
-               select sc.id as source_id, a.adapter_kind
+               select sc.id as source_id, r.kind, a.adapter_kind
                  from knobas.source_config sc
+                 join runs r on r.source_id = sc.id
                  join (select * from sync.pipeline_adapters() offset 0) a
                    on a.adapter_kind = sc.kind
-                where 'build' = any(a.reached)
-                  and a.kinds #> '{build,pipeline}'
-                      = ($4::jsonb #> array[sc.id, 'build', 'pipeline']))
+                where r.kind = any(a.reached)
+                  and a.kinds #> array[r.kind, 'pipeline']
+                      = ($4::jsonb #> array[sc.id, r.kind, 'pipeline']))
          select 'failed_build', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
                 format('%s failed', i.title),
                 i.at, i.web_url,
@@ -763,19 +771,20 @@ macro_rules! failed_build {
             " as tone,
                                 case when ps.source_id is null then ",
             $crate::first_string_of!(
-                "(select p.segs, p.ord from pipeline_paths p where p.source_id = i.source_id)"
+                "(select p.segs, p.ord from pipeline_paths p where p.source_id = i.source_id and p.kind = i.kind)"
             ),
             " else ip.pkey end as config
                            from sync.item i",
             $crate::row_join!("rw", "i"),
             "
-                           left join pipeline_stored ps on ps.source_id = i.source_id
+                           left join pipeline_stored ps
+                             on ps.source_id = i.source_id and ps.kind = i.kind
                            left join sync.item_pipeline ip
                              on ip.entity_id = i.entity_id and ip.adapter_kind = ps.adapter_kind
                           where ",
             live_once!("i"),
             "
-                            and i.kind = 'build'
+                            and (i.source_id, i.kind) in (select r.source_id, r.kind from runs r)
                          offset 0) scored
                   where scored.tone in ('err', 'ok')) i
           where i.tone = 'err'
@@ -811,15 +820,15 @@ macro_rules! failed_build {
 macro_rules! failed_build_walked {
     () => {
         concat!(
-            "(with state_paths as materialized (",
+            "(with runs as materialized ",
+            $crate::run_kinds!("$4"),
+            ",
+             state_paths as materialized (",
             $crate::state_paths!("$4"),
             "),
              pipeline_paths as materialized (
-               select i.source_id, c.segs, c.ord
-                 from (select d.source_id, 'build'::text as kind
-                         from jsonb_object_keys(case when jsonb_typeof($4::jsonb) = 'object'
-                                                     then $4::jsonb else '{}'::jsonb end)
-                              as d(source_id)) i
+               select i.source_id, i.kind, c.segs, c.ord
+                 from runs i
                 cross join lateral ",
             $crate::declared_candidates!("$4", "pipeline"),
             " c)
@@ -838,14 +847,14 @@ macro_rules! failed_build_walked {
                                 i.payload->>'statusText' as status_text,
                                 ",
             $crate::first_string_of!(
-                "(select p.segs, p.ord from pipeline_paths p where p.source_id = i.source_id)"
+                "(select p.segs, p.ord from pipeline_paths p where p.source_id = i.source_id and p.kind = i.kind)"
             ),
             " as config
                            from sync.item i
                           where ",
             $crate::live_by_exclusion!("i"),
             "
-                            and i.kind = 'build'
+                            and (i.source_id, i.kind) in (select r.source_id, r.kind from runs r)
                          offset 0) scored
                   where scored.tone in ('err', 'ok')) i
           where i.tone = 'err'

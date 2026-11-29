@@ -102,6 +102,8 @@ fn declarations() -> knobas_core::payload::Declarations {
         .with("teamcity", vec![teamcity_build()])
         .with("teamcity2", vec![teamcity_build()])
         .with("forge", forge_kinds())
+        .with("quay", vec![quay_run()])
+        .with("loose", vec![loose_build()])
         .with("harbour", vec![harbour_ticket()])
         .with(
             "jira",
@@ -149,12 +151,16 @@ fn gitea_pr_state() -> Vec<knobas_core::payload::StatePath> {
 }
 
 /// A TeamCity build's state and pipeline, as its descriptor declares them,
-/// with `buildType.id` as a second pipeline candidate.
+/// with `buildType.id` as a second pipeline candidate, framed a run as the
+/// descriptor frames it: the frame, not the kind's name, is what makes the
+/// failed-build rule read it (#2706), and what makes the database keep each
+/// build's pipeline (`sync.item_pipeline`, migration `0062`).
 fn teamcity_build() -> knobas_core::payload::KindPaths {
-    use knobas_core::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+    use knobas_core::payload::{Frame, KindPaths, PayloadPath, StatePath, StateValue};
     use knobas_core::tone::Tone;
     KindPaths {
         kind: "build".to_owned(),
+        frame: Some(Frame::Run),
         state: vec![
             StatePath {
                 at: PayloadPath::of(["state"]),
@@ -245,9 +251,49 @@ fn forge_kinds() -> Vec<knobas_core::payload::KindPaths> {
                 ],
             }],
             pipeline: vec![PayloadPath::of(["job"])],
+            frame: Some(knobas_core::payload::Frame::Run),
             ..KindPaths::default()
         },
     ]
+}
+
+/// A CI server that calls its runs `run`, as the fixture adapter does
+/// (#2706): its outcome at `outcome` and its job at `job`. What makes the
+/// kind a run is its frame, as the CI role finds a source's runs
+/// (`knobas_source::role`), never the name TeamCity gives its own.
+fn quay_run() -> knobas_core::payload::KindPaths {
+    knobas_core::payload::KindPaths {
+        kind: "run".to_owned(),
+        frame: Some(knobas_core::payload::Frame::Run),
+        ..outcome_kind("run")
+    }
+}
+
+/// A kind named `build` that frames no run: whatever it is called, it is not
+/// a run, and nothing that reads runs reads it.
+fn loose_build() -> knobas_core::payload::KindPaths {
+    outcome_kind("build")
+}
+
+/// A kind whose outcome is at `outcome` (`failed` red, `passed` green) and
+/// whose job is at `job`, framed as nothing.
+fn outcome_kind(kind: &str) -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+    use knobas_core::tone::Tone;
+    KindPaths {
+        kind: kind.to_owned(),
+        state: vec![StatePath {
+            at: PayloadPath::of(["outcome"]),
+            open: false,
+            text_at: None,
+            values: vec![
+                StateValue::of("failed", Tone::Err),
+                StateValue::of("passed", Tone::Ok),
+            ],
+        }],
+        pipeline: vec![PayloadPath::of(["job"])],
+        ..KindPaths::default()
+    }
 }
 
 /// `sync.live_item`, which is the join of the two.
@@ -1040,6 +1086,68 @@ async fn a_failed_build_leaves_when_the_same_configuration_goes_green_again() {
     assert!(
         keys.contains(&format!("failed_build:{inflight}")),
         "a re-run that is still running has not resolved its red build: {keys:?}"
+    );
+}
+
+/// A failed run is found by its kind's frame, as the CI role finds a source's
+/// runs (#2706), not by the kind name `build`: `quay` calls its runs `run`
+/// and they raise the item, resolved by a newer green of the same job as
+/// TeamCity's are, on the planned rule and on the walk it replaced, with the
+/// rows stored and without. `loose` calls a kind `build` that frames no run,
+/// and its red is nobody's demand.
+#[tokio::test]
+async fn a_failed_run_is_found_by_its_frame_whatever_its_kind_is_called() {
+    let pool = &scratch().await;
+    source(pool, "quay", None, true).await;
+    source(pool, "loose", None, true).await;
+    // Stored as bring-up stores them, so the runs are written with their rows.
+    declare(pool, "quay", &[quay_run()]).await;
+    declare(pool, "loose", &[loose_build()]).await;
+    let run = |source, kind, key, outcome, job, days| Mirrored {
+        source,
+        kind,
+        key,
+        author: Some(ME),
+        body: "",
+        payload: serde_json::json!({ "outcome": outcome, "job": job }),
+        updated: days_ago(days),
+    };
+    let red = item(pool, run("quay", "run", "run:7", "failed", "Crane", 2)).await;
+    let fixed = item(pool, run("quay", "run", "run:8", "failed", "Hoist", 3)).await;
+    item(pool, run("quay", "run", "run:9", "passed", "Hoist", 1)).await;
+    let unframed = item(pool, run("loose", "build", "build:7", "failed", "Crane", 2)).await;
+    let stored: i64 = sqlx::query_scalar(
+        "select count(*) from sync.item_pipeline where source_id = 'quay'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 3, "the database keeps each run's job");
+
+    let on_stream = keys(&stream(pool).await);
+    assert!(
+        on_stream.contains(&format!("failed_build:{red}")),
+        "a red run is a failed build whatever its kind is called: {on_stream:?}"
+    );
+    assert!(
+        !on_stream.contains(&format!("failed_build:{fixed}")),
+        "a newer green of its job resolves it: {on_stream:?}"
+    );
+    assert!(
+        !on_stream.contains(&format!("failed_build:{unframed}")),
+        "a kind called build that frames no run is no run: {on_stream:?}"
+    );
+    assert_eq!(
+        failed_builds(pool, &me(), &declarations(), "rows stored").await,
+        [red.clone()]
+    );
+    sqlx::query("delete from sync.parent_declaration")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        failed_builds(pool, &me(), &declarations(), "nothing stored").await,
+        [red]
     );
 }
 
@@ -3032,23 +3140,6 @@ async fn builds_mirror(pool: &PgPool) -> BuildsMirror {
     }
 }
 
-/// TeamCity's build as [`teamcity_build`] declares it, framed a run as its
-/// descriptor frames it: what makes the database keep each build's pipeline
-/// (`sync.item_pipeline`, migration `0062`).
-fn teamcity_run() -> knobas_core::payload::KindPaths {
-    knobas_core::payload::KindPaths {
-        frame: Some(knobas_core::payload::Frame::Run),
-        ..teamcity_build()
-    }
-}
-
-/// [`declarations`] with the two TeamCity sources' builds framed as runs.
-fn run_declarations() -> knobas_core::payload::Declarations {
-    declarations()
-        .with("teamcity", vec![teamcity_run()])
-        .with("teamcity2", vec![teamcity_run()])
-}
-
 /// The failed-build rule against the walk it replaced, for `who`, under
 /// `declared`: the same rows whole, in the same order. Returns the builds
 /// they name, sorted.
@@ -3457,10 +3548,10 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
     let pool = &scratch().await;
     // The declarations before the builds, so each build is written with its
     // rows, as a sync writes it after bring-up.
-    declare(pool, "teamcity", &[teamcity_run()]).await;
-    declare(pool, "teamcity2", &[teamcity_run()]).await;
+    declare(pool, "teamcity", &[teamcity_build()]).await;
+    declare(pool, "teamcity2", &[teamcity_build()]).await;
     let mirror = builds_mirror(pool).await;
-    let declared = run_declarations();
+    let declared = declarations();
     let builds: i64 = sqlx::query_scalar("select count(*) from sync.item where kind = 'build'")
         .fetch_one(pool)
         .await
@@ -3507,11 +3598,19 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
             .await
             .is_empty()
     );
-    // The declarations every other test binds frame no run: the stored
-    // pipelines are still the ones their candidates give, and the tones too.
-    assert_eq!(
-        failed_builds(pool, &me(), &declarations(), "bound without the frame").await,
-        mine
+    // Bound without the frame, a build is no run (#2706): the rule reads
+    // none of them, whatever their stored rows say.
+    let unframed = knobas_core::payload::KindPaths {
+        frame: None,
+        ..teamcity_build()
+    };
+    let unframed = declarations()
+        .with("teamcity", vec![unframed.clone()])
+        .with("teamcity2", vec![unframed]);
+    assert!(
+        failed_builds(pool, &me(), &unframed, "bound without the frame")
+            .await
+            .is_empty()
     );
 
     // Some builds' rows gone, as builds the fill has not reached.
@@ -3541,7 +3640,7 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
     // One source's stored declaration names another pipeline: its builds'
     // stored pipelines are not the bound candidates', so they are walked,
     // and the other source's are still read.
-    let mut moved = teamcity_run();
+    let mut moved = teamcity_build();
     moved.pipeline = vec![knobas_core::payload::PayloadPath::of(["status"])];
     declare(pool, "teamcity", &[moved]).await;
     let elsewhere: i64 = sqlx::query_scalar(
@@ -3567,7 +3666,7 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
 
     // And another state: the stored rows are under a key the read does not
     // bind, so every tone is walked.
-    let mut restated = teamcity_run();
+    let mut restated = teamcity_build();
     restated.state.truncate(1);
     declare(pool, "teamcity", &[restated]).await;
     knobas_core::item_row::fill(pool).await.unwrap();

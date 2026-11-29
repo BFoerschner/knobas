@@ -334,10 +334,24 @@ const COMMIT_MESSAGE_KEY: &str = detection!(concat!(
 /// `knobas_source_teamcity::map::build_item`), and reading the blob rather than
 /// a vendor-shaped `payload` path is what keeps this rule true for the next
 /// build source as well.
+///
+/// A build is a run of any source: an item of a kind its adapter's stored
+/// declaration frames a run (#2706), as the CI role finds a source's runs, so
+/// TeamCity's `build` and the fixture adapter's `run` alike. A source with no
+/// declaration stored proposes nothing from its builds.
 const BUILD_PARAMETER_KEY: &str = detection!(concat!(
     "with ",
     ticket_namespaces!(),
-    " select i.entity_id, t.id, 'related',
+    ",
+     runs as materialized (
+       select distinct sc.id as source_id, kp.p->>'kind' as kind
+         from knobas.source_config sc
+         join sync.parent_declaration pd on pd.adapter_kind = sc.kind
+        cross join lateral jsonb_array_elements(
+          case when jsonb_typeof(pd.payload_paths) = 'array'
+               then pd.payload_paths else '[]'::jsonb end) as kp(p)
+        where kp.p->>'frame' = 'run' and kp.p->>'kind' is not null)
+     select i.entity_id, t.id, 'related',
              format('this build''s parameters name %s', k.key)
         from sync.item i
         cross join lateral (
@@ -348,7 +362,7 @@ const BUILD_PARAMETER_KEY: &str = detection!(concat!(
         ",
     ticket_keyed!(),
     "
-       where i.kind = 'build' and ",
+       where (i.source_id, i.kind) in (select r.source_id, r.kind from runs r) and ",
     live!("i")
 ));
 

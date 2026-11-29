@@ -48,6 +48,10 @@ const SMALL: &[&str] = &[
     "state_paths",
     "assignee_paths",
     "pipeline_paths",
+    // The kinds each source frames a run (#2706): one row a source and run
+    // kind, which the inbox's failed build and the signals read once a
+    // statement.
+    "runs",
     // `ticket_views`' saved views by project and liveness (#2193): one row
     // per view, project its members name and live or not, so bounded by the
     // user's views times the projects one view spans, never the members,

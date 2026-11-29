@@ -308,6 +308,30 @@ macro_rules! frame_kinds_cte {
     };
 }
 
+/// The kinds the declarations `$decl` frame a run, as `(source_id, kind)`, one
+/// row a source and kind: how the shell finds a source's runs wherever it
+/// reads them by kind (#2706), as the CI role does (`KindOf::Frame(Frame::Run)`
+/// in `knobas_source::role`), so an adapter may call its runs anything
+/// (TeamCity `build`, the fixture adapter `run`). A table expression; the
+/// Inbox's failed-build rule, the room signals and their `has:` walk read it
+/// as a materialized CTE, a few rows a statement.
+#[macro_export]
+macro_rules! run_kinds {
+    ($decl:literal) => {
+        concat!(
+            "(select d.source_id, k.kind
+                from jsonb_each(case when jsonb_typeof(",
+            $decl,
+            "::jsonb) = 'object' then ",
+            $decl,
+            "::jsonb else '{}'::jsonb end) as d(source_id, kinds)
+               cross join lateral jsonb_each(case when jsonb_typeof(d.kinds) = 'object'
+                                                  then d.kinds else '{}'::jsonb end) as k(kind, declared)
+               where k.declared->>'frame' = 'run')"
+        )
+    };
+}
+
 /// A run's columns, the row alias `i` and the declarations `$1`: each from the
 /// run's stored row (`sync.item_run`, migration `0088`, joined as `ru` by
 /// [`crate::run_join!`]) where it has one, and walked out of its payload

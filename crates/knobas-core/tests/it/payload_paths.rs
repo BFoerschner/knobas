@@ -909,6 +909,9 @@ fn state_declarations() -> Declarations {
             "teamcity",
             vec![KindPaths {
                 kind: "build".to_owned(),
+                // Framed a run (#2706): the signals' spelling reads a source's runs
+                // by their frame.
+                frame: Some(knobas_core::payload::Frame::Run),
                 state: vec![
                     StatePath {
                         at: PayloadPath::of(["state"]),
@@ -938,6 +941,7 @@ fn state_declarations() -> Declarations {
             "jenkins",
             vec![KindPaths {
                 kind: "build".to_owned(),
+                frame: Some(knobas_core::payload::Frame::Run),
                 state: vec![StatePath {
                     at: PayloadPath::of(["status"]),
                     open: false,
@@ -954,6 +958,7 @@ fn state_declarations() -> Declarations {
             "drone",
             vec![KindPaths {
                 kind: "build".to_owned(),
+                frame: Some(knobas_core::payload::Frame::Run),
                 state: vec![StatePath {
                     at: PayloadPath::of(["status"]),
                     open: false,
@@ -974,6 +979,7 @@ fn state_declarations() -> Declarations {
             "buildkite",
             vec![KindPaths {
                 kind: "build".to_owned(),
+                frame: Some(knobas_core::payload::Frame::Run),
                 state: vec![
                     StatePath {
                         at: PayloadPath::of(["state"]),
@@ -1002,12 +1008,13 @@ fn state_declarations() -> Declarations {
         )
         // A candidate whose chip says another path's string (#2468): Jira's
         // status category is matched at its key and drawn as the status
-        // name. A build, because the signals' spelling reads builds and pull
+        // name. A run, because the signals' spelling reads runs and pull
         // requests only.
         .with(
             "jira",
             vec![KindPaths {
                 kind: "build".to_owned(),
+                frame: Some(knobas_core::payload::Frame::Run),
                 state: vec![
                     StatePath {
                         at: PayloadPath::of(["status", "name"]),
