@@ -47,7 +47,7 @@ async fn a_full_sync_emits_the_repository_and_every_branch() {
     // The position records what was seen, so the next run has something to
     // compare against.
     let position: serde_json::Value = serde_json::from_str(&cursor).expect("the cursor is JSON");
-    assert_eq!(position["v"], 4);
+    assert_eq!(position["v"], 5);
     let repo = &position["repos"]["tidewater/payout-service"];
     assert_eq!(repo["repo_updated_at"], "2026-08-22T11:42:00Z");
     assert_eq!(
@@ -477,7 +477,7 @@ async fn a_run_holding_no_position_is_a_full_sync_whatever_cursor_it_was_handed(
         ("an unreadable cursor", Some("not json".to_owned())),
         (
             "a cursor naming no repository",
-            Some(r#"{"v":4,"repos":{}}"#.into()),
+            Some(r#"{"v":5,"repos":{}}"#.into()),
         ),
     ] {
         let mut sink = VecSink(Vec::new());
@@ -1901,9 +1901,9 @@ async fn a_cursor_from_before_the_repository_payload_re_emits_branches_and_budge
     assert_eq!(ids(&first, "commit").len(), 2, "{first:?}");
 
     // The same position, as a knobas from before #2455 stored it: every
-    // version below this one re-emits alike, #718's as well.
+    // version below this one re-emits alike, #718's and #2683's as well.
     let mut old: serde_json::Value = serde_json::from_str(&current).expect("the cursor is JSON");
-    assert_eq!(old["v"], 4, "{current}");
+    assert_eq!(old["v"], 5, "{current}");
     old["v"] = 3.into();
     let old = old.to_string();
 
@@ -1937,7 +1937,7 @@ async fn a_cursor_from_before_the_repository_payload_re_emits_branches_and_budge
             item.body_text
         );
     }
-    assert!(upgraded.starts_with(r#"{"v":4"#), "{upgraded}");
+    assert!(upgraded.starts_with(r#"{"v":5"#), "{upgraded}");
 
     // The same heads at the current version: nothing moved, nothing is emitted.
     let (idle, same) = again(&*source, &current).await;

@@ -517,6 +517,11 @@ fn payload_paths() -> Vec<KindPaths> {
             // profile has no name.
             reporter: vec![PayloadPath::of(["user", "login"])],
             reporter_name: vec![PayloadPath::of(["user", "full_name"])],
+            // Its discussion and the accounts its title and body mention
+            // (#2683), as `map::pr_item` writes them: what the Inbox's
+            // *mentioned* rule reads.
+            comments: discussion_paths(),
+            mentions: mentioned_paths(),
             ..KindPaths::default()
         },
         KindPaths {
@@ -556,6 +561,10 @@ fn payload_paths() -> Vec<KindPaths> {
 ///   `full_name` as the assignee is, and **created** is
 ///   `created_at` (#2403). Gitea keeps no time spent and no worklog, so the
 ///   card's *Logged* row is not drawn for an issue.
+/// * **comments** and **mentions** are `knobas.comments` and
+///   `knobas.mentions` (#2683), [`discussion_paths`] and
+///   [`mentioned_paths`]: the thread, and the `@name` accounts it and the
+///   issue's title and body mention.
 ///
 /// **Done-like is `closed`** (#1501, #1593): an issue's declared status is its
 /// `state`, `open` or `closed`, and `closed` is the word for done, so a job on
@@ -590,8 +599,38 @@ fn ticket_paths() -> KindPaths {
         description: vec![PayloadPath::of(["body"])],
         markup: knobas_source::Markup::Markdown,
         done_statuses: vec!["closed".to_owned()],
+        comments: discussion_paths(),
+        mentions: mentioned_paths(),
         ..KindPaths::default()
     }
+}
+
+/// Where an issue's or a pull request's thread is (#2683): the
+/// `knobas.comments` entries `map` writes, each with its author's login, the
+/// name to call them by, its time, its text and the `@name` accounts it
+/// mentions. The job's conversation reads it, and the Inbox's *mentioned*
+/// rule reads the mentions.
+fn discussion_paths() -> Vec<knobas_source::CommentPath> {
+    vec![knobas_source::CommentPath {
+        at: PayloadPath::of(["knobas", "comments"]),
+        author: vec![PayloadPath::of(["author"])],
+        author_name: vec![PayloadPath::of(["author_name"])],
+        created: vec![PayloadPath::of(["created"])],
+        body: vec![PayloadPath::of(["body"])],
+        mentions: vec![ListPath {
+            at: PayloadPath::of(["mentions"]),
+            entry: PayloadPath::default(),
+        }],
+    }]
+}
+
+/// Where the accounts a record's title and body mention are (#2683):
+/// `knobas.mentions`, as `map` writes them.
+fn mentioned_paths() -> Vec<ListPath> {
+    vec![ListPath {
+        at: PayloadPath::of(["knobas", "mentions"]),
+        entry: PayloadPath::default(),
+    }]
 }
 
 /// A pull request's state chip (#666): `merged` when Gitea's merged flag is
