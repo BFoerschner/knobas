@@ -236,8 +236,9 @@ macro_rules! ticket_signals {
                           from reach r cross join lateral (",
             $crate::item_by_key!("r.id"),
             ") i
-                         where (i.source_id, i.kind) in (select k.source_id, k.kind from runs k)
-                           and ",
+                         where ",
+            $crate::is_run!("i"),
+            " and ",
             $crate::live_by_key!("i"),
             ") b order by b.tid, b.cfg, b.at desc, b.tone),
               prs as (select n1.tid, substring(i.entity_id from '#([0-9]+)$') as num,
@@ -437,7 +438,9 @@ macro_rules! err_builds {
     () => {
         concat!(
             "select i.entity_id as id from sync.item i
-              where (i.source_id, i.kind) in (select k.source_id, k.kind from runs k)
+              where ",
+            $crate::is_run!("i"),
+            "
                 and case when ",
             $crate::resolved_state!(),
             "->>'tone' = 'err'

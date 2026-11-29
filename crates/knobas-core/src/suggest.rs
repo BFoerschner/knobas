@@ -362,7 +362,9 @@ const BUILD_PARAMETER_KEY: &str = detection!(concat!(
         ",
     ticket_keyed!(),
     "
-       where (i.source_id, i.kind) in (select r.source_id, r.kind from runs r) and ",
+       where ",
+    crate::is_run!("i"),
+    " and ",
     live!("i")
 ));
 

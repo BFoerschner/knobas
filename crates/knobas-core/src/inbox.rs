@@ -634,7 +634,13 @@ macro_rules! mention_of {
 /// role finds a source's runs. TeamCity calls its runs `build`, the fixture
 /// adapter `run`; a kind called `build` that frames no run is not one. The
 /// pipeline candidates and the stored pipelines are read per source and run
-/// kind.
+/// kind. The builds are read once a statement into `run_items`, one probe
+/// of `sync.item` a source and run kind (`kind` leads its index): with the
+/// kinds as a filter over the items, the planner cannot tell how many items
+/// they keep and scanned all of them, 19 of the stream's 35 ms on Björn's
+/// scale database, where `kind = 'build'` read the builds alone; joined
+/// straight from the probes, it guessed so few builds that it rescanned
+/// `sync.item_pipeline` once a build on `read_plans`' mirror.
 ///
 /// **What "failed" means**: the build's declared state chip
 /// ([`crate::resolved_state!`] over `state_paths`, #2364) is in the `err`
@@ -754,7 +760,15 @@ macro_rules! failed_build {
                    on a.adapter_kind = sc.kind
                 where r.kind = any(a.reached)
                   and a.kinds #> array[r.kind, 'pipeline']
-                      = ($4::jsonb #> array[sc.id, r.kind, 'pipeline']))
+                      = ($4::jsonb #> array[sc.id, r.kind, 'pipeline'])),
+             run_items as materialized (
+               select x.entity_id, x.source_id, x.kind, x.title, x.author, x.web_url,
+                      x.item_updated_at, x.synced_at, x.payload
+                 from runs rk
+                cross join lateral (
+                      select x.* from sync.item x
+                       where x.kind = rk.kind and x.source_id = rk.source_id
+                      offset 0) x)
          select 'failed_build', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
                 format('%s failed', i.title),
                 i.at, i.web_url,
@@ -774,7 +788,7 @@ macro_rules! failed_build {
                 "(select p.segs, p.ord from pipeline_paths p where p.source_id = i.source_id and p.kind = i.kind)"
             ),
             " else ip.pkey end as config
-                           from sync.item i",
+                           from run_items i",
             $crate::row_join!("rw", "i"),
             "
                            left join pipeline_stored ps
@@ -784,7 +798,6 @@ macro_rules! failed_build {
                           where ",
             live_once!("i"),
             "
-                            and (i.source_id, i.kind) in (select r.source_id, r.kind from runs r)
                          offset 0) scored
                   where scored.tone in ('err', 'ok')) i
           where i.tone = 'err'
@@ -854,7 +867,9 @@ macro_rules! failed_build_walked {
                           where ",
             $crate::live_by_exclusion!("i"),
             "
-                            and (i.source_id, i.kind) in (select r.source_id, r.kind from runs r)
+                            and ",
+            $crate::is_run!("i"),
+            "
                          offset 0) scored
                   where scored.tone in ('err', 'ok')) i
           where i.tone = 'err'

@@ -332,6 +332,30 @@ macro_rules! run_kinds {
     };
 }
 
+/// Whether the row `$row` is a run, inside a statement that holds
+/// [`run_kinds!`] as the CTE `runs` (#2706). Its kind is tested against the
+/// run kinds' names first, an array computed once a statement, so a scan of
+/// `sync.item` stays an index scan of those kinds (`item_kind_updated_idx`)
+/// as it was under `kind = 'build'`; then the pair, since another source may
+/// call a kind that is not its run by the same name. A semi-join alone left
+/// the planner scanning every item and resolving each one's state before the
+/// join (the Inbox's stream 28 to 96 ms and `has:failing-build` 32 to 207 ms
+/// on Björn's scale database).
+#[macro_export]
+macro_rules! is_run {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            ".kind = any(array(select r.kind from runs r)) and (",
+            $row,
+            ".source_id, ",
+            $row,
+            ".kind) in (select r.source_id, r.kind from runs r))"
+        )
+    };
+}
+
 /// A run's columns, the row alias `i` and the declarations `$1`: each from the
 /// run's stored row (`sync.item_run`, migration `0088`, joined as `ru` by
 /// [`crate::run_join!`]) where it has one, and walked out of its payload
