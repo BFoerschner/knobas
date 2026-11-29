@@ -110,9 +110,9 @@
 //!   stands at: `"moving"` (the default), `"live"`, `"fixed"`, or
 //!   `"unsaid"` for no standing.
 //! * **A view's standing** (1.8.0, #2674, [`family::code_reads`]): every
-//!   view says what **`"view_standing"`** says, the same four words, with
-//!   `"unsaid"` the default. With a base URL and a standing set, a view
-//!   first sends `GET <base_url>/views/<key>`, which a test counts.
+//!   view says what **`"view_standing"`** says, the same four words; left
+//!   out, no standing. With a base URL and the key set, a view first sends
+//!   `GET <base_url>/views/<key>`, which a test counts.
 //! * **The code host** (#2671, [`code`]): with `"code": true` a repository,
 //!   two branches, a pull request and two commits follow the rest, and the
 //!   role's reads are answered through `view`. Only the 1.8.0 build has them
@@ -266,7 +266,8 @@ pub struct Fixture {
         allow(dead_code)
     )]
     refusal_standing: String,
-    /// What every view says it stands at (#2674).
+    /// What every view says it stands at (#2674); empty where the config
+    /// does not say, which says no standing and asks the instance nothing.
     #[cfg_attr(
         any(
             feature = "v1_0",
@@ -614,7 +615,7 @@ impl Adapter for Fixture {
             view_standing: config
                 .get("view_standing")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("unsaid")
+                .unwrap_or_default()
                 .to_owned(),
             large_file_mib: read("large_file_mib").unwrap_or(0),
             received: serde_json::json!({

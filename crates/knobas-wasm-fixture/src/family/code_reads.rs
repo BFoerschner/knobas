@@ -12,9 +12,10 @@ use crate::{Fixture, fetch};
 
 /// Every view of the fixture's, and what it says it stands at (#2674): what
 /// the config's **`"view_standing"`** says, `"live"`, `"fixed"`,
-/// `"moving"`, or `"unsaid"` (the default) for no standing. With a base URL
-/// and a standing set, it first asks the instance for the view
-/// (`GET <base_url>/views/<key>`): how a test counts the reads.
+/// `"moving"`, or `"unsaid"` for no standing, which is also what a config
+/// without it says. With a base URL and the key set, it first asks the
+/// instance for the view (`GET <base_url>/views/<key>`): how a test counts
+/// the reads.
 ///
 /// # Errors
 ///
@@ -41,7 +42,7 @@ pub(crate) fn view_with_standing(
         "moving" => Some(Standing::Moving),
         _ => None,
     };
-    if standing.is_some() && !fixture.base_url.is_empty() {
+    if !fixture.view_standing.is_empty() && !fixture.base_url.is_empty() {
         let key = fixture.key(entity).unwrap_or(entity);
         let url = format!("{}/views/{key}", fixture.base_url);
         fetch::send(&wasip2::http::types::Method::Get, &url, b"")
