@@ -49,15 +49,28 @@ const README_TOPIC: &str = "# Quay operations\n\nHow the harbour runs its quay c
 /// `telemetry/crane.toml`, added on `crane-telemetry`.
 const CRANE_TOML: &str = "[crane-4]\ninterval_secs = 60\n";
 
+/// The quay crane's picture the README shows (#2672): a real PNG, so the
+/// app draws it.
+pub const CRANE_PNG: &[u8] = include_bytes!("../assets/crane-4.png");
+
+/// The berth manual the README links (#2672): a real one-page PDF.
+pub const BERTH_PDF: &[u8] = include_bytes!("../assets/berth-manual.pdf");
+
 /// `(path, size, text)` of a tree's files, `None` text for a binary one.
 type File = (&'static str, u64, Option<&'static str>);
+
+/// The binary files and their bytes, the same on both branches.
+const BINARIES: [(&str, &[u8]); 2] = [
+    ("docs/berth-manual.pdf", BERTH_PDF),
+    ("docs/crane-4.png", CRANE_PNG),
+];
 
 /// The files at a branch's tip, in path order.
 fn files(branch: &str) -> Vec<File> {
     let mut files: Vec<File> = vec![
         ("README.md", README.len() as u64, Some(README)),
-        ("docs/berth-manual.pdf", 4096, None),
-        ("docs/crane-4.png", 2048, None),
+        ("docs/berth-manual.pdf", BERTH_PDF.len() as u64, None),
+        ("docs/crane-4.png", CRANE_PNG.len() as u64, None),
     ];
     if branch == TOPIC {
         files[0] = ("README.md", README_TOPIC.len() as u64, Some(README_TOPIC));
@@ -68,6 +81,53 @@ fn files(branch: &str) -> Vec<File> {
         ));
     }
     files
+}
+
+/// Where a byte read of `key` at `commit` reads (#2672): the reference it
+/// reads at, a full sha or a branch name, and the branch whose files are
+/// there. `commit` is a file block's, handed back: a commit's sha or a
+/// branch's name; `None` reads at the entity's own reference (the
+/// repository's default branch, a branch, a commit). `None` for a key with
+/// no tree, or a reference the repository does not have.
+pub fn tree_ref(key: &str, commit: Option<&str>) -> Option<(&'static str, &'static str)> {
+    let named = match commit {
+        Some(commit) => commit.to_owned(),
+        None if key == REPO => MAIN.to_owned(),
+        None => {
+            let rest = key.strip_prefix(&format!("{REPO}@"))?;
+            rest.strip_prefix("refs/heads/").unwrap_or(rest).to_owned()
+        }
+    };
+    let ours = key == REPO || key.starts_with(&format!("{REPO}@"));
+    if !ours {
+        return None;
+    }
+    [
+        (MAIN_SHA, MAIN),
+        (TOPIC_SHA, TOPIC),
+        (MAIN, MAIN),
+        (TOPIC, TOPIC),
+    ]
+    .into_iter()
+    .find(|(name, _)| *name == named)
+}
+
+/// Whether `reference` is a full commit sha, which no push can move.
+pub fn is_sha(reference: &str) -> bool {
+    reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The bytes of the file at `path` on `branch`: a text file's text, a
+/// binary one's bytes; `None` for a path that is no file there.
+pub fn file_bytes(branch: &str, path: &str) -> Option<&'static [u8]> {
+    let (_, _, text) = files(branch).into_iter().find(|(p, ..)| *p == path)?;
+    match text {
+        Some(text) => Some(text.as_bytes()),
+        None => BINARIES
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(_, bytes)| *bytes),
+    }
 }
 
 /// `(sha, branch, title, unified diff)` per commit.
