@@ -332,8 +332,10 @@ macro_rules! run_kinds {
     };
 }
 
-/// Whether the row `$row` is a run, inside a statement that holds
-/// [`run_kinds!`] as the CTE `runs` (#2706). Its kind is tested against the
+/// Whether the row `$row` is a run, inside a statement that holds the run
+/// kinds as the CTE `runs`, `(source_id, kind)` (#2706): [`run_kinds!`] over
+/// bound declarations, or the stored declarations' run kinds where a
+/// statement binds none (`suggest.rs`' build-parameters rule). Its kind is tested against the
 /// run kinds' names first, an array computed once a statement, so a scan of
 /// `sync.item` stays an index scan of those kinds (`item_kind_updated_idx`)
 /// as it was under `kind = 'build'`; then the pair, since another source may

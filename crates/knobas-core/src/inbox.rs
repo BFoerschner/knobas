@@ -629,18 +629,18 @@ macro_rules! mention_of {
 ///
 /// Three statements, each of which is the difference between a rule and noise.
 ///
-/// **What a build is**: an item of a kind its source frames a run, found once
+/// **Which items are runs**: those of a kind its source frames a run, found once
 /// a statement as the CTE `runs` ([`crate::run_kinds!`], #2706), as the CI
 /// role finds a source's runs. TeamCity calls its runs `build`, the fixture
 /// adapter `run`; a kind called `build` that frames no run is not one. The
 /// pipeline candidates and the stored pipelines are read per source and run
-/// kind. The builds are read once a statement into `run_items`, one probe
+/// kind. The runs are read once a statement into `run_items`, one probe
 /// of `sync.item` a source and run kind (`kind` leads its index): with the
 /// kinds as a filter over the items, the planner cannot tell how many items
 /// they keep and scanned all of them, 19 of the stream's 35 ms on Björn's
 /// scale database, where `kind = 'build'` read the builds alone; joined
-/// straight from the probes, it guessed so few builds that it rescanned
-/// `sync.item_pipeline` once a build on `read_plans`' mirror.
+/// straight from the probes, it guessed so few runs that it rescanned
+/// `sync.item_pipeline` once a run on `read_plans`' mirror.
 ///
 /// **What "failed" means**: the build's declared state chip
 /// ([`crate::resolved_state!`] over `state_paths`, #2364) is in the `err`

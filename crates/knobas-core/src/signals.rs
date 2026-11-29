@@ -43,7 +43,7 @@
 //! §4.2 gives proposal keys; a key without one says *PR open*).
 //!
 //! The read names no adapter. It names one kind (`pr`) and the shell's
-//! tones, finds a source's builds as the kinds its declaration frames a run
+//! tones, finds a source's runs as the kinds its declaration frames a run
 //! (`crate::run_kinds!`, #2706: TeamCity's `build`, the fixture adapter's
 //! `run`), and reads states and reviewers only through the paths a source
 //! declares (ADR-0007): a source that declares no state contributes no build
@@ -423,11 +423,11 @@ macro_rules! signal_ends {
     };
 }
 
-/// The live builds whose declared state is in the `err` tone and that are an
+/// The live runs whose declared state is in the `err` tone and that are an
 /// end of a confirmed link, as `(id)`: [`signal_ends!`]' start for
-/// `failing-build`, reading `runs` ([`crate::run_kinds!`], a build is an item
-/// of a kind its source frames a run) and `state_paths` ([`state_paths!`]). The `case` reads
-/// the state first, so only a red build is probed for being live and for its
+/// `failing-build`, reading `runs` ([`crate::run_kinds!`], the kinds each
+/// source frames a run) and `state_paths` ([`state_paths!`]). The `case`
+/// reads the state first, so only a red build is probed for being live and for its
 /// links: beside the `case`, the planner put the two liveness lookups first,
 /// two probes for each of the 5,000 builds where 600 are red (#1148). The
 /// link tests are [`link_ends!`]' probes: as plain `exists`, the planner
