@@ -13,7 +13,7 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 | [quickstart.md](quickstart.md) | you start: a crate, a component, a manifest, an install |
 | [concepts.md](concepts.md) | a word on another page means nothing to you yet |
 | [sync.md](sync.md) | you write `sync` and `refresh`: items, cursors, deletions, errors |
-| [http.md](http.md) | you write the first request |
+| [http.md](http.md) | you write the first request: the SDK's client, and what the host does to each request |
 | [signing-in.md](signing-in.md) | the server takes no token, only a sign-in with a username and a password |
 | [writes.md](writes.md) | the adapter changes things in the source |
 | [memory.md](memory.md) | the adapter asks the same thing on every call, or should read ahead behind a page: what to keep between calls, for how long, and follow-up calls |
@@ -33,6 +33,7 @@ Two reference pages hold the exact shapes:
 |---|---|
 | The WIT world `knobas:adapter@1.8.0`: the functions of 1.7.0, and so far the refused writes, file bytes and a view's standing | `crates/knobas-wasm-host/wit/` |
 | A Rust SDK: bindings, the SPI types, one trait to implement, the export macro | `crates/knobas-adapter-sdk` |
+| An HTTP client that reads answers as the built-in adapters' client does: redirects, a body cap, page walks, several requests at once (SDK 1.8.0) | `knobas_adapter_sdk::http`, [http.md](http.md#the-sdks-client) |
 | The shared HTML reader, for docs sources | `knobas_adapter_sdk::html` |
 | The checks: install's static checks, the contract battery, the role data check, the docs contract | `knobas-wasm-host`, `knobas-source` |
 | A reference component the host is tested with | `crates/knobas-wasm-fixture` |

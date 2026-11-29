@@ -33,16 +33,14 @@ crate-type = ["rlib"]
 
 [dependencies]
 # The SDK by git, at a knobas release tag. The tag decides the interface
-# version you build against (the SDK's own version: 1.5.0 here). Keep the
-# name: the export macro refers to `knobas_adapter_sdk`.
-knobas-adapter-sdk = { git = "https://github.com/BFoerschner/knobas", tag = "v3.2.9-ux7" }
+# version you build against (the SDK's own version). This page needs 1.8.0,
+# the first with the HTTP client: put the tag of a knobas release that
+# ships it in place of <release>. Keep the name: the export macro refers to
+# `knobas_adapter_sdk`.
+knobas-adapter-sdk = { git = "https://github.com/BFoerschner/knobas", tag = "<release>" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
-
-# The guest half of wasi:http 0.2, the component's one way out.
-[target.'cfg(target_family = "wasm")'.dependencies]
-wasip2 = "=1.0.4"
 
 [profile.release]
 opt-level = "s"
@@ -54,14 +52,13 @@ The SDK is not on crates.io: its bindings read the WIT from the knobas repositor
 
 ## 3. HTTP
 
-The SDK has no HTTP client. Copy [`adapter/src/http.rs`](https://github.com/BFoerschner/knobas-adapter-xwiki/blob/main/adapter/src/http.rs) from the XWiki adapter into `src/http.rs`. It sends one request through `wasi:http`, reads the whole answer, maps a status onto knobas' error classes, and on the host target fails every request, so the pure code still tests there. [http.md](http.md) says what the host does to each request.
+The SDK's client, `knobas_adapter_sdk::http::Client`, sends the requests. It reads every answer as knobas' built-in adapters do: a 401 or 403 is `Unauthorized`, a server that never answered is `Unreachable`, any other failing status is `Protocol` carrying it. On the host target it fails every request as `Unreachable`, so the pure code still tests there. [http.md](http.md#the-sdks-client) says what it does, and what the host does to each request.
 
 ## 4. The adapter
 
 ```rust
 // src/lib.rs
-mod http;
-
+use knobas_adapter_sdk::http::Client;
 use knobas_adapter_sdk::spi::role::RoleClaim;
 use knobas_adapter_sdk::spi::view::{Block, SourceView, ViewSection};
 use knobas_adapter_sdk::spi::{AuthMethod, EntityRef, KindInfo};
@@ -95,14 +92,12 @@ struct Memo {
 pub struct Memos {
     id: String,
     name: String,
-    base_url: String,
+    client: Client,
 }
 
 impl Memos {
     fn memos(&self) -> Result<Vec<serde_json::Value>, SourceError> {
-        let url = format!("{}/memos.json", self.base_url.trim_end_matches('/'));
-        let response = http::check(http::send(http::Method::Get, &url, None)?, "the memo list")?;
-        response.json("the memo list")
+        self.client.get_json("/memos.json")
     }
 
     fn item(&self, raw: serde_json::Value) -> Result<SyncItem, SourceError> {
@@ -131,7 +126,7 @@ impl Adapter for Memos {
         Self {
             id: instance.id,
             name: instance.display_name,
-            base_url: instance.base_url,
+            client: Client::new(&instance.base_url),
         }
     }
 
@@ -153,6 +148,7 @@ impl Adapter for Memos {
                 monogram: "ME".into(),
                 full_sync_exhaustive: true,
                 refreshes: false,
+                title_stays_in_mirror: false,
             }],
             config_schema: serde_json::json!({
                 "type": "object", "properties": {}, "additionalProperties": false
@@ -163,6 +159,12 @@ impl Adapter for Memos {
             clone_from: Vec::new(),
             url_forms: Vec::new(),
             code_pages: None,
+            by_hand_by_default: false,
+            passwords: None,
+            web_sign_in: None,
+            web_links: None,
+            credential_spelling: None,
+            undeclared_reasons: BTreeMap::new(),
         }
     }
 
@@ -274,7 +276,7 @@ shasum -a 256 dist/knobas_adapter_memos.wasm
 {
   "adapter_kind": "memos",
   "adapter_version": "0.1.0",
-  "interface_version": "1.5.0",
+  "interface_version": "1.8.0",
   "artifact": { "file": "knobas_adapter_memos.wasm", "sha256": "<the 64 hex digits>" },
   "hosts": ["{base_url}"]
 }

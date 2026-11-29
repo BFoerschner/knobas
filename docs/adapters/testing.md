@@ -17,7 +17,7 @@ There is no `knobas adapter check` command. The checks are library functions in 
 
 ## Unit tests on the host
 
-Make the crate an `rlib` and link the component with `cargo rustc --crate-type cdylib` for `wasm32-wasip2` only. A `cdylib` cannot link on the host, where the WIT imports do not exist; an `rlib` test binary links, because tests do not reach the imports. Keep the HTTP module's `send` behind `#[cfg(target_family = "wasm")]` with a host stub that fails, and test everything else.
+Make the crate an `rlib` and link the component with `cargo rustc --crate-type cdylib` for `wasm32-wasip2` only. A `cdylib` cannot link on the host, where the WIT imports do not exist; an `rlib` test binary links, because tests do not reach the imports. The SDK's HTTP client fails every request as `Unreachable` on the host, so test everything but the requests there.
 
 Record real responses once and test against them: the XWiki adapter's `adapter/testdata/` holds five pages as XWiki rendered them, and the projection's tests assert the blocks they draw. A recording certifies your parsing, not the product ([ADR-0013](../adr/0013-the-real-instance-is-the-witness-a-mock-certifies-nothing.md)); the live layers below are what do.
 
