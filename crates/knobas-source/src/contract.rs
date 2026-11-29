@@ -693,7 +693,7 @@ where
     //     before anything is sent, and a code key's format is one the
     //     descriptor declares.
     check_passwords(&*s, &d, &sink.0, &otp_keys).await;
-    // The declared kind ids, which clauses 18 and 21 to 23 check names
+    // The declared kind ids, which clauses 18, 21 to 23 and 26 check names
     // against.
     let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
     // 18. The web links (ux30): each template after the base URL, one per
@@ -758,6 +758,85 @@ where
     if let Err(error) = crate::search_aliases::check(&d) {
         panic!("descriptor.search_aliases: {error}");
     }
+    // 26. The held shape (#2679): its kind declared and its paths keys,
+    //     what `held_shape` answers, and each path landing where the
+    //     held-sections pass reads it on the records above -- see
+    //     `check_held_shape`.
+    if let Some(declared) = &d.held_shape
+        && let Err(error) = crate::held::check(declared, &kinds)
+            .and_then(|()| check_held_shape(declared, s.held_shape(), &sink.0))
+    {
+        panic!("descriptor.held_shape: {error}");
+    }
+}
+
+/// Clause 26 past [`crate::held::check`]'s rules: `answered`, what the
+/// source's `held_shape` answers, is the declared shape (the WASM host
+/// answers the method with it, so a source that answers another one holds
+/// sections its descriptor never named), and on `items` each declared path
+/// of the kind lands on nothing or on what the held-sections pass reads as
+/// text (`payload #>> path`), and on that on at least one record of the
+/// kind the corpus holds: the state, the two commits and, where declared,
+/// the count. The state and the commits are strings; the count a string or
+/// a number (a pull request's `review_comments`).
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_held_shape(
+    declared: &crate::held::DeclaredHeldShape,
+    answered: Option<crate::held::HeldShape>,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    let answered = answered.map(|shape| shape.declared());
+    if answered.as_ref() != Some(declared) {
+        return Err(format!(
+            "the source's held_shape answers {answered:?}, not the declared {declared:?}"
+        ));
+    }
+    let mut paths: Vec<(&str, &[String], bool)> = vec![
+        ("state", &declared.state, false),
+        ("base", &declared.base, false),
+        ("head", &declared.head, false),
+    ];
+    if let Some(count) = &declared.count {
+        paths.push(("count", count, true));
+    }
+    let records: Vec<&crate::SyncItem> = items
+        .iter()
+        .filter(|item| item.kind == declared.kind && !item.deleted)
+        .collect();
+    for (what, path, numbers) in paths {
+        let mut landed = false;
+        for item in &records {
+            let value = path
+                .iter()
+                .try_fold(&item.payload, |at, key| at.get(key.as_str()));
+            match value {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(_)) => landed = true,
+                Some(serde_json::Value::Number(_)) if numbers => landed = true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what} {path:?} lands on {other} on {}, not on {}",
+                        item.entity,
+                        if numbers {
+                            "a string or a number"
+                        } else {
+                            "a string"
+                        }
+                    ));
+                }
+            }
+        }
+        if !records.is_empty() && !landed {
+            return Err(format!(
+                "{what} {path:?} lands on nothing on any {:?} record the sync emitted",
+                declared.kind
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Clause 23 past [`crate::view::check_tree_sections`]'s rules: for the first
@@ -3241,6 +3320,7 @@ mod tests {
                 web_links: None,
                 tree_shape: None,
                 tree_sections: None,
+                held_shape: None,
                 credential_spelling: match self.behavior {
                     Behavior::SpellsItsTokenInTheQuery => {
                         Some(crate::credential::Spelling::Query("api_key".into()))
@@ -5532,6 +5612,7 @@ mod password_tests {
                 web_links: None,
                 tree_shape: None,
                 tree_sections: None,
+                held_shape: None,
                 credential_spelling: None,
                 undeclared_reasons: Default::default(),
                 by_hand_by_default: true,
@@ -5905,6 +5986,104 @@ mod tree_shape_tests {
         corpus[3].payload["state"] = serde_json::json!(1);
         let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
         assert!(error.contains("pull.state"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod held_shape_tests {
+    use super::check_held_shape;
+    use crate::held::HeldShape;
+    use knobas_spi_types::entity::EntityRef;
+
+    fn shape() -> HeldShape {
+        HeldShape {
+            kind: "pr",
+            section: "files",
+            state: &["state"],
+            open: "open",
+            base: &["merge_base"],
+            head: &["head", "sha"],
+            count: Some(&["review_comments"]),
+        }
+    }
+
+    fn item(key: &str, kind: &str, payload: serde_json::Value) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("s", key),
+            kind: kind.into(),
+            title: key.into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload,
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn corpus() -> Vec<crate::SyncItem> {
+        vec![
+            item("r", "repo", serde_json::json!({"name": "r"})),
+            item(
+                "r#1",
+                "pr",
+                serde_json::json!({"state": "open", "merge_base": "4f1c", "head": {"sha": "9b3e"}, "review_comments": 2}),
+            ),
+            item("r#2", "pr", serde_json::json!({"state": "closed"})),
+        ]
+    }
+
+    #[test]
+    fn a_shape_the_source_answers_and_its_records_hold_passes() {
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &corpus()),
+            Ok(())
+        );
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &[]),
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[test]
+    fn a_shape_the_source_does_not_answer_fails() {
+        let error = check_held_shape(&shape().declared(), None, &corpus()).unwrap_err();
+        assert!(error.contains("held_shape answers None"), "{error}");
+        let mut other = shape();
+        other.section = "diff";
+        let error = check_held_shape(&shape().declared(), Some(other), &corpus()).unwrap_err();
+        assert!(error.contains("not the declared"), "{error}");
+    }
+
+    #[test]
+    fn a_path_onto_what_the_pass_cannot_read_fails_naming_it() {
+        let mut corpus = corpus();
+        corpus[1].payload["head"] = serde_json::json!("9b3e");
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("head") && error.contains("nothing"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[1].payload["merge_base"] = serde_json::json!(7);
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("base") && error.contains("s:r#1") && error.contains("not on a string"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[1].payload["review_comments"] = serde_json::json!("2");
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &corpus),
+            Ok(()),
+            "a count may be text"
+        );
+        corpus[1].payload["review_comments"] = serde_json::json!([2]);
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(error.contains("count"), "{error}");
     }
 }
 

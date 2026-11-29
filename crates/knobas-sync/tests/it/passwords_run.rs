@@ -71,6 +71,7 @@ impl Source for Vault {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             by_hand_by_default: true,

@@ -167,6 +167,16 @@
 //!   section from the stored levels as its own read does (#2676), and reads
 //!   a branch's view at a given tip (#2678); `code::MOVED_SHA` is a third
 //!   commit `crane-telemetry` can be moved to, which no sync emits.
+//! * **The held sections** (#2679, [`family::code_reads`]): the 1.8.0
+//!   build declares a `held_shape`, each open pull request's *Files*
+//!   (`diff`), planned from its `base_sha`, `head_sha` and `comments`.
+//!   **`"pulls"`** holds that many pull requests open (one by default), and
+//!   **`"diff_gets"`** makes each *Files* read first send that many
+//!   `GET <base_url>/pulls/<n>/diff`, which a test counts.
+//! * **The walk under a parent** (#2681, [`family::code_reads::walks`]):
+//!   with **`"walks": true`** a page is walked with the pages under it
+//!   rather than read by id, bringing what a landed `update_page` moved.
+//!   Only the 1.8.0 build walks.
 //! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
 //!   asks the listener who the login is once and keeps the answer;
 //!   `"kept_script": true` runs a script against the kept memory through
@@ -349,6 +359,45 @@ pub struct Fixture {
         allow(dead_code)
     )]
     code: bool,
+    /// Whether a page is walked under its parent rather than read by id
+    /// (#2681, [`family::code_reads::walks`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    walks: bool,
+    /// How many pull requests the code host holds open, numbered from 1
+    /// (#2679): one by default.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    pulls: u64,
+    /// How many `GET <base_url>/pulls/<n>/diff` a pull request's *Files*
+    /// sends first (#2679, [`family::code_reads::diff_gets`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    diff_gets: u64,
     /// Whether a drawing call from the mirror first sends a request (#2677,
     /// [`family::code_reads::mirror`]), which the host refuses.
     #[cfg_attr(
@@ -601,6 +650,9 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "large_file_mib",
                 "archive",
                 "code",
+                "walks",
+                "pulls",
+                "diff_gets",
                 "who_am_i",
                 "kept_script",
                 "behind",
@@ -743,6 +795,7 @@ impl Fixture {
         )))]
         if self.code {
             items.extend(code::items(&self.id));
+            items.extend((2..=self.pulls).map(|number| code::pull(&self.id, number)));
         }
         // The berth board (#2686), with the tickets it lists.
         #[cfg(not(any(
@@ -957,6 +1010,18 @@ impl Adapter for Fixture {
                 .get("code")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            walks: config
+                .get("walks")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            pulls: config
+                .get("pulls")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1),
+            diff_gets: config
+                .get("diff_gets")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
             monitor: config
                 .get("monitor")
                 .and_then(serde_json::Value::as_bool)
@@ -1164,6 +1229,9 @@ impl Adapter for Fixture {
                     "large_file_mib": { "type": "integer" },
                     "archive": { "type": "string", "enum": ["gzip", "plain", "none", "broken"] },
                     "code": { "type": "boolean" },
+                    "walks": { "type": "boolean" },
+                    "pulls": { "type": "integer" },
+                    "diff_gets": { "type": "integer" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
                     "tree": { "type": "object" },
@@ -1212,6 +1280,7 @@ impl Adapter for Fixture {
             // Its tree shape (#2675) is the code-reads family's to declare.
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: self.credential_spelling.clone(),
             undeclared_reasons: Default::default(),
         };
@@ -1425,7 +1494,25 @@ impl Adapter for Fixture {
                 Ok(WriteReceipt { remote_id: None })
             }
             #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
-            WriteOp::UpdatePage { .. } | WriteOp::CreatePage { .. } => self.send_page(&op),
+            WriteOp::UpdatePage { .. } | WriteOp::CreatePage { .. } => {
+                let receipt = self.send_page(&op)?;
+                #[cfg(not(any(
+                    feature = "v1_0",
+                    feature = "v1_3",
+                    feature = "v1_5",
+                    feature = "v1_6",
+                    feature = "v1_7"
+                )))]
+                if let WriteOp::UpdatePage {
+                    entity,
+                    base_version,
+                    body,
+                } = &op
+                {
+                    family::code_reads::walks::landed(self, entity, *base_version, body);
+                }
+                Ok(receipt)
+            }
             // Declared only with an account (#2663).
             WriteOp::Comment { .. } if self.comments() => Ok(WriteReceipt {
                 remote_id: Some("comment".into()),
@@ -1535,8 +1622,11 @@ impl Adapter for Fixture {
             feature = "v1_6",
             feature = "v1_7"
         )))]
-        if let Some(view) = key.and_then(|key| code::view(key, section)) {
-            return view.map(Some).map_err(SourceError::protocol);
+        if let Some(key) = key {
+            family::code_reads::diff_gets(self, key, section)?;
+            if let Some(view) = code::view(key, section) {
+                return view.map(Some).map_err(SourceError::protocol);
+            }
         }
         let Some((key, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
             return Ok(None);
@@ -1925,6 +2015,21 @@ impl Adapter for Fixture {
         feature = "v1_6",
         feature = "v1_7"
     )))]
+    fn refresh_under(
+        &self,
+        entity: &str,
+        cursor: Option<&str>,
+    ) -> Result<knobas_adapter_sdk::spi::UnderAnswer, SourceError> {
+        family::code_reads::walks::refresh_under(self, entity, cursor)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
     fn view_with_standing(
         &self,
         entity: &str,
@@ -1961,6 +2066,17 @@ impl Adapter for Fixture {
             .find(|item| item.entity.to_string() == entity)
         {
             Some(item) if knobas_adapter_sdk::spi::passwords::is_password_kind(&item.kind) => {
+                Ok(RefreshAnswer::NotOffered)
+            }
+            // A page walked under its parent instead (#2681).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            Some(item) if family::code_reads::walks::walked(self, &item) => {
                 Ok(RefreshAnswer::NotOffered)
             }
             found => Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item)),

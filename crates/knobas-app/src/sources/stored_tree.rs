@@ -132,20 +132,18 @@ pub(crate) async fn stored(
     Some(Stored::Drawn(view, row.synced_at))
 }
 
-/// `section` of `entity`'s view read at the commit the mirror holds at the
-/// head of the branch it reads (the forge-rounds pass, 2026-11-15), and when
-/// the sync last saw that head: a folder or a file by its path, which the
-/// source otherwise reads only after asking it for the repository and the
-/// branch's tip, two rounds of a forge before the place's own. `None` where
-/// the adapter reads no section so (`Source::tip_branch`), the mirror holds
-/// no tip for the branch, or the read fails: the page then waits for the
-/// source's own read, as before.
-pub(crate) async fn at_mirror_tip(
+/// The commit the mirror holds at the head of the branch `section` of
+/// `entity`'s view reads (the forge-rounds pass, 2026-11-15), with the
+/// entity's record and when the sync last saw that head: what
+/// [`at_mirror_tip`] reads at, and what a held read of the section is
+/// weighed against (#2695). `None` where the adapter reads no section so
+/// (`Source::tip_branch`) or the mirror holds no tip for the branch.
+pub(crate) async fn mirror_tip(
     pool: &PgPool,
     source: &dyn Source,
     entity: &str,
     section: Option<&str>,
-) -> Option<(SourceView, DateTime<Utc>)> {
+) -> Option<MirrorTip> {
     let shape = source.tree_shape()?;
     let payload: serde_json::Value =
         sqlx::query_scalar("select payload from sync.live_item where entity_id = $1")
@@ -167,11 +165,42 @@ pub(crate) async fn at_mirror_tip(
     .fetch_optional(pool)
     .await
     .ok()??;
+    Some(MirrorTip {
+        payload,
+        tip: tip?,
+        synced_at,
+    })
+}
+
+/// The commit the mirror holds at a branch's head, for one section
+/// ([`mirror_tip`]).
+pub(crate) struct MirrorTip {
+    /// The asked entity's mirror record.
+    payload: serde_json::Value,
+    /// The commit at the branch's head.
+    tip: String,
+    /// When the sync last saw that head.
+    pub(crate) synced_at: DateTime<Utc>,
+}
+
+/// `section` of `entity`'s view read at `tip`, the commit the mirror holds
+/// at the head of the branch it reads, and when the sync last saw that head:
+/// a folder or a file by its path, which the source otherwise reads only
+/// after asking it for the repository and the branch's tip, two rounds of a
+/// forge before the place's own. `None` where the read fails or the source
+/// does not read the section so: the page then waits for the source's own
+/// read, as before.
+pub(crate) async fn at_mirror_tip(
+    source: &dyn Source,
+    entity: &str,
+    section: Option<&str>,
+    tip: &MirrorTip,
+) -> Option<(SourceView, DateTime<Utc>)> {
     let view = source
-        .view_at_tip(entity, section, &payload, &tip?)
+        .view_at_tip(entity, section, &tip.payload, &tip.tip)
         .await
         .ok()??;
-    Some((view, synced_at))
+    Some((view, tip.synced_at))
 }
 
 /// One stored level as the database holds it.

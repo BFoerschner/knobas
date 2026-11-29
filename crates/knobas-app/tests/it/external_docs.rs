@@ -780,3 +780,64 @@ async fn a_fixed_answer_is_never_asked_again() {
     live.settled().await;
     assert_eq!(probes(), 1);
 }
+
+/// A page the component walks under its parent rather than reads by id
+/// (#2681, ADR-0047): after its edit lands, the read back is answered *not
+/// offered* by the refresh and walked instead, under the source's lock, and
+/// the page shows the edit with no run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landed_edit_of_a_page_the_component_walks_shows_with_no_run() {
+    let (url, received) = instance_server("").await;
+    let (pool, id) = synced_at(&reaching_its_instance(), &url).await;
+    sqlx::query(r#"update knobas.source_config set config = '{"walks": true}' where id = $1"#)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let handbook = format!("{id}:page-handbook");
+    let registry = reaching_its_instance();
+    let deps = deps(&pool, reaching_its_instance()).await;
+    let row = submitted(
+        &deps,
+        &id,
+        serde_json::json!({ "UpdatePage": {
+            "entity": handbook,
+            "base_version": 3,
+            "body": "<h2>Speed</h2><p>Six knots.</p>",
+        }}),
+    )
+    .await;
+    assert_eq!(
+        row.state,
+        knobas_core::write_queue::WriteState::Sent,
+        "{row:?}"
+    );
+    assert_eq!(received.lock().unwrap().len(), 1, "the edit went out");
+    let before = docs_page_inner(&pool, &registry, &handbook).await.unwrap();
+    assert_ne!(before.sections[0].text.as_deref(), Some("Six knots."));
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>("select count(*) from knobas.sync_run where source_id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let runs_before = runs().await;
+
+    let refreshed =
+        knobas_sync::refresh::of_entity(&deps, &handbook, knobas_sync::refresh::Lock::Wait)
+            .await
+            .expect("the read back answers");
+    assert_eq!(refreshed, knobas_sync::refresh::RefreshOutcome::Refreshed);
+    let version: Option<i64> = sqlx::query_scalar(
+        "select (payload->>'version')::bigint from sync.live_item where entity_id = $1",
+    )
+    .bind(&handbook)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(version, Some(4), "the walk wrote the edited page");
+    let after = docs_page_inner(&pool, &registry, &handbook).await.unwrap();
+    assert_eq!(after.sections[0].text.as_deref(), Some("Six knots."));
+    assert_eq!(runs().await, runs_before, "no run read it");
+}

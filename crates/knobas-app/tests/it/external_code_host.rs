@@ -643,9 +643,8 @@ fn listed(shown: &knobas_app::sources::live::ShownView) -> Vec<String> {
 /// A branch's folder the store does not draw is answered at the tip the
 /// mirror holds, as of the sync that saw it, and checked behind; after the
 /// branch moves and a run sees it, the next ask is answered at the new tip:
-/// a file only that commit holds. (A section asked and held before the move
-/// is drawn from the held read first and read behind, as ADR-0042 orders
-/// it: the held reads before the mirror's tip.)
+/// a file only that commit holds. (A section held before the move:
+/// `a_read_held_before_the_branch_moved_gives_way_to_the_new_tip`.)
 #[tokio::test]
 async fn a_branch_s_view_is_answered_at_the_tip_the_mirror_holds() {
     const MOVED_SHA: &str = "c7d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d7";
@@ -697,6 +696,144 @@ async fn a_branch_s_view_is_answered_at_the_tip_the_mirror_holds() {
         [format!("/tips/{TOPIC_SHA}"), format!("/tips/{MOVED_SHA}")]
     );
     next.settled().await;
+}
+
+/// A folder of the branch knobas held a read of before a push is answered at
+/// the new tip once a run saw the push, not from that older read (#2695,
+/// ADR-0042 as amended 2026-11-29); a read held after that run is drawn
+/// before the tip again.
+#[tokio::test]
+async fn a_read_held_before_the_branch_moved_gives_way_to_the_new_tip() {
+    const MOVED_SHA: &str = "c7d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d7";
+    let host = synced_code_host("quay-held-tip", serde_json::json!({ "code": true })).await;
+    let topic = "quay-held-tip:harbour/quay-ops@refs/heads/crane-telemetry";
+    let held_at = || async {
+        sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "select read_at from sync.held_read where entity_id = $1",
+        )
+        .bind(topic)
+        .fetch_one(&host.pool)
+        .await
+        .unwrap()
+    };
+    // Read, and held by the read behind it.
+    let first = knobas_app::sources::live::LiveSources::default();
+    first.hold_in(host.pool.clone());
+    let shown = host.shown(&first, topic, "files:telemetry").await;
+    assert_eq!(listed(&shown), ["crane.toml"]);
+    first.settled().await;
+    let before_push = held_at().await;
+
+    // A run saw the branch move, after that read was held.
+    let synced: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "update sync.item set payload = jsonb_set(payload, '{head_sha}', to_jsonb($2::text)),
+                synced_at = now()
+          where entity_id = $1
+          returning synced_at",
+    )
+    .bind(topic)
+    .bind(MOVED_SHA)
+    .fetch_one(&host.pool)
+    .await
+    .unwrap();
+    assert!(before_push < synced);
+    let next = knobas_app::sources::live::LiveSources::default();
+    next.hold_in(host.pool.clone());
+    let moved = host.shown(&next, topic, "files:telemetry").await;
+    assert_eq!(
+        listed(&moved),
+        ["crane.toml", "hoist.toml"],
+        "at the new tip"
+    );
+    assert_eq!(moved.held_at, Some(synced), "as of the sync that saw it");
+    assert_eq!(
+        host.asked("/tips/"),
+        [format!("/tips/{TOPIC_SHA}"), format!("/tips/{MOVED_SHA}")]
+    );
+    next.settled().await;
+
+    // The read behind it is held after that sync, so it is drawn first.
+    let after_push = held_at().await;
+    assert!(synced < after_push);
+    let third = knobas_app::sources::live::LiveSources::default();
+    third.hold_in(host.pool.clone());
+    let again = host.shown(&third, topic, "files:telemetry").await;
+    assert_eq!(again.held_at, Some(after_push), "the newer held read");
+    assert_eq!(host.asked("/tips/").len(), 2, "no read at the tip");
+    third.settled().await;
+}
+
+// -- the sections held between sessions (#2679) --------------------------------
+
+/// After a run, the held-sections pass fills each open pull request's
+/// *Files* the fixture's descriptor names, through the component's read,
+/// counting its requests; a page opened after a restart draws from the held
+/// read, as of when it was read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_run_each_open_pull_request_s_files_are_held_for_the_next_session() {
+    let host = synced_code_host(
+        "quay-held",
+        serde_json::json!({ "code": true, "pulls": 3, "diff_gets": 1 }),
+    )
+    .await;
+    let held = knobas_sync::held_sections::refresh(&host.pool, &host.id, host.source.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        (held.read, held.left, held.stopped_by),
+        (3, 0, None),
+        "{held:?}"
+    );
+    assert_eq!(held.requests, 3, "the component's requests, counted");
+    assert_eq!(host.asked("/pulls/").len(), 3);
+
+    let pull = "quay-held:harbour/quay-ops#2";
+    let read_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("select read_at from sync.held_read where entity_id = $1")
+            .bind(pull)
+            .fetch_one(&host.pool)
+            .await
+            .unwrap();
+    // A restart: nothing kept in memory.
+    let live = knobas_app::sources::live::LiveSources::default();
+    live.hold_in(host.pool.clone());
+    let shown = host.shown(&live, pull, "diff").await;
+    assert_eq!(shown.held_at, Some(read_at), "drawn from the held read");
+    assert!(
+        matches!(&shown.view.sections[0].blocks[0], knobas_source::view::Block::Diff { files, .. } if files.len() == 2),
+        "{:?}",
+        shown.view
+    );
+    live.settled().await;
+}
+
+/// The pass stops at its request cap for a component as for a built-in:
+/// each read here sends two requests, so a cap of three lets two reads go
+/// and leaves the third for the next run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_held_sections_pass_stops_at_its_request_cap_for_a_component() {
+    let host = synced_code_host(
+        "quay-held-cap",
+        serde_json::json!({ "code": true, "pulls": 3, "diff_gets": 2 }),
+    )
+    .await;
+    let held = knobas_sync::held_sections::refresh_within(
+        &host.pool,
+        &host.id,
+        host.source.as_ref(),
+        3,
+        knobas_sync::held_sections::BUDGET,
+        knobas_sync::held_sections::SHARE,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (held.read, held.left, held.stopped_by),
+        (2, 1, Some("requests")),
+        "{held:?}"
+    );
+    assert_eq!(held.requests, 4);
+    assert_eq!(host.asked("/pulls/").len(), 4, "what the instance saw");
 }
 
 // -- files for the store and for Everything (#2680) ---------------------------

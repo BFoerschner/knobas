@@ -35,7 +35,9 @@
 //! requests inside [`BUDGET`] a run, the most recently updated first; a record
 //! the forge failed on, or whose read had the whole budget and did not end,
 //! goes last in the runs after, so it holds up no other. Each pass that sent a
-//! request logs what it did and which bound stopped it.
+//! request logs what it did and which bound stopped it. An external adapter's
+//! requests count as a built-in's do: the WASM host counts each one into the
+//! same count (`knobas_http::counted::Tally`, #2679).
 //!
 //! **Evicted first.** Its rows are `speculative` until a page draws one
 //! ([`crate::held_read`]): when the held store is full they go before any row

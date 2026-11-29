@@ -6,7 +6,7 @@ use knobas_source::docs::{
 use knobas_source::view::{Standing, WithStanding};
 use knobas_source::{
     Capability, ConnectionInfo, Cursor, RefreshAnswer, Sink, Source, SourceDescriptor, SourceError,
-    SyncItem, WriteOp, WriteReceipt, pipeline, run, view,
+    SyncItem, UnderAnswer, WriteOp, WriteReceipt, pipeline, run, view,
 };
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -860,6 +860,9 @@ pub struct WasmSource {
     origin: Arc<Origin>,
     /// Its descriptor's `tree_shape`, as the tree pass reads one (#2675).
     tree_shape: Option<knobas_source::tree::TreeShape>,
+    /// Its descriptor's `held_shape`, as the held-sections pass reads one
+    /// (#2679).
+    held_shape: Option<knobas_source::held::HeldShape>,
 }
 
 impl WasmSource {
@@ -874,6 +877,10 @@ impl WasmSource {
             .tree_shape
             .as_ref()
             .map(crate::interned::tree_shape);
+        let held_shape = descriptor
+            .held_shape
+            .as_ref()
+            .map(crate::interned::held_shape);
         Self {
             adapter,
             instance,
@@ -881,6 +888,7 @@ impl WasmSource {
             policy,
             origin,
             tree_shape,
+            held_shape,
         }
     }
 
@@ -940,6 +948,18 @@ impl WasmSource {
             return None;
         }
         parsed
+    }
+
+    /// `item` as it crosses into the engine, the one way for an item of a
+    /// run, a refresh and a walk under a parent (#2681): `None` for one the
+    /// sink is not handed (a password entry or folder from an adapter
+    /// without the permission, [`crate::family::passwords::passes`]), else
+    /// [`Self::indexed`].
+    pub(crate) async fn crossed(&self, item: SyncItem) -> Option<SyncItem> {
+        if !crate::family::passwords::passes(&self.adapter, &item) {
+            return None;
+        }
+        Some(self.indexed(item).await)
     }
 
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
@@ -1176,11 +1196,10 @@ impl Source for WasmSource {
             while let Some(emit) = received.recv().await {
                 match emit {
                     Emit::Item(item, answer) => {
-                        if !crate::family::passwords::passes(&self.adapter, &item) {
+                        let Some(item) = self.crossed(item).await else {
                             let _ = answer.send(Ok(()));
                             continue;
-                        }
-                        let item = self.indexed(item).await;
+                        };
                         let _ = answer.send(sink.item(item).await);
                     }
                     Emit::Walked { done, of, unit } => sink.walked(done, of, &unit).await,
@@ -1220,8 +1239,10 @@ impl Source for WasmSource {
     /// the trait's default, *not offered*, where it does not: a component
     /// built against 1.3.0 or earlier is never called, so its source falls
     /// back to a run. Within the adapter's deadline, as every call is
-    /// (#1204). An item crosses as `sink.item`'s does, and one that does not
-    /// decode fails the read.
+    /// (#1204). An item crosses as `sink.item`'s does ([`Self::crossed`]),
+    /// and one that does not decode fails the read. One the sink would drop
+    /// (a password entry from an adapter without the permission) is *not
+    /// offered*: the run that follows drops it too.
     async fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         if !self.adapter.refreshes() {
             return Ok(RefreshAnswer::NotOffered);
@@ -1237,12 +1258,23 @@ impl Source for WasmSource {
         })
         .await?;
         Ok(match answer {
-            WitRefreshAnswer::Item(item) => {
-                RefreshAnswer::Item(self.indexed(convert::sync_item(item)?).await)
-            }
+            WitRefreshAnswer::Item(item) => match self.crossed(convert::sync_item(item)?).await {
+                Some(item) => RefreshAnswer::Item(item),
+                None => RefreshAnswer::NotOffered,
+            },
             WitRefreshAnswer::Gone => RefreshAnswer::Gone,
             WitRefreshAnswer::NotOffered => RefreshAnswer::NotOffered,
         })
+    }
+
+    /// `walks.refresh-under` where the component exports it (1.8.0, #2681,
+    /// ADR-0047), and *not offered* where it does not.
+    async fn refresh_under(
+        &self,
+        entity: &str,
+        cursor: Option<&str>,
+    ) -> Result<UnderAnswer, SourceError> {
+        crate::family::code_reads::walks::refresh_under(self, entity, cursor).await
     }
 
     async fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
@@ -1485,6 +1517,13 @@ impl Source for WasmSource {
     fn bytes_standing(&self, entity: &str, path: &str, commit: Option<&str>) -> Standing {
         let _ = (entity, path, commit);
         Standing::Live
+    }
+
+    /// The descriptor's `held_shape` (1.8.0, #2679): which section of which
+    /// kind the sync holds between sessions, read through `view` as a
+    /// built-in's is, its requests counted against the pass's cap.
+    fn held_shape(&self) -> Option<knobas_source::held::HeldShape> {
+        self.held_shape.clone()
     }
 
     /// The descriptor's `tree_shape` (1.8.0, #2675), interned once when the

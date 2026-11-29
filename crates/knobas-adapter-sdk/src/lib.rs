@@ -1089,6 +1089,39 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
+    /// `entity` and what stands under it, walked from `cursor` (1.8.0,
+    /// #2681, ADR-0047): `knobas_source::Source::refresh_under`. After a
+    /// write lands, knobas reads the item the write touched back; where
+    /// [`refresh`](Adapter::refresh) answers `NotOffered` for it, knobas asks
+    /// this, under the source's run lock, so the page shows what the write
+    /// moved before the next run. Answer `Walked` with the items a run would
+    /// have emitted for this one parent from `cursor` (the asked item's
+    /// tombstone among them when the source no longer has it) and the whole
+    /// position with this parent's part moved, or `None` to leave it. From
+    /// the position a run just left on a source nothing changed since, emit
+    /// nothing and leave the position (contract battery clause 13). A kind
+    /// walked here counts as refreshed: declare `Capability::Refresh` and
+    /// the kind's `refreshes`.
+    ///
+    /// The default is `NotOffered`, every parent unwalked, which is what a
+    /// component built against 1.7.0 or earlier answers too: its source
+    /// falls back to a run after a landed write.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refresh_under(
+        &self,
+        entity: &str,
+        cursor: Option<&str>,
+    ) -> Result<knobas_source::UnderAnswer, SourceError> {
+        let _ = (entity, cursor);
+        Ok(knobas_source::UnderAnswer::NotOffered)
+    }
+
     // -- passwords
 
     /// One protected value of a password entry, read live (1.8.0, #2668,

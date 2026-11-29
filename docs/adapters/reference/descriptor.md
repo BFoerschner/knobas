@@ -11,7 +11,7 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 | When | What is read | What refuses it |
 |---|---|---|
 | Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
-| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field; a descriptor that breaks a static rule ([testing.md](../testing.md#static-what-install-checks)), among them an `editor_name` off the `page` kind, a malformed `search_aliases`, and `mirror_listings`, a `tree_shape` or `tree_sections` that break their rules. An adapter already installed that breaks a static rule still loads, and Settings names each rule it breaks. |
+| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field; a descriptor that breaks a static rule ([testing.md](../testing.md#static-what-install-checks)), among them an `editor_name` off the `page` kind, a malformed `search_aliases`, and `mirror_listings`, a `tree_shape`, `tree_sections` or a `held_shape` that break their rules. An adapter already installed that breaks a static rule still loads, and Settings names each rule it breaks. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
 | A source's first sync | The declared paths of each claimed role, against the records the sync emitted. | Nothing stops the sync; the shell does not draw that role's surface for the source, and its health line names the path that missed. |
@@ -146,6 +146,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `search_aliases` | array of string | no | `[]`; read since 1.8.0 |
 | `tree_shape` | `DeclaredTreeShape` object | no | absent; read since 1.8.0 |
 | `tree_sections` | `DeclaredTreeSections` object | no | absent; read since 1.8.0 |
+| `held_shape` | `DeclaredHeldShape` object | no | absent; read since 1.8.0 |
 
 ### `id`
 
@@ -745,6 +746,32 @@ Read since 1.8.0 (#2676). How the trees of a kind's view name their sections by 
 `view::check_tree_sections` holds it to these rules at install (the *tree sections* rule) and in the battery, clause 23, and names the first one broken: at least one kind, each declared in `entity_kinds` and named once; `dir` and `file` not blank and not the same. The battery also opens, for the first record of each kind whose view draws its tree's top, the first file and the first folder of that top by these spellings, and wants a `file` block of that path and a `tree` block. A component built against 1.7.0 or earlier has the key dropped, and a deep link to its files waits for a listing.
 
 Source: `DeclaredTreeSections` and `check_tree_sections` in `crates/knobas-source/src/view.rs`; `check_tree_sections` in `crates/knobas-source/src/contract.rs`; `Registry::tree_sections` in `crates/knobas-app/src/sources/registry.rs`.
+
+### `held_shape`
+
+Read since 1.8.0 (#2679). Which section of which kind knobas holds between sessions, and where the kind's records keep what decides when to read it again: after each run, the sync's held-sections pass reads that section of every record the mirror holds open through `adapter.view`, the read a page makes, and holds the answer, so a page opened after a restart draws it at once and reads the source behind (ADR-0042). A built-in answers `Source::held_shape` with these as constants (Gitea: each open pull request's *Files*); an external adapter declares them here, and the host answers that method with them. Each path is a list of keys into the kind's stored payload, read as text.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `kind` | string | The kind whose records' section is held. |
+| `section` | string | The section of their view that is held. |
+| `state` | array of string | Where a record names its state. |
+| `open` | string | The state that is open: only an open record's section is held, and a record no longer open drops its row. |
+| `base`, `head` | array of string | Where a record names the two commits the section stands at, each a whole sha (a pull request's merge base and head): the section is read again only when either moved, and never for a record that names none. |
+| `count` | array of string, optional | Where a record counts what the section's threads are made of (a pull request's line comments): the section is read again when it moved too. Left out, it is read again for its commits alone. |
+
+```json
+{"kind": "pr", "section": "diff", "state": ["state"], "open": "open",
+ "base": ["base_sha"], "head": ["head_sha"], "count": ["comments"]}
+```
+
+**The pass's limits are a built-in's.** It runs behind each run on the background lane, at most 200 requests in 45 s a run, the most recently updated record first. The host counts every request a component's read sends, each attempt the host makes, against those 200, as a built-in's client counts its own: a read that asked for many leaves the rest for the next run. An unchanged run sends nothing.
+
+`held::check` holds it to these rules at install (the *held shape* rule) and in the battery, clause 26, and names the first one broken: its kind is one `entity_kinds` declares; `section` and `open` are not blank; each path names at least one key and no blank one. The battery also holds it to what `Source::held_shape` answers, and each path to landing on nothing or on what the pass reads as text on the records the sync emitted (a string; the count a string or a number), and on that on at least one record of the kind.
+
+**A component that leaves it out.** A component that declares no `held_shape`, or is built against 1.7.0 or earlier (the key is dropped), has nothing held: `Source::held_shape` answers `None`, the pass asks it nothing, and a page waits on the source the first time it is opened in a session.
+
+Source: `DeclaredHeldShape` and `check` in `crates/knobas-source/src/held.rs`; `check_held_shape` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/interned.rs`; `Tally` in `crates/knobas-http/src/counted.rs`; `crates/knobas-sync/src/held_sections.rs`; `crates/knobas-wasm-host/tests/it/held.rs`; `crates/knobas-app/tests/it/external_code_host.rs`.
 
 ## `SourceError`
 
