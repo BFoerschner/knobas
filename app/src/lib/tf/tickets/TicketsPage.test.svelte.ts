@@ -1614,6 +1614,7 @@ function jiraHarness(over: Partial<NonNullable<TicketViewRow["saved_view_source"
         hidden: false,
         new: false,
         unsynced: [],
+        projects_key: "projects",
         ...over,
       },
     }),
@@ -2131,6 +2132,14 @@ test("tickets Jira put on a view in a project the source does not sync get a war
   );
   [...warn.querySelectorAll("button")].find((b) => b.textContent === "Sync WEB too")!.click();
   expect(location.hash).toBe("#/settings/source/jira/add/projects/WEB");
+});
+
+test("Sync WEB too adds the project to the config list the source's views declare (#2686)", async () => {
+  const { h } = jiraHarness({ unsynced: [{ project: "WEB", count: 2 }], projects_key: "harbours" });
+  await open(h, null, "jira-board-21");
+  const warn = target.querySelector<HTMLElement>(".tf-vw-srcline.tf-vw-warn")!;
+  [...warn.querySelectorAll("button")].find((b) => b.textContent === "Sync WEB too")!.click();
+  expect(location.hash).toBe("#/settings/source/jira/add/harbours/WEB");
 });
 
 test("a view somebody made has no source line", async () => {

@@ -955,7 +955,43 @@ attachments: Array<AttachmentPath>,
  * miss is no comments. Off the wire when empty, so a source that
  * declares none stores the declaration it stored before.
  */
-comments?: Array<CommentPath>, };
+comments?: Array<CommentPath>, 
+/**
+ * The links a ticket's source records to other tickets (#2685): Jira's
+ * `fields.issuelinks`, each link's other end and type declared inside
+ * its entry. Each becomes a link proposal (`knobas_core::suggest`'s
+ * recorded-relation rule). Empty for every kind whose source records
+ * none, and a miss proposes nothing. Off the wire when empty.
+ */
+links?: Array<LinkPath>, 
+/**
+ * What a monitor watches (#2686): the URL it checks, or the host (and
+ * port) it pings, as one string. Uptime Kuma's `address`, which its
+ * `map` writes from Kuma's `url`, else `hostname` and `port`. The asset
+ * proposals join its host to an asset's, and the Monitors roster draws
+ * it as the target. Read as [`resolve_string`] reads. Empty for every
+ * kind that is not a monitor, and a miss proposes nothing and draws an
+ * empty target. Off the wire when empty.
+ */
+address?: Array<PayloadPath>, 
+/**
+ * A run's status text, the source's one line on how it ended (#2686):
+ * TeamCity's `statusText` (`Tests failed: 1 (1 new), passed: 40`). The
+ * Inbox draws it under a failed build's line. Read as
+ * [`resolve_string`] reads. Empty for every kind with none, and a miss
+ * draws the line alone. Off the wire when empty.
+ */
+status_text?: Array<PayloadPath>, 
+/**
+ * The key of the **source's config** that lists the projects it syncs
+ * (#2686): Jira's `projects`, an array of project keys, the config
+ * schema's own property. Not a path into the payload. Declared on a
+ * [`Frame::SavedView`] kind: a saved view's warning counts its tickets
+ * in the projects not listed there, and *Sync WEB too* adds one to it.
+ * `None` for every other kind, and for a source that names no projects:
+ * its views warn of none. Off the wire when `None`.
+ */
+config_projects?: string, };
 
 /**
  * One entity kind that declares a state, and its offered words: declared
@@ -976,6 +1012,55 @@ has_category: boolean, };
  * so a label somebody else added a second ago is never lost.
  */
 export type LabelChange = { add: Array<string>, remove: Array<string>, };
+
+/**
+ * Where a record keeps **the links its source records** to other records
+ * (#2685), and what each says: the other end, which way the link points,
+ * and its type.
+ *
+ * * `at` leads to an **array of objects**, one per link. Anything else is
+ *   a miss: no links, never a guessed one.
+ * * `outward` is where, inside an entry, the other end's **key** sits when
+ *   this record is the link's subject (`A blocks B`, on `A`): Jira's
+ *   `outwardIssue.key`. `inward` is where it sits when this record is the
+ *   link's object (the same link, on `B`): Jira's `inwardIssue.key`. The
+ *   key is what the other end's entity id is made of, `<source>:<key>`, in
+ *   this record's own source, as [`ParentPath::key`] is. An entry whose
+ *   `outward` reads points from this record; otherwise one whose `inward`
+ *   reads points to it; an entry with neither is left out.
+ * * `relation` is the link's type **as read from its subject**, which the
+ *   proposal's relation is, lowercased: Jira's `type.outward`
+ *   (`blocks`), else `type.name`. An entry with none is left out.
+ * * `label` is the type's own name, which the proposal's reason quotes:
+ *   Jira's `type.name` (`Blocks`); `link` where none reads.
+ *
+ * Every list is candidates read inside one entry, as
+ * [`CommentPath::author`] is: the first non-blank string wins.
+ */
+export type LinkPath = { 
+/**
+ * Where the array of links is.
+ */
+at: PayloadPath, 
+/**
+ * Where the other end's key sits inside an entry pointing from this
+ * record.
+ */
+outward: Array<PayloadPath>, 
+/**
+ * Where the other end's key sits inside an entry pointing to this
+ * record.
+ */
+inward: Array<PayloadPath>, 
+/**
+ * Where the relation, read from the link's subject, sits inside an
+ * entry.
+ */
+relation: Array<PayloadPath>, 
+/**
+ * Where the type's name sits inside an entry.
+ */
+label: Array<PayloadPath>, };
 
 /**
  * Where a **list** of strings lives: the array, and where the string sits

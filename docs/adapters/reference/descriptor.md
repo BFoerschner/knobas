@@ -341,11 +341,12 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `worklog` | `WorklogPath` to an array of objects | the reader's share of `time_spent` | |
 | `comment_count` | whole number | the ticket card | |
 | `description` | string | the ticket's reader, drawn by `markup` | optional for ticket-system `ticket` |
-| `markup` | not a path: `text`, `markdown` or `jira_wiki`, default `text` | how `description` and comments are drawn | |
+| `markup` | not a path: `text`, `markdown` or `jira_wiki`, default `text` | how `description` and comments are drawn; a source that stores HTML converts it with the SDK and declares `markdown` ([below](#prose-stored-as-html)) | |
 | `position` | whole number, lowest first | the Docs tree's order among siblings | |
 | `frame` | not a path: `pipeline`, `run`, `saved_view` or `null` | which shell frame the kind is part of | CI pipeline and run, ticket-system saved view |
 | `system_name` | not a path: string or `null` | the heading a saved view is listed under | |
 | `source_query` | string | a saved view's query | ticket-system saved view |
+| `config_projects` | not a path: the name of a `config_schema` property, an array of project keys (since 1.8.0) | a saved view's *not synced* warning counts its tickets in projects that list leaves out, and *Sync WEB too* adds one to it; declared on a saved-view kind | |
 | `board_type` | string | a saved view's board type | optional for a saved view |
 | `sub_query` | string | the query a saved view narrows with | optional for a saved view |
 | `sprint` | object `{"id", "name", "end_date"}` | a saved view's active sprint | optional for a saved view |
@@ -369,10 +370,13 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `teams` | `ListPath` to names | a repository's teams | |
 | `owner` | string | a repository's owner | |
 | `monitor_type` | string | how a monitor checks | |
+| `address` | string, the URL or host (and port) a monitor watches (since 1.8.0) | the asset proposals, which join its host to an asset's hostname, ip or route; the Monitors roster's target | |
 | `response_time` | number, milliseconds | knobas' monitor samples, the Monitors tab | monitoring `monitor` |
 | `base` | string, the branch's title | the branch a pull request is opened into | code-host `pr` |
 | `attachments` | `AttachmentPath` to an array of objects | the ticket page's Attachments | |
 | `comments` | `CommentPath` to an array of objects (since 1.8.0) | the job's conversation | |
+| `links` | `LinkPath` to an array of objects (since 1.8.0) | the link proposals of the links your source records between tickets | |
+| `status_text` | string, the source's one line on how a run ended (since 1.8.0) | the Inbox line of a failed build | |
 | `editor_name` | string, a display name; on the `page` kind only; read since 1.8.0 | the Docs search's editor on each hit, read off the mirror with no page drawn ([below](#the-pages-editor-name)) | |
 
 An ISO 8601 instant may be RFC 3339, extended with a colonless offset such as `2026-08-12T10:00:00.000+0200`, or basic such as `20260822T102000+0000`.
@@ -412,6 +416,26 @@ A `CommentPath` (since 1.8.0) is where a record keeps its thread: `{"at": Payloa
  "created": [["stamped"]], "body": [["says"]],
  "mentions": [{"at": ["pinged"], "entry": ["handle"]}]}
 ```
+
+A `LinkPath` (since 1.8.0) is where a record keeps the links its source records to other records: `{"at": PayloadPath, "outward": [PayloadPath], "inward": [PayloadPath], "relation": [PayloadPath], "label": [PayloadPath]}`. `at` leads to an array of objects, one per link; every other field is candidates inside one entry, the first non-blank string winning. `outward` is where the other end's key sits when this record is the link's subject (`A blocks B`, on `A`), `inward` where it sits when this record is its object (the same link, on `B`). The key is what the other end's entity id is made of, `<source>:<key>`, in this record's own source, as a parent's `key` is. `relation` is the link's type read from its subject, the relation the proposal carries, lowercased: write the same phrase on both ends of one link, or it is two relations. `label` is the type's name, which the proposal's reason quotes (`<source> already records this link (<label>)`); `link` where none reads. An entry with no other end or no relation is left out. Each link becomes a proposal the reader confirms or dismisses; a kind that declares no links proposes none.
+
+```json
+{"at": ["ties"], "outward": [["to", "ref"]], "inward": [["from", "ref"]],
+ "relation": [["sort", "says"]], "label": [["sort", "named"]]}
+```
+
+### Prose stored as HTML
+
+knobas draws a ticket's `description` and its comments as one of three markups, `text`, `markdown` or `jira_wiki`, and there is no fourth. A source that stores its prose as HTML converts it to Markdown as it syncs, with the SDK's `knobas_adapter_sdk::markdown::from_html`, writes the Markdown into the payload, and declares `markdown`:
+
+```rust
+let notes = knobas_adapter_sdk::markdown::from_html(&issue.description_html);
+// payload: { "notes": notes, ... }; the kind: description: [["notes"]], markup: Markup::Markdown
+```
+
+The converter keeps headings, paragraphs, emphasis, struck text, links, images, lists (nested, numbered from their `start`, with task marks), inline code and code blocks (with a `language-` class's language), quotes, line breaks and simple tables, and escapes text that would read as Markdown. Its docs list what it drops: attributes but addresses and the few above, marks Markdown has no spelling for (their text stays), scripts and styles, a table's alignment and spans. It never fails: broken markup reads as the text it holds. It is pure and builds for `wasm32-wasip2`, so it runs inside your component.
+
+The reader edits the Markdown knobas draws. On a write (an edit, a comment), knobas sends your adapter the Markdown the reader typed; turning it back into your source's HTML is your adapter's work ([writes.md](../writes.md#writing-what-the-reader-typed)). The SDK has no converter that way.
 
 A `ProjectPath` is `{"at": PayloadPath, "key": [PayloadPath], "name": [PayloadPath]}`. `at` leads to an array of project objects, outermost first, ending in the item's own project. `key` and `name` are candidates inside each object; a project with no readable key is left out.
 
@@ -460,7 +484,7 @@ A `ticket-system` claim reads `ticket_fields` exactly when `write_ops` declares 
 
 An external adapter answers `artifact_bytes` with [`bytes.artifact-bytes`](interface.md#artifact-bytes), since 1.8.0.
 
-On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is. A claimed kind's `comments` and its parents' `key` are held the same way wherever they are declared: the thread's list, each entry's text, author, name, time and mentions list, and the key inside a parent the record has. Write each declared entry field on every entry (an empty `mentions` list as `[]`), since an entry object missing a key the others have, where none resolved it, is the misspelling the check looks for.
+On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is. A claimed kind's `comments`, its parents' `key` and its `links` are held the same way wherever they are declared: the thread's list, each entry's text, author, name, time and mentions list, the key inside a parent the record has, and the link list with each entry's other end (`outward` and `inward` together), relation and label. Its `address` and `status_text` are held for their shape only: a record without the key says nothing (a queued run has no status text yet), and one whose value is not a string is a miss. `config_projects` names a config key, not a path in a record, so no record holds it. Write each declared entry field on every entry (an empty `mentions` list as `[]`), since an entry object missing a key the others have, where none resolved it, is the misspelling the check looks for.
 
 #### Custom roles
 

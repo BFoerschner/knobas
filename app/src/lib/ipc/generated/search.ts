@@ -603,7 +603,15 @@ new: boolean,
  * and *Boards and filters*' "and 9 in WEB, not synced" (#878, R-13a.2).
  * A missing ticket of a project the source syncs is a sync still to come.
  */
-unsynced: Array<UnsyncedTickets>, };
+unsynced: Array<UnsyncedTickets>, 
+/**
+ * The key of the source's config that lists the projects it syncs, as
+ * its adapter's saved views declare it (#2686, Jira's `projects`): the
+ * list *Sync WEB too* adds a project to. `None` where the adapter
+ * declares none, and then [`unsynced`](Self::unsynced) is empty. Off
+ * the wire then.
+ */
+projects_key?: string, };
 
 /**
  * The filters a query is narrowed by, whether typed inline or clicked.

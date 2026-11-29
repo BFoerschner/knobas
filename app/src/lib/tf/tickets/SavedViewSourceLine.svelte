@@ -29,9 +29,12 @@
     openExternal: (url: string) => Promise<void>;
   } = $props();
 
-  /** *Sync WEB too*: the source's page with the project added to what it syncs, unsaved. */
-  function syncToo(project: string) {
-    location.hash = sourceHash(sourceId, { field: "projects", value: project });
+  /**
+   * *Sync WEB too*: the source's page with the project added, unsaved, to the
+   * config list its adapter declares as the projects it syncs (#2686).
+   */
+  function syncToo(field: string, project: string) {
+    location.hash = sourceHash(sourceId, { field, value: project });
   }
 
   /** Who *Open in* names: the view's source by its display name, else its ticket system. */
@@ -54,11 +57,14 @@
   {ago(savedViewSource.last_read)}.
   {#if savedViewSource.web_url}<a href={savedViewSource.web_url} onclick={open}>Open in {where}</a>{/if}
 </p>
-{#each savedViewSource.unsynced as { project, count } (project)}
-  <p class="tf-vw-srcline tf-vw-warn">
-    {count}
-    {count === 1 ? "ticket on it is" : "tickets on it are"} in {project}, which the {savedViewSource.system} source does not sync, so
-    {count === 1 ? "it is" : "they are"} missing here.
-    <button type="button" class="tf-btn tf-sm" onclick={() => syncToo(project)}>Sync {project} too</button>
-  </p>
-{/each}
+{#if savedViewSource.projects_key}
+  {@const field = savedViewSource.projects_key}
+  {#each savedViewSource.unsynced as { project, count } (project)}
+    <p class="tf-vw-srcline tf-vw-warn">
+      {count}
+      {count === 1 ? "ticket on it is" : "tickets on it are"} in {project}, which the {savedViewSource.system} source does not sync, so
+      {count === 1 ? "it is" : "they are"} missing here.
+      <button type="button" class="tf-btn tf-sm" onclick={() => syncToo(field, project)}>Sync {project} too</button>
+    </p>
+  {/each}
+{/if}

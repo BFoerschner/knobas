@@ -202,6 +202,10 @@ pub fn descriptor_template() -> SourceDescriptor {
 /// `-1` for a check that did not answer. The monitoring role requires it,
 /// beside the state, because knobas takes its samples from the two.
 ///
+/// **`address` is the one `crate::map` writes** (#2686): the URL, else the
+/// hostname and port, which the asset proposals join to an asset's host and
+/// the Monitors roster draws as the target.
+///
 /// **Everything else is a miss, and deliberately.** A monitor has no priority,
 /// no assignee, no reviewers and no merged flag -- nothing watches a URL on
 /// somebody's behalf -- and no project, because Kuma's only container is a
@@ -226,6 +230,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
         state: monitor_state(),
         monitor_type: vec![PayloadPath::of(["type"])],
         response_time: vec![PayloadPath::of(["response_time_ms"])],
+        address: vec![PayloadPath::of(["address"])],
         ..KindPaths::default()
     }]
 }
