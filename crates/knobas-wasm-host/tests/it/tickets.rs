@@ -301,3 +301,31 @@ async fn edit_ticket_without_tickets_is_refused_and_tickets_without_edit_ticket_
     assert!(matches!(fields, Ok(None)), "{fields:?}");
     assert_eq!(accepted.load(Ordering::SeqCst), 0, "nothing crossed");
 }
+
+/// The 1.8.0 fixture declares its tickets' thread and its parent's key
+/// (#2682, #2684), and they cross in the descriptor; a 1.7.0 build declares
+/// neither, and still loads with its parent kept.
+#[tokio::test]
+async fn the_thread_and_the_parent_key_cross_in_the_descriptor_from_1_8_on() {
+    let declared = |adapter: &WasmAdapter| {
+        let source = adapter
+            .build(instance("https://berths.example", json!({ "tickets": true })))
+            .expect("the fixture builds");
+        source
+            .descriptor()
+            .payload_paths
+            .into_iter()
+            .find(|p| p.kind == "ticket")
+            .expect("tickets declared")
+    };
+    let current = declared(&load_fixture());
+    assert_eq!(current.comments.len(), 1, "{current:?}");
+    assert_eq!(current.comments[0].at.segments(), ["remarks"]);
+    assert_eq!(current.parent[0].key.len(), 1, "{:?}", current.parent);
+
+    let old = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7()).expect("1.7.0 loads");
+    let older = declared(&old);
+    assert!(older.comments.is_empty());
+    assert!(older.parent[0].key.is_empty());
+    assert_eq!(older.parent.len(), 1, "the parent itself is kept");
+}

@@ -17,3 +17,7 @@ Searching for a Gitea repo returned its commits and branches first, because ever
 - Parent as a link (`contains`, `in-epic`). ADR-0014's reasons: this fact belongs to the source and is never drawn, and scoping is transitive where ADR-0008's walk is one hop.
 - Per-source filter keys (`repo:`, `config:`, `epic:`). Five spellings for one meaning.
 - Fix ranking only. Kept as well, but a commit whose text names its repo is still a match for that name.
+
+## Amended 2026-11-29: a parent may declare its key
+
+A `ParentPath` may now say where the parent's key sits inside the parent object (`key`, #2684), beside the names it answers to. The names stay what `under:` and the path line match; the key is what context membership and the reach walk join on, as the entity id `<source>:<key>` in the child's own source. Until then those two read Jira's `fields.parent.key` and `epic.key` outside the adapter (ADR-0007), because a name is not a key (#2364).

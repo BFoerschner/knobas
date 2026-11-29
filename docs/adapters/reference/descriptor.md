@@ -321,7 +321,7 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `project_path` | `ProjectPath` to an array of objects | a project taking in its subprojects | |
 | `blocked_statuses` | not a path: status names | which statuses mean blocked, matched ignoring case | |
 | `done_statuses` | not a path: status names | which statuses mean done; a job context anchored on such an item is archived | |
-| `parent` | `ParentPath` to an object or an array of objects | `under:`, the path line, the Docs tree | ticket-system `ticket`, wiki `page`, code-host `branch`, `pr` and `commit` with parent kind `repo` |
+| `parent` | `ParentPath` to an object or an array of objects | `under:`, the path line, the Docs tree; its `key` (since 1.8.0): an epic's context and the reach walk | ticket-system `ticket`, wiki `page`, code-host `branch`, `pr` and `commit` with parent kind `repo` |
 | `state` | `StatePath` to a string or a boolean its map names | the row's state chip | code-host `pr`, CI run |
 | `head` | string, the branch's title | the Code tile's proposed branches | code-host `pr` |
 | `commit` | string, a full object id | the builds of a commit | code-host `branch`, `pr`, `commit` |
@@ -369,6 +369,7 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `response_time` | number, milliseconds | knobas' monitor samples, the Monitors tab | monitoring `monitor` |
 | `base` | string, the branch's title | the branch a pull request is opened into | code-host `pr` |
 | `attachments` | `AttachmentPath` to an array of objects | the ticket page's Attachments | |
+| `comments` | `CommentPath` to an array of objects (since 1.8.0) | the job's conversation | |
 
 An ISO 8601 instant may be RFC 3339, extended with a colonless offset such as `2026-08-12T10:00:00.000+0200`, or basic such as `20260822T102000+0000`.
 
@@ -378,8 +379,18 @@ A `ListPath` is `{"at": PayloadPath, "entry": PayloadPath}`. `at` leads to an ar
 
 A `ParentPath` is `{"kind": string, "at": PayloadPath, "names": [PayloadPath]}`. `kind` is the parent's entity kind, declared because the parent need not be mirrored. `at` leads to one object, the direct parent, or to an array of objects, the whole chain outermost first with the direct parent last. An empty array is an answer: no parent. `names` are where the names the parent answers to sit inside each parent object; `under:<name>` matches them exactly, ignoring case, and the first is the one a path line shows. A mirrored parent is found by reading these same `names` off its own record, so a source must name a parent in the parent's own record shape.
 
+Since 1.8.0 a `ParentPath` may also say where the parent's **key** is: `"key": [PayloadPath]`, candidates inside the parent object (the last element where `at` leads to an array), the first non-blank string winning. The key is what the parent's entity id is made of, `<source>:<key>`, in the child's own source; it is not a name, which is what the parent answers to. Two reads join on it. An epic's context takes in every item of its source whose parent key is the epic's key, and the reach walk finds a ticket's parent by it, and reaches that parent's own links where the parent is not an epic. Of several candidates, the first whose parent carries a key wins, so a keyless direct parent falls through to the next. A kind that declares no key seeds no context with its children. A component built before 1.8.0 declares none.
+
 ```json
 {"kind": "page", "at": ["ancestors"], "names": [["title"]]}
+```
+
+A `CommentPath` (since 1.8.0) is where a record keeps its thread: `{"at": PayloadPath, "author": [PayloadPath], "author_name": [PayloadPath], "created": [PayloadPath], "body": [PayloadPath], "mentions": [ListPath]}`. `at` leads to an array of objects, oldest first; every other field is candidates inside one entry. `author` is the account as the source spells it, matched against the configured usernames to mark the reader's own comments; `author_name` is the name drawn for it, else the account is; `created` is an ISO 8601 instant; `body` is the text, drawn by the kind's `markup`, and an entry with no text is left out. `mentions` is the list of accounts the entry mentions, which your adapter fills from its own spelling of a mention: knobas reads no name out of the text. The job's conversation reads the thread from here and from nowhere else, so a kind that declares none has no conversation.
+
+```json
+{"at": ["remarks"], "author": [["by", "handle"]], "author_name": [["by", "shown"]],
+ "created": [["stamped"]], "body": [["says"]],
+ "mentions": [{"at": ["pinged"], "entry": ["handle"]}]}
 ```
 
 A `ProjectPath` is `{"at": PayloadPath, "key": [PayloadPath], "name": [PayloadPath]}`. `at` leads to an array of project objects, outermost first, ending in the item's own project. `key` and `name` are candidates inside each object; a project with no readable key is left out.
@@ -429,7 +440,7 @@ A `ticket-system` claim reads `ticket_fields` exactly when `write_ops` declares 
 
 An external adapter has no way to answer `artifact_bytes`: the interface carries no function for it, as [interface.md](interface.md#what-the-interface-does-not-carry) says. The claim passes the check and the read answers nothing.
 
-On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is.
+On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is. A claimed kind's `comments` and its parents' `key` are held the same way wherever they are declared: the thread's list, each entry's text, author, name, time and mentions list, and the key inside a parent the record has. Write each declared entry field on every entry (an empty `mentions` list as `[]`), since an entry object missing a key the others have, where none resolved it, is the misspelling the check looks for.
 
 #### Custom roles
 
