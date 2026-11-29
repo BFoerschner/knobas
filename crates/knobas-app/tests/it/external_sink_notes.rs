@@ -160,6 +160,9 @@ async fn a_run_that_says_what_it_left_out_puts_its_last_line_on_the_source_s_row
         .await
         .unwrap()
         .expect("the source's row");
-    assert_eq!(row.health.detail, None, "a run that left nothing out clears it");
+    assert_eq!(
+        row.health.detail, None,
+        "a run that left nothing out clears it"
+    );
     scheduler.shutdown().await;
 }
