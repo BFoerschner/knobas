@@ -33,8 +33,10 @@
   release that passes opens *Install <name>?*, which names its version, the
   roles it claims, every host it may reach (#1203: a fixed host as written, a
   template by the setting it is read from, since no source exists yet) and
-  the limits it asks for. Only its *Install* installs, held to the release
-  that was shown (its artifact, hosts and limits); *Cancel* leaves nothing behind. An installed adapter joins
+  the limits and permissions it asks for, an optional permission with a
+  switch (#2660). Only its *Install* installs, held to the release that was
+  shown (its artifact, hosts, limits and permissions) and going without the
+  optional permissions switched off; *Cancel* leaves nothing behind. An installed adapter joins
   the radios, chosen, so its generated form is there to fill.
 
   The rooms dialog's five steps are one page here, as prototype-6 draws it.
@@ -102,6 +104,8 @@
   let installing = $state<"checking" | "installing" | null>(null);
   /** The checked release *Install <name>?* asks about, and the input it was read from. */
   let confirming = $state<{ input: string; preview: AdapterPreview } | null>(null);
+  /** The optional permissions *Install <name>?*'s switches turned off (#2660). */
+  let declined = $state<string[]>([]);
   /** The last install's answer: what was installed, or why it was refused. */
   let installNote = $state<{ ok: boolean; text: string } | null>(null);
   let radios = $state<HTMLElement | null>(null);
@@ -316,6 +320,7 @@
     installNote = null;
     try {
       confirming = { input: path, preview: await ports.previewInstallAdapter(path) };
+      declined = [];
     } catch (cause) {
       refused(cause);
     } finally {
@@ -330,7 +335,7 @@
     confirming = null;
     installing = "installing";
     try {
-      const answer = await ports.installAdapter(asked.input, asked.preview.confirm_sha256);
+      const answer = await ports.installAdapter(asked.input, asked.preview.confirm_sha256, declined);
       const rows = await ports.listAdapters();
       adapters = rows;
       const row = rows.find((adapter) => adapter.adapter_kind === answer.adapter_kind);
@@ -545,7 +550,7 @@
   {@const preview = confirming.preview}
   <TfDialog title="Install {preview.name}?" {layers} onclose={() => (confirming = null)}>
     {#snippet body()}
-      <TfAdapterFacts {preview} />
+      <TfAdapterFacts {preview} bind:declined />
       <p class="tf-dlg-note">It runs with no disk and no keychain. Nothing is installed until you press Install.</p>
     {/snippet}
     {#snippet footer()}

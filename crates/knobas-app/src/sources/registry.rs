@@ -294,6 +294,17 @@ impl Registry {
             .map(WasmAdapter::template)
     }
 
+    /// The loaded external adapter of `kind`, to load again holding another
+    /// choice of permissions (#2661).
+    #[must_use]
+    pub fn loaded(&self, kind: &str) -> Option<WasmAdapter> {
+        self.read()
+            .loaded
+            .iter()
+            .find(|a| a.kind() == kind)
+            .cloned()
+    }
+
     /// Record the last update check of `kind`.
     pub fn set_update(&self, kind: &str, check: super::installed::UpdateCheck) {
         let mut external = self.write();

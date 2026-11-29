@@ -60,6 +60,7 @@ import {
   checkAdapterUpdates,
   previewUpdateAdapter,
   updateAdapter,
+  switchAdapterPermission,
   uninstallAdapter,
   listAdapters,
   listSources,
@@ -126,13 +127,15 @@ export interface SettingsPorts {
   /** *Install an adapter* in Add a source (#1202): what it would install, shown before the confirm (#2031). */
   previewInstallAdapter: (manifest: string) => Promise<AdapterPreview>;
   /** The install once confirmed, held to its preview's `confirm_sha256`. */
-  installAdapter: (manifest: string, sha256: string) => Promise<InstalledAdapter>;
+  installAdapter: (manifest: string, sha256: string, declined: string[]) => Promise<InstalledAdapter>;
   /** *Installed adapters* under Sources (#1209, #1210). */
   listInstalledAdapters: () => Promise<AdapterStatus[]>;
   checkAdapterUpdates: () => Promise<AdapterStatus[]>;
   /** What an *Update* switches to, beside what is installed (#2031). */
   previewUpdateAdapter: (kind: string) => Promise<UpdatePreview>;
-  updateAdapter: (kind: string, sha256: string) => Promise<AdapterStatus>;
+  updateAdapter: (kind: string, sha256: string, declined: string[]) => Promise<AdapterStatus>;
+  /** An optional permission switched in *Installed adapters* (#2661). */
+  switchAdapterPermission: (kind: string, permission: string, held: boolean) => Promise<AdapterStatus>;
   uninstallAdapter: (kind: string, removals: Removal[]) => Promise<void>;
   listen: (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
   /** Every ticket view (#812): a Jira source's page lists its Jira views (#878). */
@@ -176,11 +179,12 @@ export const realSettingsPorts: SettingsPorts = {
   syncAll: () => syncAll(),
   addSource: (input) => addSource(input),
   previewInstallAdapter: (manifest) => previewInstallAdapter(manifest),
-  installAdapter: (manifest, sha256) => installAdapter(manifest, sha256),
+  installAdapter: (manifest, sha256, declined) => installAdapter(manifest, sha256, declined),
   listInstalledAdapters: () => listInstalledAdapters(),
   checkAdapterUpdates: () => checkAdapterUpdates(),
   previewUpdateAdapter: (kind) => previewUpdateAdapter(kind),
-  updateAdapter: (kind, sha256) => updateAdapter(kind, sha256),
+  updateAdapter: (kind, sha256, declined) => updateAdapter(kind, sha256, declined),
+  switchAdapterPermission: (kind, permission, held) => switchAdapterPermission(kind, permission, held),
   uninstallAdapter: (kind, removals) => uninstallAdapter(kind, removals),
   listen: (event, handler) => tauriListen(event, handler),
   ticketViews: () => ticketViews(),

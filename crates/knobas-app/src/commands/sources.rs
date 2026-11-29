@@ -170,14 +170,18 @@ fn not_installable() -> IpcError {
 /// the install recorded, and the adapter in `list_adapters` from then on.
 /// A refusal is `invalid` with the check's reason; a kind already taken is
 /// `conflict`. `sha256` is the `confirm_sha256` `preview_install_adapter`
-/// answered (#2031): over the artifact, the hosts and the limits the reader
-/// was shown. A release it does not match is `invalid` and installs nothing.
+/// answered (#2031): over the artifact, the hosts, the limits and the
+/// permissions the reader was shown. A release it does not match is
+/// `invalid` and installs nothing. `declined` are the ids of the optional
+/// permissions the reader switched off (#2660), none when absent (an older
+/// caller); naming a required one is `invalid`.
 #[tauri::command]
 pub async fn install_adapter<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     profile: State<'_, crate::Profile>,
     manifest: String,
     sha256: String,
+    declined: Option<Vec<String>>,
 ) -> Result<crate::sources::install::InstalledAdapter, IpcError> {
     let state = crate::sources::state(&app)?;
     let registry = state.installable().ok_or_else(not_installable)?;
@@ -187,6 +191,7 @@ pub async fn install_adapter<R: tauri::Runtime>(
         &profile.dir,
         &manifest,
         &sha256,
+        &declined.unwrap_or_default(),
     )
     .await
     .map_err(|error| error.to_ipc())
@@ -241,23 +246,58 @@ pub async fn check_adapter_updates<R: tauri::Runtime>(
 /// Update an installed adapter to its latest release (#1209), after every
 /// static check; a refusal is `invalid` and leaves the old version running.
 /// `sha256` is the release's `confirm_sha256` `preview_update_adapter`
-/// answered (#2031); a release it does not match is `invalid`.
+/// answered (#2031); a release it does not match is `invalid`. `declined`
+/// are the ids of the optional permissions the release newly asks for that
+/// the reader switched off (#2660), none when absent; an earlier choice
+/// stays.
 #[tauri::command]
 pub async fn update_adapter<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     profile: State<'_, crate::Profile>,
     kind: String,
     sha256: String,
+    declined: Option<Vec<String>>,
 ) -> Result<crate::sources::installed::AdapterStatus, IpcError> {
     let state = crate::sources::state(&app)?;
     let installs = installs(&state, &profile.dir)?;
+    let declined = knobas_wasm_host::permission::parse_ids(&declined.unwrap_or_default())
+        .map_err(|error| crate::sources::install::InstallError::from(error).to_ipc())?;
     crate::sources::installed::update(
         &state.pool,
         &installs.registry,
+        &state.live,
         &installs.store,
         &installs.endpoints,
         &kind,
         Some(&sha256),
+        &declined,
+    )
+    .await
+    .map_err(|error| error.to_ipc())
+}
+
+/// Switch an installed adapter's optional permission `permission` on or off
+/// (#2661, ADR-0065): the choice stored and the adapter's sources built again,
+/// so its component sees the choice on its next call. A required permission,
+/// one the adapter does not ask for or an unknown id is `invalid`; an adapter
+/// not installed is `not_found`. Answers the adapter's row as the list has it.
+#[tauri::command]
+pub async fn switch_adapter_permission<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    profile: State<'_, crate::Profile>,
+    kind: String,
+    permission: String,
+    held: bool,
+) -> Result<crate::sources::installed::AdapterStatus, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let installs = installs(&state, &profile.dir)?;
+    crate::sources::installed::switch_permission(
+        &state.pool,
+        &installs.registry,
+        &state.live,
+        &kind,
+        &permission,
+        held,
     )
     .await
     .map_err(|error| error.to_ipc())

@@ -25,7 +25,7 @@ async fn synced(registry: &Registry) -> (PgPool, String) {
 }
 
 /// [`synced`], the source's instance at `base_url`.
-async fn synced_at(registry: &Registry, base_url: &str) -> (PgPool, String) {
+pub(crate) async fn synced_at(registry: &Registry, base_url: &str) -> (PgPool, String) {
     let pool = knobas_db::test_util::test_pool().await;
     knobas_db::migrate::run(&pool).await.unwrap();
     let id = format!("wiki-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
@@ -199,7 +199,7 @@ type Received = (String, String, serde_json::Value);
 /// A local HTTP server standing in for the fixture's instance: it records
 /// every request and answers `200` with `answer` as the body, the id a
 /// created page gets.
-async fn instance_server(
+pub(crate) async fn instance_server(
     answer: &'static str,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Received>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -286,7 +286,7 @@ async fn deps(pool: &PgPool, registry: Registry) -> knobas_sync::scheduler::Sche
 }
 
 /// The fixture, allowed to reach its instance.
-fn reaching_its_instance() -> Registry {
+pub(crate) fn reaching_its_instance() -> Registry {
     Registry::with_external(vec![knobas_wasm_host::load_fixture().with_hosts(vec![
         knobas_wasm_host::allow::HostPattern::parse("{base_url}").unwrap(),
     ])])

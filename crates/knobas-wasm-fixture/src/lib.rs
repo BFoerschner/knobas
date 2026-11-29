@@ -123,10 +123,20 @@
 //!   answer's words. **`"refusal_standing"`** is what the answer says it
 //!   stands at: `"moving"` (the default), `"live"`, `"fixed"`, or
 //!   `"unsaid"` for no standing.
+//! * **A view's standing** (1.8.0, #2674, [`family::code_reads`]): every
+//!   view says what **`"view_standing"`** says, the same four words; left
+//!   out, no standing. With a base URL and the key set, a view first sends
+//!   `GET <base_url>/views/<key>`, which a test counts.
 //! * **The code host** (#2671, [`code`]): with `"code": true` a repository,
 //!   two branches, a pull request and two commits follow the rest, and the
 //!   role's reads are answered through `view`. Only the 1.8.0 build has them
-//!   and claims the role; every older build claims neither.
+//!   and claims the role; every older build claims neither. Its file bytes
+//!   cross through the host's byte sink (#2672, [`family::byte_reads`]): the
+//!   README's text, a real PNG and a real PDF, `fixed` at a full sha and
+//!   `moving` at a branch. With a base URL each byte read first sends
+//!   `GET <base_url>/raw/<reference>/<path>`, which a test counts.
+//!   **`"large_file_mib"`** adds `docs/hull-scan.bin`, that many MiB streamed
+//!   with no size, which only a byte read finds.
 //! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
 //!   asks the listener who the login is once and keeps the answer;
 //!   `"kept_script": true` runs a script against the kept memory through
@@ -346,6 +356,31 @@ pub struct Fixture {
         allow(dead_code)
     )]
     log_revealed: bool,
+    /// What every view says it stands at (#2674); empty where the config
+    /// does not say, which says no standing and asks the instance nothing.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    view_standing: String,
+    /// The MiB of the file only a byte read finds (#2672); none at 0.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    large_file_mib: u64,
 }
 
 /// The size of one message of a log flood.
@@ -414,6 +449,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "docs_breach",
                 "tickets",
                 "refusal_standing",
+                "view_standing",
+                "large_file_mib",
                 "code",
                 "who_am_i",
                 "kept_script",
@@ -781,6 +818,12 @@ impl Adapter for Fixture {
                 .get("log_revealed")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            view_standing: config
+                .get("view_standing")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            large_file_mib: read("large_file_mib").unwrap_or(0),
             received: serde_json::json!({
                 "id": instance.id,
                 "kind": instance.kind,
@@ -903,6 +946,8 @@ impl Adapter for Fixture {
                     "docs_breach": { "type": "string" },
                     "tickets": { "type": "boolean" },
                     "refusal_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
+                    "view_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
+                    "large_file_mib": { "type": "integer" },
                     "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
@@ -1392,6 +1437,38 @@ impl Adapter for Fixture {
     ) -> Result<view::WithStanding<Vec<knobas_adapter_sdk::spi::grants::RefusedWrite>>, SourceError>
     {
         family::refusals::refused_writes(self, asks)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn file_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<view::WithStanding<Option<knobas_adapter_sdk::ByteAnswer>>, SourceError> {
+        family::byte_reads::file_bytes(self, entity, path, commit, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<view::WithStanding<Option<view::SourceView>>, SourceError> {
+        family::code_reads::view_with_standing(self, entity, section)
     }
 
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]

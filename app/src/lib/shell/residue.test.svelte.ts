@@ -825,6 +825,7 @@ function settingsPorts() {
     checkAdapterUpdates: () => deferred([]),
     previewUpdateAdapter: () => new Promise<never>(() => {}),
     updateAdapter: () => new Promise<never>(() => {}),
+    switchAdapterPermission: () => new Promise<never>(() => {}),
     uninstallAdapter: () => new Promise<never>(() => {}),
     listen: (event: string, handler: (event: { payload: unknown }) => void) => mockedListen(event, handler),
     ticketViews: () => deferred([]),

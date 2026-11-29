@@ -514,15 +514,30 @@ function confirmOf(artifact: string, hosts: string[], permissions: AdapterPermis
   return `${artifact}|${hosts.join(",")}|${permissions.map((p) => p.id).join(",")}`;
 }
 
+const SSO: AdapterPermission = { id: "credential", required: true, without: "Signing in to a harbour behind its SSO gateway fails." };
+
 /**
  * What a manifest under a `/credential/` directory asks for (#2659): to see
- * the source's credential, required, with the author's sentence. Any other
- * manifest asks for no permission.
+ * the source's credential, required, with the author's sentence. One under
+ * `/optional/` asks for that and for the passwords role, optional, which the
+ * install and update dialogs offer a switch for (#2660) and Settings switches
+ * later (#2661). Any other manifest asks for no permission.
  */
 function permissionsOf(manifest: string): AdapterPermission[] {
-  return manifest.includes("/credential/")
-    ? [{ id: "credential", required: true, without: "Signing in to a harbour behind its SSO gateway fails." }]
-    : [];
+  if (manifest.includes("/optional/")) {
+    return [SSO, { id: "passwords", required: false, without: "Without it you can read surveys, but knobas offers none of the vault's entries as passwords." }];
+  }
+  return manifest.includes("/credential/") ? [SSO] : [];
+}
+
+/** The ids the reader switched off, as a confirm sends them; a required one is refused as the backend refuses it. */
+function declinedOf(args: Record<string, unknown>, asks: AdapterPermission[]): string[] {
+  const declined = Array.isArray(args["declined"]) ? (args["declined"] as unknown[]).map(String) : [];
+  const required = asks.find((ask) => ask.required && declined.includes(ask.id));
+  if (required) {
+    throw { code: "invalid", message: `the permission "${required.id}" is required: the way to go without it is not to install the adapter`, source_id: null };
+  }
+  return declined;
 }
 
 /** What the fixture's manifest declares: its address, and a deadline it asks for. */
@@ -572,10 +587,12 @@ function installAdapter(args: Record<string, unknown>) {
       source_id: null,
     };
   }
+  const declined = declinedOf(args, preview.permissions);
   // Widened: the fixture rows are literal types, and this one is not among them.
   (FIXTURE_ADAPTERS as unknown[]).push(FIXTURE_EXTERNAL);
-  const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, permissions: _permissions, ...pin } = preview;
-  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), update: null });
+  const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, permissions: asks, ...pin } = preview;
+  const permissions = asks.map((ask) => ({ ...ask, held: !declined.includes(ask.id) }));
+  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), permissions, update: null });
   return { ...pin, template: FIXTURE_EXTERNAL };
 }
 
@@ -623,12 +640,13 @@ function checkUpdates(): AdapterStatus[] {
 function previewUpdate(args: Record<string, unknown>) {
   const row = installed(args["kind"]);
   const permissions = permissionsOf(row.source_url);
+  const { permissions: held, ...facts } = row;
   const now: AdapterPreview = {
-    ...row,
+    ...facts,
     confirm_sha256: confirmOf(row.artifact_sha256, row.hosts, permissions),
     roles: FIXTURE_EXTERNAL.roles,
     limits: FIXTURE_LIMITS,
-    permissions,
+    permissions: held.map(({ held: _held, ...ask }) => ask),
   };
   const available = row.update?.state === "available" ? row.update : null;
   const release: AdapterPreview = available
@@ -661,6 +679,25 @@ function updateOne(args: Record<string, unknown>): AdapterStatus {
   row.update = null;
   // The release an update switches to passed install's rules (#2658).
   row.fails = [];
+  // An earlier choice stays; a new ask is held unless its switch was turned off (#2660).
+  const declined = declinedOf(args, release.permissions);
+  row.permissions = release.permissions.map((ask) => {
+    const was = row.permissions.find((old) => old.id === ask.id);
+    return { ...ask, held: ask.required || (was === undefined ? !declined.includes(ask.id) : was.held) };
+  });
+  return row;
+}
+
+/** Settings' switch (#2661): an optional permission on or off; a required one, or one not asked for, refused as the backend refuses it. */
+function switchPermission(args: Record<string, unknown>): AdapterStatus {
+  const row = installed(args["kind"]);
+  const id = String(args["permission"] ?? "");
+  const ask = row.permissions.find((permission) => permission.id === id);
+  if (!ask) throw { code: "invalid", message: `the adapter does not ask for the permission "${id}"`, source_id: null };
+  if (ask.required) {
+    throw { code: "invalid", message: `the permission "${id}" is required: the way to go without it is not to install the adapter`, source_id: null };
+  }
+  ask.held = args["held"] === true;
   return row;
 }
 
@@ -766,6 +803,7 @@ export function handlers(): Handlers {
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
+    switch_adapter_permission: (args) => switchPermission(args),
     uninstall_adapter: (args) => uninstallOne(args),
     credential_health: () => answeredSources().map((source) => source.health),
     sync_status: () => answeredSources().map((source) => fakeStatus(source)),

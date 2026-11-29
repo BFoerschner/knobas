@@ -31,7 +31,7 @@ Two reference pages hold the exact shapes:
 
 | You get | From |
 |---|---|
-| The WIT world `knobas:adapter@1.8.0`: the functions of 1.7.0 and the refused writes so far | `crates/knobas-wasm-host/wit/` |
+| The WIT world `knobas:adapter@1.8.0`: the functions of 1.7.0, and so far the refused writes, file bytes and a view's standing | `crates/knobas-wasm-host/wit/` |
 | A Rust SDK: bindings, the SPI types, one trait to implement, the export macro | `crates/knobas-adapter-sdk` |
 | The shared HTML reader, for docs sources | `knobas_adapter_sdk::html` |
 | The checks: install's static checks, the contract battery, the role data check, the docs contract | `knobas-wasm-host`, `knobas-source` |

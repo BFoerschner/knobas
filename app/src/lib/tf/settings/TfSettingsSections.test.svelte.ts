@@ -70,6 +70,7 @@ const sourcePorts: SettingsPorts = {
   checkAdapterUpdates: () => Promise.resolve([]),
   previewUpdateAdapter: () => Promise.reject(new Error("unused")),
   updateAdapter: () => Promise.reject(new Error("unused")),
+  switchAdapterPermission: () => Promise.reject(new Error("unused")),
   uninstallAdapter: () => Promise.reject(new Error("unused")),
   listen: () => Promise.resolve(() => {}),
   ticketViews: () => Promise.resolve([]),

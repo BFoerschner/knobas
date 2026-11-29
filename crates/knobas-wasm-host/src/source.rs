@@ -16,6 +16,7 @@ use wasmtime::component::{
 };
 
 use crate::bindings::knobas::adapter::{download_sink, log, sink};
+use crate::family::byte_reads::ByteSlot;
 use crate::family::follow_up::Origin;
 use crate::{HostState, WasmAdapter, bindings, convert, limits, net, new_store, wit};
 
@@ -881,9 +882,29 @@ impl WasmSource {
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
+        self.optional_call::<P, R>(index, params, ByteSlot::none())
+            .await
+            .map(|(answer, _)| answer)
+    }
+
+    /// [`Self::optional_read`] with `bytes` as the call's byte sink, handed
+    /// back with what the component wrote into it: a byte read
+    /// (`family::byte_reads::read_bytes`, #2672).
+    pub(crate) async fn optional_call<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+        bytes: ByteSlot,
+    ) -> Result<(R::Ok, ByteSlot), SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
         let params = params(self.instance.clone());
         limits::bounded(&self.adapter, async {
             let mut store = self.store(SinkSlot::none());
+            store.data_mut().bytes = bytes;
             let instance = self
                 .adapter
                 .inner
@@ -899,7 +920,8 @@ impl WasmSource {
                 .call_async(&mut store, params)
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            Ok(answer.one())
+            let bytes = std::mem::replace(&mut store.data_mut().bytes, ByteSlot::none());
+            Ok((answer.one(), bytes))
         })
         .await
     }
@@ -1047,6 +1069,26 @@ impl Source for WasmSource {
         Self::decode(call!(self, call_view, entity, section)?, "view")
     }
 
+    /// The live default, on purpose: a component is asked nothing before a
+    /// read (ADR-0065 *How a pure answer crosses*). Its standing comes with
+    /// its answer ([`Self::view_with_standing`]), and the app keeps it
+    /// beside the answer.
+    fn view_standing(&self, entity: &str, section: Option<&str>) -> Standing {
+        let _ = (entity, section);
+        Standing::Live
+    }
+
+    /// `views.view-with-standing` where the component exports it (1.8.0,
+    /// #2674), its standing as it says it; `source.view`'s answer and no
+    /// standing where it does not.
+    async fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<WithStanding<Option<view::SourceView>>, SourceError> {
+        crate::family::code_reads::view_with_standing(self, entity, section).await
+    }
+
     async fn pipeline_settings(
         &self,
         entity: &str,
@@ -1181,6 +1223,43 @@ impl Source for WasmSource {
     /// 1.7.0 or earlier, whose refusal keeps the generic wording.
     fn undeclared_reason(&self, op: &knobas_source::WriteOp) -> Option<String> {
         crate::family::refusals::undeclared_reason(self, convert::to_json(op))
+    }
+
+    /// `bytes.file-bytes`' answer without its standing (#2672).
+    async fn file_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        cap: u64,
+    ) -> Result<Option<view::FileBytes>, SourceError> {
+        Ok(
+            crate::family::byte_reads::file_bytes(self, entity, path, commit, cap)
+                .await?
+                .answer,
+        )
+    }
+
+    /// The live default, on purpose: a component is asked nothing before a
+    /// read (ADR-0065). Its standing comes with its answer
+    /// ([`Self::file_bytes_with_standing`]).
+    fn bytes_standing(&self, entity: &str, path: &str, commit: Option<&str>) -> Standing {
+        let _ = (entity, path, commit);
+        Standing::Live
+    }
+
+    /// `bytes.file-bytes` where the component exports it (1.8.0, #2672):
+    /// the bytes it wrote into the host's sink, held to `cap` by the host,
+    /// and its standing as it says it; no bytes and no standing where it does
+    /// not.
+    async fn file_bytes_with_standing(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        cap: u64,
+    ) -> Result<WithStanding<Option<view::FileBytes>>, SourceError> {
+        crate::family::byte_reads::file_bytes(self, entity, path, commit, cap).await
     }
 
     /// `tickets.ticket-fields` where the component exports it (1.6.0,

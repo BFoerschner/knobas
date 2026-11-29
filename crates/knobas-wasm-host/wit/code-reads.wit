@@ -16,6 +16,25 @@ world code-reads-imports {
 
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
-/// 1.0 to 1.7 still loads. Empty until a function joins.
+/// 1.0 to 1.7 still loads.
 world code-reads-exports {
+    export views;
+}
+
+/// A view and what it stands at, said with it (#2674):
+/// `knobas_source::Source::view` and `view_standing` in one answer, so the
+/// host asks the component nothing before the read (ADR-0065 *How a pure
+/// answer crosses*).
+interface views {
+    use types.{json, instance, source-error};
+
+    /// `source.view`'s read, its answer JSON:
+    /// `{"answer": SourceView | null, "standing": "live" | "fixed" | "moving"}`,
+    /// `standing` optional; one that is left out is `live`. `fixed` is a view
+    /// that cannot change (a file at a full commit sha, nothing on it a
+    /// credential narrows): knobas keeps it for the session. `moving` is
+    /// answered from memory and read again behind. Where a component exports
+    /// it, knobas' kept reads read a view here; `source.view` answers the
+    /// same view without its standing.
+    view-with-standing: func(instance: instance, entity: string, section: option<string>) -> result<json, source-error>;
 }

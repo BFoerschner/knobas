@@ -17,6 +17,10 @@
 //! in that hash, so it switches in only on a fresh confirm, and an update no
 //! reader confirmed may ask for nothing the adapter does not hold (#2659).
 //!
+//! **Permissions** (#2661): the list carries each permission the adapter asks
+//! for and whether it holds it, and [`switch_permission`] moves an optional
+//! one, rebuilding the adapter's sources.
+//!
 //! **Uninstall** takes one answer per source of the adapter, *purge* or
 //! *keep*, and removes each source through the source-removal path
 //! ([`super::crud::delete`]) before the install itself.
@@ -34,6 +38,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use knobas_secrets::SecretStore;
+use knobas_wasm_host::permission::{self, Permission};
 use sqlx::PgPool;
 
 use super::Registry;
@@ -126,8 +131,38 @@ pub struct AdapterStatus {
     /// the same. Empty for an adapter refused at load, whose descriptor was
     /// never read.
     pub fails: Vec<String>,
+    /// Each permission its manifest asks for, in the manifest's order, and
+    /// whether it holds it (#2661): a required one always, an optional one
+    /// as the reader last switched it.
+    pub permissions: Vec<HeldPermission>,
     /// The last update check; `None` before one ran.
     pub update: Option<UpdateCheck>,
+}
+
+/// One permission an installed adapter asks for, as Settings lists it
+/// (#2661): the manifest's ask, and whether the adapter holds it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct HeldPermission {
+    pub id: String,
+    /// Required: held for as long as the adapter is installed, with no switch.
+    pub required: bool,
+    /// The author's one sentence on what stops working without it.
+    pub without: String,
+    pub held: bool,
+}
+
+impl HeldPermission {
+    fn of(asks: &[permission::Ask], held: &[String]) -> Vec<Self> {
+        asks.iter()
+            .map(|ask| Self {
+                id: ask.id.id().to_owned(),
+                required: ask.required,
+                without: ask.without.clone(),
+                held: held.iter().any(|id| id == ask.id.id()),
+            })
+            .collect()
+    }
 }
 
 /// An update before it switches (#2031): what is installed, and the latest
@@ -187,6 +222,21 @@ async fn row(pool: &PgPool, kind: &str) -> Result<Row, InstallError> {
         .ok_or_else(|| InstallError::NotInstalled(kind.to_owned()))
 }
 
+/// The row of `kind` locked until `tx` ends. An update and a permission
+/// switch read the stored choice and write it back, and replace the
+/// registry's adapter, under this lock, so neither writes back a choice the
+/// other moved meanwhile, nor loads an adapter the other is replacing.
+async fn locked_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    kind: &str,
+) -> Result<Row, InstallError> {
+    sqlx::query_as(rows_sql!("where adapter_kind = $1 for update"))
+        .bind(kind)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| InstallError::NotInstalled(kind.to_owned()))
+}
+
 async fn sources_of(pool: &PgPool, kind: &str) -> Result<Vec<AdapterSource>, sqlx::Error> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "select id, display_name from knobas.source_config where kind = $1 order by id",
@@ -215,6 +265,7 @@ async fn status(
     let name = template.map_or_else(|| row.adapter_kind.clone(), |t| t.name);
     Ok(AdapterStatus {
         fails,
+        permissions: HeldPermission::of(&row.permissions, &row.permissions_held),
         sources: sources_of(pool, &row.adapter_kind).await?,
         refused: registry.refusal(&row.adapter_kind),
         update: registry.update(&row.adapter_kind),
@@ -377,10 +428,13 @@ pub async fn preview_update(
 
 /// Update the adapter of `kind` to its origin's latest release: every
 /// static check first, then the artifact stored, the row moved and the
-/// registry's adapter replaced. A refusal changes nothing installed, and is
+/// registry's adapter replaced, and its sources built again
+/// (`rebuild_sources`). A refusal changes nothing installed, and is
 /// recorded beside the update check. `confirmed` is the release's
 /// `confirm_sha256` the reader was shown ([`preview_update`]); a release it
-/// does not match is refused.
+/// does not match is refused. `declined` are the optional permissions the
+/// release newly asks for that the reader switched off in that dialog
+/// (#2660); an earlier choice stays as it was, whatever `declined` says.
 ///
 /// # Errors
 ///
@@ -388,13 +442,18 @@ pub async fn preview_update(
 /// [`InstallError::KindChanged`] when the release is another adapter,
 /// [`InstallError::ReleaseChanged`] when it is not the confirmed one, or
 /// what could not be fetched or stored.
+// The command's whole state, then what the reader confirmed: a struct for
+// the first four would be one more name for `SourcesState`'s fields.
+#[allow(clippy::too_many_arguments)]
 pub async fn update(
     pool: &PgPool,
     registry: &Registry,
+    live: &super::live::LiveSources,
     store: &Path,
     endpoints: &Endpoints,
     kind: &str,
     confirmed: Option<&str>,
+    declined: &[Permission],
 ) -> Result<AdapterStatus, InstallError> {
     let installed = row(pool, kind).await?;
     let fetched = latest_checked(registry, endpoints, &installed).await?;
@@ -402,11 +461,16 @@ pub async fn update(
     install::held_to(&fetched, confirmed, &was_held)?;
     let install::Fetched { tag, checked } = fetched;
     let m = &checked.manifest;
-    let held = knobas_wasm_host::permission::held_after_update(
-        &installed.permissions,
-        &was_held,
+    // The choice as it stands now, not as it was before the fetch: a switch
+    // in Settings meanwhile counts (#2661).
+    let mut tx = pool.begin().await?;
+    let now = locked_row(&mut tx, kind).await?;
+    let held = permission::held_after_update(
+        &now.permissions,
+        &install::from_ids(&now.permissions_held),
         &m.permissions,
-    );
+        declined,
+    )?;
     install::store_artifact(store, &m.artifact.sha256, &checked.artifact)
         .await
         .map_err(InstallError::Store)?;
@@ -426,10 +490,12 @@ pub async fn update(
     .bind(sqlx::types::Json(&m.limits))
     .bind(sqlx::types::Json(&m.permissions))
     .bind(install::ids(&held))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     // Cannot fail: the kind is installed, so no compiled-in row has it.
     registry.replace(checked.adapter.with_permissions(held))?;
+    tx.commit().await?;
+    rebuild_sources(pool, live, kind).await?;
     tracing::info!(%kind, ?tag, sha256 = %m.artifact.sha256, "external adapter updated");
     if installed.artifact_sha256 != m.artifact.sha256 {
         drop_unused_artifact(pool, store, &installed.artifact_sha256).await;
@@ -437,6 +503,66 @@ pub async fn update(
     status(pool, registry, row(pool, kind).await?)
         .await
         .map_err(Into::into)
+}
+
+/// Switch the optional permission `id` of the adapter of `kind` on or off
+/// (#2661, ADR-0065): the choice stored, the adapter loaded again holding it,
+/// and every source of it built again, so the component sees it on its next
+/// call. The live reads drop the instance they hold; the scheduler builds
+/// one per run anyway. An adapter refused at load only has its choice stored.
+///
+/// # Errors
+///
+/// [`InstallError::NotInstalled`], [`InstallError::Permission`] for an id
+/// the host does not know, one the adapter does not ask for, or a required
+/// one, which has no switch.
+pub async fn switch_permission(
+    pool: &PgPool,
+    registry: &Registry,
+    live: &super::live::LiveSources,
+    kind: &str,
+    id: &str,
+    on: bool,
+) -> Result<AdapterStatus, InstallError> {
+    let id = permission::parse_id(id)?;
+    let mut tx = pool.begin().await?;
+    let installed = locked_row(&mut tx, kind).await?;
+    let held = permission::switched(
+        &installed.permissions,
+        &install::from_ids(&installed.permissions_held),
+        id,
+        on,
+    )?;
+    sqlx::query("update knobas.external_adapter set permissions_held = $2 where adapter_kind = $1")
+        .bind(kind)
+        .bind(install::ids(&held))
+        .execute(&mut *tx)
+        .await?;
+    if let Some(adapter) = registry.loaded(kind) {
+        // Cannot fail: the kind is loaded, so no compiled-in row has it.
+        registry.replace(adapter.with_permissions(held))?;
+    }
+    tx.commit().await?;
+    rebuild_sources(pool, live, kind).await?;
+    tracing::info!(%kind, permission = %id, on, "external adapter permission switched");
+    status(pool, registry, row(pool, kind).await?)
+        .await
+        .map_err(Into::into)
+}
+
+/// Build every source of the adapter of `kind` again from the registry's
+/// adapter: the live reads drop the instance each holds, so a page's next
+/// read builds it from the adapter now loaded. The scheduler builds one per
+/// run, so its next run does anyway.
+async fn rebuild_sources(
+    pool: &PgPool,
+    live: &super::live::LiveSources,
+    kind: &str,
+) -> Result<(), sqlx::Error> {
+    for source in sources_of(pool, kind).await? {
+        live.forget(&source.id);
+    }
+    Ok(())
 }
 
 /// Remove the stored artifact of `sha256` once no install pins it.

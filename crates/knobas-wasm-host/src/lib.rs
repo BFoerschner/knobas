@@ -800,6 +800,8 @@ pub(crate) struct HostState {
     memory: limits::MemoryCap,
     sink: source::SinkSlot,
     download: source::DownloadSlot,
+    /// Where a byte read's bytes go (#2672); none for every other call.
+    bytes: family::byte_reads::ByteSlot,
     /// The instance id, for the component's log lines.
     source_id: String,
     /// What the component may still write to the log.
@@ -841,6 +843,7 @@ impl HostState {
             memory: limits::MemoryCap::new(limits),
             sink,
             download: source::DownloadSlot::none(),
+            bytes: family::byte_reads::ByteSlot::none(),
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
             kept: None,
