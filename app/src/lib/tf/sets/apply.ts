@@ -60,9 +60,6 @@ export interface Offer {
   title: string;
 }
 
-/** What is never a pipeline: `knobas_core::link_set::NOT_PIPELINE_KINDS`. */
-const NOT_PIPELINE = new Set(["repo", "page", "asset", "monitor", "ticket", "pr", "branch", "commit", "build", "ctx", "note", "route"]);
-
 /** The code kinds that belong to one ticket and offer their repository instead. */
 const CODE = new Set(["pr", "branch", "commit"]);
 
@@ -80,10 +77,13 @@ function repoOf(entityId: string): Offer | null {
   return { kind: "repo", entity_id: `${entityId.slice(0, colon)}:${name}`, title: name };
 }
 
-/** The kind an end can be a member as, or `null`. */
-function memberKind(kind: string): LinkSetMemberKind | null {
+/**
+ * The kind an end can be a member as, or `null`: a pipeline is a kind its
+ * source frames one (`pipelineKinds`, #2707), as `save_link_set` holds it.
+ */
+function memberKind(kind: string, pipelineKinds: readonly string[]): LinkSetMemberKind | null {
   if (kind === "repo" || kind === "page" || kind === "asset" || kind === "monitor") return kind;
-  return NOT_PIPELINE.has(kind) ? null : "pipeline";
+  return pipelineKinds.includes(kind) ? "pipeline" : null;
 }
 
 /** Prototype-6's order: repositories, pipelines, pages, monitors, assets. */
@@ -93,12 +93,13 @@ const ORDER: readonly LinkSetMemberKind[] = ["repo", "pipeline", "page", "monito
  * What *Save as a link set…* offers (R-7.9): the ticket's own repositories,
  * pipelines, pages, monitors and assets, each once. A pull request, branch or
  * commit belongs to this one ticket, so it offers its repository instead; a
- * build run and another ticket are not offered.
+ * build run, another ticket and any other kind are not offered. A pipeline is
+ * an end of a kind in `pipelineKinds` (`pipelineKindsOf`, #2707).
  */
-export function offered(links: readonly LinkEnd[]): Offer[] {
+export function offered(links: readonly LinkEnd[], pipelineKinds: readonly string[]): Offer[] {
   const out = new Map<string, Offer>();
   for (const end of links) {
-    const kind = memberKind(end.kind);
+    const kind = memberKind(end.kind, pipelineKinds);
     if (kind !== null) out.set(end.entity_id, { kind, entity_id: end.entity_id, title: end.title });
   }
   for (const end of links) {

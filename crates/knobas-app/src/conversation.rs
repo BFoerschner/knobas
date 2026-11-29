@@ -11,8 +11,8 @@
 //! * [`thread`] -- the **comments**, and nothing else (#2163: the status-move
 //!   and pull-request lines of #819 and #929 are retired). The comments are
 //!   read where the ticket's kind declares its thread ([`comments_of`],
-//!   #2682); *mentions me* is matched in each body against the identity
-//!   `@me` resolves to.
+//!   #2682); *mentions me* is each comment's declared mentions (#2683)
+//!   matched against the identity `@me` resolves to.
 //!
 //! # A `visited` line is bookkeeping, not work
 //!
@@ -100,9 +100,11 @@ pub struct ThreadComment {
     pub markup: knobas_source::Markup,
     /// The reader wrote it: its author's account is one of the identity's.
     pub mine: bool,
-    /// The body names the reader (R-5.3), by [`mentions`]'s rule.
-    ///
-    /// `@name` or Jira's `[~name]`, for an account `@me` resolves to.
+    /// The comment mentions the reader (R-5.3): one of the accounts its
+    /// kind declares it mentions (`CommentPath::mentions`, #2683) is one
+    /// `@me` resolves to. The adapter reads them out of its own spelling;
+    /// knobas reads no name out of the text, as the Inbox's *mentioned*
+    /// rule reads none.
     pub mentions_me: bool,
 }
 
@@ -148,34 +150,16 @@ fn comments_of(
                 .author
                 .as_deref()
                 .is_some_and(|account| me.iter().any(|name| name == account)),
-            mentions_me: mentions(&comment.body, me),
+            mentions_me: comment
+                .mentions
+                .iter()
+                .any(|account| me.iter().any(|name| name == account)),
             author: comment.author_name.or(comment.author),
             at: comment.created,
             body: comment.body,
             markup: paths.markup,
         })
         .collect()
-}
-
-/// Whether `body` names one of `me`.
-///
-/// The inbox's rule (`knobas_core::inbox`'s `mention!`), so a comment the
-/// inbox calls a mention is one here: the account preceded by `@` or `[~` (Jira
-/// Data Center writes `[~name]`), and **not** followed by another name
-/// character, `.` or `-`, so `mara` does not match `@mara.lindqvist`. A name
-/// character is the inbox's ASCII class `[A-Za-z0-9_]`, so the two rules
-/// agree on every body. Case-sensitive, as the account is spelled.
-pub fn mentions(body: &str, me: &[String]) -> bool {
-    me.iter().filter(|name| !name.is_empty()).any(|name| {
-        ["@", "[~"].iter().any(|lead| {
-            let needle = format!("{lead}{name}");
-            body.match_indices(&needle).any(|(at, _)| {
-                body[at + needle.len()..].chars().next().is_none_or(|next| {
-                    !(next.is_ascii_alphanumeric() || matches!(next, '_' | '.' | '-'))
-                })
-            })
-        })
-    })
 }
 
 /// The identity behind `@me`: the one place "who am I" lives
@@ -227,27 +211,8 @@ mod tests {
         vec!["mara".to_owned()]
     }
 
-    #[test]
-    fn a_mention_is_the_account_after_an_at_or_a_jira_tilde() {
-        assert!(mentions("@mara can you pick this up?", &me()));
-        assert!(mentions("[~mara] can you pick this up?", &me()));
-        assert!(mentions("Thanks @mara", &me()));
-        assert!(!mentions("@mara.lindqvist is someone else", &me()));
-        assert!(!mentions("@marathon", &me()));
-        assert!(!mentions("mara wrote this", &me()));
-        assert!(
-            !mentions("@Mara", &me()),
-            "case-sensitive, as the account is spelled"
-        );
-        assert!(!mentions("@mara", &[String::new()]));
-        assert!(
-            mentions("@maraé", &me()),
-            "the inbox's ASCII name class, so both call it a mention"
-        );
-    }
-
     fn jira() -> knobas_source::KindPaths {
-        use knobas_core::payload::{CommentPath, PayloadPath};
+        use knobas_core::payload::{CommentPath, ListPath, PayloadPath};
         knobas_source::KindPaths {
             kind: "ticket".into(),
             markup: knobas_source::Markup::JiraWiki,
@@ -257,24 +222,36 @@ mod tests {
                 author_name: vec![PayloadPath::of(["author", "displayName"])],
                 created: vec![PayloadPath::of(["created"])],
                 body: vec![PayloadPath::of(["body"])],
-                mentions: Vec::new(),
+                mentions: vec![ListPath {
+                    at: PayloadPath::of(["mentions"]),
+                    entry: PayloadPath::default(),
+                }],
             }],
             ..knobas_source::KindPaths::default()
         }
     }
 
     /// A comment is drawn by its author's name, else the account, and is the
-    /// reader's by the account; it carries its kind's markup.
+    /// reader's by the account; it carries its kind's markup; it mentions the
+    /// reader by the accounts it declares (#2683), never by its text: the
+    /// second names `@mara` in words and declares nobody, the third declares
+    /// `mara` in no spelling at all.
     #[test]
     fn a_declared_comment_is_named_marked_and_drawn_in_its_kinds_markup() {
         let payload = serde_json::json!({ "fields": { "comment": { "comments": [
             { "author": { "name": "priya", "displayName": "Priya Nair" },
               "created": "2026-08-12T09:40:00.000+0200",
-              "body": "Yes. [~mara] can you pick this up?" },
-            { "author": { "name": "mara" }, "body": "Sure." }
+              "body": "Yes. [~mara] can you pick this up?", "mentions": ["mara"] },
+            { "author": { "name": "mara" }, "body": "Sure, @mara here.", "mentions": [] },
+            { "author": { "name": "lena" }, "body": "Over to the reviewer.",
+              "mentions": ["mara.lindqvist", "mara"] }
         ] } } });
         let read = comments_of(&payload, Some(&jira()), &me());
-        assert_eq!(read.len(), 2);
+        assert_eq!(read.len(), 3);
+        assert_eq!(
+            read.iter().map(|c| c.mentions_me).collect::<Vec<_>>(),
+            [true, false, true]
+        );
         assert_eq!(read[0].author.as_deref(), Some("Priya Nair"));
         assert_eq!(read[0].at, Some("2026-08-12T07:40:00Z".parse().unwrap()));
         assert_eq!(read[0].markup, knobas_source::Markup::JiraWiki);

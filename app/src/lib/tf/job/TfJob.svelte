@@ -71,7 +71,7 @@
   import { push, undoable } from "../../shell/toasts.svelte";
   import type { Layers } from "../layers.svelte";
   import { alsoIn, hiddenOf, linkedOn, groupsOf, LINK_CAME_FROM, type GroupRow } from "./connections";
-  import { blockerEntries, footAction, segmentKey, isMine, keyOf, offersStartWork, username, type FrameKinds } from "./job";
+  import { blockerEntries, footAction, segmentKey, isMine, keyOf, offersStartWork, pipelineKindsOf, username, type FrameKinds } from "./job";
   import { bridgePorts, bridgeSetPorts, type JobPorts, type JobSetPorts } from "./ports";
   import { applyToast, savedToast, withHandRule, withoutHandRule } from "../sets/apply";
   import TfDialog from "../settings/TfDialog.svelte";
@@ -865,6 +865,7 @@
     <TfSaveSet
       ticket={detail.row}
       links={connected.map((entry) => entry.other)}
+      pipelineKinds={pipelineKindsOf(registry)}
       ports={{ linkSets: sets.linkSets, saveLinkSet: sets.saveLinkSet, previewLinkSetRule: sets.previewLinkSetRule, getEntity: ports.getEntity }}
       {layers}
       onsaved={savedSet}

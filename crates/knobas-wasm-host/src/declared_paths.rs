@@ -2,11 +2,14 @@
 //! the optional paths a kind gained in place of the fixed payload keys the
 //! shell read before (#2682 the thread, #2684 the parent's key, #2685 the
 //! recorded links, #2686 a monitor's address, a run's status text and the
-//! config key naming a source's projects). They travel
+//! config key naming a source's projects, #2683 the accounts a record
+//! mentions outside its thread). They travel
 //! inside the descriptor's `payload_paths`, so nothing new crosses the WIT;
 //! this module only drops them from a component built before 1.8.0, which
 //! could not have declared them (`source::descriptor` drops `web_sign_in`
-//! the same way). A later declared path joins [`trim`].
+//! the same way). 1.8.0's descriptor constants (#2654: a kind's editor name
+//! and the source's search aliases) are dropped here too. A later declared
+//! path or 1.8.x descriptor key joins [`trim`].
 
 use knobas_source::SourceDescriptor;
 
@@ -15,9 +18,14 @@ use crate::Version;
 /// Drop from `descriptor` each declared path a component built against
 /// `version` could not have declared.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
+        // An older component names its editors by drawing the page and
+        // takes no alias (#2654).
+        descriptor.search_aliases.clear();
         for paths in &mut descriptor.payload_paths {
+            paths.editor_name.clear();
             paths.comments.clear();
+            paths.mentions.clear();
             paths.links.clear();
             paths.address.clear();
             paths.status_text.clear();
@@ -32,7 +40,7 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knobas_source::{CommentPath, KindPaths, LinkPath, ParentPath, PayloadPath};
+    use knobas_source::{CommentPath, KindPaths, LinkPath, ListPath, ParentPath, PayloadPath};
 
     fn declaring() -> SourceDescriptor {
         let mut descriptor = crate::placeholder_descriptor();
@@ -48,6 +56,10 @@ mod tests {
                 at: PayloadPath::of(["remarks"]),
                 ..CommentPath::default()
             }],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["pinged"]),
+                entry: PayloadPath::of(["handle"]),
+            }],
             links: vec![LinkPath {
                 at: PayloadPath::of(["ties"]),
                 ..LinkPath::default()
@@ -55,14 +67,16 @@ mod tests {
             address: vec![PayloadPath::of(["watches"])],
             status_text: vec![PayloadPath::of(["verdict"])],
             config_projects: Some("harbours".into()),
+            editor_name: vec![PayloadPath::of(["signed_by"])],
             ..KindPaths::default()
         }];
+        descriptor.search_aliases = vec!["berth".into()];
         descriptor
     }
 
-    /// A 1.7.0 component's thread, parent key, links, address, status text
-    /// and projects key are dropped, its parent kept; a 1.8.0 component
-    /// keeps them all.
+    /// A 1.7.0 component's thread, mentions, parent key, links, address,
+    /// status text, projects key, editor name and search aliases are dropped, its parent kept; a 1.8.0
+    /// component keeps them all.
     #[test]
     fn an_older_component_declares_none_of_the_paths_1_8_added() {
         let older = Version {
@@ -74,11 +88,14 @@ mod tests {
         trim(older, &mut descriptor);
         let paths = &descriptor.payload_paths[0];
         assert!(paths.comments.is_empty());
+        assert!(paths.mentions.is_empty());
         assert!(paths.parent[0].key.is_empty());
         assert!(paths.links.is_empty());
         assert!(paths.address.is_empty());
         assert!(paths.status_text.is_empty());
         assert_eq!(paths.config_projects, None);
+        assert!(paths.editor_name.is_empty());
+        assert!(descriptor.search_aliases.is_empty());
         assert_eq!(paths.parent[0].at, PayloadPath::of(["moored_under"]));
 
         let current = Version {
@@ -89,5 +106,6 @@ mod tests {
         let mut descriptor = declaring();
         trim(current, &mut descriptor);
         assert_eq!(descriptor.payload_paths, declaring().payload_paths);
+        assert_eq!(descriptor.search_aliases, ["berth"]);
     }
 }

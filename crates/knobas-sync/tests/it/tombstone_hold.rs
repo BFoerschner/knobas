@@ -1,0 +1,723 @@
+//! The tombstone hold (#2702): a run that would tombstone more than half of
+//! a kind's live items, at least ten of them, is rolled back and held until
+//! the reader accepts it once.
+//!
+//! The case it is for: a credential that stopped working, answered by the
+//! product as an anonymous guest with a `200` and a smaller listing. A whole
+//! walk on that answer sweeps everything the guest cannot see, and an
+//! adapter that diffs a listing tombstones the rest (the XWiki adapter
+//! v0.2.0: all 17 pages of the test wiki). The engine's other guards (an
+//! empty kind, a backfill, a budgeted kind) do not see it, because a guest
+//! usually sees something.
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use knobas_secrets::{MemoryStore, Secret, SecretStore};
+use knobas_source::instance::SourceInstance;
+use knobas_source::{
+    AuthMethod, ConnectionInfo, Cursor, KindInfo, Sink, Source, SourceDescriptor, SourceError,
+    SyncItem, UnderAnswer, WriteOp,
+};
+use knobas_sync::SyncError;
+use knobas_sync::config::{self, AuthKind, InsertConfig};
+use knobas_sync::health::AuthState;
+use knobas_sync::run_log::{self, SyncOutcome, SyncTrigger};
+use knobas_sync::scheduler::{AdapterRegistry, RunConnections, RunMode, SchedulerDeps, SyncEvents};
+use sqlx::PgPool;
+
+/// What the next run of a [`Wiki`] hands over.
+#[derive(Clone, Default)]
+struct Next {
+    /// The pages it hands live.
+    live: Vec<String>,
+    /// The pages it hands as deleted (`deleted: true`).
+    gone: Vec<String>,
+    /// Whether it says it walked `page` whole.
+    whole: bool,
+    /// Presses *Accept removal* on this pool while the run is in flight,
+    /// after the run read whether a hold was accepted.
+    accept_mid_run: Option<PgPool>,
+    /// The pages a refresh under a parent (ADR-0047) hands as deleted.
+    walk_gone: Vec<String>,
+}
+
+/// A wiki of one exhaustive kind, `page`, handing what [`Next`] says.
+#[derive(Clone)]
+struct Wiki {
+    id: String,
+    next: Arc<Mutex<Next>>,
+}
+
+fn page(id: &str, key: &str, deleted: bool) -> SyncItem {
+    SyncItem {
+        entity: knobas_core::entity::EntityRef::new(id, key),
+        kind: "page".to_owned(),
+        title: format!("{key} title"),
+        body_text: String::new(),
+        author: None,
+        updated_at: None,
+        payload: serde_json::json!({}),
+        web_url: None,
+        deleted,
+    }
+}
+
+#[async_trait]
+impl Source for Wiki {
+    async fn view(
+        &self,
+        _entity: &str,
+        _section: Option<&str>,
+    ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
+        Ok(None)
+    }
+
+    fn descriptor(&self) -> SourceDescriptor {
+        SourceDescriptor {
+            id: self.id.clone(),
+            adapter_kind: "wiki".into(),
+            name: "Wiki".into(),
+            capabilities: Vec::new(),
+            adapter_version: "0.1.0".into(),
+            auth_methods: vec![AuthMethod::Pat],
+            accepts_account: false,
+            min_sync_interval_secs: 60,
+            roles: Vec::new(),
+            source_actions: Vec::new(),
+            clone_from: Vec::new(),
+            url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
+            web_sign_in: None,
+            web_links: None,
+            tree_shape: None,
+            tree_sections: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
+            code_pages: None,
+            by_hand_by_default: false,
+            search_aliases: Vec::new(),
+            passwords: None,
+            write_ops: Vec::new(),
+            held_shape: None,
+            entity_kinds: vec![KindInfo {
+                id: "page".into(),
+                label: "page".into(),
+                plural: "pages".into(),
+                monogram: "PG".into(),
+                full_sync_exhaustive: true,
+                refreshes: true,
+                title_stays_in_mirror: false,
+            }],
+            config_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            payload_paths: Vec::new(),
+        }
+    }
+
+    async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
+        Ok(ConnectionInfo::default())
+    }
+
+    async fn sync(
+        &self,
+        cursor: Option<Cursor>,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        let next = self.next.lock().unwrap().clone();
+        if let Some(pool) = &next.accept_mid_run {
+            config::accept_tombstones(pool, &self.id)
+                .await
+                .expect("the accept is a statement of its own");
+        }
+        for key in &next.live {
+            sink.item(page(&self.id, key, false)).await?;
+        }
+        for key in &next.gone {
+            sink.item(page(&self.id, key, true)).await?;
+        }
+        if next.whole {
+            sink.walked_whole("page").await;
+        }
+        let run: u64 = cursor
+            .as_deref()
+            .and_then(|c| c.strip_prefix("run-"))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        Ok(format!("run-{}", run + 1))
+    }
+
+    async fn refresh_under(
+        &self,
+        _entity: &str,
+        _cursor: Option<&str>,
+    ) -> Result<UnderAnswer, SourceError> {
+        let next = self.next.lock().unwrap().clone();
+        Ok(UnderAnswer::Walked {
+            items: next
+                .walk_gone
+                .iter()
+                .map(|key| page(&self.id, key, true))
+                .collect(),
+            cursor: Some("walked".to_owned()),
+        })
+    }
+
+    async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
+        Err(SourceError::protocol("read-only"))
+    }
+
+    async fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
+        Err(SourceError::protocol(format!("no workflow for {entity:?}")))
+    }
+}
+
+fn keys(prefix: &str, n: usize) -> Vec<String> {
+    (1..=n).map(|i| format!("{prefix}-{i}")).collect()
+}
+
+struct Registry(Wiki);
+
+impl AdapterRegistry for Registry {
+    fn descriptors(&self) -> Vec<SourceDescriptor> {
+        vec![self.0.descriptor()]
+    }
+    fn build(&self, _instance: SourceInstance) -> Result<Box<dyn Source>, SourceError> {
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+/// The events a scheduled run sends, of which the health ones are kept.
+#[derive(Default)]
+struct Told(Mutex<Vec<knobas_sync::config::CredentialHealth>>);
+impl SyncEvents for Told {
+    fn sync_state(&self, _status: knobas_sync::scheduler::SourceSyncStatus) {}
+    fn source_health(&self, health: knobas_sync::config::CredentialHealth) {
+        self.0.lock().unwrap().push(health);
+    }
+    fn activity_new(&self, _row: knobas_core::activity::ActivityRow) {}
+}
+
+struct Connections(knobas_db::embedded::Connector);
+
+#[async_trait]
+impl RunConnections for Connections {
+    async fn open(&self) -> Result<sqlx::PgConnection, sqlx::Error> {
+        self.0.connect().await
+    }
+}
+
+/// A configured wiki source with its credential stored, and the scheduler's
+/// dependencies to run it as a scheduled run is run.
+struct Fixture {
+    pool: PgPool,
+    deps: SchedulerDeps,
+    id: String,
+    next: Arc<Mutex<Next>>,
+    told: Arc<Told>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let pool = knobas_db::test_util::test_pool().await;
+        knobas_db::migrate::run(&pool).await.unwrap();
+        let id = format!("hold-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        config::insert(
+            &pool,
+            &InsertConfig {
+                id: id.clone(),
+                adapter_kind: "wiki".into(),
+                display_name: "Team wiki".into(),
+                base_url: String::new(),
+                auth_kind: AuthKind::Method(AuthMethod::Pat),
+                config: serde_json::json!({}),
+                sync_interval_secs: 300,
+                enabled: true,
+                sync_by_hand: false,
+            },
+        )
+        .await
+        .unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store
+            .put(
+                &knobas_secrets::KeychainAccount::source(&id),
+                &Secret::just(AuthMethod::Pat, "tok"),
+            )
+            .unwrap();
+        let next = Arc::new(Mutex::new(Next::default()));
+        let wiki = Wiki {
+            id: id.clone(),
+            next: Arc::clone(&next),
+        };
+        let told = Arc::new(Told::default());
+        let deps = SchedulerDeps {
+            pool: pool.clone(),
+            connections: Arc::new(Connections(knobas_db::test_util::test_connector().await)),
+            registry: Arc::new(Registry(wiki)),
+            secrets: store,
+            events: Arc::clone(&told) as Arc<dyn SyncEvents>,
+            timing: knobas_sync::scheduler::SchedulerTiming::default(),
+            quit: knobas_sync::scheduler::Quit::default(),
+        };
+        Self {
+            pool,
+            deps,
+            id,
+            next,
+            told,
+        }
+    }
+
+    fn wiki(&self) -> Wiki {
+        Wiki {
+            id: self.id.clone(),
+            next: Arc::clone(&self.next),
+        }
+    }
+
+    fn hands(&self, next: Next) {
+        *self.next.lock().unwrap() = next;
+    }
+
+    /// One run of the engine from the stored cursor, as the scheduler's.
+    async fn engine_run(&self) -> Result<knobas_sync::SyncReport, SyncError> {
+        let mut conn = knobas_db::test_util::test_connector()
+            .await
+            .connect()
+            .await
+            .unwrap();
+        knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, &self.wiki()).await
+    }
+
+    /// A refresh of page `key`, which the wiki answers with a walk under it.
+    async fn refresh(&self, key: &str) -> Result<knobas_sync::refresh::RefreshOutcome, SyncError> {
+        let mut conn = knobas_db::test_util::test_connector()
+            .await
+            .connect()
+            .await
+            .unwrap();
+        let entity = knobas_core::entity::EntityRef::new(&self.id, key).to_string();
+        knobas_sync::refresh::refresh_item(&mut conn, &self.wiki(), &entity).await
+    }
+
+    /// One scheduled run: logged, judged and settled as the scheduler does.
+    async fn scheduled_run(&self) -> SyncOutcome {
+        let run_id = run_log::start(&self.pool, &self.id, SyncTrigger::Manual)
+            .await
+            .unwrap();
+        let result = knobas_sync::scheduler::execute_run(
+            &self.deps,
+            &self.id,
+            run_id,
+            RunMode::Incremental,
+            None,
+            std::time::Instant::now(),
+        )
+        .await;
+        knobas_sync::scheduler::settle(&self.deps, &self.id, run_id, &result).await;
+        result.outcome
+    }
+
+    async fn live(&self) -> i64 {
+        sqlx::query_scalar("select count(*) from sync.live_item where source_id = $1")
+            .bind(&self.id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn cursor(&self) -> Option<String> {
+        sqlx::query_scalar("select cursor from knobas.source_config where id = $1")
+            .bind(&self.id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn health(&self) -> knobas_sync::config::CredentialHealth {
+        config::health_all(&self.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|h| h.source_id == self.id)
+            .unwrap()
+    }
+
+    /// The wiki's first sync: `n` pages, live.
+    async fn seeded(n: usize) -> Self {
+        let fixture = Self::new().await;
+        fixture.hands(Next {
+            live: keys("P", n),
+            ..Next::default()
+        });
+        fixture.engine_run().await.expect("the first sync commits");
+        fixture
+    }
+}
+
+fn held(result: Result<knobas_sync::SyncReport, SyncError>) -> knobas_sync::health::TombstoneHold {
+    match result {
+        Err(SyncError::Held(hold)) => hold,
+        other => panic!("the run was not held: {other:?}"),
+    }
+}
+
+/// A whole walk on a guest's answer: it sees 5 of 20 pages and says it
+/// walked `page` whole, so the sweep would tombstone the other 15. The run
+/// is rolled back: nothing is tombstoned and the cursor does not move.
+#[tokio::test]
+async fn a_whole_walk_that_would_sweep_most_of_a_kind_is_rolled_back() {
+    let wiki = Fixture::seeded(20).await;
+    let before = wiki.cursor().await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    let hold = held(wiki.engine_run().await);
+    assert_eq!(
+        (hold.kind.as_str(), hold.tombstones, hold.live),
+        ("page", 15, 20)
+    );
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.cursor().await, before, "the cursor did not move");
+}
+
+/// The other way to retire: the adapter diffs a listing and hands the
+/// missing pages as deleted, as the XWiki adapter v0.2.0 did on an
+/// incremental run.
+#[tokio::test]
+async fn an_adapter_s_tombstones_past_the_threshold_are_rolled_back() {
+    let wiki = Fixture::seeded(20).await;
+    let before = wiki.cursor().await;
+    wiki.hands(Next {
+        live: Vec::new(),
+        gone: keys("P", 20)[3..].to_vec(),
+        ..Next::default()
+    });
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.live), (17, 20));
+    assert_eq!(wiki.live().await, 20);
+    assert_eq!(wiki.cursor().await, before);
+}
+
+/// The threshold, pinned at both edges: more than half of the kind's live
+/// items **and** at least ten. Half exactly commits, and so does a small
+/// kind removed whole.
+#[tokio::test]
+async fn the_threshold_is_more_than_half_and_at_least_ten() {
+    // 10 of 20 is half: it commits.
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    let report = wiki.engine_run().await.expect("half commits");
+    assert_eq!(report.deleted, 10);
+    // 11 of 20 is more than half: held.
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        gone: keys("P", 11),
+        ..Next::default()
+    });
+    assert_eq!(held(wiki.engine_run().await).tombstones, 11);
+    // 9 of 9 is under ten: it commits.
+    let wiki = Fixture::seeded(9).await;
+    wiki.hands(Next {
+        gone: keys("P", 9),
+        ..Next::default()
+    });
+    assert_eq!(wiki.engine_run().await.expect("nine commit").deleted, 9);
+    // 10 of 10 is held.
+    let wiki = Fixture::seeded(10).await;
+    wiki.hands(Next {
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    assert_eq!(held(wiki.engine_run().await).tombstones, 10);
+}
+
+/// A first sync has nothing live to retire, and neither has an empty kind:
+/// a tombstone handed for a page the mirror never held is no retirement.
+#[tokio::test]
+async fn a_first_sync_and_an_empty_kind_are_never_held() {
+    let wiki = Fixture::new().await;
+    wiki.hands(Next {
+        live: keys("P", 3),
+        gone: keys("G", 15),
+        ..Next::default()
+    });
+    let report = wiki.engine_run().await.expect("a first sync commits");
+    assert_eq!(report.deleted, 15);
+    assert_eq!(wiki.live().await, 3);
+}
+
+/// Accepting a hold lets the next run commit as it would have; the run
+/// after that is guarded again.
+#[tokio::test]
+async fn accepting_once_lets_the_next_run_commit_and_the_one_after_is_guarded_again() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    assert!(
+        config::accept_tombstones(&wiki.pool, &wiki.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let report = wiki.engine_run().await.expect("the accepted run commits");
+    assert_eq!(report.swept, 15);
+    assert_eq!(wiki.live().await, 5);
+
+    // 20 new pages, then a walk that sees 3 of the 25: held again.
+    wiki.hands(Next {
+        live: keys("N", 20),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("new pages commit");
+    wiki.hands(Next {
+        live: keys("N", 3),
+        whole: true,
+        ..Next::default()
+    });
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.live), (22, 25));
+    assert!(!hold.accepted);
+}
+
+/// A tombstone handed again for a page already dead keeps its first stamp,
+/// so it retires nothing: ten pages removed in a committed run and handed
+/// as deleted again by the next do not hold it, though ten is past half of
+/// the ten still live.
+#[tokio::test]
+async fn a_tombstone_handed_again_for_a_dead_page_is_not_counted() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    assert_eq!(wiki.engine_run().await.expect("half commits").deleted, 10);
+    let report = wiki
+        .engine_run()
+        .await
+        .expect("the same ten tombstones again retire nothing");
+    assert_eq!(report.deleted, 10);
+    assert_eq!(wiki.live().await, 10);
+}
+
+/// The reader presses *Accept removal* while a run is in flight: the press
+/// joins that run (the scheduler dedupes a trigger against the run in
+/// flight), which read no accept and is held again. The accept outlives it,
+/// so the next run goes through instead of answering the press with the
+/// same hold.
+#[tokio::test]
+async fn an_accept_pressed_while_a_held_run_is_in_flight_outlives_it() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        accept_mid_run: Some(wiki.pool.clone()),
+        ..Next::default()
+    });
+    assert!(!held(wiki.engine_run().await).accepted);
+    assert!(
+        wiki.health().await.hold.is_some_and(|h| h.accepted),
+        "the held run overwrote the accept pressed while it ran"
+    );
+
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    let report = wiki.engine_run().await.expect("the accepted run commits");
+    assert_eq!(report.swept, 15);
+}
+
+/// Nothing held, nothing to accept.
+#[tokio::test]
+async fn there_is_nothing_to_accept_without_a_hold() {
+    let wiki = Fixture::seeded(3).await;
+    assert!(
+        !config::accept_tombstones(&wiki.pool, &wiki.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// The scheduler's run: the source's health line names the count and the
+/// kind and says to check the credential, the hold rides on the health for
+/// Settings to offer the accept, and an accepted run clears both.
+#[tokio::test]
+async fn a_held_run_shows_on_the_source_s_health_line_until_a_run_commits() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 4),
+        whole: true,
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    let health = wiki.health().await;
+    assert_eq!(health.state, AuthState::Unauthorized);
+    let detail = health.detail.clone().unwrap_or_default();
+    assert!(
+        detail.contains("16 of 20 pages") && detail.contains("credential"),
+        "{detail}"
+    );
+    let hold = health.hold.expect("the hold rides on the health");
+    assert_eq!(
+        (hold.kind.as_str(), hold.plural.as_str(), hold.tombstones),
+        ("page", "pages", 16)
+    );
+    assert_eq!(wiki.live().await, 20);
+
+    assert!(
+        config::accept_tombstones(&wiki.pool, &wiki.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    let health = wiki.health().await;
+    assert_eq!(health.state, AuthState::Ok);
+    assert!(health.hold.is_none(), "{health:?}");
+    assert_eq!(wiki.live().await, 4);
+}
+
+/// A refresh under a parent (ADR-0047) writes what the walk hands, its
+/// tombstones included, so it is held as a run is (the final review of
+/// #2638, finding 1): a component's walk that hands 11 of 20 pages as
+/// deleted is rolled back, the cursor stays where it stood, and the hold
+/// rides on the source's health for the reader to accept.
+#[tokio::test]
+async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
+    let wiki = Fixture::seeded(20).await;
+    let before = wiki.cursor().await;
+    let verdict = wiki.health().await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    match wiki.refresh("P-1").await {
+        Err(SyncError::Held(hold)) => {
+            assert_eq!(
+                (hold.kind.as_str(), hold.tombstones, hold.live),
+                ("page", 11, 20)
+            );
+        }
+        other => panic!("the refresh was not held: {other:?}"),
+    }
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.cursor().await, before, "the cursor did not move");
+    let hold = wiki
+        .health()
+        .await
+        .hold
+        .expect("the hold rides on the health");
+    assert_eq!((hold.tombstones, hold.accepted), (11, false));
+    // A refresh records no credential verdict, held or not: the hold is all
+    // it keeps.
+    let after = wiki.health().await;
+    assert_eq!(
+        (after.state, after.checked_at, after.detail),
+        (verdict.state, verdict.checked_at, verdict.detail)
+    );
+
+    // Accepted, the same walk commits; the accept is the next run's to spend.
+    config::accept_tombstones(&wiki.pool, &wiki.id)
+        .await
+        .unwrap()
+        .expect("a hold to accept");
+    assert_eq!(
+        wiki.refresh("P-1")
+            .await
+            .expect("the accepted walk commits"),
+        knobas_sync::refresh::RefreshOutcome::Refreshed
+    );
+    assert_eq!(wiki.live().await, 9);
+    assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
+}
+
+/// A walk's tombstones under the threshold commit: half of a kind is not
+/// more than half.
+#[tokio::test]
+async fn a_refresh_under_a_parent_under_the_threshold_commits() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..11].to_vec(),
+        ..Next::default()
+    });
+    assert_eq!(
+        wiki.refresh("P-1").await.expect("half commits"),
+        knobas_sync::refresh::RefreshOutcome::Refreshed
+    );
+    assert_eq!(wiki.live().await, 10);
+    assert_eq!(wiki.cursor().await.as_deref(), Some("walked"));
+}
+
+/// The accepted run's own commit drops the hold it spent (the final
+/// whole-branch review of #2638, finding 12), so nothing offers *Accept
+/// removal* again for a hold that no longer stands, whether or not the
+/// scheduler's release after it ran.
+#[tokio::test]
+async fn an_accepted_run_drops_its_hold_in_its_own_commit() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    config::accept_tombstones(&wiki.pool, &wiki.id)
+        .await
+        .unwrap()
+        .expect("a hold to accept");
+    wiki.engine_run().await.expect("the accepted run commits");
+    assert!(
+        wiki.health().await.hold.is_none(),
+        "{:?}",
+        wiki.health().await
+    );
+}
+
+/// A hold a refresh kept leaves the credential's state as it was, so the
+/// accepted run that drops it changes no state; the source's health is told
+/// all the same, without the hold.
+#[tokio::test]
+async fn the_accepted_run_tells_the_health_without_the_hold_it_spent() {
+    let wiki = Fixture::seeded(20).await;
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    assert!(matches!(wiki.refresh("P-1").await, Err(SyncError::Held(_))));
+    config::accept_tombstones(&wiki.pool, &wiki.id)
+        .await
+        .unwrap()
+        .expect("a hold to accept");
+    wiki.told.0.lock().unwrap().clear();
+    wiki.hands(Next {
+        live: keys("P", 20),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    let told = wiki.told.0.lock().unwrap().clone();
+    let last = told.last().expect("the run told the source's health");
+    assert!(last.hold.is_none(), "{told:?}");
+    assert!(wiki.health().await.hold.is_none());
+}

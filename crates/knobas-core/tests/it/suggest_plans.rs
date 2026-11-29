@@ -122,6 +122,22 @@ async fn seed_mirror(pool: &PgPool) {
     .execute(&mut *tx)
     .await
     .unwrap();
+    // The CI source and its adapter's stored declaration, framing its builds
+    // runs, which the build-parameters rule reads its runs by (#2706).
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ('ci', 'teamcity', 'CI', 'http://127.0.0.1:1', 'pat')",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"insert into sync.parent_declaration (adapter_kind, payload_paths)
+           values ('teamcity', '[{"kind": "build", "frame": "run"}]')"#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -229,7 +245,8 @@ async fn plan(
 /// `route`), the one batch `similar_text` compares, and the namespaces the
 /// tickets come from -- one per ticket source. And the adapters' stored
 /// declarations, one row an adapter, which the recorded-relation rule reads
-/// once a statement into `link_paths` (#2685).
+/// once a statement into `link_paths` (#2685) and the build-parameters rule
+/// into `runs`, a row a source and run kind (#2706).
 const SMALL: &[&str] = &[
     "source_config",
     "asset",
@@ -237,6 +254,7 @@ const SMALL: &[&str] = &[
     "batch",
     "ticket_ns",
     "parent_declaration",
+    "runs",
 ];
 
 async fn assert_every_plan_holds(pool: &PgPool, state: &str) {

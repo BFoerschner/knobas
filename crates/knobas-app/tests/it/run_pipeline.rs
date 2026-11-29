@@ -346,12 +346,20 @@ async fn a_pipelines_runs_are_the_walk_after_every_change() {
     assert_eq!(stored_count(&pool, &id("build:2")).await, 1);
 
     // The source pointed at an adapter that declares no runs: its rows are
-    // matched at read time, so nothing is drawn and nothing recomputed.
+    // matched at read time, so nothing is drawn and nothing recomputed. The
+    // set saved above is read as it stands: saved anew, its first member
+    // would be refused, as a kind no adapter of its source frames a
+    // pipeline (#2707).
     sqlx::query("update knobas.source_config set kind = 'jira' where id = 'tc1'")
         .execute(&pool)
         .await
         .unwrap();
-    assert!(member_states(&pool, &pipelines).await[0].is_none());
+    let sets = knobas_app::link_sets::list(&pool, &Registry::for_process())
+        .await
+        .unwrap();
+    assert_eq!(sets.len(), 1, "the set saved above");
+    assert_eq!(sets[0].members[0].entity_id, pipelines[0]);
+    assert!(sets[0].members[0].state.is_none());
     sqlx::query("update knobas.source_config set kind = 'teamcity' where id = 'tc1'")
         .execute(&pool)
         .await

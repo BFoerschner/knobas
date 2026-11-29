@@ -378,7 +378,13 @@ detail: string | null,
  * When the credential expires, if the source says. Feeds §3's credential
  * expiry countdown.
  */
-secret_expires_at: string | null, };
+secret_expires_at: string | null, 
+/**
+ * The run the engine held back because it would have tombstoned most
+ * of a kind (#2702), until the reader accepts it once or a run commits.
+ * Absent when no run is held.
+ */
+hold?: TombstoneHold, };
 
 /**
  * The diagnostics view's numbers.
@@ -950,6 +956,18 @@ attachments: Array<AttachmentPath>,
  * declares none stores the declaration it stored before.
  */
 comments?: Array<CommentPath>, 
+/**
+ * The accounts the record mentions **outside its declared thread**
+ * (#2683): in its title, a ticket's description, a page's body. Spelled
+ * as [`assignee`](Self::assignee) is, a list the adapter fills from its
+ * own spelling of a mention, as [`CommentPath::mentions`] is for an
+ * entry: knobas reads no name out of the text. The Inbox's *mentioned*
+ * rule reads it, and dates such a mention by the record's
+ * [`created`](Self::created) where that reads, else by the item's own
+ * date. Every candidate is read, as [`reviewers`](Self::reviewers) is.
+ * Off the wire when empty, for [`comments`](Self::comments)' reason.
+ */
+mentions?: Array<ListPath>, 
 /**
  * The links a ticket's source records to other tickets (#2685): Jira's
  * `fields.issuelinks`, each link's other end and type declared inside
@@ -2203,6 +2221,43 @@ swept: number, error: string | null, cursor_after: string | null, };
  * type's and a field's doc but not a variant's (#1325).
  */
 export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
+
+/**
+ * A run the engine rolled back because it would have tombstoned more than
+ * half of a kind's live items, at least [`crate::HOLD_AT_LEAST`] of them
+ * (#2702, the tombstone hold).
+ *
+ * The case it is for: a credential that stopped working, answered by the
+ * product as an anonymous guest with a `200` and a smaller listing. Nothing
+ * is tombstoned and the cursor does not move; the source's health line says
+ * what the run would have done, and the reader either fixes the credential
+ * or accepts the removal once (`accept_tombstones`), which lets the next
+ * run through. Stored as `knobas.source_config.tombstone_hold` (`0108`).
+ */
+export type TombstoneHold = { 
+/**
+ * The kind most of which the run would have tombstoned: of the kinds
+ * past the threshold, the one with the most.
+ */
+kind: string, 
+/**
+ * The kind's plural as its descriptor spells it, for the health line:
+ * "pages".
+ */
+plural: string, 
+/**
+ * How many of the kind's live items the run would have tombstoned.
+ */
+tombstones: number, 
+/**
+ * How many of the kind's items were live before the run.
+ */
+live: number, 
+/**
+ * The reader accepted it: the next run commits whatever it tombstones,
+ * and the run after that is guarded again.
+ */
+accepted: boolean, };
 
 /**
  * What a reader picks for one state word: one of the five tones, or *No

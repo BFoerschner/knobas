@@ -27,7 +27,10 @@ use knobas_source::{Cursor, RefreshAnswer, Sink, Source, SourceError, UnderAnswe
 use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
-use crate::{Declared, PerItem, PgSink, SyncError, check_source_id, per_item_work, role_check};
+use crate::{
+    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted, keep_hold, live_per_kind,
+    per_item_work, role_check, would_hold,
+};
 
 /// What a refresh did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +190,11 @@ pub async fn refresh_item_under(
             if let Err(rollback) = tx.rollback().await {
                 tracing::warn!(source_id, %rollback, "rolling the failed refresh back failed");
             }
+            // A walk held as a run is (below) keeps its hold as a run's
+            // does, for the health line and the reader's accept.
+            if let SyncError::Held(hold) = &error {
+                keep_hold(&mut *conn, &source_id, hold).await;
+            }
             Err(error)
         }
     }
@@ -261,6 +269,7 @@ async fn refresh_locked(
         payload_paths,
         private_titles,
         passwords: _,
+        plurals,
     } = declared;
     // The run's lock: waits for a run in flight to commit, or under
     // `Lock::Try` reads nothing while one holds it; either way holds off the
@@ -321,7 +330,26 @@ async fn refresh_locked(
             let gone = items
                 .iter()
                 .any(|item| item.deleted && item.entity.to_string() == entity);
+            // The walk may hand any number of tombstones (ADR-0047: a parent
+            // the source no longer has, with what stood under it), so it is
+            // held as a run is (#2702; the final review of #2638, finding
+            // 1): counted against what was live before it, rolled back past
+            // the threshold unless the reader accepted. Only a run spends
+            // the accept, so the hold is still there for the run's own
+            // tombstones.
+            let tombstones = items.iter().any(|item| item.deleted);
+            let live_before = if tombstones {
+                Some(live_per_kind(tx, source_id).await?)
+            } else {
+                None
+            };
             write_items(tx, source_id, kinds, &private_titles, role_check, items).await?;
+            if let Some(live_before) = live_before
+                && !hold_accepted(tx, source_id).await?
+                && let Some(hold) = would_hold(tx, source_id, &live_before, &plurals).await?
+            {
+                return Err(SyncError::Held(hold));
+            }
             // The parent's position moves with its rows, in this transaction:
             // Gitea's change gates compare the forge with the position, so
             // rows written past it would be judged against a forge that may
@@ -421,6 +449,7 @@ pub async fn write_direct(
         payload_paths,
         private_titles,
         passwords: _,
+        plurals: _,
     } = declared;
     let mut tx = conn.begin().await?;
     let written = async {

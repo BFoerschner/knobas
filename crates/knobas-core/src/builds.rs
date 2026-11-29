@@ -299,12 +299,96 @@ macro_rules! frame_kinds_cte {
         concat!("frames as materialized ", $crate::frame_kinds_cte!(@body))
     };
     (@body) => {
-        "(
-  select s.key as source_id, k.key as kind, k.value->>'frame' as frame
-    from jsonb_each($1::jsonb) s
+        $crate::bound_frame_kinds!("$1", "'pipeline', 'run'")
+    };
+}
+
+/// The kinds the bound declarations `$decl` frame one of `$frames` (SQL
+/// string literals, comma-separated), as a table expression `(source_id,
+/// kind, frame)`, one row a source and kind: the one walk over bound
+/// declarations that [`frame_kinds_cte!`] and [`run_kinds!`] both read (the
+/// final whole-branch review of #2638, finding 11). A declaration that is no
+/// object, at either level, frames nothing. Not for callers outside the
+/// two.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! bound_frame_kinds {
+    ($decl:literal, $frames:literal) => {
+        concat!(
+            "(select s.key as source_id, k.key as kind, k.value->>'frame' as frame
+    from jsonb_each(case when jsonb_typeof(",
+            $decl,
+            "::jsonb) = 'object' then ",
+            $decl,
+            "::jsonb else '{}'::jsonb end) s
     cross join lateral jsonb_each(case when jsonb_typeof(s.value) = 'object' then s.value else '{}'::jsonb end) k
-   where jsonb_typeof(k.value) = 'object' and k.value->>'frame' in ('pipeline', 'run')
-)"
+   where jsonb_typeof(k.value) = 'object' and k.value->>'frame' in (",
+            $frames,
+            "))"
+        )
+    };
+}
+
+/// The kinds the declarations `$decl` frame a run, as `(source_id, kind)`, one
+/// row a source and kind: how the shell finds a source's runs wherever it
+/// reads them by kind (#2706), as the CI role does (`KindOf::Frame(Frame::Run)`
+/// in `knobas_source::role`), so an adapter may call its runs anything
+/// (TeamCity `build`, the fixture adapter `run`). A table expression; the
+/// Inbox's failed-build rule, the room signals and their `has:` walk read it
+/// as a materialized CTE, a few rows a statement.
+#[macro_export]
+macro_rules! run_kinds {
+    ($decl:literal) => {
+        concat!(
+            "(select rk.source_id, rk.kind from ",
+            $crate::bound_frame_kinds!($decl, "'run'"),
+            " rk)"
+        )
+    };
+}
+
+/// Whether the row `$row` is a run, inside a statement that holds the run
+/// kinds as the CTE `runs`, `(source_id, kind)` (#2706): [`run_kinds!`] over
+/// bound declarations, or [`crate::stored_frame_kinds!`] of `'run'` where a
+/// statement binds none (`suggest.rs`' build-parameters rule). Its kind is
+/// tested against the run kinds' names first, an array computed once a
+/// statement, so a scan of
+/// `sync.item` stays an index scan of those kinds (`item_kind_updated_idx`)
+/// as it was under `kind = 'build'`; then the pair, since another source may
+/// call a kind that is not its run by the same name. A semi-join alone left
+/// the planner scanning every item and resolving each one's state before the
+/// join (the Inbox's stream 28 to 96 ms and `has:failing-build` 32 to 207 ms
+/// on Björn's scale database).
+#[macro_export]
+macro_rules! is_run {
+    ($row:literal) => {
+        $crate::in_frame_kinds!($row, "runs")
+    };
+}
+
+/// Whether the row `$row` is of one of the `(source_id, kind)` pairs the CTE
+/// `$cte` holds, spelled for the planner as [`is_run!`] explains: its kind
+/// against the CTE's kind names first, an array computed once a statement,
+/// so a scan of `sync.item` stays on its kind index, then the pair. The one
+/// spelling of that trick (the final whole-branch review of #2638, finding
+/// 11); [`crate::link_set_member_fits!`] carries it inside a member's case.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! in_frame_kinds {
+    ($row:literal, $cte:literal) => {
+        concat!(
+            "(",
+            $row,
+            ".kind = any(array(select fk.kind from ",
+            $cte,
+            " fk)) and (",
+            $row,
+            ".source_id, ",
+            $row,
+            ".kind) in (select fk.source_id, fk.kind from ",
+            $cte,
+            " fk))"
+        )
     };
 }
 

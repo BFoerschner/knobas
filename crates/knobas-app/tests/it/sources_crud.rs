@@ -921,6 +921,7 @@ fn nothing_in_the_ipc_surface_reads_a_secret_back() {
             checked_at: None,
             detail: None,
             secret_expires_at: None,
+            hold: None,
         },
         last_run: None,
         next_run_at: None,

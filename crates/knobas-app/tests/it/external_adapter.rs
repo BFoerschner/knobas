@@ -301,6 +301,97 @@ fn the_adapters_listing_offers_an_external_source_s_rate_as_jira_s() {
     }
 }
 
+/// **A link set's pipeline member is a kind its source frames `pipeline`**
+/// (#2707, spec #2638 story 76): the fixture calls its pipeline `pipeline`,
+/// its run `run` and its survey `survey`, none of them a built-in kind name,
+/// and only the pipeline fits. A fixed member of each is saved or refused,
+/// and a `pipeline` pattern over the fixture's source matches the pipeline
+/// alone, in the editor, the preview and the job's group.
+#[tokio::test]
+async fn only_the_fixture_s_pipeline_fits_a_link_set_s_pipeline_member() {
+    use crate::external_adapter_install::{add_source, install_fixture, scratch};
+    use knobas_app::link_sets::{self, LinkSetDraft, LinkSetMember, LinkSetPattern, LinkSetRule};
+    let (pool, connector) = scratch("fixture-link-set-pipeline").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(&pool, &registry, "quay", serde_json::json!({})).await;
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    let draft =
+        |name: &str, members: Vec<LinkSetMember>, patterns: Vec<LinkSetPattern>| LinkSetDraft {
+            id: None,
+            name: name.to_owned(),
+            description: String::new(),
+            members,
+            patterns,
+            rules: vec![LinkSetRule {
+                kind: "manual".to_owned(),
+                value: "quay:survey-1".to_owned(),
+            }],
+        };
+    let pipeline = |id: &str| LinkSetMember {
+        kind: "pipeline".to_owned(),
+        entity_id: id.to_owned(),
+    };
+
+    for (n, refused) in ["quay:run-1", "quay:survey-1"].into_iter().enumerate() {
+        let error = link_sets::save(
+            &pool,
+            &registry,
+            draft(&format!("Refused {n}"), vec![pipeline(refused)], vec![]),
+        )
+        .await
+        .expect_err(refused);
+        assert_eq!(error.code, knobas_app::IpcErrorCode::Invalid, "{refused}");
+        assert!(error.message.contains("not a pipeline"), "{error:?}");
+    }
+    let saved = link_sets::save(
+        &pool,
+        &registry,
+        draft("Crane", vec![pipeline("quay:pipeline-1")], vec![]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.set.members.len(), 1);
+
+    let only_the_pipeline = vec!["quay:pipeline-1".to_owned()];
+    let query = LinkSetPattern {
+        kind: "pipeline".to_owned(),
+        query: "source:quay".to_owned(),
+    };
+    let preview = link_sets::preview_pattern(&pool, &registry, &query)
+        .await
+        .unwrap();
+    assert_eq!(preview.refusal, None);
+    let previewed: Vec<String> = preview
+        .matches
+        .iter()
+        .map(|m| m.entity_id.clone())
+        .collect();
+    assert_eq!(previewed, only_the_pipeline);
+    let saved = link_sets::save(&pool, &registry, draft("Quay", vec![], vec![query]))
+        .await
+        .unwrap();
+    let edited: Vec<String> = saved.set.patterns[0]
+        .matches
+        .iter()
+        .map(|m| m.entity_id.clone())
+        .collect();
+    assert_eq!(edited, only_the_pipeline);
+    let on_job: Vec<String> = link_sets::on_job(&pool, &registry, "quay:survey-1")
+        .await
+        .unwrap()
+        .sets
+        .into_iter()
+        .filter(|group| group.id == saved.set.id)
+        .flat_map(|group| group.members.into_iter().map(|m| m.entity_id))
+        .collect();
+    assert_eq!(on_job, only_the_pipeline);
+}
+
 /// **`in:` takes the alias an external adapter declares** (#2654): the
 /// fixture lists `fx`, so `in:fx` narrows a search to its sources, and an
 /// item of another source with the same word is left out. A word no adapter
@@ -381,4 +472,66 @@ async fn in_takes_the_alias_the_fixture_declares() {
     assert_eq!(narrowed.total, 0, "{narrowed:?}");
     let unknown = search(format!("{word} in:fy")).await;
     assert_eq!(unknown.interpreted.unknown_tokens.len(), 1, "{unknown:?}");
+}
+
+/// The fixture's failed run is on the Inbox with its declared status text
+/// (#2706, spec #2638 story 65): the fixture calls its runs `run`, and the
+/// failed-build rule finds a source's runs by their frame, as the CI role
+/// does, not by TeamCity's kind name `build`. The run names no author, so it
+/// reaches the reader through a confirmed link to a survey they wrote, the
+/// rule's second arm; the status text is the one the run declares at
+/// `verdict` (#2686), no key name of TeamCity's.
+#[tokio::test]
+async fn the_fixture_s_failed_run_is_on_the_inbox_with_its_declared_status_text() {
+    use crate::external_adapter_install::{add_source, install_fixture, scratch};
+    let (pool, connector) = scratch("fixture-failed-run").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(&pool, &registry, "quay", serde_json::json!({})).await;
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    // The reader is the surveys' author, and the run is linked to one.
+    sqlx::query(
+        "update knobas.source_config
+            set config = config || '{\"username\": \"harbourmaster\"}'::jsonb
+          where id = 'quay'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    knobas_core::link::create(
+        &pool,
+        &knobas_core::entity::EntityRef::parse("quay:run-1").unwrap(),
+        &knobas_core::entity::EntityRef::parse("quay:survey-1").unwrap(),
+        "related",
+        knobas_core::link::Origin::Manual,
+        None,
+        "user",
+    )
+    .await
+    .unwrap();
+
+    let stream = knobas_app::commands::entity::inbox_items_inner(
+        &pool,
+        &registry,
+        chrono::Utc::now(),
+        knobas_core::inbox::Shelf::Stream,
+    )
+    .await
+    .unwrap();
+    let failed: Vec<(Option<String>, Option<String>)> = stream
+        .iter()
+        .filter(|e| e.item.category == knobas_core::inbox::Category::FailedBuild)
+        .map(|e| (e.item.entity_id.clone(), e.item.detail.clone()))
+        .collect();
+    assert_eq!(
+        failed,
+        [(
+            Some("quay:run-1".to_owned()),
+            Some("brake_limit failed: 1 of 2 tests".to_owned())
+        )]
+    );
 }

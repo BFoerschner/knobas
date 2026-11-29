@@ -689,6 +689,42 @@ pub async fn backfill_source<R: tauri::Runtime>(
         .map_err(|error| to_ipc(&error.into(), Some(&source_id)))
 }
 
+/// Accept the run the tombstone hold held back (#2702), once, and start the
+/// next run, which commits whatever it tombstones; the run after that is
+/// guarded again. Answers that run's id at once (P3), as [`sync_now`] does.
+///
+/// A held run is logged `unauthorized`, so the scheduler starts no run of
+/// the source on its own: the accept starts one, or the reader would press
+/// *Sync now* as well. The source's health, with the hold now accepted, goes
+/// out on `source:health` first.
+///
+/// # Errors
+/// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for a source
+/// with no held run, [`NotReady`](crate::IpcErrorCode::NotReady) while the
+/// engine is starting or stopping.
+#[tauri::command]
+pub async fn accept_tombstones<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+) -> Result<i64, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let health = knobas_sync::config::accept_tombstones(&state.pool, &source_id)
+        .await
+        .map_err(IpcError::from)?
+        .ok_or_else(|| {
+            IpcError::new(
+                crate::IpcErrorCode::NotFound,
+                format!("source {source_id:?} has no held run to accept"),
+            )
+        })?;
+    emit(&app, crate::events::SOURCE_HEALTH, &health);
+    state
+        .scheduler
+        .trigger(&source_id, knobas_sync::SyncTrigger::Manual, None)
+        .await
+        .map_err(|error| to_ipc(&error.into(), Some(&source_id)))
+}
+
 /// Start a sync for every enabled source that does not need a human. Returns
 /// one run id per source it started, in id order.
 #[tauri::command]

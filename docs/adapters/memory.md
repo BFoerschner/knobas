@@ -1,6 +1,10 @@
 # Keeping values between calls, and finishing work behind an answer
 
-Every call into your component runs in a fresh instance, so a value your code computes is gone when the call returns. From interface 1.8.0 the host keeps a small store of named values for each source, the **kept memory**. Use it for what you would otherwise ask the server on every call: who the login is, a session's cookie or token, a lookup table that changes once a day.
+Every call into your component runs in a fresh instance, so a value your code computes is gone when the call returns. From interface 1.8.0 the host keeps a small store of named values for each source, the **kept memory**. Use it for what you would otherwise ask the server on every call: a session's cookie or token, the server's version, a lookup table that changes once a day.
+
+Who the login is may be kept too, but only as the name you compare answers with, never as proof of who answered. Knobas' credential is not the only thing that changes who the server serves: a password changed in the product, a disabled account or a captcha lockout leave the credential, and so the store, as they were. Some servers then answer as the guest, with `200` and less in it. So every answer you act on, and every listing you diff for deletions above all, must itself show it was served as the configured login ([sync.md](sync.md#deletions-on-an-incremental-run)). An answer served as anyone else is a failed call: forget the kept login and raise `SourceError::Unauthorized`.
+
+The who-am-I answer is an answer too, so check it before you keep it. Where the source's config or account names the login, compare with that, and you need not keep the login at all. Where the credential is a token alone, refuse a guest's or an anonymous answer (Confluence answers `"type":"anonymous"`) rather than keep it: a guest's name, once kept, matches every later guest answer.
 
 ```rust
 use knobas_adapter_sdk::memory;
@@ -10,13 +14,28 @@ fn who_am_i(base_url: &str) -> Result<String, SourceError> {
         return Ok(who);
     }
     let who = fetch_current_user(base_url)?;
+    // Never keep the guest's name: every guest answer would then match it.
+    if is_guest(&who) {
+        return Err(SourceError::Unauthorized { status: None });
+    }
     // A refusal only costs the next call a request; don't fail this one for it.
     let _ = memory::set_text("who-am-i", &who);
     Ok(who)
 }
+
+fn list_pages(base_url: &str) -> Result<Vec<String>, SourceError> {
+    let who = who_am_i(base_url)?;
+    let answer = get(&format!("{base_url}/pages"))?;
+    // Held on every answer, not once: the kept name proves nothing.
+    if answer.header("XWiki-User") != Some(who.as_str()) {
+        memory::remove("who-am-i");
+        return Err(SourceError::Unauthorized { status: None });
+    }
+    decode(&answer)
+}
 ```
 
-The functions are in [reference/interface.md](reference/interface.md#interface-memory-imported-since-180). The fixture's `who_am_i` in `crates/knobas-wasm-fixture/src/family/memory.rs` does exactly this.
+The functions are in [reference/interface.md](reference/interface.md#interface-memory-imported-since-180). The XWiki adapter's v0.2.1 is the worked example: v0.2.0 kept the login and trusted it, and a password changed in XWiki alone got its sync served as the guest, which handed every page the guest may not see over as deleted. v0.2.1 holds every listing to the user XWiki says it served (the `XWiki-User` header). The fixture's `who_am_i` and `listing` in `crates/knobas-wasm-fixture/src/family/memory.rs` do the same, and `crates/knobas-wasm-host/tests/it/memory.rs` is the witness.
 
 ## What the host promises
 
@@ -40,7 +59,8 @@ A call that was running while its source was rebuilt reads nothing more from the
 
 | Keep | For how long |
 |---|---|
-| Who the login is, the server's version, the account's id | until the store drops it: they change only with the credential or the base URL, and a change to either empties the store |
+| The server's version | until the store drops it: it changes with the base URL, and a change to it empties the store |
+| Who the login is, the account's id | until an answer names someone else: then remove it and fail the call as `Unauthorized`. It is what you compare each answer with, never a reason to skip the comparison: a password changed in the product or a locked account changes who answers while the store keeps the old name |
 | A session cookie or token from a sign-in | until it expires: keep the expiry beside it (`session-expires`) and sign in again past it, or when a request with it answers 401 |
 | A list that changes rarely (a project's fields, a wiki's spaces) | a bounded time: keep when you fetched it, and fetch again once it is older than you can stand to be wrong |
 | Something a later call is likely to ask for | until it is read, then `remove` it, so the store does not fill with what nobody asks for |

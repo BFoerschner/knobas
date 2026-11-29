@@ -34,7 +34,14 @@ use chrono::{DateTime, Utc};
 /// in the `body_text` of a pull request and a ticket. Same upgrade plan: the
 /// first run is a backfill, which rewrites each one it emits. A pull request
 /// beyond `prs_per_repo` keeps its old text, whose excerpts name no place.
-pub(crate) const CURSOR_VERSION: u32 = 4;
+///
+/// **5** since issue #2683 writes the thread and the accounts it mentions
+/// into a pull request's and a ticket's `knobas` object, which the Inbox's
+/// *mentioned* rule reads in place of a search of the text. Same upgrade
+/// plan: the first run is a backfill, which rewrites each one it emits. A
+/// pull request beyond `prs_per_repo` keeps its old payload, and its
+/// mentions do not reach the Inbox until it moves.
+pub(crate) const CURSOR_VERSION: u32 = 5;
 
 /// Where the next run resumes, per repository.
 ///
@@ -336,7 +343,7 @@ mod tests {
     fn serialisation_is_stable() {
         assert_eq!(sample().to_json(), sample().to_json());
         let json = sample().to_json();
-        assert!(json.starts_with(r#"{"v":4"#), "{json}");
+        assert!(json.starts_with(r#"{"v":5"#), "{json}");
     }
 
     /// Every watermark field has to survive the trip: a field dropped in
@@ -394,8 +401,8 @@ mod tests {
     /// did before: the cursor version stays where it is.
     #[test]
     fn a_commit_catch_up_from_before_its_page_still_parses() {
-        let raw = r#"{"v":4,"repos":{"tidewater/payout-service":{"commits_catching_up":{"below":"2026-08-21T08:00:00Z","newest":"2026-08-22T11:50:00Z","branches":["main"]}}}}"#;
-        let cursor = GiteaCursor::parse(Some(raw)).expect("a version-4 cursor is usable");
+        let raw = r#"{"v":5,"repos":{"tidewater/payout-service":{"commits_catching_up":{"below":"2026-08-21T08:00:00Z","newest":"2026-08-22T11:50:00Z","branches":["main"]}}}}"#;
+        let cursor = GiteaCursor::parse(Some(raw)).expect("a version-5 cursor is usable");
         let catch_up = cursor
             .repo("tidewater/payout-service")
             .commits_catching_up
@@ -430,7 +437,10 @@ mod tests {
     #[test]
     fn an_unusable_cursor_means_full_sync() {
         for raw in [
-            r#"{"v":5,"repos":{}}"#,
+            r#"{"v":6,"repos":{}}"#,
+            // From before #2683's thread and mentions: the full sync that
+            // writes them.
+            r#"{"v":4,"repos":{}}"#,
             // From before #2455's comment lines: the full sync that writes them.
             r#"{"v":3,"repos":{}}"#,
             r#"{"v":2,"repos":{}}"#,

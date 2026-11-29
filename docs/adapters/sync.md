@@ -78,7 +78,7 @@ for page in self.walk_every_page()? {
 sink.walked_whole("page");
 ```
 
-The engine then sweeps that kind as after a run without a cursor: the pages of a space taken out of the scope, and every page deleted since, are tombstoned. The sweep's other conditions still hold: the kind is declared `full_sync_exhaustive`, the run handed at least one item of it, the run is no backfill, and `sync` returns `Ok`. A failed run sweeps nothing. Say it only of a walk that ended: said of a walk that stopped early, at a budget or a page cap, it tombstones what the walk never reached. It is a declaration, not a read: the sink answers nothing, so an adapter cannot ask what the mirror holds. Since 1.8.0 (`sink.walked-whole`); a component built on 1.7.0 or earlier cannot say it.
+The engine then sweeps that kind as after a run without a cursor: the pages of a space taken out of the scope, and every page deleted since, are tombstoned. The sweep's other conditions still hold: the kind is declared `full_sync_exhaustive`, the run handed at least one item of it, the run is no backfill, and `sync` returns `Ok`. A failed run sweeps nothing. And a run that would retire at least ten of a kind's live items and more than half of them, counting the sweep and your own `deleted: true` items alike, is rolled back and held until the reader accepts it once in Settings (*Accept removal*); a refresh under a parent is held the same way. Say it only of a walk that ended: said of a walk that stopped early, at a budget or a page cap, it tombstones what the walk never reached. It is a declaration, not a read: the sink answers nothing, so an adapter cannot ask what the mirror holds. Since 1.8.0 (`sink.walked-whole`); a component built on 1.7.0 or earlier cannot say it.
 
 ### Deletions on an incremental run
 
@@ -87,6 +87,10 @@ An incremental run that walks only what changed cannot say it walked anything wh
 1. The source reports them: a change feed with delete events, a trash or audit list. Hand each over as deleted.
 2. The cursor remembers what the source holds, and each run lists ids and tombstones the missing ones. The XWiki adapter keeps every page's full name in its cursor, about 60 bytes a page, and lists the synced spaces on every run.
 3. The cursor carries a digest per record, and each run reads everything and hands over only what changed. The [quickstart](quickstart.md)'s memo board does this.
+
+**Before you diff a listing for deletions, check it was served as the configured login.** A server that answers a dead credential as the guest, with `200`, lists only what the guest may see, and a diff against that tombstones the rest. Find what names the user on each listing answer (a response header, a field of the body) and compare it with the configured login on every answer, not once per call; an answer served as anyone else fails the run as `Unauthorized` before you hand anything. The XWiki adapter's v0.2.1 holds every listing to its `XWiki-User` header after v0.2.0, served as the guest, tombstoned all 17 pages of the test wiki. A kept who-am-I is no substitute ([memory.md](memory.md)).
+
+**knobas holds back a run that would tombstone most of a kind.** Before a run commits, the engine counts per kind what it would retire: the sweep's rows and your own new `deleted: true` items alike. When that is at least ten items and more than half of the kind's live items, the run is rolled back: nothing is tombstoned, the cursor does not move, and the source's row in Settings says how many of which kind the run would have removed and asks the reader to check the credential or accept the removal once. It covers a guest answer your own check missed, but it is the last line, not your check: a guest that sees half the wiki still retires the other half one run at a time. A source's first sync and an empty kind have nothing to retire and are never held.
 
 ## What the source left out
 
@@ -148,7 +152,7 @@ The SDK's client returns these for you ([http.md](http.md#the-sdks-client)); an 
 
 `message` is what the reader sees on the source's health line. Say what to do: the XWiki adapter answers a 404 from the REST root with *"… does not answer as XWiki's REST API: the base URL is the XWiki web app, usually ending in /xwiki"*.
 
-Check what an unauthenticated request really gets. XWiki serves a request whose basic auth failed as the guest, with `200`, wherever guests may read. A wrong password would have synced what a guest sees, so the XWiki adapter asks whom XWiki served the request as (the `XWiki-User` response header) at the start of `test_connection`, `sync`, `write` and `refresh`, and answers `Unauthorized` when it is not the configured user.
+Check what an unauthenticated request really gets. XWiki serves a request whose basic auth failed as the guest, with `200`, wherever guests may read. A wrong password would have synced what a guest sees, so the XWiki adapter asks whom XWiki served the request as (the `XWiki-User` response header) in `test_connection`, `sync`, `write` and `refresh`, and since v0.2.1 on every listing's answer, and answers `Unauthorized` when it is not the configured user. A check at the start of a call is not enough when the login is kept between calls: the kept name outlives a password changed in the product.
 
 ## Declared paths, and the trap of a string
 

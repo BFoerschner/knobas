@@ -806,6 +806,20 @@ const VAULT_ADAPTER: SourceDescriptor = descriptor({
  * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670).
  */
 export function seed(params: URLSearchParams): void {
+  // `?fake-held-run`: Confluence's last run was held back for removing most
+  // of its pages (#2702), the guest's answer to a credential that stopped
+  // working, so Settings' source page shows the hold and *Accept removal*.
+  if (params.has("fake-held-run")) {
+    const wiki = FIXTURE_SOURCES.find((source) => source.id === "confluence")!;
+    const hold = { kind: "page", plural: "pages", tombstones: 58, live: 64, accepted: false };
+    wiki.health = {
+      ...wiki.health,
+      state: "unauthorized",
+      detail: `this run would have removed ${hold.tombstones} of ${hold.live} pages from the mirror, so nothing was changed`,
+      hold,
+    };
+    if (wiki.last_run) wiki.last_run = { ...wiki.last_run, outcome: "unauthorized", error: wiki.health.detail };
+  }
   if (params.has("pw-second") && !FIXTURE_SOURCES.some((source) => source.id === VAULT_SOURCE)) {
     FIXTURE_SOURCES.push({
       ...fixtureSource(VAULT_SOURCE, "harbour-vault", "Harbour vault", "https://vault.harbour.example", "ok", 2, 99, "Pat"),
@@ -869,6 +883,28 @@ export function handlers(): Handlers {
       return { ...source, ...set };
     },
     backfill_source: () => 94,
+    // The accept is answered and kept on the fixture, and starts the run it
+    // lets through, as the command does: a running `sync:state`, whose end a
+    // moment later drops the hold (`?fake-sync-held` keeps it going, for a
+    // screenshot). No run removes anything here.
+    accept_tombstones: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const source = FIXTURE_SOURCES.find((row) => row.id === id);
+      const hold = source?.health.hold;
+      if (!source || !hold) throw { code: "not_found", message: `source ${id} has no held run to accept`, source_id: id };
+      source.health = { ...source.health, hold: { ...hold, accepted: true } };
+      bridge?.emit("source:health", source.health);
+      bridge?.emit("sync:state", { ...fakeStatus(source), running: true, run_id: 95 });
+      if (!new URLSearchParams(location.search).has("fake-sync-held")) {
+        setTimeout(() => {
+          const { hold: _spent, ...rest } = source.health;
+          source.health = { ...rest, state: "ok", detail: null };
+          bridge?.emit("source:health", source.health);
+          bridge?.emit("sync:state", { ...fakeStatus(source), run_id: 95 });
+        }, 4000);
+      }
+      return 95;
+    },
     // Writes are answered, never performed: the fixture has no keychain and no
     // database, and a QA pass that appeared to save a credential would be the
     // most misleading thing in this file.

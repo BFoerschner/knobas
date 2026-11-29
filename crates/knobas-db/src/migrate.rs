@@ -32,6 +32,9 @@
 //! their checksums. [`run`] accepts those two and rewrites them, as it does
 //! the other line endings: what the first files left is a table `0095`'s
 //! fill reads as it reads an empty one.
+//!
+//! `0109` (spec #2638) changed in its header comment alone before any
+//! release carried it, so the integration branch's profiles open too.
 
 /// Bring `pool`'s database up to the current schema.
 ///
@@ -109,7 +112,13 @@ const APPLIED: &str = "_sqlx_migrations";
 /// new file's.** `0093` and `0094` as they were left `sync.item_initial`
 /// filled; as they are they leave it empty, and `0095`'s fill writes an item
 /// that has no row under the empty start, which is every item either way.
+/// `0109` changed in its header comment alone (the final review of #2638,
+/// finding 16), so every schema it left is the same.
 const SUPERSEDED: &[(i64, &str)] = &[
+    (
+        109,
+        "9b46e1bced46b7a6fd66923860307a6d9bff3db4921e1ef8ac966448e1d98f1680eb77b19c5a31feccfe53e3a7358a23",
+    ),
     (
         93,
         "98f277a00a18f76889eaac08383995e0a45b862e80d63cadc502aa4ce8b0e3e807259738b0e9f2ad248f7e08e5a7e455",

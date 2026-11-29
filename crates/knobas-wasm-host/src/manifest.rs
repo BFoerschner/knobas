@@ -200,11 +200,14 @@ pub enum Rule {
     /// blank, and its paths are keys (battery clause 26's static half,
     /// #2679).
     HeldShape,
+    /// `config_projects` names an array property of `config_schema`, on a
+    /// saved-view kind (battery clause 27, #2686).
+    ConfigProjects,
 }
 
 impl Rule {
     /// Every rule, in the order install checks them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -217,6 +220,7 @@ impl Rule {
         Self::EditorName,
         Self::SearchAliases,
         Self::HeldShape,
+        Self::ConfigProjects,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -235,6 +239,7 @@ impl Rule {
             Self::EditorName => "editor name",
             Self::SearchAliases => "search aliases",
             Self::HeldShape => "held shape",
+            Self::ConfigProjects => "config projects",
         }
     }
 
@@ -254,6 +259,7 @@ impl Rule {
             Self::EditorName => "payload_paths",
             Self::SearchAliases => "search_aliases",
             Self::HeldShape => "held_shape",
+            Self::ConfigProjects => "payload_paths",
         }
     }
 
@@ -296,6 +302,7 @@ impl Rule {
             Self::HeldShape => descriptor.held_shape.as_ref().map_or(Ok(()), |shape| {
                 knobas_source::held::check(shape, &kind_ids(descriptor))
             }),
+            Self::ConfigProjects => knobas_source::contract::check_config_projects(descriptor),
         }
     }
 }
@@ -970,6 +977,11 @@ mod rule_tests {
                 "held_shape": { "kind": "dock", "section": "diff", "state": ["state"],
                                 "open": "open", "base": ["base_sha"], "head": ["head_sha"] }
             }),
+            Rule::ConfigProjects => serde_json::json!({
+                "config_schema": { "properties": { "harbours": { "type": "array" } } },
+                "payload_paths": [{ "kind": "board", "frame": "saved_view",
+                                    "config_projects": "harbors" }]
+            }),
         })
     }
 
@@ -1037,6 +1049,12 @@ mod rule_tests {
                 "the adapter's descriptor breaks the held shape rule (held_shape): kind \"dock\" \
                  is not one of the descriptor's entity_kinds",
             ),
+            (
+                Rule::ConfigProjects,
+                "the adapter's descriptor breaks the config projects rule (payload_paths): kind \
+                 \"board\" declares config_projects \"harbors\", which is not a property of \
+                 config_schema",
+            ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
             assert!(
@@ -1071,6 +1089,90 @@ mod rule_tests {
         );
     }
 
+    /// `config_projects` names an array property of `config_schema`, on a
+    /// saved-view kind: a typo would find no projects and warn of none.
+    #[test]
+    fn config_projects_names_an_array_property_on_a_saved_view_kind() {
+        let declaring = |schema: serde_json::Value, frame: serde_json::Value| {
+            descriptor(serde_json::json!({
+                "config_schema": { "properties": schema },
+                "payload_paths": [{ "kind": "board", "frame": frame,
+                                    "config_projects": "harbours" }]
+            }))
+        };
+        let array = serde_json::json!({ "harbours": { "type": "array" } });
+        assert_eq!(
+            broken_rules(&declaring(array.clone(), serde_json::json!("saved_view"))),
+            []
+        );
+        for (schema, frame, says) in [
+            (
+                serde_json::json!({ "harbours": { "type": "string" } }),
+                serde_json::json!("saved_view"),
+                "which config_schema does not type as an array",
+            ),
+            (
+                serde_json::json!({}),
+                serde_json::json!("saved_view"),
+                "which is not a property of config_schema",
+            ),
+            (
+                array,
+                serde_json::json!("pipeline"),
+                "which only a saved_view kind declares",
+            ),
+        ] {
+            let broken = broken_rules(&declaring(schema, frame));
+            assert_eq!(broken.len(), 1, "{broken:?}");
+            assert_eq!(broken[0].rule, Rule::ConfigProjects);
+            assert!(broken[0].reason.contains(says), "{}", broken[0].reason);
+        }
+    }
+
+    /// The guide names every rule install checks, by the name the reader is
+    /// shown, in its count: testing.md's static list, the checklist's gate
+    /// and its refusal table (the final review of #2638, finding 2: each
+    /// ticket edited the list nearest to it, and the checklist fell a rule
+    /// behind).
+    #[test]
+    fn the_guide_names_every_rule_install_checks() {
+        const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
+        const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
+        const COUNTS: [&str; 16] = [
+            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        ];
+        let count = COUNTS[Rule::ALL.len()];
+        let opening = format!("the descriptor keeps the {count} static rules (");
+        let listed = TESTING
+            .split_once(opening.as_str())
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .map(|(list, _)| list.split(", ").collect::<Vec<_>>())
+            .unwrap_or_else(|| panic!("testing.md does not count {count} rules"));
+        assert_eq!(
+            listed,
+            Rule::ALL.map(Rule::name),
+            "testing.md's static list, in install's order"
+        );
+        assert!(
+            CHECKLIST.contains(&format!("holds the descriptor to {count} rules")),
+            "checklist.md does not count {count} rules"
+        );
+        for rule in Rule::ALL {
+            let (name, declaration) = (rule.name(), rule.declaration());
+            assert!(
+                CHECKLIST.contains(&format!("**{name}**")),
+                "checklist.md's gate leaves out {name}"
+            );
+            assert!(
+                CHECKLIST.contains(&format!(
+                    "`the adapter's descriptor breaks the {name} rule ({declaration}): …`"
+                )),
+                "checklist.md's refusal table has no row for {name}"
+            );
+        }
+    }
+
     /// Settings lists every rule an installed adapter breaks, not only the
     /// first, in the order install checks them.
     #[test]
@@ -1083,6 +1185,8 @@ mod rule_tests {
         all.credential_spelling = breaking(Rule::CredentialSpelling).credential_spelling;
         all.undeclared_reasons = breaking(Rule::UndeclaredReasons).undeclared_reasons;
         all.payload_paths = breaking(Rule::EditorName).payload_paths;
+        all.payload_paths
+            .extend(breaking(Rule::ConfigProjects).payload_paths);
         all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
         all.entity_kinds = breaking(Rule::MirrorListings).entity_kinds;
         all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;

@@ -779,6 +779,18 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<CommentPath>>", optional)]
     pub comments: Vec<CommentPath>,
+    /// The accounts the record mentions **outside its declared thread**
+    /// (#2683): in its title, a ticket's description, a page's body. Spelled
+    /// as [`assignee`](Self::assignee) is, a list the adapter fills from its
+    /// own spelling of a mention, as [`CommentPath::mentions`] is for an
+    /// entry: knobas reads no name out of the text. The Inbox's *mentioned*
+    /// rule reads it, and dates such a mention by the record's
+    /// [`created`](Self::created) where that reads, else by the item's own
+    /// date. Every candidate is read, as [`reviewers`](Self::reviewers) is.
+    /// Off the wire when empty, for [`comments`](Self::comments)' reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ListPath>>", optional)]
+    pub mentions: Vec<ListPath>,
     /// The links a ticket's source records to other tickets (#2685): Jira's
     /// `fields.issuelinks`, each link's other end and type declared inside
     /// its entry. Each becomes a link proposal (`knobas_core::suggest`'s
@@ -1138,6 +1150,8 @@ pub mod field {
     pub const ATTACHMENTS: &str = "attachments";
     /// Off the wire when empty, as `assignee_name` is, so not in [`ALL`].
     pub const COMMENTS: &str = "comments";
+    /// Off the wire when empty, as `comments` is, so not in [`ALL`].
+    pub const MENTIONS: &str = "mentions";
     /// Off the wire when empty, as `comments` is, so not in [`ALL`] (#2685).
     pub const LINKS: &str = "links";
     /// Off the wire when empty, so not in [`ALL`] (#2686).
@@ -2421,6 +2435,48 @@ macro_rules! declared_comments {
                cross join lateral jsonb_array_elements(i.payload #> w.segs) \
                      with ordinality as e(entry, n) \
                where jsonb_typeof(e.entry) = 'object')"
+        )
+    };
+}
+
+/// SQL for "the accounts this record mentions" (#2683), as a table
+/// expression of `(mention, created)`, one row per mention the adapter
+/// declares: each `mentions` value of every entry [`declared_comments!`]
+/// keeps (one whose `body` reads), with that entry's `created` text, then
+/// each value of the kind's own [`KindPaths::mentions`], with the record's
+/// declared `created` text. A value is read as [`declared_list!`] reads one
+/// (a non-blank string, trimmed), and `created` is unparsed: a reader stamps
+/// it. The Inbox's *mentioned* rule reads it, and migration `0109` stores
+/// it (`sync.item_mention`) by this expansion with `$decl` = `dd.decl`.
+/// `$decl` is where the declarations are, as for [`declared_string!`]; the
+/// row's alias must be `i`.
+#[macro_export]
+macro_rules! declared_mentions {
+    ($decl:literal) => {
+        concat!(
+            "(select ms.value as mention, ct.created \
+                from ",
+            $crate::declared_comments!($decl),
+            " ct cross join lateral (select nullif(btrim(el.elem #>> mq.entry_segs), '') as value \
+                  from (select ",
+            $crate::declared_segments!("mp.p->'at'"),
+            " as at_segs, ",
+            $crate::declared_segments!("mp.p->'entry'"),
+            " as entry_segs from jsonb_array_elements(\
+                        case when jsonb_typeof(ct.paths->'mentions') = 'array' \
+                             then ct.paths->'mentions' else '[]'::jsonb end) as mp(p)) mq \
+                 cross join lateral jsonb_array_elements(\
+                        case when jsonb_typeof(ct.entry #> mq.at_segs) = 'array' \
+                             then ct.entry #> mq.at_segs else '[]'::jsonb end) as el(elem) \
+                 where jsonb_typeof(el.elem #> mq.entry_segs) = 'string' \
+                   and nullif(btrim(el.elem #>> mq.entry_segs), '') is not null) ms \
+               where ct.body is not null \
+              union all \
+              select rm.value, ",
+            $crate::declared_string!($decl, "created"),
+            " from ",
+            $crate::declared_list!($decl, "mentions"),
+            " rm)"
         )
     };
 }

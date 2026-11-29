@@ -444,6 +444,46 @@ pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), Strin
     Ok(())
 }
 
+/// Clause 27 (#2686): each kind's `config_projects` names a property of
+/// `config_schema` typed as an array (the project keys a saved view's
+/// warning counts against), and only a saved-view kind declares it. A typo
+/// would otherwise find no projects, and every view would warn of none.
+///
+/// # Errors
+///
+/// A sentence naming the kind, the key and what is wrong with it.
+pub fn check_config_projects(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in &d.payload_paths {
+        let Some(key) = &paths.config_projects else {
+            continue;
+        };
+        let kind = &paths.kind;
+        if paths.frame != Some(knobas_spi_types::payload::Frame::SavedView) {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which only a saved_view kind \
+                 declares"
+            ));
+        }
+        let Some(property) = d.config_schema.get("properties").and_then(|p| p.get(key)) else {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which is not a property of \
+                 config_schema"
+            ));
+        };
+        let typed = |t: &serde_json::Value| t.as_str() == Some("array");
+        let array = property
+            .get("type")
+            .is_some_and(|t| typed(t) || t.as_array().is_some_and(|types| types.iter().any(typed)));
+        if !array {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which config_schema does not \
+                 type as an array"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Clause 20's other half: for each op the descriptor gives a reason for,
 /// [`crate::Source::undeclared_reason`] answers that reason, so the drawn
 /// write and the write queue's refusal say the same.
@@ -767,6 +807,12 @@ where
             .and_then(|()| check_held_shape(declared, s.held_shape(), &sink.0))
     {
         panic!("descriptor.held_shape: {error}");
+    }
+    // 27. The projects key (#2686): `config_projects` names an array
+    //     property of `config_schema`, on a saved-view kind -- see
+    //     `check_config_projects`.
+    if let Err(error) = check_config_projects(&d) {
+        panic!("descriptor.payload_paths: {error}");
     }
 }
 
@@ -2227,8 +2273,9 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
         // pipeline's chain of groups (#849), a repository's teams (#966), the
-        // runs a run waits on (#2594). One rule for all seven.
-        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 7] = [
+        // runs a run waits on (#2594), the accounts a record mentions outside
+        // its thread (#2683). One rule for all eight.
+        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 8] = [
             (field::REVIEWERS, &paths.reviewers),
             (field::REVISION, &paths.revision),
             (field::LABELS, &paths.labels),
@@ -2236,6 +2283,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::GROUP_PATH, &paths.group_path),
             (field::TEAMS, &paths.teams),
             (field::WAITS_ON, &paths.waits_on),
+            (field::MENTIONS, &paths.mentions),
         ];
 
         // Clause 2 for one path on one item, and the evidence clause 3 wants
@@ -3018,6 +3066,7 @@ mod tests {
         /// Declares its tickets saved views with a query, a board type, a
         /// sub-query and a sprint, the sprint at an object: conforming.
         SavedViewWithItsPaths,
+        SavedViewNamingNoProjectsKey,
         /// Declares a saved view's sprint at the ticket's `key`, a string: a
         /// sprint is an object.
         SprintThatIsNoObject,
@@ -3025,6 +3074,8 @@ mod tests {
         AttachmentsThatAreNoList,
         /// A thread declared at a string (#2682).
         CommentsThatAreNoList,
+        /// The record's own mentions declared at a string (#2683).
+        MentionsThatAreNoList,
         /// A parent's key declared at a key the parent objects lack (#2684).
         ParentKeyAtAMissingKey,
         /// Recorded links declared at a string (#2685).
@@ -3605,6 +3656,12 @@ mod tests {
                             sprint: vec![PayloadPath::of(["fields", "epic"])],
                             ..good
                         }],
+                        Behavior::SavedViewNamingNoProjectsKey => vec![KindPaths {
+                            frame: Some(knobas_spi_types::payload::Frame::SavedView),
+                            source_query: vec![PayloadPath::of(["key"])],
+                            config_projects: Some("projets".into()),
+                            ..good
+                        }],
                         Behavior::SprintThatIsNoObject => vec![KindPaths {
                             sprint: vec![PayloadPath::of(["key"])],
                             ..good
@@ -3620,6 +3677,13 @@ mod tests {
                             comments: vec![knobas_spi_types::payload::CommentPath {
                                 at: PayloadPath::of(["key"]),
                                 ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::MentionsThatAreNoList => vec![KindPaths {
+                            mentions: vec![knobas_spi_types::payload::ListPath {
+                                at: PayloadPath::of(["key"]),
+                                entry: PayloadPath::default(),
                             }],
                             ..good
                         }],
@@ -4790,6 +4854,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_a_saved_view_whose_projects_key_names_no_config_property() {
+        rejects(
+            Behavior::SavedViewNamingNoProjectsKey,
+            "declares config_projects \"projets\", which is not a property of config_schema",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn rejects_a_sprint_that_is_no_object() {
         rejects(
             Behavior::SprintThatIsNoObject,
@@ -4814,6 +4887,15 @@ mod tests {
             Behavior::CommentsThatAreNoList,
             "declares comments of kind \"ticket\" at [\"key\"], which does not lead to an \
              array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_record_mentions_that_are_no_list() {
+        rejects(
+            Behavior::MentionsThatAreNoList,
+            "declares mentions of kind \"ticket\" at [\"key\"], which leads to a string",
         )
         .await;
     }

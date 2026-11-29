@@ -31,6 +31,7 @@ mod samples;
 mod scheduler_run;
 mod stats;
 mod sweep;
+mod tombstone_hold;
 mod write_activity;
 mod write_choke_point;
 mod write_queue;

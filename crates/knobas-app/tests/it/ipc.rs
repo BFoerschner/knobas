@@ -222,6 +222,7 @@ fn invoke_managing(
             knobas_app::commands::sources::credential_health,
             knobas_app::commands::sources::sync_now,
             knobas_app::commands::sources::backfill_source,
+            knobas_app::commands::sources::accept_tombstones,
             knobas_app::commands::sources::sync_all,
             knobas_app::commands::sources::sync_status,
             knobas_app::commands::sources::list_sync_runs,
@@ -370,6 +371,10 @@ fn every_sources_command_is_registered_and_reachable() {
         ("credential_health", serde_json::json!({})),
         ("sync_now", serde_json::json!({ "sourceId": "mock" })),
         ("backfill_source", serde_json::json!({ "sourceId": "mock" })),
+        (
+            "accept_tombstones",
+            serde_json::json!({ "sourceId": "mock" }),
+        ),
         ("sync_all", serde_json::json!({})),
         ("sync_status", serde_json::json!({})),
         (

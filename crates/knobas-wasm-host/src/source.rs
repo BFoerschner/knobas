@@ -832,16 +832,9 @@ pub(crate) async fn descriptor(
         if !adapter.declares_web_links() {
             descriptor.web_links = None;
         }
-        // And each 1.8.0 family's keys from a component built before it.
+        // And each 1.8.0 family's keys, declared path and descriptor
+        // constant from a component built before it.
         crate::family::trim(adapter.version(), &mut descriptor);
-        // 1.8.0's descriptor constants (#2654): an older component names
-        // its editors by drawing the page and takes no alias.
-        if adapter.version().before(crate::FAMILIES_FROM) {
-            descriptor.search_aliases.clear();
-            for paths in &mut descriptor.payload_paths {
-                paths.editor_name.clear();
-            }
-        }
         Ok(descriptor)
     })
     .await
