@@ -78,6 +78,8 @@ impl Source for Fake {
             mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
+            tree_sections: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,

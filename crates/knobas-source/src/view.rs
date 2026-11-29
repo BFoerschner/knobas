@@ -242,6 +242,64 @@ pub struct TreeSections {
     pub file: String,
 }
 
+/// [`TreeSections`] as a descriptor declares them, with the kinds whose view
+/// draws the tree: the descriptor's `tree_sections` (#2676, spec #2638),
+/// how an external adapter, which has no row in the app's adapter table,
+/// says how a deep link finds a file's section by its path. JSON:
+/// `{"kinds": ["repo", "branch"], "dir": "files:", "file": "file:"}`.
+/// [`check_tree_sections`] holds it to its rules (contract battery clause
+/// 22).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeclaredTreeSections {
+    pub kinds: Vec<String>,
+    #[serde(flatten)]
+    pub sections: TreeSections,
+}
+
+impl DeclaredTreeSections {
+    /// The sections of `kind`'s tree, where its view draws one.
+    #[must_use]
+    pub fn of(&self, kind: &str) -> Option<TreeSections> {
+        self.kinds
+            .iter()
+            .any(|k| k == kind)
+            .then(|| self.sections.clone())
+    }
+}
+
+/// Hold declared tree sections to their rules: at least one kind, each one
+/// of `kinds` (the descriptor's `entity_kinds`) and named once; `dir` and
+/// `file` not blank and not the same, so a folder's id is never a file's.
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> Result<(), String> {
+    if declared.kinds.is_empty() {
+        return Err("kinds names no kind".to_owned());
+    }
+    for (at, kind) in declared.kinds.iter().enumerate() {
+        if !kinds.contains(&kind.as_str()) {
+            return Err(format!(
+                "kind {kind:?} is not one of the descriptor's entity_kinds"
+            ));
+        }
+        if declared.kinds[..at].contains(kind) {
+            return Err(format!("kind {kind:?} is named twice"));
+        }
+    }
+    let TreeSections { dir, file } = &declared.sections;
+    if dir.trim().is_empty() || file.trim().is_empty() {
+        return Err("dir and file must not be blank".to_owned());
+    }
+    if dir == file {
+        return Err(format!(
+            "dir and file are both {dir:?}, so a folder's id would be a file's"
+        ));
+    }
+    Ok(())
+}
+
 /// One typed piece of a section. The vocabulary the shell draws, and nothing
 /// else.
 ///
@@ -847,6 +905,37 @@ pub struct Setting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_tree_sections_name_declared_kinds_and_two_spellings() {
+        let declared = |kinds: &[&str], dir: &str, file: &str| DeclaredTreeSections {
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            sections: TreeSections {
+                dir: dir.to_owned(),
+                file: file.to_owned(),
+            },
+        };
+        let kinds = ["repo", "branch", "pr"];
+        let good = declared(&["repo", "branch"], "files:", "file:");
+        assert_eq!(check_tree_sections(&good, &kinds), Ok(()));
+        assert_eq!(good.of("branch").map(|s| s.file), Some("file:".to_owned()));
+        assert_eq!(good.of("pr"), None);
+        let json: DeclaredTreeSections = serde_json::from_value(serde_json::json!({
+            "kinds": ["repo"], "dir": "files:", "file": "file:"
+        }))
+        .unwrap();
+        assert_eq!(json.sections.dir, "files:");
+        for (bad, says) in [
+            (declared(&[], "files:", "file:"), "no kind"),
+            (declared(&["commit"], "files:", "file:"), "\"commit\""),
+            (declared(&["repo", "repo"], "files:", "file:"), "twice"),
+            (declared(&["repo"], " ", "file:"), "blank"),
+            (declared(&["repo"], "x:", "x:"), "both"),
+        ] {
+            let error = check_tree_sections(&bad, &kinds).unwrap_err();
+            assert!(error.contains(says), "{error}");
+        }
+    }
 
     /// One probe per field kind, and an action with every flag set. The match
     /// on [`FieldKind`] has no wildcard arm, so a new kind stops this module

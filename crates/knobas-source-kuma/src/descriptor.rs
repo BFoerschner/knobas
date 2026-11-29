@@ -138,6 +138,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         url_forms: Vec::new(),
         // A single-page app: its sign-in dialog stands on whatever page loads (ADR-0050).
         web_links: None,
+        tree_shape: None,
+        tree_sections: None,
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),

@@ -3,7 +3,7 @@
 //! a component built against 1.7.0 or earlier has none of them.
 
 pub(crate) mod byte_reads;
-mod code_reads;
+pub(crate) mod code_reads;
 pub(crate) mod credentials;
 pub(crate) mod follow_up;
 pub(crate) mod memory;

@@ -14,9 +14,6 @@
 //! `mirror_listing_kind` is the descriptor's constant, by section: an
 //! entity id does not say its kind (`knobas_source::mirror`).
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock, PoisonError};
-
 use knobas_source::SourceDescriptor;
 use knobas_source::view::SourceView;
 use wasmtime::component::{Component, ComponentExportIndex};
@@ -137,24 +134,7 @@ pub(crate) fn listing_kind(
     let _ = entity;
     exports(source).mirror_listing?;
     knobas_source::mirror::listing_kind(&source.descriptor_ref().mirror_listings, section)
-        .map(interned)
-}
-
-/// `text`, `'static`, kept once for the life of the process: the trait
-/// answers a `&'static str`, as a built-in's constants are, and what is kept
-/// is bounded by the kinds the installed adapters declare.
-fn interned(text: &str) -> &'static str {
-    static KEPT: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let mut kept = KEPT
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(kept) = kept.get(text) {
-        return kept;
-    }
-    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
-    kept.insert(leaked);
-    leaked
+        .map(crate::interned::str)
 }
 
 /// Drop `mirror_listings` from a component built against 1.7.0 or earlier,

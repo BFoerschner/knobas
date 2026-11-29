@@ -36,6 +36,8 @@ pub fn descriptor_template() -> SourceDescriptor {
         url_forms: Vec::new(),
         code_pages: None,
         web_links: Some(web_links()),
+        tree_shape: None,
+        tree_sections: None,
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
