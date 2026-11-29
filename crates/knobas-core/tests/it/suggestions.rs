@@ -1266,6 +1266,32 @@ async fn a_monitor_proposes_the_asset_at_its_own_declared_address() {
     );
 }
 
+/// Kuma's `map` writes a port check's address as `hostname:port` (#2686),
+/// where the rule once read the bare `hostname`: the port stops the host,
+/// so the check still finds the asset that states the hostname alone.
+#[tokio::test]
+async fn a_port_check_s_host_and_port_address_finds_the_asset_by_its_host() {
+    let pool = scratch().await;
+    let checking = monitor_payload(
+        &pool,
+        "3",
+        "postgres",
+        serde_json::json!({
+            "id": "3", "name": "postgres", "type": "port",
+            "url": serde_json::Value::Null, "hostname": "db.internal", "port": "5432",
+            "address": "db.internal:5432", "state": "up",
+        }),
+    )
+    .await;
+    let db = asset(&pool, "db", Some("db.internal")).await;
+
+    assert_eq!(run_rule(&pool, "monitor_url_host").await, 1);
+    assert_eq!(
+        pairs(&tray(&pool).await),
+        [(db, checking)].into_iter().collect()
+    );
+}
+
 /// An asset that states one address in **both** properties is proposed once,
 /// and the reason names the `hostname`.
 ///

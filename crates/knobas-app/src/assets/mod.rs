@@ -8435,4 +8435,32 @@ mod tests {
             1
         );
     }
+
+    /// The roster's target is read where the kind declares the address
+    /// (#2686), on two payload shapes: one sharing no key name with Kuma's
+    /// (`beam.on`), and a Kuma-shaped one under that same declaration, whose
+    /// `url`, `hostname` and `address` it must not read.
+    #[test]
+    fn the_roster_s_target_is_read_at_the_declared_address_only() {
+        let declared = knobas_core::payload::KindPaths {
+            kind: "monitor".into(),
+            address: vec![knobas_core::payload::PayloadPath::of(["beam", "on"])],
+            ..knobas_core::payload::KindPaths::default()
+        };
+        let own = serde_json::json!({ "beam": { "on": "https://quay.example:8443/health" } });
+        assert_eq!(
+            reading_of(&own, Some(&declared)).target.as_deref(),
+            Some("https://quay.example:8443/health")
+        );
+        let kuma_shaped = serde_json::json!({
+            "url": "http://gitea:3000/", "hostname": "gitea", "port": "3000",
+            "address": "http://gitea:3000/",
+        });
+        assert_eq!(reading_of(&kuma_shaped, Some(&declared)).target, None);
+        assert_eq!(
+            reading_of(&own, None).target,
+            None,
+            "no declaration, no target"
+        );
+    }
 }
