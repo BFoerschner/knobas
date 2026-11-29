@@ -21,7 +21,7 @@ use crate::model::RawContent;
 pub(crate) fn to_sync_item(source_id: &str, base_url: &str, raw: &RawContent) -> SyncItem {
     let content = &raw.content;
     let title = content.title.clone().unwrap_or_default();
-    let payload = with_position(&raw.raw);
+    let payload = with_mentions(with_position(&raw.raw));
     let body_text = search_text(&title, &payload);
     SyncItem {
         // **The content id, never the title.** A page renamed in Confluence
@@ -87,6 +87,53 @@ pub(crate) fn to_sync_item(source_id: &str, base_url: &str, raw: &RawContent) ->
 /// The key a page's payload keeps its place among its siblings at (#953),
 /// which the descriptor declares as `position`.
 pub(crate) const POSITION: &str = "position";
+
+/// The key a page's payload keeps the accounts it mentions at (#2683),
+/// which the descriptor declares as the page's `mentions`.
+pub(crate) const MENTIONS: &str = "mentions";
+
+/// The record with the accounts it mentions beside it at [`MENTIONS`]
+/// (#2683): every user link of its body and of its comments that names an
+/// account, by `ri:username` or by a key the record or the sync's lookup
+/// resolves ([`crate::blocks`]' `People`), once each in the order the page
+/// draws them. The Inbox's *mentioned* rule reads it, and no text: a page
+/// has no declared thread, so its comments' mentions are the page's, dated
+/// by the page's own date, which follows its discussion ([`newest_change`]).
+/// **Always written**, an empty list where nothing is mentioned, so the data
+/// check tells "nobody" from a misspelt path.
+fn with_mentions(mut payload: serde_json::Value) -> serde_json::Value {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(content) = crate::blocks::doc_content(crate::KIND_PAGE, &payload) {
+        let drawn = serde_json::to_value(&content).unwrap_or_default();
+        mentioned(&drawn, &mut names);
+    }
+    if let Some(record) = payload.as_object_mut() {
+        record.insert(MENTIONS.to_owned(), serde_json::json!(names));
+    }
+    payload
+}
+
+/// Each account a drawn mention (`{"type": "mention", "user": …}`) names,
+/// anywhere in `drawn`, appended to `names` once.
+fn mentioned(drawn: &serde_json::Value, names: &mut Vec<String>) {
+    match drawn {
+        serde_json::Value::Object(node) => {
+            if node.get("type").and_then(serde_json::Value::as_str) == Some("mention")
+                && let Some(user) = node
+                    .get("user")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                && !names.iter().any(|n| n == user)
+            {
+                names.push(user.to_owned());
+            }
+            node.values().for_each(|value| mentioned(value, names));
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| mentioned(item, names)),
+        _ => {}
+    }
+}
 
 /// The record, with Confluence's `extensions.position` beside it at
 /// [`POSITION`] where that is a whole number (#953). Confluence answers
@@ -601,5 +648,35 @@ mod tests {
             "{}",
             item.body_text
         );
+    }
+
+    /// **The adapter says who a page mentions** (#2683): the accounts its
+    /// body's and its comments' user links name, by `ri:username` or by a
+    /// key the record or the sync's lookup resolves, at the payload's
+    /// `mentions`, once each. A key nobody resolves mentions nobody, and
+    /// `@name` typed as text is no Confluence mention. Written on every page,
+    /// an empty list where nothing is mentioned.
+    #[test]
+    fn a_page_declares_the_accounts_its_body_and_comments_mention() {
+        let mut raw = a_page();
+        raw.raw["body"]["storage"]["value"] = json!(
+            "<p><ac:link><ri:user ri:userkey=\"k-ops\" /></ac:link> and \
+             <ac:link><ri:user ri:userkey=\"k-nobody\" /></ac:link>, ask @jonas.</p>"
+        );
+        raw.raw["mentioned_users"] =
+            json!([{"userKey": "k-ops", "username": "ops.lead", "displayName": "Ops Lead"}]);
+        raw.raw["children"]["comment"]["results"] = json!([{
+            "id": "1", "type": "comment", "title": "Re: page",
+            "body": { "storage": { "value":
+                "<p><ac:link><ri:user ri:username=\"mara.lindqvist\" /></ac:link> and \
+                 <ac:link><ri:user ri:userkey=\"k-ops\" /></ac:link></p>",
+                "representation": "storage" } },
+        }]);
+        let raw: RawContent = serde_json::from_value(raw.raw).unwrap();
+        let item = to_sync_item("confluence", "http://x.example", &raw);
+        assert_eq!(item.payload["mentions"], json!(["ops.lead", "mara.lindqvist"]));
+
+        let quiet = to_sync_item("confluence", "http://x.example", &a_page());
+        assert_eq!(quiet.payload["mentions"], json!([]));
     }
 }

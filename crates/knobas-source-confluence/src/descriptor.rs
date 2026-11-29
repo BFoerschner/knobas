@@ -203,6 +203,12 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             key: Vec::new(),
         }],
         position: vec![PayloadPath::of([crate::map::POSITION])],
+        // The accounts the page's body and comments mention (#2683), as
+        // `map` writes them: what the Inbox's *mentioned* rule reads.
+        mentions: vec![knobas_source::ListPath {
+            at: PayloadPath::of([crate::map::MENTIONS]),
+            entry: PayloadPath::default(),
+        }],
         ..KindPaths::default()
     }]
 }
