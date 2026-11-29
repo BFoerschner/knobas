@@ -142,7 +142,10 @@ impl Kept {
 /// URL, config, credential and the permissions its adapter holds. Any of
 /// them changed is a source built anew, and its store starts empty.
 pub(crate) fn fingerprint(instance: &SourceInstance, permissions: &[&str]) -> [u8; 32] {
-    let shown = serde_json::to_vec(&(
+    // Cleared once digested: it holds the secret and the account's password
+    // in the clear, as the passwords family clears what it touches.
+    let shown = zeroize::Zeroizing::new(
+        serde_json::to_vec(&(
         &instance.base_url,
         &instance.config,
         &instance.auth,
@@ -150,8 +153,9 @@ pub(crate) fn fingerprint(instance: &SourceInstance, permissions: &[&str]) -> [u
         &instance.account,
         permissions,
     ))
-    .expect("a source instance serializes");
-    sha2::Sha256::digest(shown).into()
+        .expect("a source instance serializes"),
+    );
+    sha2::Sha256::digest(&*shown).into()
 }
 
 /// One source id's store, and the fingerprint it was built with.

@@ -43,12 +43,24 @@ pub struct Facts {
 }
 
 /// The source's credential, for a sign-in the adapter builds (#2664).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Handed {
     /// The secret, when one is set.
     pub secret: Option<String>,
     /// The account, when one is set.
     pub account: Option<knobas_source::instance::Account>,
+}
+
+/// Hand-written, as `Account`'s is: a derived `Debug` would put the secret
+/// into every log line that formats a `Handed`. Whether one is set shows;
+/// the account shows its username and not its password.
+impl std::fmt::Debug for Handed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handed")
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("account", &self.account)
+            .finish()
+    }
 }
 
 /// Whether a secret and an account are set, and by which method (#2663).
@@ -87,4 +99,29 @@ pub fn reveal() -> Result<Handed, String> {
                 password: account.password,
             }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Handed;
+
+    /// A `{:?}` of the handed credential in an author's log line names the
+    /// account but neither the secret nor the password, as `Account`'s own
+    /// `Debug` does: no line depends on the host's redactor catching it.
+    #[test]
+    fn the_handed_credential_debugs_without_the_secret() {
+        let handed = Handed {
+            secret: Some("s3cret-token".into()),
+            account: Some(knobas_source::instance::Account {
+                username: "harbourmaster".into(),
+                password: "pa55word".into(),
+            }),
+        };
+        let shown = format!("{handed:?}");
+        assert!(!shown.contains("s3cret-token"), "{shown}");
+        assert!(!shown.contains("pa55word"), "{shown}");
+        assert!(shown.contains("harbourmaster"), "{shown}");
+        let none = format!("{:?}", Handed { secret: None, account: None });
+        assert!(none.contains("secret: None"), "{none}");
+    }
 }
