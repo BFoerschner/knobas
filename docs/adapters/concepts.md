@@ -8,7 +8,7 @@ The words knobas uses for what an adapter does, each with the place it is define
 
 **Source.** One configured instance of your adapter: a base URL, a credential, a config object. A reader may add several sources of one kind. Each has an id the reader picks (`tidewiki`), and that id is the namespace of every entity the source emits.
 
-**Instance.** What the host hands your component for one call: the source's id, kind, display name, base URL and config. Never the secret. The host makes a new component instance for every call, so nothing survives between calls but the cursor.
+**Instance.** What the host hands your component for one call: the source's id, kind, display name, base URL and config. Never the secret. The host makes a new component instance for every call, so nothing survives between calls but the cursor and what the component puts in the source's kept memory ([memory.md](memory.md)).
 
 **Descriptor.** What your adapter says about itself: kinds, declared paths, roles, writes, auth methods, config schema. knobas builds the Add-source form from it, checks it at install, and reads every item through it. [reference/descriptor.md](reference/descriptor.md).
 

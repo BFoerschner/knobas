@@ -294,6 +294,17 @@ impl Registry {
             .map(WasmAdapter::template)
     }
 
+    /// The loaded external adapter of `kind`, to load again holding another
+    /// choice of permissions (#2661).
+    #[must_use]
+    pub fn loaded(&self, kind: &str) -> Option<WasmAdapter> {
+        self.read()
+            .loaded
+            .iter()
+            .find(|a| a.kind() == kind)
+            .cloned()
+    }
+
     /// Record the last update check of `kind`.
     pub fn set_update(&self, kind: &str, check: super::installed::UpdateCheck) {
         let mut external = self.write();
@@ -337,7 +348,9 @@ impl Registry {
     }
 
     /// One descriptor **template** per compiled-in kind, then one per
-    /// loaded external adapter.
+    /// loaded external adapter, as its sources are built: without the
+    /// passwords role where the reader did not grant its permission
+    /// ([`WasmAdapter::held_template`], #2670).
     ///
     /// Also reachable as [`descriptors`](knobas_sync::scheduler::AdapterRegistry::descriptors), which is what a
     /// read takes.
@@ -346,7 +359,7 @@ impl Registry {
         ADAPTERS
             .iter()
             .map(|a| (a.template)())
-            .chain(self.read().loaded.iter().map(WasmAdapter::template))
+            .chain(self.read().loaded.iter().map(WasmAdapter::held_template))
             .collect()
     }
 
@@ -356,7 +369,9 @@ impl Registry {
     /// built source and no secret. A loaded external adapter that exports
     /// the docs projection (1.5.0, #2442) draws through its component,
     /// which needs neither either: each call instantiates it afresh, so the
-    /// adapter loaded now draws every mirrored page, with no re-sync.
+    /// adapter loaded now draws every mirrored page, with no re-sync. Its
+    /// editors are read off the path its `page` kind declares
+    /// (`editor_name`, 1.8.0, #2654), where it declares one.
     #[must_use]
     pub fn doc_projection(&self, kind: &str) -> Option<knobas_sync::scheduler::Projection> {
         if let Some(row) = ADAPTERS.iter().find(|a| a.kind == kind) {
@@ -367,9 +382,28 @@ impl Registry {
             });
         }
         let adapter = self.docs_component(kind)?;
-        Some(knobas_sync::scheduler::Projection::new(
-            move |kind, payload| adapter.project(kind, payload),
-        ))
+        let editor = adapter
+            .template()
+            .payload_paths
+            .into_iter()
+            .find(|paths| paths.kind == knobas_source::docs::PAGE_KIND)
+            .map(|paths| paths.editor_name)
+            .filter(|paths| !paths.is_empty());
+        let projection = knobas_sync::scheduler::Projection::new(move |kind, payload| {
+            adapter.project(kind, payload)
+        });
+        // The editor read off the path the `page` kind declares (#2654), so
+        // the Docs search draws no page to name one; the docs contract holds
+        // the path to the projection.
+        Some(match editor {
+            Some(paths) => projection.naming_editors_by(move |kind, payload| {
+                if kind != knobas_source::docs::PAGE_KIND {
+                    return None;
+                }
+                knobas_core::payload::resolve_string(payload, &paths)
+            }),
+            None => projection,
+        })
     }
 
     /// The loaded external adapter of `kind` that exports 1.5.0's `docs`
@@ -385,19 +419,25 @@ impl Registry {
     }
 
     /// How the tree of `entity_kind`'s view names its sections by path, for
-    /// an adapter of `kind` (#2298). `None` for a kind that draws no tree or
-    /// an adapter that declares none, an external one among them.
+    /// an adapter of `kind` (#2298): a built-in's row, or a loaded external
+    /// adapter's descriptor's `tree_sections` (#2676). `None` for a kind
+    /// that draws no tree or an adapter that declares none.
     #[must_use]
     pub fn tree_sections(
         &self,
         kind: &str,
         entity_kind: &str,
     ) -> Option<knobas_source::view::TreeSections> {
-        ADAPTERS
+        if let Some(row) = ADAPTERS.iter().find(|a| a.kind == kind) {
+            return row.tree.and_then(|tree| tree(entity_kind));
+        }
+        self.read()
+            .loaded
             .iter()
-            .find(|a| a.kind == kind)
-            .and_then(|a| a.tree)
-            .and_then(|tree| tree(entity_kind))
+            .find(|a| a.kind() == kind)?
+            .template()
+            .tree_sections?
+            .of(entity_kind)
     }
 
     /// The Docs writes of an adapter kind (#862): a section edit and a new

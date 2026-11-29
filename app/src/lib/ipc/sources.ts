@@ -47,6 +47,8 @@ import type {
 
 export type {
   AdapterLimits,
+  AdapterPermission,
+  HeldPermission,
   AdapterPreview,
   AdapterSource,
   AdapterStatus,
@@ -180,11 +182,13 @@ export function previewInstallAdapter(manifest: string): Promise<AdapterPreview>
 /**
  * Install an external adapter (#1202, #1209) once the reader confirmed its
  * preview: `sha256` is the preview's `confirm_sha256`, over the artifact,
- * hosts and limits it showed, and a release it does not match rejects with
+ * hosts, limits and permissions it showed, and a release it does not match
+ * rejects with `invalid`. `declined` are the ids of the optional permissions
+ * the reader switched off (#2660); a required one there rejects with
  * `invalid`. Refuses as the preview refuses.
  */
-export function installAdapter(manifest: string, sha256: string): Promise<InstalledAdapter> {
-  return invoke<InstalledAdapter>("install_adapter", { manifest, sha256 });
+export function installAdapter(manifest: string, sha256: string, declined: string[]): Promise<InstalledAdapter> {
+  return invoke<InstalledAdapter>("install_adapter", { manifest, sha256, declined });
 }
 
 export function listInstalledAdapters(): Promise<AdapterStatus[]> {
@@ -208,10 +212,22 @@ export function previewUpdateAdapter(kind: string): Promise<UpdatePreview> {
 /**
  * Update to the latest release after every static check, held to the
  * release its preview showed (`sha256`, the release's `confirm_sha256`). A refusal rejects with
- * `invalid` and its reason, and the installed version stays.
+ * `invalid` and its reason, and the installed version stays. `declined` are
+ * the ids of the optional permissions the release newly asks for that the
+ * reader switched off (#2660); an earlier choice stays.
  */
-export function updateAdapter(kind: string, sha256: string): Promise<AdapterStatus> {
-  return invoke<AdapterStatus>("update_adapter", { kind, sha256 });
+export function updateAdapter(kind: string, sha256: string, declined: string[]): Promise<AdapterStatus> {
+  return invoke<AdapterStatus>("update_adapter", { kind, sha256, declined });
+}
+
+/**
+ * Switch an installed adapter's optional permission on or off (#2661): the
+ * choice stored and the adapter's sources built again. Answers the adapter's
+ * row; a required permission, or one it does not ask for, rejects with
+ * `invalid`.
+ */
+export function switchAdapterPermission(kind: string, permission: string, held: boolean): Promise<AdapterStatus> {
+  return invoke<AdapterStatus>("switch_adapter_permission", { kind, permission, held });
 }
 
 /**
@@ -317,6 +333,17 @@ export function watchSync(sourceId: string, progress: Channel<SyncProgress>): Pr
  */
 export function backfillSource(sourceId: string): Promise<number> {
   return invoke<number>("backfill_source", { sourceId });
+}
+
+/**
+ * Accept the run the tombstone hold held back (#2702), once, and start the
+ * next run, which removes what the held one would have; the run after that is
+ * guarded again. Resolves with that run's id at once, as {@link syncNow}
+ * does. The source's health, its `hold` now `accepted`, arrives on
+ * `EVENTS.sourceHealth` first. A source with no held run rejects `not_found`.
+ */
+export function acceptTombstones(sourceId: string): Promise<number> {
+  return invoke<number>("accept_tombstones", { sourceId });
 }
 
 /**

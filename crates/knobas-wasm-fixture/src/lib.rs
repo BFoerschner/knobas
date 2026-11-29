@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.5.0`. It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.8.0`. It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -34,7 +34,9 @@
 //!   The 1.5.0 build also writes pages (#2443): `update_page` is `PUT
 //!   <base_url>/pages/<key>` and `create_page` `POST <base_url>/pages`, the
 //!   op's fields as JSON, and a created page's id is the answer's body; the
-//!   markup they carry is the docs writes' ([`docs::edit_section`]).
+//!   markup they carry is the docs writes' ([`docs::edit_section`]). A
+//!   page write knobas' own quota stopped (`connection-limit-reached`) is
+//!   a status-less `Protocol`, as a built-in reports it (#2657).
 //! * **Built with `--features v1_0`** it is the same adapter against the
 //!   frozen 1.0.0 world (the SDK's `v1_0`), which has no `downloads`, `query` or
 //!   `sink.walked`: what the host's hold on 1.0.0 components is tested with.
@@ -63,6 +65,13 @@
 //!   after the last, `of` the items this run hands (`"items"`), so a sync
 //!   from a cursor that hands nothing still reports `0 of 0`. The 1.0.0
 //!   build reports nothing.
+//! * **The sink notes** (1.8.0, #2653, [`family::sink_notes`]):
+//!   **`"walk_whole": "<kind>"`** has a sync handed a cursor walk that kind
+//!   whole again before what lies past the cursor, and say
+//!   `sink.walked-whole` once the walk has ended; with `"deleted"` that is
+//!   the survey the engine retires. **`"left_out": ["<why>", ...]`** has
+//!   it say each line after the walk, in order. The older builds read
+//!   neither and sync as they always did.
 //! * **`"fault": "swallow_sink"`** is a misbehaving adapter: it ignores what
 //!   `sink.item` answers and returns its cursor anyway, so the host's own
 //!   hold on a refused item is witnessed. Every refusal a sink answers,
@@ -76,12 +85,33 @@
 //!   handed (its instance record, every hop's status, headers and body, the
 //!   error that ended the walk) as JSON: in `detail` when the walk ended on
 //!   a response, in an `Unreachable` error when it did not (#1203).
-//!   `"first_byte_ms"` and `"post_mib"` bend that request
-//!   ([`fetch::Options`]); `"fetch_times"` runs the fetch that many times
-//!   in a row, as fast as the host lets it, and answers the last one: a
-//!   naive adapter, for the host's pacing (#1631). `mirror` and `username`
-//!   are config keys it declares and never reads, for a manifest's host
-//!   template and the host's basic auth.
+//!   `"first_byte_ms"`, `"post_mib"` and `"hold_body"` bend that request
+//!   ([`fetch::Options`]), and `"spin_beside": "in_flight" | "read_pending"
+//!   | "read_pending_sleep"` hands it over and spins with it in flight, or
+//!   with a body read that found nothing left pending, or sleeps an hour on
+//!   a timer after that read and then spins (#2694); `"fetch_times"` runs
+//!   the fetch that many times in a row, as fast as the host lets it, and
+//!   answers the last one: a naive adapter, for the host's pacing (#1631);
+//!   with `"fetch_at_once": true` it sends them all before it waits on any
+//!   and answers every one, for whether the host drives them together
+//!   (#2650).
+//!   `mirror` and `username` are config keys it declares and never reads,
+//!   for a manifest's host template and the host's basic auth.
+//! * **The SDK's HTTP client by name** (#2688, #2689, [`client`]):
+//!   `"client_send"`, `"client_walk"`, `"client_at_once"` and
+//!   `"sync_at_once"`.
+//! * **`"sync_fetch": "<url>"`** makes `sync` `GET` that URL once before
+//!   it hands each item, as an adapter that reads a record per item does:
+//!   a sync whose time goes on requests and pacing, for the host's
+//!   deadline (#2656).
+//! * **The rate** (#2655): the 1.8.0 build's descriptor declares
+//!   `rate_per_sec` and `rate_burst` with defaults of eight and four, so
+//!   the host paces its sources at those unless the config sets them; an
+//!   older build declares neither and refuses either as an unknown key.
+//! * **The permissions** (1.8.0, #2659): `test_connection`, when it fetches
+//!   nothing, answers in `detail` `{"permissions": [...]}`, the ids the host's
+//!   `permissions` import says the adapter holds. The older builds answer no
+//!   `detail`.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -98,15 +128,112 @@
 //! * **The tickets** (ADR-0054, [`tickets`]): with `"tickets": true` two berth
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
-//!   nor the 1.3.0 build has tickets.
+//!   nor the 1.3.0 build has tickets. The 1.8.0 build adds their board, a
+//!   saved view listing two of them and two tickets of the `DOCK` harbour,
+//!   which the source does not sync: **`"harbours"`** lists the harbours it
+//!   does, the config key the board declares as naming its projects (#2686).
+//! * **The monitor** (1.8.0, #2686, [`monitors`]): with `"monitor": true` a
+//!   quay lamp, whose declared address is at `beam.on`.
+//! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
+//!   may not edit the rules page, and says so with a reason. With a base URL
+//!   it asks the instance about every other page's edit with an
+//!   empty-bodied `PUT <base_url>/pages/<key>`, which a server refuses
+//!   before it changes anything: a `403` refuses the edit with the
+//!   answer's words. **`"refusal_standing"`** is what the answer says it
+//!   stands at: `"moving"` (the default), `"live"`, `"fixed"`, or
+//!   `"unsaid"` for no standing.
+//! * **A view's standing** (1.8.0, #2674, [`family::code_reads`]): every
+//!   view says what **`"view_standing"`** says, the same four words; left
+//!   out, no standing. With a base URL and the key set, a view first sends
+//!   `GET <base_url>/views/<key>`, which a test counts.
+//! * **The code host** (#2671, [`code`]): with `"code": true` a repository,
+//!   two branches, a pull request and two commits follow the rest, and the
+//!   role's reads are answered through `view`. Only the 1.8.0 build has them
+//!   and claims the role; every older build claims neither. Its file bytes
+//!   cross through the host's byte sink (#2672, [`family::byte_reads`]): the
+//!   README's text, a real PNG and a real PDF, `fixed` at a full sha and
+//!   `moving` at a branch. With a base URL each byte read first sends
+//!   `GET <base_url>/raw/<reference>/<path>`, which a test counts.
+//!   **`"large_file_mib"`** adds `docs/hull-scan.bin`, that many MiB streamed
+//!   with no size, which only a byte read finds. The blob read and the
+//!   archive read (#2680) write the same files; with a base URL they send
+//!   `GET <base_url>/raw/<sha>/<path>` and `GET <base_url>/archive/<sha>`.
+//!   **`"archive"`**: `"plain"` sends a tar, not gzipped, `"none"` has no
+//!   archive, `"broken"` sends bytes that are no archive.
+//! * **The stored tree** (#2675, [`family::code_reads`]): the 1.8.0 build
+//!   declares the code host's `tree_shape` and reads a commit's tree, only
+//!   the levels knobas does not hold; the config's **`"tree"`** object
+//!   bends the read (`wide_files`, `extra_gets`, `spin`). It draws a tree
+//!   section from the stored levels as its own read does (#2676), and reads
+//!   a branch's view at a given tip (#2678); `code::MOVED_SHA` is a third
+//!   commit `crane-telemetry` can be moved to, which no sync emits.
+//! * **The held sections** (#2679, [`family::code_reads`]): the 1.8.0
+//!   build declares a `held_shape`, each open pull request's *Files*
+//!   (`diff`), planned from its `base_sha`, `head_sha` and `comments`.
+//!   **`"pulls"`** holds that many pull requests open (one by default), and
+//!   **`"diff_gets"`** makes each *Files* read first send that many
+//!   `GET <base_url>/pulls/<n>/diff`, which a test counts.
+//! * **The walk under a parent** (#2681, [`family::code_reads::walks`]):
+//!   with **`"walks": true`** a page is walked with the pages under it
+//!   rather than read by id, bringing what a landed `update_page` moved.
+//!   Only the 1.8.0 build walks.
+//! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
+//!   asks the listener who the login is once and keeps the answer, held
+//!   to `"login"` where the config names one and refused when it is a
+//!   guest's or an anonymous one, and a
+//!   sync diffs the listener's survey listing for deletions only once that
+//!   answer names the kept login (#2703);
+//!   `"kept_script": true` runs a script against the kept memory through
+//!   `reachable_transitions`. Only the 1.8.0 build has either.
+//! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
+//!   reads a survey's view from the listener unless a follow-up kept it, and
+//!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
+//! * **A long-poll session** (#2667, [`long_poll`]): with `"long_poll":
+//!   "<url>"` the 1.8.0 build performs [`BOOK_REPAIR`] through a socket.io
+//!   session over HTTP long polling there, as Uptime Kuma's client does: it
+//!   signs in with the account the host reveals (the `credential`
+//!   permission) and keeps the session for the next write.
+//! * **The vault** (#2668, [`family::passwords`]): the 1.8.0 build fills the
+//!   passwords role once a test patches [`family::passwords::VAULT`] in its
+//!   bytes to `passwords-role:yes`: two folders and two entries follow the
+//!   rest, and a secret is read live, with a base URL as one
+//!   `GET <base_url>/vault/<key>/<which>`. The gate's code key goes through
+//!   the sink beside its entry, and `set_password` and `edit_entry` are `PUT`s
+//!   under `<base_url>/vault/` (#2669).
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
 
 mod builds;
+mod client;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod code;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod docs;
+mod family;
 mod fetch;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod long_poll;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod monitors;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod tickets;
 
@@ -183,6 +310,12 @@ pub struct Fixture {
     fetch_options: fetch::Options,
     /// How many times in a row `test_connection` runs the fetch.
     fetch_times: u64,
+    /// Whether those fetches are all sent before any is waited on (#2650).
+    fetch_at_once: bool,
+    /// The URL `sync` reads once before it hands each item (#2656).
+    sync_fetch: Option<String>,
+    /// What the config asks of the SDK's HTTP client by name (#2688).
+    client: client::Asks,
     /// The instance record as the host handed it over, for the fetch answer.
     received: serde_json::Value,
     /// The MiB a download of every artifact streams.
@@ -196,6 +329,8 @@ pub struct Fixture {
     performs_undeclared: bool,
     /// The survey deleted at the source, which no read answers (#2101).
     deleted: Option<String>,
+    /// What a sync tells the sink beside its items (#2653).
+    sink_notes: family::sink_notes::Asks,
     /// Whether the descriptor declares `Capability::Refresh` (#2101).
     declares_refresh: bool,
     /// How the pages break the docs contract, if they do (#2444).
@@ -204,9 +339,255 @@ pub struct Fixture {
     /// Whether the corpus holds the berth tickets (ADR-0054).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     tickets: bool,
+    /// Whether the corpus holds the quay lamp (#2686).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    monitor: bool,
+    /// Whether the corpus holds the code host's records (#2671).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    code: bool,
+    /// Whether a page is walked under its parent rather than read by id
+    /// (#2681, [`family::code_reads::walks`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    walks: bool,
+    /// How many pull requests the code host holds open, numbered from 1
+    /// (#2679): one by default.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    pulls: u64,
+    /// How many `GET <base_url>/pulls/<n>/diff` a pull request's *Files*
+    /// sends first (#2679, [`family::code_reads::diff_gets`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    diff_gets: u64,
+    /// Whether a drawing call from the mirror first sends a request (#2677,
+    /// [`family::code_reads::mirror`]), which the host refuses.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    mirror_fetch: bool,
+    /// Whether the pull request's view leaves a note per changed file, whose
+    /// follow-up fetches that file's diff and keeps it (#2677).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    diffs_behind: bool,
+    /// Whether `sync`, `write` and `refresh` ask who the login is (#2665,
+    /// [`family::memory`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    who_am_i: bool,
+    /// The login the config names (`"login"`), which a who-am-I answer is
+    /// held to (#2703).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    login: Option<String>,
+    /// Whether `reachable_transitions` runs a `kept:` script (#2665).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    kept_script: bool,
+    /// The notes a survey's view leaves under `"behind"`, or `None` when it
+    /// reads no body from the listener (#2666, [`family::follow_up`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    behind: Option<Vec<String>>,
     /// The instance's address, where a page write is sent (#2443).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     base_url: String,
+    /// What its refused-writes answer says it stands at (#2652).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    refusal_standing: String,
+    /// How its descriptor says the credential is spelled (#2662), from the
+    /// config's `"credential_spelling"`, in every build.
+    credential_spelling: Option<knobas_adapter_sdk::spi::credential::Spelling>,
+    /// Where `test_connection` signs in by a password grant before it
+    /// fetches (#2664, [`family::credentials`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    sign_in: Option<String>,
+    /// Where [`BOOK_REPAIR`] goes through a sign-in session over HTTP long
+    /// polling (#2667, [`long_poll`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    long_poll: Option<String>,
+    /// Whether the sign-in logs the password it was handed, for the host's
+    /// redactor (#2664).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    log_revealed: bool,
+    /// What every view says it stands at (#2674); empty where the config
+    /// does not say, which says no standing and asks the instance nothing.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    view_standing: String,
+    /// The MiB of the file only a byte read finds (#2672); none at 0.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    large_file_mib: u64,
+    /// How the archive read answers (#2680): the config's `"archive"`,
+    /// `""` (a `.tar.gz`) where it says none, `"plain"` (a tar), `"none"`
+    /// (no archive) or `"broken"` (bytes that are no archive).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    archive: String,
+    /// How the stored tree's read bends (#2675): the config's `"tree"`
+    /// object, `{}` where it says none.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    tree: serde_json::Value,
 }
 
 /// The size of one message of a log flood.
@@ -241,25 +622,70 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("config must be an object, got {value}"))?;
+    // The rate's two keys are this build's own only where its descriptor
+    // declares them (#2655): an older build refuses them as any unknown key,
+    // which is how a test sees the host leave them out.
+    let rate_keys: &[&str] = if cfg!(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )) {
+        &[]
+    } else {
+        &["rate_per_sec", "rate_burst"]
+    };
     if let Some(key) = object.keys().find(|k| {
-        ![
-            "fault",
-            "fetch",
-            "first_byte_ms",
-            "post_mib",
-            "fetch_times",
-            "download_mib",
-            "log_flood",
-            "descriptor_dwell_ms",
-            "performs_undeclared",
-            "deleted",
-            "declares_refresh",
-            "docs_breach",
-            "tickets",
-            "mirror",
-            "username",
-        ]
-        .contains(&k.as_str())
+        !rate_keys.contains(&k.as_str())
+            && ![
+                "fault",
+                "fetch",
+                "first_byte_ms",
+                "post_mib",
+                "hold_body",
+                "spin_beside",
+                "fetch_times",
+                "fetch_at_once",
+                "sync_fetch",
+                "download_mib",
+                "log_flood",
+                "descriptor_dwell_ms",
+                "performs_undeclared",
+                "deleted",
+                "walk_whole",
+                "left_out",
+                "declares_refresh",
+                "docs_breach",
+                "tickets",
+                "monitor",
+                "harbours",
+                "refusal_standing",
+                "view_standing",
+                "mirror_fetch",
+                "diffs_behind",
+                "large_file_mib",
+                "archive",
+                "code",
+                "walks",
+                "pulls",
+                "diff_gets",
+                "who_am_i",
+                "login",
+                "kept_script",
+                "behind",
+                "notes",
+                "mirror",
+                "username",
+                "tree",
+                "credential_spelling",
+                "own_authorization",
+                "sign_in",
+                "long_poll",
+                "log_revealed",
+            ]
+            .contains(&k.as_str())
+            && !client::KEYS.contains(&k.as_str())
     }) {
         return Err(format!(
             "config has a key the fixture does not know: {key:?}"
@@ -289,6 +715,27 @@ impl Fixture {
                 "the fixture was told to be unreachable".into(),
             ))),
         }
+    }
+
+    /// Whether it comments (#2663): only with an account set, and only in
+    /// a build whose host can say so.
+    fn comments(&self) -> bool {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        return family::credentials::comments(self);
+        #[cfg(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ))]
+        false
     }
 
     fn healthy(&self) -> Result<(), SourceError> {
@@ -351,7 +798,46 @@ impl Fixture {
         items.extend(docs::pages(&self.id, self.docs_breach.as_deref()));
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         if self.tickets {
-            items.extend(tickets::TICKETS.iter().map(|t| tickets::item(&self.id, t)));
+            items.extend(
+                tickets::TICKETS
+                    .iter()
+                    .map(|t| tickets::item(&self.id, &self.base_url, t)),
+            );
+        }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.code {
+            items.extend(code::items(&self.id));
+            items.extend((2..=self.pulls).map(|number| code::pull(&self.id, number)));
+        }
+        // The berth board (#2686), with the tickets it lists.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.tickets {
+            items.push(tickets::board(&self.id));
+        }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.monitor {
+            items.push(monitors::item(&self.id));
+        }
+        if family::passwords::is_vault() {
+            items.extend(family::passwords::items(&self.id));
         }
         items
     }
@@ -382,7 +868,7 @@ impl Fixture {
     /// answer's body.
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn send_page(&self, op: &WriteOp) -> Result<WriteReceipt, SourceError> {
-        use wasip2::http::types::Method;
+        use knobas_adapter_sdk::http::Method;
         let (method, url, sent) = match op {
             WriteOp::UpdatePage {
                 entity,
@@ -420,8 +906,11 @@ impl Fixture {
                 )));
             }
         };
-        let hop = fetch::send(&method, &url, sent.to_string().as_bytes())
-            .map_err(SourceError::Unreachable)?;
+        // The client reads a failure as a built-in's does (#2688): knobas'
+        // own quota stopping it before it left is a status-less `Protocol`
+        // (#2657), which the host's mark tells from a refusal; a write that
+        // left and got no answer is `Unconfirmed`.
+        let hop = fetch::send(method, &url, sent.to_string().as_bytes())?;
         if !(200..300).contains(&hop.status) {
             return Err(SourceError::protocol(format!(
                 "{url} answered {}: {}",
@@ -433,6 +922,44 @@ impl Fixture {
                 .then(|| hop.body.trim().to_owned())
                 .filter(|id| !id.is_empty()),
         })
+    }
+
+    /// Who the login is, when `"who_am_i"` asks (#2665): asked of the
+    /// listener once, then read from the kept memory.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn ask_who(&self) -> Result<Option<String>, SourceError> {
+        if self.who_am_i {
+            return family::memory::who_am_i(&self.base_url, self.login.as_deref()).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// The surveys a sync hands over as deleted: those the listener's
+    /// listing, held to the login it was served as, lacks (#2703). Nothing
+    /// without `"who_am_i"`.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn unlisted(&self) -> Result<Vec<&'static str>, SourceError> {
+        let Some(who) = self.ask_who()? else {
+            return Ok(Vec::new());
+        };
+        let listed = family::memory::listing(&self.base_url, &who)?;
+        Ok(SURVEYS
+            .iter()
+            .map(|(key, _, _)| *key)
+            .filter(|key| !listed.iter().any(|l| l == key))
+            .collect())
     }
 
     fn no_workflow(&self) -> SourceError {
@@ -471,12 +998,34 @@ impl Adapter for Fixture {
         let fetch_options = fetch::Options {
             first_byte_ms: read("first_byte_ms"),
             post_mib: read("post_mib"),
+            hold_body: config
+                .get("hold_body")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            authorization: config
+                .get("own_authorization")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            spin_beside: config
+                .get("spin_beside")
+                .and_then(serde_json::Value::as_str)
+                .and_then(fetch::SpinBeside::parse),
+            between_bytes_ms: None,
         };
         Self {
             fault: read_fault(&instance.config),
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),
+            fetch_at_once: config
+                .get("fetch_at_once")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            client: client::Asks::read(config),
+            sync_fetch: config
+                .get("sync_fetch")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             download_mib: read("download_mib").unwrap_or(1),
             log_flood: read("log_flood").unwrap_or(0),
             descriptor_dwell_ms: read("descriptor_dwell_ms").unwrap_or(0),
@@ -492,14 +1041,104 @@ impl Adapter for Fixture {
                 .get("deleted")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            sink_notes: family::sink_notes::Asks::read(config),
             tickets: config
                 .get("tickets")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            code: config
+                .get("code")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            walks: config
+                .get("walks")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            pulls: config
+                .get("pulls")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1),
+            diff_gets: config
+                .get("diff_gets")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            monitor: config
+                .get("monitor")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            mirror_fetch: config
+                .get("mirror_fetch")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            diffs_behind: config
+                .get("diffs_behind")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            who_am_i: config
+                .get("who_am_i")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            login: config
+                .get("login")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            kept_script: config
+                .get("kept_script")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            behind: config
+                .get("behind")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+                .then(|| {
+                    config
+                        .get("notes")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|note| note.as_str().map(str::to_owned))
+                        .collect()
+                }),
             docs_breach: config
                 .get("docs_breach")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            refusal_standing: config
+                .get("refusal_standing")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("moving")
+                .to_owned(),
+            credential_spelling: config
+                .get("credential_spelling")
+                .and_then(|spelling| serde_json::from_value(spelling.clone()).ok()),
+            sign_in: config
+                .get("sign_in")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            long_poll: config
+                .get("long_poll")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            log_revealed: config
+                .get("log_revealed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            view_standing: config
+                .get("view_standing")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            large_file_mib: read("large_file_mib").unwrap_or(0),
+            archive: config
+                .get("archive")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            tree: config
+                .get("tree")
+                .filter(|tree| tree.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
             received: serde_json::json!({
                 "id": instance.id,
                 "kind": instance.kind,
@@ -555,7 +1194,24 @@ impl Adapter for Fixture {
             payload_paths.push(tickets::payload_paths());
             roles.push(tickets::role());
         }
-        SourceDescriptor {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        {
+            entity_kinds.extend(code::kinds());
+            payload_paths.extend(code::payload_paths());
+            roles.push(code::role());
+            // The berth board and the quay lamp (#2686).
+            entity_kinds.push(tickets::board_kind());
+            payload_paths.push(tickets::board_paths());
+            entity_kinds.push(monitors::kind());
+            payload_paths.push(monitors::payload_paths());
+        }
+        let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
             name: self.name.clone(),
@@ -597,7 +1253,11 @@ impl Adapter for Fixture {
                     "fetch": { "type": "string" },
                     "first_byte_ms": { "type": "integer" },
                     "post_mib": { "type": "integer" },
+                    "hold_body": { "type": "boolean" },
+                    "spin_beside": { "type": "string", "enum": ["in_flight", "read_pending", "read_pending_sleep"] },
                     "fetch_times": { "type": "integer" },
+                    "fetch_at_once": { "type": "boolean" },
+                    "sync_fetch": { "type": "string" },
                     "download_mib": { "type": "integer" },
                     "log_flood": { "type": "integer" },
                     "descriptor_dwell_ms": { "type": "integer" },
@@ -606,15 +1266,38 @@ impl Adapter for Fixture {
                     "declares_refresh": { "type": "boolean" },
                     "docs_breach": { "type": "string" },
                     "tickets": { "type": "boolean" },
+                    "refusal_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
+                    "view_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
+                    "mirror_fetch": { "type": "boolean" },
+                    "diffs_behind": { "type": "boolean" },
+                    "large_file_mib": { "type": "integer" },
+                    "archive": { "type": "string", "enum": ["gzip", "plain", "none", "broken"] },
+                    "code": { "type": "boolean" },
+                    "walks": { "type": "boolean" },
+                    "pulls": { "type": "integer" },
+                    "diff_gets": { "type": "integer" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
+                    "tree": { "type": "object" },
                 },
                 "additionalProperties": false,
             }),
             payload_paths,
             roles,
             source_actions: vec![BOOK_REPAIR.into()],
-            clone_from: Vec::new(),
+            // A repository is cloned from the base URL (the code host's
+            // `clone_urls`), in the build that claims the role.
+            clone_from: if cfg!(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )) {
+                Vec::new()
+            } else {
+                vec![knobas_adapter_sdk::spi::clone_urls::CloneFrom::BaseUrl]
+            },
             url_forms: Vec::new(),
             // Where its site shows a survey, and its front page (ux30),
             // declared by every build: the host reads them from a 1.7.0
@@ -623,6 +1306,7 @@ impl Adapter for Fixture {
                 home: Some(WEB_HOME.into()),
                 pages: [("survey".to_owned(), WEB_SURVEY.to_owned())].into(),
             }),
+            mirror_listings: Vec::new(),
             // Its site's sign-in page (ADR-0050, ux29), declared by every
             // build: the host reads it from a 1.7.0 component and drops it
             // from the older ones, which keep *Fill sign-in* alone. It signs
@@ -632,21 +1316,86 @@ impl Adapter for Fixture {
             ),
             code_pages: None,
             by_hand_by_default: false,
+            // What `in:` takes for its sources (#2654), declared by every
+            // build: the host reads them from a 1.8.0 component and drops
+            // them from the older ones.
+            search_aliases: vec!["fx".into(), "harbour".into()],
             passwords: None,
+            // Its tree shape (#2675) is the code-reads family's to declare.
+            tree_shape: None,
+            tree_sections: None,
+            held_shape: None,
+            credential_spelling: self.credential_spelling.clone(),
+            undeclared_reasons: Default::default(),
+        };
+        family::describe(&mut descriptor);
+        // Its comment, when an account is set, and a reason for it when not
+        // (#2663); no write at all where its sign-in has no permission
+        // (#2664).
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        family::credentials::gate(self, &mut descriptor);
+        // Its default rate (#2655): the host paces its sources at it unless
+        // the reader sets one under the same keys.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        {
+            let properties = &mut descriptor.config_schema["properties"];
+            properties["rate_per_sec"] = serde_json::json!({
+                "type": "integer", "minimum": 1, "default": 8, "title": "Requests per second"
+            });
+            properties["rate_burst"] = serde_json::json!({
+                "type": "integer", "minimum": 1, "default": 4, "title": "Request burst"
+            });
+            properties["monitor"] = serde_json::json!({ "type": "boolean" });
+            // The harbours the source syncs (#2686), the key the board
+            // declares as naming its projects.
+            properties["harbours"] = serde_json::json!({
+                "type": "array", "items": { "type": "string" }, "default": [], "title": "Harbours"
+            });
         }
+        descriptor
     }
 
     fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
         self.healthy()?;
         flood(self.log_flood);
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(url) = &self.sign_in {
+            return family::credentials::signed_in(self, url);
+        }
+        if let Some(answer) = self.client.test_connection() {
+            return answer;
+        }
         if let Some(url) = &self.fetch {
-            let mut trace = fetch::get(url, self.fetch_options);
-            for _ in 1..self.fetch_times {
-                if trace.error.is_some() {
-                    break;
+            let trace = if self.fetch_at_once {
+                fetch::get_at_once(url, self.fetch_times, &self.fetch_options)
+            } else {
+                let mut trace = fetch::get(url, &self.fetch_options);
+                for _ in 1..self.fetch_times {
+                    if trace.error.is_some() {
+                        break;
+                    }
+                    trace = fetch::get(url, &self.fetch_options);
                 }
-                trace = fetch::get(url, self.fetch_options);
-            }
+                trace
+            };
             let mut answer = trace.to_json();
             answer["instance"] = self.received.clone();
             if trace.error.is_some() {
@@ -664,7 +1413,7 @@ impl Adapter for Fixture {
             account: Some("harbourmaster".into()),
             server_version: Some(format!("{KIND} 0.1.0")),
             secret_expires_at: None,
-            detail: None,
+            detail: family::credentials::detail(),
             discovered: Default::default(),
         })
     }
@@ -678,6 +1427,22 @@ impl Adapter for Fixture {
             Ok(Fault::Hog) => hog(),
             _ => {}
         }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        let gone = self.unlisted()?;
+        #[cfg(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ))]
+        let gone: Vec<&str> = Vec::new();
         let from = match cursor.as_deref() {
             None => 0,
             Some(c) => c
@@ -688,18 +1453,63 @@ impl Adapter for Fixture {
                     SourceError::protocol(format!("cursor {c:?} is not one the fixture wrote"))
                 })?,
         };
+        self.client.before_sync()?;
         let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
         let corpus = self.corpus();
         let total = corpus.len();
-        let of = (total - from) as u64;
-        for (done, item) in (0u64..).zip(corpus.into_iter().skip(from)) {
+        let walk = self.sink_notes.walk(corpus, from);
+        let of = walk.len() as u64;
+        for (done, item) in (0u64..).zip(walk) {
+            if item.kind == "survey" && gone.contains(&item.entity.key.as_str()) {
+                continue;
+            }
+            if let Some(url) = &self.sync_fetch {
+                let trace = fetch::get(url, &fetch::Options::default());
+                if trace.error.is_some() {
+                    return Err(SourceError::Unreachable(trace.to_json().to_string()));
+                }
+            }
             sink.walked(done, Some(of), "items");
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            let key = family::passwords::key_beside(self, &item).map(|k| (item.entity.clone(), k));
             match sink.item(item).map_err(refused) {
                 Err(_) if swallow => {}
                 answer => answer?,
             }
+            // Beside its entry, never in its payload (#2669).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            if let Some((entity, key)) = key {
+                sink.otp_key(&entity, &key);
+            }
+        }
+        for key in gone {
+            if let Some(survey) = SURVEYS.iter().find(|(k, _, _)| *k == key) {
+                let mut tombstone = self.survey(*survey);
+                tombstone.deleted = true;
+                sink.item(tombstone).map_err(refused)?;
+            }
         }
         sink.walked(of, Some(of), "items");
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.sink_notes.tell(sink);
         Ok(total.to_string())
     }
 
@@ -707,6 +1517,14 @@ impl Adapter for Fixture {
     /// every other write is refused with a protocol error naming it, unless
     /// `"performs_undeclared"` makes it perform them all.
     fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.ask_who()?;
         let text = serde_json::to_string(&op).expect("a write op serializes");
         let refuse = || {
             SourceError::protocol(format!(
@@ -725,10 +1543,42 @@ impl Adapter for Fixture {
                         .iter()
                         .any(|(k, _, _)| Some(*k) == self.key(&entity)) =>
             {
+                #[cfg(not(any(
+                    feature = "v1_0",
+                    feature = "v1_3",
+                    feature = "v1_5",
+                    feature = "v1_6",
+                    feature = "v1_7"
+                )))]
+                if let (Some(url), Some(key)) = (&self.long_poll, self.key(&entity)) {
+                    return long_poll::book_a_repair(url, key);
+                }
                 Ok(WriteReceipt { remote_id: None })
             }
             #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
-            WriteOp::UpdatePage { .. } | WriteOp::CreatePage { .. } => self.send_page(&op),
+            WriteOp::UpdatePage { .. } | WriteOp::CreatePage { .. } => {
+                let receipt = self.send_page(&op)?;
+                #[cfg(not(any(
+                    feature = "v1_0",
+                    feature = "v1_3",
+                    feature = "v1_5",
+                    feature = "v1_6",
+                    feature = "v1_7"
+                )))]
+                if let WriteOp::UpdatePage {
+                    entity,
+                    base_version,
+                    body,
+                } = &op
+                {
+                    family::code_reads::walks::landed(self, entity, *base_version, body);
+                }
+                Ok(receipt)
+            }
+            // Declared only with an account (#2663).
+            WriteOp::Comment { .. } if self.comments() => Ok(WriteReceipt {
+                remote_id: Some("comment".into()),
+            }),
             #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
             WriteOp::Transition {
                 ref entity,
@@ -751,6 +1601,18 @@ impl Adapter for Fixture {
 
     /// A berth ticket's workflow (ADR-0054); every other entity has none.
     fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.kept_script
+            && let Some(script) = entity.strip_prefix("kept:")
+        {
+            return Ok(family::memory::script(&self.base_url, script));
+        }
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         if let Some(ticket) = self.key(entity).and_then(tickets::find) {
             return Ok(tickets::reach(ticket.2)
@@ -788,8 +1650,9 @@ impl Adapter for Fixture {
     /// A survey's block view, the custom role's whole surface (ADR-0029):
     /// the surveyor as a fact and the body as text, and [`BOOK_REPAIR`] as
     /// its one action (#1407). The run's is
-    /// [`builds::view`]. `None` for the pipeline, and for an entity that is
-    /// not the fixture's.
+    /// [`builds::view`], and the 1.8.0 build's code-host records' is
+    /// `code::view` (#2671). `None` for the pipeline, and for an entity that
+    /// is not the fixture's.
     fn view(
         &self,
         entity: &str,
@@ -803,9 +1666,46 @@ impl Adapter for Fixture {
                 });
         }
         let key = self.key(entity);
-        let Some((_, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(view) = key.and_then(|key| family::code_reads::mirror::read(self, key, section))
+        {
+            return view.map(Some);
+        }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(key) = key {
+            family::code_reads::diff_gets(self, key, section)?;
+            if let Some(view) = code::view(key, section) {
+                return view.map(Some).map_err(SourceError::protocol);
+            }
+        }
+        let Some((key, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
             return Ok(None);
         };
+        let _ = key;
+        #[allow(unused_mut)]
+        let mut body = (*body).to_owned();
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(notes) = &self.behind {
+            body = family::follow_up::survey_body(&self.base_url, key, notes)?;
+        }
         Ok(Some(decoded(serde_json::json!({
             "sections": [{
                 "id": "survey",
@@ -959,10 +1859,259 @@ impl Adapter for Fixture {
     // (#2443) A new page's body: the SDK's default, its plain HTML of the
     // text, which is the fixture's markup.
 
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refused_writes(
+        &self,
+        asks: &[knobas_adapter_sdk::spi::grants::WriteAsk],
+    ) -> Result<view::WithStanding<Vec<knobas_adapter_sdk::spi::grants::RefusedWrite>>, SourceError>
+    {
+        family::refusals::refused_writes(self, asks)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_secret(
+        &self,
+        ask: &knobas_adapter_sdk::spi::passwords::SecretAsk,
+    ) -> Result<knobas_adapter_sdk::spi::passwords::SecretAnswer, SourceError> {
+        family::passwords::read_secret(self, ask)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn passwords_write(
+        &self,
+        write: knobas_adapter_sdk::spi::passwords::Write,
+    ) -> Result<knobas_adapter_sdk::spi::passwords::Written, SourceError> {
+        family::passwords::passwords_write(self, write)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn file_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<view::WithStanding<Option<knobas_adapter_sdk::ByteAnswer>>, SourceError> {
+        family::byte_reads::file_bytes(self, entity, path, commit, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn artifact_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::artifact_bytes(self, entity, path, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn attachment_bytes(
+        &self,
+        entity: &str,
+        url: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::attachment_bytes(self, entity, url, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn download_attachment(
+        &self,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut knobas_adapter_sdk::DownloadSink,
+    ) -> Result<bool, SourceError> {
+        family::byte_reads::download_attachment(self, entity, url, name, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_tree(
+        &self,
+        repository: &str,
+        commit: &str,
+        held: &knobas_adapter_sdk::HeldTrees,
+        cap: u64,
+    ) -> Result<Option<knobas_adapter_sdk::spi::tree::TreeRead>, SourceError> {
+        family::code_reads::read_tree(self, repository, commit, held, cap)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_blob(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::read_blob(self, repository, commit, path, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_archive(
+        &self,
+        repository: &str,
+        commit: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::read_archive(self, repository, commit, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_adapter_sdk::spi::tree::TreeAsk> {
+        family::code_reads::tree_ask(self, entity, section, payload)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_adapter_sdk::spi::tree::StoredTree,
+    ) -> Option<view::SourceView> {
+        let _ = payload;
+        family::code_reads::tree_view(self, entity, section, tree)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = payload;
+        family::code_reads::view_at_tip(self, entity, section, tip)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refresh_under(
+        &self,
+        entity: &str,
+        cursor: Option<&str>,
+    ) -> Result<knobas_adapter_sdk::spi::UnderAnswer, SourceError> {
+        family::code_reads::walks::refresh_under(self, entity, cursor)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<view::WithStanding<Option<view::SourceView>>, SourceError> {
+        family::code_reads::view_with_standing(self, entity, section)
+    }
+
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
         use knobas_adapter_sdk::RefreshAnswer;
         self.healthy()?;
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.ask_who()?;
         let Some(key) = self.key(entity) else {
             return Err(SourceError::protocol(format!(
                 "{entity} is not an item of source {:?}",
@@ -972,11 +2121,79 @@ impl Adapter for Fixture {
         if key == builds::OLDER_RUN {
             return Ok(RefreshAnswer::Item(self.run(builds::OLDER_RUN, "41")));
         }
-        Ok(self
+        // A vault's kinds are not refreshed (`passwords::kind_infos`).
+        match self
             .corpus()
             .into_iter()
             .find(|item| item.entity.to_string() == entity)
-            .map_or(RefreshAnswer::Gone, RefreshAnswer::Item))
+        {
+            Some(item) if knobas_adapter_sdk::spi::passwords::is_password_kind(&item.kind) => {
+                Ok(RefreshAnswer::NotOffered)
+            }
+            // A page walked under its parent instead (#2681).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            Some(item) if family::code_reads::walks::walked(self, &item) => {
+                Ok(RefreshAnswer::NotOffered)
+            }
+            found => Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item)),
+        }
+    }
+
+    /// The notes a view left under `"behind"` (#2666).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn follow_up(&self, note: &str) -> Result<(), SourceError> {
+        if let Some(done) = family::code_reads::mirror::follow_up(self, note) {
+            return done;
+        }
+        family::follow_up::follow_up(&self.base_url, note)
+    }
+
+    /// The pull request's page from its record (#2677).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn mirror_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<view::SourceView> {
+        family::code_reads::mirror::mirror_view(self, entity, section, payload)
+    }
+
+    /// The repository's branches and commits from the records under it
+    /// (#2677).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn mirror_listing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        under: &[serde_json::Value],
+    ) -> Option<view::SourceView> {
+        family::code_reads::mirror::mirror_listing(self, entity, section, payload, under)
     }
 
     /// (#1208) A payload's `"survey_query"` string as one `label`

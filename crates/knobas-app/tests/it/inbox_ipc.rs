@@ -125,10 +125,17 @@ fn descriptor(id: &str, kind: &str, write_ops: &[String]) -> SourceDescriptor {
         source_actions: Vec::new(),
         clone_from: Vec::new(),
         url_forms: Vec::new(),
+        mirror_listings: Vec::new(),
         web_sign_in: None,
         web_links: None,
+        tree_shape: None,
+        tree_sections: None,
+        held_shape: None,
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: write_ops.to_vec(),
         entity_kinds: vec![KindInfo {
@@ -148,14 +155,26 @@ fn descriptor(id: &str, kind: &str, write_ops: &[String]) -> SourceDescriptor {
         // assignments -- which is what
         // `a_source_that_declares_no_paths_produces_no_assignments_and_no_review_requests`
         // asserts in `knobas-core/tests/it/inbox.rs`.
-        payload_paths: vec![knobas_source::KindPaths {
-            kind: "pr".to_owned(),
-            reviewers: vec![knobas_source::ListPath {
-                at: knobas_source::PayloadPath::of(["requested_reviewers"]),
-                entry: knobas_source::PayloadPath::of(["login"]),
-            }],
-            ..knobas_source::KindPaths::default()
-        }],
+        payload_paths: vec![
+            knobas_source::KindPaths {
+                kind: "pr".to_owned(),
+                reviewers: vec![knobas_source::ListPath {
+                    at: knobas_source::PayloadPath::of(["requested_reviewers"]),
+                    entry: knobas_source::PayloadPath::of(["login"]),
+                }],
+                ..knobas_source::KindPaths::default()
+            },
+            knobas_source::KindPaths {
+                // A page's mentions where Confluence keeps them (#2683): the
+                // accounts its body and comments name, beside the record.
+                kind: "page".to_owned(),
+                mentions: vec![knobas_source::ListPath {
+                    at: knobas_source::PayloadPath::of(["mentions"]),
+                    entry: knobas_source::PayloadPath::default(),
+                }],
+                ..knobas_source::KindPaths::default()
+            },
+        ],
     }
 }
 
@@ -537,13 +556,13 @@ async fn a_wiki_mention_offers_no_source_action_and_still_records_both_answers()
             "page",
             "98307",
             THEM,
-            // A transcription of what `knobas-source-confluence`'s storage
-            // renderer produces for `<ac:link><ri:user ri:userkey="…"/></ac:link>`
-            // in a comment -- this crate cannot witness that agreement, and
-            // `atlassian_live.rs` is where it is witnessed. What is asserted
-            // here is what the *inbox* does with such a body.
+            // What `knobas-source-confluence` writes for a comment holding
+            // `<ac:link><ri:user ri:userkey="…"/></ac:link>`: the account at
+            // the page's `mentions` (#2683) -- this crate cannot witness that
+            // agreement, and `atlassian_live.rs` is where it is witnessed.
+            // What is asserted here is what the *inbox* does with such a page.
             &format!("SEPA payout retry design\n\n@{ME} can you add the SLA?"),
-            serde_json::json!({ "space": { "key": "ENG" } }),
+            serde_json::json!({ "space": { "key": "ENG" }, "mentions": [ME] }),
         )
         .await;
     let key = format!("mention:{page}");

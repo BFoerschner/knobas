@@ -31,7 +31,7 @@ Amends [ADR-0031](0031-refresh-is-an-optional-read-of-one-item-serialized-behind
 
 ## Consequences
 
-- The `Source` trait (a frozen surface) gains `refresh_under` and `UnderAnswer`; the WIT world is untouched, so external adapters answer `NotOffered`.
+- The `Source` trait (a frozen surface) gains `refresh_under` and `UnderAnswer`; the WIT world is untouched, so external adapters answer `NotOffered`. *(Amended 2026-11-29, #2681, spec #2638: `knobas:adapter@1.8.0` carries it as `walks.refresh-under` in the code-reads family; a component that exports it is walked as a built-in is, under the run lock, and one that does not, or is built against 1.7.0 or earlier, answers `NotOffered` as before.)*
 - Contract battery clause 13 accepts either read per kind, and holds the walk to clause 2's rule: from the position a run just left on an unchanged source it emits nothing and moves nothing.
 - Gitea reads the repository by name (`GET /repos/{owner}/{repo}`), where a run fingerprints the listing's row; Gitea 1.27.3 answers both with the same record (measured on the live testenv, 2026-11-20), so the change gate sees no change.
 - A stored tree for a branch the walk moved is the next run's to store: until then *Files* reads the forge for that branch.

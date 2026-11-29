@@ -3388,9 +3388,11 @@ mod tests {
         // `has:`'s reader (#815), `knobas_core::ticket_signals!`: the kinds
         // it reads, the relation it walks, the reviewers field, the four
         // signals' kinds, words and tones, and the pull request's number.
+        // Its builds are the kinds a source frames a run
+        // (`knobas_core::run_kinds!`, #2706), read by the frame word.
         "ticket",
         "ctx",
-        "build",
+        "run",
         "pr",
         "blocks",
         "reviewers",

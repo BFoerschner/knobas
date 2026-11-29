@@ -82,9 +82,6 @@ pub const MATCHES_SHOWN: usize = 200;
 
 use crate::slug::is_slug;
 
-/// The entity kinds a `pipeline` member may not be (`knobas_core::link_set`).
-const NOT_PIPELINES: &[&str] = knobas_core::link_set::NOT_PIPELINE_KINDS;
-
 /// One fixed member: an entity of one of [`MEMBER_KINDS`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
@@ -329,14 +326,26 @@ fn refusal(draft: &LinkSetDraft) -> Option<String> {
     None
 }
 
-/// Whether an entity of `entity_kind` can be a member of kind `member_kind`.
-fn fits(member_kind: &str, entity_kind: &str) -> bool {
-    if member_kind == "pipeline" {
-        !NOT_PIPELINES.contains(&entity_kind)
-    } else {
-        member_kind == entity_kind
-    }
-}
+/// Each fixed member of a draft (`$1` the entity ids, `$2` the member kinds,
+/// in step) with its entity's kind, `null` where knobas has no entity of that
+/// id, and whether that entity can be a member of that kind:
+/// `knobas_core::link_set_member_fits!`, the rule the editor's and the job's
+/// pattern reads expand, so a `pipeline` is a kind its source frames one
+/// (#2707).
+const MEMBER_FITS: &str = concat!(
+    "with ",
+    knobas_core::link_set_pipeline_kinds!(),
+    "
+select m.id, x.kind, coalesce(",
+    knobas_core::link_set_member_fits!("m.member_kind", "x"),
+    ", false) as fits
+  from unnest($1::text[], $2::text[]) with ordinality as m(id, member_kind, n)
+  left join lateral (select e.kind, i.source_id
+                       from knobas.entity e
+                       left join sync.item i on i.entity_id = e.id
+                      where e.id = m.id) x on true
+ order by m.n"
+);
 
 /// What each id of `$2` draws as a member row (#1008), in that order; `$1`
 /// is the declarations. Every column of a mirrored item is a declared read
@@ -548,13 +557,16 @@ select h.id, e.title
 /// directly can be picked; an item with no chain offers its own project with
 /// an empty path.
 const PATTERN_PROJECTS: &str = concat!(
-    "with rows as (
+    "with ",
+    knobas_core::link_set_pipeline_kinds!(),
+    ",
+rows as (
     select p.source_id, p.key, p.name, p.at, p.path
       from sync.live_item i
       join sync.item_project p on p.entity_id = i.entity_id
       join knobas.source_config sc on sc.id = p.source_id and sc.kind = p.adapter_kind
      where ",
-    knobas_core::link_set_member_fits!("$1", "i.kind"),
+    knobas_core::link_set_member_fits!("$1", "i"),
     "
 ),
 offered as (
@@ -966,21 +978,23 @@ pub async fn save(
     if let Some(why) = refusal(&draft) {
         return Err(IpcError::invalid(why));
     }
+    crate::commands::search::declare(pool, registry).await?;
     let ids: Vec<&str> = draft.members.iter().map(|m| m.entity_id.as_str()).collect();
-    let known: Vec<(String, String)> =
-        sqlx::query_as("select id, kind from knobas.entity where id = any($1)")
-            .bind(&ids)
-            .fetch_all(pool)
-            .await?;
-    for member in &draft.members {
-        match known.iter().find(|(id, _)| *id == member.entity_id) {
+    let kinds: Vec<&str> = draft.members.iter().map(|m| m.kind.as_str()).collect();
+    let known: Vec<(String, Option<String>, bool)> = sqlx::query_as(MEMBER_FITS)
+        .bind(&ids)
+        .bind(&kinds)
+        .fetch_all(pool)
+        .await?;
+    for (member, (_, kind, fits)) in draft.members.iter().zip(&known) {
+        match kind {
             None => {
                 return Err(IpcError::invalid(format!(
                     "knobas has no item `{}`",
                     member.entity_id
                 )));
             }
-            Some((_, kind)) if !fits(&member.kind, kind) => {
+            Some(kind) if !fits => {
                 return Err(IpcError::invalid(format!(
                     "`{}` is a {kind}, not a {}",
                     member.entity_id, member.kind
@@ -1422,21 +1436,25 @@ const HINTS: &str = concat!(
     pattern_hit as (",
     knobas_core::link_set_pattern_hits!("pat"),
     "),
+    ",
+    knobas_core::link_set_pipeline_kinds!(),
+    ",
     offered as (
-        select e.set_id, e.value as epic, x.id as item, x.kind, x.title, u.ticket,
+        select e.set_id, e.value as epic, x.id as item, x.kind, si.source_id, x.title, u.ticket,
                case when x.kind in ('repo', 'page', 'asset', 'monitor') then x.kind
                     else 'pipeline' end as member_kind
           from under u
           join epics e on e.n = u.n
           join by_hand h on h.ticket = u.ticket
           join knobas.entity x on x.id = h.item and x.deleted_at is null
+          left join sync.item si on si.entity_id = x.id
     )
     select o.set_id, s.name as set_name, o.epic, o.member_kind, o.item, o.title,
            array_agg(distinct o.ticket) as tickets
       from offered o
       join knobas.link_set s on s.id = o.set_id
      where ",
-    knobas_core::link_set_member_fits!("o.member_kind", "o.kind"),
+    knobas_core::link_set_member_fits!("o.member_kind", "o"),
     "
        and not exists (select 1 from knobas.link_set_member m
                         where m.set_id = o.set_id and m.entity_id = o.item)
@@ -1586,14 +1604,5 @@ mod tests {
             let said = refusal(&refused).unwrap_or_default();
             assert!(said.contains(why), "{said:?} should say {why:?}");
         }
-    }
-
-    #[test]
-    fn a_member_fits_its_kind() {
-        assert!(fits("repo", "repo"));
-        assert!(!fits("repo", "page"));
-        assert!(fits("pipeline", "build_config"));
-        assert!(!fits("pipeline", "build"));
-        assert!(!fits("pipeline", "ticket"));
     }
 }

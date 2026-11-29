@@ -1988,7 +1988,10 @@ pub enum DocWrite {
 
 /// Which Docs writes an adapter kind takes: `comment` where it declares it,
 /// `update_page` and `create_page` where it declares them **and** writes its
-/// own markup (`has_markup`, the registry's `doc_writes`).
+/// own markup (`has_markup`, the registry's `doc_writes`). A write the
+/// template does not declare but gives a reason for (#2663) is drawn too:
+/// an instance may offer it (an account set), and where it does not, the
+/// refused-writes read draws it disabled with that reason.
 #[must_use]
 pub fn docs_writes(
     templates: &[knobas_source::SourceDescriptor],
@@ -2000,7 +2003,10 @@ pub fn docs_writes(
     };
     DOC_WRITES
         .into_iter()
-        .filter(|op| template.write_ops.iter().any(|w| w == op))
+        .filter(|op| {
+            template.write_ops.iter().any(|w| w == op)
+                || template.undeclared_reasons.contains_key(*op)
+        })
         .filter(|op| *op == "comment" || has_markup)
         .map(str::to_owned)
         .collect()

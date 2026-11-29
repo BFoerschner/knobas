@@ -22,7 +22,8 @@ async fn pool() -> PgPool {
     knobas_db::migrate::run(&pool).await.unwrap();
     sqlx::query(
         "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, config)
-         values ('jira', 'jira', 'Jira', 'http://x', 'Pat', '{\"username\": \"mara\"}')
+         values ('jira', 'jira', 'Jira', 'http://x', 'Pat', '{\"username\": \"mara\"}'),
+                ('tc', 'teamcity', 'TeamCity', 'http://x', 'Pat', '{}')
          on conflict (id) do update set kind = excluded.kind, config = excluded.config,
                                         enabled = true",
     )
@@ -102,6 +103,28 @@ async fn thing(pool: &PgPool, kind: &str, name: &str) -> String {
         .execute(pool)
         .await
         .unwrap();
+    id
+}
+
+/// A TeamCity configuration as the adapter mirrors one: a `pipeline` member
+/// is a kind its source frames `pipeline` (#2707), TeamCity's `build_config`.
+async fn pipeline(pool: &PgPool, name: &str) -> String {
+    let id = format!("tc:{name}-{}", uuid::Uuid::new_v4().simple());
+    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'build_config', $2)")
+        .bind(&id)
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
+         values ($1, 'tc', 'build_config', $2, '', jsonb_build_object('id', $2::text))",
+    )
+    .bind(&id)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
     id
 }
 
@@ -967,8 +990,10 @@ async fn a_sub_task_reads_its_parents_own_links_behind_the_switch() {
 /// an epic that a set's epic rule names, and that the set does not hold yet,
 /// is offered to that set with the tickets, in key order. An item on one
 /// ticket only, one already a member, one a pattern of the set matches, one
-/// linked by a suggestion and not by hand, and one on tickets under another
-/// epic are not offered.
+/// linked by a suggestion and not by hand, one on tickets under another
+/// epic, and one whose kind its source does not frame `pipeline` (#2707: a
+/// kind of that name from a source that does not declare it one) are not
+/// offered.
 #[tokio::test]
 async fn an_item_linked_by_hand_under_one_epic_is_offered_to_its_set() {
     let pool = pool().await;
@@ -981,12 +1006,13 @@ async fn an_item_linked_by_hand_under_one_epic_is_offered_to_its_set() {
     let elsewhere = issue(&pool, &p, 6, Some(&other_epic), None).await;
     let elsewhere_too = issue(&pool, &p, 7, Some(&other_epic), None).await;
 
-    let build = thing(&pool, "build_config", "Dashboard_Build").await;
+    let build = pipeline(&pool, "Dashboard_Build").await;
     let once = thing(&pool, "page", "Only once").await;
     let held = thing(&pool, "repo", "payout-service").await;
     let guessed = thing(&pool, "page", "Guessed").await;
     let runbook = thing(&pool, "page", "Runbook payouts").await;
     let outside = thing(&pool, "repo", "other-service").await;
+    let unframed = thing(&pool, "build_config", "Not_framed").await;
     sqlx::query(
         "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
          values ($1, 'gitea', 'page', 'Runbook payouts', '', '{}'::jsonb)",
@@ -1003,6 +1029,7 @@ async fn an_item_linked_by_hand_under_one_epic_is_offered_to_its_set() {
     for ticket in [&first, &second] {
         link(&pool, ticket, &held).await;
         link(&pool, ticket, &runbook).await;
+        link(&pool, ticket, &unframed).await;
     }
     for ticket in [&elsewhere, &elsewhere_too] {
         link(&pool, ticket, &outside).await;

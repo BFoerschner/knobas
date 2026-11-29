@@ -102,6 +102,10 @@ fn declarations() -> knobas_core::payload::Declarations {
         .with("teamcity", vec![teamcity_build()])
         .with("teamcity2", vec![teamcity_build()])
         .with("forge", forge_kinds())
+        .with("quay", vec![quay_run()])
+        .with("loose", vec![loose_build()])
+        .with("harbour", vec![harbour_ticket()])
+        .with("shipyard", vec![shipyard_build()])
         .with(
             "jira",
             vec![KindPaths {
@@ -111,9 +115,69 @@ fn declarations() -> knobas_core::payload::Declarations {
                     PayloadPath::of(["fields", "assignee", "key"]),
                 ],
                 created: vec![PayloadPath::of(["fields", "created"])],
+                // The thread the mention rule reads each entry's mentions
+                // and date in (#2682, #2683), and the accounts the record
+                // mentions outside it, where the Jira adapter writes them.
+                comments: vec![knobas_core::payload::CommentPath {
+                    at: PayloadPath::of(["fields", "comment", "comments"]),
+                    body: vec![PayloadPath::of(["body"])],
+                    created: vec![PayloadPath::of(["created"])],
+                    mentions: vec![ListPath {
+                        at: PayloadPath::of(["mentions"]),
+                        entry: PayloadPath::default(),
+                    }],
+                    ..knobas_core::payload::CommentPath::default()
+                }],
+                mentions: vec![ListPath {
+                    at: PayloadPath::of(["mentions"]),
+                    entry: PayloadPath::default(),
+                }],
                 ..KindPaths::default()
             }],
         )
+        .with("confluence", vec![confluence_page()])
+}
+
+/// A wiki page that declares the accounts it mentions, its body's and its
+/// comments' together, and no `created` (#2683): Confluence's declaration.
+fn confluence_page() -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{KindPaths, ListPath, PayloadPath};
+    KindPaths {
+        kind: "page".to_owned(),
+        mentions: vec![ListPath {
+            at: PayloadPath::of(["mentions"]),
+            entry: PayloadPath::default(),
+        }],
+        ..KindPaths::default()
+    }
+}
+
+/// The accounts a text names with `@` or between `[~` and `]`: what the
+/// Gitea and Jira adapters write beside a text they map (#2683), for a
+/// fixture written in their spellings. Not the rule's: the rule reads only
+/// what a record declares.
+fn names_marked_in(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['@', '[']) {
+        let after = &rest[at..];
+        let (name, used) = if let Some(inner) = after.strip_prefix("[~") {
+            let end = inner.find(']').unwrap_or(inner.len());
+            (&inner[..end], 2 + end)
+        } else if let Some(inner) = after.strip_prefix('@') {
+            let end = inner
+                .find(|c: char| c.is_whitespace() || ",;?!)".contains(c))
+                .unwrap_or(inner.len());
+            (&inner[..end], 1 + end)
+        } else {
+            ("", 1)
+        };
+        if !name.is_empty() {
+            names.push(name.to_owned());
+        }
+        rest = &after[used.max(1)..];
+    }
+    names
 }
 
 /// Gitea's pull request state, as its descriptor declares it: the merged
@@ -141,12 +205,16 @@ fn gitea_pr_state() -> Vec<knobas_core::payload::StatePath> {
 }
 
 /// A TeamCity build's state and pipeline, as its descriptor declares them,
-/// with `buildType.id` as a second pipeline candidate.
+/// with `buildType.id` as a second pipeline candidate, framed a run as the
+/// descriptor frames it: the frame, not the kind's name, is what makes the
+/// failed-build rule read it (#2706), and what makes the database keep each
+/// build's pipeline (`sync.item_pipeline`, migration `0062`).
 fn teamcity_build() -> knobas_core::payload::KindPaths {
-    use knobas_core::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+    use knobas_core::payload::{Frame, KindPaths, PayloadPath, StatePath, StateValue};
     use knobas_core::tone::Tone;
     KindPaths {
         kind: "build".to_owned(),
+        frame: Some(Frame::Run),
         state: vec![
             StatePath {
                 at: PayloadPath::of(["state"]),
@@ -179,6 +247,53 @@ fn teamcity_build() -> knobas_core::payload::KindPaths {
         // (ADR-0063).
         started: vec![PayloadPath::of(["startDate"])],
         finished: vec![PayloadPath::of(["finishDate"])],
+        // The one line on how it ended, which the Inbox draws (#2686).
+        status_text: vec![PayloadPath::of(["statusText"])],
+        ..KindPaths::default()
+    }
+}
+
+/// A CI server that keeps a build's facts under its own names (#2686):
+/// `verdict.tone`, `job`, and the status text at `verdict.note`. No key of
+/// it is TeamCity's.
+fn shipyard_build() -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+    use knobas_core::tone::Tone;
+    KindPaths {
+        kind: "build".to_owned(),
+        frame: Some(knobas_core::payload::Frame::Run),
+        state: vec![StatePath {
+            at: PayloadPath::of(["verdict", "tone"]),
+            open: false,
+            text_at: None,
+            values: vec![
+                StateValue::of("sunk", Tone::Err),
+                StateValue::of("afloat", Tone::Ok),
+            ],
+        }],
+        pipeline: vec![PayloadPath::of(["job"])],
+        status_text: vec![PayloadPath::of(["verdict", "note"])],
+        ..KindPaths::default()
+    }
+}
+
+/// A ticket system that keeps its thread under its own names (#2682):
+/// `remarks[]`, each with `says`, `stamped` and the accounts it `pinged`.
+/// No key of it is Jira's.
+fn harbour_ticket() -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{CommentPath, KindPaths, ListPath, PayloadPath};
+    KindPaths {
+        kind: "ticket".to_owned(),
+        comments: vec![CommentPath {
+            at: PayloadPath::of(["remarks"]),
+            body: vec![PayloadPath::of(["says"])],
+            created: vec![PayloadPath::of(["stamped"])],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["pinged"]),
+                entry: PayloadPath::of(["handle"]),
+            }],
+            ..CommentPath::default()
+        }],
         ..KindPaths::default()
     }
 }
@@ -221,9 +336,51 @@ fn forge_kinds() -> Vec<knobas_core::payload::KindPaths> {
                 ],
             }],
             pipeline: vec![PayloadPath::of(["job"])],
+            frame: Some(knobas_core::payload::Frame::Run),
             ..KindPaths::default()
         },
     ]
+}
+
+/// A CI server that calls its runs `run`, as the fixture adapter does
+/// (#2706): its outcome at `outcome`, its job at `job` and its status text
+/// at `note`. What makes the
+/// kind a run is its frame, as the CI role finds a source's runs
+/// (`knobas_source::role`), never the name TeamCity gives its own.
+fn quay_run() -> knobas_core::payload::KindPaths {
+    knobas_core::payload::KindPaths {
+        kind: "run".to_owned(),
+        frame: Some(knobas_core::payload::Frame::Run),
+        status_text: vec![knobas_core::payload::PayloadPath::of(["note"])],
+        ..outcome_kind("run")
+    }
+}
+
+/// A kind named `build` that frames no run: whatever it is called, it is not
+/// a run, and nothing that reads runs reads it.
+fn loose_build() -> knobas_core::payload::KindPaths {
+    outcome_kind("build")
+}
+
+/// A kind whose outcome is at `outcome` (`failed` red, `passed` green) and
+/// whose job is at `job`, framed as nothing.
+fn outcome_kind(kind: &str) -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+    use knobas_core::tone::Tone;
+    KindPaths {
+        kind: kind.to_owned(),
+        state: vec![StatePath {
+            at: PayloadPath::of(["outcome"]),
+            open: false,
+            text_at: None,
+            values: vec![
+                StateValue::of("failed", Tone::Err),
+                StateValue::of("passed", Tone::Ok),
+            ],
+        }],
+        pipeline: vec![PayloadPath::of(["job"])],
+        ..KindPaths::default()
+    }
 }
 
 /// `sync.live_item`, which is the join of the two.
@@ -308,7 +465,9 @@ async fn build(
     .await
 }
 
-/// A Jira-shaped ticket.
+/// A Jira-shaped ticket, with the accounts its body names at somebody
+/// declared beside it at `mentions`, where the Jira adapter writes them
+/// ([`names_marked_in`]).
 async fn ticket(
     pool: &PgPool,
     key: &str,
@@ -325,10 +484,10 @@ async fn ticket(
             key,
             author: reporter,
             body,
-            payload: match assignee {
-                Some(name) => serde_json::json!({ "fields": { "assignee": { "name": name } } }),
-                None => serde_json::json!({ "fields": { "assignee": serde_json::Value::Null } }),
-            },
+            payload: serde_json::json!({
+                "fields": { "assignee": assignee.map(|name| serde_json::json!({ "name": name })) },
+                "mentions": names_marked_in(body),
+            }),
             updated,
         },
     )
@@ -543,58 +702,51 @@ async fn a_review_request_on_a_closed_pull_request_has_left_the_stream() {
 }
 
 /// Story 3, and the rule with the sharpest negative control: *what counts as a
-/// mention*.
+/// mention* (#2683).
 ///
-/// A mention is the account name behind `@` or `[~`. The bare name in prose is
-/// not one -- a ticket that merely says who wrote a library is not a question
-/// addressed to them -- and neither is a longer name this one is a prefix of,
-/// which is the failure that would put somebody else's mentions in my inbox.
+/// A mention is an account the record **declares** it mentions. A name in
+/// the text is not one, whatever it is spelled with: knobas reads no name
+/// out of a body, so a ticket whose text says `@mara.lindqvist` and whose
+/// adapter declared nobody is no mention. Somebody else's declared mention
+/// is not mine.
 #[tokio::test]
-async fn a_mention_is_the_marked_name_and_not_every_appearance_of_it() {
+async fn a_mention_is_an_account_the_record_declares_and_not_a_name_in_its_text() {
     let pool = &scratch().await;
-    let at = ticket(
+    let declared = |key: &'static str, body: &'static str, mentions: serde_json::Value| Mirrored {
+        source: "jira",
+        kind: "ticket",
+        key,
+        author: Some(THEM),
+        body,
+        payload: serde_json::json!({ "fields": {}, "mentions": mentions }),
+        updated: days_ago(1),
+    };
+    // A spelling neither Gitea's nor Jira's: the adapter said who it is.
+    let mine = item(
         pool,
-        "PAY-1",
-        Some(THEM),
-        None,
-        "@mara.lindqvist ping?",
-        days_ago(1),
+        declared("PAY-1", "hey harbour master", serde_json::json!([ME])),
     )
     .await;
-    let jira = ticket(
+    let text = item(
         pool,
-        "PAY-2",
-        Some(THEM),
-        None,
-        "asked [~mara.lindqvist] to look",
-        days_ago(1),
+        declared(
+            "PAY-2",
+            "@mara.lindqvist ping? asked [~mara.lindqvist] too",
+            serde_json::json!([]),
+        ),
     )
     .await;
-    let prose = ticket(
+    let other = item(
         pool,
-        "PAY-3",
-        Some(THEM),
-        None,
-        "mara.lindqvist wrote the retry code",
-        days_ago(1),
-    )
-    .await;
-    let other = ticket(
-        pool,
-        "PAY-4",
-        Some(ME),
-        None,
-        "@jonas.becker ping?",
-        days_ago(1),
+        declared("PAY-3", "@mara.lindqvist", serde_json::json!([THEM])),
     )
     .await;
 
     let keys = keys(&stream(pool).await);
-    assert!(keys.contains(&format!("mention:{at}")), "{keys:?}");
-    assert!(keys.contains(&format!("mention:{jira}")), "{keys:?}");
+    assert!(keys.contains(&format!("mention:{mine}")), "{keys:?}");
     assert!(
-        !keys.contains(&format!("mention:{prose}")),
-        "being named in prose is not being asked a question: {keys:?}"
+        !keys.contains(&format!("mention:{text}")),
+        "a name in the text the adapter did not declare is no mention: {keys:?}"
     );
     assert!(
         !keys.contains(&format!("mention:{other}")),
@@ -602,78 +754,43 @@ async fn a_mention_is_the_marked_name_and_not_every_appearance_of_it() {
     );
 }
 
-/// **A Confluence page is a mention on the same rule** (#287) -- the seam
-/// between the adapter's rendering and this rule, asserted from this side.
-///
-/// A Confluence mention is not text at all: the storage format holds
-/// `<ac:link><ri:user ri:userkey="…"/></ac:link>`, a *key*, and a body_text
-/// built by stripping tags carries no trace of it. `knobas-source-confluence`
-/// resolves that key against the account the credential is and renders it back
-/// to `@name`, and the body below is a **transcription** of what its
-/// `storage::to_text` produces.
-///
-/// A transcription is not a witness, and this test does not pretend to be one:
-/// nothing here reads the adapter, so a renderer that changed its spelling
-/// would leave this green. What it pins is this rule's **end** of the
-/// agreement -- that a `page` from a Confluence carrying that spelling is a
-/// mention, and that the spelling is what does it. The witness that the two
-/// halves meet is `knobas-app/tests/atlassian_live.rs`'s
-/// `a_comment_that_mentions_me_becomes_an_inbox_mention`, against the real
-/// server (ADR-0013).
-///
-/// The kind is `page` and the source is a Confluence, both of which the rule
-/// already admitted; nothing in `knobas-core` changed for this ticket, which
-/// is the point.
+/// **A Confluence page is a mention on the same rule** (#287, #2683): the
+/// page declares the accounts its body and its comments mention, and
+/// declares no `created`, so the mention is dated by the page's own date,
+/// which follows its discussion (`knobas-source-confluence`'s
+/// `newest_change`). A page whose body names me in text but declares
+/// nobody is no mention.
 #[tokio::test]
-async fn a_confluence_page_whose_comment_names_me_is_a_mention_on_the_same_rule() {
+async fn a_confluence_page_that_declares_me_is_a_mention_dated_by_the_page() {
     let pool = &scratch().await;
-    let mentioning = item(
-        pool,
-        Mirrored {
-            source: "confluence",
-            kind: "page",
-            key: "98307",
-            author: Some(THEM),
-            // What `storage::to_text` renders a key-shaped user link as.
-            body: "SEPA payout retry design
+    let page = |key: &'static str, mentions: serde_json::Value| Mirrored {
+        source: "confluence",
+        kind: "page",
+        key,
+        author: Some(THEM),
+        body: "SEPA payout retry design\n\n@mara.lindqvist can you add the SLA?",
+        payload: serde_json::json!({ "space": { "key": "ENG" }, "mentions": mentions }),
+        updated: days_ago(2),
+    };
+    let mentioning = item(pool, page("98307", serde_json::json!([ME]))).await;
+    let undeclared = item(pool, page("98311", serde_json::json!([]))).await;
 
-Backoff policy
-
-@mara.lindqvist can you add the SLA?",
-            payload: serde_json::json!({ "space": { "key": "ENG" } }),
-            updated: days_ago(1),
-        },
-    )
-    .await;
-    // The same page with the link left as markup: what the mirror held before
-    // the adapter learned to resolve a key, and what the rule cannot see. This
-    // is the negative control that says the *rendering* is load-bearing.
-    let unrendered = item(
-        pool,
-        Mirrored {
-            source: "confluence",
-            kind: "page",
-            key: "98311",
-            author: Some(THEM),
-            body: "Ledger reconciliation runbook
-
-can you add the SLA?",
-            payload: serde_json::json!({ "space": { "key": "ENG" } }),
-            updated: days_ago(1),
-        },
-    )
-    .await;
-
-    let keys = keys(&stream(pool).await);
-    assert!(keys.contains(&format!("mention:{mentioning}")), "{keys:?}");
+    let items = stream(pool).await;
+    let keys = keys(&items);
+    let found = items
+        .iter()
+        .find(|i| i.key == format!("mention:{mentioning}"))
+        .unwrap_or_else(|| panic!("the page that declares me: {keys:?}"));
+    assert_eq!(found.occurred_at, days_ago(2), "dated by the page");
     assert!(
-        !keys.contains(&format!("mention:{unrendered}")),
-        "a body with the mention markup stripped out names nobody: {keys:?}"
+        !keys.contains(&format!("mention:{undeclared}")),
+        "a page that declares nobody names nobody: {keys:?}"
     );
 }
 
 /// The prefix case, on its own because it is the one a reader will doubt: an
-/// account called `mara` must not collect every `@mara.lindqvist`.
+/// account called `mara` is not mentioned by a declared `mara.lindqvist`.
+/// The account is compared whole.
 #[tokio::test]
 async fn a_mention_of_a_longer_name_is_not_a_mention_of_its_prefix() {
     let pool = &scratch().await;
@@ -701,16 +818,13 @@ async fn a_mention_of_a_longer_name_is_not_a_mention_of_its_prefix() {
     assert!(keys.contains(&format!("mention:{exact}")), "{keys:?}");
     assert!(
         !keys.contains(&format!("mention:{longer}")),
-        "@mara.lindqvist is not a mention of mara: {keys:?}"
+        "mara.lindqvist is not a mention of mara: {keys:?}"
     );
 }
 
-/// **A name is matched as the characters it is** (#1170). The rule looks for
-/// every name at once in one expression built from all of them, and a name
-/// can carry the expression's own syntax: unescaped, a domain-style account
-/// `corp\mara_l` reads `\m` as a word boundary and misses its own mention.
-/// Two names, so the alternation has two branches; the negative control is
-/// another character where the `_` is, which is somebody else.
+/// **A name is matched as the characters it is** (#1170): a domain-style
+/// account `corp\mara_l` is mentioned by itself, and an underscore in it is
+/// no wildcard for somebody else's.
 #[tokio::test]
 async fn a_name_with_pattern_characters_is_matched_literally() {
     let pool = &scratch().await;
@@ -747,40 +861,6 @@ async fn a_name_with_pattern_characters_is_matched_literally() {
     assert!(
         !keys.contains(&format!("mention:{theirs}")),
         "an underscore in a name is not a wildcard: {keys:?}"
-    );
-}
-
-/// The names are joined on `chr(1)` to be looked for at once (#1170), so a
-/// name holding that character is looked for as its two halves. What decides
-/// is still the whole name: a mention of one half is nobody's.
-#[tokio::test]
-async fn a_name_holding_the_joining_character_is_still_one_name() {
-    let pool = &scratch().await;
-    let half = ticket(pool, "PAY-1", Some(THEM), None, "@ab ping?", days_ago(1)).await;
-    let whole = ticket(
-        pool,
-        "PAY-2",
-        Some(THEM),
-        None,
-        "@ab\u{1}cd ping?",
-        days_ago(1),
-    )
-    .await;
-
-    let items = inbox::items(
-        pool,
-        &["ab\u{1}cd".to_owned()],
-        now(),
-        Shelf::Stream,
-        &declarations(),
-    )
-    .await
-    .unwrap();
-    let keys = keys(&items);
-    assert!(keys.contains(&format!("mention:{whole}")), "{keys:?}");
-    assert!(
-        !keys.contains(&format!("mention:{half}")),
-        "half a name is not the name: {keys:?}"
     );
 }
 
@@ -830,10 +910,10 @@ async fn a_failed_build_i_triggered_is_mine_and_a_green_one_is_nobodys() {
     );
 }
 
-/// `statusText` is the one literal read in the failed-build rule (#2364,
-/// ADR-0007): no role names it, so its miss direction is pinned here. A red
-/// build that carries none still raises the item and says only that it failed,
-/// never a borrowed or blank tail.
+/// The status text is declared (#2686, TeamCity's `statusText`), and no role
+/// requires it, so its miss direction is pinned here. A red build that
+/// carries none still raises the item and says only that it failed, never a
+/// borrowed or blank tail.
 #[tokio::test]
 async fn a_failed_build_with_no_status_text_says_only_that_it_failed() {
     let pool = &scratch().await;
@@ -882,6 +962,65 @@ async fn a_failed_build_with_no_status_text_says_only_that_it_failed() {
     let (reason, title, detail) = said(&silent);
     assert_eq!(reason, format!("{title} failed"));
     assert_eq!(detail, None, "no status text is no second reading");
+}
+
+/// The status text is read where the build's kind declares it (#2686): a
+/// build whose record shares no key name with TeamCity's draws its own
+/// declared line, and a TeamCity-shaped record under that source draws none,
+/// since nothing reads `statusText` by name any more.
+#[tokio::test]
+async fn a_failed_build_s_status_text_is_read_where_its_kind_declares_it() {
+    let pool = &scratch().await;
+    let mirrored = |key: &'static str, payload: serde_json::Value| Mirrored {
+        source: "shipyard",
+        kind: "build",
+        key,
+        author: Some(ME),
+        body: "",
+        payload,
+        updated: days_ago(1),
+    };
+    let own = item(
+        pool,
+        mirrored(
+            "hull:7",
+            serde_json::json!({
+                "verdict": { "tone": "sunk", "note": "Ballast check failed: 2 of 9" },
+                "job": "Hull_Checks",
+            }),
+        ),
+    )
+    .await;
+    let teamcity_shaped = item(
+        pool,
+        mirrored(
+            "hull:8",
+            serde_json::json!({
+                "verdict": { "tone": "sunk" },
+                "job": "Keel_Checks",
+                "statusText": "3 tests failed",
+            }),
+        ),
+    )
+    .await;
+
+    let items = stream(pool).await;
+    let detail = |id: &str| {
+        items
+            .iter()
+            .find(|i| i.key == format!("failed_build:{id}"))
+            .map(|i| i.detail.clone())
+            .expect("the build is on the stream")
+    };
+    assert_eq!(
+        detail(&own).as_deref(),
+        Some("Ballast check failed: 2 of 9")
+    );
+    assert_eq!(
+        detail(&teamcity_shaped),
+        None,
+        "TeamCity's key is not this source's status text"
+    );
 }
 
 /// Story 4, second arm: a build CI triggered on my pull request finds me
@@ -1016,6 +1155,77 @@ async fn a_failed_build_leaves_when_the_same_configuration_goes_green_again() {
     assert!(
         keys.contains(&format!("failed_build:{inflight}")),
         "a re-run that is still running has not resolved its red build: {keys:?}"
+    );
+}
+
+/// A failed run is found by its kind's frame, as the CI role finds a source's
+/// runs (#2706), not by the kind name `build`: `quay` calls its runs `run`
+/// and they raise the item, resolved by a newer green of the same job as
+/// TeamCity's are, on the planned rule and on the walk it replaced, with the
+/// rows stored and without, and saying the status text the run kind declares. `loose` calls a kind `build` that frames no run,
+/// and its red is nobody's demand.
+#[tokio::test]
+async fn a_failed_run_is_found_by_its_frame_whatever_its_kind_is_called() {
+    let pool = &scratch().await;
+    source(pool, "quay", None, true).await;
+    source(pool, "loose", None, true).await;
+    // Stored as bring-up stores them, so the runs are written with their rows.
+    declare(pool, "quay", &[quay_run()]).await;
+    declare(pool, "loose", &[loose_build()]).await;
+    let run = |source, kind, key, outcome, job, days| Mirrored {
+        source,
+        kind,
+        key,
+        author: Some(ME),
+        body: "",
+        payload: serde_json::json!({ "outcome": outcome, "job": job, "note": "brake test failed" }),
+        updated: days_ago(days),
+    };
+    let red = item(pool, run("quay", "run", "run:7", "failed", "Crane", 2)).await;
+    let fixed = item(pool, run("quay", "run", "run:8", "failed", "Hoist", 3)).await;
+    item(pool, run("quay", "run", "run:9", "passed", "Hoist", 1)).await;
+    let unframed = item(pool, run("loose", "build", "build:7", "failed", "Crane", 2)).await;
+    let stored: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_pipeline where source_id = 'quay'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 3, "the database keeps each run's job");
+
+    let items = stream(pool).await;
+    let on_stream = keys(&items);
+    assert!(
+        on_stream.contains(&format!("failed_build:{red}")),
+        "a red run is a failed build whatever its kind is called: {on_stream:?}"
+    );
+    let detail = items
+        .iter()
+        .find(|i| i.key == format!("failed_build:{red}"))
+        .and_then(|i| i.detail.clone());
+    assert_eq!(
+        detail.as_deref(),
+        Some("brake test failed"),
+        "the status text its run kind declares"
+    );
+    assert!(
+        !on_stream.contains(&format!("failed_build:{fixed}")),
+        "a newer green of its job resolves it: {on_stream:?}"
+    );
+    assert!(
+        !on_stream.contains(&format!("failed_build:{unframed}")),
+        "a kind called build that frames no run is no run: {on_stream:?}"
+    );
+    assert_eq!(
+        failed_builds(pool, &me(), &declarations(), "rows stored").await,
+        std::slice::from_ref(&red)
+    );
+    sqlx::query("delete from sync.parent_declaration")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        failed_builds(pool, &me(), &declarations(), "nothing stored").await,
+        [red]
     );
 }
 
@@ -1697,7 +1907,9 @@ fn jira_time(at: DateTime<Utc>) -> String {
 
 /// A Jira ticket with a description, a creation date and dated comments, as
 /// Jira Data Center's search answers it: `body_text` is title, description and
-/// comment bodies joined, the way `knobas-source-jira`'s `map` builds it.
+/// comment bodies joined, the way `knobas-source-jira`'s `map` builds it, and
+/// each comment's and the description's `[~name]` accounts declared beside
+/// them at `mentions`, as that `map` writes them (#2683).
 async fn discussed_ticket(
     pool: &PgPool,
     key: &str,
@@ -1718,6 +1930,7 @@ async fn discussed_ticket(
                 "author": { "name": THEM },
                 "body": text,
                 "created": jira_time(*at),
+                "mentions": names_marked_in(text),
             })
         })
         .collect();
@@ -1736,6 +1949,7 @@ async fn discussed_ticket(
                     "created": jira_time(created),
                     "comment": { "comments": comments, "total": comments.len() },
                 },
+                "mentions": names_marked_in(description),
             }),
             updated,
         },
@@ -1801,6 +2015,71 @@ async fn an_old_mention_on_a_ticket_that_moved_today_is_not_a_new_mention() {
     );
 }
 
+/// **A mention is read and dated in the thread its kind declares, whatever
+/// its keys are called** (#2682, #2683, spec #2638's two payload shapes).
+/// The harbour ticket's remark mentions me in neither `@` nor `[~`
+/// spelling: it says who it `pinged`. Each ticket also
+/// carries the other shape's thread, dated differently and naming me too, so
+/// only the declared path can explain which date comes back: the Jira ticket
+/// is dated by `fields.comment.comments`, the harbour ticket by `remarks`.
+#[tokio::test]
+async fn a_mention_is_dated_by_the_thread_its_kind_declares_whatever_its_keys_are_called() {
+    let pool = &scratch().await;
+    let jira_thread = |at: DateTime<Utc>| serde_json::json!({ "comments": [{ "body": "[~mara.lindqvist] look", "created": jira_time(at), "mentions": [ME] }] });
+    let remarks = |at: DateTime<Utc>| serde_json::json!([{ "says": "hey harbour master", "stamped": jira_time(at), "pinged": [{ "handle": ME }] }]);
+    let jira = item(
+        pool,
+        Mirrored {
+            source: "jira",
+            kind: "ticket",
+            key: "PAY-1",
+            author: Some(THEM),
+            body: "PAY-1\n\n[~mara.lindqvist] look",
+            payload: serde_json::json!({
+                "fields": { "created": jira_time(days_ago(60)), "comment": jira_thread(days_ago(4)) },
+                "remarks": remarks(days_ago(2)),
+            }),
+            updated: days_ago(0),
+        },
+    )
+    .await;
+    let harbour = item(
+        pool,
+        Mirrored {
+            source: "harbour",
+            kind: "ticket",
+            key: "BERTH-1",
+            author: Some(THEM),
+            body: "BERTH-1\n\n[~mara.lindqvist] look",
+            payload: serde_json::json!({
+                "fields": { "comment": jira_thread(days_ago(2)) },
+                "remarks": remarks(days_ago(3)),
+            }),
+            updated: days_ago(0),
+        },
+    )
+    .await;
+
+    let items = stream(pool).await;
+    let dated = |id: &str| {
+        items
+            .iter()
+            .find(|i| i.key == format!("mention:{id}"))
+            .unwrap_or_else(|| panic!("{id}'s mention is on the stream: {:?}", keys(&items)))
+            .occurred_at
+    };
+    assert_eq!(
+        dated(&jira),
+        days_ago(4),
+        "Jira's ticket by its declared thread"
+    );
+    assert_eq!(
+        dated(&harbour),
+        days_ago(3),
+        "the harbour ticket by `remarks`"
+    );
+}
+
 /// *Done* holds until somebody names me again. A worklog, a transition or a
 /// comment that does not mention me moves the ticket and leaves the item
 /// handled; a new comment that does mention me brings it back.
@@ -1827,9 +2106,9 @@ async fn a_handled_mention_returns_for_a_new_mention_and_not_for_a_moved_ticket(
 
     let comments = serde_json::json!([
         { "author": { "name": THEM }, "body": "[~mara.lindqvist] can you look?",
-          "created": jira_time(days_ago(2)) },
+          "created": jira_time(days_ago(2)), "mentions": [ME] },
         { "author": { "name": THEM }, "body": "ping [~mara.lindqvist]",
-          "created": jira_time(now() + Duration::hours(3)) },
+          "created": jira_time(now() + Duration::hours(3)), "mentions": [ME] },
     ]);
     sqlx::query(
         "update sync.item
@@ -1891,18 +2170,14 @@ async fn a_mention_in_the_description_is_dated_by_the_ticket_and_not_by_its_last
     );
 }
 
-/// **A mention is looked for in the items that moved inside the window** (the
-/// query audit of 2026-11-12). The rule reads the prose items whose own date
-/// is inside the fortnight, by the source's date or, where the source gave
-/// none, by knobas' own, and matches the names in those: the bodies of the
-/// rest are never fetched.
-///
-/// The same mentions for every record a source writes, since a comment is
-/// never dated after its item. **The direction it fails in, pinned**: a
-/// comment dated ahead of its item's own date is not found until the item
-/// next moves, and is then dated by the comment as before.
+/// **A mention is in the window by its own date** (#2683): the comment's,
+/// the record's `created`, or, where neither is dated, the item's own date,
+/// by the source's date or, where the source gave none, by knobas' own.
+/// Since the date is stored with the name (`sync.item_mention`), a comment
+/// dated ahead of its item's own date is found at once and dated by the
+/// comment; under `0079`'s stored names it waited for the item to move.
 #[tokio::test]
-async fn a_mention_is_looked_for_in_the_items_that_moved_inside_the_window() {
+async fn a_mention_is_in_the_window_by_its_own_date() {
     let pool = &scratch().await;
     let moved = discussed_ticket(
         pool,
@@ -1962,128 +2237,275 @@ async fn a_mention_is_looked_for_in_the_items_that_moved_inside_the_window() {
         !found.contains(&format!("mention:{stale}")),
         "an undated item knobas last saw a month ago: {found:?}"
     );
-    assert!(
-        !found.contains(&format!("mention:{ahead}")),
-        "a comment dated after its item's own date waits for the item to move: {found:?}"
-    );
-
-    touch(pool, &ahead, days_ago(0)).await;
     let items = stream(pool).await;
     let item = items
         .iter()
         .find(|i| i.key == format!("mention:{ahead}"))
-        .unwrap_or_else(|| panic!("the item moved, so its mention is read: {:?}", keys(&items)));
+        .unwrap_or_else(|| {
+            panic!(
+                "a comment dated after its item is found at once: {:?}",
+                keys(&items)
+            )
+        });
     assert_eq!(item.occurred_at, days_ago(1), "dated by the comment");
 }
 
-/// **A mention is found through the names its body stores**
-/// (`sync.item_mention`, migration `0079`): the run of name characters after
-/// each `@` and `[~`, kept by the database as the body is written. The rule
-/// reads the items storing a reader's name and no other body, and its own
-/// expressions still decide, so a name it could not store whole is found
-/// too: one with a letter outside the name characters stores its leading
-/// run, and one that starts with such a letter stores the empty run.
+/// The mention rule against the walk over every item, for `who`: the same
+/// rows whole, in the same order. Returns the items they name.
+async fn mentions_of(pool: &PgPool, who: &[String]) -> Vec<String> {
+    let rule = inbox::planned_statements()
+        .into_iter()
+        .find(|(category, _)| *category == Category::Mention)
+        .unwrap()
+        .1;
+    let read = rule_rows(pool, rule, who).await;
+    let walked = rule_rows(pool, inbox::MENTION_WALKED, who).await;
+    assert_eq!(read, walked, "the rule and the walk over every item");
+    let mut ids: Vec<String> = read
+        .iter()
+        .map(|row| row["entity_id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// **The items that mention me are found through the names the database
+/// stores** (`sync.item_mention`, migration `0109`), with each name's date,
+/// and they are the ones the walk over every item's payload found: with the
+/// source's declarations stored, with another source's never stored, after a
+/// ticket is rewritten, after the stored declarations change under the read,
+/// and after an item is deleted. A body that writes a name and declares none
+/// stores nothing.
 #[tokio::test]
-async fn a_mention_is_found_through_the_names_its_body_stores() {
+async fn a_mention_is_found_through_the_names_the_database_stores() {
     let pool = &scratch().await;
-    let stream_of = async |who: &str| -> Vec<String> {
-        keys(
-            &inbox::items(
-                pool,
-                &[who.to_owned()],
-                now(),
-                Shelf::Stream,
-                &declarations(),
-            )
-            .await
-            .unwrap(),
-        )
-    };
-    let said = async |key: &str, body: &str| -> String {
-        ticket(pool, key, Some(THEM), None, body, days_ago(1)).await
-    };
-    let at = said("PAY-1", "ping @mara.lindqvist, please").await;
-    let bracketed = said("PAY-2", "[~mara.lindqvist] look").await;
-    let longer = said("PAY-3", "ping @mara.lindqvist2").await;
-    let umlaut = said("PAY-4", "ping @j\u{f6}rg now").await;
-    let plain = said("PAY-5", "ping @jorg now").await;
-    let leading = said("PAY-6", "ping @\u{f6}mer now").await;
-    // A kind the rule does not read stores nothing.
-    let commit = item(
+    let jira: Vec<_> = declarations().of_source("jira").cloned().collect();
+    declare(pool, "jira", &jira).await;
+    let commented = discussed_ticket(
+        pool,
+        "PAY-1",
+        "Retry failed payouts",
+        days_ago(60),
+        &[("[~mara.lindqvist] can you look?", days_ago(2))],
+        days_ago(2),
+    )
+    .await;
+    let described = discussed_ticket(
+        pool,
+        "PAY-2",
+        "[~mara.lindqvist] please own this",
+        days_ago(3),
+        &[("[~jonas.becker] fyi", days_ago(1))],
+        days_ago(1),
+    )
+    .await;
+    let twice = discussed_ticket(
+        pool,
+        "PAY-3",
+        "Retry failed payouts",
+        days_ago(60),
+        &[
+            ("[~mara.lindqvist] first", days_ago(5)),
+            ("[~mara.lindqvist] again", days_ago(1)),
+        ],
+        days_ago(1),
+    )
+    .await;
+    let nobody = discussed_ticket(
+        pool,
+        "PAY-4",
+        "@mara.lindqvist in a text nobody declared",
+        days_ago(60),
+        &[],
+        days_ago(1),
+    )
+    .await;
+    sqlx::query("update sync.item set payload = payload - 'mentions' where entity_id = $1")
+        .bind(&nobody)
+        .execute(pool)
+        .await
+        .unwrap();
+    // A comment whose stamp is no time: stored undated, dated by the item.
+    let undated = item(
         pool,
         Mirrored {
-            source: "gitea",
-            kind: "commit",
-            key: "acme/payouts@abc",
+            source: "jira",
+            kind: "ticket",
+            key: "PAY-5",
             author: Some(THEM),
-            body: "thanks @mara.lindqvist",
-            payload: serde_json::json!({}),
+            body: "",
+            payload: serde_json::json!({ "fields": { "comment": { "comments": [
+                { "body": "look", "created": "not a time", "mentions": [ME] },
+            ] } } }),
+            updated: days_ago(4),
+        },
+    )
+    .await;
+    // One entry naming me is dated and one is not: dated by the dated one,
+    // stored and walked alike, not by the item's later date.
+    let half_dated = item(
+        pool,
+        Mirrored {
+            source: "jira",
+            kind: "ticket",
+            key: "PAY-6",
+            author: Some(THEM),
+            body: "",
+            payload: serde_json::json!({ "fields": { "comment": { "comments": [
+                { "body": "look", "created": jira_time(days_ago(6)), "mentions": [ME] },
+                { "body": "again", "created": "not a time", "mentions": [ME] },
+            ] } } }),
             updated: days_ago(1),
         },
     )
     .await;
+    // A source whose declarations the database never stored: walked.
+    let walked = item(
+        pool,
+        Mirrored {
+            source: "harbour",
+            kind: "ticket",
+            key: "BERTH-1",
+            author: Some(THEM),
+            body: "",
+            payload: serde_json::json!({ "remarks": [
+                { "says": "hey", "stamped": jira_time(days_ago(2)), "pinged": [{ "handle": ME }] },
+            ] }),
+            updated: days_ago(2),
+        },
+    )
+    .await;
 
-    let stored: Vec<(String, String)> =
-        sqlx::query_as("select entity_id, token from sync.item_mention order by entity_id, token")
+    let stored: Vec<(String, String, Option<DateTime<Utc>>)> =
+        sqlx::query_as("select entity_id, mention, at from sync.item_mention order by 1, 2")
             .fetch_all(pool)
             .await
             .unwrap();
-    let token = |id: &String, token: &str| (id.clone(), token.to_owned());
+    let named =
+        |id: &String, who: &str, at: Option<DateTime<Utc>>| (id.clone(), who.to_owned(), at);
     assert_eq!(
         stored,
         [
-            token(&at, "mara.lindqvist"),
-            token(&bracketed, "mara.lindqvist"),
-            token(&longer, "mara.lindqvist2"),
-            token(&umlaut, "j"),
-            token(&plain, "jorg"),
-            token(&leading, ""),
+            named(&commented, ME, Some(days_ago(2))),
+            named(&described, THEM, Some(days_ago(1))),
+            named(&described, ME, Some(days_ago(3))),
+            named(&twice, ME, Some(days_ago(1))),
+            named(&undated, ME, None),
+            named(&half_dated, ME, Some(days_ago(6))),
         ],
-        "one row a name written at somebody, none for {commit}"
+        "a row a name a stored declaration reaches, dated by its newest entry; \
+         none for {nobody} or the harbour's {walked}"
     );
 
-    let mut mine = stream_of(ME).await;
+    let mut mine = vec![
+        commented.clone(),
+        described.clone(),
+        twice.clone(),
+        undated.clone(),
+        half_dated.clone(),
+        walked.clone(),
+    ];
     mine.sort();
+    assert_eq!(mentions_of(pool, &me()).await, mine);
     assert_eq!(
-        mine,
-        [format!("mention:{at}"), format!("mention:{bracketed}")],
-        "the name whole, in either spelling, and not a longer one"
+        mentions_of(pool, &[THEM.to_owned()]).await,
+        std::slice::from_ref(&described)
     );
-    assert_eq!(stream_of("j\u{f6}rg").await, [format!("mention:{umlaut}")]);
-    assert_eq!(stream_of("\u{f6}mer").await, [format!("mention:{leading}")]);
-    assert_eq!(stream_of("jorg").await, [format!("mention:{plain}")]);
+    assert!(mentions_of(pool, &[]).await.is_empty());
 
-    // A body rewritten moves its names with it: the mention arrives with the
-    // new text and leaves with it.
-    sqlx::query("update sync.item set body_text = 'and @mara.lindqvist too' where entity_id = $1")
-        .bind(&longer)
+    // A ticket rewritten moves its names with it.
+    sqlx::query(
+        "update sync.item set payload = jsonb_set(payload, '{mentions}', $2) where entity_id = $1",
+    )
+    .bind(&described)
+    .bind(serde_json::json!([THEM]))
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut mine = vec![
+        commented.clone(),
+        twice.clone(),
+        undated.clone(),
+        half_dated.clone(),
+        walked.clone(),
+    ];
+    mine.sort();
+    assert_eq!(mentions_of(pool, &me()).await, mine);
+
+    // The harbour's declarations arrive: its tickets are stored and read
+    // from the table, and answer as the walk did.
+    declare(pool, "harbour", &[harbour_ticket()]).await;
+    let harbour_rows: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_mention where entity_id = $1")
+            .bind(&walked)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(harbour_rows, 1, "the harbour's remark, one name");
+    assert_eq!(mentions_of(pool, &me()).await, mine);
+
+    // The stored declarations move away from the ones the read binds: the
+    // names are stored under other paths, so the read walks again.
+    let mut moved = jira.clone();
+    moved[0].mentions[0].at = knobas_core::payload::PayloadPath::of(["named"]);
+    declare(pool, "jira", &moved).await;
+    let under_bound: i64 = sqlx::query_scalar(
+        "select count(*) from sync.item_mention where entity_id like 'jira:%'
+            and paths = sync.mention_paths($1::jsonb)",
+    )
+    .bind(serde_json::to_value(&jira[0]).unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(under_bound, 0, "nothing is stored under the bound paths");
+    assert_eq!(mentions_of(pool, &me()).await, mine);
+
+    // No declaration stored at all, and a deleted item's names gone.
+    sqlx::query("truncate sync.parent_declaration")
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("update sync.item set body_text = 'nobody is named here' where entity_id = $1")
-        .bind(&at)
-        .execute(pool)
+    let left: i64 = sqlx::query_scalar("select count(*) from sync.item_mention")
+        .fetch_one(pool)
         .await
         .unwrap();
-    let mut mine = stream_of(ME).await;
-    mine.sort();
-    assert_eq!(
-        mine,
-        [format!("mention:{bracketed}"), format!("mention:{longer}")]
-    );
-    // And a deleted item's names go with it.
+    assert_eq!(left, 0);
+    assert_eq!(mentions_of(pool, &me()).await, mine);
+    declare(pool, "jira", &jira).await;
     sqlx::query("delete from sync.item where entity_id = $1")
-        .bind(&bracketed)
+        .bind(&twice)
         .execute(pool)
         .await
         .unwrap();
     let left: i64 =
         sqlx::query_scalar("select count(*) from sync.item_mention where entity_id = $1")
-            .bind(&bracketed)
+            .bind(&twice)
             .fetch_one(pool)
             .await
             .unwrap();
     assert_eq!(left, 0);
+    let mut mine = vec![commented, undated, half_dated, walked];
+    mine.sort();
+    assert_eq!(mentions_of(pool, &me()).await, mine);
+}
+
+/// `sync.resolve_item_mentions` (migration `0109`) carries
+/// [`knobas_core::declared_mentions!`]'s expansion: the names it stores are
+/// the ones the walk reads, by the same expression.
+#[tokio::test]
+async fn the_stored_mentions_are_read_by_the_walks_own_expression() {
+    let pool = &scratch().await;
+    let stored: String =
+        sqlx::query_scalar("select pg_get_functiondef('sync.resolve_item_mentions'::regproc)")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let expansion = knobas_core::declared_mentions!("dd.decl");
+    assert!(
+        stored.contains(expansion),
+        "sync.resolve_item_mentions no longer carries declared_mentions!'s expansion; \
+         a migration restates it:\n{expansion}"
+    );
 }
 
 /// **Both shelves from one run are the two reads** (the query audit of
@@ -2945,23 +3367,6 @@ async fn builds_mirror(pool: &PgPool) -> BuildsMirror {
     }
 }
 
-/// TeamCity's build as [`teamcity_build`] declares it, framed a run as its
-/// descriptor frames it: what makes the database keep each build's pipeline
-/// (`sync.item_pipeline`, migration `0062`).
-fn teamcity_run() -> knobas_core::payload::KindPaths {
-    knobas_core::payload::KindPaths {
-        frame: Some(knobas_core::payload::Frame::Run),
-        ..teamcity_build()
-    }
-}
-
-/// [`declarations`] with the two TeamCity sources' builds framed as runs.
-fn run_declarations() -> knobas_core::payload::Declarations {
-    declarations()
-        .with("teamcity", vec![teamcity_run()])
-        .with("teamcity2", vec![teamcity_run()])
-}
-
 /// The failed-build rule against the walk it replaced, for `who`, under
 /// `declared`: the same rows whole, in the same order. Returns the builds
 /// they name, sorted.
@@ -3370,10 +3775,10 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
     let pool = &scratch().await;
     // The declarations before the builds, so each build is written with its
     // rows, as a sync writes it after bring-up.
-    declare(pool, "teamcity", &[teamcity_run()]).await;
-    declare(pool, "teamcity2", &[teamcity_run()]).await;
+    declare(pool, "teamcity", &[teamcity_build()]).await;
+    declare(pool, "teamcity2", &[teamcity_build()]).await;
     let mirror = builds_mirror(pool).await;
-    let declared = run_declarations();
+    let declared = declarations();
     let builds: i64 = sqlx::query_scalar("select count(*) from sync.item where kind = 'build'")
         .fetch_one(pool)
         .await
@@ -3420,11 +3825,19 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
             .await
             .is_empty()
     );
-    // The declarations every other test binds frame no run: the stored
-    // pipelines are still the ones their candidates give, and the tones too.
-    assert_eq!(
-        failed_builds(pool, &me(), &declarations(), "bound without the frame").await,
-        mine
+    // Bound without the frame, a build is no run (#2706): the rule reads
+    // none of them, whatever their stored rows say.
+    let unframed = knobas_core::payload::KindPaths {
+        frame: None,
+        ..teamcity_build()
+    };
+    let unframed = declarations()
+        .with("teamcity", vec![unframed.clone()])
+        .with("teamcity2", vec![unframed]);
+    assert!(
+        failed_builds(pool, &me(), &unframed, "bound without the frame")
+            .await
+            .is_empty()
     );
 
     // Some builds' rows gone, as builds the fill has not reached.
@@ -3454,7 +3867,7 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
     // One source's stored declaration names another pipeline: its builds'
     // stored pipelines are not the bound candidates', so they are walked,
     // and the other source's are still read.
-    let mut moved = teamcity_run();
+    let mut moved = teamcity_build();
     moved.pipeline = vec![knobas_core::payload::PayloadPath::of(["status"])];
     declare(pool, "teamcity", &[moved]).await;
     let elsewhere: i64 = sqlx::query_scalar(
@@ -3480,7 +3893,7 @@ async fn a_failed_build_is_ruled_by_the_rows_the_database_keeps_of_it() {
 
     // And another state: the stored rows are under a key the read does not
     // bind, so every tone is walked.
-    let mut restated = teamcity_run();
+    let mut restated = teamcity_build();
     restated.state.truncate(1);
     declare(pool, "teamcity", &[restated]).await;
     knobas_core::item_row::fill(pool).await.unwrap();

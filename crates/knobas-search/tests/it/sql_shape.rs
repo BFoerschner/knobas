@@ -1035,7 +1035,16 @@ fn reachs_start_set_is_resolved_once_per_statement() {
         let built = search_sql(corpus::ALL, text, false, &filters, 10, 40);
         let sql = built.sql();
         assert_eq!(sql.matches(start).count(), 1, "{sql}");
-        assert_eq!(sql.matches(" as materialized (").count(), 2, "{sql}");
+        // The walk's own two, the parent-key candidates it seeds an epic's
+        // children by (#2684), and the kinds a link set's pipeline member
+        // may be (#2707), each resolved once inside it.
+        assert_eq!(sql.matches(" as materialized (").count(), 4, "{sql}");
+        for once in [
+            "parent_keys as materialized (",
+            "pipeline_kinds as materialized (",
+        ] {
+            assert_eq!(sql.matches(once).count(), 1, "{once}\n{sql}");
+        }
         assert_eq!(
             sql.matches(" in (select rx.id from reaches rx)").count(),
             corpus::ALL.len(),

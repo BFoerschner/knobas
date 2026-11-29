@@ -40,6 +40,22 @@
 //! source id before it opens a transaction, and the sink rejects an item whose
 //! id does not round-trip, is outside the source's namespace, or carries a kind
 //! the descriptor never declared.
+//!
+//! # The tombstone hold
+//!
+//! And a run that would tombstone most of a kind is not committed (#2702).
+//! A credential that stops working is answered by some products as an
+//! anonymous guest, with a `200` and a smaller listing; a whole walk on that
+//! answer sweeps what the guest cannot see, and an adapter that diffs a
+//! listing tombstones the rest. The engine's other guards do not see it,
+//! because a guest usually sees *something*. So before it commits, a run
+//! counts per kind what it would retire, the sweep's rows and the adapter's
+//! own new tombstones alike, and a run past [`HOLD_AT_LEAST`] and more than
+//! half of a kind's live items is rolled back as [`SyncError::Held`]. The
+//! reader accepts it once (`config::accept_tombstones`) and the next run
+//! goes through. A refresh under a parent (ADR-0047) is counted the same
+//! way, since its walk may hand any number of tombstones; it honours an
+//! accept but leaves it for the run to spend.
 
 pub mod alerts;
 pub mod analyze;
@@ -62,7 +78,7 @@ pub mod stats;
 pub mod stored_trees;
 pub mod write_queue;
 
-pub use health::{AuthState, CredentialHealth};
+pub use health::{AuthState, CredentialHealth, TombstoneHold};
 pub use progress::{ProgressSink, SyncPhase, SyncProgress};
 pub use run_log::{RunCounts, RunResult, SourceSyncStatus, SyncOutcome, SyncTrigger};
 
@@ -80,6 +96,21 @@ use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 /// than 10,000. Public because it is the boundary a source's behaviour changes
 /// at -- a test that means to exercise a mid-run flush has to cross it.
 pub const BATCH: usize = 500;
+
+/// The fewest of a kind's live items a run must tombstone before the
+/// tombstone hold looks at it (#2702). A run is held when it would retire at
+/// least this many of a kind **and** more than half of the kind's items live
+/// before it.
+///
+/// Ruled on #2702. More than half: a guest's answer retires most of what the
+/// login sees (the XWiki adapter v0.2.0 retired all 17 pages of its test
+/// wiki), while the removals a person makes at the source, a cleanup or a
+/// narrowed scope, rarely take half a kind in one run, and when they do, the
+/// accept costs one press. At least ten: below that a kind is small enough
+/// that removing most of it is ordinary (two of three branches merged), and
+/// a wrong removal of so few heals on the next whole walk. Ten keeps the
+/// 17-page case held.
+pub const HOLD_AT_LEAST: u64 = 10;
 
 /// What one run wrote.
 ///
@@ -123,6 +154,12 @@ pub struct SyncReport {
     #[serde(skip)]
     #[ts(skip)]
     pub otp_keys: RunOtpKeys,
+    /// Whether the run spent the reader's accept of a held run (#2702) and
+    /// dropped the hold in its own commit: the scheduler tells the source's
+    /// health, which no longer carries it. Not on the wire.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub spent_hold: bool,
 }
 
 /// The code keys one run collected, and whether it walked the entry kind
@@ -165,6 +202,13 @@ pub enum SyncError {
     /// A statement the engine issued failed.
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// The run would have tombstoned more than half of a kind's live items,
+    /// at least [`HOLD_AT_LEAST`] of them, and the reader had not accepted
+    /// it (#2702). Rolled back like any failure: nothing is tombstoned and
+    /// the cursor does not move. The hold is stored for the source's health
+    /// line (`0108`).
+    #[error("{}", .0.sentence())]
+    Held(TombstoneHold),
 }
 
 /// Reject a source id that cannot serve as an entity namespace.
@@ -534,6 +578,9 @@ async fn run_inner(
                 // diagnostic, not a second failure to report over the first.
                 tracing::warn!(source_id, %rollback, "rolling the failed run back failed");
             }
+            if let SyncError::Held(hold) = &error {
+                keep_hold(pool, &source_id, hold).await;
+            }
             return Err(error);
         }
     };
@@ -555,6 +602,7 @@ async fn run_inner(
         previous,
         left_out,
         otp_keys,
+        spent_hold,
     } = locked;
     let report = SyncReport {
         source_id,
@@ -564,6 +612,7 @@ async fn run_inner(
         cursor,
         left_out,
         otp_keys,
+        spent_hold,
     };
 
     let changed_nothing = report.upserted == 0
@@ -626,6 +675,8 @@ struct Declared {
     /// Whether the source claims the Passwords role, whose code keys the run
     /// hands to the keychain.
     passwords: bool,
+    /// Each kind's plural, for the tombstone hold's health line.
+    plurals: HashMap<String, String>,
 }
 
 impl Declared {
@@ -652,6 +703,11 @@ impl Declared {
             .roles
             .iter()
             .any(|claim| claim.role == knobas_source::role::PASSWORDS);
+        let plurals: HashMap<String, String> = descriptor
+            .entity_kinds
+            .iter()
+            .map(|kind| (kind.id.clone(), kind.plural.clone()))
+            .collect();
         let kinds: HashSet<String> = descriptor
             .entity_kinds
             .into_iter()
@@ -668,6 +724,7 @@ impl Declared {
                 payload_paths: descriptor.payload_paths,
                 private_titles,
                 passwords,
+                plurals,
             },
         )
     }
@@ -683,6 +740,7 @@ struct Locked {
     previous: Option<Cursor>,
     left_out: Option<String>,
     otp_keys: RunOtpKeys,
+    spent_hold: bool,
 }
 
 /// Everything that happens under the source's advisory lock.
@@ -707,6 +765,7 @@ async fn run_locked(
         payload_paths,
         private_titles,
         passwords,
+        plurals,
     } = declared;
     // Held until this transaction ends, however it ends. Two runs of one source
     // would otherwise take the same rows in whatever order their batches
@@ -756,6 +815,11 @@ async fn run_locked(
     };
     let full_sync = cursor.is_none();
 
+    // The tombstone hold's two readings from before the adapter runs: whether
+    // the reader accepted a held run, and how many of each kind are live now.
+    let accepted = hold_accepted(tx, source_id).await?;
+    let live_before = live_per_kind(tx, source_id).await?;
+
     // What is kept of the source's roles, and whether this run judges them:
     // its first sync does, and a later one while a role is unjudged or missed
     // (`role_check`).
@@ -784,8 +848,11 @@ async fn run_locked(
     // The keys replace the stored ones only when the run saw every entry: a
     // run from no position, or one whose adapter walked the kind whole.
     let otp_keys = RunOtpKeys {
+        // A run that handed no entry proves nothing about them, whatever it
+        // says it walked (#2702): the sweep's emptiness guard, for the keys.
         whole: passwords
             && (full_sync || whole.contains(knobas_source::passwords::ENTRY_KIND))
+            && emitted.contains(knobas_source::passwords::ENTRY_KIND)
             && may_sweep,
         applies: passwords,
         keys: otp_keys,
@@ -851,6 +918,17 @@ async fn run_locked(
         0
     };
 
+    // The tombstone hold (#2702): after the sweep and the adapter's own
+    // tombstones are in, before anything is built on them. `deleted` counts
+    // every tombstone the adapter handed, new or not, so a run with neither
+    // skips the count.
+    if !accepted
+        && (swept > 0 || deleted > 0)
+        && let Some(hold) = would_hold(tx, source_id, &live_before, &plurals).await?
+    {
+        return Err(SyncError::Held(hold));
+    }
+
     // A run's per-item work, over the mirror this run left: also a
     // refresh's, for its one item (ADR-0031).
     per_item_work(
@@ -865,11 +943,25 @@ async fn run_locked(
     )
     .await?;
 
-    sqlx::query("update knobas.source_config set cursor = $1 where id = $2")
-        .bind(&cursor)
-        .bind(source_id)
-        .execute(&mut **tx)
-        .await?;
+    // A committed run spends the reader's accept, in its own transaction, so
+    // exactly one run goes through on it (#2702), and drops the hold it
+    // spent there too (the final whole-branch review of #2638, finding 12):
+    // a hold that no longer stands is never offered for accepting again,
+    // even where the scheduler's release after the run fails. An accept
+    // pressed while this run ran, which it did not read, is stripped; a hold
+    // this run did not spend stays for the scheduler to drop once it has
+    // judged the run (`config::release_hold`).
+    sqlx::query(
+        "update knobas.source_config
+            set cursor = $1,
+                tombstone_hold = case when $3 then null else tombstone_hold - 'accepted' end
+          where id = $2",
+    )
+    .bind(&cursor)
+    .bind(source_id)
+    .bind(accepted)
+    .execute(&mut **tx)
+    .await?;
 
     Ok(Locked {
         cursor,
@@ -879,7 +971,128 @@ async fn run_locked(
         previous,
         left_out,
         otp_keys,
+        spent_hold: accepted,
     })
+}
+
+/// Whether the reader accepted the source's held run (#2702). A source with
+/// no configuration row ([`run_once`] on an unconfigured source) has none.
+pub(crate) async fn hold_accepted(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+) -> Result<bool, SyncError> {
+    let accepted: Option<bool> = sqlx::query_scalar(
+        "select coalesce((tombstone_hold->>'accepted')::boolean, false)
+           from knobas.source_config where id = $1",
+    )
+    .bind(source_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(accepted.unwrap_or(false))
+}
+
+/// How many of each kind's items are live, before the adapter runs: the
+/// share the tombstone hold measures against (#2702). A kind with none is
+/// absent, so a first sync and an empty kind have nothing to retire.
+pub(crate) async fn live_per_kind(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+) -> Result<HashMap<String, u64>, SyncError> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "select i.kind, count(*)
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id
+          where i.source_id = $1 and e.deleted_at is null
+          group by i.kind",
+    )
+    .bind(source_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(kind, n)| (kind, u64::try_from(n).unwrap_or(0)))
+        .collect())
+}
+
+/// The hold this run earns, if any (#2702): of the kinds where it would
+/// tombstone at least [`HOLD_AT_LEAST`] items and more than half of those
+/// live before it, the one with the most.
+///
+/// "Would tombstone" is every row of the source whose tombstone is stamped
+/// with this transaction's `now()`: `SWEEP` stamps `now()`, and
+/// `ENTITY_UPSERT` stamps it on a row that was live and keeps the first
+/// stamp of one that was not, so a tombstone handed again for a row already
+/// dead does not count. A tombstone handed for an item the mirror never held
+/// counts too; it is measured against the kind's live items, which it was
+/// not among, so it can only make the hold more careful.
+pub(crate) async fn would_hold(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+    live_before: &HashMap<String, u64>,
+    plurals: &HashMap<String, String>,
+) -> Result<Option<TombstoneHold>, SyncError> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "select i.kind, count(*)
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id
+          where i.source_id = $1 and e.deleted_at = now()
+          group by i.kind",
+    )
+    .bind(source_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(kind, n)| {
+            let tombstones = u64::try_from(n).unwrap_or(0);
+            let live = live_before.get(&kind).copied().unwrap_or(0);
+            past_threshold(tombstones, live).then(|| TombstoneHold {
+                plural: plurals.get(&kind).cloned().unwrap_or_else(|| kind.clone()),
+                kind,
+                tombstones,
+                live,
+                accepted: false,
+            })
+        })
+        .max_by_key(|hold| hold.tombstones))
+}
+
+/// The threshold itself, ruled on #2702: at least [`HOLD_AT_LEAST`], and
+/// more than half of the kind's items that were live. A kind with nothing
+/// live (a first sync, an empty kind) is never past it.
+fn past_threshold(tombstones: u64, live: u64) -> bool {
+    live > 0 && tombstones >= HOLD_AT_LEAST && tombstones.saturating_mul(2) > live
+}
+
+/// Keep a held run's hold on the source for its health line (#2702), after
+/// the run rolled back. Warned about, never raised: the run's own failure
+/// is what the caller reports, and a hold that was not kept only loses the
+/// accept button, never a tombstone.
+///
+/// An accept already stored is kept. This run read none (a run that reads
+/// one is never held), so the reader pressed *Accept removal* while it was
+/// in flight, and the trigger that press made joined this run rather than
+/// starting another: overwriting it would answer the press with the same
+/// hold again.
+pub(crate) async fn keep_hold<'c>(
+    db: impl sqlx::PgExecutor<'c>,
+    source_id: &str,
+    hold: &TombstoneHold,
+) {
+    let value = serde_json::to_value(hold).expect("a TombstoneHold serializes");
+    if let Err(error) = sqlx::query(
+        "update knobas.source_config
+            set tombstone_hold = $2::jsonb || jsonb_build_object(
+                    'accepted', coalesce((tombstone_hold->>'accepted')::boolean, false))
+          where id = $1",
+    )
+    .bind(source_id)
+    .bind(value)
+    .execute(db)
+    .await
+    {
+        tracing::warn!(source_id, %error, "the held run's hold could not be kept");
+    }
 }
 
 /// What [`per_item_work`] reads off the descriptor: the part of [`Declared`]

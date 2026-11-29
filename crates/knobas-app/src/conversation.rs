@@ -9,9 +9,10 @@
 //!   visit" means since the reader last opened this ticket in knobas. The
 //!   stream is the record (R-5.5 names it); there is no table of visits.
 //! * [`thread`] -- the **comments**, and nothing else (#2163: the status-move
-//!   and pull-request lines of #819 and #929 are retired). The comments are a
-//!   named payload read (ADR-0007), [`COMMENTS`]; *mentions me* is matched in
-//!   each body against the identity `@me` resolves to.
+//!   and pull-request lines of #819 and #929 are retired). The comments are
+//!   read where the ticket's kind declares its thread ([`comments_of`],
+//!   #2682); *mentions me* is each comment's declared mentions (#2683)
+//!   matched against the identity `@me` resolves to.
 //!
 //! # A `visited` line is bookkeeping, not work
 //!
@@ -99,9 +100,11 @@ pub struct ThreadComment {
     pub markup: knobas_source::Markup,
     /// The reader wrote it: its author's account is one of the identity's.
     pub mine: bool,
-    /// The body names the reader (R-5.3), by [`mentions`]'s rule.
-    ///
-    /// `@name` or Jira's `[~name]`, for an account `@me` resolves to.
+    /// The comment mentions the reader (R-5.3): one of the accounts its
+    /// kind declares it mentions (`CommentPath::mentions`, #2683) is one
+    /// `@me` resolves to. The adapter reads them out of its own spelling;
+    /// knobas reads no name out of the text, as the Inbox's *mentioned*
+    /// rule reads none.
     pub mentions_me: bool,
 }
 
@@ -118,87 +121,45 @@ pub struct Thread {
     pub me: Vec<String>,
 }
 
-/// **The comment list, the one named payload read** (ADR-0007).
+/// The record a thread is read off, with what says where it is.
+const ITEM: &str = "select payload, source_id, kind from sync.item where entity_id = $1";
+
+/// The comments of `payload`, read where its kind declares its thread
+/// (`KindPaths::comments`, #2682), each marked against the identity `me`.
 ///
-/// Two spellings, each one more `coalesce` candidate here and nowhere else:
-/// Jira's `fields.comment.comments` and the mock adapter's `comments`. The
-/// list comes back whole; [`comment_of`] reads each entry's four fields.
+/// Until #2682 this read two fixed spellings, Jira's `fields.comment.comments`
+/// and the mock adapter's `comments`, and each entry's four fields at keys of
+/// its own (ADR-0007). Now every adapter says where its thread is, Jira and
+/// the mock included, and a source of any shape gets a conversation.
 ///
-/// **Failure direction: a miss is an empty thread**, never a wrong one. A
-/// payload shaped some other way, or a container that is not an array, reads
-/// as no comments -- the summary then says *No comments yet*, which is wrong
-/// only by omission. Pinned by `a_payload_of_another_shape_reads_as_no_comments`.
-const COMMENTS: &str = "select coalesce(
-       case when jsonb_typeof(payload #> '{fields,comment,comments}') = 'array'
-            then payload #> '{fields,comment,comments}' end,
-       case when jsonb_typeof(payload -> 'comments') = 'array'
-            then payload -> 'comments' end,
-       '[]'::jsonb) as comments, source_id, kind
-  from sync.item
- where entity_id = $1";
-
-/// The string at `key` of `value`, trimmed, or `None` (blank and non-strings
-/// miss, ADR-0007).
-fn text_at<'a>(value: &'a serde_json::Value, path: &[&str]) -> Option<&'a str> {
-    let mut at = value;
-    for key in path {
-        at = at.get(key)?;
-    }
-    at.as_str().map(str::trim).filter(|text| !text.is_empty())
-}
-
-/// A source's comment stamp: RFC 3339 (the mock adapter), or Jira's
-/// `2026-08-12T09:14:00.000+0200`.
-fn stamp(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text)
-        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z"))
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
-}
-
-/// One entry of [`COMMENTS`], read for both spellings.
-fn comment_of(
-    entry: &serde_json::Value,
+/// **Failure direction: a miss is an empty thread**, never a wrong one: a
+/// kind that declares no thread, or a payload whose declared list is not an
+/// array, reads as no comments, and the summary says *No comments yet*.
+fn comments_of(
+    payload: &serde_json::Value,
+    paths: Option<&knobas_source::KindPaths>,
     me: &[String],
-    markup: knobas_source::Markup,
-) -> Option<ThreadComment> {
-    let body = text_at(entry, &["body"]).or_else(|| text_at(entry, &["text"]))?;
-    let account = text_at(entry, &["author", "name"])
-        .or_else(|| text_at(entry, &["author", "key"]))
-        .or_else(|| text_at(entry, &["who"]));
-    let author = text_at(entry, &["author", "displayName"]).or(account);
-    let at = text_at(entry, &["created"])
-        .or_else(|| text_at(entry, &["when"]))
-        .and_then(stamp);
-    Some(ThreadComment {
-        author: author.map(str::to_owned),
-        at,
-        body: body.to_owned(),
-        markup,
-        mine: account.is_some_and(|account| me.iter().any(|name| name == account)),
-        mentions_me: mentions(body, me),
-    })
-}
-
-/// Whether `body` names one of `me`.
-///
-/// The inbox's rule (`knobas_core::inbox`'s `mention!`), so a comment the
-/// inbox calls a mention is one here: the account preceded by `@` or `[~` (Jira
-/// Data Center writes `[~name]`), and **not** followed by another name
-/// character, `.` or `-`, so `mara` does not match `@mara.lindqvist`. A name
-/// character is the inbox's ASCII class `[A-Za-z0-9_]`, so the two rules
-/// agree on every body. Case-sensitive, as the account is spelled.
-pub fn mentions(body: &str, me: &[String]) -> bool {
-    me.iter().filter(|name| !name.is_empty()).any(|name| {
-        ["@", "[~"].iter().any(|lead| {
-            let needle = format!("{lead}{name}");
-            body.match_indices(&needle).any(|(at, _)| {
-                body[at + needle.len()..].chars().next().is_none_or(|next| {
-                    !(next.is_ascii_alphanumeric() || matches!(next, '_' | '.' | '-'))
-                })
-            })
+) -> Vec<ThreadComment> {
+    let Some(paths) = paths else {
+        return Vec::new();
+    };
+    knobas_core::payload::resolve_comments(payload, &paths.comments)
+        .into_iter()
+        .map(|comment| ThreadComment {
+            mine: comment
+                .author
+                .as_deref()
+                .is_some_and(|account| me.iter().any(|name| name == account)),
+            mentions_me: comment
+                .mentions
+                .iter()
+                .any(|account| me.iter().any(|name| name == account)),
+            author: comment.author_name.or(comment.author),
+            at: comment.created,
+            body: comment.body,
+            markup: paths.markup,
         })
-    })
+        .collect()
 }
 
 /// The identity behind `@me`: the one place "who am I" lives
@@ -212,9 +173,9 @@ async fn identity(pool: &PgPool) -> Result<Vec<String>, IpcError> {
     )
 }
 
-/// The thread of `entity_id`: its comments in the source's order, which both
-/// spellings write oldest first (Jira's comment list is ordered by `created`,
-/// and the Jira adapter reads it so). Each comment carries the markup its
+/// The thread of `entity_id`: its comments in the source's order, oldest
+/// first, as each adapter's declared list holds them (Jira's comment list is
+/// ordered by `created`, and the Jira adapter reads it so). Each comment carries the markup its
 /// source declares for the ticket's kind (#2308), read off `registry`.
 ///
 /// # Errors
@@ -228,29 +189,17 @@ pub async fn thread(
 ) -> Result<Thread, IpcError> {
     let entity = EntityRef::parse(entity_id).map_err(IpcError::invalid)?;
     let id = entity.to_string();
-    let row = sqlx::query(COMMENTS)
+    let row = sqlx::query(ITEM)
         .bind(&id)
         .fetch_optional(pool)
         .await?
         .ok_or_else(|| IpcError::not_found(format!("{id} is not in the mirror")))?;
-    let list: serde_json::Value = row.get("comments");
+    let payload: serde_json::Value = row.get("payload");
     let source_id: String = row.get("source_id");
     let kind: String = row.get("kind");
-    let markup = crate::sources::paths::declared_paths(pool, registry)
-        .await?
-        .get(&source_id, &kind)
-        .map(|paths| paths.markup)
-        .unwrap_or_default();
+    let declarations = crate::sources::paths::declared_paths(pool, registry).await?;
     let me = identity(pool).await?;
-    let comments: Vec<ThreadComment> = list
-        .as_array()
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| comment_of(entry, &me, markup))
-                .collect()
-        })
-        .unwrap_or_default();
+    let comments = comments_of(&payload, declarations.get(&source_id, &kind), &me);
     Ok(Thread { comments, me })
 }
 
@@ -262,71 +211,67 @@ mod tests {
         vec!["mara".to_owned()]
     }
 
-    #[test]
-    fn a_mention_is_the_account_after_an_at_or_a_jira_tilde() {
-        assert!(mentions("@mara can you pick this up?", &me()));
-        assert!(mentions("[~mara] can you pick this up?", &me()));
-        assert!(mentions("Thanks @mara", &me()));
-        assert!(!mentions("@mara.lindqvist is someone else", &me()));
-        assert!(!mentions("@marathon", &me()));
-        assert!(!mentions("mara wrote this", &me()));
-        assert!(
-            !mentions("@Mara", &me()),
-            "case-sensitive, as the account is spelled"
-        );
-        assert!(!mentions("@mara", &[String::new()]));
-        assert!(
-            mentions("@maraé", &me()),
-            "the inbox's ASCII name class, so both call it a mention"
-        );
+    fn jira() -> knobas_source::KindPaths {
+        use knobas_core::payload::{CommentPath, ListPath, PayloadPath};
+        knobas_source::KindPaths {
+            kind: "ticket".into(),
+            markup: knobas_source::Markup::JiraWiki,
+            comments: vec![CommentPath {
+                at: PayloadPath::of(["fields", "comment", "comments"]),
+                author: vec![PayloadPath::of(["author", "name"])],
+                author_name: vec![PayloadPath::of(["author", "displayName"])],
+                created: vec![PayloadPath::of(["created"])],
+                body: vec![PayloadPath::of(["body"])],
+                mentions: vec![ListPath {
+                    at: PayloadPath::of(["mentions"]),
+                    entry: PayloadPath::default(),
+                }],
+            }],
+            ..knobas_source::KindPaths::default()
+        }
     }
 
+    /// A comment is drawn by its author's name, else the account, and is the
+    /// reader's by the account; it carries its kind's markup; it mentions the
+    /// reader by the accounts it declares (#2683), never by its text: the
+    /// second names `@mara` in words and declares nobody, the third declares
+    /// `mara` in no spelling at all.
     #[test]
-    fn a_jira_comment_and_a_mock_comment_read_the_same() {
-        let jira = serde_json::json!({
-            "author": { "name": "priya", "displayName": "Priya Nair" },
-            "created": "2026-08-12T09:40:00.000+0200",
-            "body": "Yes. [~mara] can you pick this up?",
+    fn a_declared_comment_is_named_marked_and_drawn_in_its_kinds_markup() {
+        let payload = serde_json::json!({ "fields": { "comment": { "comments": [
+            { "author": { "name": "priya", "displayName": "Priya Nair" },
+              "created": "2026-08-12T09:40:00.000+0200",
+              "body": "Yes. [~mara] can you pick this up?", "mentions": ["mara"] },
+            { "author": { "name": "mara" }, "body": "Sure, @mara here.", "mentions": [] },
+            { "author": { "name": "lena" }, "body": "Over to the reviewer.",
+              "mentions": ["mara.lindqvist", "mara"] }
+        ] } } });
+        let read = comments_of(&payload, Some(&jira()), &me());
+        assert_eq!(read.len(), 3);
+        assert_eq!(
+            read.iter().map(|c| c.mentions_me).collect::<Vec<_>>(),
+            [true, false, true]
+        );
+        assert_eq!(read[0].author.as_deref(), Some("Priya Nair"));
+        assert_eq!(read[0].at, Some("2026-08-12T07:40:00Z".parse().unwrap()));
+        assert_eq!(read[0].markup, knobas_source::Markup::JiraWiki);
+        assert!(!read[0].mine);
+        assert_eq!(read[1].author.as_deref(), Some("mara"));
+        assert!(read[1].mine);
+    }
+
+    /// No declaration, no thread: the fixed keys are read by nobody.
+    #[test]
+    fn a_kind_that_declares_no_thread_has_none() {
+        let payload = serde_json::json!({
+            "fields": { "comment": { "comments": [{ "body": "x" }] } },
+            "comments": [{ "who": "mara", "text": "x" }]
         });
-        let read = comment_of(&jira, &me(), knobas_source::Markup::JiraWiki).unwrap();
-        assert_eq!(read.author.as_deref(), Some("Priya Nair"));
-        assert_eq!(read.at, Some("2026-08-12T07:40:00Z".parse().unwrap()));
-        assert!(read.mentions_me);
-        assert!(!read.mine);
-
-        let mock =
-            serde_json::json!({ "who": "mara", "when": "2026-08-12T10:02:00Z", "text": "Sure." });
-        let read = comment_of(&mock, &me(), knobas_source::Markup::Text).unwrap();
-        assert_eq!(read.author.as_deref(), Some("mara"));
-        assert!(read.mine);
-        assert!(!read.mentions_me);
-    }
-
-    #[test]
-    fn a_comment_with_no_text_is_not_a_comment_and_a_bad_stamp_is_no_time() {
-        assert_eq!(
-            comment_of(
-                &serde_json::json!({ "body": "  " }),
-                &me(),
-                knobas_source::Markup::Text
-            ),
-            None
-        );
-        assert_eq!(
-            comment_of(
-                &serde_json::json!({ "body": 4 }),
-                &me(),
-                knobas_source::Markup::Text
-            ),
-            None
-        );
-        let undated = comment_of(
-            &serde_json::json!({ "body": "x", "created": "yesterday" }),
-            &me(),
-            knobas_source::Markup::Text,
-        )
-        .unwrap();
-        assert_eq!(undated.at, None);
-        assert_eq!(undated.author, None);
+        assert!(comments_of(&payload, None, &me()).is_empty());
+        let undeclared = knobas_source::KindPaths {
+            kind: "ticket".into(),
+            ..knobas_source::KindPaths::default()
+        };
+        assert!(comments_of(&payload, Some(&undeclared), &me()).is_empty());
     }
 }

@@ -138,9 +138,16 @@ pub fn descriptor_template() -> SourceDescriptor {
         url_forms: Vec::new(),
         // A single-page app: its sign-in dialog stands on whatever page loads (ADR-0050).
         web_links: None,
+        tree_shape: None,
+        tree_sections: None,
+        held_shape: None,
+        mirror_listings: Vec::new(),
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::any_page()),
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: Vec::new(),
         entity_kinds: vec![KindInfo {
@@ -196,6 +203,10 @@ pub fn descriptor_template() -> SourceDescriptor {
 /// `-1` for a check that did not answer. The monitoring role requires it,
 /// beside the state, because knobas takes its samples from the two.
 ///
+/// **`address` is the one `crate::map` writes** (#2686): the URL, else the
+/// hostname and port, which the asset proposals join to an asset's host and
+/// the Monitors roster draws as the target.
+///
 /// **Everything else is a miss, and deliberately.** A monitor has no priority,
 /// no assignee, no reviewers and no merged flag -- nothing watches a URL on
 /// somebody's behalf -- and no project, because Kuma's only container is a
@@ -220,6 +231,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
         state: monitor_state(),
         monitor_type: vec![PayloadPath::of(["type"])],
         response_time: vec![PayloadPath::of(["response_time_ms"])],
+        address: vec![PayloadPath::of(["address"])],
         ..KindPaths::default()
     }]
 }

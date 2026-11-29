@@ -821,10 +821,13 @@ pub(crate) async fn submittable(
                 source.id, source.adapter_kind
             ))
         })?;
-    let instance = match crate::sources::crud::instance_offers(secrets, registry, &source).await {
-        crate::sources::crud::InstanceOffers::Ops(ops) => ops,
-        crate::sources::crud::InstanceOffers::KeychainSilent => role_writes(&template),
-    };
+    let (instance, reasons) =
+        match crate::sources::crud::instance_offers(secrets, registry, &source).await {
+            crate::sources::crud::InstanceOffers::Ops(ops, reasons) => (ops, reasons),
+            crate::sources::crud::InstanceOffers::KeychainSilent => {
+                (role_writes(&template), std::collections::BTreeMap::new())
+            }
+        };
     let mut declared = template.write_ops;
     for offered in instance {
         if !declared.contains(&offered) {
@@ -832,6 +835,15 @@ pub(crate) async fn submittable(
         }
     }
     if !declared.iter().any(|o| o == op.identifier()) {
+        // In the instance's words where it gives a reason a person can act
+        // on (#2663): the account to add, the permission to allow.
+        if let Some(reason) = reasons.get(op.identifier()) {
+            return Err(IpcError::invalid(format!(
+                "source {:?} does not offer {:?}: {reason}",
+                source.id,
+                op.identifier()
+            )));
+        }
         return Err(IpcError::invalid(format!(
             "source {:?} does not offer {:?} -- it offers {declared:?}",
             source.id,
@@ -1604,6 +1616,62 @@ mod tests {
             .await
             .expect("a Kuma with an account offers pause_monitor");
         assert_eq!(op.identifier(), "pause_monitor");
+        assert_eq!(source, id);
+    }
+
+    /// #2663: an external adapter that comments only with an account (the
+    /// fixture) has its comment refused at the button in its own words
+    /// without one, and queued with one.
+    #[tokio::test]
+    async fn a_write_an_instance_gives_a_reason_for_is_refused_in_those_words() {
+        use knobas_secrets::SecretStore as _;
+        let pool = pool().await;
+        let id = unique("fixture-comment");
+        configured(&pool, &id, "wasm-fixture").await;
+        let registry: std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry> =
+            std::sync::Arc::new(crate::sources::Registry::with_external(vec![
+                knobas_wasm_host::load_fixture(),
+            ]));
+        let payload = serde_json::json!({
+            "Comment": { "entity": format!("{id}:page-rules"), "body": "Five knots, not six." }
+        });
+        let store = |account: Option<knobas_source::instance::Account>| {
+            let store = knobas_secrets::MemoryStore::new();
+            store
+                .put(
+                    &knobas_secrets::KeychainAccount::source(&id),
+                    &knobas_secrets::Secret {
+                        kind: knobas_source::AuthMethod::Pat,
+                        value: "tok-2663".to_owned(),
+                        account,
+                        web: None,
+                    },
+                )
+                .unwrap();
+            let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+                std::sync::Arc::new(store);
+            secrets
+        };
+        let error = submittable(&pool, &store(None), &registry, payload.clone())
+            .await
+            .expect_err("no account, no comment");
+        assert_eq!(error.code, crate::IpcErrorCode::Invalid);
+        assert!(
+            error.message.ends_with(
+                "does not offer \"comment\": Comments go in under an account: add one to this \
+                 source's credential in Settings."
+            ),
+            "{}",
+            error.message
+        );
+        let account = knobas_source::instance::Account {
+            username: "harbourmaster".to_owned(),
+            password: "pw-2663".to_owned(),
+        };
+        let (op, source) = submittable(&pool, &store(Some(account)), &registry, payload)
+            .await
+            .expect("with an account the fixture comments");
+        assert_eq!(op.identifier(), "comment");
         assert_eq!(source, id);
     }
 

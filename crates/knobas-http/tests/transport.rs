@@ -3239,3 +3239,65 @@ async fn a_sync_request_standing_aside_keeps_its_budget() {
     sent.expect("the sync's request, sent once the person's answer was in");
     assert_eq!(synced.load(Ordering::SeqCst), 1, "it reached the server");
 }
+
+/// **A send on a task of its own marks the watch of the call it belongs
+/// to** (#2657): the wasm host sends a component's requests on tasks
+/// `wasi:http` spawns, which do not inherit the watch's task-local. A
+/// [`knobas_http::QuotaMark`] taken on the call's task carries the mark
+/// back from there; outside a watch there is none to take, and a watch
+/// inside a watch keeps its mark to itself.
+#[tokio::test]
+async fn a_send_on_another_task_marks_the_watch_it_was_taken_in() {
+    let limiter = knobas_http::InstanceLimiter::for_url("http://127.0.0.1:9", 1, 1).unwrap();
+    limiter
+        .until_ready_within(Duration::from_secs(1))
+        .await
+        .expect("the burst");
+    let stopped = limiter
+        .until_ready_within(Duration::from_millis(10))
+        .await
+        .expect_err("no room within 10 ms at one a second");
+
+    assert!(
+        knobas_http::QuotaMark::current().is_none(),
+        "no watch, no mark"
+    );
+    let ((), marked) = knobas_http::watch_local_quota(async {
+        let mark = knobas_http::QuotaMark::current().expect("inside a watch");
+        let quota = stopped.clone();
+        tokio::spawn(async move { mark.stopped_on(&quota) })
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(marked, Some(stopped.clone()));
+
+    let (((), inner), outer) =
+        knobas_http::watch_local_quota(knobas_http::watch_local_quota(async {
+            knobas_http::QuotaMark::current()
+                .unwrap()
+                .stopped_on(&stopped);
+        }))
+        .await;
+    assert_eq!((inner.is_some(), outer), (true, None));
+}
+
+/// **A tally taken on the work's task counts from anywhere** (#2679): the
+/// WASM host takes it where a component's request is handed over and counts
+/// each attempt from the future that sends it, which may run on a task of
+/// its own; outside a counted scope there is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tally_taken_inside_a_counted_scope_counts_into_it_from_another_task() {
+    assert!(knobas_http::counted::Tally::current().is_none());
+    let (_, sent) = knobas_http::counted::counted(async {
+        let tally = knobas_http::counted::Tally::current().expect("inside a counted scope");
+        tokio::spawn(async move {
+            tally.sent();
+            tally.sent();
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+    assert_eq!(sent, 2);
+}

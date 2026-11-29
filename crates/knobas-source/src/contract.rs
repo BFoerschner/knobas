@@ -325,6 +325,182 @@ fn known_write_ops(src_id: &str) -> Vec<(&'static str, crate::WriteOp)> {
     .collect()
 }
 
+/// Clause 5's static half: every declared write op is a [`WriteOp`]
+/// identifier the SPI knows, and `Capability::Write` is declared exactly
+/// when `write_ops` lists one. Install holds an external adapter to it
+/// (#2658), and the battery panics with its sentence.
+///
+/// [`WriteOp`]: crate::WriteOp
+///
+/// # Errors
+///
+/// A sentence naming `descriptor.write_ops` and what is wrong with it.
+pub fn check_write_ops(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let known = known_write_ops(&d.id);
+    if let Some(id) = d
+        .write_ops
+        .iter()
+        .find(|id| !known.iter().any(|(k, _)| *k == id.as_str()))
+    {
+        return Err(format!(
+            "descriptor.write_ops declares {id:?}, which is not a WriteOp identifier the SPI \
+             knows -- the UI renders its action bar from these, so a typo here is an action that \
+             silently never appears"
+        ));
+    }
+    // `Capability::Write` and `write_ops` are two signals for one fact. Left
+    // unchecked they drift, and neither of the two ways they can disagree is a
+    // valid state: a source that advertises writing with nothing to offer, or
+    // one whose actions the UI renders while the source reads as read-only.
+    let declares_write = d.capabilities.contains(&crate::Capability::Write);
+    if declares_write && d.write_ops.is_empty() {
+        return Err(
+            "descriptor declares Capability::Write but lists no write_ops -- there is \
+                    no action for the UI to offer"
+                .to_owned(),
+        );
+    }
+    if !declares_write && !d.write_ops.is_empty() {
+        return Err(format!(
+            "descriptor lists write_ops {:?} but does not declare Capability::Write -- the source \
+             reads as read-only while advertising actions",
+            d.write_ops
+        ));
+    }
+    Ok(())
+}
+
+/// Clause 11's static half: `source_actions` is declared exactly when
+/// `write_ops` lists [`SOURCE_ACTION`](crate::SOURCE_ACTION), and each id is
+/// there once and not blank. Install holds an external adapter to it
+/// (#2658), and the battery panics with its sentence.
+///
+/// # Errors
+///
+/// A sentence naming `descriptor.source_actions` and what is wrong with it.
+pub fn check_source_action_ids(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let declares_op = d.write_ops.iter().any(|w| w == crate::SOURCE_ACTION);
+    if !declares_op && !d.source_actions.is_empty() {
+        return Err(format!(
+            "descriptor.source_actions declares {:?} but write_ops does not list {:?} -- the \
+             shell draws no source action for a source that does not offer the op",
+            d.source_actions,
+            crate::SOURCE_ACTION
+        ));
+    }
+    if declares_op && d.source_actions.is_empty() {
+        return Err(format!(
+            "write_ops lists {:?} but descriptor.source_actions declares none -- there is no \
+             action for it to perform",
+            crate::SOURCE_ACTION
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(id) = d
+        .source_actions
+        .iter()
+        .find(|id| id.trim().is_empty() || !seen.insert(id.as_str()))
+    {
+        return Err(format!(
+            "descriptor.source_actions has a blank or repeated id {id:?} -- a view's action and \
+             the queued write name the action by it"
+        ));
+    }
+    Ok(())
+}
+
+/// Clause 20's static half (#2663): each op `undeclared_reasons` names is a
+/// [`WriteOp`] identifier the SPI knows and one `write_ops` does not
+/// declare, and each reason is non-blank. Install holds an external adapter
+/// to it, and the battery panics with its sentence.
+///
+/// [`WriteOp`]: crate::WriteOp
+///
+/// # Errors
+///
+/// A sentence naming `descriptor.undeclared_reasons` and what is wrong.
+pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let known = known_write_ops(&d.id);
+    for (op, reason) in &d.undeclared_reasons {
+        if !known.iter().any(|(k, _)| *k == op.as_str()) {
+            return Err(format!(
+                "descriptor.undeclared_reasons names {op:?}, which is not a WriteOp identifier \
+                 the SPI knows"
+            ));
+        }
+        if d.write_ops.iter().any(|w| w == op) {
+            return Err(format!(
+                "descriptor.undeclared_reasons gives a reason for {op:?}, which write_ops \
+                 declares -- a reason is for a write the source does not offer"
+            ));
+        }
+        if reason.trim().is_empty() {
+            return Err(format!(
+                "descriptor.undeclared_reasons gives {op:?} a blank reason -- it is what the \
+                 person reads on the disabled write"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clause 27 (#2686): each kind's `config_projects` names a property of
+/// `config_schema` typed as an array (the project keys a saved view's
+/// warning counts against), and only a saved-view kind declares it. A typo
+/// would otherwise find no projects, and every view would warn of none.
+///
+/// # Errors
+///
+/// A sentence naming the kind, the key and what is wrong with it.
+pub fn check_config_projects(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in &d.payload_paths {
+        let Some(key) = &paths.config_projects else {
+            continue;
+        };
+        let kind = &paths.kind;
+        if paths.frame != Some(knobas_spi_types::payload::Frame::SavedView) {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which only a saved_view kind \
+                 declares"
+            ));
+        }
+        let Some(property) = d.config_schema.get("properties").and_then(|p| p.get(key)) else {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which is not a property of \
+                 config_schema"
+            ));
+        };
+        let typed = |t: &serde_json::Value| t.as_str() == Some("array");
+        let array = property
+            .get("type")
+            .is_some_and(|t| typed(t) || t.as_array().is_some_and(|types| types.iter().any(typed)));
+        if !array {
+            return Err(format!(
+                "kind {kind:?} declares config_projects {key:?}, which config_schema does not \
+                 type as an array"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clause 20's other half: for each op the descriptor gives a reason for,
+/// [`crate::Source::undeclared_reason`] answers that reason, so the drawn
+/// write and the write queue's refusal say the same.
+fn check_undeclared_answers(source: &dyn crate::Source, d: &crate::SourceDescriptor) {
+    for (id, op) in known_write_ops(&d.id) {
+        if let Some(reason) = d.undeclared_reasons.get(id) {
+            let answered = source.undeclared_reason(&op);
+            assert_eq!(
+                answered.as_deref(),
+                Some(reason.as_str()),
+                "undeclared_reason for {id:?} must answer what descriptor.undeclared_reasons \
+                 says, {reason:?}"
+            );
+        }
+    }
+}
+
 /// The id clause 11 asks an adapter to perform as a source action, which it
 /// must not declare. Named after the battery, so no adapter's real action
 /// is called this.
@@ -462,31 +638,10 @@ where
     //    compiled-in adapter this holds it to its own refusal, the defence
     //    behind the flush's; over a WASM guest it is the host's refusal it
     //    sees.
-    let known = known_write_ops(&src_id);
-    for id in &d.write_ops {
-        assert!(
-            known.iter().any(|(k, _)| *k == id.as_str()),
-            "descriptor.write_ops declares {id:?}, which is not a WriteOp identifier the SPI \
-             knows -- the UI renders its action bar from these, so a typo here is an action that \
-             silently never appears"
-        );
+    if let Err(error) = check_write_ops(&d) {
+        panic!("{error}");
     }
-    // `Capability::Write` and `write_ops` are two signals for one fact. Left
-    // unchecked they drift, and neither of the two ways they can disagree is a
-    // valid state: a source that advertises writing with nothing to offer, or
-    // one whose actions the UI renders while the source reads as read-only.
-    let declares_write = d.capabilities.contains(&crate::Capability::Write);
-    assert!(
-        !declares_write || !d.write_ops.is_empty(),
-        "descriptor declares Capability::Write but lists no write_ops -- there is no action for \
-         the UI to offer"
-    );
-    assert!(
-        declares_write || d.write_ops.is_empty(),
-        "descriptor lists write_ops {:?} but does not declare Capability::Write -- the source \
-         reads as read-only while advertising actions",
-        d.write_ops
-    );
+    let known = known_write_ops(&src_id);
     for (id, op) in known {
         if d.write_ops.iter().any(|w| w.as_str() == id) {
             // Declared: an adapter runs this battery against its real backend,
@@ -574,17 +729,336 @@ where
     }
     // 17. Passwords (ADR-0056): the records are the role's and nothing else,
     //     no code key reached an item, a secret read answers for an entry and
-    //     only for one, and a write the source does not perform is refused
-    //     before anything is sent.
+    //     only for one, a write the source does not perform is refused
+    //     before anything is sent, and a code key's format is one the
+    //     descriptor declares.
     check_passwords(&*s, &d, &sink.0, &otp_keys).await;
+    // The declared kind ids, which clauses 18, 21 to 23 and 26 check names
+    // against.
+    let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
     // 18. The web links (ux30): each template after the base URL, one per
     //     declared kind with `{key}` once -- see `web_links::check`.
-    if let Some(links) = &d.web_links {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        if let Err(error) = crate::web_links::check(links, &kinds) {
-            panic!("descriptor.web_links: {error}");
+    if let Some(links) = &d.web_links
+        && let Err(error) = crate::web_links::check(links, &kinds)
+    {
+        panic!("descriptor.web_links: {error}");
+    }
+    // 19. The credential's spelling (#2662): a scheme word, a Basic
+    //     username, a header or a query parameter the host can attach, for
+    //     a token method -- see `credential::check_descriptor`.
+    if let Err(error) = crate::credential::check_descriptor(&d) {
+        panic!("descriptor.credential_spelling: {error}");
+    }
+    // 20. The reasons for writes not declared (#2663): each a known op
+    //     `write_ops` leaves out, non-blank, and what `undeclared_reason`
+    //     answers for it.
+    if let Err(error) = check_undeclared_reasons(&d) {
+        panic!("{error}");
+    }
+    check_undeclared_answers(&*s, &d);
+    // 21. The mirror listings (#2677): their kinds declared, no section
+    //     holding two kinds, and what `mirror_listing_kind` answers for each
+    //     record of a declared kind -- see `check_mirror_listings`.
+    if !d.mirror_listings.is_empty()
+        && let Err(error) =
+            check_mirror_listings(&d.mirror_listings, &kinds, &sink.0, &|entity, section| {
+                s.mirror_listing_kind(entity, section)
+            })
+    {
+        panic!("descriptor.mirror_listings: {error}");
+    }
+    // 22. The tree shape (#2675): its kinds declared and its paths keys,
+    //     what `tree_shape` answers, and each path landing on a string or on
+    //     nothing on the records above -- see `check_tree_shape`.
+    if let Some(declared) = &d.tree_shape
+        && let Err(error) = crate::tree::check(declared, &kinds)
+            .and_then(|()| check_tree_shape(declared, s.tree_shape(), &sink.0))
+    {
+        panic!("descriptor.tree_shape: {error}");
+    }
+    // 23. The tree sections (#2676): their kinds declared, `dir` and `file`
+    //     distinct, and a deep link by each spelling opens a file and a
+    //     folder of each kind's tree -- see `check_tree_sections`.
+    if let Some(declared) = &d.tree_sections {
+        if let Err(error) = crate::view::check_tree_sections(declared, &kinds) {
+            panic!("descriptor.tree_sections: {error}");
+        }
+        if let Err(error) = check_tree_sections(&*s, declared, &sink.0).await {
+            panic!("descriptor.tree_sections: {error}");
         }
     }
+    // 24. The editor's name (#2654): declared on the `page` kind alone and
+    //     never at the record itself -- see `docs::check_editor_name`. Where
+    //     it lands on the pages above is clause 6's.
+    if let Err(error) = crate::docs::check_editor_name(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    // 25. Search aliases (#2654): each spelled as an instance id is, listed
+    //     once -- see `search_aliases::check`.
+    if let Err(error) = crate::search_aliases::check(&d) {
+        panic!("descriptor.search_aliases: {error}");
+    }
+    // 26. The held shape (#2679): its kind declared and its paths keys,
+    //     what `held_shape` answers, and each path landing where the
+    //     held-sections pass reads it on the records above -- see
+    //     `check_held_shape`.
+    if let Some(declared) = &d.held_shape
+        && let Err(error) = crate::held::check(declared, &kinds)
+            .and_then(|()| check_held_shape(declared, s.held_shape(), &sink.0))
+    {
+        panic!("descriptor.held_shape: {error}");
+    }
+    // 27. The projects key (#2686): `config_projects` names an array
+    //     property of `config_schema`, on a saved-view kind -- see
+    //     `check_config_projects`.
+    if let Err(error) = check_config_projects(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+}
+
+/// Clause 26 past [`crate::held::check`]'s rules: `answered`, what the
+/// source's `held_shape` answers, is the declared shape (the WASM host
+/// answers the method with it, so a source that answers another one holds
+/// sections its descriptor never named), and on `items` each declared path
+/// of the kind lands on nothing or on what the held-sections pass reads as
+/// text (`payload #>> path`), and on that on at least one record of the
+/// kind the corpus holds: the state, the two commits and, where declared,
+/// the count. The state and the commits are strings; the count a string or
+/// a number (a pull request's `review_comments`).
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_held_shape(
+    declared: &crate::held::DeclaredHeldShape,
+    answered: Option<crate::held::HeldShape>,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    let answered = answered.map(|shape| shape.declared());
+    if answered.as_ref() != Some(declared) {
+        return Err(format!(
+            "the source's held_shape answers {answered:?}, not the declared {declared:?}"
+        ));
+    }
+    let mut paths: Vec<(&str, &[String], bool)> = vec![
+        ("state", &declared.state, false),
+        ("base", &declared.base, false),
+        ("head", &declared.head, false),
+    ];
+    if let Some(count) = &declared.count {
+        paths.push(("count", count, true));
+    }
+    let records: Vec<&crate::SyncItem> = items
+        .iter()
+        .filter(|item| item.kind == declared.kind && !item.deleted)
+        .collect();
+    for (what, path, numbers) in paths {
+        let mut landed = false;
+        for item in &records {
+            let value = path
+                .iter()
+                .try_fold(&item.payload, |at, key| at.get(key.as_str()));
+            match value {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(_)) => landed = true,
+                Some(serde_json::Value::Number(_)) if numbers => landed = true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what} {path:?} lands on {other} on {}, not on {}",
+                        item.entity,
+                        if numbers {
+                            "a string or a number"
+                        } else {
+                            "a string"
+                        }
+                    ));
+                }
+            }
+        }
+        if !records.is_empty() && !landed {
+            return Err(format!(
+                "{what} {path:?} lands on nothing on any {:?} record the sync emitted",
+                declared.kind
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clause 23 past [`crate::view::check_tree_sections`]'s rules: for the first
+/// record of each declared kind whose view draws its tree's top, the first
+/// file and the first folder of that top open by the declared spellings,
+/// `file` and `dir` followed by the name, as a deep link builds them before
+/// any listing named their sections: a `File` block of that path, and a
+/// `Tree` block. A kind whose view draws no top here is not weighed.
+///
+/// # Errors
+///
+/// The first section that did not open as its spelling says, in words.
+pub async fn check_tree_sections(
+    s: &dyn crate::Source,
+    declared: &crate::view::DeclaredTreeSections,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    use crate::view::{Block, EntryKind};
+    for kind in &declared.kinds {
+        let Some(item) = items.iter().find(|i| &i.kind == kind && !i.deleted) else {
+            continue;
+        };
+        let entity = item.entity.to_string();
+        let Ok(Some(view)) = s.view(&entity, None).await else {
+            continue;
+        };
+        let top = view
+            .sections
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .find_map(|b| match b {
+                Block::Tree { trail, entries, .. } if trail.len() <= 1 => Some(entries.clone()),
+                _ => None,
+            });
+        let Some(entries) = top else { continue };
+        let first = |wanted: EntryKind| entries.iter().find(|e| e.kind == wanted);
+        let entity = entity.as_str();
+        let blocks = |section: String| async move {
+            match s.view(entity, Some(&section)).await {
+                Ok(Some(view)) => Ok(view
+                    .sections
+                    .into_iter()
+                    .flat_map(|s| s.blocks)
+                    .collect::<Vec<_>>()),
+                other => Err(format!("{section:?} of {entity} answers {other:?}")),
+            }
+        };
+        if let Some(file) = first(EntryKind::File) {
+            let section = format!("{}{}", declared.sections.file, file.name);
+            let found = blocks(section.clone()).await?;
+            if !found
+                .iter()
+                .any(|b| matches!(b, Block::File { path, .. } if *path == file.name))
+            {
+                return Err(format!(
+                    "{section:?} of {} opens no file {:?}",
+                    item.entity, file.name
+                ));
+            }
+        }
+        if let Some(dir) = first(EntryKind::Dir) {
+            let section = format!("{}{}", declared.sections.dir, dir.name);
+            let found = blocks(section.clone()).await?;
+            if !found.iter().any(|b| matches!(b, Block::Tree { .. })) {
+                return Err(format!(
+                    "{section:?} of {} opens no folder {:?}",
+                    item.entity, dir.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Clause 22 past [`crate::tree::check`]'s rules: `answered`, what the
+/// source's `tree_shape` answers, is the declared shape (the WASM host
+/// answers the method with it, so a source that answers another one plans
+/// its tree pass from records it never said it keeps), and on `items`
+/// each declared path of a kind lands on a string or on nothing, and on a
+/// string on at least one record of each kind the corpus holds, as clause
+/// 6 weighs a declared path. The tree pass reads them as text
+/// (`payload #>> path`): a path into a number or an object plans nothing.
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_tree_shape(
+    declared: &crate::tree::DeclaredTreeShape,
+    answered: Option<crate::tree::TreeShape>,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    let answered = answered.map(|shape| shape.declared());
+    if answered.as_ref() != Some(declared) {
+        return Err(format!(
+            "the source's tree_shape answers {answered:?}, not the declared {declared:?}"
+        ));
+    }
+    let mut paths: Vec<(&str, &str, &[String])> = vec![
+        (
+            &declared.repository,
+            "default_branch",
+            &declared.default_branch,
+        ),
+        (&declared.branch, "branch_name", &declared.branch_name),
+        (&declared.branch, "branch_commit", &declared.branch_commit),
+    ];
+    if let Some(pull) = &declared.pull {
+        paths.push((&pull.kind, "pull.head", &pull.head));
+        paths.push((&pull.kind, "pull.state", &pull.state));
+    }
+    for (kind, what, path) in paths {
+        let mut landed = false;
+        let mut seen = false;
+        for item in items
+            .iter()
+            .filter(|item| item.kind == kind && !item.deleted)
+        {
+            seen = true;
+            let value = path
+                .iter()
+                .try_fold(&item.payload, |at, key| at.get(key.as_str()));
+            match value {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(_)) => landed = true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what} {path:?} lands on {other} on {}, not on a string",
+                        item.entity
+                    ));
+                }
+            }
+        }
+        if seen && !landed {
+            return Err(format!(
+                "{what} {path:?} lands on no string on any {kind:?} record the sync emitted"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clause 21: `listings` in [`crate::mirror::check`]'s rules against the
+/// descriptor's `kinds`, and `answered`, what the source's
+/// `mirror_listing_kind` answers, naming the declared held kind for each
+/// section of each record in `items` of the listing's kind: the WASM host
+/// answers the method with the declaration, so a source that answers
+/// otherwise draws a page from records it never said it lists.
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_mirror_listings(
+    listings: &[crate::mirror::MirrorListing],
+    kinds: &[&str],
+    items: &[crate::SyncItem],
+    answered: &dyn Fn(&str, Option<&str>) -> Option<&'static str>,
+) -> Result<(), String> {
+    crate::mirror::check(listings, kinds)?;
+    for listing in listings {
+        let section = listing.section.as_deref();
+        for item in items
+            .iter()
+            .filter(|item| item.kind == listing.kind && !item.deleted)
+        {
+            let entity = item.entity.to_string();
+            let answer = answered(&entity, section);
+            if answer != Some(listing.holds.as_str()) {
+                return Err(format!(
+                    "mirror_listing_kind({entity}, {section:?}) answers {answer:?}, not the \
+                     declared {:?}",
+                    listing.holds
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Clause 17 rule 2: the first code key handed over that appears in an
@@ -728,6 +1202,27 @@ pub async fn check_passwords(
             "clause 17 rule 3: a code key was handed over for {entity}, which the sync emitted \
              no entry for"
         );
+    }
+
+    // Rule 9 (#2670): an entry's code key was found in a format the
+    // descriptor declares, the one Settings' table lists it under, or it is
+    // a key knobas could not read.
+    for (item, record) in &entries {
+        if let Some(otp) = &record.otp {
+            assert!(
+                otp.format == OTP_UNREADABLE
+                    || offers.otp_formats.iter().any(|f| f.id == otp.format),
+                "clause 17 rule 9: {}'s record says its code key is in format {:?}, which \
+                 descriptor.passwords.otp_formats does not declare ({:?})",
+                item.entity,
+                otp.format,
+                offers
+                    .otp_formats
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     // Rule 4: an entry is found by its open text and nothing else: the body
@@ -1257,28 +1752,10 @@ fn declared_paths(paths: &crate::KindPaths) -> Vec<knobas_spi_types::payload::Pa
 /// does not was already probed by clause 5. The skip is pinned by
 /// `accepts_a_declared_source_action_without_performing_it`.
 async fn check_source_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor) {
-    let declares_op = d.write_ops.iter().any(|w| w == crate::SOURCE_ACTION);
-    assert!(
-        declares_op || d.source_actions.is_empty(),
-        "descriptor.source_actions declares {:?} but write_ops does not list {:?} -- the shell \
-         draws no source action for a source that does not offer the op",
-        d.source_actions,
-        crate::SOURCE_ACTION
-    );
-    assert!(
-        !declares_op || !d.source_actions.is_empty(),
-        "write_ops lists {:?} but descriptor.source_actions declares none -- there is no action \
-         for it to perform",
-        crate::SOURCE_ACTION
-    );
-    let mut seen = std::collections::HashSet::new();
-    for id in &d.source_actions {
-        assert!(
-            !id.trim().is_empty() && seen.insert(id.as_str()),
-            "descriptor.source_actions has a blank or repeated id {id:?} -- a view's action and \
-             the queued write name the action by it"
-        );
+    if let Err(error) = check_source_action_ids(d) {
+        panic!("{error}");
     }
+    let declares_op = d.write_ops.iter().any(|w| w == crate::SOURCE_ACTION);
     if !declares_op
         || d.source_actions
             .iter()
@@ -1522,6 +1999,12 @@ async fn check_reachable_transitions(s: &dyn crate::Source, d: &crate::SourceDes
 /// outside the JQL) is asked nothing, and the names share their slot as a
 /// candidate list does. Ratified by the deputy's ruling of 2026-10-11 on #595.
 ///
+/// **The thread (#2682) and the parent's key (#2684) are held to the same
+/// four.** A thread's `at` leads to an array of objects or to nothing, and
+/// each entry's text, author, name, time and mentions array are weighed in
+/// slots of their own; a parent's key is a text inside the direct parent,
+/// in a slot apart from its names. A kind declaring no thread reads none.
+///
 /// **The state declaration (#666) is held to the same four, and to one
 /// more.** Clause 2 reads "a string or a boolean" for each candidate's `at`,
 /// clause 3 weighs the candidates in one slot, and clause 4 is a kind that
@@ -1742,7 +2225,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             .iter()
             .find(|p| p.kind == item.kind)
             .unwrap_or(&nothing);
-        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 40] = [
+        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 43] = [
             (field::STATUS_NAME, &paths.status_name, Wanted::Text),
             (field::PRIORITY, &paths.priority, Wanted::Text),
             (field::ASSIGNEE, &paths.assignee, Wanted::Text),
@@ -1783,12 +2266,16 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::BOARD_TYPE, &paths.board_type, Wanted::Text),
             (field::SUB_QUERY, &paths.sub_query, Wanted::Text),
             (field::SPRINT, &paths.sprint, Wanted::Object),
+            (field::EDITOR_NAME, &paths.editor_name, Wanted::Text),
+            (field::ADDRESS, &paths.address, Wanted::Text),
+            (field::STATUS_TEXT, &paths.status_text, Wanted::Text),
         ];
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
         // pipeline's chain of groups (#849), a repository's teams (#966), the
-        // runs a run waits on (#2594). One rule for all seven.
-        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 7] = [
+        // runs a run waits on (#2594), the accounts a record mentions outside
+        // its thread (#2683). One rule for all eight.
+        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 8] = [
             (field::REVIEWERS, &paths.reviewers),
             (field::REVISION, &paths.revision),
             (field::LABELS, &paths.labels),
@@ -1796,6 +2283,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::GROUP_PATH, &paths.group_path),
             (field::TEAMS, &paths.teams),
             (field::WAITS_ON, &paths.waits_on),
+            (field::MENTIONS, &paths.mentions),
         ];
 
         // Clause 2 for one path on one item, and the evidence clause 3 wants
@@ -1955,7 +2443,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                 None => Vec::new(),
             };
             let names = evidence.entry((&item.kind, "parent names")).or_default();
-            for object in objects {
+            for object in &objects {
                 for name in &candidate.names {
                     weigh(
                         names,
@@ -1967,6 +2455,123 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                     );
                 }
             }
+            // The parent's key (#2684), what contexts and the reach walk join
+            // on: a text inside the direct parent, the last of a chain,
+            // weighed in a slot of its own so a resolving name excuses no
+            // misnamed key.
+            let keys = evidence.entry((&item.kind, "parent keys")).or_default();
+            if let Some(direct) = objects.last() {
+                for key in &candidate.key {
+                    weigh(
+                        keys,
+                        "parent keys",
+                        direct,
+                        key,
+                        Wanted::Text,
+                        "in a parent object of",
+                    );
+                }
+            }
+        }
+        // The thread (#2682): `at` leads to an array of objects or to
+        // nothing, and each entry's text, author, name and time, and the
+        // array its mentions are in (#2683), are weighed in slots of their
+        // own, so a resolving `at` excuses none of them. A ticket nobody
+        // commented on carries an empty array, evidence for `at` alone.
+        for candidate in &paths.comments {
+            let seen = evidence.entry((&item.kind, field::COMMENTS)).or_default();
+            let found = at(&item.payload, &candidate.at);
+            if let Some(value) = found {
+                assert!(
+                    value
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object)),
+                    "descriptor.payload_paths declares comments of kind {:?} at {:?}, which does \
+                     not lead to an array of objects on this adapter's own item {} -- a thread \
+                     must be one, or nothing at all. Payload: {}",
+                    item.kind,
+                    candidate.at.segments(),
+                    item.entity,
+                    item.payload
+                );
+                seen.resolved = true;
+            }
+            seen.names_a_missing_key |= names_a_missing_key(&item.payload, &candidate.at);
+            let entries = found
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let mentions: Vec<PayloadPath> =
+                candidate.mentions.iter().map(|l| l.at.clone()).collect();
+            for (slot, paths_in, wanted) in [
+                ("comment bodies", &candidate.body, Wanted::Text),
+                ("comment authors", &candidate.author, Wanted::Text),
+                ("comment author names", &candidate.author_name, Wanted::Text),
+                ("comment times", &candidate.created, Wanted::Instant),
+                ("comment mentions", &mentions, Wanted::List),
+            ] {
+                let seen = evidence.entry((&item.kind, slot)).or_default();
+                for entry in entries {
+                    for path in paths_in {
+                        weigh(seen, slot, entry, path, wanted, "in a comment of");
+                    }
+                }
+            }
+        }
+        // The recorded links (#2685): `at` leads to an array of objects or
+        // to nothing, and inside each entry the other end (`outward` and
+        // `inward` in one slot, since an entry carries one of the two), the
+        // relation and the label are weighed in slots of their own, so a
+        // resolving `at` excuses none of them. A ticket with no links
+        // carries an empty array, evidence for `at` alone.
+        for candidate in &paths.links {
+            let seen = evidence.entry((&item.kind, field::LINKS)).or_default();
+            let found = at(&item.payload, &candidate.at);
+            if let Some(value) = found {
+                assert!(
+                    value
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object)),
+                    "descriptor.payload_paths declares links of kind {:?} at {:?}, which does \
+                     not lead to an array of objects on this adapter's own item {} -- a link \
+                     list must be one, or nothing at all. Payload: {}",
+                    item.kind,
+                    candidate.at.segments(),
+                    item.entity,
+                    item.payload
+                );
+                seen.resolved = true;
+            }
+            seen.names_a_missing_key |= names_a_missing_key(&item.payload, &candidate.at);
+            let entries = found
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let targets: Vec<PayloadPath> = candidate
+                .outward
+                .iter()
+                .chain(&candidate.inward)
+                .cloned()
+                .collect();
+            for (slot, paths_in) in [
+                ("link targets", &targets),
+                ("link relations", &candidate.relation),
+                ("link labels", &candidate.label),
+            ] {
+                let seen = evidence.entry((&item.kind, slot)).or_default();
+                for entry in entries {
+                    for path in paths_in {
+                        weigh(seen, slot, entry, path, Wanted::Text, "in a link of");
+                    }
+                }
+            }
+        }
+        if paths.comments.is_empty() {
+            assert!(
+                knobas_spi_types::payload::resolve_comments(&item.payload, &paths.comments)
+                    .is_empty(),
+                "kind {:?} declares no comments, so every reader must miss on item {}",
+                item.kind,
+                item.entity
+            );
         }
         // The worklog (#2403): `at` leads to an array of objects or to
         // nothing, and each entry's author (text) and seconds (a whole
@@ -2273,6 +2878,17 @@ mod tests {
     enum Behavior {
         /// Honours the whole contract, declaring no write ops.
         Good,
+        /// Spells its token as a query parameter (#2662), well formed.
+        SpellsItsTokenInTheQuery,
+        /// Spells its token in a header the host sets (#2662).
+        SpellsItsTokenAsUserAgent,
+        /// Gives a reason for a write it does not declare (#2663), and
+        /// `undeclared_reason` answers it by the trait's default.
+        GivesAReasonForComment,
+        /// Gives a reason for a write it declares (#2663).
+        GivesAReasonForADeclaredWrite,
+        /// Gives a reason that `undeclared_reason` contradicts (#2663).
+        AnswersAnotherReason,
         /// Honours the whole contract and declares `comment`, shaped like Task
         /// 7's mock. Its `write` panics, so the battery accepting it is proof
         /// that the declared-op guard skipped it rather than performing a real
@@ -2450,11 +3066,24 @@ mod tests {
         /// Declares its tickets saved views with a query, a board type, a
         /// sub-query and a sprint, the sprint at an object: conforming.
         SavedViewWithItsPaths,
+        SavedViewNamingNoProjectsKey,
         /// Declares a saved view's sprint at the ticket's `key`, a string: a
         /// sprint is an object.
         SprintThatIsNoObject,
         /// Declares its attachment list at the key, a string (#2404).
         AttachmentsThatAreNoList,
+        /// A thread declared at a string (#2682).
+        CommentsThatAreNoList,
+        /// The record's own mentions declared at a string (#2683).
+        MentionsThatAreNoList,
+        /// A parent's key declared at a key the parent objects lack (#2684).
+        ParentKeyAtAMissingKey,
+        /// Recorded links declared at a string (#2685).
+        LinksThatAreNoList,
+        /// A monitor's address declared at a key its records lack (#2686).
+        AddressAtAMissingKey,
+        /// A run's status text declared at an array (#2686).
+        StatusTextThatIsNoText,
         /// Declares what a run is doing now at a key its records do not
         /// have (`stage`), on records with no `started`: runs not in flight,
         /// so the absent key is the source saying nothing (#1004).
@@ -2541,6 +3170,15 @@ mod tests {
         SourceActionOpWithoutActions,
         /// Declares `add_label` twice.
         RepeatsASourceAction,
+        /// Declares where a ticket's editor is named (#2654): a path that
+        /// lands on a string, on a kind the Docs search never reads it off.
+        EditorNameOnATicket,
+        /// Declares an editor's name at a path that lands on an object.
+        EditorNameOntoAnObject,
+        /// Lists a search alias the grammar cannot read as one token.
+        MalformedSearchAlias,
+        /// Lists a well-spelled search alias: conforming.
+        DeclaresASearchAlias,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -2610,6 +3248,7 @@ mod tests {
                 // the two that exist to violate exactly that.
                 capabilities: match self.behavior {
                     Behavior::DeclaresAWriteOp
+                    | Behavior::GivesAReasonForADeclaredWrite
                     | Behavior::DeclaresTransition
                     | Behavior::UnknownWriteOpId
                     | Behavior::WriteCapabilityWithoutOps
@@ -2690,9 +3329,9 @@ mod tests {
                 // expects a refusal -- except where the behavior needs otherwise.
                 write_ops: match self.behavior {
                     Behavior::UnknownWriteOpId => vec!["Comment".into()],
-                    Behavior::DeclaresAWriteOp | Behavior::WriteOpsWithoutCapability => {
-                        vec!["comment".into()]
-                    }
+                    Behavior::DeclaresAWriteOp
+                    | Behavior::WriteOpsWithoutCapability
+                    | Behavior::GivesAReasonForADeclaredWrite => vec!["comment".into()],
                     Behavior::DeclaresTransition => vec!["transition".into()],
                     Behavior::EditsTickets
                     | Behavior::EditsTicketsAnsweringNone
@@ -2727,10 +3366,39 @@ mod tests {
                     _ => Vec::new(),
                 },
                 url_forms: Vec::new(),
+                mirror_listings: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
+                tree_shape: None,
+                tree_sections: None,
+                held_shape: None,
+                credential_spelling: match self.behavior {
+                    Behavior::SpellsItsTokenInTheQuery => {
+                        Some(crate::credential::Spelling::Query("api_key".into()))
+                    }
+                    Behavior::SpellsItsTokenAsUserAgent => {
+                        Some(crate::credential::Spelling::Header("User-Agent".into()))
+                    }
+                    _ => None,
+                },
+                undeclared_reasons: match self.behavior {
+                    Behavior::GivesAReasonForComment | Behavior::AnswersAnotherReason => [(
+                        "comment".to_owned(),
+                        "Add an account to comment.".to_owned(),
+                    )]
+                    .into(),
+                    Behavior::GivesAReasonForADeclaredWrite => {
+                        [("comment".to_owned(), "No.".to_owned())].into()
+                    }
+                    _ => Default::default(),
+                },
                 code_pages: None,
                 by_hand_by_default: false,
+                search_aliases: match self.behavior {
+                    Behavior::MalformedSearchAlias => vec!["In:Tickets".into()],
+                    Behavior::DeclaresASearchAlias => vec!["te".into(), "tickets".into()],
+                    _ => Vec::new(),
+                },
                 passwords: None,
                 entity_kinds: {
                     let kind = |id: &str, label: &str, monogram: &str| KindInfo {
@@ -2785,6 +3453,7 @@ mod tests {
                         kind: kind.to_owned(),
                         at: PayloadPath::of(at.iter().copied()),
                         names: vec![PayloadPath::of([name])],
+                        key: Vec::new(),
                     };
                     // The conforming adapter's tickets sit under an epic, a
                     // ticket itself -- so its parent kind is one it emits.
@@ -2838,6 +3507,14 @@ mod tests {
                         Behavior::PayloadPathOntoAnObject => {
                             vec![ticket(PayloadPath::of(["fields", "status"]))]
                         }
+                        Behavior::EditorNameOnATicket => vec![KindPaths {
+                            editor_name: vec![PayloadPath::of(["fields", "status", "name"])],
+                            ..good
+                        }],
+                        Behavior::EditorNameOntoAnObject => vec![KindPaths {
+                            editor_name: vec![PayloadPath::of(["fields", "status"])],
+                            ..good
+                        }],
                         Behavior::MisspelledReviewerEntry => vec![KindPaths {
                             reviewers: vec![ListPath {
                                 at: PayloadPath::of(["reviewers"]),
@@ -2979,6 +3656,12 @@ mod tests {
                             sprint: vec![PayloadPath::of(["fields", "epic"])],
                             ..good
                         }],
+                        Behavior::SavedViewNamingNoProjectsKey => vec![KindPaths {
+                            frame: Some(knobas_spi_types::payload::Frame::SavedView),
+                            source_query: vec![PayloadPath::of(["key"])],
+                            config_projects: Some("projets".into()),
+                            ..good
+                        }],
                         Behavior::SprintThatIsNoObject => vec![KindPaths {
                             sprint: vec![PayloadPath::of(["key"])],
                             ..good
@@ -2987,6 +3670,42 @@ mod tests {
                             attachments: vec![knobas_spi_types::payload::AttachmentPath {
                                 at: PayloadPath::of(["key"]),
                                 ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::CommentsThatAreNoList => vec![KindPaths {
+                            comments: vec![knobas_spi_types::payload::CommentPath {
+                                at: PayloadPath::of(["key"]),
+                                ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::MentionsThatAreNoList => vec![KindPaths {
+                            mentions: vec![knobas_spi_types::payload::ListPath {
+                                at: PayloadPath::of(["key"]),
+                                entry: PayloadPath::default(),
+                            }],
+                            ..good
+                        }],
+                        Behavior::LinksThatAreNoList => vec![KindPaths {
+                            links: vec![knobas_spi_types::payload::LinkPath {
+                                at: PayloadPath::of(["key"]),
+                                ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::AddressAtAMissingKey => vec![KindPaths {
+                            address: vec![PayloadPath::of(["adress"])],
+                            ..good
+                        }],
+                        Behavior::StatusTextThatIsNoText => vec![KindPaths {
+                            status_text: vec![PayloadPath::of(["labels"])],
+                            ..good
+                        }],
+                        Behavior::ParentKeyAtAMissingKey => vec![KindPaths {
+                            parent: vec![ParentPath {
+                                key: vec![PayloadPath::of(["kee"])],
+                                ..parent("ticket", &["fields", "epic"], "key")
                             }],
                             ..good
                         }],
@@ -3254,6 +3973,16 @@ mod tests {
                 items,
                 cursor: moved,
             })
+        }
+
+        fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
+            if self.behavior == Behavior::AnswersAnotherReason {
+                return Some("Ask someone else.".into());
+            }
+            self.descriptor()
+                .undeclared_reasons
+                .get(op.identifier())
+                .cloned()
         }
 
         async fn write(&self, op: WriteOp) -> Result<crate::WriteReceipt, SourceError> {
@@ -3537,6 +4266,71 @@ mod tests {
         );
     }
 
+    // -- clauses 19 and 20: the credential's spelling (#2662), the reasons
+    //    for writes not declared (#2663) --------------------------------------
+
+    #[tokio::test]
+    async fn accepts_a_well_formed_spelling() {
+        run(Behavior::SpellsItsTokenInTheQuery)
+            .await
+            .expect("a query parameter for a token");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_spelling_in_a_header_the_host_sets() {
+        rejects(
+            Behavior::SpellsItsTokenAsUserAgent,
+            "descriptor.credential_spelling: the header \"User-Agent\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepts_a_reason_for_a_write_it_does_not_declare() {
+        run(Behavior::GivesAReasonForComment)
+            .await
+            .expect("a reason the trait's default answers");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_reason_for_a_write_it_declares() {
+        rejects(
+            Behavior::GivesAReasonForADeclaredWrite,
+            "gives a reason for \"comment\", which write_ops declares",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_undeclared_reason_its_answer_contradicts() {
+        rejects(
+            Behavior::AnswersAnotherReason,
+            "undeclared_reason for \"comment\" must answer",
+        )
+        .await;
+    }
+
+    #[test]
+    fn an_undeclared_reason_names_a_known_op_with_words() {
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        d.undeclared_reasons = [("comentt".to_owned(), "x".to_owned())].into();
+        assert!(
+            super::check_undeclared_reasons(&d)
+                .unwrap_err()
+                .contains("not a WriteOp identifier")
+        );
+        d.undeclared_reasons = [("comment".to_owned(), "  ".to_owned())].into();
+        assert!(
+            super::check_undeclared_reasons(&d)
+                .unwrap_err()
+                .contains("a blank reason")
+        );
+    }
+
     /// Without this the negative cases below prove nothing: a battery that
     /// panics unconditionally would pass all of them.
     #[tokio::test]
@@ -3556,6 +4350,46 @@ mod tests {
         run(Behavior::DeclaresAWriteOp)
             .await
             .expect("an adapter that declares an op it supports must pass, uncalled");
+    }
+
+    // -- clauses 24 and 25: the editor's name and search aliases (#2654) ----
+
+    /// An editor's name declared off a page is never read: the Docs search
+    /// asks it of a page alone.
+    #[tokio::test]
+    async fn rejects_an_editor_name_declared_on_a_kind_that_is_no_page() {
+        rejects(
+            Behavior::EditorNameOnATicket,
+            "descriptor.payload_paths: kind \"ticket\" declares an `editor_name`",
+        )
+        .await;
+    }
+
+    /// Clause 6 holds the editor's path with every other: a path onto an
+    /// object would name an editor `{"name": ...}`.
+    #[tokio::test]
+    async fn rejects_an_editor_name_that_lands_on_an_object() {
+        rejects(
+            Behavior::EditorNameOntoAnObject,
+            "declares editor_name of kind \"ticket\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_search_alias_the_grammar_cannot_read() {
+        rejects(
+            Behavior::MalformedSearchAlias,
+            "descriptor.search_aliases: alias \"In:Tickets\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepts_well_spelled_search_aliases() {
+        run(Behavior::DeclaresASearchAlias)
+            .await
+            .expect("aliases spelled as instance ids pass");
     }
 
     // -- clause 1: full sync ------------------------------------------------
@@ -4020,6 +4854,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_a_saved_view_whose_projects_key_names_no_config_property() {
+        rejects(
+            Behavior::SavedViewNamingNoProjectsKey,
+            "declares config_projects \"projets\", which is not a property of config_schema",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn rejects_a_sprint_that_is_no_object() {
         rejects(
             Behavior::SprintThatIsNoObject,
@@ -4034,6 +4877,62 @@ mod tests {
             Behavior::AttachmentsThatAreNoList,
             "declares attachments of kind \"ticket\" at [\"key\"], which does not lead to an \
              array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_thread_that_is_no_array_of_objects() {
+        rejects(
+            Behavior::CommentsThatAreNoList,
+            "declares comments of kind \"ticket\" at [\"key\"], which does not lead to an \
+             array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_record_mentions_that_are_no_list() {
+        rejects(
+            Behavior::MentionsThatAreNoList,
+            "declares mentions of kind \"ticket\" at [\"key\"], which leads to a string",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_link_list_that_is_no_array_of_objects() {
+        rejects(
+            Behavior::LinksThatAreNoList,
+            "declares links of kind \"ticket\" at [\"key\"], which does not lead to an \
+             array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_address_at_a_key_no_record_has() {
+        rejects(
+            Behavior::AddressAtAMissingKey,
+            "declares address of kind \"ticket\" at a path no item of that kind resolves",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_status_text_that_is_no_text() {
+        rejects(
+            Behavior::StatusTextThatIsNoText,
+            "declares status_text of kind \"ticket\" at [\"labels\"], which leads to an array",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_parent_key_no_parent_object_has() {
+        rejects(
+            Behavior::ParentKeyAtAMissingKey,
+            "declares parent keys of kind \"ticket\" at a path no item of that kind resolves",
         )
         .await;
     }
@@ -4752,6 +5651,9 @@ mod password_tests {
         UnclaimedAnswers,
         /// Rule 8: an undeclared write sent and answered.
         UndeclaredWriteSent,
+        /// Rule 9: a code key found in a format the descriptor does not
+        /// declare.
+        UndeclaredOtpFormat,
     }
 
     const KEY: &str = "JBSWY3DPEHPK3PXP";
@@ -4787,12 +5689,25 @@ mod password_tests {
                 clone_from: vec![],
                 url_forms: vec![],
                 code_pages: None,
+                mirror_listings: Vec::new(),
                 web_sign_in: None,
                 web_links: None,
+                tree_shape: None,
+                tree_sections: None,
+                held_shape: None,
+                credential_spelling: None,
+                undeclared_reasons: Default::default(),
                 by_hand_by_default: true,
+                search_aliases: Vec::new(),
                 passwords: claimed.then(|| Offers {
                     one_time_codes: true,
                     writes: vec![WriteKind::SetPassword],
+                    otp_formats: vec![passwords::OtpFormat {
+                        id: "keepass".into(),
+                        keeper: "KeePass 2.47+, built in".into(),
+                        field: "TimeOtp-Secret-Base32".into(),
+                        form: "The key in Base32".into(),
+                    }],
                     ..Offers::default()
                 }),
             }
@@ -4836,7 +5751,11 @@ mod password_tests {
                     },
                 ],
                 otp: Some(OtpInfo {
-                    format: "keepass".into(),
+                    format: if self.0 == Pw::UndeclaredOtpFormat {
+                        "tray_totp".into()
+                    } else {
+                        "keepass".into()
+                    },
                     digits: 6,
                     period: 30,
                     algorithm: OtpAlgorithm::Sha1,
@@ -5039,8 +5958,456 @@ mod password_tests {
     }
 
     #[tokio::test]
+    #[should_panic(expected = "clause 17 rule 9")]
+    async fn rule_9_a_code_key_in_a_format_the_descriptor_does_not_declare() {
+        clause(Pw::UndeclaredOtpFormat).await;
+    }
+
+    #[tokio::test]
     #[should_panic(expected = "clause 17 rule 8")]
     async fn rule_8_an_undeclared_write_that_was_sent() {
         clause(Pw::UndeclaredWriteSent).await;
+    }
+}
+
+#[cfg(test)]
+mod tree_shape_tests {
+    use super::check_tree_shape;
+    use crate::tree::{PullShape, TreeShape};
+    use knobas_spi_types::entity::EntityRef;
+
+    fn shape() -> TreeShape {
+        TreeShape {
+            repository: "repo",
+            default_branch: &["default_branch"],
+            branch: "branch",
+            branch_name: &["name"],
+            branch_commit: &["head_sha"],
+            pull: Some(PullShape {
+                kind: "pr",
+                head: &["head"],
+                state: &["state"],
+                open: "open",
+            }),
+        }
+    }
+
+    fn item(key: &str, kind: &str, payload: serde_json::Value) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("s", key),
+            kind: kind.into(),
+            title: key.into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload,
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn corpus() -> Vec<crate::SyncItem> {
+        vec![
+            item("r", "repo", serde_json::json!({"default_branch": "main"})),
+            item(
+                "r@main",
+                "branch",
+                serde_json::json!({"name": "main", "head_sha": "4f1c"}),
+            ),
+            item("r@gone", "branch", serde_json::json!({"name": "gone"})),
+            item(
+                "r#1",
+                "pr",
+                serde_json::json!({"head": "topic", "state": "open"}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_shape_the_source_answers_and_its_records_hold_passes() {
+        assert_eq!(
+            check_tree_shape(&shape().declared(), Some(shape()), &corpus()),
+            Ok(())
+        );
+        assert_eq!(
+            check_tree_shape(&shape().declared(), Some(shape()), &[]),
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[test]
+    fn a_shape_the_source_does_not_answer_fails() {
+        let error = check_tree_shape(&shape().declared(), None, &corpus()).unwrap_err();
+        assert!(error.contains("tree_shape answers None"), "{error}");
+        let mut other = shape();
+        other.branch_commit = &["commit", "id"];
+        let error = check_tree_shape(&shape().declared(), Some(other), &corpus()).unwrap_err();
+        assert!(error.contains("not the declared"), "{error}");
+    }
+
+    #[test]
+    fn a_path_onto_no_string_fails_naming_it() {
+        let mut corpus = corpus();
+        corpus[1].payload["head_sha"] = serde_json::json!({"id": "4f1c"});
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("branch_commit") && error.contains("s:r@main"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[0].payload = serde_json::json!({"default": "main"});
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("default_branch") && error.contains("no string"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[3].payload["state"] = serde_json::json!(1);
+        let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(error.contains("pull.state"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod held_shape_tests {
+    use super::check_held_shape;
+    use crate::held::HeldShape;
+    use knobas_spi_types::entity::EntityRef;
+
+    fn shape() -> HeldShape {
+        HeldShape {
+            kind: "pr",
+            section: "files",
+            state: &["state"],
+            open: "open",
+            base: &["merge_base"],
+            head: &["head", "sha"],
+            count: Some(&["review_comments"]),
+        }
+    }
+
+    fn item(key: &str, kind: &str, payload: serde_json::Value) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("s", key),
+            kind: kind.into(),
+            title: key.into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload,
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn corpus() -> Vec<crate::SyncItem> {
+        vec![
+            item("r", "repo", serde_json::json!({"name": "r"})),
+            item(
+                "r#1",
+                "pr",
+                serde_json::json!({"state": "open", "merge_base": "4f1c", "head": {"sha": "9b3e"}, "review_comments": 2}),
+            ),
+            item("r#2", "pr", serde_json::json!({"state": "closed"})),
+        ]
+    }
+
+    #[test]
+    fn a_shape_the_source_answers_and_its_records_hold_passes() {
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &corpus()),
+            Ok(())
+        );
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &[]),
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[test]
+    fn a_shape_the_source_does_not_answer_fails() {
+        let error = check_held_shape(&shape().declared(), None, &corpus()).unwrap_err();
+        assert!(error.contains("held_shape answers None"), "{error}");
+        let mut other = shape();
+        other.section = "diff";
+        let error = check_held_shape(&shape().declared(), Some(other), &corpus()).unwrap_err();
+        assert!(error.contains("not the declared"), "{error}");
+    }
+
+    #[test]
+    fn a_path_onto_what_the_pass_cannot_read_fails_naming_it() {
+        let mut corpus = corpus();
+        corpus[1].payload["head"] = serde_json::json!("9b3e");
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("head") && error.contains("nothing"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[1].payload["merge_base"] = serde_json::json!(7);
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("base") && error.contains("s:r#1") && error.contains("not on a string"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[1].payload["review_comments"] = serde_json::json!("2");
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &corpus),
+            Ok(()),
+            "a count may be text"
+        );
+        corpus[1].payload["review_comments"] = serde_json::json!([2]);
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(error.contains("count"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod tree_sections_tests {
+    use super::check_tree_sections;
+    use crate::view::{
+        Block, Crumb, DeclaredTreeSections, EntryKind, SourceView, TreeEntry, TreeSections,
+        ViewSection,
+    };
+    use knobas_spi_types::entity::EntityRef;
+
+    /// A tree whose top holds `docs/` and `README.md`, each opening by the
+    /// ids `opens` spells.
+    struct Tree {
+        opens: (&'static str, &'static str),
+        /// The file's id answers a listing instead of the file.
+        file_lists: bool,
+    }
+
+    fn view(block: Block) -> SourceView {
+        SourceView::new(vec![ViewSection {
+            id: "files".into(),
+            title: "Files".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![block],
+        }])
+    }
+
+    fn listing(entries: Vec<TreeEntry>) -> Block {
+        Block::Tree {
+            trail: vec![Crumb {
+                name: "repo".into(),
+                section: "files".into(),
+            }],
+            entries,
+            truncated: false,
+            url: None,
+            paths: None,
+            commit: None,
+            read_alone: None,
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::Source for Tree {
+        fn descriptor(&self) -> crate::SourceDescriptor {
+            unimplemented!("not read by the clause")
+        }
+        async fn test_connection(&self) -> Result<crate::ConnectionInfo, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn sync(
+            &self,
+            _cursor: Option<crate::Cursor>,
+            _sink: &mut (dyn crate::Sink + Send),
+        ) -> Result<crate::Cursor, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn write(
+            &self,
+            _op: crate::WriteOp,
+        ) -> Result<crate::WriteReceipt, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn reachable_transitions(
+            &self,
+            _entity: &str,
+        ) -> Result<Vec<String>, crate::SourceError> {
+            unimplemented!("not read by the clause")
+        }
+        async fn view(
+            &self,
+            _entity: &str,
+            section: Option<&str>,
+        ) -> Result<Option<SourceView>, crate::SourceError> {
+            let entry = |name: &str, kind| TreeEntry {
+                name: name.into(),
+                kind,
+                size: None,
+                section: Some(format!("opens:{name}")),
+            };
+            let (dir, file) = self.opens;
+            Ok(match section {
+                None => Some(view(listing(vec![
+                    entry("docs", EntryKind::Dir),
+                    entry("README.md", EntryKind::File),
+                ]))),
+                Some(id) if id == format!("{dir}docs") => Some(view(listing(Vec::new()))),
+                Some(id) if id == format!("{file}README.md") && self.file_lists => {
+                    Some(view(listing(Vec::new())))
+                }
+                Some(id) if id == format!("{file}README.md") => Some(view(Block::File {
+                    trail: Vec::new(),
+                    path: "README.md".into(),
+                    text: "# hi".into(),
+                    language: None,
+                    size: 4,
+                    truncated: false,
+                    binary: false,
+                    url: None,
+                    sha: None,
+                    commit: None,
+                })),
+                Some(_) => None,
+            })
+        }
+        fn view_standing(&self, _: &str, _: Option<&str>) -> crate::view::Standing {
+            crate::view::Standing::Live
+        }
+    }
+
+    fn repo() -> Vec<crate::SyncItem> {
+        vec![crate::SyncItem {
+            entity: EntityRef::new("s", "r"),
+            kind: "repo".into(),
+            title: "r".into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload: serde_json::json!({}),
+            web_url: None,
+            deleted: false,
+        }]
+    }
+
+    fn declared() -> DeclaredTreeSections {
+        DeclaredTreeSections {
+            kinds: vec!["repo".into()],
+            sections: TreeSections {
+                dir: "files:".into(),
+                file: "file:".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_and_a_folder_open_by_the_declared_spellings() {
+        let tree = Tree {
+            opens: ("files:", "file:"),
+            file_lists: false,
+        };
+        assert_eq!(
+            check_tree_sections(&tree, &declared(), &repo()).await,
+            Ok(())
+        );
+        assert_eq!(
+            check_tree_sections(&tree, &declared(), &[]).await,
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spelling_the_source_does_not_open_fails_naming_it() {
+        let file = Tree {
+            opens: ("files:", "blob:"),
+            file_lists: false,
+        };
+        let error = check_tree_sections(&file, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("\"file:README.md\""), "{error}");
+        let dir = Tree {
+            opens: ("tree:", "file:"),
+            file_lists: false,
+        };
+        let error = check_tree_sections(&dir, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("\"files:docs\""), "{error}");
+        let listed = Tree {
+            opens: ("files:", "file:"),
+            file_lists: true,
+        };
+        let error = check_tree_sections(&listed, &declared(), &repo())
+            .await
+            .unwrap_err();
+        assert!(error.contains("opens no file"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod mirror_listing_tests {
+    use super::check_mirror_listings;
+    use crate::mirror::MirrorListing;
+    use knobas_spi_types::entity::EntityRef;
+
+    fn item(key: &str, kind: &str) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("quay", key),
+            kind: kind.to_owned(),
+            title: key.to_owned(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload: serde_json::json!({}),
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn branches() -> Vec<MirrorListing> {
+        vec![MirrorListing {
+            kind: "repo".to_owned(),
+            section: Some("branches".to_owned()),
+            holds: "branch".to_owned(),
+        }]
+    }
+
+    const KINDS: [&str; 2] = ["repo", "branch"];
+
+    #[test]
+    fn a_source_answering_its_declaration_passes() {
+        let items = [
+            item("harbour/quay-ops", "repo"),
+            item("harbour/quay-ops@main", "branch"),
+        ];
+        let answered =
+            |_: &str, section: Option<&str>| (section == Some("branches")).then_some("branch");
+        assert_eq!(
+            check_mirror_listings(&branches(), &KINDS, &items, &answered),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_source_answering_otherwise_for_a_record_of_the_kind_fails_naming_it() {
+        let items = [item("harbour/quay-ops", "repo")];
+        let error = check_mirror_listings(&branches(), &KINDS, &items, &|_, _| None).unwrap_err();
+        assert!(error.contains("quay:harbour/quay-ops"), "{error}");
+        assert!(error.contains("answers None"), "{error}");
+        let error =
+            check_mirror_listings(&branches(), &KINDS, &items, &|_, _| Some("repo")).unwrap_err();
+        assert!(error.contains("not the declared \"branch\""), "{error}");
+    }
+
+    #[test]
+    fn a_declaration_out_of_its_rules_fails_before_any_record_is_asked() {
+        let error =
+            check_mirror_listings(&branches(), &["repo"], &[], &|_, _| unreachable!()).unwrap_err();
+        assert!(error.contains("holds \"branch\""), "{error}");
     }
 }

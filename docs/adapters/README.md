@@ -2,7 +2,7 @@
 
 An **external adapter** is how a system knobas has no built-in adapter for gets into knobas: one WebAssembly component, published as a release on a forge, that a reader installs from inside the app. People looking for this often search for "knobas plugins"; the glossary's word is external adapter ([`CONTEXT.md`](../../CONTEXT.md#external-adapter)), and these pages use it.
 
-The component runs in a sandbox with no disk, no environment and no keychain. Its one way out is HTTP to the hosts its manifest declares. knobas attaches the reader's credential to those requests itself, so the component never holds a secret ([ADR-0028](../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md)). Inside the sandbox it is an ordinary source: it syncs items into the mirror, answers live reads, performs writes, and fills the [roles](../../CONTEXT.md#role) it claims, so its items appear on the same surfaces as Jira's or Confluence's.
+The component runs in a sandbox with no disk, no environment and no keychain. Its one way out is HTTP to the hosts its manifest declares. knobas attaches the reader's credential to those requests itself, so the component never holds a secret unless the reader grants it the `credential` permission at install ([signing-in.md](signing-in.md), [ADR-0028](../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md)). Inside the sandbox it is an ordinary source: it syncs items into the mirror, answers live reads, performs writes, and fills the [roles](../../CONTEXT.md#role) it claims, so its items appear on the same surfaces as Jira's or Confluence's.
 
 The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoerschner/knobas-adapter-xwiki), an XWiki adapter that fills the wiki role, writes back, and is checked against a real XWiki. Every guide below points into it.
 
@@ -13,8 +13,10 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 | [quickstart.md](quickstart.md) | you start: a crate, a component, a manifest, an install |
 | [concepts.md](concepts.md) | a word on another page means nothing to you yet |
 | [sync.md](sync.md) | you write `sync` and `refresh`: items, cursors, deletions, errors |
-| [http.md](http.md) | you write the first request |
+| [http.md](http.md) | you write the first request: the SDK's client, and what the host does to each request |
+| [signing-in.md](signing-in.md) | the server takes no token, only a sign-in with a username and a password |
 | [writes.md](writes.md) | the adapter changes things in the source |
+| [memory.md](memory.md) | the adapter asks the same thing on every call, or should read ahead behind a page: what to keep between calls, for how long, and follow-up calls |
 | [docs-sources.md](docs-sources.md) | the adapter claims the wiki role |
 | [testing.md](testing.md) | before every release: the checks knobas runs, and how to run them first |
 | [release.md](release.md) | you publish: the manifest, the release, install and update |
@@ -22,16 +24,18 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 
 Two reference pages hold the exact shapes:
 
-- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.5.0, every function and every JSON type.
+- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.8.0, every function and every JSON type, and how each `Source` method reaches an external adapter.
 - [reference/descriptor.md](reference/descriptor.md): everything an adapter declares about itself, field by field, with the role minimums.
 
 ## What knobas gives you, and what it does not
 
 | You get | From |
 |---|---|
-| The WIT world `knobas:adapter@1.5.0` | `crates/knobas-wasm-host/wit/adapter.wit` |
+| The WIT world `knobas:adapter@1.8.0`: the functions of 1.7.0, and what 1.8.0 adds, listed once in [the interface's version history](reference/interface.md#version-history) | `crates/knobas-wasm-host/wit/` |
 | A Rust SDK: bindings, the SPI types, one trait to implement, the export macro | `crates/knobas-adapter-sdk` |
+| An HTTP client that reads answers as the built-in adapters' client does: redirects, a body cap, page walks, several requests at once (SDK 1.8.0) | `knobas_adapter_sdk::http`, [http.md](http.md#the-sdks-client) |
 | The shared HTML reader, for docs sources | `knobas_adapter_sdk::html` |
+| An HTML to Markdown converter, for a source that stores its prose as HTML (SDK 1.8.0) | `knobas_adapter_sdk::markdown`, [reference/descriptor.md](reference/descriptor.md#prose-stored-as-html) |
 | The checks: install's static checks, the contract battery, the role data check, the docs contract | `knobas-wasm-host`, `knobas-source` |
 | A reference component the host is tested with | `crates/knobas-wasm-fixture` |
 

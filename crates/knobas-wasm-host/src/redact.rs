@@ -46,6 +46,43 @@ impl Needles {
             .any(|n| bytes.windows(n.len()).any(|w| w == n.as_slice()))
     }
 
+    /// `text` with every spelling replaced by [`REDACTED`]: words the host
+    /// makes of a call, such as an error, before they reach a log, and a
+    /// component's log line, which a component that holds the `credential`
+    /// permission could write the secret into (#2664).
+    #[must_use]
+    pub fn redact_text(&self, text: &str) -> String {
+        if !self.found_in(text.as_bytes()) {
+            return text.to_owned();
+        }
+        let mut out = Vec::with_capacity(text.len());
+        self.redact(text.as_bytes(), &mut out, true);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// `error` with every spelling taken out of its words, variant for
+    /// variant ([`Self::redact_text`]); a status and a moved revision carry
+    /// none. Every way a component's error reaches the host's log goes
+    /// through here: [`crate::convert::error_from`] for the source's secret,
+    /// and the passwords family for the values a secret call carried.
+    #[must_use]
+    pub fn redact_error(&self, error: knobas_source::SourceError) -> knobas_source::SourceError {
+        use knobas_source::SourceError;
+        match error {
+            SourceError::Unreachable(detail) => SourceError::Unreachable(self.redact_text(&detail)),
+            SourceError::Unconfirmed { status, message } => SourceError::Unconfirmed {
+                status,
+                message: self.redact_text(&message),
+            },
+            SourceError::Protocol { status, message } => SourceError::Protocol {
+                status,
+                message: self.redact_text(&message),
+            },
+            SourceError::Sink(detail) => SourceError::Sink(self.redact_text(&detail)),
+            other @ (SourceError::Unauthorized { .. } | SourceError::Moved { .. }) => other,
+        }
+    }
+
     /// Redact `buf` into `out`. Unless `last`, stop where fewer bytes are
     /// left than the longest spelling, and answer where: those bytes may be
     /// the start of a spelling that the next chunk completes.

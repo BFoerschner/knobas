@@ -212,12 +212,31 @@ export function stoppedAt(error: string | null | undefined): string | null {
   return m ? m[1]! : null;
 }
 
+/**
+ * A run the tombstone hold held back (#2702), in a row's or the status bar's
+ * words: what it would have removed, or that the removal is accepted. It is
+ * logged `unauthorized`, but no sign-in failed, so neither says so.
+ */
+export function holdWords(hold: NonNullable<CredentialHealth["hold"]>): string {
+  return hold.accepted
+    ? `removal of ${hold.tombstones} ${hold.plural} accepted`
+    : `sync held, would remove ${hold.tombstones} of ${hold.live} ${hold.plural}`;
+}
+
 export function sourceState(
   source: Pick<SourceSummary, "enabled" | "last_run" | "role_misses" | "auth_kind">,
   health: CredentialHealth | null,
   status: SourceSyncStatus | null,
   now: Date = new Date(),
 ): SourceState {
+  // A run in flight wins over a hold (final review of #2638, finding 12):
+  // the run the reader's accept started reads Syncing…, not the hold in red.
+  const hold = health?.hold;
+  if (hold && status?.running) return { tone: "run", text: "Syncing…", failed: false };
+  if (hold) {
+    const words = holdWords(hold);
+    return { tone: "err", text: words.charAt(0).toUpperCase() + words.slice(1), failed: true };
+  }
   const failure = health ? FAILED[health.state] : undefined;
   if (failure) return { tone: "err", text: failure(secretNoun(source.auth_kind)), failed: true };
   if (status?.running) return { tone: "run", text: "Syncing…", failed: false };
@@ -403,6 +422,15 @@ export function credentialAlert(
   status: SourceSyncStatus | null,
   now: Date = new Date(),
 ): string | null {
+  // A run held back for removing most of a kind (#2702) is logged
+  // `unauthorized`, but the credential was not refused: say what was held.
+  const hold = health?.hold;
+  if (hold?.accepted) {
+    return `Removal accepted. The next sync of ${name} removes the ${hold.tombstones} ${hold.plural} it no longer finds.`;
+  }
+  if (hold) {
+    return `A sync of ${name} would have removed ${hold.tombstones} of ${hold.live} ${hold.plural}, so nothing changed. If the ${word.toLowerCase()} changed or stopped working, re-enter it; if they were removed in ${name}, accept the removal.`;
+  }
   if (health?.state === "unauthorized") {
     const at = status?.last_outcome === "unauthorized" ? status.last_finished_at : health.checked_at;
     return `Sign-in failed ${ago(at, now)} (401). Writes to ${name} wait in the queue until you re-enter the ${word.toLowerCase()}.`;

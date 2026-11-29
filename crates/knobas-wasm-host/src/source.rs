@@ -3,9 +3,10 @@
 use knobas_source::docs::{
     DocBlock, DocContent, EditRefused, EmbedContent, Inline, PAGE_KIND, SectionEdit, SectionRefusal,
 };
+use knobas_source::view::{Standing, WithStanding};
 use knobas_source::{
     Capability, ConnectionInfo, Cursor, RefreshAnswer, Sink, Source, SourceDescriptor, SourceError,
-    SyncItem, WriteOp, WriteReceipt, pipeline, run, view,
+    SyncItem, UnderAnswer, WriteOp, WriteReceipt, pipeline, run, view,
 };
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -15,6 +16,8 @@ use wasmtime::component::{
 };
 
 use crate::bindings::knobas::adapter::{download_sink, log, sink};
+use crate::family::byte_reads::ByteSlot;
+use crate::family::follow_up::Origin;
 use crate::{HostState, WasmAdapter, bindings, convert, limits, net, new_store, wit};
 
 /// How many walk readings the sync's channel holds beside its one item.
@@ -30,6 +33,13 @@ enum Emit {
         of: Option<u64>,
         unit: String,
     },
+    /// An entry's one-time-code key (1.8.0, #2669), which has no answer.
+    OtpKey(String, knobas_source::passwords::OtpKey),
+    /// A kind the run walked whole (1.8.0, #2653), which has no answer.
+    WalkedWhole(String),
+    /// What the source left out, and why (1.8.0, #2653), which has no
+    /// answer.
+    LeftOut(String),
 }
 
 /// The sink a call's store holds: a channel to the engine's sink while a
@@ -44,7 +54,7 @@ pub(crate) struct SinkSlot {
 }
 
 impl SinkSlot {
-    fn none() -> Self {
+    pub(crate) fn none() -> Self {
         Self {
             items: None,
             failure: None,
@@ -132,20 +142,27 @@ impl DownloadSlot {
     }
 }
 
+/// A wait on the engine's download sink is a wait on knobas, which the
+/// call's deadline does not count (#2656).
 impl download_sink::Host for HostState {
     async fn start(&mut self, file_name: String) -> Result<(), wit::SourceError> {
+        let _waiting = limits::waiting();
         self.download.send(Piece::Start(file_name)).await
     }
 
     async fn write(&mut self, bytes: Vec<u8>) -> Result<(), wit::SourceError> {
+        let _waiting = limits::waiting();
         self.download.send(Piece::Bytes(bytes)).await
     }
 }
 
 impl wit::Host for HostState {}
 
+/// A wait on the engine's sink is a wait on knobas, which the call's
+/// deadline does not count (#2656).
 impl sink::Host for HostState {
     async fn item(&mut self, item: wit::SyncItem) -> Result<(), wit::SourceError> {
+        let _waiting = limits::waiting();
         if let Some(failure) = &self.sink.failure {
             return Err(convert::to_wit_error(failure));
         }
@@ -178,7 +195,52 @@ impl sink::Host for HostState {
             return;
         }
         if let Some(items) = &self.sink.items {
+            let _waiting = limits::waiting();
             let _ = items.send(Emit::Walked { done, of, unit }).await;
+        }
+    }
+
+    /// Handed on in order with the items, its text cleared once decoded
+    /// (ADR-0056). Ignored outside a sync and once the sync has failed, as a
+    /// reading is; the sync's pump drops one the source may not hand.
+    async fn otp_key(&mut self, entity: String, key: String) {
+        let key = crate::family::passwords::otp_key(&self.source_id, key);
+        if self.sink.failure.is_some() {
+            return;
+        }
+        if let (Some(items), Some(key)) = (&self.sink.items, key) {
+            let _waiting = limits::waiting();
+            let _ = items.send(Emit::OtpKey(entity, key)).await;
+        }
+    }
+
+    /// Handed on in order with the items, as a reading is. The engine alone
+    /// decides what it licenses (`Sink::walked_whole`): nothing for a kind
+    /// not declared exhaustive, that the run handed nothing of, or of a run
+    /// that fails.
+    async fn walked_whole(&mut self, kind: String) {
+        self.note(Emit::WalkedWhole(kind)).await;
+    }
+
+    /// Handed on in order with the items, as a reading is. The line reaches
+    /// the source's row, so the sync's pump takes the source's secret out
+    /// of it first, as it does from an error's text (#2664).
+    async fn left_out(&mut self, why: String) {
+        self.note(Emit::LeftOut(why)).await;
+    }
+}
+
+impl HostState {
+    /// Hand `note` on to the sync's pump: ignored outside a sync and once
+    /// the sync has failed, since a note cannot fail a sync, and one after
+    /// a refusal describes a run that is over.
+    async fn note(&mut self, note: Emit) {
+        if self.sink.failure.is_some() {
+            return;
+        }
+        if let Some(items) = &self.sink.items {
+            let _waiting = limits::waiting();
+            let _ = items.send(note).await;
         }
     }
 }
@@ -188,10 +250,18 @@ impl sink::Host for HostState {
 /// the reader's log file (#1641).
 impl log::Host for HostState {
     async fn log(&mut self, level: log::Level, message: String) {
+        if self.quiet {
+            let mut message = message;
+            zeroize::Zeroize::zeroize(&mut message);
+            self.quieted += 1;
+            return;
+        }
         if !self.log.admit(std::time::Instant::now()) {
             return;
         }
         self.report_dropped_log_lines();
+        // Never the secret, which a component handed it (#2664) could log.
+        let message = self.hooks.policy().needles().redact_text(&message);
         let message = limits::log_line(&message);
         let source = self.source_id.as_str();
         match level {
@@ -206,7 +276,7 @@ impl log::Host for HostState {
 
 /// A trap, or a failure to instantiate: the component failed the call, or
 /// passed its memory cap.
-fn failed(adapter: &WasmAdapter, error: &wasmtime::Error) -> SourceError {
+pub(crate) fn failed(adapter: &WasmAdapter, error: &wasmtime::Error) -> SourceError {
     if let Some(limit) = limits::exceeded(error) {
         return limit.into_error(adapter.kind());
     }
@@ -217,14 +287,19 @@ fn failed(adapter: &WasmAdapter, error: &wasmtime::Error) -> SourceError {
 }
 
 /// A fresh store, the component instantiated in it, and its `adapter`
-/// constructed from `instance`.
+/// constructed from `instance`. `origin` is the source the call runs for
+/// (#2665, #2666), none for a call that runs for no source.
 async fn open(
     adapter: &WasmAdapter,
     instance: &wit::Instance,
     sink: SinkSlot,
     policy: Arc<net::Policy>,
+    origin: Option<&Arc<Origin>>,
 ) -> Result<(Store<HostState>, bindings::Hosted, ResourceAny), SourceError> {
     let mut store = new_store(adapter, &instance.id, sink, policy);
+    if let Some(origin) = origin {
+        store.data_mut().runs_for(origin);
+    }
     let bindings = adapter
         .inner
         .pre
@@ -251,6 +326,7 @@ macro_rules! call {
                 &$self.instance,
                 SinkSlot::none(),
                 Arc::clone(&$self.policy),
+                Some(&$self.origin),
             )
             .await?;
             bindings
@@ -259,14 +335,14 @@ macro_rules! call {
                 .$method(&mut store, resource $(, $arg)*)
                 .await
                 .map_err(|e| failed(&$self.adapter, &e))?
-                .map_err(convert::error)
+                .map_err(convert::error_from($self.policy.needles()))
         })
         .await
     };
 }
 
 /// A typed function's one-element result tuple, taken apart.
-trait OneResult {
+pub(crate) trait OneResult {
     type Ok;
     fn one(self) -> Self::Ok;
 }
@@ -410,7 +486,7 @@ pub(crate) async fn project(
 
 /// The store a docs call runs in (#2442, #2443): its policy allows no host,
 /// so a request the component sends is refused before a socket opens.
-fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
+pub(crate) fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
     new_store(
         adapter,
         adapter.kind(),
@@ -421,15 +497,16 @@ fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
 
 /// A docs call's deadline: the adapter's, held to at most
 /// [`limits::PROJECTION_DEADLINE`].
-fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
+pub(crate) fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
     adapter.limits().deadline.min(limits::PROJECTION_DEADLINE)
 }
 
 /// One docs call (1.5.0): export `name` of a fresh instance, in a store
 /// that allows no host, called with `params` under the docs deadline and the
 /// adapter's memory cap. `None` for every failure, logged as `what` failed,
-/// so `so`.
-async fn docs_call<P, T: 'static>(
+/// so `so`. The tree's (#2676) and the mirror's (#2677) drawing calls are
+/// made the same way.
+pub(crate) async fn docs_call<P, T: 'static>(
     adapter: &WasmAdapter,
     index: Option<&ComponentExportIndex>,
     name: &str,
@@ -732,7 +809,7 @@ pub(crate) async fn descriptor(
 ) -> Result<SourceDescriptor, SourceError> {
     limits::bounded(adapter, async {
         let (mut store, bindings, resource) =
-            open(adapter, &instance, SinkSlot::none(), policy).await?;
+            open(adapter, &instance, SinkSlot::none(), policy, None).await?;
         let text = bindings
             .knobas_adapter_source()
             .adapter()
@@ -755,6 +832,9 @@ pub(crate) async fn descriptor(
         if !adapter.declares_web_links() {
             descriptor.web_links = None;
         }
+        // And each 1.8.0 family's keys, declared path and descriptor
+        // constant from a component built before it.
+        crate::family::trim(adapter.version(), &mut descriptor);
         Ok(descriptor)
     })
     .await
@@ -767,6 +847,15 @@ pub struct WasmSource {
     descriptor: SourceDescriptor,
     /// What its calls may reach, and the credential the host attaches.
     policy: Arc<net::Policy>,
+    /// What its calls run for (#2665, #2666): its kept memory, the same
+    /// store as every other source built for its id with the same config,
+    /// credential and permissions, and where its follow-ups run.
+    origin: Arc<Origin>,
+    /// Its descriptor's `tree_shape`, as the tree pass reads one (#2675).
+    tree_shape: Option<knobas_source::tree::TreeShape>,
+    /// Its descriptor's `held_shape`, as the held-sections pass reads one
+    /// (#2679).
+    held_shape: Option<knobas_source::held::HeldShape>,
 }
 
 impl WasmSource {
@@ -775,13 +864,95 @@ impl WasmSource {
         instance: wit::Instance,
         descriptor: SourceDescriptor,
         policy: Arc<net::Policy>,
+        origin: Arc<Origin>,
     ) -> Self {
+        let tree_shape = descriptor
+            .tree_shape
+            .as_ref()
+            .map(crate::interned::tree_shape);
+        let held_shape = descriptor
+            .held_shape
+            .as_ref()
+            .map(crate::interned::held_shape);
         Self {
             adapter,
             instance,
             descriptor,
             policy,
+            origin,
+            tree_shape,
+            held_shape,
         }
+    }
+
+    /// A fresh store for one of its calls, with `sink`, its kept memory and
+    /// its follow-ups.
+    fn store(&self, sink: SinkSlot) -> Store<HostState> {
+        let mut store = new_store(
+            &self.adapter,
+            &self.instance.id,
+            sink,
+            Arc::clone(&self.policy),
+        );
+        store.data_mut().runs_for(&self.origin);
+        store
+    }
+
+    /// The adapter this source is an instance of.
+    pub(crate) fn adapter(&self) -> &WasmAdapter {
+        &self.adapter
+    }
+
+    /// The instance its calls are made for.
+    pub(crate) fn instance(&self) -> &wit::Instance {
+        &self.instance
+    }
+
+    /// Every spelling of the source's secret the host takes out of what the
+    /// component hands it (#2664).
+    pub(crate) fn needles(&self) -> &crate::redact::Needles {
+        self.policy.needles()
+    }
+
+    /// Where its requests may go, and what the host attaches to them.
+    pub(crate) fn policy(&self) -> &net::Policy {
+        &self.policy
+    }
+
+    /// Its descriptor, as built.
+    pub(crate) fn descriptor_ref(&self) -> &SourceDescriptor {
+        &self.descriptor
+    }
+
+    /// The entity a code key was handed for, where the sink may have it
+    /// (#2669): an entity of this source, which fills the passwords role
+    /// under its permission. Any other key is dropped, saying only that.
+    fn keyed(&self, entity: &str) -> Option<knobas_source::EntityRef> {
+        let parsed = knobas_source::EntityRef::parse(entity)
+            .ok()
+            .filter(|e| e.namespace == self.instance.id);
+        let fills = crate::family::passwords::fills_role(&self.adapter, &self.descriptor);
+        if parsed.is_none() || !fills {
+            tracing::warn!(
+                source = self.instance.id.as_str(),
+                "the external adapter handed a one-time-code key this source may not keep; it \
+                 was dropped"
+            );
+            return None;
+        }
+        parsed
+    }
+
+    /// `item` as it crosses into the engine, the one way for an item of a
+    /// run, a refresh and a walk under a parent (#2681): `None` for one the
+    /// sink is not handed (a password entry or folder from an adapter
+    /// without the permission, [`crate::family::passwords::passes`]), else
+    /// [`Self::indexed`].
+    pub(crate) async fn crossed(&self, item: SyncItem) -> Option<SyncItem> {
+        if !crate::family::passwords::passes(&self.adapter, &item) {
+            return None;
+        }
+        Some(self.indexed(item).await)
     }
 
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
@@ -813,9 +984,11 @@ impl WasmSource {
 
     /// One call of an optional export at `index` on a fresh instance of the
     /// component, within the adapter's deadline and memory cap and with its
-    /// HTTP allowance: the reads of `tickets` (1.6.0), typed `P` to `R`,
-    /// `params` building the arguments from the instance record.
-    async fn optional_read<P, R>(
+    /// HTTP allowance: the reads of `tickets` (1.6.0) and of the 1.8.0
+    /// families (the refused writes, the byte reads, the views with their
+    /// standing and at a tip), typed `P` to `R`, `params` building the
+    /// arguments from the instance record.
+    pub(crate) async fn optional_read<P, R>(
         &self,
         index: ComponentExportIndex,
         params: impl FnOnce(wit::Instance) -> P,
@@ -825,14 +998,100 @@ impl WasmSource {
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
+        self.optional_call::<P, R>(index, params, ByteSlot::none())
+            .await
+            .map(|(answer, _)| answer)
+    }
+
+    /// [`Self::optional_read`] for a call that reads or writes a protected
+    /// value (#2668, #2669, ADR-0065 *The two permissions*): every log line
+    /// the component writes during the call is dropped, and none of its
+    /// requests is sent again. `P` may borrow, so the caller keeps the
+    /// arguments it zeroes after the call.
+    pub(crate) async fn secret_read<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+    ) -> Result<R::Ok, SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
+        self.optional_call_in::<P, R, ()>(index, params, HostState::protected, |_| ())
+            .await
+            .map(|(answer, _)| answer)
+    }
+
+    /// [`Self::optional_read`] with `bytes` as the call's byte sink, handed
+    /// back with what the component wrote into it: a byte read
+    /// (`family::byte_reads::read_bytes`, #2672).
+    pub(crate) async fn optional_call<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+        bytes: ByteSlot,
+    ) -> Result<(R::Ok, ByteSlot), SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
+        self.optional_call_in::<P, R, _>(
+            index,
+            params,
+            |state| state.bytes = bytes,
+            |state| std::mem::replace(&mut state.bytes, ByteSlot::none()),
+        )
+        .await
+    }
+
+    /// [`Self::optional_call`] for a byte read of a protected value, an
+    /// entry's attachment (#2673): the byte slot as there, the store as
+    /// [`Self::secret_read`]'s ([`HostState::protected`]).
+    pub(crate) async fn secret_bytes<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+        bytes: ByteSlot,
+    ) -> Result<(R::Ok, ByteSlot), SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
+        self.optional_call_in::<P, R, _>(
+            index,
+            params,
+            |state| {
+                state.protected();
+                state.bytes = bytes;
+            },
+            |state| std::mem::replace(&mut state.bytes, ByteSlot::none()),
+        )
+        .await
+    }
+
+    /// [`Self::optional_read`] in a store `prepare` sets up before the call,
+    /// handed back with what `finish` takes from it after: a byte read's
+    /// sink, a tree read's held trees and request count (#2675), a secret
+    /// call's quiet log and single sends (#2668). `P` may borrow.
+    pub(crate) async fn optional_call_in<P, R, T>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+        prepare: impl FnOnce(&mut HostState),
+        finish: impl FnOnce(&mut HostState) -> T,
+    ) -> Result<(R::Ok, T), SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
         let params = params(self.instance.clone());
         limits::bounded(&self.adapter, async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
+            prepare(store.data_mut());
             let instance = self
                 .adapter
                 .inner
@@ -848,14 +1107,16 @@ impl WasmSource {
                 .call_async(&mut store, params)
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            Ok(answer.one())
+            let taken = finish(store.data_mut());
+            Ok((answer.one(), taken))
         })
         .await
     }
 
-    /// A `tickets` answer decoded as the SPI type `what` names, a failure to
-    /// decode naming the adapter (ADR-0054).
-    fn decode_named<T: serde::de::DeserializeOwned>(
+    /// An answer of `tickets` or of a 1.8.0 family's read (the refused
+    /// writes, the byte reads, the views, the tree read) decoded as the SPI
+    /// type `what` names, a failure to decode naming the adapter (ADR-0054).
+    pub(crate) fn decode_named<T: serde::de::DeserializeOwned>(
         &self,
         answer: Option<String>,
         what: &str,
@@ -907,6 +1168,7 @@ impl Source for WasmSource {
                 &self.instance,
                 slot,
                 Arc::clone(&self.policy),
+                Some(&self.origin),
             )
             .await?;
             let answer = bindings
@@ -920,23 +1182,36 @@ impl Source for WasmSource {
             drop(store);
             match failure {
                 Some(failure) => Err(failure),
-                None => answer.map_err(convert::error),
+                None => answer.map_err(convert::error_from(self.policy.needles())),
             }
         };
         let pump = async {
             while let Some(emit) = received.recv().await {
                 match emit {
                     Emit::Item(item, answer) => {
-                        let item = self.indexed(item).await;
+                        let Some(item) = self.crossed(item).await else {
+                            let _ = answer.send(Ok(()));
+                            continue;
+                        };
                         let _ = answer.send(sink.item(item).await);
                     }
                     Emit::Walked { done, of, unit } => sink.walked(done, of, &unit).await,
+                    Emit::OtpKey(entity, key) => {
+                        if let Some(entity) = self.keyed(&entity) {
+                            sink.otp_key(&entity, key).await;
+                        }
+                    }
+                    Emit::WalkedWhole(kind) => sink.walked_whole(&kind).await,
+                    Emit::LeftOut(why) => {
+                        sink.left_out(&self.needles().redact_text(&why)).await;
+                    }
                 }
             }
         };
-        // The deadline holds the whole sync, the sink's time included: a
-        // pump that outlived it would hand the engine items of a call that
-        // was stopped.
+        // The deadline holds the whole sync, the pump with it: a pump that
+        // outlived it would hand the engine items of a call that was
+        // stopped. It counts the component's own time, not its waits on the
+        // sink (#2656).
         limits::bounded(&self.adapter, async {
             let (result, ()) = tokio::join!(run, pump);
             result
@@ -957,34 +1232,42 @@ impl Source for WasmSource {
     /// the trait's default, *not offered*, where it does not: a component
     /// built against 1.3.0 or earlier is never called, so its source falls
     /// back to a run. Within the adapter's deadline, as every call is
-    /// (#1204). An item crosses as `sink.item`'s does, and one that does not
-    /// decode fails the read.
+    /// (#1204). An item crosses as `sink.item`'s does ([`Self::crossed`]),
+    /// and one that does not decode fails the read. One the sink would drop
+    /// (a password entry from an adapter without the permission) is *not
+    /// offered*: the run that follows drops it too.
     async fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         if !self.adapter.refreshes() {
             return Ok(RefreshAnswer::NotOffered);
         }
         let answer = limits::bounded(&self.adapter, async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
             let func = refresh_func(&self.adapter, &mut store).await?;
             let (answer,) = func
                 .call_async(&mut store, (&self.instance, entity))
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            answer.map_err(convert::error)
+            answer.map_err(convert::error_from(self.policy.needles()))
         })
         .await?;
         Ok(match answer {
-            WitRefreshAnswer::Item(item) => {
-                RefreshAnswer::Item(self.indexed(convert::sync_item(item)?).await)
-            }
+            WitRefreshAnswer::Item(item) => match self.crossed(convert::sync_item(item)?).await {
+                Some(item) => RefreshAnswer::Item(item),
+                None => RefreshAnswer::NotOffered,
+            },
             WitRefreshAnswer::Gone => RefreshAnswer::Gone,
             WitRefreshAnswer::NotOffered => RefreshAnswer::NotOffered,
         })
+    }
+
+    /// `walks.refresh-under` where the component exports it (1.8.0, #2681,
+    /// ADR-0047), and *not offered* where it does not.
+    async fn refresh_under(
+        &self,
+        entity: &str,
+        cursor: Option<&str>,
+    ) -> Result<UnderAnswer, SourceError> {
+        crate::family::code_reads::walks::refresh_under(self, entity, cursor).await
     }
 
     async fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
@@ -997,6 +1280,54 @@ impl Source for WasmSource {
         section: Option<&str>,
     ) -> Result<Option<view::SourceView>, SourceError> {
         Self::decode(call!(self, call_view, entity, section)?, "view")
+    }
+
+    /// The live default, on purpose: a component is asked nothing before a
+    /// read (ADR-0065 *How a pure answer crosses*). Its standing comes with
+    /// its answer ([`Self::view_with_standing`]), and the app keeps it
+    /// beside the answer.
+    fn view_standing(&self, entity: &str, section: Option<&str>) -> Standing {
+        let _ = (entity, section);
+        Standing::Live
+    }
+
+    /// `views.view-with-standing` where the component exports it (1.8.0,
+    /// #2674), its standing as it says it; `source.view`'s answer and no
+    /// standing where it does not.
+    async fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<WithStanding<Option<view::SourceView>>, SourceError> {
+        crate::family::code_reads::view_with_standing(self, entity, section).await
+    }
+
+    /// `mirrors.mirror-view` where the component exports it (1.8.0, #2677),
+    /// a pure call; nothing drawn where it does not.
+    fn mirror_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<view::SourceView> {
+        crate::family::code_reads::mirror::mirror_view(self, entity, section, payload)
+    }
+
+    /// The descriptor's `mirror_listings` (1.8.0, #2677), by section.
+    fn mirror_listing_kind(&self, entity: &str, section: Option<&str>) -> Option<&'static str> {
+        crate::family::code_reads::mirror::listing_kind(self, entity, section)
+    }
+
+    /// `mirrors.mirror-listing` where the component exports it (1.8.0,
+    /// #2677), a pure call; nothing drawn where it does not.
+    fn mirror_listing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        under: &[serde_json::Value],
+    ) -> Option<view::SourceView> {
+        crate::family::code_reads::mirror::mirror_listing(self, entity, section, payload, under)
     }
 
     async fn pipeline_settings(
@@ -1076,12 +1407,7 @@ impl Source for WasmSource {
             return Ok(None);
         };
         let answer = limits::bounded(&self.adapter, async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
             let instance = self
                 .adapter
                 .inner
@@ -1098,10 +1424,198 @@ impl Source for WasmSource {
                 .call_async(&mut store, (self.instance.clone(), convert::to_json(view)))
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
-            answer.map_err(convert::error)
+            answer.map_err(convert::error_from(self.policy.needles()))
         })
         .await?;
         Self::decode(answer, "query translation")
+    }
+
+    /// `passwords.read-secret` (1.8.0, #2668): one protected value, read
+    /// live and never twice, for a source that fills the passwords role
+    /// under its permission; *not offered* without a call for any other.
+    async fn read_secret(
+        &self,
+        ask: &knobas_source::passwords::SecretAsk,
+    ) -> Result<knobas_source::passwords::SecretAnswer, SourceError> {
+        crate::family::passwords::read_secret(self, ask).await
+    }
+
+    /// `passwords.passwords-write` (1.8.0, #2669): one direct write, sent
+    /// once and never queued, for a source that fills the passwords role
+    /// under its permission and declares the write; refused by name, with
+    /// nothing sent, for any other.
+    async fn passwords_write(
+        &self,
+        write: knobas_source::passwords::Write,
+    ) -> Result<knobas_source::passwords::Written, SourceError> {
+        crate::family::passwords::passwords_write(self, write).await
+    }
+
+    /// `refusals.refused-writes`' answer without its standing (#2652).
+    async fn refused_writes(
+        &self,
+        asks: &[knobas_source::grants::WriteAsk],
+    ) -> Result<Vec<knobas_source::grants::RefusedWrite>, SourceError> {
+        Ok(crate::family::refusals::refused_writes(self, asks)
+            .await?
+            .answer)
+    }
+
+    /// The live default, on purpose: a component is asked nothing before a
+    /// read (ADR-0065 *How a pure answer crosses*). Its standing comes with
+    /// its answer ([`Self::refused_writes_with_standing`]), and the app keeps
+    /// it beside the answer.
+    fn refusal_standing(&self, ask: &knobas_source::grants::WriteAsk) -> Standing {
+        let _ = ask;
+        Standing::Live
+    }
+
+    /// `refusals.refused-writes` where the component exports it (1.8.0,
+    /// #2652), its standing as it says it; nothing refused and no standing
+    /// where it does not.
+    async fn refused_writes_with_standing(
+        &self,
+        asks: &[knobas_source::grants::WriteAsk],
+    ) -> Result<WithStanding<Vec<knobas_source::grants::RefusedWrite>>, SourceError> {
+        crate::family::refusals::refused_writes(self, asks).await
+    }
+
+    /// What the descriptor's `undeclared_reasons` says for `op` (#2663): a
+    /// descriptor constant, so no guest call carries it (ADR-0065 *How a
+    /// pure answer crosses*) and the queue's refusal reads the reason the
+    /// surfaces draw. `None` for a component built against 1.7.0 or
+    /// earlier, whose descriptor has the key dropped.
+    fn undeclared_reason(&self, op: &knobas_source::WriteOp) -> Option<String> {
+        crate::family::refusals::undeclared_reason(&self.descriptor, op.identifier())
+    }
+
+    /// `bytes.file-bytes`' answer without its standing (#2672).
+    async fn file_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        cap: u64,
+    ) -> Result<Option<view::FileBytes>, SourceError> {
+        Ok(
+            crate::family::byte_reads::file_bytes(self, entity, path, commit, cap)
+                .await?
+                .answer,
+        )
+    }
+
+    /// The live default, on purpose: a component is asked nothing before a
+    /// read (ADR-0065). Its standing comes with its answer
+    /// ([`Self::file_bytes_with_standing`]).
+    fn bytes_standing(&self, entity: &str, path: &str, commit: Option<&str>) -> Standing {
+        let _ = (entity, path, commit);
+        Standing::Live
+    }
+
+    /// The descriptor's `held_shape` (1.8.0, #2679): which section of which
+    /// kind the sync holds between sessions, read through `view` as a
+    /// built-in's is, its requests counted against the pass's cap.
+    fn held_shape(&self) -> Option<knobas_source::held::HeldShape> {
+        self.held_shape.clone()
+    }
+
+    /// The descriptor's `tree_shape` (1.8.0, #2675), interned once when the
+    /// source was built; `None` for a component that declares none.
+    fn tree_shape(&self) -> Option<knobas_source::tree::TreeShape> {
+        self.tree_shape.clone()
+    }
+
+    /// `tree-views.tree-ask` (1.8.0, #2676), a drawing call with no host.
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_source::tree::TreeAsk> {
+        crate::family::code_reads::tree_ask(self, entity, section, payload)
+    }
+
+    /// The branch the tree ask names for a section that names no commit
+    /// (#2678): no export of its own.
+    fn tip_branch(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<String> {
+        crate::family::code_reads::tip_branch(self, entity, section, payload)
+    }
+
+    /// `views.view-at-tip` (1.8.0, #2678); `None` where it is not exported.
+    async fn view_at_tip(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tip: &str,
+    ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
+        crate::family::code_reads::view_at_tip(self, entity, section, payload, tip).await
+    }
+
+    /// `tree-views.tree-view` (1.8.0, #2676), a drawing call with no host.
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_source::tree::StoredTree,
+    ) -> Option<knobas_source::view::SourceView> {
+        crate::family::code_reads::tree_view(self, entity, section, payload, tree)
+    }
+
+    /// `trees.read-tree` (1.8.0, #2675), under the tree pass's request cap.
+    async fn read_tree(
+        &self,
+        repository: &str,
+        commit: &str,
+        held: &dyn knobas_source::tree::HeldTrees,
+        cap: u64,
+    ) -> Result<Option<knobas_source::tree::TreeRead>, SourceError> {
+        crate::family::code_reads::read_tree(self, repository, commit, held, cap).await
+    }
+
+    /// `trees.read-blob` (1.8.0, #2680): the bytes the component wrote into
+    /// the host's sink, held to `cap` by the host.
+    async fn read_blob(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, SourceError> {
+        crate::family::code_reads::archive::read_blob(self, repository, commit, path, cap).await
+    }
+
+    /// `trees.read-archive` (1.8.0, #2680): the archive the component
+    /// streamed into the host's sink, unpacked by the host.
+    async fn read_archive(
+        &self,
+        repository: &str,
+        commit: &str,
+        wanted: &(dyn for<'p> Fn(&'p str) -> bool + Sync),
+        each: &mut (dyn FnMut(String, Vec<u8>) + Send),
+    ) -> Result<Option<u32>, SourceError> {
+        crate::family::code_reads::archive::read_archive(self, repository, commit, wanted, each)
+            .await
+    }
+
+    /// `bytes.file-bytes` where the component exports it (1.8.0, #2672):
+    /// the bytes it wrote into the host's sink, held to `cap` by the host,
+    /// and its standing as it says it; no bytes and no standing where it does
+    /// not.
+    async fn file_bytes_with_standing(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        cap: u64,
+    ) -> Result<WithStanding<Option<view::FileBytes>>, SourceError> {
+        crate::family::byte_reads::file_bytes(self, entity, path, commit, cap).await
     }
 
     /// `tickets.ticket-fields` where the component exports it (1.6.0,
@@ -1123,7 +1637,10 @@ impl Source for WasmSource {
                 (instance, entity.to_owned())
             })
             .await?;
-        self.decode_named(answer.map_err(convert::error)?, "ticket fields")
+        self.decode_named(
+            answer.map_err(convert::error_from(self.policy.needles()))?,
+            "ticket fields",
+        )
     }
 
     /// `tickets.field-options`, as [`Self::ticket_fields`] calls its twin.
@@ -1147,7 +1664,10 @@ impl Source for WasmSource {
                 )
             })
             .await?;
-        self.decode_named(answer.map_err(convert::error)?, "field options")
+        self.decode_named(
+            answer.map_err(convert::error_from(self.policy.needles()))?,
+            "field options",
+        )
     }
 
     async fn artifact_preview(
@@ -1171,22 +1691,67 @@ impl Source for WasmSource {
         target: &run::DownloadTarget,
         sink: &mut dyn run::DownloadSink,
     ) -> Result<bool, SourceError> {
+        self.download_to(entity, &convert::to_json(target), sink, false)
+            .await
+    }
+
+    /// The download target's attachment (1.8.0, #2673), where the component
+    /// is built against 1.8.0 or later: `family::byte_reads`.
+    async fn download_attachment(
+        &self,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut dyn run::DownloadSink,
+    ) -> Result<bool, SourceError> {
+        crate::family::byte_reads::download_attachment(self, entity, url, name, sink).await
+    }
+
+    /// `bytes.artifact-bytes` (1.8.0, #2673): `family::byte_reads`.
+    async fn artifact_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        cap: u64,
+    ) -> Result<Option<view::FileBytes>, SourceError> {
+        crate::family::byte_reads::artifact_bytes(self, entity, path, cap).await
+    }
+
+    /// `bytes.attachment-bytes` (1.8.0, #2673): `family::byte_reads`.
+    async fn attachment_bytes(
+        &self,
+        entity: &str,
+        url: &str,
+        cap: u64,
+    ) -> Result<Option<view::FileBytes>, SourceError> {
+        crate::family::byte_reads::attachment_bytes(self, entity, url, cap).await
+    }
+}
+
+impl WasmSource {
+    /// `downloads.download` of `target` (JSON), as [`Source::download`]
+    /// says; `protected` makes it a secret call
+    /// ([`HostState::protected`]): an entry's attachment (#2673).
+    pub(crate) async fn download_to(
+        &self,
+        entity: &str,
+        target: &str,
+        sink: &mut dyn run::DownloadSink,
+        protected: bool,
+    ) -> Result<bool, SourceError> {
         if !self.adapter.downloads() {
             return Ok(false);
         }
-        let target = convert::to_json(target);
         let (chunks, mut received) = mpsc::channel::<Chunk>(1);
         let run = async {
-            let mut store = new_store(
-                &self.adapter,
-                &self.instance.id,
-                SinkSlot::none(),
-                Arc::clone(&self.policy),
-            );
+            let mut store = self.store(SinkSlot::none());
+            if protected {
+                store.data_mut().protected();
+            }
             store.data_mut().download = DownloadSlot::to(chunks);
             let func = download_func(&self.adapter, &mut store).await?;
             let (answer,) = func
-                .call_async(&mut store, (&self.instance, entity, &target))
+                .call_async(&mut store, (&self.instance, entity, target))
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
             let failure = store.data_mut().download.failure.take();
@@ -1194,7 +1759,7 @@ impl Source for WasmSource {
             drop(store);
             match failure {
                 Some(failure) => Err(failure),
-                None => answer.map_err(convert::error),
+                None => answer.map_err(convert::error_from(self.policy.needles())),
             }
         };
         let pump = async {

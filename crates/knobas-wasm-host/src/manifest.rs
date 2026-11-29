@@ -10,7 +10,7 @@
 //!   "interface_version": "1.0.0",
 //!   "artifact": { "file": "knobas_wasm_fixture.wasm", "sha256": "<64 hex digits>" },
 //!   "hosts": ["{base_url}"],
-//!   "limits": { "deadline_secs": 60, "memory_mib": 256 }
+//!   "limits": { "deadline_secs": 60, "memory_mib": 256, "kept_kib": 1024 }
 //! }
 //! ```
 //!
@@ -21,14 +21,17 @@
 //! knobas adapter built against that interface version, its descriptor is
 //! well formed and names the manifest's kind and version, and every role it
 //! claims is covered by its kinds, declared paths and reads
-//! ([`knobas_source::role::check`]), and a docs-source claim comes from a
-//! component that exports the docs projection ([`check_docs`], #2442).
+//! ([`knobas_source::role::check`]), it keeps every static [`Rule`] (write
+//! ops, source actions, URL forms, code pages; #2658), and a docs-source
+//! claim comes from a component that exports the docs projection
+//! ([`check_docs`], #2442).
 //!
 //! `hosts` is the adapter's allowlist (#1203, [`crate::allow`]): each entry
 //! is a fixed host or a whole-entry template `{key}`, and a template's key
 //! must be `base_url` or a key the descriptor's `config_schema` declares.
 //! `limits` ask for a per-call deadline and memory cap beyond the host's
-//! defaults (#1204, [`crate::limits`]). One above the host's maximum, or
+//! defaults (#1204, [`crate::limits`]), and a bound on each source's kept
+//! memory (#2665). One above the host's maximum, or
 //! zero, is refused as not well formed.
 
 use knobas_source::SourceDescriptor;
@@ -57,6 +60,10 @@ pub struct Manifest {
     /// The limits the adapter asks for ([`Manifest::limits`]).
     #[serde(default)]
     pub limits: Limits,
+    /// The permissions the adapter asks for (1.8.0, ADR-0065,
+    /// [`crate::permission`]); absent asks for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<crate::permission::Ask>,
 }
 
 /// The component a manifest names: a file beside the manifest, and its hash.
@@ -80,6 +87,9 @@ pub struct Limits {
     /// A memory cap per instance, in MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<u32>,
+    /// The bound of each source's kept memory, in KiB (#2665).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_kib: Option<u32>,
 }
 
 /// Why an install was refused: the static check that failed, and what it
@@ -129,12 +139,206 @@ pub enum Refusal {
          ({PACKAGE}/docs, 1.5.0), so knobas could draw none of its pages"
     )]
     NoDocsProjection { role: &'static str },
-    /// A component claims the Passwords role (ADR-0056). Its required read,
-    /// `read_secret`, has no export in the adapter interface: a password
-    /// manager signs in with an exchange the host cannot do for a sandboxed
-    /// adapter, and decrypts with a key it would have to see.
-    #[error("This knobas hosts no external password adapters.")]
-    NoPasswordAdapters,
+    /// A component claims the passwords role (ADR-0056), and its manifest
+    /// does not ask for the `passwords` permission (ADR-0065 *The two
+    /// permissions*, #2668): the reader was never told that it reads
+    /// passwords.
+    #[error(
+        "the adapter claims the passwords role, and its manifest does not ask for the \
+         passwords permission, without which knobas lets no adapter read a password"
+    )]
+    PasswordsUnasked,
+    /// The descriptor breaks one of the static [`Rule`]s (#2658).
+    #[error("the adapter's descriptor breaks {0}")]
+    Rule(Broken),
+}
+
+/// A static rule install holds a descriptor to beside its role claims
+/// (#2658): each is a contract battery clause's static half, or the check
+/// function the battery calls, so install and the battery cannot drift.
+///
+/// An installed adapter is never held to them at load: a rule a knobas
+/// release adds must not strand an adapter the reader already has. It
+/// loads, and Settings names each rule it breaks ([`broken_rules`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// `write_ops` names only ops the SPI knows, and agrees with
+    /// `Capability::Write` (battery clause 5).
+    WriteOps,
+    /// `source_actions` is declared exactly when `write_ops` lists
+    /// `source_action`, each id once (battery clause 11).
+    SourceActions,
+    /// Each of `url_forms` names a declared kind and reads as the paste
+    /// resolver needs (battery clause 12).
+    UrlForms,
+    /// Each of `code_pages` starts with `/` and carries only its page's
+    /// placeholders (battery clause 14).
+    CodePages,
+    /// `credential_spelling` is one the host can attach, for a token
+    /// method (battery clause 19, #2662).
+    CredentialSpelling,
+    /// Each of `undeclared_reasons` names a known op `write_ops` leaves out,
+    /// with a non-blank reason (battery clause 20, #2663).
+    UndeclaredReasons,
+    /// Each of `mirror_listings` names declared kinds, and no section holds
+    /// two kinds (battery clause 21's static half, #2677).
+    MirrorListings,
+    /// A `tree_shape` names declared kinds and its paths are keys (battery
+    /// clause 22's static half, #2675).
+    TreeShape,
+    /// `tree_sections` names declared kinds, each once, with `dir` and
+    /// `file` distinct and not blank (battery clause 23's static half,
+    /// #2676).
+    TreeSections,
+    /// An `editor_name` path is declared on the `page` kind alone, never at
+    /// the record itself (battery clause 24, #2654).
+    EditorName,
+    /// Each of `search_aliases` is spelled as an instance id, listed once
+    /// (battery clause 25, #2654).
+    SearchAliases,
+    /// A `held_shape` names a declared kind, `section` and `open` are not
+    /// blank, and its paths are keys (battery clause 26's static half,
+    /// #2679).
+    HeldShape,
+    /// `config_projects` names an array property of `config_schema`, on a
+    /// saved-view kind (battery clause 27, #2686).
+    ConfigProjects,
+}
+
+impl Rule {
+    /// Every rule, in the order install checks them.
+    pub const ALL: [Self; 13] = [
+        Self::WriteOps,
+        Self::SourceActions,
+        Self::UrlForms,
+        Self::CodePages,
+        Self::CredentialSpelling,
+        Self::UndeclaredReasons,
+        Self::MirrorListings,
+        Self::TreeShape,
+        Self::TreeSections,
+        Self::EditorName,
+        Self::SearchAliases,
+        Self::HeldShape,
+        Self::ConfigProjects,
+    ];
+
+    /// The rule's name, as the reader is shown it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WriteOps => "write ops",
+            Self::SourceActions => "source actions",
+            Self::UrlForms => "URL forms",
+            Self::CodePages => "code pages",
+            Self::CredentialSpelling => "credential spelling",
+            Self::UndeclaredReasons => "undeclared reasons",
+            Self::MirrorListings => "mirror listings",
+            Self::TreeShape => "tree shape",
+            Self::TreeSections => "tree sections",
+            Self::EditorName => "editor name",
+            Self::SearchAliases => "search aliases",
+            Self::HeldShape => "held shape",
+            Self::ConfigProjects => "config projects",
+        }
+    }
+
+    /// The descriptor field the rule holds.
+    #[must_use]
+    pub fn declaration(self) -> &'static str {
+        match self {
+            Self::WriteOps => "write_ops",
+            Self::SourceActions => "source_actions",
+            Self::UrlForms => "url_forms",
+            Self::CodePages => "code_pages",
+            Self::CredentialSpelling => "credential_spelling",
+            Self::UndeclaredReasons => "undeclared_reasons",
+            Self::MirrorListings => "mirror_listings",
+            Self::TreeShape => "tree_shape",
+            Self::TreeSections => "tree_sections",
+            Self::EditorName => "payload_paths",
+            Self::SearchAliases => "search_aliases",
+            Self::HeldShape => "held_shape",
+            Self::ConfigProjects => "payload_paths",
+        }
+    }
+
+    /// Whether `descriptor` keeps the rule, and if not, why.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the check that refused it.
+    pub fn check(self, descriptor: &SourceDescriptor) -> Result<(), String> {
+        match self {
+            Self::WriteOps => knobas_source::contract::check_write_ops(descriptor),
+            Self::SourceActions => knobas_source::contract::check_source_action_ids(descriptor),
+            Self::UrlForms => knobas_source::url_forms::check(descriptor),
+            Self::CodePages => descriptor
+                .code_pages
+                .as_ref()
+                .map_or(Ok(()), knobas_source::code_pages::check),
+            Self::CredentialSpelling => knobas_source::credential::check_descriptor(descriptor),
+            Self::UndeclaredReasons => {
+                knobas_source::contract::check_undeclared_reasons(descriptor)
+            }
+            Self::MirrorListings => {
+                knobas_source::mirror::check(&descriptor.mirror_listings, &kind_ids(descriptor))
+            }
+            Self::TreeShape => descriptor.tree_shape.as_ref().map_or(Ok(()), |shape| {
+                knobas_source::tree::check(shape, &kind_ids(descriptor))
+            }),
+            Self::TreeSections => descriptor
+                .tree_sections
+                .as_ref()
+                .map_or(Ok(()), |sections| {
+                    knobas_source::view::check_tree_sections(sections, &kind_ids(descriptor))
+                }),
+            Self::EditorName => {
+                knobas_source::docs::check_editor_name(descriptor).map_err(|e| e.to_string())
+            }
+            Self::SearchAliases => {
+                knobas_source::search_aliases::check(descriptor).map_err(|e| e.to_string())
+            }
+            Self::HeldShape => descriptor.held_shape.as_ref().map_or(Ok(()), |shape| {
+                knobas_source::held::check(shape, &kind_ids(descriptor))
+            }),
+            Self::ConfigProjects => knobas_source::contract::check_config_projects(descriptor),
+        }
+    }
+}
+
+/// The ids of `descriptor`'s entity kinds, which the rules on kinds check
+/// names against.
+pub(crate) fn kind_ids(descriptor: &SourceDescriptor) -> Vec<&str> {
+    descriptor
+        .entity_kinds
+        .iter()
+        .map(|kind| kind.id.as_str())
+        .collect()
+}
+
+/// A [`Rule`] a descriptor breaks, and why. Reads "the write ops rule
+/// (write_ops): ...", naming the rule and the declaration.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the {} rule ({}): {reason}", rule.name(), rule.declaration())]
+pub struct Broken {
+    pub rule: Rule,
+    pub reason: String,
+}
+
+/// Every [`Rule`] `descriptor` breaks, in [`Rule::ALL`]'s order; empty when
+/// it keeps them all. Install refuses on the first; Settings lists them all
+/// for an adapter installed before a rule existed.
+#[must_use]
+pub fn broken_rules(descriptor: &SourceDescriptor) -> Vec<Broken> {
+    Rule::ALL
+        .into_iter()
+        .filter_map(|rule| {
+            rule.check(descriptor)
+                .err()
+                .map(|reason| Broken { rule, reason })
+        })
+        .collect()
 }
 
 /// A manifest and its artifact that passed every static check.
@@ -175,6 +379,8 @@ impl Manifest {
         manifest.interface()?;
         manifest.host_patterns()?;
         manifest.limits()?;
+        manifest.check_kept()?;
+        manifest.check_permissions()?;
         let file = &manifest.artifact.file;
         // One normal component, and no `:`: on Windows `C:x.wasm` is a
         // drive-relative path, which `Path::join` would follow off the release.
@@ -214,6 +420,55 @@ impl Manifest {
     /// [`Refusal::Limits`] for one that is zero or above the host's maximum.
     pub fn limits(&self) -> Result<crate::limits::Limits, Refusal> {
         crate::limits::Limits::from_manifest(&self.limits).map_err(Refusal::Limits)
+    }
+
+    /// A kept-memory bound comes from a manifest of 1.8.0 or later, whose
+    /// component can import `memory` (#2665): an older one would show the
+    /// reader a bound it can never use.
+    fn check_kept(&self) -> Result<(), Refusal> {
+        let interface = self.interface()?;
+        if self.limits.kept_kib.is_some() && interface.before(crate::FAMILIES_FROM) {
+            return Err(Refusal::Manifest(format!(
+                "limits.kept_kib is asked for from {PACKAGE}@{}, and the manifest names \
+                 {interface}",
+                crate::FAMILIES_FROM
+            )));
+        }
+        Ok(())
+    }
+
+    /// The permission list holds no id twice and no blank sentence, and
+    /// comes from a manifest of 1.8.0 or later, whose component can ask what
+    /// it holds. An unknown id or a missing field never decodes.
+    fn check_permissions(&self) -> Result<(), Refusal> {
+        if !self.permissions.is_empty() {
+            let interface = self.interface()?;
+            if interface.before(crate::FAMILIES_FROM) {
+                return Err(Refusal::Manifest(format!(
+                    "permissions are asked for from {PACKAGE}@{}, and the manifest names \
+                     {interface}",
+                    crate::FAMILIES_FROM
+                )));
+            }
+        }
+        for (at, ask) in self.permissions.iter().enumerate() {
+            if ask.without.trim().is_empty() {
+                return Err(Refusal::Manifest(format!(
+                    "permission {:?} says nothing on what stops working without it",
+                    ask.id.id()
+                )));
+            }
+            if self.permissions[..at]
+                .iter()
+                .any(|earlier| earlier.id == ask.id)
+            {
+                return Err(Refusal::Manifest(format!(
+                    "permission {:?} is asked for twice",
+                    ask.id.id()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The interface version the manifest names.
@@ -279,12 +534,15 @@ pub fn check(manifest: Manifest, artifact: Vec<u8>) -> Result<Checked, Refusal> 
 
 /// The descriptor's half of the static checks: it names the manifest's
 /// kind and version, every host template names a key its `config_schema`
-/// declares (or `base_url`), and its role claims hold.
+/// declares (or `base_url`), its role claims hold, it claims the passwords
+/// role only under the passwords permission, and it keeps every static
+/// [`Rule`] (#2658).
 ///
 /// # Errors
 ///
 /// [`Refusal::Disagrees`], [`Refusal::Manifest`],
-/// [`Refusal::UndeclaredTemplate`] or [`Refusal::Role`].
+/// [`Refusal::UndeclaredTemplate`], [`Refusal::Role`],
+/// [`Refusal::PasswordsUnasked`] or [`Refusal::Rule`].
 pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> Result<(), Refusal> {
     let disagrees = |field, manifest: &str, descriptor: &str| Refusal::Disagrees {
         field,
@@ -316,22 +574,37 @@ pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> R
         }
     }
     knobas_source::role::check(descriptor)?;
-    check_no_passwords(descriptor)
+    check_passwords_permission(manifest, descriptor)?;
+    match broken_rules(descriptor).into_iter().next() {
+        Some(broken) => Err(Refusal::Rule(broken)),
+        None => Ok(()),
+    }
 }
 
-/// A component may not claim the Passwords role (ADR-0056): its required
-/// read has no export, so the host could not call it.
+/// A component may claim the passwords role (ADR-0056) only when its
+/// manifest asks for the `passwords` permission, required or optional
+/// (ADR-0065 *The two permissions*, #2668): the install dialog then says, in
+/// plain words, that it reads passwords. Whether the reader holds it is the
+/// confirm's to say; a source of an adapter that does not fills nothing of
+/// the role, which the host enforces.
 ///
 /// # Errors
 ///
-/// [`Refusal::NoPasswordAdapters`].
-pub fn check_no_passwords(descriptor: &SourceDescriptor) -> Result<(), Refusal> {
+/// [`Refusal::PasswordsUnasked`].
+pub fn check_passwords_permission(
+    manifest: &Manifest,
+    descriptor: &SourceDescriptor,
+) -> Result<(), Refusal> {
     let claims = descriptor
         .roles
         .iter()
         .any(|claim| claim.role == knobas_source::role::PASSWORDS);
-    if claims || descriptor.passwords.is_some() {
-        return Err(Refusal::NoPasswordAdapters);
+    let asks = manifest
+        .permissions
+        .iter()
+        .any(|ask| ask.id == crate::permission::Permission::Passwords);
+    if (claims || descriptor.passwords.is_some()) && !asks {
+        return Err(Refusal::PasswordsUnasked);
     }
     Ok(())
 }
@@ -351,6 +624,47 @@ pub fn check_docs(descriptor: &SourceDescriptor, projects: bool) -> Result<(), R
         return Err(Refusal::NoDocsProjection { role });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use super::*;
+
+    fn asking_for(version: &str) -> Manifest {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "{version}", "hosts": [],
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap()
+    }
+
+    /// A manifest that asks for 1.8.0 gets past the interface check (to the
+    /// hash, which the empty artifact fails); 1.9.0 and 2.0.0 are refused,
+    /// naming what this knobas hosts (#2648).
+    #[test]
+    fn a_manifest_asking_for_1_8_is_hosted_and_1_9_or_2_0_refused() {
+        let hosted = check(asking_for("1.8.0"), Vec::new()).err();
+        assert!(
+            matches!(hosted, Some(Refusal::HashMismatch { .. })),
+            "{hosted:?}"
+        );
+        for version in ["1.9.0", "2.0.0"] {
+            let refused = check(asking_for(version), Vec::new()).unwrap_err();
+            assert!(
+                matches!(refused, Refusal::UnsupportedInterface { .. }),
+                "{refused:?}"
+            );
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "the manifest asks for knobas:adapter@{version}, and this knobas hosts \
+                     knobas:adapter@1.x up to 1.8.0"
+                )
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -407,28 +721,486 @@ mod password_tests {
         ));
     }
 
-    /// ADR-0056: a component that claims the Passwords role, or says what it
-    /// offers as one, is refused at install by this sentence.
+    fn manifest(permissions: &str) -> Manifest {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "1.8.0",
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}},
+                "permissions": {permissions}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap()
+    }
+
+    /// ADR-0056 as ADR-0065 amends it (#2668): a component that claims the
+    /// passwords role, or says what it offers as one, installs only from a
+    /// manifest that asks for the `passwords` permission, required or not; one
+    /// that asks for another, or none, is refused by this sentence.
     #[test]
-    fn a_component_that_claims_passwords_is_refused() {
-        assert!(check_no_passwords(&descriptor(serde_json::json!({}))).is_ok());
+    fn a_passwords_claim_installs_only_under_the_passwords_permission() {
+        let plain = descriptor(serde_json::json!({}));
+        assert!(check_passwords_permission(&manifest("[]"), &plain).is_ok());
         let claimed = descriptor(serde_json::json!({
             "roles": [{"role": "passwords", "reads": ["read_secret"]}]
         }));
-        let refused = check_no_passwords(&claimed).unwrap_err();
-        assert!(matches!(refused, Refusal::NoPasswordAdapters));
-        assert_eq!(
-            refused.to_string(),
-            "This knobas hosts no external password adapters."
-        );
         let offers = descriptor(serde_json::json!({
             "passwords": {"one_time_codes": true, "expiry": false, "usage_comments": false,
                           "audit_log": false, "history": null, "attachments": false,
                           "access_requests": false}
         }));
-        assert!(matches!(
-            check_no_passwords(&offers),
-            Err(Refusal::NoPasswordAdapters)
-        ));
+        let credential =
+            manifest(r#"[{"id": "credential", "required": true, "without": "No sign-in."}]"#);
+        for unasked in [manifest("[]"), credential] {
+            for d in [&claimed, &offers] {
+                let refused = check_passwords_permission(&unasked, d).unwrap_err();
+                assert!(matches!(refused, Refusal::PasswordsUnasked), "{refused:?}");
+                assert_eq!(
+                    refused.to_string(),
+                    "the adapter claims the passwords role, and its manifest does not ask for \
+                     the passwords permission, without which knobas lets no adapter read a \
+                     password"
+                );
+            }
+        }
+        for required in ["true", "false"] {
+            let asked = manifest(&format!(
+                r#"[{{"id": "passwords", "required": {required}, "without": "No secret shows."}}]"#
+            ));
+            assert!(check_passwords_permission(&asked, &claimed).is_ok());
+            assert!(check_passwords_permission(&asked, &offers).is_ok());
+        }
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use crate::permission::{Ask, Permission};
+
+    fn asking(interface: &str, permissions: &str) -> Result<Manifest, Refusal> {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "{interface}",
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}},
+                "permissions": {permissions}}}"#,
+            "a".repeat(64)
+        ))
+    }
+
+    fn refusal(interface: &str, permissions: &str) -> String {
+        asking(interface, permissions).unwrap_err().to_string()
+    }
+
+    /// The manifest lists each permission with its id, whether it is
+    /// required, and the author's sentence; a manifest without the list asks
+    /// for none (#2659).
+    #[test]
+    fn a_manifest_reads_each_permission_it_asks_for() {
+        let manifest = asking(
+            "1.8.0",
+            r#"[{"id": "credential", "required": true, "without": "Nothing signs in."},
+                {"id": "passwords", "required": false, "without": "No secret shows."}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.permissions,
+            [
+                Ask {
+                    id: Permission::Credential,
+                    required: true,
+                    without: "Nothing signs in.".to_owned(),
+                },
+                Ask {
+                    id: Permission::Passwords,
+                    required: false,
+                    without: "No secret shows.".to_owned(),
+                },
+            ]
+        );
+        let none = Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "1.7.0",
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap();
+        assert!(none.permissions.is_empty());
+    }
+
+    /// An id the host does not know, a permission without its sentence, one
+    /// asked twice, and a list from a manifest older than 1.8.0 (whose
+    /// component could not ask what it holds) are refused at install.
+    #[test]
+    fn an_unknown_id_or_a_permission_without_its_sentence_is_refused() {
+        let unknown = refusal(
+            "1.8.0",
+            r#"[{"id": "disk", "required": true, "without": "No files."}]"#,
+        );
+        assert!(
+            unknown.starts_with("the manifest is not well formed: "),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains(
+                "permission \"disk\" is not one this knobas knows (credential, passwords)"
+            ),
+            "{unknown}"
+        );
+        let unsaid = refusal("1.8.0", r#"[{"id": "credential", "required": true}]"#);
+        assert!(unsaid.contains("missing field `without`"), "{unsaid}");
+        let blank = refusal(
+            "1.8.0",
+            r#"[{"id": "credential", "required": true, "without": "  "}]"#,
+        );
+        assert_eq!(
+            blank,
+            "the manifest is not well formed: permission \"credential\" says nothing on what \
+             stops working without it"
+        );
+        let undecided = refusal("1.8.0", r#"[{"id": "credential", "without": "x"}]"#);
+        assert!(
+            undecided.contains("missing field `required`"),
+            "{undecided}"
+        );
+        let twice = refusal(
+            "1.8.0",
+            r#"[{"id": "credential", "required": true, "without": "a"},
+                {"id": "credential", "required": false, "without": "b"}]"#,
+        );
+        assert_eq!(
+            twice,
+            "the manifest is not well formed: permission \"credential\" is asked for twice"
+        );
+        let older = refusal(
+            "1.7.0",
+            r#"[{"id": "credential", "required": true, "without": "a"}]"#,
+        );
+        assert_eq!(
+            older,
+            "the manifest is not well formed: permissions are asked for from \
+             knobas:adapter@1.8.0, and the manifest names 1.7.0"
+        );
+    }
+
+    /// The kept memory's bound is a 1.8.0 key, gated as the permissions are:
+    /// a component built against 1.7.0 or earlier cannot import `memory`, so
+    /// install would show a bound it can never use.
+    #[test]
+    fn a_kept_memory_bound_is_refused_below_1_8() {
+        let kept = |interface: &str| {
+            Manifest::parse(&format!(
+                r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                    "interface_version": "{interface}",
+                    "artifact": {{"file": "vault.wasm", "sha256": "{}"}},
+                    "limits": {{"kept_kib": 2048}}}}"#,
+                "a".repeat(64)
+            ))
+        };
+        assert_eq!(kept("1.8.0").unwrap().limits.kept_kib, Some(2048));
+        assert_eq!(
+            kept("1.5.0").unwrap_err().to_string(),
+            "the manifest is not well formed: limits.kept_kib is asked for from \
+             knobas:adapter@1.8.0, and the manifest names 1.5.0"
+        );
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    fn manifest() -> Manifest {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "harbour", "adapter_version": "1.0.0",
+                "interface_version": "1.7.0",
+                "artifact": {{"file": "harbour.wasm", "sha256": "{}"}}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap()
+    }
+
+    /// A descriptor that keeps every rule, with `extra` laid over it.
+    fn descriptor(extra: serde_json::Value) -> SourceDescriptor {
+        let mut wire = serde_json::json!({
+            "id": "harbour", "adapter_kind": "harbour", "name": "Harbour",
+            "capabilities": ["Write"], "adapter_version": "1.0.0", "auth_methods": [],
+            "write_ops": ["comment", "source_action"], "source_actions": ["book_repair"],
+            "entity_kinds": [], "config_schema": {}
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            wire[key] = value.clone();
+        }
+        serde_json::from_value(wire).unwrap()
+    }
+
+    fn breaking(rule: Rule) -> SourceDescriptor {
+        descriptor(match rule {
+            Rule::WriteOps => serde_json::json!({ "capabilities": [] }),
+            Rule::SourceActions => {
+                serde_json::json!({ "source_actions": ["book_repair", "book_repair"] })
+            }
+            Rule::UrlForms => serde_json::json!({
+                "url_forms": [{ "kind": "berth", "template": "/berths/{}", "fields": [] }]
+            }),
+            Rule::CodePages => serde_json::json!({
+                "code_pages": { "repository": "{repo}", "file": "/{repo}/src/{ref}/{path}",
+                                "commit": "/{repo}/commit/{sha}",
+                                "range": "/{repo}/compare/{base}...{head}",
+                                "pull_request": "/{repo}/pulls/{pr}" }
+            }),
+            Rule::CredentialSpelling => serde_json::json!({
+                "auth_methods": ["Pat"], "credential_spelling": { "query": "api key" }
+            }),
+            Rule::UndeclaredReasons => serde_json::json!({
+                "undeclared_reasons": { "comment": "Add an account." }
+            }),
+            Rule::EditorName => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "editor_name": [["by", "name"]] }]
+            }),
+            Rule::SearchAliases => serde_json::json!({ "search_aliases": ["hb", "Harbour"] }),
+            Rule::MirrorListings => serde_json::json!({
+                "entity_kinds": [{ "id": "berth", "label": "Berth", "plural": "Berths",
+                                   "monogram": "B", "full_sync_exhaustive": true }],
+                "mirror_listings": [{ "kind": "berth", "section": " ", "holds": "berth" }]
+            }),
+            Rule::TreeShape => serde_json::json!({
+                "tree_shape": { "repository": "dock", "default_branch": ["default_branch"],
+                                "branch": "berth", "branch_name": ["name"],
+                                "branch_commit": ["commit", "id"] }
+            }),
+            Rule::TreeSections => serde_json::json!({
+                "entity_kinds": [{ "id": "berth", "label": "Berth", "plural": "Berths",
+                                   "monogram": "B", "full_sync_exhaustive": true }],
+                "tree_sections": { "kinds": ["berth"], "dir": "files", "file": "files" }
+            }),
+            Rule::HeldShape => serde_json::json!({
+                "held_shape": { "kind": "dock", "section": "diff", "state": ["state"],
+                                "open": "open", "base": ["base_sha"], "head": ["head_sha"] }
+            }),
+            Rule::ConfigProjects => serde_json::json!({
+                "config_schema": { "properties": { "harbours": { "type": "array" } } },
+                "payload_paths": [{ "kind": "board", "frame": "saved_view",
+                                    "config_projects": "harbors" }]
+            }),
+        })
+    }
+
+    /// Install refuses a descriptor that breaks any of the rules, and
+    /// its sentence names the rule and the declaration (#2658).
+    #[test]
+    fn install_refuses_a_descriptor_that_breaks_a_rule_naming_it() {
+        assert!(check_descriptor(&manifest(), &descriptor(serde_json::json!({}))).is_ok());
+        for (rule, says) in [
+            (
+                Rule::WriteOps,
+                "the adapter's descriptor breaks the write ops rule (write_ops): descriptor lists \
+                 write_ops",
+            ),
+            (
+                Rule::SourceActions,
+                "the adapter's descriptor breaks the source actions rule (source_actions): \
+                 descriptor.source_actions has a blank or repeated id \"book_repair\"",
+            ),
+            (
+                Rule::UrlForms,
+                "the adapter's descriptor breaks the URL forms rule (url_forms): \"/berths/{}\" \
+                 names kind \"berth\"",
+            ),
+            (
+                Rule::CodePages,
+                "the adapter's descriptor breaks the code pages rule (code_pages): ",
+            ),
+            (
+                Rule::CredentialSpelling,
+                "the adapter's descriptor breaks the credential spelling rule \
+                 (credential_spelling): the query parameter \"api key\"",
+            ),
+            (
+                Rule::UndeclaredReasons,
+                "the adapter's descriptor breaks the undeclared reasons rule \
+                 (undeclared_reasons): descriptor.undeclared_reasons gives a reason for \
+                 \"comment\", which write_ops declares",
+            ),
+            (
+                Rule::EditorName,
+                "the adapter's descriptor breaks the editor name rule (payload_paths): kind \
+                 \"berth\" declares an `editor_name`",
+            ),
+            (
+                Rule::SearchAliases,
+                "the adapter's descriptor breaks the search aliases rule (search_aliases): alias \
+                 \"Harbour\"",
+            ),
+            (
+                Rule::MirrorListings,
+                "the adapter's descriptor breaks the mirror listings rule (mirror_listings): a \
+                 listing of kind \"berth\" names a blank section",
+            ),
+            (
+                Rule::TreeShape,
+                "the adapter's descriptor breaks the tree shape rule (tree_shape): ",
+            ),
+            (
+                Rule::TreeSections,
+                "the adapter's descriptor breaks the tree sections rule (tree_sections): ",
+            ),
+            (
+                Rule::HeldShape,
+                "the adapter's descriptor breaks the held shape rule (held_shape): kind \"dock\" \
+                 is not one of the descriptor's entity_kinds",
+            ),
+            (
+                Rule::ConfigProjects,
+                "the adapter's descriptor breaks the config projects rule (payload_paths): kind \
+                 \"board\" declares config_projects \"harbors\", which is not a property of \
+                 config_schema",
+            ),
+        ] {
+            let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
+            assert!(
+                matches!(&refused, Refusal::Rule(broken) if broken.rule == rule),
+                "{rule:?}: {refused:?}"
+            );
+            let message = refused.to_string();
+            assert!(message.starts_with(says), "{rule:?}: {message:?}");
+        }
+    }
+
+    /// A write op the SPI does not know breaks the write-ops rule too, and
+    /// the source-action op with no action breaks the source-actions rule.
+    #[test]
+    fn an_unknown_write_op_and_an_empty_source_action_list_break_their_rules() {
+        let unknown =
+            descriptor(serde_json::json!({ "write_ops": ["comment", "source_action", "commnet"] }));
+        assert_eq!(
+            broken_rules(&unknown)
+                .iter()
+                .map(|b| b.rule)
+                .collect::<Vec<_>>(),
+            [Rule::WriteOps]
+        );
+        let none = descriptor(serde_json::json!({ "source_actions": [] }));
+        assert_eq!(
+            broken_rules(&none)
+                .iter()
+                .map(|b| b.rule)
+                .collect::<Vec<_>>(),
+            [Rule::SourceActions]
+        );
+    }
+
+    /// `config_projects` names an array property of `config_schema`, on a
+    /// saved-view kind: a typo would find no projects and warn of none.
+    #[test]
+    fn config_projects_names_an_array_property_on_a_saved_view_kind() {
+        let declaring = |schema: serde_json::Value, frame: serde_json::Value| {
+            descriptor(serde_json::json!({
+                "config_schema": { "properties": schema },
+                "payload_paths": [{ "kind": "board", "frame": frame,
+                                    "config_projects": "harbours" }]
+            }))
+        };
+        let array = serde_json::json!({ "harbours": { "type": "array" } });
+        assert_eq!(
+            broken_rules(&declaring(array.clone(), serde_json::json!("saved_view"))),
+            []
+        );
+        for (schema, frame, says) in [
+            (
+                serde_json::json!({ "harbours": { "type": "string" } }),
+                serde_json::json!("saved_view"),
+                "which config_schema does not type as an array",
+            ),
+            (
+                serde_json::json!({}),
+                serde_json::json!("saved_view"),
+                "which is not a property of config_schema",
+            ),
+            (
+                array,
+                serde_json::json!("pipeline"),
+                "which only a saved_view kind declares",
+            ),
+        ] {
+            let broken = broken_rules(&declaring(schema, frame));
+            assert_eq!(broken.len(), 1, "{broken:?}");
+            assert_eq!(broken[0].rule, Rule::ConfigProjects);
+            assert!(broken[0].reason.contains(says), "{}", broken[0].reason);
+        }
+    }
+
+    /// The guide names every rule install checks, by the name the reader is
+    /// shown, in its count: testing.md's static list, the checklist's gate
+    /// and its refusal table (the final review of #2638, finding 2: each
+    /// ticket edited the list nearest to it, and the checklist fell a rule
+    /// behind).
+    #[test]
+    fn the_guide_names_every_rule_install_checks() {
+        const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
+        const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
+        const COUNTS: [&str; 16] = [
+            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        ];
+        let count = COUNTS[Rule::ALL.len()];
+        let opening = format!("the descriptor keeps the {count} static rules (");
+        let listed = TESTING
+            .split_once(opening.as_str())
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .map(|(list, _)| list.split(", ").collect::<Vec<_>>())
+            .unwrap_or_else(|| panic!("testing.md does not count {count} rules"));
+        assert_eq!(
+            listed,
+            Rule::ALL.map(Rule::name),
+            "testing.md's static list, in install's order"
+        );
+        assert!(
+            CHECKLIST.contains(&format!("holds the descriptor to {count} rules")),
+            "checklist.md does not count {count} rules"
+        );
+        for rule in Rule::ALL {
+            let (name, declaration) = (rule.name(), rule.declaration());
+            assert!(
+                CHECKLIST.contains(&format!("**{name}**")),
+                "checklist.md's gate leaves out {name}"
+            );
+            assert!(
+                CHECKLIST.contains(&format!(
+                    "`the adapter's descriptor breaks the {name} rule ({declaration}): …`"
+                )),
+                "checklist.md's refusal table has no row for {name}"
+            );
+        }
+    }
+
+    /// Settings lists every rule an installed adapter breaks, not only the
+    /// first, in the order install checks them.
+    #[test]
+    fn broken_rules_lists_every_rule_broken() {
+        assert_eq!(broken_rules(&descriptor(serde_json::json!({}))), []);
+        let mut all = breaking(Rule::CodePages);
+        all.capabilities.clear();
+        all.source_actions.push("book_repair".to_owned());
+        all.url_forms = breaking(Rule::UrlForms).url_forms;
+        all.credential_spelling = breaking(Rule::CredentialSpelling).credential_spelling;
+        all.undeclared_reasons = breaking(Rule::UndeclaredReasons).undeclared_reasons;
+        all.payload_paths = breaking(Rule::EditorName).payload_paths;
+        all.payload_paths
+            .extend(breaking(Rule::ConfigProjects).payload_paths);
+        all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
+        all.entity_kinds = breaking(Rule::MirrorListings).entity_kinds;
+        all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;
+        all.tree_shape = breaking(Rule::TreeShape).tree_shape;
+        all.tree_sections = breaking(Rule::TreeSections).tree_sections;
+        all.held_shape = breaking(Rule::HeldShape).held_shape;
+        let broken = broken_rules(&all);
+        assert_eq!(broken.iter().map(|b| b.rule).collect::<Vec<_>>(), Rule::ALL);
+        assert!(
+            broken[0]
+                .to_string()
+                .starts_with("the write ops rule (write_ops): descriptor lists write_ops"),
+            "{}",
+            broken[0]
+        );
     }
 }

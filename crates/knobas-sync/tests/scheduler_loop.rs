@@ -100,10 +100,17 @@ impl Source for Slow {
             source_actions: Vec::new(),
             clone_from: Vec::new(),
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
+            tree_sections: None,
+            held_shape: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             // The comment its writes are: the flush refuses an op the source
             // does not declare (#1950).

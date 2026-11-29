@@ -4,7 +4,7 @@ edition.workspace = true
 # The `knobas:adapter` interface version this SDK binds (#2028), not the
 # workspace's: `wit/adapter.wit`'s package version, which a test holds it to.
 # A WIT minor bumps this with it, in the same §10.8 entry.
-version = "1.7.0"
+version = "1.8.0"
 license.workspace = true
 
 # The Rust SDK of the adapter standard (spec #1192, ADR-0028): the
@@ -24,6 +24,17 @@ serde_json.workspace = true
 # (2026-09-10). Re-exported for the export macro, so an adapter crate does
 # not depend on it itself.
 wit-bindgen = { version = "=0.62.0", default-features = false, features = ["macros", "realloc", "std"] }
+# The guest half of `wasi:http` 0.2, which the HTTP client (`http`, #2688)
+# sends through. Pinned to the copy Rust's own std for `wasm32-wasip2`
+# resolves, as the fixture's is. It builds on the host target too, where its
+# imports are never called: the client sends nothing off wasm.
+wasip2 = "=1.0.4"
+
+[dev-dependencies]
+# The built-ins' client, which the SDK's tests hold the HTTP client's fault
+# readings and page walk to, case by case. Never a dependency of the SDK
+# itself: it does not build for `wasm32-wasip2`.
+knobas-http = { path = "../knobas-http" }
 
 [features]
 # Build against the frozen 1.0.0 world (`wit-1.0.0/`) instead: no
@@ -41,10 +52,14 @@ v1_3 = []
 # `tickets`, so `Adapter` has no `ticket_fields` or `field_options`. What the
 # host's hold on a component built against the minor before ticket fields is
 # tested with (ADR-0054): the fixture's `v1_5` turns it on. `v1_0` wins over
-# `v1_3` wins over `v1_5` wins over `v1_6`.
+# `v1_3` wins over `v1_5` wins over `v1_6` wins over `v1_7`.
 v1_5 = []
 # Build against the frozen 1.6.0 world (`wit-1.6.0/`), the minor before the
 # descriptor's `web_sign_in` is read (ADR-0050, ux30): the same types, and
 # the host drops a sign-in page such a component declares. The fixture's
 # `v1_6` turns it on.
 v1_6 = []
+# Build against the frozen 1.7.0 world (`wit-1.7.0/`), the minor before the
+# families of spec #2638: none of 1.8.0's imports or exports. The fixture's
+# `v1_7` turns it on.
+v1_7 = []

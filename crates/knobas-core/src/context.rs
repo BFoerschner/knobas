@@ -448,53 +448,37 @@ pub async fn list(pool: &PgPool) -> Result<Vec<ContextRow>, CoreError> {
     .await?)
 }
 
-/// Where a source records an item's **parent**, as one named path.
+/// The parent key item `i` declares (#2684), as [`crate::stored_parent_key!`]
+/// reads it through `$pk`, the item's source's and kind's row of
+/// [`crate::stored_parent_keys!`] (a CTE `parent_keys` of the statement,
+/// joined on the item's source and kind). [`crate::declared_parent_key!`]
+/// is the same rule over a bound declaration, and `resolve_parent_key` the
+/// Rust one.
 ///
-/// A **payload read outside an adapter**, governed by ADR-0007, and this is
-/// requirement 2 discharged: two seeds read it now — [`MEMBER_IDS`]' one
-/// context and [`held_by_any_context!`]'s every context — and a second
-/// source's spelling has to be one more `coalesce` *here* rather than an edit
-/// in each. `fields.parent.key` is Jira's, widened by #32.
+/// Until #2684 this was a payload read outside an adapter (ADR-0007):
+/// `coalesce(fields.parent.key, epic.key)`, Jira's direct parent and the
+/// Epic Link a classic project keeps (#32, #641). Now each kind's declared
+/// `parent` says where its key is (`ParentPath::key`), and the Jira adapter
+/// declares the same two places in the same order, `fields.parent` first, so
+/// where both carry a key the direct parent wins and a keyless
+/// `fields.parent: {}` falls through to `epic`, as before. A source of any
+/// other shape seeds its epics' children the same way.
 ///
-/// `epic.key` is the second spelling (#641), and it is Jira's too. A classic
-/// Data Center project serves no `fields.parent` on an epic's children; it
-/// keeps the relation in an Epic Link custom field whose id differs per
-/// instance, so the adapter stores it beside the record as `epic: {"key": …}`
-/// when `epic_link_field` is configured (the deputy's ruling of 2026-10-12 on
-/// #598, ADR-0018). The two are read in the order the Jira descriptor declares
-/// its `ticket` parent candidates, `fields.parent` first, so where both carry
-/// a key the direct parent wins, as it does for `under:`. The two rules are
-/// not the same rule: `declared_parents!` takes the first candidate that is an
-/// object, and `coalesce` the first that yields a key, so a keyless
-/// `fields.parent: {}` stops `under:` and falls through to `epic` here. Jira
-/// sends no such record; the order is what the two are held to, and
-/// `knobas-search`'s `tests/it/parent_key_pin.rs` holds them to it: the
-/// arms against the descriptor's candidates, and that keyless edge on both
-/// sides (#649).
-///
-/// **Its failure direction, stated (requirement 3): it misses.** A record
-/// whose payload does not carry this path yields no row, so an epic seeds
-/// fewer children rather than the wrong ones, and the walk is short rather
-/// than wrong — an absent member, never a wrong one. Pinned in both seeds:
+/// **Its failure direction, stated: it misses.** A record whose kind
+/// declares no key, or whose parent carries none, yields no row, so an epic
+/// seeds fewer children rather than the wrong ones, and the walk is short
+/// rather than wrong. Pinned in both seeds:
 /// `a_foreign_or_misshapen_parent_contributes_nothing` for `member_ids`, and
 /// `a_misshapen_parent_seeds_no_context_in_the_merged_walk` for the merged
 /// one, both in `tests/it/contexts.rs`.
 ///
-/// **Why not the declared `parent`** (#2364, ruled on that issue): a kind's
-/// declared parent names are what a parent *answers to*, for `under:` and
-/// the path line -- a Confluence page's title, a TeamCity configuration's
-/// name before its id -- and this read needs the parent's **entity id**,
-/// `<source>:<key>`. Read through the declaration, a name that happened to
-/// equal some key would seed a wrong member, and no `KindPaths` role says
-/// "this name is the parent's key". It stays here until one does.
-///
-/// Exported for [`held_by_any_context!`]'s sake — a macro's body resolves at
-/// its call site — which is [`context_expansion!`]'s reason too.
+/// Exported for [`held_by_any_context!`]'s and [`crate::reach_walk!`]'s
+/// sake -- a macro's body resolves at its call site.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! recorded_parent_key {
-    () => {
-        "coalesce(i.payload->'fields'->'parent'->>'key', i.payload->'epic'->>'key')"
+    ($pk:literal) => {
+        $crate::stored_parent_key!($pk)
     };
 }
 
@@ -559,8 +543,7 @@ macro_rules! context_expansion {
 ///
 /// * **`seed`** -- the explicit adds (every confirmed link touching the
 ///   context's own entity), the anchor, and the epic's children: mirrored
-///   items whose source-recorded parent (`fields.parent.key`, widened by #32,
-///   or the classic `epic.key`, #641; see [`recorded_parent_key!`])
+///   items whose declared parent key ([`recorded_parent_key!`], #2684)
 ///   is the anchor, in the anchor's own source -- two Jiras are two
 ///   namespaces, and matching bare keys across them would seed `jira:PAY-1`'s
 ///   epic with `jira-eu:PAY-1`.
@@ -614,7 +597,10 @@ macro_rules! context_expansion {
 /// `sync.item` for each, 26 ms at 22,000 items against 2.3 ms.
 const MEMBER_IDS: &str = concat!(
     "
-    with recursive seed(id) as (
+    with recursive parent_keys as materialized (select * from ",
+    crate::stored_parent_keys!(),
+    " k where k.source_id = $3::text),
+    seed(id) as (
         select o.id
           from knobas.confirmed_link l
           join knobas.entity o
@@ -631,14 +617,16 @@ const MEMBER_IDS: &str = concat!(
         union
         select i.entity_id
           from sync.item i
+          join parent_keys pk on pk.source_id = i.source_id and pk.kind = i.kind
          where $3::text is not null
            and i.source_id = $3::text
-           and ",
-    crate::recorded_parent_key!(),
-    " = $4::text
-           and ",
+           -- One test, the key first: split in two, the liveness probes
+           -- would run on every item of the source before the join (#2684).
+           and case when ",
+    crate::recorded_parent_key!("pk"),
+    " = $4::text then ",
     crate::live_by_key!("i"),
-    "
+    " else false end
     ),
 ",
     crate::context_expansion!(),
@@ -689,7 +677,10 @@ const MEMBER_IDS: &str = concat!(
 macro_rules! held_by_any_context {
     () => {
         concat!(
-            "(with recursive seed(id) as (
+            "(with recursive parent_keys as materialized (select * from ",
+            $crate::stored_parent_keys!(),
+            " k),
+    seed(id) as (
         select o.id
           from knobas.context c
           join knobas.confirmed_link l on l.from_id = c.id or l.to_id = c.id
@@ -706,13 +697,15 @@ macro_rules! held_by_any_context {
         -- the anchor's own namespace -- `member_ids` binds the two halves and
         -- here they are split out of the anchor id, which is the same
         -- `<namespace>:<key>` split `knobas_core::entity::EntityRef` makes.
-        select i.entity_id
+        select ik.entity_id
           from knobas.context c
-          join sync.live_item i
-            on i.source_id = split_part(c.anchor_id, ':', 1)
-           and ",
-            $crate::recorded_parent_key!(),
-            " = substr(c.anchor_id, strpos(c.anchor_id, ':') + 1)
+          join (select i.entity_id, i.source_id, ",
+            $crate::recorded_parent_key!("pk"),
+            " as parent_key
+                  from sync.live_item i
+                  join parent_keys pk on pk.source_id = i.source_id and pk.kind = i.kind) ik
+            on ik.source_id = split_part(c.anchor_id, ':', 1)
+           and ik.parent_key = substr(c.anchor_id, strpos(c.anchor_id, ':') + 1)
          where c.archived_at is null and c.kind = 'epic'
     ),
 ",

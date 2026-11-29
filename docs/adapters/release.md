@@ -13,7 +13,7 @@ Source: `crates/knobas-wasm-host/src/manifest.rs`, `crates/knobas-app/src/source
   "interface_version": "1.5.0",
   "artifact": { "file": "knobas_adapter_xwiki.wasm", "sha256": "f5c07da6…" },
   "hosts": ["{base_url}"],
-  "limits": { "deadline_secs": 900, "memory_mib": 256 }
+  "limits": { "deadline_secs": 900, "memory_mib": 256, "kept_kib": 64 }
 }
 ```
 
@@ -25,15 +25,34 @@ Source: `crates/knobas-wasm-host/src/manifest.rs`, `crates/knobas-app/src/source
 | `artifact.file` | a bare file name beside the manifest: no directory, no `:` |
 | `artifact.sha256` | the file's SHA-256, 64 lower-case hex digits |
 | `hosts` | the allowlist, `{base_url}`, `{<config key>}` or a fixed host ([http.md](http.md#which-hosts-a-request-may-reach)); empty reaches nothing |
-| `limits` | optional: `deadline_secs` up to 3600 (default 600), `memory_mib` up to 1024 (default 256); zero, or more than the maximum, is refused |
+| `limits` | optional: `deadline_secs` up to 3600 (default 600), `memory_mib` up to 1024 (default 256), and from interface 1.8.0 `kept_kib` up to 65536 (default 1024), the bound of each source's kept memory ([memory.md](memory.md)); zero, or more than the maximum, is refused. The deadline is running time: the time the component itself runs in one call, not its waits on requests, on the quota or on the sink ([http.md](http.md#pacing-and-time)). Install shows it as *of running time per call* |
+| `permissions` | optional, from interface 1.8.0: the [permissions](#permissions) the adapter asks for; absent asks for none |
 
-Every field is required but `hosts` and `limits`, and a field the manifest does not know is refused: a misspelt `host` would otherwise install an adapter that reaches nothing. Write the manifest from your build so the hash and versions cannot drift; the XWiki adapter's [`scripts/build.sh`](https://github.com/BFoerschner/knobas-adapter-xwiki/blob/main/scripts/build.sh) reads the version from `Cargo.toml` and hashes the component it just linked.
+Every field is required but `hosts`, `limits` and `permissions`, and a field the manifest does not know is refused: a misspelt `host` would otherwise install an adapter that reaches nothing. Write the manifest from your build so the hash and versions cannot drift; the XWiki adapter's [`scripts/build.sh`](https://github.com/BFoerschner/knobas-adapter-xwiki/blob/main/scripts/build.sh) reads the version from `Cargo.toml` and hashes the component it just linked.
+
+## Permissions
+
+A permission is a power beyond the sandbox's default that the manifest asks for and the reader grants ([ADR-0065](../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md), *The two permissions*). Each entry has three fields, all required:
+
+```json
+"permissions": [
+  { "id": "credential", "required": true, "without": "Signing in to an instance behind SSO fails." }
+]
+```
+
+| Field | Rule |
+|---|---|
+| `id` | `credential` (seeing the source's secret and account) or `passwords` (filling the passwords role); any other is refused |
+| `required` | `true`: declining it means not installing. `false`: the adapter works without it and offers less |
+| `without` | one sentence on what stops working without it, not blank. The reader sees it quoted as yours; knobas does not judge it and enforces only the denial |
+
+An id asked twice is refused, and so is the list in a manifest older than 1.8.0, whose component could not ask what it holds. Install shows each permission beside the hosts, and the hash the confirm is held to covers the list. An update that asks for a permission the adapter did not have says so and switches only on the reader's confirm. The reader's choice covers every source of the adapter. Ask which permissions the adapter holds with `knobas_adapter_sdk::permissions::held()` (the `permissions` import, [reference/interface.md](reference/interface.md#interface-permissions-imported-since-180)) and offer less where one is missing. An optional permission has a switch in the install dialog, on until the reader turns it off, and Settings switches it again later; a switch rebuilds every source of the adapter, so the component reads the new answer on its next call. An update keeps the reader's choices and asks only about a permission that is new. A required one has no switch: the reader's way out is not installing.
 
 ## Interface versions
 
 A knobas release hosts one major version of `knobas:adapter`, up to its own minor. It hosts a component of the same major and the same minor or an older one; a minor only adds, and a component built against an older minor still links, with the newer reads answering their defaults. Install refuses a component built against a newer minor than the reader's knobas hosts.
 
-The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_3` and `v1_0` features build against the frozen 1.3.0 and 1.0.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0).
+The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_0`, `v1_3`, `v1_5`, `v1_6` and `v1_7` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0 and 1.7.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0, no ticket edits before 1.6.0, no web sign-in pages before 1.7.0, and none of [what 1.8.0 adds](reference/interface.md#version-history) before 1.8.0).
 
 | Version | Added |
 |---|---|
@@ -43,6 +62,9 @@ The SDK's version is the interface version it binds, and you choose it by the kn
 | 1.3.0 | `sink.walked`, run progress |
 | 1.4.0 | `refresh` |
 | 1.5.0 | `docs`, the projection and the docs writes |
+| 1.6.0 | `tickets`, a ticket's fields and a field's choices, for the `edit_ticket` write |
+| 1.7.0 | the descriptor's `web_sign_in` and `web_links`, read by the host |
+| 1.8.0 | the families of spec #2638, among them the manifest's `permissions` and `limits.kept_kib`: listed in full in [the interface's version history](reference/interface.md#version-history) |
 
 ## Where a release lives
 
@@ -56,13 +78,13 @@ Releases are fetched over HTTPS through knobas' HTTP stack, with no credential: 
 
 ## Install, update, uninstall, restore
 
-**Install** fetches the release and runs every static check ([testing.md](testing.md#static-what-install-checks)), then shows the reader the adapter's name, version, roles, the hosts it may reach and its limits, and writes nothing. Only *Install* installs, held to the hash of what was shown, so a release that moved in between is refused. knobas stores the component in the profile under its hash, records the repository, the tag and the hash, and re-hashes the stored file at every start: the code that holds a credential is the code the reader installed, or none. Install refuses a kind a built-in or an installed adapter already has.
+**Install** fetches the release and runs every static check ([testing.md](testing.md#static-what-install-checks)), then shows the reader the adapter's name, version, roles, the hosts it may reach, the permissions it asks for and its limits (the kept memory's bound among them), and writes nothing. Only *Install* installs, held to the hash of what was shown, so a release that moved in between is refused. knobas stores the component in the profile under its hash, records the repository, the tag and the hash, and re-hashes the stored file at every start: the code that holds a credential is the code the reader installed, or none. Install refuses a kind a built-in or an installed adapter already has.
 
-**Update.** knobas checks for a newer release and says one exists; it never switches on its own. Updating shows the new release beside the installed one, runs every static check on it, and is held to what was shown. A refused update leaves the installed adapter as it was.
+**Update.** knobas checks for a newer release and says one exists; it never switches on its own. Updating shows the new release beside the installed one, runs every static check on it, and is held to what was shown. A refused update leaves the installed adapter as it was. Loading at start runs none of the static checks: an adapter that breaks a rule a later knobas added keeps loading, and Settings names the rule on its row.
 
 **Uninstall** asks, for each source of the adapter, what *Remove source and its items* asks: purge its items, or keep them, disabled.
 
-**Restore.** A backup records each external adapter as repository, tag and hash, never as the `.wasm`. Restoring fetches each release at its recorded tag and refuses an artifact whose hash changed. So **never move a tag or replace a release's assets**: every reader's backup names them. Publish a new version instead.
+**Restore.** A backup records each external adapter as repository, tag and hash, with the permissions its manifest asked for and which of them it held, never as the `.wasm`. The restored adapter holds what the backed-up one held. Restoring fetches each release at its recorded tag and refuses an artifact whose hash changed. So **never move a tag or replace a release's assets**: every reader's backup names them. Publish a new version instead.
 
 ## A release workflow
 

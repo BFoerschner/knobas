@@ -17,7 +17,7 @@ There is no `knobas adapter check` command. The checks are library functions in 
 
 ## Unit tests on the host
 
-Make the crate an `rlib` and link the component with `cargo rustc --crate-type cdylib` for `wasm32-wasip2` only. A `cdylib` cannot link on the host, where the WIT imports do not exist; an `rlib` test binary links, because tests do not reach the imports. Keep the HTTP module's `send` behind `#[cfg(target_family = "wasm")]` with a host stub that fails, and test everything else.
+Make the crate an `rlib` and link the component with `cargo rustc --crate-type cdylib` for `wasm32-wasip2` only. A `cdylib` cannot link on the host, where the WIT imports do not exist; an `rlib` test binary links, because tests do not reach the imports. The SDK's HTTP client fails every request as `Unreachable` on the host, so test everything but the requests there.
 
 Record real responses once and test against them: the XWiki adapter's `adapter/testdata/` holds five pages as XWiki rendered them, and the projection's tests assert the blocks they draw. A recording certifies your parsing, not the product ([ADR-0013](../adr/0013-the-real-instance-is-the-witness-a-mock-certifies-nothing.md)); the live layers below are what do.
 
@@ -25,8 +25,8 @@ Record real responses once and test against them: the XWiki adapter's `adapter/t
 
 ```toml
 [dependencies]
-knobas-wasm-host = { git = "https://github.com/BFoerschner/knobas", tag = "v3.2.9-ux7" }
-knobas-source = { git = "https://github.com/BFoerschner/knobas", tag = "v3.2.9-ux7" }
+knobas-wasm-host = { git = "https://github.com/BFoerschner/knobas", tag = "<release>" }
+knobas-source = { git = "https://github.com/BFoerschner/knobas", tag = "<release>" }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ```
@@ -41,7 +41,15 @@ let artifact = std::fs::read(dir.join(&manifest.artifact.file))?;
 let checked = knobas_wasm_host::manifest::check(manifest, artifact)?;
 ```
 
-In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
+In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the thirteen static rules (write ops, source actions, URL forms, code pages, credential spelling, undeclared reasons, mirror listings, tree shape, tree sections, editor name, search aliases, held shape, config projects: the contract battery's clauses 5, 11, 12, 14, 19, 20, 21, 22, 23, 24, 25, 26 and 27, whose descriptor-only halves run here too; `manifest::tests::the_guide_names_every_rule_install_checks` holds this list and the checklist's to `Rule::ALL`), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
+
+The same call is a binary in `knobas-wasm-host`, so you can run it without a check crate of your own: `cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json` from a knobas checkout. It exits 0 with a line naming your adapter when install would take it, and 1 with install's reason when install would refuse it.
+
+### knobas holds the XWiki adapter to these checks
+
+knobas' CI builds the [XWiki adapter](https://github.com/BFoerschner/knobas-adapter-xwiki) at a pinned release, with its own build script and its own SDK pin, and runs `knobas-adapter-check` over the result, and over the release's own two assets, under the host at the commit under test (the `xwiki-adapter` workflow; `just xwiki-adapter` runs it locally, and the pin is at the top of `scripts/xwiki-adapter-check.sh`). It runs whenever a change touches the host, the crates the host depends on, the lockfile or the toolchain.
+
+What it proves: a change to knobas that would make install refuse an adapter readers already have, built on an older interface version, fails before a release ships it. What it does not prove: anything the live layers below check. It reaches no XWiki and runs no sync, so it says nothing about your adapter, nor about whether a host change alters what a loaded adapter does at run time. Keep running your own checks against your own build.
 
 ### Live: the rest
 
@@ -84,6 +92,19 @@ The battery is safe against a live instance: it never performs a write you decla
 | 12 | URL forms read as the paste resolver needs |
 | 13 | `Capability::Refresh` agrees with what `refresh` answers, kind by kind, and a refresh hands back what the sync did |
 | 14 | code page templates are well formed |
+| 15 | `ticket_fields` answers exactly when `edit_ticket` is declared, each answer in the vocabulary's rules; an empty edit and an edit of an unoffered field are refused before anything is sent; every searched field's list answers |
+| 16 | the web sign-in pages are well formed |
+| 17 | the passwords role's rules (an entry's code key in a format `passwords.otp_formats` declares among them), and a source with no passwords claim answers `read_secret` and `passwords_write` as one that has none |
+| 18 | the web links are well formed, each page template for a kind the descriptor declares |
+| 19 | the credential's spelling is one the host can attach: a scheme word, a Basic username, a header or a query parameter, for a token method |
+| 20 | each reason in `undeclared_reasons` is for a known op `write_ops` leaves out, is not blank, and is what `undeclared_reason` answers for it |
+| 21 | the mirror listings are well formed (each kind declared, no section holding two kinds), and `mirror_listing_kind` answers the declared held kind for each record of a listed kind |
+| 22 | the tree shape names declared kinds, `tree_shape` answers it, and each path lands on a string or on nothing, on a string for at least one record of each kind |
+| 23 | the tree sections name declared kinds, and the first file and folder of each such kind's top open by the declared spellings |
+| 24 | an `editor_name` path is declared on the `page` kind alone, never at the empty path |
+| 25 | each search alias is spelled as an instance id, and listed once |
+| 26 | the held shape names a declared kind, `held_shape` answers it, and its state and commits land on a string (its count on a string or a number) or on nothing, on that for at least one record of the kind |
+| 27 | each `config_projects` names a `config_schema` property typed as an array, on a saved-view kind |
 
 ## Writes
 

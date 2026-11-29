@@ -50,6 +50,7 @@ import {
   addSource,
   clearToneOverrides,
   backfillSource,
+  acceptTombstones,
   dbStats,
   reindexFts,
   deleteSource,
@@ -60,6 +61,7 @@ import {
   checkAdapterUpdates,
   previewUpdateAdapter,
   updateAdapter,
+  switchAdapterPermission,
   uninstallAdapter,
   listAdapters,
   listSources,
@@ -105,6 +107,8 @@ export interface SettingsPorts {
   listSyncRuns: (sourceId: string, limit: number) => Promise<SyncRunRow[]>;
   updateSource: (id: string, patch: SourcePatch) => Promise<SourceSummary>;
   backfillSource: (sourceId: string) => Promise<number>;
+  /** *Accept removal* on a run the tombstone hold held back (#2702): accepts it once and starts the next run. */
+  acceptTombstones: (sourceId: string) => Promise<number>;
   deleteSource: (id: string, purgeItems: boolean) => Promise<void>;
   setSourceSecret: (id: string, secret: SecretInput) => Promise<CredentialHealth>;
   testSource: (draft: SourceDraft) => Promise<ConnectionReport>;
@@ -126,13 +130,15 @@ export interface SettingsPorts {
   /** *Install an adapter* in Add a source (#1202): what it would install, shown before the confirm (#2031). */
   previewInstallAdapter: (manifest: string) => Promise<AdapterPreview>;
   /** The install once confirmed, held to its preview's `confirm_sha256`. */
-  installAdapter: (manifest: string, sha256: string) => Promise<InstalledAdapter>;
+  installAdapter: (manifest: string, sha256: string, declined: string[]) => Promise<InstalledAdapter>;
   /** *Installed adapters* under Sources (#1209, #1210). */
   listInstalledAdapters: () => Promise<AdapterStatus[]>;
   checkAdapterUpdates: () => Promise<AdapterStatus[]>;
   /** What an *Update* switches to, beside what is installed (#2031). */
   previewUpdateAdapter: (kind: string) => Promise<UpdatePreview>;
-  updateAdapter: (kind: string, sha256: string) => Promise<AdapterStatus>;
+  updateAdapter: (kind: string, sha256: string, declined: string[]) => Promise<AdapterStatus>;
+  /** An optional permission switched in *Installed adapters* (#2661). */
+  switchAdapterPermission: (kind: string, permission: string, held: boolean) => Promise<AdapterStatus>;
   uninstallAdapter: (kind: string, removals: Removal[]) => Promise<void>;
   listen: (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
   /** Every ticket view (#812): a Jira source's page lists its Jira views (#878). */
@@ -159,6 +165,7 @@ export const realSettingsPorts: SettingsPorts = {
   listSyncRuns: (sourceId, limit) => listSyncRuns(sourceId, limit),
   updateSource: (id, patch) => updateSource(id, patch),
   backfillSource: (sourceId) => backfillSource(sourceId),
+  acceptTombstones: (sourceId) => acceptTombstones(sourceId),
   deleteSource: (id, purgeItems) => deleteSource(id, purgeItems),
   setSourceSecret: (id, secret) => setSourceSecret(id, secret),
   testSource: (draft) => testSource(draft),
@@ -176,11 +183,12 @@ export const realSettingsPorts: SettingsPorts = {
   syncAll: () => syncAll(),
   addSource: (input) => addSource(input),
   previewInstallAdapter: (manifest) => previewInstallAdapter(manifest),
-  installAdapter: (manifest, sha256) => installAdapter(manifest, sha256),
+  installAdapter: (manifest, sha256, declined) => installAdapter(manifest, sha256, declined),
   listInstalledAdapters: () => listInstalledAdapters(),
   checkAdapterUpdates: () => checkAdapterUpdates(),
   previewUpdateAdapter: (kind) => previewUpdateAdapter(kind),
-  updateAdapter: (kind, sha256) => updateAdapter(kind, sha256),
+  updateAdapter: (kind, sha256, declined) => updateAdapter(kind, sha256, declined),
+  switchAdapterPermission: (kind, permission, held) => switchAdapterPermission(kind, permission, held),
   uninstallAdapter: (kind, removals) => uninstallAdapter(kind, removals),
   listen: (event, handler) => tauriListen(event, handler),
   ticketViews: () => ticketViews(),

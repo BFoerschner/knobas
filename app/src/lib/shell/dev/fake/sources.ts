@@ -3,12 +3,13 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPreview, AdapterStatus, AuthMethod, AuthState, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
+import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -359,7 +360,7 @@ const FIXTURE_ADAPTERS: SourceDescriptor[] = [
       properties: { username: { type: "string", title: "Username", description: "The account knobas signs in as, with the password below. Test connection says whom it signed in as." } },
       required: ["username"],
     },
-    passwords: { one_time_codes: true, expiry: true, usage_comments: true, audit_log: true, history: null, attachments: true, access_requests: false, marks_protected_fields: false, writes: ["create_entry", "edit_entry", "set_password"] },
+    passwords: PLEASANT_OFFERS,
   }),
   // The fixture-only second ticket system (#2032): one saved-view kind, named Kestrel.
 
@@ -492,9 +493,15 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
   // Its one write is its source action, *Book repair…* (#1407).
   write_ops: ["source_action"],
   entity_kinds: [{ id: "survey", label: "Survey", plural: "Surveys", monogram: "SV", full_sync_exhaustive: true }],
+  // The rate's two fields are the host's (#2655): it offers them for a
+  // component that declares neither, as a built-in's form has them.
   config_schema: {
     type: "object",
-    properties: { fault: { type: "string", enum: ["none", "unauthorized", "unreachable", "swallow_sink"] } },
+    properties: {
+      fault: { type: "string", enum: ["none", "unauthorized", "unreachable", "swallow_sink"] },
+      rate_per_sec: { type: "integer", minimum: 1, default: 5, title: "Requests per second", description: "How fast knobas sends this source's requests to its server." },
+      rate_burst: { type: "integer", minimum: 1, default: 10, title: "Request burst", description: "How fast knobas sends this source's requests to its server." },
+    },
     additionalProperties: false,
   },
 });
@@ -503,14 +510,51 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
 const FIXTURE_SHA = "5".repeat(64);
 const NEWER_SHA = "6".repeat(64);
 
-/** What a confirm sends back for a release (`confirm_sha256`): its artifact, hosts and limits as one string. */
-function confirmOf(artifact: string, hosts: string[]): string {
-  return `${artifact}|${hosts.join(",")}`;
+/** What a confirm sends back for a release (`confirm_sha256`): its artifact, hosts, limits and permissions as one string. */
+function confirmOf(artifact: string, hosts: string[], permissions: AdapterPermission[] = []): string {
+  return `${artifact}|${hosts.join(",")}|${permissions.map((p) => p.id).join(",")}`;
+}
+
+const SSO: AdapterPermission = { id: "credential", required: true, without: "Signing in to a harbour behind its SSO gateway fails." };
+
+/**
+ * What a manifest under a `/credential/` directory asks for (#2659): to see
+ * the source's credential, required, with the author's sentence. One under
+ * `/optional/` asks for that and for the passwords role, optional, which the
+ * install and update dialogs offer a switch for (#2660) and Settings switches
+ * later (#2661). Any other manifest asks for no permission.
+ */
+function permissionsOf(manifest: string): AdapterPermission[] {
+  if (manifest.includes("/optional/")) {
+    return [SSO, { id: "passwords", required: false, without: "Without it you can read surveys, but knobas offers none of the vault's entries as passwords." }];
+  }
+  // A password manager's adapter (#2668): it fills the passwords role only under this.
+  if (manifest.includes("/vault/")) {
+    return [{ id: "passwords", required: true, without: "No password of the harbour vault shows or copies." }];
+  }
+  return manifest.includes("/credential/") ? [SSO] : [];
+}
+
+/** The ids the reader switched off, as a confirm sends them; a required one is refused as the backend refuses it. */
+function declinedOf(args: Record<string, unknown>, asks: AdapterPermission[]): string[] {
+  const declined = Array.isArray(args["declined"]) ? (args["declined"] as unknown[]).map(String) : [];
+  const required = asks.find((ask) => ask.required && declined.includes(ask.id));
+  if (required) {
+    throw { code: "invalid", message: `the permission "${required.id}" is required: the way to go without it is not to install the adapter`, source_id: null };
+  }
+  return declined;
 }
 
 /** What the fixture's manifest declares: its address, and a deadline it asks for. */
 const FIXTURE_HOSTS = ["{base_url}"];
-const FIXTURE_LIMITS = { deadline_secs: 60, deadline_asked: true, memory_mib: 256, memory_asked: false };
+const FIXTURE_LIMITS = {
+  deadline_secs: 60,
+  deadline_asked: true,
+  memory_mib: 256,
+  memory_asked: false,
+  kept_kib: 1024,
+  kept_asked: false,
+};
 
 function previewFor(manifest: string): AdapterPreview {
   if (!manifest.endsWith("knobas-adapter.json")) {
@@ -527,15 +571,16 @@ function previewFor(manifest: string): AdapterPreview {
     source_url: manifest,
     tag: manifest.startsWith("https://") ? "v0.1.0" : null,
     artifact_sha256: FIXTURE_SHA,
-    confirm_sha256: confirmOf(FIXTURE_SHA, FIXTURE_HOSTS),
+    confirm_sha256: confirmOf(FIXTURE_SHA, FIXTURE_HOSTS, permissionsOf(manifest)),
     hosts: FIXTURE_HOSTS,
     roles: FIXTURE_EXTERNAL.roles,
     limits: FIXTURE_LIMITS,
+    permissions: permissionsOf(manifest),
   };
 }
 
 /** The backend's refusal of a confirm the release no longer matches. */
-const RELEASE_CHANGED = "the release changed after it was checked: its artifact, hosts or limits are not the ones shown";
+const RELEASE_CHANGED = "the release changed after it was checked: its artifact, hosts, limits or permissions are not the ones shown";
 
 function installAdapter(args: Record<string, unknown>) {
   const preview = previewFor(String(args["manifest"] ?? ""));
@@ -547,11 +592,26 @@ function installAdapter(args: Record<string, unknown>) {
       source_id: null,
     };
   }
+  const declined = declinedOf(args, preview.permissions);
   // Widened: the fixture rows are literal types, and this one is not among them.
   (FIXTURE_ADAPTERS as unknown[]).push(FIXTURE_EXTERNAL);
-  const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, ...pin } = preview;
-  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, update: null });
+  const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, permissions: asks, ...pin } = preview;
+  const permissions = asks.map((ask) => ({ ...ask, held: !declined.includes(ask.id) }));
+  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), permissions, update: null });
   return { ...pin, template: FIXTURE_EXTERNAL };
+}
+
+/**
+ * The static rules an installed adapter breaks (#2658). The real install
+ * refuses such a release, so only one an older knobas installed has any; a
+ * manifest under a `pre-rules/` folder stands for that install here, and
+ * its row names the rule it breaks. Every other install keeps them all.
+ */
+function failsOf(manifest: string): string[] {
+  if (!manifest.includes("/pre-rules/")) return [];
+  return [
+    'the write ops rule (write_ops): descriptor.write_ops declares "update_pagz", which is not a WriteOp identifier the SPI knows -- the UI renders its action bar from these, so a typo here is an action that silently never appears',
+  ];
 }
 
 /**
@@ -584,11 +644,14 @@ function checkUpdates(): AdapterStatus[] {
  */
 function previewUpdate(args: Record<string, unknown>) {
   const row = installed(args["kind"]);
+  const permissions = permissionsOf(row.source_url);
+  const { permissions: held, ...facts } = row;
   const now: AdapterPreview = {
-    ...row,
-    confirm_sha256: confirmOf(row.artifact_sha256, row.hosts),
+    ...facts,
+    confirm_sha256: confirmOf(row.artifact_sha256, row.hosts, permissions),
     roles: FIXTURE_EXTERNAL.roles,
     limits: FIXTURE_LIMITS,
+    permissions: held.map(({ held: _held, ...ask }) => ask),
   };
   const available = row.update?.state === "available" ? row.update : null;
   const release: AdapterPreview = available
@@ -597,7 +660,7 @@ function previewUpdate(args: Record<string, unknown>) {
         tag: available.tag,
         adapter_version: available.adapter_version,
         artifact_sha256: NEWER_SHA,
-        confirm_sha256: confirmOf(NEWER_SHA, [...FIXTURE_HOSTS, "archive.harbour.example"]),
+        confirm_sha256: confirmOf(NEWER_SHA, [...FIXTURE_HOSTS, "archive.harbour.example"], permissions),
         hosts: [...FIXTURE_HOSTS, "archive.harbour.example"],
       }
     : now;
@@ -619,6 +682,27 @@ function updateOne(args: Record<string, unknown>): AdapterStatus {
   row.artifact_sha256 = release.artifact_sha256;
   row.hosts = release.hosts;
   row.update = null;
+  // The release an update switches to passed install's rules (#2658).
+  row.fails = [];
+  // An earlier choice stays; a new ask is held unless its switch was turned off (#2660).
+  const declined = declinedOf(args, release.permissions);
+  row.permissions = release.permissions.map((ask) => {
+    const was = row.permissions.find((old) => old.id === ask.id);
+    return { ...ask, held: ask.required || (was === undefined ? !declined.includes(ask.id) : was.held) };
+  });
+  return row;
+}
+
+/** Settings' switch (#2661): an optional permission on or off; a required one, or one not asked for, refused as the backend refuses it. */
+function switchPermission(args: Record<string, unknown>): AdapterStatus {
+  const row = installed(args["kind"]);
+  const id = String(args["permission"] ?? "");
+  const ask = row.permissions.find((permission) => permission.id === id);
+  if (!ask) throw { code: "invalid", message: `the adapter does not ask for the permission "${id}"`, source_id: null };
+  if (ask.required) {
+    throw { code: "invalid", message: `the permission "${id}" is required: the way to go without it is not to install the adapter`, source_id: null };
+  }
+  ask.held = args["held"] === true;
   return row;
 }
 
@@ -694,14 +778,55 @@ function syncAll(): number[] {
   return runs.map((run) => run.run_id);
 }
 
+/** `?pw-second`'s source and its adapter (#2670): an external vault that fills the passwords role beside Pleasant. */
+const VAULT_ADAPTER: SourceDescriptor = descriptor({
+  id: "harbour-vault",
+  adapter_kind: "harbour-vault",
+  name: "Harbour vault (external)",
+  capabilities: [],
+  adapter_version: "0.1.0",
+  auth_methods: ["Pat"],
+  min_sync_interval_secs: 60,
+  by_hand_by_default: false,
+  roles: [{ role: "passwords", reads: ["read_secret"] }],
+  write_ops: [],
+  entity_kinds: [
+    { id: "password_entry", label: "Secret entry", plural: "Secret entries", monogram: "SE", full_sync_exhaustive: true },
+    { id: "password_folder", label: "Secret folder", plural: "Secret folders", monogram: "SF", full_sync_exhaustive: true },
+  ],
+  config_schema: { type: "object", properties: {} },
+  passwords: VAULT_OFFERS,
+});
+
 /**
  * Reads `?fake-sources-healthy` before the bridge is installed: no source needs
  * the reader. The README's screenshots (`docs/screenshots/shots.txt`) ask for it,
  * because the refusing TeamCity and the missing Kuma token draw in err tone at
  * the foot of every page, which a shot of the credential flow wants and a picture
- * of Builds does not.
+ * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670).
  */
 export function seed(params: URLSearchParams): void {
+  // `?fake-held-run`: Confluence's last run was held back for removing most
+  // of its pages (#2702), the guest's answer to a credential that stopped
+  // working, so Settings' source page shows the hold and *Accept removal*.
+  if (params.has("fake-held-run")) {
+    const wiki = FIXTURE_SOURCES.find((source) => source.id === "confluence")!;
+    const hold = { kind: "page", plural: "pages", tombstones: 58, live: 64, accepted: false };
+    wiki.health = {
+      ...wiki.health,
+      state: "unauthorized",
+      detail: `this run would have removed ${hold.tombstones} of ${hold.live} pages from the mirror, so nothing was changed`,
+      hold,
+    };
+    if (wiki.last_run) wiki.last_run = { ...wiki.last_run, outcome: "unauthorized", error: wiki.health.detail };
+  }
+  if (params.has("pw-second") && !FIXTURE_SOURCES.some((source) => source.id === VAULT_SOURCE)) {
+    FIXTURE_SOURCES.push({
+      ...fixtureSource(VAULT_SOURCE, "harbour-vault", "Harbour vault", "https://vault.harbour.example", "ok", 2, 99, "Pat"),
+      roles: [{ role: "passwords", reads: ["read_secret"] }],
+    });
+    FIXTURE_ADAPTERS.push(VAULT_ADAPTER);
+  }
   if (!params.has("fake-sources-healthy")) return;
   for (const source of FIXTURE_SOURCES) {
     source.health = { ...source.health, state: "ok", detail: null, secret_expires_at: null };
@@ -724,6 +849,7 @@ export function handlers(): Handlers {
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
+    switch_adapter_permission: (args) => switchPermission(args),
     uninstall_adapter: (args) => uninstallOne(args),
     credential_health: () => answeredSources().map((source) => source.health),
     sync_status: () => answeredSources().map((source) => fakeStatus(source)),
@@ -757,6 +883,28 @@ export function handlers(): Handlers {
       return { ...source, ...set };
     },
     backfill_source: () => 94,
+    // The accept is answered and kept on the fixture, and starts the run it
+    // lets through, as the command does: a running `sync:state`, whose end a
+    // moment later drops the hold (`?fake-sync-held` keeps it going, for a
+    // screenshot). No run removes anything here.
+    accept_tombstones: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const source = FIXTURE_SOURCES.find((row) => row.id === id);
+      const hold = source?.health.hold;
+      if (!source || !hold) throw { code: "not_found", message: `source ${id} has no held run to accept`, source_id: id };
+      source.health = { ...source.health, hold: { ...hold, accepted: true } };
+      bridge?.emit("source:health", source.health);
+      bridge?.emit("sync:state", { ...fakeStatus(source), running: true, run_id: 95 });
+      if (!new URLSearchParams(location.search).has("fake-sync-held")) {
+        setTimeout(() => {
+          const { hold: _spent, ...rest } = source.health;
+          source.health = { ...rest, state: "ok", detail: null };
+          bridge?.emit("source:health", source.health);
+          bridge?.emit("sync:state", { ...fakeStatus(source), run_id: 95 });
+        }, 4000);
+      }
+      return 95;
+    },
     // Writes are answered, never performed: the fixture has no keychain and no
     // database, and a QA pass that appeared to save a credential would be the
     // most misleading thing in this file.

@@ -2,13 +2,13 @@
 //! wasmtime, is one more [`Source`].
 //!
 //! An external adapter is one WASM component built against the WIT world in
-//! `wit/adapter.wit`, `knobas:adapter@1.5.0`. [`WasmAdapter::load`] compiles
+//! `wit/`, `knobas:adapter@1.8.0`. [`WasmAdapter::load`] compiles
 //! it, refuses one built against a version this knobas cannot host, and
-//! reads its descriptor. A 1.0.0 to 1.4.0 component is hosted too: what
+//! reads its descriptor. A 1.0.0 to 1.7.0 component is hosted too: what
 //! the later minors added is an import it does not use (`download-sink` in
 //! 1.1.0, `sink.walked` in 1.3.0) and exports (`downloads` in 1.1.0, `query`
-//! in 1.2.0, `refresh` in 1.4.0, `docs` in 1.5.0) the host looks up as
-//! optional. [`WasmAdapter::build`] turns a
+//! in 1.2.0, `refresh` in 1.4.0, `docs` in 1.5.0, `tickets` in 1.6.0) the
+//! host looks up as optional. [`WasmAdapter::build`] turns a
 //! configured instance into a `Box<dyn Source>`, which forwards each trait
 //! call across the interface. The sync engine, the write queue, IPC and the
 //! shell see that and nothing else.
@@ -50,17 +50,22 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 pub mod allow;
 mod convert;
+mod declared_paths;
 pub mod docs_contract;
+mod family;
+mod interned;
 pub mod limits;
 pub mod manifest;
 mod net;
+pub mod permission;
+mod rate;
 mod redact;
 mod source;
 
 pub use source::WasmSource;
 
 #[cfg(feature = "test-util")]
-pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy};
+pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy, fake_send_budget};
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -83,13 +88,27 @@ pub const PACKAGE: &str = "knobas:adapter";
 /// newer than this one is hosted; every other is refused at load.
 pub const INTERFACE_VERSION: Version = Version {
     major: 1,
+    minor: 8,
+    patch: 0,
+};
+
+/// The version from which the host reads the descriptor's `web_sign_in`
+/// and `web_links` (ADR-0050, ux30).
+const WEB_SIGN_IN_FROM: Version = Version {
+    major: 1,
     minor: 7,
     patch: 0,
 };
 
-/// The minor of 1.x from which the host reads the descriptor's
-/// `web_sign_in` (ADR-0050, ux30).
-const WEB_SIGN_IN_FROM_MINOR: u64 = 7;
+/// The version from which spec #2638's families and their keys exist
+/// (ADR-0065): a component built [`Version::before`] it has each family's
+/// descriptor keys dropped, and its manifest may not ask for a permission
+/// or a kept-memory bound. The one place 1.8.0 is spelled for that gate.
+pub(crate) const FAMILIES_FROM: Version = Version {
+    major: 1,
+    minor: 8,
+    patch: 0,
+};
 
 /// The interface the component exports, without its version.
 const SOURCE_EXPORT: &str = "knobas:adapter/source";
@@ -181,6 +200,14 @@ impl Version {
     pub fn is_hosted(self) -> bool {
         self.major == INTERFACE_VERSION.major && self.minor <= INTERFACE_VERSION.minor
     }
+
+    /// Whether this version is older than `than`, by major then minor; the
+    /// patch does not count. A minor only adds, so a component built
+    /// before the version that added a key could not have declared it.
+    #[must_use]
+    pub fn before(self, than: Self) -> bool {
+        (self.major, self.minor) < (than.major, than.minor)
+    }
 }
 
 impl std::fmt::Display for Version {
@@ -220,6 +247,12 @@ pub struct WasmAdapter {
     hosts: Arc<[allow::HostPattern]>,
     /// The deadline and memory cap of every call into it.
     limits: limits::Limits,
+    /// Each of its sources' kept memory (#2665), shared by every copy of
+    /// this adapter and dropped with the last.
+    slots: Arc<family::memory::Slots>,
+    /// The permissions it holds (ADR-0065): what the reader confirmed of
+    /// what its manifest asks for. None for a component loaded without one.
+    permissions: Arc<[permission::Permission]>,
 }
 
 struct Inner {
@@ -235,6 +268,8 @@ struct Inner {
     refresh: Option<ComponentExportIndex>,
     /// `docs.project`, when the component exports it (1.5.0, #2442).
     project: Option<ComponentExportIndex>,
+    /// How many docs projection calls [`WasmAdapter::project`] made.
+    projected: std::sync::atomic::AtomicU64,
     /// `docs.edit-section` and `docs.body-from-text`, which a component
     /// that exports `docs` exports with `project` (1.5.0, #2443).
     edit_section: Option<ComponentExportIndex>,
@@ -243,6 +278,12 @@ struct Inner {
     /// component exports them (1.6.0, ADR-0054).
     pub(crate) ticket_fields: Option<ComponentExportIndex>,
     pub(crate) field_options: Option<ComponentExportIndex>,
+    /// The optional exports of 1.8.0's families ([`family`], spec #2638).
+    families: family::Families,
+    /// Which of the rate's two keys the component's own `config_schema`
+    /// declares ([`rate`], #2655): the rest are the host's, and its sources
+    /// never hand them to it.
+    rate_keys: rate::Declared,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -252,6 +293,7 @@ impl std::fmt::Debug for WasmAdapter {
             .field("version", &self.inner.version)
             .field("hosts", &self.hosts)
             .field("limits", &self.limits)
+            .field("permissions", &self.permissions)
             .finish_non_exhaustive()
     }
 }
@@ -315,6 +357,7 @@ impl WasmAdapter {
         let body_from_text = optional_export(&component, DOCS_EXPORT, "body-from-text")?;
         let ticket_fields = optional_export(&component, TICKETS_EXPORT, "ticket-fields")?;
         let field_options = optional_export(&component, TICKETS_EXPORT, "field-options")?;
+        let families = family::Families::lookup(&component)?;
         let mut adapter = Self {
             inner: Arc::new(Inner {
                 engine,
@@ -325,40 +368,49 @@ impl WasmAdapter {
                 translate_query,
                 refresh,
                 project,
+                projected: std::sync::atomic::AtomicU64::new(0),
                 edit_section,
                 body_from_text,
                 ticket_fields,
                 field_options,
+                families,
+                rate_keys: rate::Declared::default(),
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
+            slots: Arc::default(),
+            permissions: Arc::from([]),
         };
         // Twice: the template's id is the adapter kind (`descriptor_template`'s
         // rule for a compiled-in adapter), which only the first answer names.
         let probe = adapter
             .describe(PROBE_ID, PROBE_ID)
             .map_err(|e| LoadError::Descriptor(e.to_string()))?;
-        let template = adapter
+        let mut template = adapter
             .describe(&probe.adapter_kind, &probe.adapter_kind)
             .map_err(|e| LoadError::Descriptor(e.to_string()))?;
+        // The rate's keys the component does not declare are offered as the
+        // host's, so a source's page draws them as a built-in's (#2655).
+        let rate_keys = rate::Declared::of(&template.config_schema);
+        rate::offer(&mut template.config_schema);
         if let Some(pages) = &template.web_sign_in
             && let Err(error) = knobas_source::web_sign_in::check(pages)
         {
             return Err(LoadError::Descriptor(format!("web_sign_in: {error}")));
         }
-        if let Some(links) = &template.web_links {
-            let kinds: Vec<&str> = template
-                .entity_kinds
-                .iter()
-                .map(|k| k.id.as_str())
-                .collect();
-            if let Err(error) = knobas_source::web_links::check(links, &kinds) {
-                return Err(LoadError::Descriptor(format!("web_links: {error}")));
-            }
+        // The mirror listings, the tree shape, the tree sections and the held
+        // shape (#2675, #2676, #2677, #2679) are `manifest::Rule`s: install
+        // refuses them, and an installed adapter that breaks one loads and
+        // Settings names it (#2658).
+        if let Some(links) = &template.web_links
+            && let Err(error) =
+                knobas_source::web_links::check(links, &manifest::kind_ids(&template))
+        {
+            return Err(LoadError::Descriptor(format!("web_links: {error}")));
         }
-        Arc::get_mut(&mut adapter.inner)
-            .expect("nothing else holds the adapter yet")
-            .template = template;
+        let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
+        inner.template = template;
+        inner.rate_keys = rate_keys;
         let keeps = check_tickets(
             &adapter.inner.template,
             adapter.inner.ticket_fields.is_some(),
@@ -397,6 +449,64 @@ impl WasmAdapter {
     pub fn with_limits(mut self, limits: limits::Limits) -> Self {
         self.limits = limits;
         self
+    }
+
+    /// A copy without its sources' stores, for a follow-up waiting to run
+    /// (#2666): what it holds must not keep the stores past the adapter's
+    /// last copy, whose going aborts it.
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            slots: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Until every follow-up of the source `id` has finished (#2666): what
+    /// a test waits on before it looks at what they did.
+    #[cfg(feature = "test-util")]
+    pub async fn follow_ups_settled(&self, id: &str) {
+        if let Some(kept) = self.slots.get(id) {
+            kept.behind.settled().await;
+        }
+    }
+
+    /// Whether the component exports `follow-up` (1.8.0, #2666).
+    #[must_use]
+    pub fn follows_up(&self) -> bool {
+        self.inner.families.follow_up.exported()
+    }
+
+    /// This adapter with stores of its own for its sources' kept memory,
+    /// as a fresh load has: what [`load_fixture`] hands each caller, whose
+    /// compiled component is loaded once for the process.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    fn with_fresh_memory(mut self) -> Self {
+        self.slots = Arc::default();
+        self
+    }
+
+    /// This adapter holding `permissions` (ADR-0065): what the reader
+    /// confirmed of what its manifest asks for, as the install stored it
+    /// ([`permission::held_at_install`], [`permission::held_after_update`]).
+    /// Every call's store answers them to the `permissions` import.
+    #[must_use]
+    pub fn with_permissions(mut self, permissions: Vec<permission::Permission>) -> Self {
+        self.permissions = Arc::from(permissions);
+        self
+    }
+
+    /// The permissions it holds.
+    #[must_use]
+    pub fn permissions(&self) -> &[permission::Permission] {
+        &self.permissions
+    }
+
+    /// Whether it holds `permission`: what a function that needs one asks
+    /// before it hands the component anything.
+    #[must_use]
+    pub fn holds(&self, permission: permission::Permission) -> bool {
+        self.permissions.contains(&permission)
     }
 
     /// The deadline and memory cap of every call into it.
@@ -487,9 +597,23 @@ impl WasmAdapter {
         kind: &str,
         payload: &serde_json::Value,
     ) -> Option<knobas_source::docs::DocContent> {
-        self.projects()
-            .then(|| block_on(source::project(self, kind, payload)))
-            .flatten()
+        if !self.projects() {
+            return None;
+        }
+        self.inner
+            .projected
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        block_on(source::project(self, kind, payload))
+    }
+
+    /// How many docs projection calls [`Self::project`] has made since the
+    /// adapter loaded, every clone of it counted together: what a test of
+    /// a read that must draw no page counts (#2654).
+    #[must_use]
+    pub fn projections(&self) -> u64 {
+        self.inner
+            .projected
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The docs section edit (1.5.0, #2443), a built-in adapter's
@@ -542,6 +666,18 @@ impl WasmAdapter {
         self.inner.template.clone()
     }
 
+    /// The template as this adapter's sources are built (#2670): without
+    /// the passwords role where the adapter does not hold its permission, as
+    /// [`Self::build`] takes it out of each source's descriptor. What a
+    /// reader's pages take an adapter's roles and offers from; install's
+    /// checks read [`Self::template`], which keeps what the component claims.
+    #[must_use]
+    pub fn held_template(&self) -> SourceDescriptor {
+        let mut descriptor = self.template();
+        family::passwords::withhold(self, &mut descriptor);
+        descriptor
+    }
+
     /// A source of this adapter, from a configured instance: the registry's
     /// `build`. The component's descriptor is read once, here.
     ///
@@ -564,17 +700,38 @@ impl WasmAdapter {
         }
         knobas_source::instance::validate_instance_id(&instance.id)
             .map_err(|error| SourceError::protocol(error.to_string()))?;
+        let signs_itself = self.holds(permission::Permission::Credential);
+        let template_spelling = self.inner.template.credential_spelling.as_ref();
         let policy = Arc::new(net::Policy::for_source(
             &instance,
             &self.hosts,
-            &self.inner.template.config_schema,
+            &self.inner.template,
+            template_spelling,
+            signs_itself,
         )?);
-        let wit_instance = convert::instance(&instance);
-        let descriptor = block_on(source::descriptor(
+        let kept = self.slots.kept(
+            &instance.id,
+            // The permissions it holds count: a switched one rebuilds the
+            // sources (#2660), and they start with an empty store.
+            family::memory::fingerprint(
+                &instance,
+                &self
+                    .permissions
+                    .iter()
+                    .map(|permission| permission.id())
+                    .collect::<Vec<_>>(),
+            ),
+            self.limits.kept_bytes(),
+        );
+        let mut wit_instance = convert::instance(&instance);
+        wit_instance.config =
+            rate::for_component(&instance.config, self.inner.rate_keys).to_string();
+        let mut descriptor = block_on(source::descriptor(
             self,
             wit_instance.clone(),
             Arc::clone(&policy),
         ))?;
+        family::passwords::withhold(self, &mut descriptor);
         if descriptor.id != instance.id || descriptor.adapter_kind != instance.kind {
             return Err(SourceError::protocol(format!(
                 "the external adapter {:?} described itself as {:?} of kind {:?} when built as \
@@ -585,11 +742,32 @@ impl WasmAdapter {
                 instance.id
             )));
         }
+        // The instance's own spelling, where it says another than the
+        // template's (#2662): the descriptor call above saw the template's.
+        let policy = if descriptor.credential_spelling.as_ref() == template_spelling {
+            policy
+        } else {
+            Arc::new(net::Policy::for_source(
+                &instance,
+                &self.hosts,
+                &self.inner.template,
+                descriptor.credential_spelling.as_ref(),
+                signs_itself,
+            )?)
+        };
+        rate::offer(&mut descriptor.config_schema);
+        let origin = Arc::new(family::follow_up::Origin::new(
+            self,
+            wit_instance.clone(),
+            Arc::clone(&policy),
+            kept,
+        ));
         Ok(Box::new(WasmSource::new(
             self.clone(),
             wit_instance,
             descriptor,
             policy,
+            origin,
         )))
     }
 
@@ -648,7 +826,7 @@ fn placeholder_descriptor() -> SourceDescriptor {
 /// Run `future` to completion on a thread of its own, so a synchronous SPI
 /// call (`build`, `descriptor`) can reach the component from anywhere,
 /// including from inside a runtime that would refuse a nested `block_on`.
-fn block_on<F>(future: F) -> F::Output
+pub(crate) fn block_on<F>(future: F) -> F::Output
 where
     F: std::future::Future + Send,
     F::Output: Send,
@@ -676,15 +854,44 @@ pub(crate) struct HostState {
     memory: limits::MemoryCap,
     sink: source::SinkSlot,
     download: source::DownloadSlot,
+    /// Where a byte read's bytes go (#2672); none for every other call.
+    bytes: family::byte_reads::ByteSlot,
+    /// What a tree read's `held-trees` asks (#2675); none for every other
+    /// call.
+    trees: family::code_reads::HeldSlot,
     /// The instance id, for the component's log lines.
     source_id: String,
     /// What the component may still write to the log.
     log: limits::LogBudget,
+    /// The kept memory of the source the call runs for (#2665); none for a
+    /// call that runs for no source.
+    kept: Option<Arc<family::memory::Kept>>,
+    /// The notes the call leaves for follow-ups (#2666).
+    notes: family::follow_up::Notes,
+    /// The permissions its adapter holds, for the `permissions` import.
+    permissions: Arc<[permission::Permission]>,
+    /// The call reads or writes a protected value (#2668, ADR-0065 *The two
+    /// permissions*): every log line the component writes is dropped, and
+    /// only their number is written.
+    quiet: bool,
+    /// The lines dropped while `quiet`.
+    quieted: u64,
 }
 
 impl Drop for HostState {
+    /// The call is over, however it ended: its notes go to the follow-up
+    /// runtime (#2666).
     fn drop(&mut self) {
         self.report_dropped_log_lines();
+        self.notes.dispatch(&self.source_id);
+        if self.quieted > 0 {
+            tracing::info!(
+                source = self.source_id.as_str(),
+                "the external adapter wrote {} log lines while it read or wrote a protected value; \
+                 they were dropped",
+                self.quieted,
+            );
+        }
     }
 }
 
@@ -694,6 +901,7 @@ impl HostState {
         sink: source::SinkSlot,
         policy: Arc<net::Policy>,
         limits: limits::Limits,
+        permissions: Arc<[permission::Permission]>,
     ) -> Self {
         Self {
             // Nothing in it: no preopened directory, no environment, no
@@ -706,9 +914,34 @@ impl HostState {
             memory: limits::MemoryCap::new(limits),
             sink,
             download: source::DownloadSlot::none(),
+            bytes: family::byte_reads::ByteSlot::none(),
+            trees: family::code_reads::HeldSlot::none(),
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
+            kept: None,
+            notes: family::follow_up::Notes::default(),
+            permissions,
+            quiet: false,
+            quieted: 0,
         }
+    }
+
+    /// Make this a call that reads or writes a protected value (#2668,
+    /// ADR-0065 *The two permissions*): every log line it writes is
+    /// dropped, none of its requests is sent twice, and it leaves no
+    /// follow-up. Every secret call, a secret read, a password write, an
+    /// entry's attachment read or save (#2673), is set up here.
+    pub(crate) fn protected(&mut self) {
+        self.quiet = true;
+        self.hooks.send_once();
+        self.notes.secret();
+    }
+
+    /// Run the call for the source `origin`: its kept memory, and notes
+    /// that lead to its follow-ups.
+    pub(crate) fn runs_for(&mut self, origin: &Arc<family::follow_up::Origin>) {
+        self.kept = Some(Arc::clone(&origin.kept));
+        self.notes = family::follow_up::Notes::call(origin);
     }
 
     /// Say how many of the component's log lines were dropped since this
@@ -754,7 +987,13 @@ fn new_store(
 ) -> Store<HostState> {
     let mut store = Store::new(
         &adapter.inner.engine,
-        HostState::new(source_id.to_owned(), sink, policy, adapter.limits),
+        HostState::new(
+            source_id.to_owned(),
+            sink,
+            policy,
+            adapter.limits,
+            Arc::clone(&adapter.permissions),
+        ),
     );
     store.limiter(|state| &mut state.memory);
     // Yield at every tick, so the deadline (`limits::bounded`) can drop a
@@ -768,7 +1007,7 @@ fn new_store(
 /// `web_sign_in` and `web_links` read: 1.7.0 and every later minor, and any
 /// later major.
 fn reads_web_sign_in(version: &Version) -> bool {
-    version.major > 1 || version.minor >= WEB_SIGN_IN_FROM_MINOR
+    !version.before(WEB_SIGN_IN_FROM)
 }
 
 /// Where `just wasm-fixture` writes the fixture component, or
@@ -821,8 +1060,14 @@ fn fixture_stale(path: &Path) -> Option<String> {
 /// The variants `just wasm-fixture` builds, in its order, each kept beside
 /// the current one under its feature's name; the current one last.
 #[cfg(feature = "test-util")]
-const FIXTURE_VARIANTS: [Option<&str>; 5] =
-    [Some("v1_0"), Some("v1_3"), Some("v1_5"), Some("v1_6"), None];
+const FIXTURE_VARIANTS: [Option<&str>; 6] = [
+    Some("v1_0"),
+    Some("v1_3"),
+    Some("v1_5"),
+    Some("v1_6"),
+    Some("v1_7"),
+    None,
+];
 
 /// Build the fixture component and its older-world variants into `path`'s
 /// folder, as `just wasm-fixture` does, once across every test thread and
@@ -910,6 +1155,16 @@ pub fn fixture_component_v1_6() -> std::path::PathBuf {
     current.with_file_name("knobas_wasm_fixture_v1_6.wasm")
 }
 
+/// The fixture built against the frozen 1.7.0 world, the minor before the
+/// families of spec #2638, which `just wasm-fixture` keeps beside
+/// [`fixture_component`] (#2648).
+#[cfg(feature = "test-util")]
+#[must_use]
+pub fn fixture_component_v1_7() -> std::path::PathBuf {
+    let current = fixture_component();
+    current.with_file_name("knobas_wasm_fixture_v1_7.wasm")
+}
+
 /// The fixture built against the frozen 1.0.0 world, which `just
 /// wasm-fixture` keeps beside [`fixture_component`] (#1205).
 #[cfg(feature = "test-util")]
@@ -958,8 +1213,9 @@ pub fn fixture_component_v1_3() -> std::path::PathBuf {
 /// The fixture component, loaded; panics naming the recipe that builds it.
 ///
 /// Compiled once per test binary and cloned after: a compile is most of
-/// what a test of the fixture costs, and a clone shares nothing a call can
-/// change (each call has a store of its own).
+/// what a test of the fixture costs. A clone shares nothing a call can
+/// change: each call has a store of its own, and each caller gets kept
+/// memory of its own (#2665), as a fresh load would.
 #[cfg(feature = "test-util")]
 #[must_use]
 pub fn load_fixture() -> WasmAdapter {
@@ -976,11 +1232,30 @@ pub fn load_fixture() -> WasmAdapter {
             })
         })
         .clone()
+        .with_fresh_memory()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A version is before another by its major, then its minor; the patch
+    /// does not count, and a later major is before no 1.x.
+    #[test]
+    fn a_version_is_before_another_by_major_then_minor() {
+        let v = |major, minor, patch| Version {
+            major,
+            minor,
+            patch,
+        };
+        assert!(v(1, 7, 9).before(FAMILIES_FROM));
+        assert!(v(1, 0, 0).before(FAMILIES_FROM));
+        assert!(!v(1, 8, 0).before(FAMILIES_FROM));
+        assert!(!v(1, 8, 3).before(v(1, 8, 5)));
+        assert!(!v(1, 9, 0).before(FAMILIES_FROM));
+        assert!(!v(2, 0, 0).before(FAMILIES_FROM));
+        assert!(v(1, 9, 0).before(v(2, 0, 0)));
+    }
 
     /// The web sign-in pages are read from 1.7.0 on, and from any later
     /// major whatever its minor.
@@ -999,7 +1274,7 @@ mod tests {
     }
 
     /// The build does what `just wasm-fixture` does: the component, its
-    /// dep-info and the four older worlds' variants, beside the path asked
+    /// dep-info and the five older worlds' variants, beside the path asked
     /// for.
     #[cfg(feature = "test-util")]
     #[test]
@@ -1015,6 +1290,7 @@ mod tests {
             "knobas_wasm_fixture_v1_3.wasm",
             "knobas_wasm_fixture_v1_5.wasm",
             "knobas_wasm_fixture_v1_6.wasm",
+            "knobas_wasm_fixture_v1_7.wasm",
         ] {
             let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
             assert!(!bytes.is_empty(), "{name} was built");

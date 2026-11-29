@@ -54,16 +54,17 @@ pub struct Projection {
     project: Arc<ProjectFn>,
     /// The adapter's own read of a page's editor, where it gives one
     /// ([`Projection::naming_editors_by`]).
-    editor: Option<EditorFn>,
+    editor: Option<Arc<EditorFn>>,
 }
 
 /// What a [`Projection`] calls.
 type ProjectFn =
     dyn Fn(&str, &serde_json::Value) -> Option<knobas_source::docs::DocContent> + Send + Sync;
 
-/// An adapter's read of a page's editor alone: a plain function, as a
-/// compiled-in adapter's projection is.
-type EditorFn = fn(kind: &str, payload: &serde_json::Value) -> Option<String>;
+/// An adapter's read of a page's editor alone: a compiled-in adapter's plain
+/// function, or an external adapter's declared path read off the payload
+/// (#2654).
+type EditorFn = dyn Fn(&str, &serde_json::Value) -> Option<String> + Send + Sync;
 
 impl Projection {
     /// A projection that calls `project`.
@@ -83,8 +84,11 @@ impl Projection {
     /// `editor`: the adapter's own read of that one field, which must answer
     /// what its projection's `editor_name` does for every record.
     #[must_use]
-    pub fn naming_editors_by(mut self, editor: EditorFn) -> Self {
-        self.editor = Some(editor);
+    pub fn naming_editors_by(
+        mut self,
+        editor: impl Fn(&str, &serde_json::Value) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.editor = Some(Arc::new(editor));
         self
     }
 
@@ -103,9 +107,9 @@ impl Projection {
     /// The display name of who made the record's revision:
     /// [`Projection::project`]'s `editor_name`, read without drawing the
     /// page where the adapter gives a read of its own
-    /// ([`Projection::naming_editors_by`]), and off the drawn page where it
-    /// gives none (an external adapter's component draws the whole page
-    /// either way).
+    /// ([`Projection::naming_editors_by`]: a compiled-in adapter's function,
+    /// or the path an external adapter's `page` kind declares, #2654), and
+    /// off the drawn page where it gives none.
     ///
     /// The Docs search names fifty hits' editors a keystroke. Drawn, each
     /// was a whole page read into blocks for one string: about 400 of a
@@ -113,7 +117,7 @@ impl Projection {
     /// (2026-11-12, a debug build).
     #[must_use]
     pub fn editor_name(&self, kind: &str, payload: &serde_json::Value) -> Option<String> {
-        match self.editor {
+        match &self.editor {
             Some(editor) => editor(kind, payload),
             None => self.project(kind, payload).and_then(|c| c.editor_name),
         }
@@ -937,6 +941,7 @@ async fn run_keeping_the_adapter(
                     counts: run_log::RunCounts::of(&report),
                     error: None,
                     left_out: report.left_out,
+                    spent_hold: report.spent_hold,
                 },
                 Some(adapter),
             ),
@@ -948,6 +953,7 @@ async fn run_keeping_the_adapter(
                         counts: run_log::RunCounts::default(),
                         error: Some(failure.message()),
                         left_out: None,
+                        spent_hold: false,
                     },
                     None,
                 )
@@ -1540,10 +1546,34 @@ async fn apply_health_and_backoff(deps: &SchedulerDeps, source_id: &str, result:
         // one state is cleared.
         None => config::clear_unreachable(&deps.pool, source_id).await,
     };
+    let mut told = false;
     match recorded {
-        Ok(Some((health, changed))) if changed => deps.events.source_health(health),
+        Ok(Some((health, changed))) if changed => {
+            deps.events.source_health(health);
+            told = true;
+        }
         Ok(_) => {}
         Err(error) => tracing::warn!(source_id, %error, "recording credential health failed"),
+    }
+    // A run that committed settles a held one (#2702): the reader accepted
+    // it, or the run no longer tombstones most of a kind. An accepted hold
+    // was spent and dropped in the run's own transaction, and the health is
+    // told without it where the verdict above did not tell it (a hold a
+    // refresh kept moves no state); any other hold is dropped here, and the
+    // health told when there was something to drop.
+    if result.outcome == SyncOutcome::Ok {
+        match config::release_hold(&deps.pool, source_id).await {
+            Ok(Some(health)) => deps.events.source_health(health),
+            Ok(None) if result.spent_hold && !told => {
+                match config::health_of(&deps.pool, source_id).await {
+                    Ok(Some(health)) => deps.events.source_health(health),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(source_id, %error, "reading the health failed"),
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(source_id, %error, "dropping the held run's hold failed"),
+        }
     }
 
     let backoff = if result.outcome == SyncOutcome::Ok {
@@ -3207,6 +3237,7 @@ fn stopped() -> RunResult {
         counts: run_log::RunCounts::default(),
         error: Some(RUN_STOPPED_MESSAGE.to_owned()),
         left_out: None,
+        spent_hold: false,
     }
 }
 

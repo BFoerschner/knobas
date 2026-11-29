@@ -10,8 +10,8 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 
 | When | What is read | What refuses it |
 |---|---|---|
-| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. |
-| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`. |
+| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
+| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field from a manifest that does not ask for the `passwords` permission; a descriptor that breaks a static rule ([testing.md](../testing.md#static-what-install-checks)), among them an `editor_name` off the `page` kind, a malformed `search_aliases`, and `mirror_listings`, a `tree_shape`, `tree_sections` or a `held_shape` that break their rules, and a `config_projects` that names no array property of `config_schema` or sits off a saved-view kind. An adapter already installed that breaks a static rule still loads, and Settings names each rule it breaks. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
 | A source's first sync | The declared paths of each claimed role, against the records the sync emitted. | Nothing stops the sync; the shell does not draw that role's surface for the source, and its health line names the path that missed. |
@@ -136,6 +136,17 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `clone_from` | array of `CloneFrom` | no | `[]` |
 | `url_forms` | array of `UrlForm` | no | `[]` |
 | `code_pages` | `CodePages` object | no | absent |
+| `by_hand_by_default` | boolean | no | `false` |
+| `passwords` | `passwords::Offers` object | no | absent; install accepts it only from a manifest that asks for the `passwords` permission (1.8.0) |
+| `mirror_listings` | array of `MirrorListing` | no | `[]`; read since 1.8.0 |
+| `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
+| `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
+| `credential_spelling` | `Spelling` object | no | absent (`Bearer`); read since 1.8.0 |
+| `undeclared_reasons` | object, op to string | no | `{}`; read since 1.8.0 |
+| `search_aliases` | array of string | no | `[]`; read since 1.8.0 |
+| `tree_shape` | `DeclaredTreeShape` object | no | absent; read since 1.8.0 |
+| `tree_sections` | `DeclaredTreeSections` object | no | absent; read since 1.8.0 |
+| `held_shape` | `DeclaredHeldShape` object | no | absent; read since 1.8.0 |
 
 ### `id`
 
@@ -169,7 +180,7 @@ The adapter's own version, a string. It must equal the manifest's `adapter_versi
 
 ### `auth_methods`
 
-The ways the adapter can authenticate. The Add-source form offers them; the chosen method's secret goes to the OS keychain and never into the configuration. The host attaches the credential itself, only to requests whose scheme, host and port are the source's base URL, replacing any `Authorization` the component set.
+The ways the adapter can authenticate. The Add-source form offers them; the chosen method's secret goes to the OS keychain and never into the configuration. The host attaches the credential itself, only to requests whose scheme, host and port are the source's base URL, removing any `Authorization` the component set. A token goes where [`credential_spelling`](#credential_spelling) says; the table is what it does without one.
 
 | Method | What the host sends |
 |---|---|
@@ -184,9 +195,9 @@ Source: `credential` and the module docs in `crates/knobas-wasm-host/src/net.rs`
 
 ### `accepts_account`
 
-Whether the adapter can use a second credential, a username and password stored beside the main secret. For an external adapter, leave it `false`: the account never reaches the component, since the `instance` record carries none, and the host attaches no account to any request.
+Whether the adapter can use a second credential, a username and password stored beside the main secret. Settings then offers the account's fields on the source's page and the Add-source form, for an external adapter as for Uptime Kuma. The host attaches no account to any request, and the `instance` record carries none. From 1.8.0 the component learns whether one is set from `credential.facts()` (to declare a write only when it is, as the fixture does with its comment), and is handed it by `credential.reveal()` when the adapter holds the `credential` permission ([signing-in.md](../signing-in.md)). Built against 1.7.0 or earlier, leave it `false`: such a component cannot tell.
 
-Source: `convert::instance` in `crates/knobas-wasm-host/src/convert.rs`, `credential` in `crates/knobas-wasm-host/src/net.rs`.
+Source: `family/credentials.rs` in `crates/knobas-wasm-host/src/`, `credential` in `crates/knobas-wasm-host/src/net.rs`.
 
 ### `min_sync_interval_secs`
 
@@ -220,6 +231,7 @@ A `WriteOp` crosses as JSON with the variant name as its one key, for example `{
 | `SubmitReview` | `submit_review` | `entity`, `verdict`: `approve`, `request_changes` or `comment`, `body`, `comments?`: review comments | `entity` | no |
 | `DeleteBranch` | `delete_branch` | `entity`: the branch | `entity` | no |
 | `EditPullRequest` | `edit_pull_request` | `entity`, `title?`, `body?`, `state?`: `open` or `closed`; only the fields set are written | `entity` | no |
+| `EditTicket` | `edit_ticket` | `entity`: the ticket, `title?`, `assignee?`: `"nobody"` or `{"account": "<account>"}`, `priority?`: a name `ticket-fields` offered, `labels?`: `{"add": [names], "remove": [names]}`, `fields?`: the adapter's own field ids to values, `null` clearing one; only the fields set are written, and an edit with nothing set is refused before a request leaves | `entity` | no |
 | `UpdatePullRequestBranch` | `update_pull_request_branch` | `entity`, `style`: `merge` or `rebase` | `entity` | no |
 | `CommitFile` | `commit_file` | `repo`: the repository, `branch`, `new_branch?`, `path`, `content`: the whole new text, `message`, `base_sha` | `repo` | yes |
 | `SourceAction` | `source_action` | `entity`, `id`: the adapter's own action id, `fields?`: string to string | `entity` | no |
@@ -257,6 +269,8 @@ Source: `KindInfo` in `crates/knobas-source/src/lib.rs`; `check_refresh` in `cra
 ### `config_schema`
 
 A JSON Schema for the source's non-secret configuration. The Add-source form is generated from it, and what the person enters is stored as `source_config.config` and handed to the component as `instance.config`. It never holds a secret: the secret lives in the OS keychain, keyed by the chosen auth method.
+
+Two keys are read by the host: `rate_per_sec` and `rate_burst`, the rate the source's requests to its instance are paced at. Their `default` is the source's default rate; the reader's value overrides it. A key the schema does not declare is added by the host, at five a second and a burst of ten, and left out of `instance.config` ([http.md](../http.md#pacing-and-time)).
 
 The form reads a subset of JSON Schema. The schema must be `"type": "object"` with `properties`, or the form has no fields. Each property, in declaration order, is drawn by its `type`:
 
@@ -311,7 +325,7 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `project_path` | `ProjectPath` to an array of objects | a project taking in its subprojects | |
 | `blocked_statuses` | not a path: status names | which statuses mean blocked, matched ignoring case | |
 | `done_statuses` | not a path: status names | which statuses mean done; a job context anchored on such an item is archived | |
-| `parent` | `ParentPath` to an object or an array of objects | `under:`, the path line, the Docs tree | ticket-system `ticket`, wiki `page`, code-host `branch`, `pr` and `commit` with parent kind `repo` |
+| `parent` | `ParentPath` to an object or an array of objects | `under:`, the path line, the Docs tree; its `key` (since 1.8.0): an epic's context and the reach walk | ticket-system `ticket`, wiki `page`, code-host `branch`, `pr` and `commit` with parent kind `repo` |
 | `state` | `StatePath` to a string or a boolean its map names | the row's state chip | code-host `pr`, CI run |
 | `head` | string, the branch's title | the Code tile's proposed branches | code-host `pr` |
 | `commit` | string, a full object id | the builds of a commit | code-host `branch`, `pr`, `commit` |
@@ -328,11 +342,12 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `worklog` | `WorklogPath` to an array of objects | the reader's share of `time_spent` | |
 | `comment_count` | whole number | the ticket card | |
 | `description` | string | the ticket's reader, drawn by `markup` | optional for ticket-system `ticket` |
-| `markup` | not a path: `text`, `markdown` or `jira_wiki`, default `text` | how `description` and comments are drawn | |
+| `markup` | not a path: `text`, `markdown` or `jira_wiki`, default `text` | how `description` and comments are drawn; a source that stores HTML converts it with the SDK and declares `markdown` ([below](#prose-stored-as-html)) | |
 | `position` | whole number, lowest first | the Docs tree's order among siblings | |
 | `frame` | not a path: `pipeline`, `run`, `saved_view` or `null` | which shell frame the kind is part of | CI pipeline and run, ticket-system saved view |
 | `system_name` | not a path: string or `null` | the heading a saved view is listed under | |
 | `source_query` | string | a saved view's query | ticket-system saved view |
+| `config_projects` | not a path: the name of a `config_schema` property, an array of project keys (since 1.8.0) | a saved view's *not synced* warning counts its tickets in projects that list leaves out, and *Sync WEB too* adds one to it; declared on a saved-view kind, and install refuses one that names no property typed `array` (the *config projects* rule, battery clause 27) | |
 | `board_type` | string | a saved view's board type | optional for a saved view |
 | `sub_query` | string | the query a saved view narrows with | optional for a saved view |
 | `sprint` | object `{"id", "name", "end_date"}` | a saved view's active sprint | optional for a saved view |
@@ -356,11 +371,33 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `teams` | `ListPath` to names | a repository's teams | |
 | `owner` | string | a repository's owner | |
 | `monitor_type` | string | how a monitor checks | |
+| `address` | string, the URL or host (and port) a monitor watches (since 1.8.0) | the asset proposals, which join its host to an asset's hostname, ip or route; the Monitors roster's target | |
 | `response_time` | number, milliseconds | knobas' monitor samples, the Monitors tab | monitoring `monitor` |
 | `base` | string, the branch's title | the branch a pull request is opened into | code-host `pr` |
 | `attachments` | `AttachmentPath` to an array of objects | the ticket page's Attachments | |
+| `comments` | `CommentPath` to an array of objects (since 1.8.0) | the job's conversation; each entry's `mentions`, the Inbox's *mentioned* | |
+| `mentions` | `ListPath` of accounts (since 1.8.0) | the Inbox's *mentioned*: the accounts the record mentions outside its thread, in its title, a description or a page's body ([below](#mentions)) | |
+| `links` | `LinkPath` to an array of objects (since 1.8.0) | the link proposals of the links your source records between tickets | |
+| `status_text` | string, the source's one line on how a run ended (since 1.8.0) | the Inbox line of a failed build | |
+| `editor_name` | string, a display name; on the `page` kind only; read since 1.8.0 | the Docs search's editor on each hit, read off the mirror with no page drawn ([below](#the-pages-editor-name)) | |
 
 An ISO 8601 instant may be RFC 3339, extended with a colonless offset such as `2026-08-12T10:00:00.000+0200`, or basic such as `20260822T102000+0000`.
+
+#### The page's editor name
+
+Read since 1.8.0. The Docs search names each hit's last editor. For a built-in wiki it reads the name off the mirrored record; for an external adapter it would have to draw the whole page through `project` for that one string, fifty hits a keystroke. Declare where the name is on the `page` kind instead, and the search reads it there:
+
+```json
+{"kind": "page", "editor_name": [["version", "author", "name"]]}
+```
+
+It must answer what your projection answers as `DocContent.editor_name` for every page, a blank name being none on both sides. Three checks hold it:
+
+- install refuses it on any kind but `page`, or at the empty path: `the adapter's descriptor breaks the editor name rule (payload_paths): kind "…" declares an `editor_name`, which only the `page` kind may …` (the battery's clause 24 is the same check);
+- the battery's clause 6 holds each candidate to your pages with every other path: a string or nothing;
+- the docs contract's *editor named* check reads it off every page your sync emitted and compares it with the projection's `editor_name`.
+
+Leave it out and the search draws each hit, as before. A component built against 1.7.0 or earlier has the key dropped.
 
 #### The structured paths
 
@@ -368,9 +405,48 @@ A `ListPath` is `{"at": PayloadPath, "entry": PayloadPath}`. `at` leads to an ar
 
 A `ParentPath` is `{"kind": string, "at": PayloadPath, "names": [PayloadPath]}`. `kind` is the parent's entity kind, declared because the parent need not be mirrored. `at` leads to one object, the direct parent, or to an array of objects, the whole chain outermost first with the direct parent last. An empty array is an answer: no parent. `names` are where the names the parent answers to sit inside each parent object; `under:<name>` matches them exactly, ignoring case, and the first is the one a path line shows. A mirrored parent is found by reading these same `names` off its own record, so a source must name a parent in the parent's own record shape.
 
+Since 1.8.0 a `ParentPath` may also say where the parent's **key** is: `"key": [PayloadPath]`, candidates inside the parent object (the last element where `at` leads to an array), the first non-blank string winning. The key is what the parent's entity id is made of, `<source>:<key>`, in the child's own source; it is not a name, which is what the parent answers to. Two reads join on it. An epic's context takes in every item of its source whose parent key is the epic's key, and the reach walk finds a ticket's parent by it, and reaches that parent's own links where the parent is not an epic. Of several candidates, the first whose parent carries a key wins, so a keyless direct parent falls through to the next. A kind that declares no key seeds no context with its children. A component built before 1.8.0 declares none.
+
 ```json
 {"kind": "page", "at": ["ancestors"], "names": [["title"]]}
 ```
+
+A `CommentPath` (since 1.8.0) is where a record keeps its thread: `{"at": PayloadPath, "author": [PayloadPath], "author_name": [PayloadPath], "created": [PayloadPath], "body": [PayloadPath], "mentions": [ListPath]}`. `at` leads to an array of objects, oldest first; every other field is candidates inside one entry. `author` is the account as the source spells it, matched against the configured usernames to mark the reader's own comments; `author_name` is the name drawn for it, else the account is; `created` is an ISO 8601 instant; `body` is the text, drawn by the kind's `markup`, and an entry with no text is left out. `mentions` is the list of accounts the entry mentions, which your adapter fills from its own spelling of a mention: knobas reads no name out of the text. The job's conversation reads the thread from here and from nowhere else, so a kind that declares none has no conversation.
+
+```json
+{"at": ["remarks"], "author": [["by", "handle"]], "author_name": [["by", "shown"]],
+ "created": [["stamped"]], "body": [["says"]],
+ "mentions": [{"at": ["pinged"], "entry": ["handle"]}]}
+```
+
+### Mentions
+
+The Inbox's *mentioned* item (since 1.8.0) comes from the accounts your adapter says a record mentions, and from nothing else: knobas reads no name out of a title, a body or a comment's text. Two places say it:
+
+- each thread entry's `mentions`, in the `CommentPath` above. Such a mention is dated by the entry's `created`;
+- the kind's own `mentions`, a `ListPath` like `reviewers`: the accounts the record mentions outside its thread, in its title, a ticket's description or a page's body. Such a mention is dated by the kind's `created` where the record has one, else by the item's own date. A kind with no thread puts every mention here; a page whose comments are part of its record does, and its date follows its discussion.
+
+An account is spelled as `author` and `assignee` are, and matched whole and case-sensitively against the reader's configured usernames. Fill both from your source's own spelling of a mention (Jira's `[~name]`, Gitea's `@name`, Confluence's user link), and write each list on every record and entry, `[]` where nobody is mentioned. A kind that declares neither produces no mention.
+
+A `LinkPath` (since 1.8.0) is where a record keeps the links its source records to other records: `{"at": PayloadPath, "outward": [PayloadPath], "inward": [PayloadPath], "relation": [PayloadPath], "label": [PayloadPath]}`. `at` leads to an array of objects, one per link; every other field is candidates inside one entry, the first non-blank string winning. `outward` is where the other end's key sits when this record is the link's subject (`A blocks B`, on `A`), `inward` where it sits when this record is its object (the same link, on `B`). The key is what the other end's entity id is made of, `<source>:<key>`, in this record's own source, as a parent's `key` is. `relation` is the link's type read from its subject, the relation the proposal carries, lowercased: write the same phrase on both ends of one link, or it is two relations. `label` is the type's name, which the proposal's reason quotes (`<source> already records this link (<label>)`); `link` where none reads. An entry with no other end or no relation is left out. Each link becomes a proposal the reader confirms or dismisses; a kind that declares no links proposes none.
+
+```json
+{"at": ["ties"], "outward": [["to", "ref"]], "inward": [["from", "ref"]],
+ "relation": [["sort", "says"]], "label": [["sort", "named"]]}
+```
+
+### Prose stored as HTML
+
+knobas draws a ticket's `description` and its comments as one of three markups, `text`, `markdown` or `jira_wiki`, and there is no fourth. A source that stores its prose as HTML converts it to Markdown as it syncs, with the SDK's `knobas_adapter_sdk::markdown::from_html`, writes the Markdown into the payload, and declares `markdown`:
+
+```rust
+let notes = knobas_adapter_sdk::markdown::from_html(&issue.description_html);
+// payload: { "notes": notes, ... }; the kind: description: [["notes"]], markup: Markup::Markdown
+```
+
+The converter keeps headings, paragraphs, emphasis, struck text, links, images, lists (nested, numbered from their `start`, with task marks), inline code and code blocks (with a `language-` class's language), quotes, line breaks and simple tables, and escapes text that would read as Markdown. Its docs list what it drops: attributes but addresses and the few above, marks Markdown has no spelling for (their text stays), scripts and styles, a table's alignment and spans. It never fails: broken markup reads as the text it holds. It is pure and builds for `wasm32-wasip2`, so it runs inside your component.
+
+The reader edits the Markdown knobas draws. On a write (an edit, a comment), knobas sends your adapter the Markdown the reader typed; turning it back into your source's HTML is your adapter's work ([writes.md](../writes.md#writing-what-the-reader-typed)). The SDK has no converter that way.
 
 A `ProjectPath` is `{"at": PayloadPath, "key": [PayloadPath], "name": [PayloadPath]}`. `at` leads to an array of project objects, outermost first, ending in the item's own project. `key` and `name` are candidates inside each object; a project with no readable key is left out.
 
@@ -406,16 +482,20 @@ The roles the adapter claims: which of the shell's surfaces it fills. A `RoleCla
 | Role | Kinds and the paths each must declare | Required reads | Optional reads | Writes it may offer |
 |---|---|---|---|---|
 | `code-host` | `repo`: none. `branch`: `parent` of kind `repo`, `commit`, `default_branch`. `pr`: `parent` of kind `repo`, `state`, `head`, `base`, `commit`, `reviewers`, `merged`. `commit`: `parent` of kind `repo`, `commit`. | `pull_request_diff`, `commit_diff`, `repository_tree`, `file_contents`, `line_threads`, `clone_urls` | none | `create_branch`, `create_pull_request`, `comment`, `approve`, `submit_review`, `merge_pull_request`, `edit_pull_request`, `update_pull_request_branch`, `delete_branch`, `commit_file`, `reply_to_thread`, `resolve_thread`, `request_reviewers` |
-| `ticket-system` | `ticket`: `status_name`, `priority`, `assignee`, `issue_type`, `labels`, `parent`, `project_key`; `description` optional. Optional kind: the first emitted kind with `frame` `saved_view`, which must declare `source_query` and may declare `board_type`, `sub_query`, `sprint`. | `reachable_transitions` | `translate_query` | `transition`, `comment`, `create_ticket`, `log_work` |
+| `ticket-system` | `ticket`: `status_name`, `priority`, `assignee`, `issue_type`, `labels`, `parent`, `project_key`; `description` optional. Optional kind: the first emitted kind with `frame` `saved_view`, which must declare `source_query` and may declare `board_type`, `sub_query`, `sprint`. | `reachable_transitions` | `translate_query`, `ticket_fields` | `transition`, `comment`, `create_ticket`, `log_work`, `edit_ticket` |
 | `ci` | The first emitted kind with `frame` `pipeline`: `name`, `pipeline`. The first emitted kind with `frame` `run`: `pipeline`, `state`, `number`, `branch`, `started`, `finished`. | `run_log` | `pipeline_settings`, `older_runs`, `run_tests`, `test_history`, `run_artifacts`, `artifact_preview`, `artifact_bytes`, `download`, `run_chain` | `run_build`, `rerun_build`, `trigger_build`, `set_parameter` |
 | `wiki` | `page`: `project_key`, `parent`. | `doc_content` | none | `create_page`, `update_page`, `comment` |
 | `monitoring` | `monitor`: `status_name`, `response_time`. | none | none | `create_monitor`, `pause_monitor`, `resume_monitor` |
 
-A path counts as declared when its list has at least one candidate; for `parent` of kind `repo`, at least one `ParentPath` whose `kind` is `repo`. A read is named by an identifier. Where the SPI has a method, the identifier is its name: `run_log`, `reachable_transitions`. The code-host reads are answered by the blocks of `view`, `doc_content` by the `docs` export, and `clone_urls` by `clone_from`.
+A path counts as declared when its list has at least one candidate; for `parent` of kind `repo`, at least one `ParentPath` whose `kind` is `repo`. A read is named by an identifier. Where the SPI has a method, the identifier is its name: `run_log`, `reachable_transitions`. The code-host reads are answered by the blocks of `view`, `doc_content` by the `docs` export, `ticket_fields` by the `tickets` export, and `clone_urls` by `clone_from`.
 
-An external adapter has no way to answer `artifact_bytes`: the interface carries no function for it, as [interface.md](interface.md#what-the-interface-does-not-carry) says. The claim passes the check and the read answers nothing.
+A `ticket-system` claim reads `ticket_fields` exactly when `write_ops` declares `edit_ticket`, and the component then exports `tickets` ([interface.md](interface.md#interface-tickets-exported-optional-since-160)).
 
-On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is.
+`passwords` is a built-in role too ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)). An external adapter fills it under the `passwords` permission (since 1.8.0): install refuses a descriptor that claims it, or that carries the `passwords` field, from a manifest that does not ask for that permission, with `the adapter claims the passwords role, and its manifest does not ask for the passwords permission, without which knobas lets no adapter read a password`. A claim and a field that disagree fail the role checks first. The claim's one required read is `read_secret`, the [`passwords`](interface.md#interface-passwords-exported-optional-since-180) export.
+
+An external adapter answers `artifact_bytes` with [`bytes.artifact-bytes`](interface.md#artifact-bytes), since 1.8.0.
+
+On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is. A claimed kind's `comments`, its `mentions`, its parents' `key` and its `links` are held the same way wherever they are declared: the thread's list, each entry's text, author, name, time and mentions list, the record's mentions list, the key inside a parent the record has, and the link list with each entry's other end (`outward` and `inward` together), relation and label. Its `address` and `status_text` are held for their shape only: a record without the key says nothing (a queued run has no status text yet), and one whose value is not a string is a miss. `config_projects` names a config key, not a path in a record, so no record holds it. Write each declared entry field on every entry (an empty `mentions` list as `[]`), since an entry object missing a key the others have, where none resolved it, is the misspelling the check looks for.
 
 #### Custom roles
 
@@ -425,7 +505,7 @@ A source whose items fit no built-in role claims a custom role named `<adapter_k
 
 | Message | Cause |
 |---|---|
-| `role "<role>" is neither a built-in role (code-host, ticket-system, ci, wiki, monitoring) nor a custom role named "<adapter_kind>:<name>"` | An unknown role, or a custom role in another adapter's namespace or with a bad name. |
+| `role "<role>" is neither a built-in role (code-host, ticket-system, ci, wiki, monitoring, passwords) nor a custom role named "<adapter_kind>:<name>"` | An unknown role, or a custom role in another adapter's namespace or with a bad name. |
 | `role "<role>" is claimed twice` | The same role twice in `roles`. |
 | `role "<role>" needs kind "<kind>", which descriptor.entity_kinds does not declare` | A required kind is missing. For a frame-named kind the message names the frame. |
 | `role "<role>" needs kind "<kind>" to declare the path <path>` | A required path has no candidate. |
@@ -434,10 +514,12 @@ A source whose items fit no built-in role claims a custom role named `<adapter_k
 | `role "<role>" reads "clone_urls", and descriptor.clone_from names no address to clone from` | `clone_urls` claimed with an empty `clone_from`. |
 | `descriptor.clone_from names config key "<key>", which config_schema does not declare as a string` | A `{"config": key}` entry whose property is not `"type": "string"`. |
 | `descriptor.clone_from names an address to clone from, and no "code-host" claim reads "clone_urls"` | `clone_from` without the claim. |
+| `descriptor.write_ops declares "edit_ticket", and no "ticket-system" claim reads "ticket_fields": ...` | The write without the read. |
+| `the "ticket-system" claim reads "ticket_fields", and descriptor.write_ops does not declare "edit_ticket": ...` | The read without the write. |
 
-The first refusal found wins, in claim order. At install each is prefixed `the adapter's role claims are refused: `. A `wiki` claim from a component without `docs` is refused separately: `the adapter claims the wiki role, and its component exports no docs projection (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages`.
+The first refusal found wins, in claim order. At install each is prefixed `the adapter's role claims are refused: `. A `wiki` claim from a component without `docs` is refused separately: `the adapter claims the wiki role, and its component exports no docs projection (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages`. A `passwords` claim without the permission is refused after the role checks, as [the built-in roles](#the-built-in-roles) say.
 
-Source: `MINIMUMS`, `check`, `check_kind`, `is_custom` and `ClaimError` in `crates/knobas-source/src/role.rs`; `crates/knobas-source/src/role/data.rs`; `Refusal` in `crates/knobas-wasm-host/src/manifest.rs`; ADR-0029.
+Source: `MINIMUMS`, `check`, `check_kind`, `is_custom` and `ClaimError` in `crates/knobas-source/src/role.rs`; `crates/knobas-source/src/role/data.rs`; `Refusal` and `check_passwords_permission` in `crates/knobas-wasm-host/src/manifest.rs`; ADR-0029.
 
 ### `source_actions`
 
@@ -483,6 +565,223 @@ For a code host: where it serves the page of a repository, a file, a commit, a r
 The battery, clause 14, holds each template to `code_pages::check`: it starts with `/`, closes every `{`, and carries only its page's placeholders.
 
 Source: `crates/knobas-source/src/code_pages.rs`.
+
+### `by_hand_by_default`
+
+`true` makes a new source of this adapter sync only by hand until its settings say otherwise: the Add-source form starts it so. A password manager sets it, because each sync may write a line under the person's name in its audit log. Absent is `false`, a source that starts on a schedule.
+
+### `passwords`
+
+What a password source offers beyond the `passwords` role's minimum (`knobas_source::passwords::Offers`). It is present exactly when the descriptor claims that role, and install accepts both only from a manifest that asks for the `passwords` permission, as [the built-in roles](#the-built-in-roles) say. A source of an adapter the reader did not grant it has the claim and this field taken out of its descriptor.
+
+```json
+{"one_time_codes": true, "expiry": false, "usage_comments": false, "audit_log": true,
+ "history": null, "attachments": false, "access_requests": false,
+ "marks_protected_fields": false, "writes": ["edit_entry", "set_password"],
+ "otp_formats": [{"id": "harbour_totp", "keeper": "The vault's own", "field": "totp",
+                  "form": "The key in Base32, beside the entry"}]}
+```
+
+The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. `one_time_codes` says the sync hands code keys through [`sink.otp-key`](interface.md#otp-key-funcentity-string-key-json); `otp_formats` says where the adapter finds a code's key, in the order it looks, and is declared exactly when `one_time_codes` is (`role::check` refuses one without the other, a format id given twice, and the id `unreadable`). Settings lists each place as a row of its *Where the one-time code keys are* table: `keeper`, `field` and `form` are its words, and the count beside them is how many entries' `otp.format` name its `id`. An entry's `otp.format` is one of these ids, or `unreadable` for a key the adapter could not read (the battery's clause 17). `writes` lists the direct writes [`passwords-write`](interface.md#passwords-write) performs, and the host refuses any other unsent. `attachments` goes with the claim's read `entry_attachments`: an entry lists its files in its record's `attachments`, and [`bytes.attachment-bytes`](interface.md#attachment-bytes) and the [`downloads`](interface.md#interface-downloads-exported-optional-since-110) target's attachment read and save them, each a secret call. History and access requests have no `Source` read for any source, built-in or external ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)): leave them off.
+
+### `web_sign_in`
+
+Read since 1.7.0. Where the source's own website shows its sign-in form. A source's site opens inside knobas, and a username and password the reader saved for it in Settings is typed into the site's form: on a press of *Fill sign-in*, and by itself once a page declared here has loaded on the source's own origin. The component never sees the saved sign-in; knobas types it in its own web view.
+
+| Field | JSON | Default | Meaning |
+|---|---|---|---|
+| `paths` | array of string | `[]` | The sign-in page's path after the base URL: Gitea's is `"/user/login"`, Jira Data Center's `"/login.jsp"`. |
+| `any_page` | boolean | `false` | The form can stand on any page of the site, as a single-page application's sign-in dialog does. knobas then looks for a sign-in form on each page of the source's origin that loads. |
+| `uses_credential` | boolean | `false` | The site signs in with the source's own username and password, so knobas fills the form with them unless the reader saved another sign-in for the site or turned the fill off. It takes effect only for a source whose auth method is `UserPassword` and whose config has a non-blank `username`. |
+
+```json
+{"paths": ["/login"], "any_page": false}
+```
+
+`web_sign_in::check` holds it to these rules at load and in the battery, clause 16, and names the first one broken:
+
+- it declares at least one path, or `any_page`: ``declares no sign-in path and not `any_page` ``;
+- `uses_credential` needs declared paths and not `any_page`, so a form in other people's text never collects the credential;
+- each path starts with `/`, holds no `?`, `#`, backslash, space or control character, has no `.` or `..` segment, and is declared once.
+
+A component built against 1.6.0 or earlier has the key dropped, and its site offers *Fill sign-in* alone. Absent, the site offers the same.
+
+Source: `crates/knobas-source/src/web_sign_in.rs`; `own_user` and `fill_from` in `crates/knobas-app/src/site.rs`; `WasmAdapter::declares_web_sign_in` in `crates/knobas-wasm-host/src/lib.rs`; [ADR-0050](../../adr/0050-a-sources-site-is-a-web-view-of-its-own-with-no-way-into-knobas.md).
+
+### `mirror_listings`
+
+Read since 1.8.0 (#2677). Which sections of a page are drawn from the records the mirror holds under the entity, and of which kind those records are, so a page opened for the first time shows its listing before the source answers, as a built-in's repository shows its branches. A built-in answers `Source::mirror_listing_kind` itself; an external adapter declares the answers here, and the host answers that method with them. The listing itself is drawn by the [`mirrors.mirror-listing`](interface.md#interface-mirrors-exported-optional-since-180) export.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `kind` | string | The kind of the entity whose page shows the section. |
+| `section` | string, optional | The section, as the view names it; left out, the view's default. |
+| `holds` | string | The kind of the records under the entity the listing is drawn from: those whose declared `parent` in `payload_paths` names it. |
+
+```json
+[{"kind": "repo", "section": "branches", "holds": "branch"},
+ {"kind": "repo", "section": "commits", "holds": "commit"}]
+```
+
+**knobas tells a listing by its section.** An entity id does not say its kind, so the host answers a section with the kind the entries naming it hold, for an entity of any kind; `mirror-listing` answers none for an entity whose kind lists no such section. Check the entity's kind there: an entity of another kind is handed the records of the held kind whose parent names it, and a listing drawn from them is drawn wrong. A listing of the view's default (`section` left out) is asked for every page of every kind that `mirror-view` draws nothing for, the first time it is opened.
+
+`mirror::check` holds it to these rules at install (the *mirror listings* rule) and in the battery, clause 21, and names the first one broken: each `kind` and `holds` is one `entity_kinds` declares; no section is blank; no kind declares a section twice; no section holds two kinds. The battery also holds it to what `Source::mirror_listing_kind` answers for each record of a declared kind the sync emitted.
+
+Declare it with the `mirrors` export; without the export the host answers none, and knobas asks for no listing. A component built against 1.7.0 or earlier has the key dropped.
+
+Source: `MirrorListing`, `listing_kind` and `check` in `crates/knobas-source/src/mirror.rs`; `check_mirror_listings` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/family/code_reads/mirror.rs`.
+
+### `web_links`
+
+Read since 1.7.0. Where the source's own website shows one item of a kind, and its front page. knobas builds the address from the instance's typed base URL and a template declared here, never from a mirrored value, so a template cannot name another host.
+
+| Field | JSON | Default | Meaning |
+|---|---|---|---|
+| `home` | string | absent | The front page after the base URL, when the base URL alone is not it. |
+| `pages` | object, kind id to template | `{}` | The page of an item of that kind after the base URL, holding `{key}` once: the entity's key, percent-encoded so it cannot leave its place in the path or the query. |
+
+```json
+{"home": "/vault", "pages": {"entry": "/#/vault?itemId={key}"}}
+```
+
+`web_links::check` holds it to these rules at load and in the battery, clause 18, and names the first one broken:
+
+- it declares a page or a home: `declares no page and no home`;
+- each `pages` key is a kind `entity_kinds` declares;
+- each template starts with a single `/`, holds no backslash, space or control character, and has no `.` or `..` segment before its query or fragment. A query and a fragment are allowed;
+- each page template holds `{key}` exactly once and no other brace, and `home` holds no brace.
+
+Today the only surface that reads it is the Secrets page's *Open web interface*, which no external adapter can fill. A component built against 1.6.0 or earlier has the key dropped, and its site opens at its base URL.
+
+Source: `crates/knobas-source/src/web_links.rs`; `crates/knobas-app/src/passwords/web.rs`; `WasmAdapter::declares_web_links` in `crates/knobas-wasm-host/src/lib.rs`.
+
+### `credential_spelling`
+
+Read since 1.8.0 (#2662). How the source's server wants a token (`Pat`, `ApiToken`) spelled. Absent is `Authorization: Bearer <secret>`. One of:
+
+| JSON | What the host sends |
+|---|---|
+| `{"scheme": "<word>"}` | `Authorization: <word> <secret>` |
+| `{"basic": "<username>"}` | `Authorization: Basic` of `<username>:<secret>`; `""` is the empty username |
+| `{"header": "<name>"}` | `<name>: <secret>` |
+| `{"query": "<name>"}` | `<name>=<secret>` in the address's query, form-encoded |
+
+`credential::check_descriptor` holds it to these rules at install (the *credential spelling* rule) and in the battery, clause 19, and names the first one broken:
+
+- a scheme word is an HTTP token (letters, digits and ``!#$%&'*+-.^_`|~``) and not `Basic`, which takes a username: declare `basic`;
+- a Basic username holds no `:` and no control character;
+- a header name is an HTTP token and none the host or the transport sets: `Host`, `Content-Length`, `Content-Type`, `Transfer-Encoding`, `Connection`, `User-Agent`, `Accept-Encoding`. `Authorization` is allowed: the token with no scheme word;
+- a query parameter's name is non-empty and only `A-Z a-z 0-9 - . _ ~`;
+- `auth_methods` offers `Pat` or `ApiToken`: the spelling applies to nothing else.
+
+An instance's descriptor may spell it otherwise than the template; the instance's wins, and one that breaks the rules refuses the build. A component built against 1.7.0 or earlier has the key dropped. More in [http.md](../http.md#where-the-server-wants-the-token).
+
+Source: `crates/knobas-source/src/credential.rs`; `credential` in `crates/knobas-wasm-host/src/net.rs`.
+
+### `undeclared_reasons`
+
+Read since 1.8.0 (#2663). For a write op this instance does not declare, why, in words a person can act on, keyed by the op's identifier:
+
+```json
+{"comment": "Comments go in under an account: add one to this source's credential in Settings."}
+```
+
+A surface draws such a write disabled with the reason, and the refused-writes read refuses it with the reason without asking the component. The write queue refuses it at the button with `source "<id>" does not offer "<op>": <reason>`, and the flush words its refusal with the same reason, which the host reads from this key without calling the component. The Docs reader draws `comment`, `update_page` and `create_page` where the template gives a reason, so an instance that does declare it (an account set) offers it.
+
+`contract::check_undeclared_reasons` holds it at install (the *undeclared reasons* rule) and in the battery, clause 20: each key is a write op the SPI knows, none is one `write_ops` declares, and no reason is blank. The battery also asks `undeclared_reason` for each and requires the same reason back, which an installed component meets by construction: the host answers it from this key. A component built against 1.7.0 or earlier has the key dropped.
+
+Source: `check_undeclared_reasons` in `crates/knobas-source/src/contract.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `submittable` in `crates/knobas-app/src/sources/write_queue.rs`.
+
+### `search_aliases`
+
+Read since 1.8.0. The short names `in:` and `source:` take for your adapter's sources, as `in:ji` takes the Jiras and `in:cf` Confluence. An alias names your adapter kind, so `in:<alias>` narrows a search to every enabled source of it, a second one added later included.
+
+```json
+["xw", "xwiki"]
+```
+
+Each alias is spelled as an instance id is: a lowercase ASCII letter, then lowercase letters, digits and `-`, at most 32 characters, so the search reads it as one token after `in:`. Each is listed once. Install refuses one that breaks this (`the adapter's descriptor breaks the search aliases rule (search_aliases): alias "…" …`), and so does the battery, clause 25.
+
+How `in:<word>` resolves, first match winning:
+
+1. a configured source whose id is the word;
+2. one of knobas' own aliases (`ji`, `jira`, `gt`, `git`, `gitea`, `tc`, `ci`, `teamcity`, `cf`, `conf`, `wiki`, `confluence`, `nt`, `note`, `notes`, `local`, `as`, `asset`, `assets`, `infra`, `kuma`), to the sources of its adapter;
+3. the adapter kind of a configured source, typed out in full;
+4. an alias an installed adapter declares, to the sources of every adapter that declares it;
+5. a unique prefix of a source's id or display name.
+
+So an alias that is one of knobas' own is shadowed: it keeps its built-in meaning, even with no source of that adapter configured, and yours never answers. An alias that is the kind of a configured adapter is shadowed by that adapter's sources, from the day the reader adds its first source. Two installed adapters that list the same alias share it: `in:<alias>` narrows to the sources of both. Install refuses none of these, so a knobas release that adds an alias of its own never refuses an adapter a reader has; pick an alias that is not in the list above, nor another adapter's kind. A component built against 1.7.0 or earlier has the key dropped.
+
+Source: `crates/knobas-source/src/search_aliases.rs`; `Vocabulary::resolve_source` in `crates/knobas-search/src/vocab.rs`.
+
+### `tree_shape`
+
+Read since 1.8.0 (#2675). Where a code host's records keep what the sync's tree pass plans from, so knobas stores each branch's tree after a run and a tree page opens without a request. A built-in answers `Source::tree_shape` with these as constants; an external adapter declares them here, and the host answers that method with them. Each path is a list of keys into the kind's stored payload, read as text.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `repository` | string | The repository kind. |
+| `default_branch` | array of string | Where a repository's record names its default branch. |
+| `branch` | string | The branch kind. Its records name their repository through the kind's declared `parent` in `payload_paths`. |
+| `branch_name` | array of string | Where a branch's record names the branch. |
+| `branch_commit` | array of string | Where a branch's record names the commit at its head, a whole sha: a branch whose head moved since its tree was stored is read again. |
+| `pull` | object, optional | The pull request kind: `kind`, `head` (where its record names the branch it is opened from), `state` and `open` (the state that is open). Such a branch's tree is read before the rest. |
+
+```json
+{"repository": "repo", "default_branch": ["default_branch"], "branch": "branch",
+ "branch_name": ["name"], "branch_commit": ["head_sha"],
+ "pull": {"kind": "pr", "head": ["head"], "state": ["state"], "open": "open"}}
+```
+
+`tree::check` holds it to these rules at install (the *tree shape* rule) and in the battery, clause 22, and names the first one broken: each kind it names is one `entity_kinds` declares; each path names at least one key and no blank one; `open` is not blank. The battery also holds it to what `Source::tree_shape` answers, and each path to landing on a string, or on nothing, on the records the sync emitted, and on a string on at least one record of each kind the corpus holds.
+
+Declare it with the `trees.read-tree` export ([interface.md](interface.md#interface-trees-exported-optional-since-180)); without the export the pass asks the source for nothing. A component built against 1.7.0 or earlier has the key dropped, and knobas stores no tree of its repositories.
+
+Source: `DeclaredTreeShape` and `check` in `crates/knobas-source/src/tree.rs`; `check_tree_shape` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/interned.rs`; `crates/knobas-sync/src/stored_trees.rs`.
+
+### `tree_sections`
+
+Read since 1.8.0 (#2676). How the trees of a kind's view name their sections by path, so a deep link to a file several folders down finds its section before any listing has named it. A built-in's are in the app's adapter table; an external adapter declares them here, and an entity's detail carries them to the shell, which builds an id only from these words. Only a prefetch: the section a listing names is the one the shell keeps.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `kinds` | array of string | The kinds whose view draws the tree: a repository, a branch. |
+| `dir` | string | What a folder's path follows in its section id: `files:` makes `files:src/lib`. |
+| `file` | string | What a file's path follows in its section id: `file:` makes `file:src/lib.rs`. |
+
+```json
+{"kinds": ["repo", "branch"], "dir": "files:", "file": "file:"}
+```
+
+`view::check_tree_sections` holds it to these rules at install (the *tree sections* rule) and in the battery, clause 23, and names the first one broken: at least one kind, each declared in `entity_kinds` and named once; `dir` and `file` not blank and not the same. The battery also opens, for the first record of each kind whose view draws its tree's top, the first file and the first folder of that top by these spellings, and wants a `file` block of that path and a `tree` block. A component built against 1.7.0 or earlier has the key dropped, and a deep link to its files waits for a listing.
+
+Source: `DeclaredTreeSections` and `check_tree_sections` in `crates/knobas-source/src/view.rs`; `check_tree_sections` in `crates/knobas-source/src/contract.rs`; `Registry::tree_sections` in `crates/knobas-app/src/sources/registry.rs`.
+
+### `held_shape`
+
+Read since 1.8.0 (#2679). Which section of which kind knobas holds between sessions, and where the kind's records keep what decides when to read it again: after each run, the sync's held-sections pass reads that section of every record the mirror holds open through `adapter.view`, the read a page makes, and holds the answer, so a page opened after a restart draws it at once and reads the source behind (ADR-0042). A built-in answers `Source::held_shape` with these as constants (Gitea: each open pull request's *Files*); an external adapter declares them here, and the host answers that method with them. Each path is a list of keys into the kind's stored payload, read as text.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `kind` | string | The kind whose records' section is held. |
+| `section` | string | The section of their view that is held. |
+| `state` | array of string | Where a record names its state. |
+| `open` | string | The state that is open: only an open record's section is held, and a record no longer open drops its row. |
+| `base`, `head` | array of string | Where a record names the two commits the section stands at, each a whole sha (a pull request's merge base and head): the section is read again only when either moved, and never for a record that names none. |
+| `count` | array of string, optional | Where a record counts what the section's threads are made of (a pull request's line comments): the section is read again when it moved too. Left out, it is read again for its commits alone. |
+
+```json
+{"kind": "pr", "section": "diff", "state": ["state"], "open": "open",
+ "base": ["base_sha"], "head": ["head_sha"], "count": ["comments"]}
+```
+
+**The pass's limits are a built-in's.** It runs behind each run on the background lane, at most 200 requests in 45 s a run, the most recently updated record first. The host counts every request a component's read sends, each attempt the host makes, against those 200, as a built-in's client counts its own: a read that asked for many leaves the rest for the next run. An unchanged run sends nothing.
+
+`held::check` holds it to these rules at install (the *held shape* rule) and in the battery, clause 26, and names the first one broken: its kind is one `entity_kinds` declares; `section` and `open` are not blank; each path names at least one key and no blank one. The battery also holds it to what `Source::held_shape` answers, and each path to landing on nothing or on what the pass reads as text on the records the sync emitted (a string; the count a string or a number), and on that on at least one record of the kind.
+
+**A component that leaves it out.** A component that declares no `held_shape`, or is built against 1.7.0 or earlier (the key is dropped), has nothing held: `Source::held_shape` answers `None`, the pass asks it nothing, and a page waits on the source the first time it is opened in a session.
+
+Source: `DeclaredHeldShape` and `check` in `crates/knobas-source/src/held.rs`; `check_held_shape` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/interned.rs`; `Tally` in `crates/knobas-http/src/counted.rs`; `crates/knobas-sync/src/held_sections.rs`; `crates/knobas-wasm-host/tests/it/held.rs`; `crates/knobas-app/tests/it/external_code_host.rs`.
 
 ## `SourceError`
 

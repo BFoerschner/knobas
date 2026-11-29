@@ -61,11 +61,18 @@ pub fn descriptor_template() -> SourceDescriptor {
         clone_from: Vec::new(),
         url_forms: url_forms(),
         web_links: None,
+        tree_shape: None,
+        tree_sections: None,
+        held_shape: None,
+        mirror_listings: Vec::new(),
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::at(&[
             "/login.action",
         ])),
         code_pages: None,
         by_hand_by_default: false,
+        search_aliases: Vec::new(),
         passwords: None,
         write_ops: vec![
             "comment".to_owned(),
@@ -194,8 +201,15 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             kind: crate::KIND_PAGE.to_owned(),
             at: PayloadPath::of(["ancestors"]),
             names: vec![PayloadPath::of(["title"])],
+            key: Vec::new(),
         }],
         position: vec![PayloadPath::of([crate::map::POSITION])],
+        // The accounts the page's body and comments mention (#2683), as
+        // `map` writes them: what the Inbox's *mentioned* rule reads.
+        mentions: vec![knobas_source::ListPath {
+            at: PayloadPath::of([crate::map::MENTIONS]),
+            entry: PayloadPath::default(),
+        }],
         ..KindPaths::default()
     }]
 }
@@ -388,6 +402,7 @@ mod tests {
                 kind: "page".to_owned(),
                 at: PayloadPath::of(["ancestors"]),
                 names: vec![PayloadPath::of(["title"])],
+                key: Vec::new(),
             }]
         );
     }

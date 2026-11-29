@@ -27,6 +27,7 @@
 pub mod clone_urls;
 pub mod code_pages;
 pub mod contract;
+pub mod credential;
 pub mod diff;
 pub mod docs;
 pub mod file_text;
@@ -34,11 +35,13 @@ pub mod fingerprint;
 pub mod grants;
 pub mod held;
 pub mod instance;
+pub mod mirror;
 pub mod passwords;
 pub mod pipeline;
 pub mod query;
 pub mod role;
 pub mod run;
+pub mod search_aliases;
 pub mod ticket;
 pub mod tree;
 pub mod url_forms;
@@ -265,6 +268,20 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub passwords: Option<passwords::Offers>,
+    /// Which kind each section's mirror listing holds, for an external
+    /// adapter (#2677, spec #2638, [`mirror`]): [`Source::mirror_listing_kind`]
+    /// as a constant, which the WASM host answers that method with.
+    /// [`mirror::check`] holds it to its rules, and contract battery clause
+    /// 21 holds it to what `mirror_listing_kind` answers for the adapter's
+    /// records. A built-in answers `mirror_listing_kind` itself and declares
+    /// none. Read on the Rust side; the shell never does, so it is not on
+    /// the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter that draws no listing from the mirror.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub mirror_listings: Vec<mirror::MirrorListing>,
     /// Where the source's own website shows its sign-in form (ADR-0050,
     /// ux29, [`web_sign_in`]): a saved web sign-in is filled there by itself
     /// once per landing. [`web_sign_in::check`] holds it to its rules
@@ -289,6 +306,93 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub web_links: Option<web_links::WebLinks>,
+    /// How the source's server wants a token credential spelled (spec
+    /// #2638, #2662, [`credential`]): another scheme word, Basic with a
+    /// given or an empty username, a header of its own name, or a query
+    /// parameter. The host attaches the credential that way to requests for
+    /// the source's own origin, and the component never sees it.
+    /// [`credential::check_descriptor`] holds it to its rules (contract
+    /// battery clause 19).
+    ///
+    /// `#[serde(default)]`, so a descriptor that declares none -- every
+    /// built-in, and an external adapter's JSON that predates it -- keeps
+    /// `Authorization: Bearer <secret>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub credential_spelling: Option<credential::Spelling>,
+    /// For a write op this instance does not declare, why, in words a person
+    /// can act on (spec #2638, #2663): `{"comment": "Add an account to ..."}`,
+    /// by the op's identifier. What [`Source::undeclared_reason`] answers
+    /// for that op, said ahead of any write: a surface draws such an op
+    /// disabled with its reason, and the refused-writes read refuses it with
+    /// that reason. [`contract::check_undeclared_reasons`] holds it to its
+    /// rules (contract battery clause 20): each key a write op the SPI knows
+    /// and this descriptor does not declare, each reason non-blank.
+    ///
+    /// `#[serde(default)]`, so a descriptor that names none decodes as one
+    /// with nothing to say.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(as = "Option<std::collections::BTreeMap<String, String>>", optional)]
+    pub undeclared_reasons: std::collections::BTreeMap<String, String>,
+    /// The short names `in:` and `source:` take for this adapter's sources
+    /// (#2654, [`search_aliases`]): what a built-in's row in the search's
+    /// own alias table is, declared by an external adapter. Each names the
+    /// adapter kind, so it narrows to every enabled source of it. A
+    /// built-in's alias or kind shadows one; [`search_aliases::check`]
+    /// holds each to its spelling (contract battery clause 25). No
+    /// built-in declares any: theirs are the table.
+    ///
+    /// `#[serde(default)]`, and off the wire when empty, so a descriptor
+    /// from a peer that predates this -- an external adapter's JSON built
+    /// before `knobas:adapter@1.8.0` among them -- decodes as an adapter
+    /// with no alias.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub search_aliases: Vec<String>,
+    /// Where an external adapter's records keep what the sync's tree pass
+    /// plans from (#2675, spec #2638): [`Source::tree_shape`] as a constant,
+    /// which the WASM host answers that method with
+    /// ([`tree::DeclaredTreeShape`]). [`tree::check`] holds it to its rules,
+    /// and contract battery clause 22 holds it to what `tree_shape` answers
+    /// and to the adapter's records. A built-in answers `tree_shape` itself
+    /// and declares none. Read on the Rust side; the shell never does, so
+    /// it is not on the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter that stores no tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub tree_shape: Option<tree::DeclaredTreeShape>,
+    /// How the trees of an external adapter's views name their sections by
+    /// path, and which kinds' views draw one (#2676, spec #2638): what the
+    /// app's adapter table holds for a built-in (`TreeSections`, #2298),
+    /// carried to the shell on an entity's detail so a deep link to a file
+    /// finds its section. [`view::check_tree_sections`] holds it to its
+    /// rules, and contract battery clause 23 opens a file and a folder of
+    /// each kind's tree by the spellings it declares. A built-in declares
+    /// none. Read on the Rust side; the detail carries the `TreeSections`
+    /// it names.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter whose trees name no sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub tree_sections: Option<view::DeclaredTreeSections>,
+    /// Which section of which kind the sync holds between sessions for an
+    /// external adapter, and where its records keep what the held-sections
+    /// pass plans from (#2679, spec #2638): [`Source::held_shape`] as a
+    /// constant, which the WASM host answers that method with
+    /// ([`held::DeclaredHeldShape`]). [`held::check`] holds it to its rules,
+    /// and contract battery clause 26 holds it to what `held_shape` answers
+    /// and to the adapter's records. A built-in answers `held_shape` itself
+    /// and declares none. Read on the Rust side; the shell never does, so it
+    /// is not on the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter of which the sync holds nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub held_shape: Option<held::DeclaredHeldShape>,
 }
 
 impl SourceDescriptor {
@@ -365,8 +469,9 @@ impl SourceDescriptor {
 pub use knobas_spi_types::delivery::Delivery;
 pub use knobas_spi_types::entity::EntityRef;
 pub use knobas_spi_types::payload::{
-    AttachmentPath, Frame, KindPaths, ListPath, Markup, ParentPath, PayloadPath, ProjectPath,
-    StateChip, StatePath, StateValue, Trigger, TriggerPath, TriggerValue, WorklogPath,
+    AttachmentPath, CommentPath, Frame, KindPaths, LinkPath, ListPath, Markup, ParentPath,
+    PayloadPath, ProjectPath, StateChip, StatePath, StateValue, Trigger, TriggerPath, TriggerValue,
+    WorklogPath,
 };
 pub use knobas_spi_types::tone::Tone;
 
@@ -2304,11 +2409,16 @@ pub trait Source: Send + Sync {
     /// The flush asks this only after [`SourceDescriptor::declares`] refused
     /// `op`, and the answer becomes the refused row's detail in place of the
     /// generic one (#1950). It is a wording, not a check: it sends nothing,
-    /// and its answer never decides whether `op` is refused. The default,
-    /// `None`, keeps the generic wording, as does every WASM guest.
+    /// and its answer never decides whether `op` is refused. The default
+    /// answers what [`SourceDescriptor::undeclared_reasons`] says for `op`
+    /// (#2663), and `None`, the generic wording, where it says nothing.
+    /// A WASM guest's source answers from its descriptor too, read by the
+    /// host without a call (1.8.0, ADR-0065 *How a pure answer crosses*).
     fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
-        let _ = op;
-        None
+        self.descriptor()
+            .undeclared_reasons
+            .get(op.identifier())
+            .cloned()
     }
     /// The writes among `asks` this source's **credential** cannot make, each
     /// with its reason (issue #2040, [`grants`]): what a surface that draws a
@@ -2324,11 +2434,15 @@ pub trait Source: Send + Sync {
     ///
     /// The default answers nothing: the right answer for an adapter whose
     /// credential cannot be narrower than the adapter (a mock, Uptime Kuma,
-    /// whose account holds every right), and what every WASM guest answers.
-    /// An adapter whose credential can be narrower overrides it, finding out
-    /// as the paragraph above allows; an adapter that does not override it
-    /// answers nothing. Where the app keeps the answer
-    /// ([`refusal_standing`](Source::refusal_standing) not `Live`), a failed
+    /// whose account holds every right), and what a WASM guest that does
+    /// not export `refusals` answers. An adapter whose credential can be
+    /// narrower overrides it, finding out as the paragraph above allows; an
+    /// adapter that does not override it answers nothing. A caller that keeps
+    /// the answer asks
+    /// [`refused_writes_with_standing`](Source::refused_writes_with_standing)
+    /// instead, which an external adapter's standing comes with. Where the
+    /// app keeps the answer (its standing, said with it or by
+    /// [`refusal_standing`](Source::refusal_standing), not `Live`), a failed
     /// read or probe is an error, never an answer that refuses nothing
     /// (#2306): the app asks a kept answer again behind, so a failure
     /// answered as taken would stand. An adapter asked every time may leave
@@ -2348,10 +2462,29 @@ pub trait Source: Send + Sync {
     /// #2241): [`Standing::Live`](view::Standing::Live), the default, is
     /// asked every time; [`Standing::Moving`](view::Standing::Moving) is
     /// answered from memory where the app holds it and asked again behind.
-    /// Pure: it reads nothing from the source.
+    /// Pure: it reads nothing from the source. An adapter that says the
+    /// standing with the answer instead
+    /// ([`refused_writes_with_standing`](Source::refused_writes_with_standing))
+    /// leaves it at the default.
     fn refusal_standing(&self, ask: &grants::WriteAsk) -> view::Standing {
         let _ = ask;
         view::Standing::Live
+    }
+    /// [`refused_writes`](Source::refused_writes)' answer, and what it
+    /// stands at where the source says so with the answer (#2652, ADR-0065
+    /// *How a pure answer crosses*): what the app's kept-read layer asks. A
+    /// standing said with the answer holds for every ask in `asks`, and the
+    /// app keeps it beside each ask's answer; `None` leaves each ask's
+    /// standing to [`refusal_standing`](Source::refusal_standing).
+    ///
+    /// The default is `refused_writes`' answer with no standing, which is
+    /// how every built-in adapter answers. An external adapter, which
+    /// cannot be asked before the read, overrides it.
+    async fn refused_writes_with_standing(
+        &self,
+        asks: &[grants::WriteAsk],
+    ) -> Result<view::WithStanding<Vec<grants::RefusedWrite>>, SourceError> {
+        Ok(view::WithStanding::unsaid(self.refused_writes(asks).await?))
     }
     /// The statuses this entity's workflow offers **from where it stands right
     /// now**, in the source's own spelling (`CONTEXT.md`: *reachable
@@ -2455,7 +2588,9 @@ pub trait Source: Send + Sync {
     /// the fixed vocabulary in [`view`], read live when a detail opens and
     /// never stored in the database. What
     /// [`view_standing`](Source::view_standing) says is fixed the app keeps in
-    /// memory (ADR-0032).
+    /// memory (ADR-0032). A caller that keeps the answer asks
+    /// [`view_with_standing`](Source::view_with_standing) instead, which an
+    /// external adapter's standing comes with.
     ///
     /// `entity` is an [`EntityRef`] in string form, the address
     /// [`reachable_transitions`](Source::reachable_transitions) takes.
@@ -2493,10 +2628,30 @@ pub trait Source: Send + Sync {
     /// only where the pair names something that cannot change -- a file at a
     /// full commit sha -- and the answer carries nothing that can: no
     /// toolbar a credential narrows, no status that moves. Pure: it reads
-    /// nothing from the source.
+    /// nothing from the source. An adapter that says the standing with the
+    /// answer instead ([`view_with_standing`](Source::view_with_standing))
+    /// leaves it at the default.
     fn view_standing(&self, entity: &str, section: Option<&str>) -> view::Standing {
         let _ = (entity, section);
         view::Standing::Live
+    }
+    /// [`view`](Source::view)'s answer, and what it stands at where the
+    /// source says so with the answer (#2674, ADR-0065 *How a pure answer
+    /// crosses*): what the app's kept-read layer asks, and keeps the
+    /// standing beside the answer. `None` leaves it to
+    /// [`view_standing`](Source::view_standing).
+    ///
+    /// The default is `view`'s answer with no standing, which is how every
+    /// built-in adapter answers. An external adapter, which cannot be asked
+    /// before the read, overrides it.
+    async fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<view::WithStanding<Option<view::SourceView>>, SourceError> {
+        Ok(view::WithStanding::unsaid(
+            self.view(entity, section).await?,
+        ))
     }
     /// The view of `entity` at `section` as far as the mirror's own record of
     /// it can draw it, reading nothing (ADR-0042, the second smoothness pass
@@ -2691,7 +2846,9 @@ pub trait Source: Send + Sync {
     /// [`SourceError::Protocol`].
     ///
     /// `Ok(None)` is **this adapter reads no file bytes**, and is the
-    /// default.
+    /// default. A caller that keeps the answer asks
+    /// [`file_bytes_with_standing`](Source::file_bytes_with_standing)
+    /// instead, which an external adapter's standing comes with.
     async fn file_bytes(
         &self,
         entity: &str,
@@ -2706,10 +2863,33 @@ pub trait Source: Send + Sync {
     /// arguments stands at, as [`view_standing`](Source::view_standing) says
     /// it of a view (ADR-0032, #2256): [`Standing::Fixed`](view::Standing::Fixed)
     /// only where `commit` names a commit no push can change. The default is
-    /// [`Standing::Live`](view::Standing::Live). Pure: it reads nothing.
+    /// [`Standing::Live`](view::Standing::Live). Pure: it reads nothing. An
+    /// adapter that says the standing with the answer instead
+    /// ([`file_bytes_with_standing`](Source::file_bytes_with_standing))
+    /// leaves it at the default.
     fn bytes_standing(&self, entity: &str, path: &str, commit: Option<&str>) -> view::Standing {
         let _ = (entity, path, commit);
         view::Standing::Live
+    }
+    /// [`file_bytes`](Source::file_bytes)' answer, and what it stands at
+    /// where the source says so with the answer (#2672, ADR-0065 *How a pure
+    /// answer crosses*): what the app's kept-read layer asks, keeping the
+    /// bytes where the standing is [`Standing::Fixed`](view::Standing::Fixed).
+    /// `None` leaves it to [`bytes_standing`](Source::bytes_standing).
+    ///
+    /// The default is `file_bytes`' answer with no standing, which is how
+    /// every built-in adapter answers. An external adapter, which cannot be
+    /// asked before the read, overrides it.
+    async fn file_bytes_with_standing(
+        &self,
+        entity: &str,
+        path: &str,
+        commit: Option<&str>,
+        cap: u64,
+    ) -> Result<view::WithStanding<Option<view::FileBytes>>, SourceError> {
+        Ok(view::WithStanding::unsaid(
+            self.file_bytes(entity, path, commit, cap).await?,
+        ))
     }
     /// A pipeline's settings, read live (ADR-0022, issue #851): the
     /// repositories it builds, its triggers and its parameters, scrubbed of
@@ -2987,10 +3167,11 @@ pub trait Sink {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn a_descriptor() -> SourceDescriptor {
+    /// A Jira-like descriptor, for a test of a declaration's rules.
+    pub(crate) fn a_descriptor() -> SourceDescriptor {
         SourceDescriptor {
             id: "jira".into(),
             adapter_kind: "jira".into(),
@@ -3004,10 +3185,17 @@ mod tests {
             source_actions: Vec::new(),
             clone_from: Vec::new(),
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
+            tree_sections: None,
+            held_shape: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: vec!["comment".into()],
             entity_kinds: vec![KindInfo {
@@ -3066,8 +3254,14 @@ mod tests {
             source_actions: Vec::new(),
             clone_from: Vec::new(),
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
+            tree_sections: None,
+            held_shape: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             code_pages: None,
             ..a_descriptor()
         };

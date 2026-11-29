@@ -6,7 +6,7 @@
 //! Every assertion is on a Docs read or a stored row.
 
 use knobas_app::commands::entity::{
-    docs_create_page_payload, docs_edit_section_payload, docs_page_inner,
+    docs_create_page_payload, docs_edit_section_payload, docs_page_inner, docs_search_inner,
 };
 use knobas_app::sources::Registry;
 use knobas_source::docs::{DocBlock, Inline};
@@ -25,7 +25,7 @@ async fn synced(registry: &Registry) -> (PgPool, String) {
 }
 
 /// [`synced`], the source's instance at `base_url`.
-async fn synced_at(registry: &Registry, base_url: &str) -> (PgPool, String) {
+pub(crate) async fn synced_at(registry: &Registry, base_url: &str) -> (PgPool, String) {
     let pool = knobas_db::test_util::test_pool().await;
     knobas_db::migrate::run(&pool).await.unwrap();
     let id = format!("wiki-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
@@ -199,7 +199,7 @@ type Received = (String, String, serde_json::Value);
 /// A local HTTP server standing in for the fixture's instance: it records
 /// every request and answers `200` with `answer` as the body, the id a
 /// created page gets.
-async fn instance_server(
+pub(crate) async fn instance_server(
     answer: &'static str,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Received>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -286,7 +286,7 @@ async fn deps(pool: &PgPool, registry: Registry) -> knobas_sync::scheduler::Sche
 }
 
 /// The fixture, allowed to reach its instance.
-fn reaching_its_instance() -> Registry {
+pub(crate) fn reaching_its_instance() -> Registry {
     Registry::with_external(vec![knobas_wasm_host::load_fixture().with_hosts(vec![
         knobas_wasm_host::allow::HostPattern::parse("{base_url}").unwrap(),
     ])])
@@ -340,7 +340,8 @@ async fn a_section_edit_on_a_component_page_lands_at_its_source_with_the_whole_b
     with_body(&pool, &rules, SECTIONS).await;
     let registry = reaching_its_instance();
     let page = docs_page_inner(&pool, &registry, &rules).await.unwrap();
-    assert_eq!(page.writes, ["update_page", "create_page"]);
+    // Its comment too, which it gives a reason for without an account (#2663).
+    assert_eq!(page.writes, ["comment", "update_page", "create_page"]);
     assert_eq!(page.sections[0].text.as_deref(), Some("Five knots."));
 
     let payload =
@@ -457,6 +458,65 @@ async fn a_new_page_on_the_component_s_space_is_created_from_the_text() {
     );
 }
 
+/// The editors the Docs search names for `query`, by hit title, over
+/// `adapter`'s pages (the test database may hold another test's), and how
+/// many pages the component drew to name them all, of how many hits.
+async fn searched_editors(
+    adapter: &WasmAdapter,
+    query: &str,
+) -> (Vec<(String, String)>, u64, usize) {
+    let registry = Registry::with_external(vec![adapter.clone()]);
+    let (pool, id) = synced(&registry).await;
+    let before = adapter.projections();
+    let found = docs_search_inner(&pool, &registry, query, None)
+        .await
+        .unwrap()
+        .expect("words are a query");
+    let mut named: Vec<(String, String)> = found
+        .hits
+        .iter()
+        .filter(|hit| hit.entity_id.starts_with(&format!("{id}:")))
+        .map(|hit| {
+            (
+                hit.title.clone(),
+                hit.editor_name.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    named.sort();
+    (named, adapter.projections() - before, found.hits.len())
+}
+
+/// **The Docs search names each hit's editor from the declared path**
+/// (#2654): the fixture's `page` kind declares `editor_name`, so a search
+/// over its pages names Hal Master on each and the component draws no page.
+/// An older build of the same fixture declares nothing, and its search
+/// draws each hit to name the same editor, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_docs_search_names_each_editor_from_the_declared_path_and_draws_no_page() {
+    let both = vec![
+        ("Berthing rules".to_owned(), "Hal Master".to_owned()),
+        ("Harbour handbook".to_owned(), "Hal Master".to_owned()),
+    ];
+    // Its own load, not `load_fixture`'s shared one: the count is every
+    // clone's, and a test beside this one drawing the shared fixture's pages
+    // would be counted here.
+    let declaring = WasmAdapter::load(&knobas_wasm_host::fixture_component()).unwrap();
+    let (named, drawn, _) = searched_editors(&declaring, "harbour").await;
+    assert_eq!(named, both);
+    assert_eq!(drawn, 0, "no page is drawn to name an editor");
+
+    let older = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7()).unwrap();
+    let (named, drawn, hits) = searched_editors(&older, "harbour").await;
+    assert_eq!(named, both);
+    assert!(hits >= 2, "{hits}");
+    assert_eq!(
+        drawn,
+        u64::try_from(hits).unwrap(),
+        "a component that declares no path draws each hit"
+    );
+}
+
 /// A component built before 1.5.0 exports no `docs`: the registry gives its
 /// kind neither a projection nor the writes, so its pages draw as a source's
 /// with no docs and Docs offers no edit.
@@ -475,4 +535,309 @@ fn a_component_built_before_docs_gets_neither_a_projection_nor_writes() {
     // A kind nothing loaded has neither.
     assert!(AdapterRegistry::doc_projection(&registry, "harbour-elsewhere").is_none());
     assert!(AdapterRegistry::doc_writes(&registry, "harbour-elsewhere").is_none());
+}
+
+/// **A component's write that knobas' own quota stopped waits to be sent
+/// again** (#2657), as a built-in's does (#1729): nothing left the machine,
+/// so nothing was refused.
+///
+/// A built-in client for the fixture's instance at one a second with a
+/// burst of one, its burst spent, holds the shared quota; the component's
+/// `PUT` cannot pass it within the send budget (shortened to 50 ms for this
+/// origin), the host answers it `connection-limit-reached`, and the fixture
+/// reports a status-less `Protocol`, which is also what a refusal looks
+/// like. The host marks the write queue's watch, so the queue holds the
+/// write on the ladder rather than refusing it, and the instance saw no
+/// `PUT`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_component_write_the_quota_stopped_waits_to_be_sent_again() {
+    let (url, received) = instance_server("").await;
+    let (pool, id) = synced_at(&reaching_its_instance(), &url).await;
+    let rules = format!("{id}:page-rules");
+    with_body(&pool, &rules, SECTIONS).await;
+    let registry = reaching_its_instance();
+    let payload = docs_edit_section_payload(&pool, &registry, &rules, 1, Some(3), "Six knots.")
+        .await
+        .expect("the component makes the edit");
+
+    knobas_wasm_host::fake_send_budget(&url, std::time::Duration::from_millis(50));
+    let strict = knobas_http::HttpClient::new(knobas_http::HttpConfig {
+        base_url: url.clone(),
+        requests_per_second: 1,
+        burst: 1,
+        ..knobas_http::HttpConfig::default()
+    })
+    .unwrap();
+    strict
+        .send(strict.request(knobas_http::Method::GET, "/spent"))
+        .await
+        .expect("the strict client spends the burst");
+
+    let row = submitted(&deps(&pool, registry).await, &id, payload).await;
+    assert_eq!(
+        row.state,
+        knobas_core::write_queue::WriteState::Pending,
+        "{row:?}"
+    );
+    assert_eq!(
+        row.wait_reason,
+        Some(knobas_core::write_queue::WaitReason::Unreachable),
+        "{row:?}"
+    );
+    assert!(
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(method, ..)| method != "PUT"),
+        "nothing left the machine: {:?}",
+        received.lock().unwrap()
+    );
+    drop(strict);
+}
+
+/// What the Docs view asks of a page's writes (`TfDocs`: each of the page's
+/// `writes` on the page), through the command's own function.
+async fn refused_on(
+    pool: &PgPool,
+    registry: &std::sync::Arc<dyn AdapterRegistry>,
+    live: &knobas_app::sources::live::LiveSources,
+    entity: &str,
+) -> Vec<knobas_source::grants::RefusedWrite> {
+    let page = docs_page_inner(pool, registry.as_ref(), entity)
+        .await
+        .expect("the page opens");
+    let asks: Vec<knobas_source::grants::WriteAsk> = page
+        .writes
+        .iter()
+        .map(|op| knobas_source::grants::WriteAsk::new(entity, op.clone()))
+        .collect();
+    let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+        std::sync::Arc::new(knobas_secrets::MemoryStore::new());
+    knobas_app::sources::crud::refused_writes(pool, &secrets, registry, live, &asks).await
+}
+
+/// A page the fixture's login may not edit draws its edit refused, with the
+/// component's reason, through what the Docs view asks (#2652); the page it
+/// may edit draws its edit as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_the_component_s_login_may_not_edit_has_its_edit_refused_with_the_reason() {
+    let registry = Registry::with_external(vec![knobas_wasm_host::load_fixture()]);
+    let (pool, id) = synced(&registry).await;
+    let registry: std::sync::Arc<dyn AdapterRegistry> = std::sync::Arc::new(registry);
+    let live = knobas_app::sources::live::LiveSources::default();
+    let rules = format!("{id}:page-rules");
+    let refused = refused_on(&pool, &registry, &live, &rules).await;
+    assert_eq!(
+        edits(&refused),
+        [knobas_source::grants::RefusedWrite::of(
+            &knobas_source::grants::WriteAsk::new(&rules, "update_page"),
+            "Only the harbour master may edit Berthing rules; this login is a deckhand's.",
+        )]
+    );
+    let handbook = format!("{id}:page-handbook");
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
+}
+
+/// The refusals of a page's edit alone: its comment has its own (#2663).
+fn edits(
+    refused: &[knobas_source::grants::RefusedWrite],
+) -> Vec<knobas_source::grants::RefusedWrite> {
+    refused
+        .iter()
+        .filter(|refusal| refusal.op == "update_page")
+        .cloned()
+        .collect()
+}
+
+/// #2663: the fixture comments only with an account. A page of a source
+/// without one draws *Comment* (the template gives a reason for it), and the
+/// read the Docs view asks refuses it with the fixture's words, asking the
+/// component nothing for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_comment_the_component_offers_only_with_an_account_is_drawn_refused_with_its_reason() {
+    let registry = Registry::with_external(vec![knobas_wasm_host::load_fixture()]);
+    let (pool, id) = synced(&registry).await;
+    let registry: std::sync::Arc<dyn AdapterRegistry> = std::sync::Arc::new(registry);
+    let live = knobas_app::sources::live::LiveSources::default();
+    let handbook = format!("{id}:page-handbook");
+    let page = docs_page_inner(&pool, registry.as_ref(), &handbook)
+        .await
+        .expect("the page opens");
+    assert!(
+        page.writes.contains(&"comment".to_owned()),
+        "{:?}",
+        page.writes
+    );
+    assert_eq!(
+        refused_on(&pool, &registry, &live, &handbook).await,
+        [knobas_source::grants::RefusedWrite::of(
+            &knobas_source::grants::WriteAsk::new(&handbook, "comment"),
+            "Comments go in under an account: add one to this source's credential in Settings.",
+        )]
+    );
+}
+
+/// #2663: Settings offers an account's fields from the adapter's template,
+/// for an external adapter as for Uptime Kuma: the fixture's says it
+/// accepts one.
+#[test]
+fn an_external_adapter_whose_descriptor_accepts_an_account_is_offered_one() {
+    let registry = Registry::with_external(vec![knobas_wasm_host::load_fixture()]);
+    let template = registry
+        .descriptors()
+        .into_iter()
+        .find(|template| template.adapter_kind == "wasm-fixture")
+        .expect("the fixture's template is listed");
+    assert!(template.accepts_account);
+}
+
+/// The fixture over its instance, its answers standing at `standing`, and
+/// how many probes of the handbook's edit the instance has received.
+async fn probing(
+    standing: &str,
+) -> (
+    PgPool,
+    std::sync::Arc<dyn AdapterRegistry>,
+    String,
+    impl Fn() -> usize,
+) {
+    let (url, received) = instance_server("").await;
+    let registry = reaching_its_instance();
+    let (pool, id) = synced_at(&registry, &url).await;
+    sqlx::query("update knobas.source_config set config = $2 where id = $1")
+        .bind(&id)
+        .bind(serde_json::json!({ "refusal_standing": standing }))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let probes = move || {
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "PUT" && path == "/pages/page-handbook")
+            .count()
+    };
+    (pool, std::sync::Arc::new(registry), id, probes)
+}
+
+/// A `moving` answer is shown from memory on the next ask and asked again
+/// behind it once it is a minute old, as a built-in's moving grants are
+/// (#2652): the standing came with the answer, so nothing ran before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moving_answer_is_shown_from_memory_and_asked_again_behind() {
+    let (pool, registry, id, probes) = probing("moving").await;
+    let live = knobas_app::sources::live::LiveSources::default();
+    let handbook = format!("{id}:page-handbook");
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
+    assert_eq!(probes(), 1);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
+    live.settled().await;
+    assert_eq!(probes(), 1, "from memory, not asked behind within a minute");
+    live.age_reads(knobas_app::sources::live::GRANTS_FRESH);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
+    live.settled().await;
+    assert_eq!(probes(), 2, "from memory, and asked again behind");
+}
+
+/// A `live` answer, and one that says no standing, is asked every time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_answer_is_asked_every_time() {
+    for standing in ["live", "unsaid"] {
+        let (pool, registry, id, probes) = probing(standing).await;
+        let live = knobas_app::sources::live::LiveSources::default();
+        let handbook = format!("{id}:page-handbook");
+        for _ in 0..3 {
+            refused_on(&pool, &registry, &live, &handbook).await;
+        }
+        live.settled().await;
+        assert_eq!(probes(), 3, "{standing}");
+    }
+}
+
+/// A `fixed` answer is kept and never asked again, however old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fixed_answer_is_never_asked_again() {
+    let (pool, registry, id, probes) = probing("fixed").await;
+    let live = knobas_app::sources::live::LiveSources::default();
+    let handbook = format!("{id}:page-handbook");
+    refused_on(&pool, &registry, &live, &handbook).await;
+    live.age_reads(knobas_app::sources::live::GRANTS_FRESH);
+    refused_on(&pool, &registry, &live, &handbook).await;
+    live.settled().await;
+    assert_eq!(probes(), 1);
+}
+
+/// A page the component walks under its parent rather than reads by id
+/// (#2681, ADR-0047): after its edit lands, the read back is answered *not
+/// offered* by the refresh and walked instead, under the source's lock, and
+/// the page shows the edit with no run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landed_edit_of_a_page_the_component_walks_shows_with_no_run() {
+    let (url, received) = instance_server("").await;
+    let (pool, id) = synced_at(&reaching_its_instance(), &url).await;
+    sqlx::query(r#"update knobas.source_config set config = '{"walks": true}' where id = $1"#)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let handbook = format!("{id}:page-handbook");
+    let registry = reaching_its_instance();
+    let deps = deps(&pool, reaching_its_instance()).await;
+    let row = submitted(
+        &deps,
+        &id,
+        serde_json::json!({ "UpdatePage": {
+            "entity": handbook,
+            "base_version": 3,
+            "body": "<h2>Speed</h2><p>Six knots.</p>",
+        }}),
+    )
+    .await;
+    assert_eq!(
+        row.state,
+        knobas_core::write_queue::WriteState::Sent,
+        "{row:?}"
+    );
+    assert_eq!(received.lock().unwrap().len(), 1, "the edit went out");
+    let before = docs_page_inner(&pool, &registry, &handbook).await.unwrap();
+    assert_ne!(before.sections[0].text.as_deref(), Some("Six knots."));
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>("select count(*) from knobas.sync_run where source_id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let runs_before = runs().await;
+
+    let refreshed =
+        knobas_sync::refresh::of_entity(&deps, &handbook, knobas_sync::refresh::Lock::Wait)
+            .await
+            .expect("the read back answers");
+    assert_eq!(refreshed, knobas_sync::refresh::RefreshOutcome::Refreshed);
+    let version: Option<i64> = sqlx::query_scalar(
+        "select (payload->>'version')::bigint from sync.live_item where entity_id = $1",
+    )
+    .bind(&handbook)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(version, Some(4), "the walk wrote the edited page");
+    let after = docs_page_inner(&pool, &registry, &handbook).await.unwrap();
+    assert_eq!(after.sections[0].text.as_deref(), Some("Six knots."));
+    assert_eq!(runs().await, runs_before, "no run read it");
 }

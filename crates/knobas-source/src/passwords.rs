@@ -204,8 +204,8 @@ pub const OTP_UNREADABLE: &str = "unreadable";
 #[serde(deny_unknown_fields)]
 #[ts(export_to = "passwords.ts")]
 pub struct OtpInfo {
-    /// Where the key was found: `keepass`, `tray_totp`, `keeotp`, `otpauth`,
-    /// or [`OTP_UNREADABLE`].
+    /// Where the key was found: the id of one of the formats the source's
+    /// [`Offers::otp_formats`] declares, or [`OTP_UNREADABLE`].
     pub format: String,
     pub digits: u8,
     pub period: u16,
@@ -423,6 +423,7 @@ pub fn payload_paths() -> Vec<KindPaths> {
             kind: FOLDER_KIND.to_owned(),
             at: PayloadPath::of(["path"]),
             names: vec![PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     vec![
@@ -488,6 +489,31 @@ pub struct Offers {
     /// The direct writes it performs.
     #[serde(default)]
     pub writes: Vec<WriteKind>,
+    /// Where it finds a one-time code's key, in the order it looks (#2670):
+    /// what Settings' table of code-key formats lists, each with how many
+    /// entries had it. Declared exactly when it offers
+    /// [`one_time_codes`](Self::one_time_codes); an entry's
+    /// [`OtpInfo::format`] is one of these ids or [`OTP_UNREADABLE`].
+    #[serde(default)]
+    pub otp_formats: Vec<OtpFormat>,
+}
+
+/// One place a password source finds a one-time code's key (#2670), as
+/// Settings' table names it: the adapter declares it, so the shell names no
+/// source's formats of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "passwords.ts")]
+pub struct OtpFormat {
+    /// What an entry's [`OtpInfo::format`] says of a key found here. Never
+    /// [`OTP_UNREADABLE`].
+    pub id: String,
+    /// Who keeps the key there: "The server's own", "KeeTrayTOTP".
+    pub keeper: String,
+    /// The field or fields it is in, as the source names them.
+    pub field: String,
+    /// How the key is written there: "The key in Base32".
+    pub form: String,
 }
 
 impl Offers {
@@ -732,7 +758,11 @@ impl std::fmt::Debug for Write {
 
 /// What a direct write answers once the source has: the entry as a sync
 /// would emit it, and a code key the write set.
-#[derive(Debug, Clone, Default)]
+///
+/// Serde, for the external adapter's `passwords-write` answer (#2669): both
+/// fields optional, `{"item": null, "otp_key": null}` or either left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Written {
     pub item: Option<SyncItem>,
     pub otp_key: Option<OtpKey>,
@@ -749,6 +779,25 @@ pub fn undeclared(source: &str, kind: WriteKind) -> crate::SourceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A written answer crosses as JSON with both fields optional; the key
+    /// keeps its secret, which only `expose` reads (#2669).
+    #[test]
+    fn a_written_answer_crosses_as_json_with_both_fields_optional() {
+        let empty: Written = serde_json::from_str("{}").unwrap();
+        assert!(empty.item.is_none() && empty.otp_key.is_none());
+        let keyed: Written = serde_json::from_value(serde_json::json!({
+            "otp_key": {"secret": "JBSWY3DPEHPK3PXP", "digits": 6, "period": 30,
+                        "algorithm": "SHA1"}
+        }))
+        .unwrap();
+        let key = keyed.otp_key.as_ref().unwrap();
+        assert_eq!(key.secret.expose(), "JBSWY3DPEHPK3PXP");
+        assert!(!format!("{keyed:?}").contains("JBSWY3DP"));
+        let wire = serde_json::to_value(&keyed).unwrap();
+        assert_eq!(wire["item"], serde_json::Value::Null);
+        assert_eq!(wire["otp_key"]["digits"], 6);
+    }
 
     /// Edit sends a cleared field as `null` ("Notes emptied"); a field it
     /// leaves out is unchanged. `null` read as "unchanged" made a cleared

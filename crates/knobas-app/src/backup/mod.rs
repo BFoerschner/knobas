@@ -566,10 +566,13 @@ async fn settle_restored_sources(state: &BackupState) {
 /// every question must not also leave the restored sources resuming from
 /// somebody else's position.
 async fn restart_restored_sources(state: &BackupState) -> Result<(), ExportError> {
-    let restarted = sqlx::query("update knobas.source_config set cursor = null")
-        .execute(&state.pool)
-        .await?
-        .rows_affected();
+    // A held run (#2702) was about the mirror the archive does not carry
+    // either: its hold, and any accept of it, go with the position.
+    let restarted =
+        sqlx::query("update knobas.source_config set cursor = null, tombstone_hold = null")
+            .execute(&state.pool)
+            .await?
+            .rows_affected();
     if restarted > 0 {
         tracing::info!(
             sources = restarted,

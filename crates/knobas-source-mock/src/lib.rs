@@ -81,8 +81,9 @@ const FIXTURE_JSON: &str = include_str!("../../../fixtures/tidewater/work.json")
 /// misses were, `ADProxy` and `abcMappingService`. `v8` is the everything
 /// search's fixture (2026-11-20, D16): the renamed repository
 /// `ledger-gateway`, the default branches of the repositories with files at
-/// their head, and a comment on `PAY-228` that names the old name.
-const CURSOR: &str = "tidewater-v8";
+/// their head, and a comment on `PAY-228` that names the old name. `v9` is
+/// #2683: each comment and each ticket carry the accounts they mention.
+const CURSOR: &str = "tidewater-v9";
 
 /// Where the fictional company's systems live. Nothing is served from here --
 /// it exists so *Open in browser* has a shape to render and a stream building
@@ -633,7 +634,10 @@ fn tombstoned_item(source_id: &str) -> SyncItem {
             // `labels` is on every ticket (see [`ticket_payload`]), a withdrawn
             // one included: a record without the key would read as the path
             // naming a key the records do not have.
-            &serde_json::json!({ "key": TOMBSTONED_KEY, "status": "Deleted", "labels": [] }),
+            // So are its `mentions` (#2683), none.
+            &serde_json::json!({
+                "key": TOMBSTONED_KEY, "status": "Deleted", "labels": [], "mentions": [],
+            }),
             // An item withdrawn upstream has no page left to open.
             None,
         )
@@ -701,7 +705,44 @@ fn ticket_payload(t: &Ticket) -> serde_json::Value {
             entry["seconds"] = serde_json::Value::from(u64::from(worklog.minutes) * 60);
         }
     }
+    // Who each comment and the ticket mention (#2683), as a real adapter
+    // writes them beside the text: the dataset's spelling is `@name`.
+    if let Some(entries) = payload["comments"].as_array_mut() {
+        for entry in entries.iter_mut().filter(|e| e.is_object()) {
+            entry["mentions"] =
+                serde_json::json!(mentions_in(entry["text"].as_str().unwrap_or("")));
+        }
+    }
+    payload["mentions"] = serde_json::json!(mentions_in(&format!(
+        "{}\n{}",
+        t.summary,
+        t.description.as_deref().unwrap_or_default()
+    )));
     payload
+}
+
+/// The accounts a dataset text mentions (#2683): each `@name` whose `@`
+/// starts a word, the name's letters, digits, `_`, `-` and `.`, a closing
+/// `.` left out; once each, in order. The mock's own spelling, as each real
+/// adapter has its own: knobas reads only the lists this fills.
+fn mentions_in(text: &str) -> Vec<String> {
+    let name_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let mut names: Vec<String> = Vec::new();
+    let mut previous: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        let starts_word = previous.is_none_or(|p| !name_char(p));
+        previous = Some(c);
+        if c != '@' || !starts_word {
+            continue;
+        }
+        let rest = &text[i + 1..];
+        let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+        let name = rest[..end].trim_end_matches(['.', '-']);
+        if !name.is_empty() && !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
 }
 
 /// A build's payload: the record, as the Builds frame's *run* (#1240). The
@@ -823,6 +864,13 @@ fn page_payload(p: &Page) -> serde_json::Value {
     {
         payload["parent"] = serde_json::json!({ "id": parent.id, "title": parent.title });
     }
+    // Who the page and its comments mention (#2683), as Confluence writes
+    // them: a page declares no thread, so its comments' mentions are its own.
+    let text = std::iter::once(p.body.as_deref().unwrap_or_default())
+        .chain(p.comments.iter().map(|c| c.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    payload["mentions"] = serde_json::json!(mentions_in(&text));
     payload
 }
 
@@ -1141,6 +1189,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             kind: "repo".to_owned(),
             at: PayloadPath::of(["repository"]),
             names: vec![PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     vec![
@@ -1161,6 +1210,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: "ticket".to_owned(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["key"])],
+                key: vec![PayloadPath::of(["key"])],
             }],
             project_key: vec![PayloadPath::of(["fields", "project", "key"])],
             project_name: vec![PayloadPath::of(["fields", "project", "name"])],
@@ -1173,6 +1223,24 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             // assignee is.
             reporter: vec![PayloadPath::of(["reporter"])],
             created: vec![PayloadPath::of(["created"])],
+            // The thread (#2682), as the dataset writes each comment: who,
+            // when, and the text, and the accounts `ticket_payload` reads
+            // out of it (#2683), as the ticket's own beside the record.
+            comments: vec![knobas_source::CommentPath {
+                at: PayloadPath::of(["comments"]),
+                author: vec![PayloadPath::of(["who"])],
+                author_name: Vec::new(),
+                created: vec![PayloadPath::of(["when"])],
+                body: vec![PayloadPath::of(["text"])],
+                mentions: vec![ListPath {
+                    at: PayloadPath::of(["mentions"]),
+                    entry: PayloadPath::default(),
+                }],
+            }],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["mentions"]),
+                entry: PayloadPath::default(),
+            }],
             time_spent: vec![PayloadPath::of(["time_spent_seconds"])],
             worklog: vec![knobas_source::WorklogPath {
                 at: PayloadPath::of(["worklogs"]),
@@ -1260,6 +1328,13 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: "page".to_owned(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["title"])],
+                key: Vec::new(),
+            }],
+            // The accounts its body and comments mention (#2683), as
+            // `page_payload` writes them.
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["mentions"]),
+                entry: PayloadPath::default(),
             }],
             ..KindPaths::default()
         },
@@ -1338,10 +1413,17 @@ impl Source for MockSource {
             // and a clone is built from each repository's own page, as before.
             clone_from: vec![knobas_source::clone_urls::CloneFrom::BaseUrl],
             url_forms: Vec::new(),
+            mirror_listings: Vec::new(),
             web_sign_in: None,
             web_links: None,
+            tree_shape: None,
+            tree_sections: None,
+            held_shape: None,
+            credential_spelling: None,
+            undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: if self.files_tickets {
                 vec!["comment".to_owned(), "create_ticket".to_owned()]

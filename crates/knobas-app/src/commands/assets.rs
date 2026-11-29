@@ -1293,6 +1293,7 @@ mod tests {
                 checked_at: None,
                 detail: None,
                 secret_expires_at: None,
+                hold: None,
             },
             backoff_until: None,
         }

@@ -6,7 +6,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 
 - [ ] Read [concepts.md](concepts.md) and pick the role you fill, or a custom role `<kind>:<name>` if none fits.
 - [ ] Stand up a real instance of the product with test data ([testing.md](testing.md#a-test-instance)), and record real responses for each endpoint you will read. Check what a bad credential really gets: a `401`, or a guest's `200`.
-- [ ] Find how the product reports changes since a point, and **deletions**. If it reports none, decide how the cursor finds them ([sync.md](sync.md#deletions)).
+- [ ] Find how the product reports changes since a point, and **deletions**. If it reports none, decide how the cursor finds them ([sync.md](sync.md#deletions-on-an-incremental-run)).
 
 ## The descriptor
 
@@ -24,10 +24,12 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] `sink.item(item)?`, never ignored.
 - [ ] An idle run returns the cursor it was given, byte for byte. Changes out of scope do not move it. The position comes from the same clock the next run filters on.
 - [ ] Deletions reach the mirror from incremental runs: knobas sweeps only after a source's first run.
+- [ ] Every listing you diff for deletions is checked, on that answer, to have been served as the configured login; a listing served as anyone else fails the run as `Unauthorized` and tombstones nothing. A kept who-am-I is never the check ([sync.md](sync.md#deletions-on-an-incremental-run); the XWiki adapter's v0.2.1 `XWiki-User` check).
 - [ ] The cursor has a version; a cursor of another version is a walk from the top.
 - [ ] Faults: 401/403 is `Unauthorized`, no answer is `Unreachable`, the rest `Protocol` with a message that says what to do. The same in `test_connection` and `sync`.
 - [ ] `refresh`, if offered, builds its item with the same code as `sync`.
-- [ ] A full sync fits the deadline at five requests a second ([http.md](http.md#pacing-and-time)); ask for a longer one in `limits` if it does not.
+- [ ] If the server takes more (or less) than five requests a second, `config_schema` declares `rate_per_sec` and `rate_burst` with that default ([http.md](http.md#pacing-and-time)).
+- [ ] The component's own work in one call fits the deadline, which counts running time, not requests or the sink ([http.md](http.md#pacing-and-time)); ask for a longer one in `limits` if it does not.
 
 ## Writes
 
@@ -47,7 +49,20 @@ For a person before a tag, and for an agent building an adapter end to end: work
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest.
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to thirteen rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+  - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
+  - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
+  - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
+  - [ ] **code pages**: each of `code_pages` starts with `/` and carries only its page's placeholders;
+  - [ ] **credential spelling**: a `credential_spelling` is one the host can attach, for `Pat` or `ApiToken` ([reference/descriptor.md](reference/descriptor.md#credential_spelling));
+  - [ ] **undeclared reasons**: each of `undeclared_reasons` names an op knobas knows that `write_ops` leaves out, with a reason that is not blank;
+  - [ ] **mirror listings**: each of `mirror_listings` names declared kinds and no blank section, no kind declares a section twice, and no section holds two kinds ([reference/descriptor.md](reference/descriptor.md#mirror_listings));
+  - [ ] **tree shape**: a `tree_shape` names declared kinds, each path at least one key and none blank, and `open` is not blank ([reference/descriptor.md](reference/descriptor.md#tree_shape));
+  - [ ] **tree sections**: `tree_sections` names at least one declared kind, each once, with `dir` and `file` not blank and not the same ([reference/descriptor.md](reference/descriptor.md#tree_sections));
+  - [ ] **editor name**: an `editor_name` path is declared on the `page` kind alone, and none is the empty path;
+  - [ ] **search aliases**: each of `search_aliases` is a lowercase letter then lowercase letters, digits and `-`, at most 32 characters, listed once;
+  - [ ] **held shape**: a `held_shape` names a declared kind, `section` and `open` are not blank, and each path names at least one key and no blank one ([reference/descriptor.md](reference/descriptor.md#held_shape));
+  - [ ] **config projects**: a kind's `config_projects` names a `config_schema` property typed as an array, and only a saved-view kind declares one ([reference/descriptor.md](reference/descriptor.md)).
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
 - [ ] Installed once into a real knobas from the local manifest, a source added, *Test connection* run, a sync looked at.
@@ -74,6 +89,21 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor is not well formed: …` | the descriptor's JSON; it must answer without config or network |
 | `the descriptor names adapter_kind … and the manifest …` | `adapter_kind` or `adapter_version` disagree |
 | `the manifest's host template {key} names no key the descriptor's config_schema declares (nor base_url)` | declare the key, or use `{base_url}` |
-| `the manifest's limits are refused: …` | over 3600 s or 1024 MiB, or zero |
+| `the manifest's limits are refused: …` | over 3600 s, 1024 MiB or 65536 KiB kept, or zero |
 | `the adapter's role claims are refused: …` | the kind, path or read the message names ([reference/descriptor.md](reference/descriptor.md#why-a-claim-is-refused)) |
 | `the adapter claims the wiki role, and its component exports no docs projection …` | build against 1.5.0 or later and implement `project` |
+| `the adapter's descriptor breaks the write ops rule (write_ops): …` | an op knobas does not know, or `Capability::Write` and `write_ops` disagree |
+| `the adapter's descriptor breaks the source actions rule (source_actions): …` | `source_actions` without `source_action` in `write_ops`, or the other way round, or a blank or repeated id |
+| `the adapter's descriptor breaks the URL forms rule (url_forms): …` | the form the message quotes ([reference/descriptor.md](reference/descriptor.md)) |
+| `the adapter's descriptor breaks the code pages rule (code_pages): …` | the page the message names |
+| `the adapter's descriptor breaks the credential spelling rule (credential_spelling): …` | the rule the message names ([reference/descriptor.md](reference/descriptor.md#credential_spelling)) |
+| `the adapter's descriptor breaks the undeclared reasons rule (undeclared_reasons): …` | an op knobas does not know, one `write_ops` declares, or a blank reason |
+| `the adapter's descriptor breaks the editor name rule (payload_paths): …` | declare `editor_name` on the `page` kind only, at a path that is not empty |
+| `the adapter's descriptor breaks the search aliases rule (search_aliases): …` | the alias the message quotes: its spelling, or a second listing of it |
+| `the adapter's descriptor breaks the mirror listings rule (mirror_listings): …` | a kind the descriptor does not declare, a blank section, a section declared twice for a kind, or a section holding two kinds |
+| `the adapter's descriptor breaks the tree shape rule (tree_shape): …` | a kind the descriptor does not declare, an empty path or a blank key, or a blank `open` |
+| `the adapter's descriptor breaks the tree sections rule (tree_sections): …` | no kind, a kind not declared or named twice, or `dir` and `file` blank or the same |
+| `the adapter's descriptor breaks the held shape rule (held_shape): …` | a kind the descriptor does not declare, a blank `section` or `open`, or an empty path or a blank key |
+| `the adapter's descriptor breaks the config projects rule (payload_paths): …` | name a `config_schema` property typed `array`, and declare `config_projects` on the saved-view kind only |
+
+A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.

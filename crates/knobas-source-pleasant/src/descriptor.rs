@@ -36,10 +36,17 @@ pub fn descriptor_template() -> SourceDescriptor {
         url_forms: Vec::new(),
         code_pages: None,
         web_links: Some(web_links()),
+        tree_shape: None,
+        tree_sections: None,
+        held_shape: None,
+        mirror_listings: Vec::new(),
+        credential_spelling: None,
+        undeclared_reasons: Default::default(),
         web_sign_in: Some(web_sign_in()),
         // Each read may be a line in the server's audit log under the
         // person's name: nothing is read in the background.
         by_hand_by_default: true,
+        search_aliases: Vec::new(),
         passwords: Some(Offers {
             one_time_codes: true,
             expiry: true,
@@ -57,6 +64,7 @@ pub fn descriptor_template() -> SourceDescriptor {
                 WriteKind::EditEntry,
                 WriteKind::SetPassword,
             ],
+            otp_formats: crate::otp::formats(),
         }),
     }
 }

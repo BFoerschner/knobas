@@ -44,9 +44,12 @@ pub fn ago(then: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Ut
 
 /// What a view's answer stands at, as
 /// [`Source::view_standing`](crate::Source::view_standing) says before the
-/// read (ADR-0032, #2239). Never on the wire: it is the app's to act on, and
-/// the shell draws a kept answer as it draws a fresh one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// read (ADR-0032, #2239), or as an external adapter says with the answer
+/// ([`WithStanding`], ADR-0065). Never on the IPC wire: it is the app's to
+/// act on, and the shell draws a kept answer as it draws a fresh one. It
+/// crosses the WASM boundary as JSON, `"live"`, `"fixed"` or `"moving"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Standing {
     /// Read live every time, and kept nowhere: the default.
     Live,
@@ -59,6 +62,45 @@ pub enum Standing {
     /// holds it and reads it again behind the answer; the next ask gets the
     /// fresh one (#2242). A re-read that fails leaves the kept answer.
     Moving,
+}
+
+/// An answer, and what it stands at where the source says so with it
+/// (ADR-0065 *How a pure answer crosses*): how an external adapter, which
+/// cannot be asked anything before a read, says whether knobas may keep the
+/// answer. The app's kept-read layer keeps the standing beside the answer, so
+/// the next ask is answered from memory where it says so, and no call runs
+/// before a read.
+///
+/// `standing` is `None` where the source says nothing with the answer: then
+/// the standing method asked before the read decides, which is how every
+/// built-in adapter says it ([`Source::refusal_standing`](crate::Source::refusal_standing)).
+/// On the WASM boundary it is JSON, `{"answer": ..., "standing": "moving"}`,
+/// with `standing` left out for none.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WithStanding<T> {
+    pub answer: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+}
+
+impl<T> WithStanding<T> {
+    /// `answer`, saying nothing of its standing.
+    #[must_use]
+    pub fn unsaid(answer: T) -> Self {
+        Self {
+            answer,
+            standing: None,
+        }
+    }
+
+    /// `answer`, standing at `standing`.
+    #[must_use]
+    pub fn at(answer: T, standing: Standing) -> Self {
+        Self {
+            answer,
+            standing: Some(standing),
+        }
+    }
 }
 
 /// What [`Source::view`](crate::Source::view) answers for one entity: its
@@ -198,6 +240,64 @@ pub struct TreeSections {
     pub dir: String,
     /// What a file's path follows in its section id (Gitea: `file:`).
     pub file: String,
+}
+
+/// [`TreeSections`] as a descriptor declares them, with the kinds whose view
+/// draws the tree: the descriptor's `tree_sections` (#2676, spec #2638),
+/// how an external adapter, which has no row in the app's adapter table,
+/// says how a deep link finds a file's section by its path. JSON:
+/// `{"kinds": ["repo", "branch"], "dir": "files:", "file": "file:"}`.
+/// [`check_tree_sections`] holds it to its rules (contract battery clause
+/// 22).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeclaredTreeSections {
+    pub kinds: Vec<String>,
+    #[serde(flatten)]
+    pub sections: TreeSections,
+}
+
+impl DeclaredTreeSections {
+    /// The sections of `kind`'s tree, where its view draws one.
+    #[must_use]
+    pub fn of(&self, kind: &str) -> Option<TreeSections> {
+        self.kinds
+            .iter()
+            .any(|k| k == kind)
+            .then(|| self.sections.clone())
+    }
+}
+
+/// Hold declared tree sections to their rules: at least one kind, each one
+/// of `kinds` (the descriptor's `entity_kinds`) and named once; `dir` and
+/// `file` not blank and not the same, so a folder's id is never a file's.
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> Result<(), String> {
+    if declared.kinds.is_empty() {
+        return Err("kinds names no kind".to_owned());
+    }
+    for (at, kind) in declared.kinds.iter().enumerate() {
+        if !kinds.contains(&kind.as_str()) {
+            return Err(format!(
+                "kind {kind:?} is not one of the descriptor's entity_kinds"
+            ));
+        }
+        if declared.kinds[..at].contains(kind) {
+            return Err(format!("kind {kind:?} is named twice"));
+        }
+    }
+    let TreeSections { dir, file } = &declared.sections;
+    if dir.trim().is_empty() || file.trim().is_empty() {
+        return Err("dir and file must not be blank".to_owned());
+    }
+    if dir == file {
+        return Err(format!(
+            "dir and file are both {dir:?}, so a folder's id would be a file's"
+        ));
+    }
+    Ok(())
 }
 
 /// One typed piece of a section. The vocabulary the shell draws, and nothing
@@ -401,8 +501,9 @@ pub enum FileBytes {
     Read(Vec<u8>),
     /// The file is longer than the cap asked for, and none of it was kept.
     /// This is its size in bytes, or, from a read that stops past the cap
-    /// ([`Source::artifact_bytes`](crate::Source::artifact_bytes)), how much it
-    /// read: only a lower bound.
+    /// ([`Source::artifact_bytes`](crate::Source::artifact_bytes), an
+    /// external adapter's byte read that the host's cap stopped, #2672), how
+    /// much it read: only a lower bound.
     TooLarge { size: u64 },
 }
 
@@ -804,6 +905,37 @@ pub struct Setting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_tree_sections_name_declared_kinds_and_two_spellings() {
+        let declared = |kinds: &[&str], dir: &str, file: &str| DeclaredTreeSections {
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            sections: TreeSections {
+                dir: dir.to_owned(),
+                file: file.to_owned(),
+            },
+        };
+        let kinds = ["repo", "branch", "pr"];
+        let good = declared(&["repo", "branch"], "files:", "file:");
+        assert_eq!(check_tree_sections(&good, &kinds), Ok(()));
+        assert_eq!(good.of("branch").map(|s| s.file), Some("file:".to_owned()));
+        assert_eq!(good.of("pr"), None);
+        let json: DeclaredTreeSections = serde_json::from_value(serde_json::json!({
+            "kinds": ["repo"], "dir": "files:", "file": "file:"
+        }))
+        .unwrap();
+        assert_eq!(json.sections.dir, "files:");
+        for (bad, says) in [
+            (declared(&[], "files:", "file:"), "no kind"),
+            (declared(&["commit"], "files:", "file:"), "\"commit\""),
+            (declared(&["repo", "repo"], "files:", "file:"), "twice"),
+            (declared(&["repo"], " ", "file:"), "blank"),
+            (declared(&["repo"], "x:", "x:"), "both"),
+        ] {
+            let error = check_tree_sections(&bad, &kinds).unwrap_err();
+            assert!(error.contains(says), "{error}");
+        }
+    }
 
     /// One probe per field kind, and an action with every flag set. The match
     /// on [`FieldKind`] has no wildcard arm, so a new kind stops this module
@@ -1577,6 +1709,37 @@ mod tests {
             })
             .unwrap(),
             serde_json::json!({ "sections": [], "actions": [merge] })
+        );
+    }
+
+    /// A refused-writes answer as an external adapter writes it (#2652,
+    /// the author guide's `refusals` example): the standing spelled in
+    /// lower case, and one left out is none.
+    #[test]
+    fn an_answer_s_standing_crosses_as_its_lower_case_word_or_not_at_all() {
+        let said: WithStanding<Vec<crate::grants::RefusedWrite>> = serde_json::from_str(
+            r#"{"answer": [{"entity": "wiki:page-rules", "op": "update_page", "reason": "Only the harbour master may edit Berthing rules."}], "standing": "moving"}"#,
+        )
+        .unwrap();
+        assert_eq!(said.standing, Some(Standing::Moving));
+        assert_eq!(
+            said.answer[0].reason,
+            "Only the harbour master may edit Berthing rules."
+        );
+        let unsaid: WithStanding<Vec<crate::grants::RefusedWrite>> =
+            serde_json::from_str(r#"{"answer": []}"#).unwrap();
+        assert_eq!(unsaid.standing, None);
+        assert_eq!(
+            serde_json::to_value(WithStanding::at(0, Standing::Fixed)).unwrap(),
+            serde_json::json!({ "answer": 0, "standing": "fixed" })
+        );
+        assert_eq!(
+            serde_json::to_value(WithStanding::unsaid(0)).unwrap(),
+            serde_json::json!({ "answer": 0 })
+        );
+        assert_eq!(
+            serde_json::to_value(Standing::Live).unwrap(),
+            serde_json::json!("live")
         );
     }
 }

@@ -89,6 +89,11 @@ impl SyncOutcome {
             SyncError::Source(knobas_source::SourceError::Unauthorized { .. }) => {
                 SyncOutcome::Unauthorized
             }
+            // A run held for tombstoning most of a kind (#2702) is most
+            // likely a credential the product now answers as a guest, and
+            // only a person can tell that from a real removal: no retry on a
+            // timer, and the row asks for the credential or the accept.
+            SyncError::Held(_) => SyncOutcome::Unauthorized,
             SyncError::Source(
                 knobas_source::SourceError::Unreachable(_)
                 | knobas_source::SourceError::Unconfirmed { .. },
@@ -252,6 +257,10 @@ pub struct RunResult {
     /// (`Sink::left_out`, #2374). Not logged: it is the source's `ok` health
     /// detail.
     pub left_out: Option<String>,
+    /// Whether the run dropped a hold the reader accepted in its own commit
+    /// (`SyncReport::spent_hold`): the scheduler tells the health, which the
+    /// state alone may not move.
+    pub spent_hold: bool,
 }
 
 /// The message a run the quit interrupted is logged with, and the one thing
@@ -293,6 +302,7 @@ impl RunResult {
             counts: RunCounts::default(),
             error: Some(CANCELLED_MESSAGE.to_owned()),
             left_out: None,
+            spent_hold: false,
         }
     }
 
@@ -305,6 +315,7 @@ impl RunResult {
             counts: RunCounts::default(),
             error: Some(format!("{STOOD_ASIDE_PREFIX}{write_id}")),
             left_out: None,
+            spent_hold: false,
         }
     }
 
@@ -910,6 +921,7 @@ mod tests {
             cursor: r#"{"v":1,"n":9}"#.to_owned(),
             left_out: None,
             otp_keys: crate::RunOtpKeys::default(),
+            spent_hold: false,
         });
         assert_eq!(counts.upserted, 21);
         assert_eq!(counts.deleted, 4);
@@ -934,6 +946,7 @@ mod tests {
             cursor: String::new(),
             left_out: None,
             otp_keys: crate::RunOtpKeys::default(),
+            spent_hold: false,
         });
         assert_eq!(counts.upserted, i64::MAX);
         assert!(counts.touched() >= 0, "a count never reads as negative");
@@ -974,6 +987,7 @@ mod tests {
                 },
                 error: Some("401".to_owned()),
                 left_out: None,
+                spent_hold: false,
             },
         )
         .await

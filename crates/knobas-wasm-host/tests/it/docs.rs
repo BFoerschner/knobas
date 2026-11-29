@@ -380,6 +380,7 @@ fn a_projection_that_traps_spins_or_hogs_is_no_content_and_the_adapter_goes_on()
     let adapter = load_fixture().with_limits(Limits {
         deadline: Duration::from_secs(1),
         memory_mib: 32,
+        ..Limits::default()
     });
     for key in ["trap", "spin", "hog"] {
         let mut asks = payload("<p>words</p>");
@@ -442,7 +443,7 @@ fn install(artifact: Vec<u8>) -> Result<manifest::Checked, manifest::Refusal> {
         &json!({
             "adapter_kind": "wasm-fixture",
             "adapter_version": "0.1.0",
-            "interface_version": "1.7.0",
+            "interface_version": "1.8.0",
             "artifact": { "file": "fixture.wasm", "sha256": manifest::sha256(&artifact) },
             "hosts": ["{base_url}"],
         })
@@ -460,7 +461,7 @@ fn a_wiki_claim_from_a_component_without_the_projection_is_refused_at_install() 
     let installed = install(fixture).expect("the fixture installs");
     assert!(installed.adapter.projects());
 
-    let unexported = patched_fixture("knobas:adapter/docs@1.7.0", "knobas:adapter/doxs@1.7.0");
+    let unexported = patched_fixture("knobas:adapter/docs@1.8.0", "knobas:adapter/doxs@1.8.0");
     let loaded = WasmAdapter::from_bytes(&unexported).expect("it still loads");
     assert!(!loaded.projects());
     assert_eq!(loaded.project("page", &payload("<p>words</p>")), None);
@@ -470,4 +471,40 @@ fn a_wiki_claim_from_a_component_without_the_projection_is_refused_at_install() 
         "the adapter claims the wiki role, and its component exports no docs projection \
          (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages"
     );
+}
+
+/// A page's editor path and the search aliases are 1.8.0's (#2654): the
+/// fixture declares both in every build, the template and a built source
+/// carry them from a 1.8.0 build, and the host drops both from an older one,
+/// which then behaves as before.
+#[test]
+fn the_editor_path_and_the_aliases_are_read_from_1_8_and_dropped_before() {
+    use knobas_source::PayloadPath;
+    let page_editor = |d: &knobas_source::SourceDescriptor| {
+        d.payload_paths
+            .iter()
+            .find(|p| p.kind == knobas_source::docs::PAGE_KIND)
+            .map(|p| p.editor_name.clone())
+    };
+    let current = load_fixture();
+    for d in [
+        current.template(),
+        current.build(instance()).unwrap().descriptor(),
+    ] {
+        assert_eq!(page_editor(&d), Some(vec![PayloadPath::of(["editor"])]));
+        assert_eq!(d.search_aliases, ["fx", "harbour"]);
+    }
+    for (path, version) in [
+        (knobas_wasm_host::fixture_component_v1_5(), "1.5.0"),
+        (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
+    ] {
+        let older = WasmAdapter::load(&path).unwrap();
+        for d in [
+            older.template(),
+            older.build(instance()).unwrap().descriptor(),
+        ] {
+            assert_eq!(page_editor(&d), Some(Vec::new()), "{version}");
+            assert!(d.search_aliases.is_empty(), "{version}");
+        }
+    }
 }

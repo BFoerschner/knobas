@@ -45,8 +45,9 @@
 //!
 //! **Pacing** (#1631). A request for the instance waits, before it
 //! leaves, on the instance's own rate limit: `knobas-http`'s
-//! [`InstanceLimiter`] for the instance's origin, asked for at the http
-//! crate's defaults (five a second, a burst of ten). The quota is the
+//! [`InstanceLimiter`] for the instance's origin, asked for at the source's
+//! rate (#2655, [`crate::rate`]): the reader's setting, or the descriptor's
+//! default, or the http crate's (five a second, a burst of ten). The quota is the
 //! instance's, not the adapter's: every built-in client for the same origin
 //! waits on the same one, and where they ask for different quotas the
 //! stricter of those still held governs. So a naive adapter that pages as
@@ -54,19 +55,40 @@
 //! the reader's account. The request waits in the lane of the call that
 //! sent it ([`knobas_http::Lane`]): a sync's yields to a person's live read
 //! on the same origin, built-in or external. The wait is bounded by the
-//! call's deadline and nothing shorter. A `Retry-After` is the component's
-//! to read (ruling A9 of
+//! built-ins' [`knobas_http::SEND_BUDGET`], less the time it stood aside
+//! for a person's requests, and ends `connection-limit-reached` (#2656).
+//! A `Retry-After` is the component's to read (ruling A9 of
 //! #1618). A request for another declared host is not paced: it carries
 //! nothing of the reader's, and the instance's quota is not its to spend.
 //!
-//! **Bounds** (#1204). The call's deadline holds every request, since it
-//! stops the whole call. Within it, the component's `request-options` are
-//! honoured: its connect and first-byte timeouts together bound the wait
-//! for the response's head, and its between-bytes timeout each wait for the
-//! next frame of the body. An outgoing body is buffered whole before it
+//! **Bounds** (#1204, #2656). The call's deadline counts the component's
+//! own running time, not a request's ([`crate::limits`]), so each request
+//! has the built-ins' bounds: [`HttpConfig::request_timeout`] (30 s) for
+//! its response's head once it leaves, its connection within that at
+//! [`HttpConfig::connect_timeout`], and [`knobas_http::STALL_TIMEOUT`]
+//! (30 s) for each next frame of its body, as a built-in's streamed read
+//! has. The component's `request-options` shorten them: its connect and
+//! first-byte timeouts together bound the wait for the head, and its
+//! between-bytes timeout each wait for the next frame. Each such wait is
+//! one on knobas, which the deadline does not count, from the moment the
+//! component's body is written whole: writing it, after the request is
+//! handed over, is the component's own time. An outgoing body is buffered whole before it
 //! leaves, so it is refused (`HTTP-request-body-size`) past the adapter's
 //! memory cap. A response body streams through to the component and is
 //! never buffered here.
+//!
+//! **The built-ins' connection handling** (#2657). A request that knobas'
+//! own quota stopped before it left marks the
+//! [`watch_local_quota`](knobas_http::watch_local_quota) of the call that
+//! sent it ([`knobas_http::QuotaMark`]), so the write queue holds such a
+//! write for another try rather than reading it as refused. A `GET` or
+//! `HEAD` the server closed its connection on before answering is sent once
+//! more ([`knobas_http::retry::closed_before_answering`]); a write is not,
+//! nor any request of a secret read ([`Hooks::send_once`], #2668).
+//! A write's pooled connection goes after [`knobas_http::WRITE_POOL_IDLE`]
+//! idle. Every request carries knobas' `User-Agent`
+//! ([`knobas_http::user_agent`]) with the adapter's kind and version, in
+//! place of any the component set.
 //!
 //! **The transport** is the workspace's reqwest, rustls with the platform
 //! verifier and the system proxy, as the built-in adapters' is. It follows
@@ -84,6 +106,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use knobas_http::{HttpConfig, InstanceLimiter};
+use knobas_source::credential::Spelling;
 use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, SourceError};
 use wasmtime_wasi_http::{Error as HttpError, RequestOptions, WasiBody, WasiHttpHooks};
@@ -102,8 +125,20 @@ pub struct Policy {
     /// The instance origin's share of the rate limit, held for as long as
     /// the source is: what a request for the instance waits on.
     limiter: Option<InstanceLimiter>,
-    credential: Option<http::HeaderValue>,
+    /// What the host puts on a request for the instance, as the
+    /// descriptor's spelling says (#2662).
+    credential: Option<Attach>,
+    /// The source's credential as the reader set it, for the `credential`
+    /// import (#2663, #2664): what it tells, and with the permission, hands.
+    held: Held,
+    /// The adapter holds the `credential` permission (#2664): a request on
+    /// which the component set its own `Authorization` keeps it, and the
+    /// host attaches nothing to it.
+    signs_itself: bool,
     needles: Needles,
+    /// knobas' `User-Agent` with the adapter's kind and version, stamped on
+    /// every request (#2657).
+    agent: Option<http::HeaderValue>,
 }
 
 impl std::fmt::Debug for Policy {
@@ -117,7 +152,29 @@ impl std::fmt::Debug for Policy {
                 "credential",
                 &self.credential.as_ref().map(|_| "<redacted>"),
             )
+            .field("signs_itself", &self.signs_itself)
             .finish_non_exhaustive()
+    }
+}
+
+/// `address` with any account it names dropped (`https://user:pw@host/x`
+/// is `https://host/x`): the account came from the component, and may be
+/// the source's own secret (the final review of #2638, finding 4). Done on
+/// the text, so a scheme-less `//user@host/x` and its backslash spellings
+/// lose theirs too.
+fn without_account(address: &str) -> String {
+    let start = address.find("://").map(|at| at + 3).or_else(|| {
+        let lead = address.len() - address.trim_start_matches(['/', '\\']).len();
+        (lead >= 2).then_some(lead)
+    });
+    let Some(start) = start else {
+        return address.to_owned();
+    };
+    let rest = &address[start..];
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{}{}", &address[..start], &rest[at + 1..]),
+        None => address.to_owned(),
     }
 }
 
@@ -132,62 +189,157 @@ impl Policy {
             instance: None,
             limiter: None,
             credential: None,
+            held: Held::default(),
+            signs_itself: false,
             needles: Needles::default(),
+            agent: None,
         }
     }
 
     /// One source's policy: `patterns` resolved over its address and
-    /// config (only the keys `config_schema` declares), and its credential.
+    /// config (only the keys the `template`'s `config_schema` declares), its
+    /// credential spelled as `spelling` says (#2662; `None` is `Bearer`),
+    /// and the `User-Agent` naming the template's kind and version.
+    /// `signs_itself` when the adapter holds the `credential` permission
+    /// (#2664).
     ///
     /// # Errors
     ///
     /// [`SourceError::Protocol`] for an auth method the host cannot attach
-    /// (`OAuth`), `UserPassword` without a `username` in the config, or a
-    /// secret that cannot be a header.
+    /// (`OAuth`), `UserPassword` without a `username` in the config, a
+    /// spelling that breaks its rules, or a secret that cannot be a header.
     pub fn for_source(
         instance: &SourceInstance,
         patterns: &[HostPattern],
-        config_schema: &serde_json::Value,
+        template: &knobas_source::SourceDescriptor,
+        spelling: Option<&Spelling>,
+        signs_itself: bool,
     ) -> Result<Self, SourceError> {
         let allowlist = Allowlist::resolve(
             patterns,
             &instance.base_url,
             &instance.config,
-            &declared_keys(config_schema),
+            &declared_keys(&template.config_schema),
         );
-        let (credential, spellings) = credential(instance)?;
-        let defaults = HttpConfig::default();
+        let (credential, mut spellings) = credential(instance, spelling)?;
+        if signs_itself && let Some(account) = &instance.account {
+            // The component is handed the account too, and may send it:
+            // as it is, or as the Basic pair a sign-in by Basic carries.
+            spellings.extend(spelled(&account.password));
+            spellings.push(
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("{}:{}", account.username, account.password)),
+            );
+        }
+        // The reader's setting, the descriptor's default, or the http
+        // crate's (#2655).
+        let (per_second, burst) = crate::rate::of(&template.config_schema, &instance.config);
         Ok(Self {
             source_id: instance.id.clone(),
             allowlist,
             instance: Target::origin_of(&instance.base_url),
             // `None` exactly when `instance` is: an address that is not an
             // http(s) URL is no request's destination.
-            limiter: InstanceLimiter::for_url(
-                &instance.base_url,
-                defaults.requests_per_second,
-                defaults.burst,
-            )
-            .ok(),
+            limiter: InstanceLimiter::for_url(&instance.base_url, per_second, burst).ok(),
             credential,
+            held: Held {
+                method: instance.auth,
+                secret: instance.secret.clone(),
+                account: instance.account.clone(),
+            },
+            signs_itself,
             needles: Needles::new(spellings),
+            agent: http::HeaderValue::from_str(&knobas_http::user_agent(
+                &template.adapter_kind,
+                &template.adapter_version,
+            ))
+            .ok(),
         })
     }
 }
 
-/// The `Authorization` value for `instance`, and every spelling of the
-/// secret it carries. `None` without a method or a secret: such a source
-/// sends no credential, and the server's 401 says so.
+/// Where the credential goes on a request for the instance (#2662).
+enum Attach {
+    /// A header: `Authorization` with its scheme word, or the server's own.
+    Header(http::HeaderName, http::HeaderValue),
+    /// A query parameter: its name, and the secret form-encoded.
+    Query { name: String, value: String },
+}
+
+/// The source's credential as the reader set it: what the `credential`
+/// import tells (#2663) and, with the permission, hands (#2664).
+#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) method: Option<AuthMethod>,
+    pub(crate) secret: Option<String>,
+    pub(crate) account: Option<knobas_source::instance::Account>,
+}
+
+impl Policy {
+    /// The credential the reader set for the source.
+    pub(crate) fn held(&self) -> &Held {
+        &self.held
+    }
+
+    /// Every spelling of the source's secret the host takes out.
+    pub(crate) fn needles(&self) -> &Needles {
+        &self.needles
+    }
+}
+
+/// The spellings of `secret` an echo is likeliest to use: as it is,
+/// form-encoded (both cases of its escapes) and JSON-escaped.
+fn spelled(secret: &str) -> Vec<String> {
+    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    let json = serde_json::to_string(secret).expect("a string serializes");
+    vec![
+        secret.to_owned(),
+        encoded.to_ascii_lowercase(),
+        encoded,
+        json[1..json.len() - 1].to_owned(),
+    ]
+}
+
+/// What the host attaches for `instance`, spelled as `spelling` says, and
+/// every spelling of the secret it carries. `None` without a method or a
+/// secret: such a source sends no credential, and the server's 401 says so.
 fn credential(
     instance: &SourceInstance,
-) -> Result<(Option<http::HeaderValue>, Vec<String>), SourceError> {
+    spelling: Option<&Spelling>,
+) -> Result<(Option<Attach>, Vec<String>), SourceError> {
+    if let Some(spelling) = spelling {
+        knobas_source::credential::check(spelling).map_err(|why| {
+            SourceError::protocol(format!("the descriptor's credential_spelling: {why}"))
+        })?;
+    }
     let (Some(method), Some(secret)) = (instance.auth, instance.secret.as_deref()) else {
         return Ok((None, Vec::new()));
     };
-    let (value, mut spellings) = match method {
-        AuthMethod::Pat | AuthMethod::ApiToken => {
-            (format!("Bearer {secret}"), vec![secret.to_owned()])
-        }
+    let basic = |username: &str| {
+        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{secret}"))
+    };
+    let mut spellings = spelled(secret);
+    let attach = match method {
+        AuthMethod::Pat | AuthMethod::ApiToken => match spelling {
+            None => authorization(&format!("Bearer {secret}"))?,
+            Some(Spelling::Scheme(word)) => authorization(&format!("{word} {secret}"))?,
+            Some(Spelling::Basic(username)) => {
+                let pair = basic(username);
+                let attach = authorization(&format!("Basic {pair}"))?;
+                spellings.push(pair);
+                attach
+            }
+            Some(Spelling::Header(name)) => Attach::Header(
+                http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+                    SourceError::protocol(format!("{name:?} cannot be a header name"))
+                })?,
+                sensitive(secret)?,
+            ),
+            Some(Spelling::Query(name)) => Attach::Query {
+                name: name.clone(),
+                value: url::form_urlencoded::byte_serialize(secret.as_bytes()).collect(),
+            },
+        },
         AuthMethod::UserPassword => {
             let username = instance
                 .config
@@ -200,9 +352,10 @@ fn credential(
                          configuration",
                     )
                 })?;
-            let pair =
-                base64::engine::general_purpose::STANDARD.encode(format!("{username}:{secret}"));
-            (format!("Basic {pair}"), vec![secret.to_owned(), pair])
+            let pair = basic(username);
+            let attach = authorization(&format!("Basic {pair}"))?;
+            spellings.push(pair);
+            attach
         }
         AuthMethod::OAuth => {
             return Err(SourceError::protocol(
@@ -210,29 +363,120 @@ fn credential(
             ));
         }
     };
-    // The spellings an echo is likeliest to use: form-encoded (both cases of
-    // its escapes) and JSON-escaped.
-    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
-    spellings.push(encoded.to_ascii_lowercase());
-    spellings.push(encoded);
-    let json = serde_json::to_string(secret).expect("a string serializes");
-    spellings.push(json[1..json.len() - 1].to_owned());
-    let mut header = http::HeaderValue::from_str(&value)
+    Ok((Some(attach), spellings))
+}
+
+/// `value` as a header value no log line prints.
+fn sensitive(value: &str) -> Result<http::HeaderValue, SourceError> {
+    let mut header = http::HeaderValue::from_str(value)
         .map_err(|_| SourceError::protocol("the secret cannot be sent in a header"))?;
     header.set_sensitive(true);
-    Ok((Some(header), spellings))
+    Ok(header)
+}
+
+fn authorization(value: &str) -> Result<Attach, SourceError> {
+    Ok(Attach::Header(
+        http::header::AUTHORIZATION,
+        sensitive(value)?,
+    ))
 }
 
 /// The `wasi:http` hooks of one call's store.
 pub struct Hooks {
     policy: Arc<Policy>,
     limits: Limits,
+    /// The requests the call sends, where they are counted and capped: a
+    /// tree read's (#2675).
+    counted: Option<Arc<Counted>>,
+    /// No request of the call is sent a second time, not even a read the
+    /// server hung up on: the call reads a protected value, and on a
+    /// password manager every read is a line in its audit log (#2668,
+    /// ADR-0056).
+    once: bool,
 }
 
 impl Hooks {
     pub fn new(policy: Arc<Policy>, limits: Limits) -> Self {
-        Self { policy, limits }
+        Self {
+            policy,
+            limits,
+            counted: None,
+            once: false,
+        }
     }
+
+    /// Count the call's requests in `counted`, and refuse those past its
+    /// cap.
+    pub(crate) fn count(&mut self, counted: Arc<Counted>) {
+        self.counted = Some(counted);
+    }
+
+    /// Send each of the call's requests at most once.
+    pub fn send_once(&mut self) {
+        self.once = true;
+    }
+
+    /// The policy of the call's source.
+    pub(crate) fn policy(&self) -> &Policy {
+        &self.policy
+    }
+}
+
+/// The requests one call has sent, and the most it may (#2675): a request
+/// past the cap is refused with `connection-limit-reached` before it
+/// leaves, so an external adapter's tree read keeps to the tree pass's
+/// request cap as a built-in's does, counted by the host rather than taken
+/// from the component's word.
+#[derive(Debug)]
+pub(crate) struct Counted {
+    asked: std::sync::atomic::AtomicU32,
+    cap: u32,
+}
+
+impl Counted {
+    pub(crate) fn new(cap: u32) -> Arc<Self> {
+        Arc::new(Self {
+            asked: std::sync::atomic::AtomicU32::new(0),
+            cap,
+        })
+    }
+
+    /// Admit one more request: `false` past the cap.
+    fn admit(&self) -> bool {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1)
+            <= self.cap
+    }
+
+    /// The requests that left.
+    pub(crate) fn sent(&self) -> u32 {
+        self.asked
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(self.cap)
+    }
+
+    /// Whether the call asked to send more than its cap.
+    pub(crate) fn past_cap(&self) -> bool {
+        self.asked.load(std::sync::atomic::Ordering::Relaxed) > self.cap
+    }
+
+    pub(crate) fn cap(&self) -> u32 {
+        self.cap
+    }
+}
+
+/// Whether an address with no scheme names a host of its own: it starts,
+/// past the leading spaces and controls a URL parser skips and with the tabs
+/// and line breaks it drops, with two slashes of either direction, which a
+/// join to the instance's address reads as a new host.
+fn names_a_host(address: &str) -> bool {
+    let mut lead = address
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .skip_while(|c| *c <= ' ');
+    lead.next().is_some_and(|c| matches!(c, '/' | '\\'))
+        && lead.next().is_some_and(|c| matches!(c, '/' | '\\'))
 }
 
 /// Where a request may go, decided before it leaves.
@@ -248,6 +492,35 @@ enum Verdict {
 }
 
 impl Policy {
+    /// Why the host will not hand the component `address`, an address a
+    /// source emitted for an attachment's bytes (#2673), or `None` where it
+    /// may: an `http(s)` address on a host the allowlist allows, or one with
+    /// no scheme, an id the component resolves against its own instance (a
+    /// password entry's attachment id). An address of any other scheme, or
+    /// with an account in it, is refused too, and so is one with no scheme
+    /// that names a host of its own (`//elsewhere.example/x`, or its
+    /// backslash spellings), which joined to the instance's address would
+    /// leave it. The component's requests stay under the allowlist whatever
+    /// this says; this keeps a foreign address from reaching the component
+    /// at all.
+    pub(crate) fn refuses_address(&self, address: &str) -> Option<String> {
+        if matches!(
+            url::Url::parse(address),
+            Err(url::ParseError::RelativeUrlWithoutBase)
+        ) && !names_a_host(address)
+        {
+            return None;
+        }
+        match Target::origin_of(address) {
+            Some(target) if self.allowlist.allows(&target) => None,
+            _ => Some(format!(
+                "the attachment address {} is not on a host the adapter's manifest \
+                 declares, so knobas does not ask for it",
+                without_account(address)
+            )),
+        }
+    }
+
     fn judge(&self, uri: &http::Uri) -> Verdict {
         let scheme = uri.scheme_str().unwrap_or_default();
         let authority = uri.authority().map_or("", http::uri::Authority::as_str);
@@ -263,15 +536,50 @@ impl Policy {
         }
     }
 
-    /// Put the credential on a request for the instance, in place of any
-    /// the component set.
-    fn attach(&self, headers: &mut http::HeaderMap) {
-        headers.remove(http::header::AUTHORIZATION);
-        headers.remove(http::header::ACCEPT_ENCODING);
-        if let Some(credential) = &self.credential {
-            headers.insert(http::header::AUTHORIZATION, credential.clone());
+    /// Put the credential on a request for the instance, where its
+    /// spelling says, in place of any the component set there and of any
+    /// `Authorization` it set (#2662). An adapter that holds the
+    /// `credential` permission and set its own `Authorization` signs the
+    /// request itself (#2664): that header stays, and nothing of the
+    /// host's is attached.
+    fn attach(&self, parts: &mut http::request::Parts) {
+        parts.headers.remove(http::header::ACCEPT_ENCODING);
+        if self.signs_itself && parts.headers.contains_key(http::header::AUTHORIZATION) {
+            return;
+        }
+        parts.headers.remove(http::header::AUTHORIZATION);
+        match &self.credential {
+            None => {}
+            Some(Attach::Header(name, value)) => {
+                parts.headers.insert(name.clone(), value.clone());
+            }
+            Some(Attach::Query { name, value }) => {
+                parts.uri = with_query(&parts.uri, name, value);
+            }
         }
     }
+}
+
+/// `uri` with `name=value` in its query, in place of any parameter of that
+/// name; the other parameters stay as the component wrote them.
+fn with_query(uri: &http::Uri, name: &str, value: &str) -> http::Uri {
+    let mut kept: Vec<&str> = uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| {
+            !pair.is_empty()
+                && url::form_urlencoded::parse(pair.as_bytes())
+                    .next()
+                    .is_none_or(|(key, _)| key != name)
+        })
+        .collect();
+    let ours = format!("{name}={value}");
+    kept.push(&ours);
+    let path_and_query = format!("{}?{}", uri.path(), kept.join("&"));
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = path_and_query.parse().ok();
+    http::Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
 }
 
 type SendResult = Result<
@@ -294,51 +602,95 @@ impl WasiHttpHooks for Hooks {
         options: Option<RequestOptions>,
         _fut: Box<dyn Future<Output = Result<(), HttpError>> + Send>,
     ) -> Box<dyn Future<Output = SendResult> + Send> {
+        if let Some(counted) = &self.counted
+            && !counted.admit()
+        {
+            tracing::warn!(
+                source = %self.policy.source_id,
+                "an external adapter's request is refused: the call has sent the {} requests \
+                 it may",
+                counted.cap()
+            );
+            return Box::new(std::future::ready(Err(HttpError::ConnectionLimitReached)));
+        }
         let policy = Arc::clone(&self.policy);
         let bounds = Bounds::new(options.as_ref(), self.limits);
         // The lane of the call that asked, taken here, where the call is
         // being polled: the future handed back may be driven on a task of
         // its own, outside the call's lane (the priority lane, 2026-11-13).
         let lane = knobas_http::current_lane();
+        let once = self.once;
+        // The call's running time, taken here for the same reason: the
+        // request is a wait on knobas from when its body is written whole
+        // until its head is in, and each wait for its body's next piece
+        // after (#2656).
+        let time = crate::limits::call_time();
+        // And the write queue's watch for knobas' own quota (#2657): a
+        // request the quota stops before it leaves marks it, as a
+        // built-in's does, so the queue tells it from a refusal.
+        let mark = knobas_http::QuotaMark::current();
+        // And the count of the work the call is part of, where one is kept
+        // (#2679): the held-sections pass holds a component's requests to
+        // its cap as it holds a built-in's.
+        let tally = knobas_http::counted::Tally::current();
         Box::new(knobas_http::on_lane(lane, async move {
-            send(&policy, bounds, request).await
+            send(&policy, bounds, request, time, mark, tally, once).await
         }))
     }
 }
 
-/// What one request is held to, besides the call's deadline.
+/// What one request is held to. The call's deadline does not count the
+/// time a request waits (#2656), so these are what end a request the
+/// server never answers.
 #[derive(Debug, Clone, Copy)]
 struct Bounds {
-    /// The longest wait for the response's head: the component's connect
-    /// and first-byte timeouts together. `None` waits out the deadline.
-    head: Option<Duration>,
-    /// The longest wait for each next frame of the response body.
-    between: Option<Duration>,
+    /// The longest wait for the response's head once the request leaves:
+    /// the built-ins' per-request timeout ([`HttpConfig::request_timeout`],
+    /// 30 s), or the component's connect and first-byte timeouts together
+    /// where they are shorter.
+    head: Duration,
+    /// The longest wait for each next frame of the response body: the
+    /// built-ins' [`knobas_http::STALL_TIMEOUT`] for a streamed body, or the
+    /// component's between-bytes timeout where it is shorter.
+    between: Duration,
     /// The most an outgoing body may hold.
     body_bytes: usize,
-    /// The longest wait on the instance's limiter: the call's whole
-    /// deadline, which ends the call first, having started earlier.
-    pacing_wait: Duration,
 }
 
 impl Bounds {
     fn new(options: Option<&RequestOptions>, limits: Limits) -> Self {
         let connect = options.and_then(|o| o.connect_timeout);
         let first_byte = options.and_then(|o| o.first_byte_timeout);
+        let per_request = HttpConfig::default().request_timeout;
         let head = match (connect, first_byte) {
-            (None, None) => None,
-            (a, b) => Some(a.unwrap_or_default() + b.unwrap_or_default()),
+            (None, None) => per_request,
+            (a, b) => (a.unwrap_or_default() + b.unwrap_or_default()).min(per_request),
         };
+        let between = options
+            .and_then(|o| o.between_bytes_timeout)
+            .map_or(knobas_http::STALL_TIMEOUT, |gap| {
+                gap.min(knobas_http::STALL_TIMEOUT)
+            });
         Self {
             head,
-            between: options.and_then(|o| o.between_bytes_timeout),
+            between,
             body_bytes: usize::try_from(limits.memory_bytes()).unwrap_or(usize::MAX),
-            pacing_wait: limits.deadline,
         }
     }
 }
 
-async fn send(policy: &Policy, bounds: Bounds, request: http::Request<WasiBody>) -> SendResult {
+/// `once`: no attempt after the first, not even a read the server hung up
+/// on ([`Hooks::send_once`]). `tally` counts each attempt that goes on the
+/// wire, as a built-in's client counts its own.
+async fn send(
+    policy: &Policy,
+    bounds: Bounds,
+    request: http::Request<WasiBody>,
+    time: Option<Arc<crate::limits::OwnTime>>,
+    mark: Option<knobas_http::QuotaMark>,
+    tally: Option<knobas_http::counted::Tally>,
+    once: bool,
+) -> SendResult {
     let (for_instance, guarded) = match policy.judge(request.uri()) {
         Verdict::Refused(why) => {
             tracing::warn!(source = %policy.source_id, "an external adapter's request is refused: {why}");
@@ -360,9 +712,16 @@ async fn send(policy: &Policy, bounds: Bounds, request: http::Request<WasiBody>)
             return Err(HttpError::ConnectionRefused);
         }
     }
+    let budget = send_budget(request.uri());
     let (mut parts, body) = request.into_parts();
     if for_instance {
-        policy.attach(&mut parts.headers);
+        policy.attach(&mut parts);
+    }
+    // In place of any the component set, to every host it may reach.
+    if let Some(agent) = &policy.agent {
+        parts
+            .headers
+            .insert(http::header::USER_AGENT, agent.clone());
     }
     let body: Bytes = http_body_util::Limited::new(body, bounds.body_bytes)
         .collect()
@@ -372,39 +731,82 @@ async fn send(policy: &Policy, bounds: Bounds, request: http::Request<WasiBody>)
             Err(_) => HttpError::HttpRequestBodySize(None),
         })?
         .to_bytes();
-    let request = reqwest::Request::try_from(http::Request::from_parts(parts, body))
+    // A wait on knobas from here until the head is in, which the call's
+    // deadline does not count while the component waits on it (#2656): it
+    // is beside the component's code, which may run meanwhile and counts
+    // (#2694). Not before: the component writes its body after it hands
+    // the request over, and that is its own time. A body it never finishes
+    // while it waits on the answer is a component that hangs, which the
+    // deadline still stops.
+    let _waiting = time.as_ref().map(|time| time.beside(None));
+    let mut request = reqwest::Request::try_from(http::Request::from_parts(parts, body))
         .map_err(|_| HttpError::HttpRequestUriInvalid)?;
-    // Last before the wire, so the quota is spent on a request that leaves.
-    // A person's request keeps its place among the origin's until its head
-    // is in, so a sync stands aside for the whole of it (the priority lane).
-    let sending = match (&policy.limiter, for_instance) {
-        (Some(limiter), true) => Some(
-            limiter
-                .until_ready_sending(bounds.pacing_wait)
-                .await
-                .map_err(|quota| {
+    // A read the server closed its connection on before answering is sent
+    // once more, as a built-in's is (#1818, #2657): a pooled keep-alive
+    // connection its idle timeout closed as the request went out. A write
+    // never is: it may have been acted on.
+    let reads = matches!(
+        *request.method(),
+        reqwest::Method::GET | reqwest::Method::HEAD
+    );
+    // Nor a read of a protected value (#2668): one read is one line in a
+    // password manager's audit log, so the hang-up fails the read instead.
+    let mut again = if reads && !once {
+        request.try_clone()
+    } else {
+        None
+    };
+    let mut first = true;
+    let response = loop {
+        // Last before the wire, so the quota is spent on a request that
+        // leaves, the second attempt's too. A person's request keeps its
+        // place among the origin's until its head is in, so a sync stands
+        // aside for the whole of it (the priority lane).
+        let sending = match (&policy.limiter, for_instance) {
+            (Some(limiter), true) => {
+                Some(limiter.until_ready_sending(budget).await.map_err(|quota| {
                     tracing::warn!(source = %policy.source_id, "{quota}");
+                    // Nothing of it left the machine (#2657); a second
+                    // attempt is not marked, as a built-in's retry is not.
+                    if first && let Some(mark) = &mark {
+                        mark.stopped_on(&quota);
+                    }
                     HttpError::ConnectionLimitReached
-                })?,
-        ),
-        _ => None,
-    };
-    let sent = client(guarded)?.execute(request);
-    let sent = match bounds.head {
-        None => sent.await,
-        Some(wait) => tokio::time::timeout(wait, sent)
+                })?)
+            }
+            _ => None,
+        };
+        let transport = client(guarded, !reads)?;
+        if let Some(tally) = &tally {
+            tally.sent();
+        }
+        let sent = tokio::time::timeout(bounds.head, transport.execute(request))
             .await
-            .map_err(|_| HttpError::ConnectionReadTimeout)?,
+            .map_err(|_| HttpError::ConnectionReadTimeout)?;
+        drop(sending);
+        first = false;
+        match sent {
+            Ok(response) => break response,
+            Err(error)
+                if knobas_http::retry::closed_before_answering(&error) && again.is_some() =>
+            {
+                // Never the URL: a credential spelled as a query parameter
+                // is in it (#2662).
+                let error = error.without_url();
+                tracing::debug!(source = %policy.source_id, %error, "an external adapter's read was hung up on; sent once more");
+                request = again.take().expect("checked");
+            }
+            Err(error) => {
+                let error = error.without_url();
+                tracing::debug!(source = %policy.source_id, %error, "an external adapter's request failed");
+                return Err(transport_error(&error));
+            }
+        }
     };
-    drop(sending);
-    let response = sent.map_err(|error| {
-        tracing::debug!(source = %policy.source_id, %error, "an external adapter's request failed");
-        transport_error(&error)
-    })?;
     let mut response: http::Response<reqwest::Body> = response.into();
     let body = std::mem::replace(response.body_mut(), reqwest::Body::from(Bytes::new()));
     let body = body.map_err(|_| HttpError::HttpResponseIncomplete);
-    let body = BetweenBytes::new(body.boxed_unsync(), bounds.between);
+    let body = BetweenBytes::new(body.boxed_unsync(), Some(bounds.between), time);
     let (mut parts, ()) = response.map(|_| ()).into_parts();
     let body: WasiBody = if for_instance {
         // A body reqwest did not decode could hide the secret from the redactor.
@@ -432,20 +834,36 @@ async fn send(policy: &Policy, bounds: Bounds, request: http::Request<WasiBody>)
 /// The wait is timed from the first poll that finds no frame, not from the
 /// last frame: time the component spends elsewhere between reads (on the
 /// sink, say) is its own, and a server held back by it has not stalled.
+/// That wait is one on knobas, which the call's deadline does not count
+/// while the component waits on it (`time`, #2656). It ends at the frame,
+/// or at the gap: a read that never polls again (a non-blocking one, a
+/// poll that returned on another pollable) leaves it open with no timer to
+/// fire, and a component that went on to wait on something else would
+/// otherwise have no deadline (#2694).
 struct BetweenBytes {
     inner: WasiBody,
     gap: Option<(Duration, Pin<Box<tokio::time::Sleep>>)>,
     /// Whether the timer runs: set by a poll that found no frame, cleared by
     /// one that found one.
     waiting: bool,
+    /// The running time of the call that sent the request.
+    time: Option<Arc<crate::limits::OwnTime>>,
+    /// Open while a poll found no frame and none has come since.
+    open: Option<crate::limits::Waiting>,
 }
 
 impl BetweenBytes {
-    fn new(inner: WasiBody, gap: Option<Duration>) -> Self {
+    fn new(
+        inner: WasiBody,
+        gap: Option<Duration>,
+        time: Option<Arc<crate::limits::OwnTime>>,
+    ) -> Self {
         Self {
             inner,
             gap: gap.map(|gap| (gap, Box::pin(tokio::time::sleep(gap)))),
             waiting: false,
+            time,
+            open: None,
         }
     }
 }
@@ -462,9 +880,17 @@ impl http_body::Body for BetweenBytes {
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(frame) => {
                 this.waiting = false;
+                this.open = None;
                 Poll::Ready(frame)
             }
             Poll::Pending => {
+                if this.open.is_none() {
+                    let until = this
+                        .gap
+                        .as_ref()
+                        .map(|(gap, _)| tokio::time::Instant::now() + *gap);
+                    this.open = this.time.as_ref().map(|time| time.beside(until));
+                }
                 let Some((gap, timer)) = this.gap.as_mut() else {
                     return Poll::Pending;
                 };
@@ -474,6 +900,7 @@ impl http_body::Body for BetweenBytes {
                 }
                 let stalled = timer.as_mut().poll(cx).is_ready();
                 if stalled {
+                    this.open = None;
                     Poll::Ready(Some(Err(HttpError::ConnectionReadTimeout)))
                 } else {
                     Poll::Pending
@@ -501,19 +928,29 @@ fn transport_error(error: &reqwest::Error) -> HttpError {
     }
 }
 
-/// The process's two clients for external adapters: one for guarded
-/// requests, one for the rest. Two, so a connection the second pooled to a
-/// name the reader typed never carries a guarded request.
-fn client(guarded: bool) -> Result<&'static reqwest::Client, HttpError> {
-    static PLAIN: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    static GUARDED: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    let cell = if guarded { &GUARDED } else { &PLAIN };
+/// The process's four clients for external adapters: for guarded requests
+/// and for the rest, so a connection pooled to a name the reader typed never
+/// carries a guarded request; and of each, one for reads and one for
+/// writes, whose pooled connections go after [`knobas_http::WRITE_POOL_IDLE`]
+/// idle, as a built-in's write client's do (#1821, #2657): a server closes
+/// an idle connection when its keep-alive timeout fires, and a write sent on
+/// it then is read and never answered.
+fn client(guarded: bool, writes: bool) -> Result<&'static reqwest::Client, HttpError> {
+    static CLIENTS: [OnceLock<Option<reqwest::Client>>; 4] = [const { OnceLock::new() }; 4];
+    let cell = &CLIENTS[usize::from(guarded) * 2 + usize::from(writes)];
     cell.get_or_init(|| {
-        let builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        let builder = if writes {
+            builder.pool_idle_timeout(knobas_http::WRITE_POOL_IDLE)
+        } else {
+            builder
+        };
+        let builder = builder
             // Explicit, for `knobas-http`'s reason: the platform verifier.
             .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(30))
+            // The built-ins' (#2656): within the request's own timeout.
+            .connect_timeout(HttpConfig::default().connect_timeout)
             .dns_resolver(Resolver { guarded });
         // In place of the system proxy, which a test must not depend on.
         #[cfg(feature = "test-util")]
@@ -656,6 +1093,45 @@ pub fn fake_dns_slow(name: &str, delay: Duration) {
     locked(slow_names()).insert(name.to_ascii_lowercase(), Some(delay));
 }
 
+/// The longest a request for `uri`'s instance waits on its limiter: the
+/// built-ins' [`knobas_http::SEND_BUDGET`], less the time it stood aside
+/// for a person's requests, as theirs is.
+#[cfg(not(feature = "test-util"))]
+fn send_budget(_uri: &http::Uri) -> Duration {
+    knobas_http::SEND_BUDGET
+}
+
+#[cfg(feature = "test-util")]
+fn send_budget(uri: &http::Uri) -> Duration {
+    let origin = format!(
+        "{}://{}",
+        uri.scheme_str().unwrap_or_default(),
+        uri.authority().map_or("", http::uri::Authority::as_str)
+    );
+    locked(fake_budgets())
+        .get(&origin)
+        .copied()
+        .unwrap_or(knobas_http::SEND_BUDGET)
+}
+
+#[cfg(feature = "test-util")]
+type FakeBudgets = Mutex<std::collections::HashMap<String, Duration>>;
+
+#[cfg(feature = "test-util")]
+fn fake_budgets() -> &'static FakeBudgets {
+    static BUDGETS: OnceLock<FakeBudgets> = OnceLock::new();
+    BUDGETS.get_or_init(Mutex::default)
+}
+
+/// Hold every later request of the external adapters for `origin`'s
+/// instance to `budget` on its limiter, in place of
+/// [`knobas_http::SEND_BUDGET`]. For tests: a quota stop in milliseconds
+/// rather than 45 s, as `HttpClient::with_send_budget` gives a built-in's.
+#[cfg(feature = "test-util")]
+pub fn fake_send_budget(origin: &str, budget: Duration) {
+    locked(fake_budgets()).insert(origin.trim_end_matches('/').to_owned(), budget);
+}
+
 #[cfg(feature = "test-util")]
 type FakeProxies = Mutex<std::collections::HashMap<String, String>>;
 
@@ -678,6 +1154,56 @@ pub fn fake_proxy(name: &str, proxy: &str) {
 mod tests {
     use super::*;
 
+    /// An address's account is dropped in every spelling a refusal can
+    /// name, and an address with none is left as it is.
+    #[test]
+    fn an_address_loses_its_account_and_nothing_else() {
+        for (address, shown) in [
+            (
+                "https://u:pw@elsewhere.example/x",
+                "https://elsewhere.example/x",
+            ),
+            (
+                "https://pw@elsewhere.example/x?a=b@c",
+                "https://elsewhere.example/x?a=b@c",
+            ),
+            ("//u:pw@elsewhere.example/x", "//elsewhere.example/x"),
+            ("\\\\pw@elsewhere.example\\x", "\\\\elsewhere.example\\x"),
+            ("ftp://a@b@elsewhere.example", "ftp://elsewhere.example"),
+            (
+                "https://elsewhere.example/a@b",
+                "https://elsewhere.example/a@b",
+            ),
+            ("attachments/a@b.png", "attachments/a@b.png"),
+        ] {
+            assert_eq!(without_account(address), shown, "{address}");
+        }
+    }
+
+    /// An address with no scheme is an id, unless it names a host of its
+    /// own, in any spelling a join to the instance's address reads as one
+    /// (#2673).
+    #[test]
+    fn an_id_that_names_a_host_of_its_own_is_no_id() {
+        for id in [
+            "gate-manual",
+            "attachments/BERTH-1/crane-4.png",
+            "/files/1",
+            "a//b",
+        ] {
+            assert!(!names_a_host(id), "{id}");
+        }
+        for address in [
+            "//elsewhere.example/x",
+            "\\\\elsewhere.example\\x",
+            "/\\elsewhere.example/x",
+            " //elsewhere.example/x",
+            "/\t/elsewhere.example/x",
+        ] {
+            assert!(names_a_host(address), "{address:?}");
+        }
+    }
+
     /// A body whose frames arrive when the test sends them.
     struct Gated(tokio::sync::mpsc::Receiver<Bytes>);
 
@@ -695,13 +1221,44 @@ mod tests {
         }
     }
 
+    /// With the `credential` permission the component holds the account and
+    /// may sign in by Basic: the account's password and its Basic pair are
+    /// both taken out of what the host prints. Without it, neither is a
+    /// needle, since the component never sees the account.
+    #[test]
+    fn with_the_permission_the_account_s_basic_pair_is_a_needle() {
+        let instance = SourceInstance {
+            id: "surveys".to_owned(),
+            kind: "external".to_owned(),
+            display_name: "Surveys".to_owned(),
+            base_url: "https://surveys.example".to_owned(),
+            auth: Some(AuthMethod::Pat),
+            secret: Some("tok-1".to_owned()),
+            account: Some(knobas_source::instance::Account {
+                username: "harbourmaster".to_owned(),
+                password: "pw-quay".to_owned(),
+            }),
+            config: serde_json::json!({}),
+        };
+        let pair = base64::engine::general_purpose::STANDARD.encode("harbourmaster:pw-quay");
+        let line = format!("sent Basic {pair} after pw-quay");
+        let template = crate::placeholder_descriptor();
+        let held = Policy::for_source(&instance, &[], &template, None, true).unwrap();
+        assert_eq!(
+            held.needles().redact_text(&line),
+            "sent Basic [redacted] after [redacted]"
+        );
+        let not_held = Policy::for_source(&instance, &[], &template, None, false).unwrap();
+        assert_eq!(not_held.needles().redact_text(&line), line);
+    }
+
     const GAP: Duration = Duration::from_millis(100);
 
     fn gated() -> (tokio::sync::mpsc::Sender<Bytes>, BetweenBytes) {
         let (frames, rx) = tokio::sync::mpsc::channel(4);
         (
             frames,
-            BetweenBytes::new(Gated(rx).boxed_unsync(), Some(GAP)),
+            BetweenBytes::new(Gated(rx).boxed_unsync(), Some(GAP), None),
         )
     }
 

@@ -15,7 +15,7 @@ import type { AuthState, CredentialHealth, SourceSummary, SourceSyncStatus } fro
 import { ago } from "../shell/time";
 import { clockLabel } from "../time/format";
 
-import { credentialFix, secretNoun } from "./settings/settings";
+import { credentialFix, holdWords, secretNoun } from "./settings/settings";
 
 /** A reading's state, which draws its dot. */
 export type ReadingTone = "ok" | "info" | "warn" | "err" | "muted";
@@ -67,6 +67,11 @@ export function sourceReadings(
     const run = sync.find((row) => row.source_id === source.id);
     const name = source.display_name || source.id;
     const failure = state ? FAILURE[state.state] : undefined;
+    // A run held back for removing most of a kind (#2702) failed no sign-in.
+    if (state?.hold) {
+      const text = `${name}: ${holdWords(state.hold)}`;
+      return { id: source.id, text, tone: "err", syncedAt: run?.last_finished_at ?? null, fix: credentialFix(source.auth_kind, state.state) };
+    }
     if (state && failure) {
       const failedAt =
         run?.last_outcome === "unauthorized" ? run.last_finished_at : state.checked_at;

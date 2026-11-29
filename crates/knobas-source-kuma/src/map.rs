@@ -119,6 +119,9 @@ fn payload(monitor: &Monitor, state: Option<&str>) -> serde_json::Value {
         "url": monitor.url,
         "hostname": monitor.hostname,
         "port": monitor.port,
+        // What it watches, as one string (#2686): what the asset proposals
+        // and the Monitors roster read, at the descriptor's `address`.
+        "address": address(monitor),
         // The word for the reader and the declaration, the code for the record.
         // A code this adapter has no word for leaves `state` null rather than
         // inventing one, and `state_code` is then the only thing that can say
@@ -128,6 +131,27 @@ fn payload(monitor: &Monitor, state: Option<&str>) -> serde_json::Value {
         "response_time_ms": monitor.response_time_ms,
         "uptime": monitor.uptime,
         "cert_days_remaining": monitor.cert_days_remaining,
+    })
+}
+
+/// What a monitor watches, as one string (#2686): its URL where it has one,
+/// else its hostname, with `:port` after it where it has a port. Kuma gives
+/// an HTTP check a URL and no hostname, and a ping a hostname and no URL, so
+/// the three keys are one fact. A blank value is none; `None` where all are.
+fn address(monitor: &Monitor) -> Option<String> {
+    let text = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    text(&monitor.url).or_else(|| {
+        let host = text(&monitor.hostname)?;
+        Some(match text(&monitor.port) {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        })
     })
 }
 
@@ -169,6 +193,34 @@ monitor_status{monitor_id=\"99\",monitor_name=\"future\",monitor_type=\"http\",m
         assert_eq!(it.payload["uptime"]["1d"], 0.98);
         assert_eq!(it.payload["cert_days_remaining"], serde_json::Value::Null);
         assert!(!it.deleted);
+    }
+
+    /// What a monitor watches is one string (#2686): an HTTP check's URL, a
+    /// ping's hostname, a port check's hostname and port, and nothing for a
+    /// monitor with none of them or only blank ones.
+    #[test]
+    fn a_monitor_s_address_is_its_url_else_its_host_and_port() {
+        assert_eq!(
+            item("8").payload["address"],
+            "http://host.docker.internal:8299/"
+        );
+        assert_eq!(item("1").payload["address"], "203.0.113.10");
+        let monitor = |url: Option<&str>, hostname: Option<&str>, port: Option<&str>| Monitor {
+            url: url.map(str::to_owned),
+            hostname: hostname.map(str::to_owned),
+            port: port.map(str::to_owned),
+            ..monitors(&parse(BODY))[0].clone()
+        };
+        assert_eq!(
+            address(&monitor(None, Some("db.internal"), Some("5432"))).as_deref(),
+            Some("db.internal:5432")
+        );
+        assert_eq!(
+            address(&monitor(Some(" "), Some("db.internal"), None)).as_deref(),
+            Some("db.internal"),
+            "a blank URL is none, and the hostname is what the monitor watches"
+        );
+        assert_eq!(address(&monitor(None, Some(""), Some("80"))), None);
     }
 
     /// *The launcher finds a monitor and its state* (story 52): the name and

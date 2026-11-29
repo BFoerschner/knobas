@@ -3491,10 +3491,14 @@ mod line_endings {
     async fn a_database_that_ran_0093_and_0094_as_they_were_opens_under_this_build() {
         const FIRST_0093: &str = "98f277a00a18f76889eaac08383995e0a45b862e80d63cadc502aa4ce8b0e3e807259738b0e9f2ad248f7e08e5a7e455";
         const FIRST_0094: &str = "3aea0a6a5ad23c1c09d03acef89f7b89f4707eb5f2096e206901f261717e89d4969202f024f68cfa95fa24f016eea737";
+        // Spec #2638's `0109` before its header named Confluence (the final
+        // whole-branch review, finding 16), run by the integration branch's
+        // profiles.
+        const FIRST_0109: &str = "9b46e1bced46b7a6fd66923860307a6d9bff3db4921e1ef8ac966448e1d98f1680eb77b19c5a31feccfe53e3a7358a23";
         let connector = knobas_db::test_util::scratch_database("superseded").await;
         let pool = connector.pool(2).await.unwrap();
         let this_build = sqlx::migrate!("./migrations");
-        for (version, first) in [(93_i64, FIRST_0093), (94, FIRST_0094)] {
+        for (version, first) in [(93_i64, FIRST_0093), (94, FIRST_0094), (109, FIRST_0109)] {
             sqlx::query("update public._sqlx_migrations set checksum = $1 where version = $2")
                 .bind(unhex(first))
                 .bind(version)

@@ -743,10 +743,10 @@ pub async fn run_on_file(
     if let Some(kept) = live.kept_run(&lent, entity_id, path, commit, &pipeline) {
         return Ok(Piped::Ran(kept));
     }
-    let Some(file) = live
-        .bytes(&lent, entity_id, path, commit, BYTES_CAP)
-        .await?
-    else {
+    let (file, standing) = live
+        .bytes_with_standing(&lent, entity_id, path, commit, BYTES_CAP)
+        .await?;
+    let Some(file) = file else {
         return Ok(Piped::NoBytes);
     };
     if let FileBytes::TooLarge { size } = file.as_ref() {
@@ -754,7 +754,15 @@ pub async fn run_on_file(
     }
     let ran = Arc::new(run(steps, &commands, Carried::File(file), path, limits).await);
     if !ran.timed_out() {
-        live.keep_run(&lent, entity_id, path, commit, &pipeline, ran.clone());
+        live.keep_run(
+            &lent,
+            entity_id,
+            path,
+            commit,
+            &pipeline,
+            standing,
+            ran.clone(),
+        );
     }
     Ok(Piped::Ran(ran))
 }

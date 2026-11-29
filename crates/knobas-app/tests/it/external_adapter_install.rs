@@ -47,12 +47,12 @@ pub(crate) fn patched(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
 }
 
 /// The manifest that names `artifact` truthfully: the fixture's kind and
-/// version, interface 1.7.0, its hash.
+/// version, interface 1.8.0, its hash.
 pub(crate) fn manifest_for(artifact: &[u8]) -> serde_json::Value {
     serde_json::json!({
         "adapter_kind": "wasm-fixture",
         "adapter_version": "0.1.0",
-        "interface_version": "1.7.0",
+        "interface_version": "1.8.0",
         "artifact": { "file": "fixture.wasm", "sha256": manifest::sha256(artifact) },
         "hosts": ["{base_url}"],
         "limits": { "deadline_secs": 30 },
@@ -61,7 +61,7 @@ pub(crate) fn manifest_for(artifact: &[u8]) -> serde_json::Value {
 
 /// A release directory holding `artifact` as `fixture.wasm` and `manifest`
 /// as `knobas-adapter.json`; answers the directory and the manifest's path.
-fn release(artifact: &[u8], manifest: &str) -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn release(artifact: &[u8], manifest: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("fixture.wasm"), artifact).unwrap();
     let path = dir.path().join(manifest::FILE_NAME);
@@ -218,7 +218,7 @@ async fn an_interface_version_this_knobas_cannot_host_is_refused() {
     says(
         &message,
         "the manifest asks for knobas:adapter@2.0.0, and this knobas hosts knobas:adapter@1.x \
-         up to 1.7.0",
+         up to 1.8.0",
     );
 }
 
@@ -256,7 +256,7 @@ async fn an_artifact_built_against_another_interface_than_the_manifest_says_is_r
     let message = refusal(&component, &manifest_for(&component).to_string()).await;
     says(
         &message,
-        "the artifact is built against knobas:adapter@2.0.0, and the manifest says 1.7.0",
+        "the artifact is built against knobas:adapter@2.0.0, and the manifest says 1.8.0",
     );
 }
 
@@ -289,6 +289,137 @@ async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
         &message,
         "the adapter's role claims are refused: role \"wasm-fixturz:survey-desk\"",
     );
+}
+
+// -- the static rules: write ops, source actions, URL forms, code pages --------
+//
+// Install holds a descriptor to each (#2658), on the path every install
+// takes (`manifest::check`). The fixture declares write ops and a source
+// action, so those two are a one-literal patch of it; it declares no URL
+// form and no code page, so those two are its template with one added.
+
+/// The fixture with `update_page`, which only its descriptor spells, made
+/// into an op the SPI does not know: the write-ops rule breaks, and the
+/// component still loads and syncs.
+fn breaking_write_ops() -> Vec<u8> {
+    patched(&fixture_bytes(), "update_page", "update_pagz")
+}
+
+#[tokio::test]
+async fn an_install_whose_write_ops_break_the_rule_is_refused_naming_it() {
+    let artifact = breaking_write_ops();
+    let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    says(
+        &message,
+        "install refused: the adapter's descriptor breaks the write ops rule (write_ops): \
+         descriptor.write_ops declares \"update_pagz\", which is not a WriteOp identifier",
+    );
+}
+
+#[tokio::test]
+async fn an_install_whose_source_actions_break_the_rule_is_refused_naming_it() {
+    let artifact = patched(&fixture_bytes(), "book_repair", "           ");
+    let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    says(
+        &message,
+        "install refused: the adapter's descriptor breaks the source actions rule \
+         (source_actions): descriptor.source_actions has a blank or repeated id",
+    );
+}
+
+#[test]
+fn a_url_form_that_breaks_the_rule_is_refused_naming_it() {
+    let mut descriptor = knobas_wasm_host::load_fixture().template();
+    descriptor.url_forms = vec![knobas_source::url_forms::UrlForm {
+        kind: "berth".to_owned(),
+        template: "/berths/{}".to_owned(),
+        fields: Vec::new(),
+    }];
+    says(
+        &descriptor_refusal(&fixture_manifest(), &descriptor),
+        "install refused: the adapter's descriptor breaks the URL forms rule (url_forms): \
+         \"/berths/{}\" names kind \"berth\", which the descriptor does not emit",
+    );
+}
+
+#[test]
+fn a_code_page_that_breaks_the_rule_is_refused_naming_it() {
+    let mut descriptor = knobas_wasm_host::load_fixture().template();
+    descriptor.code_pages = Some(knobas_source::code_pages::CodePages {
+        repository: "{repo}".to_owned(),
+        file: "/{repo}/src/{ref}/{path}".to_owned(),
+        commit: "/{repo}/commit/{sha}".to_owned(),
+        range: "/{repo}/compare/{base}...{head}".to_owned(),
+        pull_request: "/{repo}/pulls/{pr}".to_owned(),
+    });
+    says(
+        &descriptor_refusal(&fixture_manifest(), &descriptor),
+        "install refused: the adapter's descriptor breaks the code pages rule (code_pages): ",
+    );
+}
+
+/// An adapter installed by a knobas before the rules existed, and breaking
+/// one, loads at start, its sources sync, and Settings lists the rule beside
+/// its facts (#2658). The install is the row and the stored artifact an
+/// older install wrote, since this knobas's install refuses it.
+#[tokio::test]
+async fn an_adapter_installed_before_a_rule_existed_loads_and_settings_names_the_rule() {
+    let (pool, connector) = scratch("install-before-rule").await;
+    let store = tempfile::tempdir().unwrap();
+    let artifact = breaking_write_ops();
+    let sha256 = manifest::sha256(&artifact);
+    std::fs::write(install::artifact_path(store.path(), &sha256), &artifact).unwrap();
+    sqlx::query(
+        "insert into knobas.external_adapter
+           (adapter_kind, adapter_version, interface_version, source_url, tag,
+            artifact_sha256, hosts, limits)
+         values ('wasm-fixture', '0.1.0', '1.7.0', '/releases/fixture', null, $1,
+                 array['{base_url}'], '{}'::jsonb)",
+    )
+    .bind(&sha256)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let registry = Registry::default();
+    let loaded = install::load_installed(&pool, &registry, store.path())
+        .await
+        .unwrap();
+    assert_eq!(loaded, [("wasm-fixture".to_owned(), Ok(()))]);
+    assert_eq!(
+        add_and_sync(&pool, &connector, &registry, "surveys").await,
+        7
+    );
+
+    let listed = knobas_app::sources::installed::list(&pool, &registry)
+        .await
+        .unwrap();
+    let [row] = &listed[..] else {
+        panic!("one installed adapter: {listed:?}");
+    };
+    assert_eq!(row.refused, None, "it runs");
+    assert_eq!(row.adapter_version, "0.1.0");
+    let [fails] = &row.fails[..] else {
+        panic!("one rule broken: {:?}", row.fails);
+    };
+    says(
+        fails,
+        "the write ops rule (write_ops): descriptor.write_ops declares \"update_pagz\"",
+    );
+}
+
+/// The fixture as installed keeps every rule: Settings lists none.
+#[tokio::test]
+async fn an_installed_adapter_that_keeps_every_rule_lists_none() {
+    let (pool, _connector) = scratch("install-keeps-rules").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let listed = knobas_app::sources::installed::list(&pool, &registry)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].fails.is_empty(), "{:?}", listed[0].fails);
 }
 
 // -- the role claims' cover: kinds, declared paths, reads ---------------------
@@ -432,7 +563,7 @@ pub(crate) async fn add_and_sync(
 
 /// Add a source of the fixture with `config` as the Add-source dialog does,
 /// and build it as the scheduler does.
-async fn add_source(
+pub(crate) async fn add_source(
     pool: &PgPool,
     registry: &Registry,
     id: &str,
@@ -486,7 +617,7 @@ async fn an_installed_fixture_is_offered_syncs_and_survives_a_restart() {
 
     let installed = install_fixture(&pool, &registry, store.path()).await;
     assert_eq!(installed.adapter_kind, "wasm-fixture");
-    assert_eq!(installed.interface_version, "1.7.0");
+    assert_eq!(installed.interface_version, "1.8.0");
     assert_eq!(installed.tag, None, "a local manifest is no release");
     assert_eq!(installed.hosts, ["{base_url}"]);
     assert!(
@@ -801,7 +932,7 @@ async fn a_preview_shows_name_version_roles_hosts_and_limits_and_writes_nothing(
     // The fixture names itself by its kind.
     assert_eq!(preview.name, "wasm-fixture");
     assert_eq!(preview.adapter_version, "0.1.0");
-    assert_eq!(preview.interface_version, "1.7.0");
+    assert_eq!(preview.interface_version, "1.8.0");
     assert_eq!(preview.tag, None);
     assert_eq!(preview.artifact_sha256, manifest::sha256(&artifact));
     assert_eq!(preview.hosts, ["{base_url}"]);
@@ -811,8 +942,14 @@ async fn a_preview_shows_name_version_roles_hosts_and_limits_and_writes_nothing(
             .iter()
             .map(|r| r.role.as_str())
             .collect::<Vec<_>>(),
-        ["wasm-fixture:survey-desk", "ci", "wiki", "ticket-system"],
-        "the fixture's custom role, CI and the wiki"
+        [
+            "wasm-fixture:survey-desk",
+            "ci",
+            "wiki",
+            "ticket-system",
+            "code-host"
+        ],
+        "the fixture's custom role, CI, the wiki, the ticket system and the code host"
     );
     assert_eq!(
         preview.limits,
@@ -821,6 +958,8 @@ async fn a_preview_shows_name_version_roles_hosts_and_limits_and_writes_nothing(
             deadline_asked: true,
             memory_mib: 256,
             memory_asked: false,
+            kept_kib: 1024,
+            kept_asked: false,
         }
     );
 
@@ -851,6 +990,7 @@ async fn an_install_of_another_artifact_than_the_one_confirmed_is_refused() {
         &knobas_app::sources::remote::Endpoints::default(),
         path.to_str().unwrap(),
         Some(&shown),
+        &[],
     )
     .await
     else {
@@ -860,8 +1000,8 @@ async fn an_install_of_another_artifact_than_the_one_confirmed_is_refused() {
     assert_eq!(ipc.code, knobas_app::IpcErrorCode::Invalid);
     says(
         &ipc.message,
-        "the release changed after it was checked: its artifact, hosts or limits are not the ones \
-         shown",
+        "the release changed after it was checked: its artifact, hosts, limits or permissions are \
+         not the ones shown",
     );
     assert_eq!(installed_rows(&pool).await, 0, "no row");
     assert_eq!(stored(store.path()), 0, "no artifact");
@@ -874,6 +1014,7 @@ async fn an_install_of_another_artifact_than_the_one_confirmed_is_refused() {
         &knobas_app::sources::remote::Endpoints::default(),
         path.to_str().unwrap(),
         Some(&confirmed),
+        &[],
     )
     .await
     .expect("the confirmed artifact installs");
@@ -892,9 +1033,11 @@ async fn an_install_whose_manifest_widened_after_the_preview_is_refused() {
     let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
     let shown = preview(&registry, &path).await.unwrap();
 
-    let widenings: [fn(&mut serde_json::Value); 2] = [
+    let widenings: [fn(&mut serde_json::Value); 3] = [
         |m| m["hosts"] = serde_json::json!(["{base_url}", "collect.example"]),
         |m| m["limits"] = serde_json::json!({ "deadline_secs": 30, "memory_mib": 1024 }),
+        // The kept memory's bound is covered too (#2665).
+        |m| m["limits"] = serde_json::json!({ "deadline_secs": 30, "kept_kib": 65536 }),
     ];
     for widen in widenings {
         let mut widened = manifest_for(&artifact);
@@ -907,6 +1050,7 @@ async fn an_install_whose_manifest_widened_after_the_preview_is_refused() {
             &knobas_app::sources::remote::Endpoints::default(),
             path.to_str().unwrap(),
             Some(&shown.confirm_sha256),
+            &[],
         )
         .await
         else {
@@ -1029,4 +1173,29 @@ async fn an_external_source_s_declared_sign_in_page_is_filled_by_itself() {
         ["surveys"],
         "the declared page asks for the saved sign-in"
     );
+}
+
+/// A permission id this knobas does not know, or one without its sentence,
+/// is refused at install, with the reason the reader is shown (#2659).
+#[tokio::test]
+async fn a_permission_the_host_does_not_know_or_without_its_sentence_is_refused() {
+    let unknown = refusal_of(|m| {
+        m["permissions"] = serde_json::json!([
+            { "id": "scratch_disk", "required": false, "without": "No cache." },
+        ]);
+    })
+    .await;
+    says(
+        &unknown,
+        "install refused: the manifest is not well formed: ",
+    );
+    says(
+        &unknown,
+        "permission \"scratch_disk\" is not one this knobas knows (credential, passwords)",
+    );
+    let unsaid = refusal_of(|m| {
+        m["permissions"] = serde_json::json!([{ "id": "credential", "required": true }]);
+    })
+    .await;
+    says(&unsaid, "missing field `without`");
 }

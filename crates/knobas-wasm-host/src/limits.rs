@@ -1,13 +1,29 @@
 //! Every call into an external adapter has a deadline and a memory cap
 //! (ADR-0028, issue #1204).
 //!
-//! **The deadline** is wall-clock, for the whole call: instantiating the
-//! component, its own work, and every host call it waits on (a request, the
-//! sink). The engine runs with epoch interruption, and a ticker thread moves
-//! the epoch every [`TICK`]; at each tick running WASM yields to the
-//! executor, so a component that spins forever is still a future that can
-//! be dropped. [`bounded`] drops it at the deadline: the store goes with it,
-//! and nothing the component did outlives the call.
+//! **The deadline counts the time the component itself runs** (#2656,
+//! ADR-0065 *The deadline and the other limits*): the call's wall time less
+//! every stretch in which it waits on knobas. A wait on the sink does not
+//! count ([`waiting`]), nor does a wait on a request in flight (its wait on
+//! the instance's quota included, and each wait for the next piece of its
+//! body); its own code, instantiating it, writing a request's body (which a
+//! component may do after it hands the request over), and a wait on a
+//! timer it set do. Its own code counts even while one of its requests is
+//! in flight: a request leaves time out only while the call is not polled,
+//! since the component runs inside the poll (#2694, [`OwnTime::beside`]).
+//! So a timer it waits on while a request is in flight is left out with
+//! the request, until that request's own bound ends it. A built-in's
+//! sync has no total deadline, and a component's large sync is no longer
+//! stopped for the time it spent on requests and on the mirror: XWiki needs
+//! four requests a page, so a thousand pages take 800 s at five a second.
+//! What still bounds a wait is the wait's own bound: each request's timeout
+//! and the pacing budget ([`crate::net`]).
+//!
+//! The engine runs with epoch interruption, and a ticker thread moves the
+//! epoch every [`TICK`]; at each tick running WASM yields to the executor,
+//! so a component that spins forever is still a future that can be
+//! dropped. [`bounded`] drops it once its own time reaches the deadline:
+//! the store goes with it, and nothing the component did outlives the call.
 //!
 //! **The memory cap** bounds the linear memories and tables of one call's
 //! store, all of them together. A growth past it traps the call at once, naming the cap,
@@ -19,6 +35,11 @@
 //! manifest may ask for more, up to [`MAX_DEADLINE`] and [`MAX_MEMORY_MIB`];
 //! install refuses one that asks above either ([`Limits::from_manifest`]).
 //!
+//! **The kept memory's bound** (#2665, ADR-0065 *The kept memory*) is not a
+//! call's: it bounds what the host keeps for one source between calls, every
+//! name and value together. [`DEFAULT_KEPT_KIB`], and a manifest may ask for
+//! up to [`MAX_KEPT_KIB`]. A write past it is refused to the component.
+//!
 //! **The log** (#1641). Neither bounds what a component writes to the
 //! reader's log through `log`, which lands in the app's log file: a line is
 //! cut to [`LOG_LINE_BYTES`], and one call writes [`LOG_BURST`] lines and
@@ -29,16 +50,16 @@
 
 use std::borrow::Cow;
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use knobas_source::SourceError;
 use wasmtime::{Config, Engine, ResourceLimiter};
 
-/// What a call gets when the manifest asks for nothing: ten minutes. A
-/// built-in's slowest call is a first sync of a large instance, page after
-/// page, each request held to `knobas-http`'s 45 s budget; ten minutes is
-/// room for that, and a hang still ends well inside an hour.
+/// What a call gets when the manifest asks for nothing: ten minutes of the
+/// component's own running time ([module](self) docs). The time it waits
+/// on requests and on the sink is not counted, so this bounds a component
+/// that loops, not a large sync.
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(600);
 
 /// The most a manifest may ask for: an hour.
@@ -57,6 +78,14 @@ pub const DEFAULT_MEMORY_MIB: u32 = 256;
 /// The most a manifest may ask for.
 pub const MAX_MEMORY_MIB: u32 = 1_024;
 
+/// What one source's kept memory may hold when the manifest asks for
+/// nothing, in KiB: a session, an account and a few small answers.
+pub const DEFAULT_KEPT_KIB: u32 = 1_024;
+
+/// The most a manifest may ask for, in KiB: room for a pull request's diffs
+/// fetched behind a page, per source, in the reader's memory.
+pub const MAX_KEPT_KIB: u32 = 64 * 1_024;
+
 /// How often the epoch moves, which is how often running WASM yields.
 pub const TICK: Duration = Duration::from_millis(50);
 
@@ -74,10 +103,13 @@ const MIB: u64 = 1024 * 1024;
 /// One adapter's limits, applied to every call into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The wall-clock time one call may take.
+    /// The running time one call may take: its wall time less its waits on
+    /// knobas ([module](self) docs).
     pub deadline: Duration,
     /// What one call's store may hold in its linear memories, in MiB.
     pub memory_mib: u32,
+    /// What one source's kept memory may hold between calls, in KiB.
+    pub kept_kib: u32,
 }
 
 impl Default for Limits {
@@ -85,6 +117,7 @@ impl Default for Limits {
         Self {
             deadline: DEFAULT_DEADLINE,
             memory_mib: DEFAULT_MEMORY_MIB,
+            kept_kib: DEFAULT_KEPT_KIB,
         }
     }
 }
@@ -115,6 +148,15 @@ impl Limits {
             }
             limits.memory_mib = mib;
         }
+        if let Some(kib) = asked.kept_kib {
+            if kib == 0 || kib > MAX_KEPT_KIB {
+                return Err(format!(
+                    "limits.kept_kib {kib} is outside what this knobas allows (1 to \
+                     {MAX_KEPT_KIB})"
+                ));
+            }
+            limits.kept_kib = kib;
+        }
         Ok(limits)
     }
 
@@ -122,6 +164,12 @@ impl Limits {
     #[must_use]
     pub fn memory_bytes(self) -> u64 {
         u64::from(self.memory_mib) * MIB
+    }
+
+    /// The kept memory's bound in bytes.
+    #[must_use]
+    pub fn kept_bytes(self) -> u64 {
+        u64::from(self.kept_kib) * 1024
     }
 }
 
@@ -300,20 +348,245 @@ pub(crate) fn engine() -> &'static Engine {
     })
 }
 
-/// `call` into `adapter`, stopped at its deadline.
+/// One call's own running time (#2656, #2694), on tokio's clock, as every
+/// timer around a call is (#1925): its wall time less the stretches in
+/// which it waits on knobas. Two kinds of wait leave time out:
+///
+/// - **held**: the component is inside a host call until the wait ends (a
+///   wait on the sink, [`waiting`]), so none of its code runs meanwhile,
+///   and the stretch is left out whatever else happens;
+/// - **beside**: a request in flight, a read of its body that found
+///   nothing yet ([`OwnTime::beside`]). The component may run its own code
+///   while one is open, so such a stretch is left out only while the call
+///   is not being polled, which is where the component's code runs: a
+///   component that waits on the request returns pending, one that computes
+///   beside it does not. A beside wait may also end on its own at an
+///   expiry, for a wait only a later read would close.
+///
+/// Not told apart: a component that waits on a timer of its own while a
+/// request is in flight is not polled either, so that stretch is left out
+/// with the request (#2694, ruling 3). The request's own bounds end it
+/// (the pacing budget, the per-request timeout), so only a component that
+/// keeps sending requests keeps it up, and that one looks like a large
+/// sync.
+///
+/// Under a paused clock the time inside a poll is none (the clock moves
+/// only while the runtime is idle), so a paused-clock test witnesses what
+/// is left out, and a component's running is witnessed on the real clock.
+pub(crate) struct OwnTime {
+    state: Mutex<OwnState>,
+}
+
+struct OwnState {
+    started: tokio::time::Instant,
+    /// Left out up to `mark`.
+    waited: Duration,
+    /// When the waits, or whether the call is polled, last changed.
+    mark: tokio::time::Instant,
+    /// Whether the call's future is being polled now.
+    polled: bool,
+    /// Held waits open now.
+    held: usize,
+    /// Beside waits open now, each with when it stops leaving time out.
+    beside: Vec<Option<tokio::time::Instant>>,
+}
+
+impl OwnState {
+    /// What is left out from `mark` to `now`. Nothing changed in between,
+    /// so it is all of it, none of it, or the part before the last beside
+    /// wait's expiry.
+    fn left_out(&self, now: tokio::time::Instant) -> Duration {
+        let until = if self.held > 0 {
+            now
+        } else if self.polled || self.beside.is_empty() {
+            self.mark
+        } else if self.beside.iter().any(Option::is_none) {
+            now
+        } else {
+            self.beside
+                .iter()
+                .flatten()
+                .max()
+                .copied()
+                .map_or(self.mark, |end| end.min(now))
+        };
+        until.saturating_duration_since(self.mark)
+    }
+
+    /// Settle what was left out up to now, before a change.
+    fn settle(&mut self) {
+        let now = tokio::time::Instant::now();
+        self.waited += self.left_out(now);
+        self.mark = now;
+    }
+}
+
+impl OwnTime {
+    fn new() -> Arc<Self> {
+        let now = tokio::time::Instant::now();
+        Arc::new(Self {
+            state: Mutex::new(OwnState {
+                started: now,
+                waited: Duration::ZERO,
+                mark: now,
+                polled: false,
+                held: 0,
+                beside: Vec::new(),
+            }),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, OwnState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The running time so far.
+    fn spent(&self) -> Duration {
+        let now = tokio::time::Instant::now();
+        let state = self.state();
+        let waited = state.waited + state.left_out(now);
+        now.saturating_duration_since(state.started)
+            .saturating_sub(waited)
+    }
+
+    /// Mark whether the call's future is being polled: its code runs there.
+    fn mark_polled(&self, polled: bool) {
+        let mut state = self.state();
+        state.settle();
+        state.polled = polled;
+    }
+
+    /// A wait the component is held in, until the answer is dropped.
+    fn held(self: &Arc<Self>) -> Waiting {
+        let mut state = self.state();
+        state.settle();
+        state.held += 1;
+        Waiting {
+            time: Arc::clone(self),
+            kind: WaitKind::Held,
+        }
+    }
+
+    /// A wait beside the component's own code, until the answer is dropped
+    /// or `until`, whichever comes first.
+    pub(crate) fn beside(self: &Arc<Self>, until: Option<tokio::time::Instant>) -> Waiting {
+        let mut state = self.state();
+        state.settle();
+        state.beside.push(until);
+        Waiting {
+            time: Arc::clone(self),
+            kind: WaitKind::Beside(until),
+        }
+    }
+}
+
+/// One open wait on knobas: the call's deadline leaves out the time until
+/// it is dropped, as [`OwnTime`] says.
+pub(crate) struct Waiting {
+    time: Arc<OwnTime>,
+    kind: WaitKind,
+}
+
+/// The two kinds of wait [`OwnTime`] tells apart.
+#[derive(Clone, Copy)]
+enum WaitKind {
+    /// The component is held in a host call until the wait ends.
+    Held,
+    /// Beside the component's code, until its expiry if it has one.
+    Beside(Option<tokio::time::Instant>),
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut state = self.time.state();
+        state.settle();
+        match self.kind {
+            WaitKind::Held => state.held -= 1,
+            WaitKind::Beside(until) => {
+                if let Some(at) = state.beside.iter().position(|open| *open == until) {
+                    state.beside.swap_remove(at);
+                }
+            }
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The running time of the call [`bounded`] holds.
+    static CALL: Arc<OwnTime>;
+}
+
+/// The running time of the call this task runs under [`bounded`], for a
+/// wait that ends on another task (a request's body); `None` outside one.
+pub(crate) fn call_time() -> Option<Arc<OwnTime>> {
+    CALL.try_with(Arc::clone).ok()
+}
+
+/// A wait on knobas that the component is held in, which the call this
+/// task runs under [`bounded`] does not count, until the answer is dropped:
+/// a wait on the sink, on the read's held trees. `None` outside such a
+/// call.
+pub(crate) fn waiting() -> Option<Waiting> {
+    CALL.try_with(OwnTime::held).ok()
+}
+
+/// Marks its [`OwnTime`] not polled when a poll ends, however it ends.
+struct PollEnds<'a>(&'a OwnTime);
+
+impl Drop for PollEnds<'_> {
+    fn drop(&mut self) {
+        self.0.mark_polled(false);
+    }
+}
+
+/// `call` into `adapter`, stopped once its own running time reaches the
+/// adapter's deadline ([module](self) docs).
+///
+/// Its own time grows no faster than the wall clock, so a wait of what is
+/// left of the deadline never oversleeps it: the call is woken that much
+/// later, and stopped then if its waits on knobas left it none.
 pub(crate) async fn bounded<T>(
     adapter: &crate::WasmAdapter,
     call: impl Future<Output = Result<T, SourceError>>,
 ) -> Result<T, SourceError> {
-    bounded_by(adapter, adapter.limits().deadline, call).await
+    let deadline = adapter.limits().deadline;
+    run_within(deadline, call)
+        .await
+        .unwrap_or_else(|exceeded| Err(exceeded.into_error(adapter.kind())))
 }
 
-/// `call` into `adapter`, stopped at `deadline`.
+/// `call`, or [`Exceeded::Deadline`] once its own running time reaches
+/// `deadline`.
+async fn run_within<F: Future>(deadline: Duration, call: F) -> Result<F::Output, Exceeded> {
+    let time = OwnTime::new();
+    let mut scoped = std::pin::pin!(CALL.scope(Arc::clone(&time), call));
+    // The component's code runs inside the call's poll (#2694).
+    let mut call = std::future::poll_fn(|cx| {
+        time.mark_polled(true);
+        let _ends = PollEnds(&time);
+        scoped.as_mut().poll(cx)
+    });
+    loop {
+        let left = deadline.saturating_sub(time.spent());
+        if left.is_zero() {
+            return Err(Exceeded::Deadline(deadline));
+        }
+        if let Ok(answer) = tokio::time::timeout(left, &mut call).await {
+            return Ok(answer);
+        }
+    }
+}
+
+/// `call` into `adapter`, stopped at `deadline` of wall time: a docs call,
+/// which has no way out and so nothing to wait on (#2442).
 pub(crate) async fn bounded_by<T>(
     adapter: &crate::WasmAdapter,
     deadline: Duration,
     call: impl Future<Output = Result<T, SourceError>>,
 ) -> Result<T, SourceError> {
+    // A clock of its own, so a projection the sync's pump runs inside the
+    // sync's call does not count its waits there.
+    let call = CALL.scope(OwnTime::new(), call);
     match tokio::time::timeout(deadline, call).await {
         Ok(answer) => answer,
         Err(_) => Err(Exceeded::Deadline(deadline).into_error(adapter.kind())),
@@ -361,6 +634,121 @@ mod tests {
         assert_eq!((later, budget.take_dropped()), (10, 12));
         let quiet = (0..150).filter(|_| budget.admit(at(1_000_000))).count();
         assert_eq!(quiet, 100);
+    }
+
+    /// The kept memory's bound (#2665): the default when the manifest asks
+    /// for none, what it asks for up to the host's maximum, and refused at
+    /// zero or above it.
+    #[test]
+    fn the_kept_bound_is_the_manifest_s_within_the_host_s_maximum() {
+        let asked = |kib| crate::manifest::Limits {
+            kept_kib: kib,
+            ..crate::manifest::Limits::default()
+        };
+        let none = Limits::from_manifest(&asked(None)).unwrap();
+        assert_eq!((none.kept_kib, none.kept_bytes()), (1_024, 1 << 20));
+        assert_eq!(
+            Limits::from_manifest(&asked(Some(65_536)))
+                .unwrap()
+                .kept_kib,
+            65_536
+        );
+        for refused in [0, 65_537] {
+            let error = Limits::from_manifest(&asked(Some(refused))).unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "limits.kept_kib {refused} is outside what this knobas allows (1 to 65536)"
+                )
+            );
+        }
+    }
+
+    /// Own time is the wall time less the stretches in which any wait was
+    /// open: two overlapping waits count once, and the time between waits
+    /// counts (#2656).
+    #[tokio::test(start_paused = true)]
+    async fn own_time_leaves_out_the_waits_counting_overlaps_once() {
+        let ms = Duration::from_millis;
+        let time = OwnTime::new();
+        tokio::time::sleep(ms(100)).await;
+        let first = time.beside(None);
+        tokio::time::sleep(ms(300)).await;
+        let second = time.held();
+        tokio::time::sleep(ms(200)).await;
+        assert_eq!(time.spent(), ms(100), "an open wait does not count");
+        drop(first);
+        tokio::time::sleep(ms(200)).await;
+        drop(second);
+        tokio::time::sleep(ms(50)).await;
+        assert_eq!(time.spent(), ms(150));
+    }
+
+    /// A wait beside the component's code leaves time out only while the
+    /// call is not polled, where its code runs; a wait it is held in leaves
+    /// it out polled or not (#2694). Two requests in flight together, the
+    /// component computing beside them for 300 ms and then waiting on them
+    /// for 200 ms, count 300 ms.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_beside_the_component_leaves_out_only_the_unpolled_time() {
+        let ms = Duration::from_millis;
+        let time = OwnTime::new();
+        let first = time.beside(None);
+        let second = time.beside(None);
+        time.mark_polled(true);
+        tokio::time::sleep(ms(300)).await;
+        assert_eq!(time.spent(), ms(300), "its code ran beside them");
+        time.mark_polled(false);
+        tokio::time::sleep(ms(200)).await;
+        drop(first);
+        tokio::time::sleep(ms(100)).await;
+        assert_eq!(time.spent(), ms(300), "it waited on them");
+        drop(second);
+        time.mark_polled(true);
+        let held = time.held();
+        tokio::time::sleep(ms(400)).await;
+        drop(held);
+        time.mark_polled(false);
+        assert_eq!(time.spent(), ms(300), "held in a host call while polled");
+        tokio::time::sleep(ms(50)).await;
+        assert_eq!(time.spent(), ms(350), "no wait open");
+    }
+
+    /// A beside wait with an expiry leaves time out only until it, however
+    /// long it stays open: a body read that never polls again (#2694). The
+    /// latest open expiry is the one that counts.
+    #[tokio::test(start_paused = true)]
+    async fn a_beside_wait_stops_leaving_time_out_at_its_expiry() {
+        let ms = Duration::from_millis;
+        let time = OwnTime::new();
+        let now = tokio::time::Instant::now();
+        let short = time.beside(Some(now + ms(100)));
+        let long = time.beside(Some(now + ms(250)));
+        tokio::time::sleep(ms(400)).await;
+        assert_eq!(time.spent(), ms(150), "left out up to the later expiry");
+        drop(long);
+        tokio::time::sleep(ms(100)).await;
+        assert_eq!(time.spent(), ms(250), "an expired wait leaves nothing out");
+        drop(short);
+        assert_eq!(time.spent(), ms(250));
+    }
+
+    /// A call that never waits is stopped at its deadline of wall time; one
+    /// whose waits pass it is not (#2656).
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_counts_the_running_time_only() {
+        let deadline = Duration::from_secs(1);
+        let busy = async {
+            let waited = waiting().expect("inside a bounded call");
+            tokio::time::sleep(deadline * 5).await;
+            drop(waited);
+            tokio::time::sleep(deadline / 2).await;
+        };
+        assert!(run_within(deadline, busy).await.is_ok());
+        let spinning = tokio::time::sleep(deadline * 2);
+        let started = tokio::time::Instant::now();
+        assert!(run_within(deadline, spinning).await.is_err());
+        assert_eq!(started.elapsed(), deadline);
     }
 
     fn cap_of(mib: u32) -> MemoryCap {
