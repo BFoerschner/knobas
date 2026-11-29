@@ -399,6 +399,15 @@ over the file, per variable, so `KNOBAS_LIVE_TARGET=local just jira-live` runs
 one suite here while the file names the WSL box, and the unit tests pin
 `local` whatever the file says.
 
+**Agents run live suites on the WSL target first** (2026-11-29, spec #2638),
+so the products leave this Mac. Local is the fallback, only when
+`ssh -o ConnectTimeout=10 knobas-wsl true` fails, and the report says which
+target ran. Before switching to WSL, stop the local products that hold the tunnel's
+ports (`KNOBAS_LIVE_TARGET=local just live-down <product>`) and bring the
+tunnel up (`testenv/live tunnel up`). Every agent on this Mac shares the one
+tunnel, so a run whose every test gets connection refused mid-run is re-run
+once.
+
 | Variable | Default | Means |
 |---|---|---|
 | `KNOBAS_LIVE_TARGET` | `local` | `local`: this machine's Docker, on demand, as above. `remote`: the machine below. |
@@ -630,8 +639,12 @@ stopping jira` and ran beside Confluence. `just kuma-live`, on the Mac as
 always, 21 passed. With per-product locks, `jira-live`, `confluence-live` and
 `teamcity-live-seeded` started together from three worktrees and none waited
 on another. They finished in 179, 259 and 332 s, all green (49 + 36 + 39
-tests), about 5.5 minutes for what took about 23 in turn. `setup-windows.ps1` has not run: this box's WSL already had
-12 GB and systemd.
+tests), about 5.5 minutes for what took about 23 in turn. This box's WSL
+already had 12 GB and systemd, and its `.wslconfig` already had
+`vmIdleTimeout=-1`. On 2026-11-29 the keep-alive task from
+`setup-windows.ps1`, `knobas-wsl-keepalive` (at startup, S4U,
+`wsl -d Ubuntu --exec /bin/sleep infinity`), was registered on the box from
+inside WSL.
 
 ## Live products as sources (`just live-sources`, #2371)
 
@@ -2611,7 +2624,7 @@ from the gate because its *run* is.
    **Accessibility, and deliberately not Automation.** The obvious way to
    write a driver is `osascript` against `System Events`, and every one of
    those is an Apple Event, which TCC gates under *Automation* with a per-
-   target modal prompt. Nobody is at this machine when the ticket loop runs,
+   target modal prompt. Nobody is at this machine while agents run,
    and an unanswered prompt is not a deferral -- TCC records it as a **denial**
    (`auth_reason 9`). Both of the dev Mac's Automation rows were written that
    way on 2026-09-08, one for `com.apple.systemevents` and one for

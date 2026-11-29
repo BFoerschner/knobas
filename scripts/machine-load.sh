@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # MACHINE LOAD -- one line saying whether the machine can take more work, for
-# the loop's back-off (`.claude/commands/ticket-loop.md`, *Ceiling*; #1892).
+# the orchestrator's load line (`docs/agents/integration-branch.md`, *Ceiling*;
+# #1892).
 #
 #     machine: load1 9.7 load5 21.5 cores 12/12 power AC 13% -- over: load5 21.5 > 12 cores
 #

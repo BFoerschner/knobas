@@ -48,4 +48,4 @@ Archived (§5); every row is closed or carried by ADR-0001 and ADR-0013.
 
 ## 6. Where task-level planning lives now
 
-GitHub Issues, through the ticket loop (`.claude/commands/ticket-loop.md`).
+GitHub Issues, built a spec at a time under `/implement-spec` (`docs/agents/integration-branch.md`).

@@ -1,14 +1,14 @@
 # Working model
 
-The orchestrator's reference: why the loop's numbers and rules are what they are. Workers read their brief (`implementer-brief.md`, `merge-manager-brief.md`), not this file; `.claude/commands/ticket-loop.md` holds the loop's mechanics. History and the measurements behind these numbers are in git history and `docs/archive/`.
+The orchestrator's reference: why the numbers and rules are what they are. Workers read their brief (`implementer-brief.md`, `merge-manager-brief.md`), not this file; `integration-branch.md` holds the mechanics of a `/implement-spec` run, the only orchestrator since `/ticket-loop` was retired (Björn, 2026-11-29). History and the measurements behind these numbers are in git history and `docs/archive/`.
 
 ## Process
 
 - **Planning runs in one window; building runs in cleared ones.** Grilling, `to-spec` and `to-tickets` happen in one unbroken context window. Every implement run starts from a cleared window with a self-contained ticket. Facts are the agent's job in the interview; the decisions are Björn's.
 - **A ticket is a `ready-for-agent` issue.** One implementer in its own worktree, branch `issue-<N>`, test-first, a draft PR. One merge-manager reviews both axes with a deep pass on frozen surfaces, fixes, gates once on the head it merges, and squash-merges under the merge-tail lock, one PR at a time. The implementer never runs the full gate and never merges, except on a *self-merge* dispatch.
-- **Self-merge**: mechanical work or a small visible change a screenshot shows, no frozen surface, no live suite, about 300 lines or fewer. The implementer gates and merges itself. Docs-only work runs `just docs-check` in place of the gate.
+- **Self-merge**: mechanical work or a small visible change a screenshot shows, no frozen surface, no live suite, about 300 lines or fewer. The implementer gates and merges itself. Docs-only work runs `just docs-check` in place of the gate and needs no `node_modules` and no disk reservation. Docs-only is `docs/**` plus Markdown anywhere outside `crates/` and `app/`; under `.claude/` only Markdown counts, since `scripts/gate-scope.sh` scopes `settings.json` and `loop/` `full` (#1982).
 - **Rulings are the worker's.** Forks, steps reserved for Björn, review findings: the agent on the work rules them and records each in the PR under **Rulings** and as an issue comment. Milestone exits are approved by an independent Opus reviewer; frozen-contract changes are ruled by the agent that lands them.
-- **Models and seats**: Opus for every role (Björn, 2026-10-23). No other model (Björn, 2026-10-29: not Sonnet for self-merge tickets either). The live ceiling is in `ticket-loop.md`, *Ceiling*.
+- **Models and seats**: Opus for every role (Björn, 2026-10-23). No other model (Björn, 2026-10-29: not Sonnet for self-merge tickets either). The live ceiling is in `integration-branch.md`, *Ceiling*.
 - **Where precedent lives.** `docs/adr/` holds ratified architecture decisions; `docs/decisions/` holds Björn's dated rulings; `docs/archive/` holds what no longer binds but is still cited. Before reopening a settled question, read the first two.
 
 ## Live runs
@@ -31,13 +31,13 @@ The recipes, kept current because a suite missing from this list is one nobody r
 
 Disjoint files do not mean disjoint resources: five implementers at once drove the 12-core, 16 GB machine to a load of 79.7 and three died (2026-08-25). The limits were measured on 2026-09-05 (#422, #425) and re-measured in October.
 
-- **Four Rust builders at once** (Björn, 2026-10-31; was three). An agent counts while its worktree touches `crates/` and has not merged. Machine load no longer caps seats (Björn, 2026-10-30): the loop fills every seat whatever `scripts/machine-load.sh` says, and quotes its line when it is over. Seven seats, at most five of them on Rust work; seats 6 and 7 are frontend-only, whose gate (`check-front`, 25–90 s) and builds load the machine far less (Björn, 2026-10-31).
+- **Five Rust builders at once** (Björn, 2026-11-29; four from 2026-10-31, three before). An agent counts while its worktree touches `crates/` and has not landed. Machine load no longer caps seats (Björn, 2026-10-30): the orchestrator fills every seat whatever `scripts/machine-load.sh` says, and quotes its line when it is over. Seven seats, at most five of them on Rust work; seats 6 and 7 are frontend-only, whose gate (`check-front`, 25–90 s) and builds load the machine far less (Björn, 2026-10-31).
 - **One gate test run at a time** (#1892). `just test` takes a slot under `$TMPDIR/knobas-gate-slots` (`KNOBAS_GATE_SLOTS`, default 1); a waiter gets 150 s then exit 75; a gate under `merge-tail-lock.sh hold` takes the next free slot first (#1866); a dead holder's slot is reclaimed.
 - **The ceiling is SysV shared memory**: macOS allows 32 segments, every postmaster holds one, one gate peaks at 13. Raising `shmmni` is not wanted (Björn, #425).
 - **What one gate costs is bounded**: four libtest threads per binary (`KNOBAS_TEST_THREADS`), `CARGO_BUILD_JOBS` 4, agents' own `cargo test` at `RUST_TEST_THREADS=2`, nothing under `nice`. About 200 s with the slot free, 300 to 350 s when another gate's test run holds it.
 - **The loop backs off on `scripts/machine-load.sh`** (five-minute load against the cores the kernel recommends; on battery macOS parks performance cores and load figures mean nothing).
 - **JVM live runs take turns** on `$TMPDIR/knobas-live-jvm.lock` (one JVM product fits the 8 GB Docker VM; a `live-up` product holds it until `live-down`, #2121); **Gitea runs** on `$TMPDIR/knobas-live-gitea.lock` (#724). Tickets run side by side; only their live runs queue.
-- **Each worktree carries its own `target/`** (about 6 GB warm): remove the worktree when its PR merges; never a shared `CARGO_TARGET_DIR`, cargo locks it during a build.
+- **Each worktree carries its own `target/`** (a Rust worktree took 18–30 GB on spec #2638): remove the worktree when its PR merges; never a shared `CARGO_TARGET_DIR`, cargo locks it during a build.
 - **Sweep before a wave**: `ps aux | grep -E 'postgres|cargo|rustc'` for orphans; `ipcs -m` and `ipcrm` for segments a killed gate left.
 
 ## The gate
