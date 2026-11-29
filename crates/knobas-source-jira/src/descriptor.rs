@@ -266,6 +266,20 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             // them (#2308): wiki markup, which the shell converts to draw.
             description: vec![PayloadPath::of(["fields", "description"])],
             markup: knobas_source::Markup::JiraWiki,
+            // The thread (#2682), as `BASE_FIELDS`' `comment` serves it and
+            // the sync's completion fills it beyond what `/search` inlines:
+            // the author by login, else key, named by display name.
+            comments: vec![knobas_source::CommentPath {
+                at: PayloadPath::of(["fields", "comment", "comments"]),
+                author: vec![
+                    PayloadPath::of(["author", "name"]),
+                    PayloadPath::of(["author", "key"]),
+                ],
+                author_name: vec![PayloadPath::of(["author", "displayName"])],
+                created: vec![PayloadPath::of(["created"])],
+                body: vec![PayloadPath::of(["body"])],
+                mentions: Vec::new(),
+            }],
             labels: vec![ListPath {
                 at: PayloadPath::of(["fields", "labels"]),
                 entry: PayloadPath::default(),

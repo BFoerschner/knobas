@@ -394,8 +394,10 @@ async fn a_jira_ticket_says_its_description_and_comments_are_wiki_markup() {
 }
 
 /// **A source that declares nothing is text** (#2308): a ticket of a source
-/// no adapter describes has no description and its comments are text, never
-/// parsed as markup nobody said it was.
+/// no adapter describes has no description, never parsed as markup nobody
+/// said it was, and since #2682 no thread either: the mock adapter's
+/// `comments` spelling is read where the mock declares it, not wherever it
+/// appears.
 #[tokio::test]
 async fn a_ticket_of_an_undeclared_source_is_text() {
     let pool = pool().await;
@@ -424,5 +426,5 @@ async fn a_ticket_of_an_undeclared_source_is_text() {
     assert_eq!(detail.description, None);
     assert_eq!(detail.markup, Markup::Text);
     let read = thread(&pool, &Registry::for_process(), &id).await.unwrap();
-    assert_eq!(read.comments[0].markup, Markup::Text);
+    assert!(read.comments.is_empty(), "{:?}", read.comments);
 }

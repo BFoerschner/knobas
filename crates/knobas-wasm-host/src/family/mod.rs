@@ -60,4 +60,5 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     credentials::trim(version, descriptor);
     memory::trim(version, descriptor);
     follow_up::trim(version, descriptor);
+    crate::declared_paths::trim(version, descriptor);
 }

@@ -50,6 +50,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 pub mod allow;
 mod convert;
+mod declared_paths;
 pub mod docs_contract;
 mod family;
 pub mod limits;

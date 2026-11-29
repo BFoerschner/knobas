@@ -1175,6 +1175,16 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             // assignee is.
             reporter: vec![PayloadPath::of(["reporter"])],
             created: vec![PayloadPath::of(["created"])],
+            // The thread (#2682), as the dataset writes each comment: who,
+            // when, and the text.
+            comments: vec![knobas_source::CommentPath {
+                at: PayloadPath::of(["comments"]),
+                author: vec![PayloadPath::of(["who"])],
+                author_name: Vec::new(),
+                created: vec![PayloadPath::of(["when"])],
+                body: vec![PayloadPath::of(["text"])],
+                mentions: Vec::new(),
+            }],
             time_spent: vec![PayloadPath::of(["time_spent_seconds"])],
             worklog: vec![knobas_source::WorklogPath {
                 at: PayloadPath::of(["worklogs"]),

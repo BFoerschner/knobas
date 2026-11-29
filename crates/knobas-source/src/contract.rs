@@ -1682,6 +1682,12 @@ async fn check_reachable_transitions(s: &dyn crate::Source, d: &crate::SourceDes
 /// outside the JQL) is asked nothing, and the names share their slot as a
 /// candidate list does. Ratified by the deputy's ruling of 2026-10-11 on #595.
 ///
+/// **The thread (#2682) and the parent's key (#2684) are held to the same
+/// four.** A thread's `at` leads to an array of objects or to nothing, and
+/// each entry's text, author, name, time and mentions array are weighed in
+/// slots of their own; a parent's key is a text inside the direct parent,
+/// in a slot apart from its names. A kind declaring no thread reads none.
+///
 /// **The state declaration (#666) is held to the same four, and to one
 /// more.** Clause 2 reads "a string or a boolean" for each candidate's `at`,
 /// clause 3 weighs the candidates in one slot, and clause 4 is a kind that
@@ -2115,7 +2121,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                 None => Vec::new(),
             };
             let names = evidence.entry((&item.kind, "parent names")).or_default();
-            for object in objects {
+            for object in &objects {
                 for name in &candidate.names {
                     weigh(
                         names,
@@ -2127,6 +2133,69 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                     );
                 }
             }
+            // The parent's key (#2684), what contexts and the reach walk join
+            // on: a text inside the direct parent, the last of a chain,
+            // weighed in a slot of its own so a resolving name excuses no
+            // misnamed key.
+            let keys = evidence.entry((&item.kind, "parent keys")).or_default();
+            if let Some(direct) = objects.last() {
+                for key in &candidate.key {
+                    weigh(keys, "parent keys", direct, key, Wanted::Text, "in a parent object of");
+                }
+            }
+        }
+        // The thread (#2682): `at` leads to an array of objects or to
+        // nothing, and each entry's text, author, name and time, and the
+        // array its mentions are in (#2683), are weighed in slots of their
+        // own, so a resolving `at` excuses none of them. A ticket nobody
+        // commented on carries an empty array, evidence for `at` alone.
+        for candidate in &paths.comments {
+            let seen = evidence.entry((&item.kind, field::COMMENTS)).or_default();
+            let found = at(&item.payload, &candidate.at);
+            if let Some(value) = found {
+                assert!(
+                    value
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object)),
+                    "descriptor.payload_paths declares comments of kind {:?} at {:?}, which does \
+                     not lead to an array of objects on this adapter's own item {} -- a thread \
+                     must be one, or nothing at all. Payload: {}",
+                    item.kind,
+                    candidate.at.segments(),
+                    item.entity,
+                    item.payload
+                );
+                seen.resolved = true;
+            }
+            seen.names_a_missing_key |= names_a_missing_key(&item.payload, &candidate.at);
+            let entries = found
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let mentions: Vec<PayloadPath> =
+                candidate.mentions.iter().map(|l| l.at.clone()).collect();
+            for (slot, paths_in, wanted) in [
+                ("comment bodies", &candidate.body, Wanted::Text),
+                ("comment authors", &candidate.author, Wanted::Text),
+                ("comment author names", &candidate.author_name, Wanted::Text),
+                ("comment times", &candidate.created, Wanted::Instant),
+                ("comment mentions", &mentions, Wanted::List),
+            ] {
+                let seen = evidence.entry((&item.kind, slot)).or_default();
+                for entry in entries {
+                    for path in paths_in {
+                        weigh(seen, slot, entry, path, wanted, "in a comment of");
+                    }
+                }
+            }
+        }
+        if paths.comments.is_empty() {
+            assert!(
+                knobas_spi_types::payload::resolve_comments(&item.payload, &paths.comments)
+                    .is_empty(),
+                "kind {:?} declares no comments, so every reader must miss on item {}",
+                item.kind,
+                item.entity
+            );
         }
         // The worklog (#2403): `at` leads to an array of objects or to
         // nothing, and each entry's author (text) and seconds (a whole
@@ -2626,6 +2695,10 @@ mod tests {
         SprintThatIsNoObject,
         /// Declares its attachment list at the key, a string (#2404).
         AttachmentsThatAreNoList,
+        /// A thread declared at a string (#2682).
+        CommentsThatAreNoList,
+        /// A parent's key declared at a key the parent objects lack (#2684).
+        ParentKeyAtAMissingKey,
         /// Declares what a run is doing now at a key its records do not
         /// have (`stage`), on records with no `started`: runs not in flight,
         /// so the absent key is the source saying nothing (#1004).
@@ -3181,6 +3254,20 @@ mod tests {
                             attachments: vec![knobas_spi_types::payload::AttachmentPath {
                                 at: PayloadPath::of(["key"]),
                                 ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::CommentsThatAreNoList => vec![KindPaths {
+                            comments: vec![knobas_spi_types::payload::CommentPath {
+                                at: PayloadPath::of(["key"]),
+                                ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::ParentKeyAtAMissingKey => vec![KindPaths {
+                            parent: vec![ParentPath {
+                                key: vec![PayloadPath::of(["kee"])],
+                                ..parent("ticket", &["fields", "epic"], "key")
                             }],
                             ..good
                         }],
@@ -4303,6 +4390,25 @@ mod tests {
             Behavior::AttachmentsThatAreNoList,
             "declares attachments of kind \"ticket\" at [\"key\"], which does not lead to an \
              array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_thread_that_is_no_array_of_objects() {
+        rejects(
+            Behavior::CommentsThatAreNoList,
+            "declares comments of kind \"ticket\" at [\"key\"], which does not lead to an \
+             array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_parent_key_no_parent_object_has() {
+        rejects(
+            Behavior::ParentKeyAtAMissingKey,
+            "declares parent keys of kind \"ticket\" at a path no item of that kind resolves",
         )
         .await;
     }
