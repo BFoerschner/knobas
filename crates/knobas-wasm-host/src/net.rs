@@ -202,8 +202,13 @@ impl Policy {
         );
         let (credential, mut spellings) = credential(instance, spelling)?;
         if signs_itself && let Some(account) = &instance.account {
-            // The component is handed the account too, and may send it.
+            // The component is handed the account too, and may send it:
+            // as it is, or as the Basic pair a sign-in by Basic carries.
             spellings.extend(spelled(&account.password));
+            spellings.push(
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("{}:{}", account.username, account.password)),
+            );
         }
         // The reader's setting, the descriptor's default, or the http
         // crate's (#2655).
@@ -1016,6 +1021,37 @@ mod tests {
                 .poll_recv(cx)
                 .map(|bytes| bytes.map(|b| Ok(http_body::Frame::data(b))))
         }
+    }
+
+    /// With the `credential` permission the component holds the account and
+    /// may sign in by Basic: the account's password and its Basic pair are
+    /// both taken out of what the host prints. Without it, neither is a
+    /// needle, since the component never sees the account.
+    #[test]
+    fn with_the_permission_the_account_s_basic_pair_is_a_needle() {
+        let instance = SourceInstance {
+            id: "surveys".to_owned(),
+            kind: "external".to_owned(),
+            display_name: "Surveys".to_owned(),
+            base_url: "https://surveys.example".to_owned(),
+            auth: Some(AuthMethod::Pat),
+            secret: Some("tok-1".to_owned()),
+            account: Some(knobas_source::instance::Account {
+                username: "harbourmaster".to_owned(),
+                password: "pw-quay".to_owned(),
+            }),
+            config: serde_json::json!({}),
+        };
+        let pair = base64::engine::general_purpose::STANDARD.encode("harbourmaster:pw-quay");
+        let line = format!("sent Basic {pair} after pw-quay");
+        let template = crate::placeholder_descriptor();
+        let held = Policy::for_source(&instance, &[], &template, None, true).unwrap();
+        assert_eq!(
+            held.needles().redact_text(&line),
+            "sent Basic [redacted] after [redacted]"
+        );
+        let not_held = Policy::for_source(&instance, &[], &template, None, false).unwrap();
+        assert_eq!(not_held.needles().redact_text(&line), line);
     }
 
     const GAP: Duration = Duration::from_millis(100);
