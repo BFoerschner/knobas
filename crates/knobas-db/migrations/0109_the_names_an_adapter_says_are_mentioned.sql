@@ -61,10 +61,10 @@
 -- ## First start
 --
 -- One pass over the items of the kinds whose stored declaration gives
--- mentions. None does until a source's adapter writes them: Jira's and
--- Gitea's cursors move with this change (Jira 7, Gitea 5, Confluence 5), so
--- each of their sources syncs in full once after the upgrade, and its items
--- are stored as they are written.
+-- mentions. None does until a source's adapter writes them: Jira's,
+-- Gitea's and Confluence's cursors move with this change (Jira 7, Gitea 5,
+-- Confluence 5), so each of their sources syncs in full once after the
+-- upgrade, and its items are stored as they are written.
 
 drop trigger item_mention_on_insert on sync.item;
 drop trigger item_mention_on_update on sync.item;
