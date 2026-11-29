@@ -34,7 +34,9 @@
 //!   The 1.5.0 build also writes pages (#2443): `update_page` is `PUT
 //!   <base_url>/pages/<key>` and `create_page` `POST <base_url>/pages`, the
 //!   op's fields as JSON, and a created page's id is the answer's body; the
-//!   markup they carry is the docs writes' ([`docs::edit_section`]).
+//!   markup they carry is the docs writes' ([`docs::edit_section`]). A
+//!   page write knobas' own quota stopped (`connection-limit-reached`) is
+//!   a status-less `Protocol`, as a built-in reports it (#2657).
 //! * **Built with `--features v1_0`** it is the same adapter against the
 //!   frozen 1.0.0 world (the SDK's `v1_0`), which has no `downloads`, `query` or
 //!   `sink.walked`: what the host's hold on 1.0.0 components is tested with.
@@ -76,7 +78,7 @@
 //!   handed (its instance record, every hop's status, headers and body, the
 //!   error that ended the walk) as JSON: in `detail` when the walk ended on
 //!   a response, in an `Unreachable` error when it did not (#1203).
-//!   `"first_byte_ms"` and `"post_mib"` bend that request
+//!   `"first_byte_ms"`, `"post_mib"` and `"hold_body"` bend that request
 //!   ([`fetch::Options`]); `"fetch_times"` runs the fetch that many times
 //!   in a row, as fast as the host lets it, and answers the last one: a
 //!   naive adapter, for the host's pacing (#1631); with
@@ -84,6 +86,18 @@
 //!   answers every one, for whether the host drives them together (#2650).
 //!   `mirror` and `username` are config keys it declares and never reads,
 //!   for a manifest's host template and the host's basic auth.
+//! * **`"sync_fetch": "<url>"`** makes `sync` `GET` that URL once before
+//!   it hands each item, as an adapter that reads a record per item does:
+//!   a sync whose time goes on requests and pacing, for the host's
+//!   deadline (#2656).
+//! * **The rate** (#2655): the 1.8.0 build's descriptor declares
+//!   `rate_per_sec` and `rate_burst` with defaults of eight and four, so
+//!   the host paces its sources at those unless the config sets them; an
+//!   older build declares neither and refuses either as an unknown key.
+//! * **The permissions** (1.8.0, #2659): `test_connection`, when it fetches
+//!   nothing, answers in `detail` `{"permissions": [...]}`, the ids the host's
+//!   `permissions` import says the adapter holds. The older builds answer no
+//!   `detail`.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -218,6 +232,8 @@ pub struct Fixture {
     fetch_times: u64,
     /// Whether those fetches are all sent before any is waited on (#2650).
     fetch_at_once: bool,
+    /// The URL `sync` reads once before it hands each item (#2656).
+    sync_fetch: Option<String>,
     /// The instance record as the host handed it over, for the fetch answer.
     received: serde_json::Value,
     /// The MiB a download of every artifact streams.
@@ -325,30 +341,47 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("config must be an object, got {value}"))?;
+    // The rate's two keys are this build's own only where its descriptor
+    // declares them (#2655): an older build refuses them as any unknown key,
+    // which is how a test sees the host leave them out.
+    let rate_keys: &[&str] = if cfg!(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )) {
+        &[]
+    } else {
+        &["rate_per_sec", "rate_burst"]
+    };
     if let Some(key) = object.keys().find(|k| {
-        ![
-            "fault",
-            "fetch",
-            "first_byte_ms",
-            "post_mib",
-            "fetch_times",
-            "fetch_at_once",
-            "download_mib",
-            "log_flood",
-            "descriptor_dwell_ms",
-            "performs_undeclared",
-            "deleted",
-            "declares_refresh",
-            "docs_breach",
-            "tickets",
-            "refusal_standing",
-            "view_standing",
-            "large_file_mib",
-            "code",
-            "mirror",
-            "username",
-        ]
-        .contains(&k.as_str())
+        !rate_keys.contains(&k.as_str())
+            && ![
+                "fault",
+                "fetch",
+                "first_byte_ms",
+                "post_mib",
+                "hold_body",
+                "fetch_times",
+                "fetch_at_once",
+                "sync_fetch",
+                "download_mib",
+                "log_flood",
+                "descriptor_dwell_ms",
+                "performs_undeclared",
+                "deleted",
+                "declares_refresh",
+                "docs_breach",
+                "tickets",
+                "refusal_standing",
+                "view_standing",
+                "large_file_mib",
+                "code",
+                "mirror",
+                "username",
+            ]
+            .contains(&k.as_str())
     }) {
         return Err(format!(
             "config has a key the fixture does not know: {key:?}"
@@ -519,8 +552,18 @@ impl Fixture {
                 )));
             }
         };
-        let hop = fetch::send(&method, &url, sent.to_string().as_bytes())
-            .map_err(SourceError::Unreachable)?;
+        // Knobas' own quota stopped it before it left (#2657): a
+        // status-less `Protocol`, as a built-in's client reports the same
+        // stop, which the host's mark tells from a refusal.
+        let hop = fetch::send(&method, &url, sent.to_string().as_bytes()).map_err(|error| {
+            if error.contains("ConnectionLimitReached") {
+                SourceError::protocol(format!(
+                    "knobas' local rate limit had no room for {url}, so it was not sent"
+                ))
+            } else {
+                SourceError::Unreachable(error)
+            }
+        })?;
         if !(200..300).contains(&hop.status) {
             return Err(SourceError::protocol(format!(
                 "{url} answered {}: {}",
@@ -570,6 +613,10 @@ impl Adapter for Fixture {
         let fetch_options = fetch::Options {
             first_byte_ms: read("first_byte_ms"),
             post_mib: read("post_mib"),
+            hold_body: config
+                .get("hold_body")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         };
         Self {
             fault: read_fault(&instance.config),
@@ -580,6 +627,10 @@ impl Adapter for Fixture {
                 .get("fetch_at_once")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            sync_fetch: config
+                .get("sync_fetch")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             download_mib: read("download_mib").unwrap_or(1),
             log_flood: read("log_flood").unwrap_or(0),
             descriptor_dwell_ms: read("descriptor_dwell_ms").unwrap_or(0),
@@ -727,8 +778,10 @@ impl Adapter for Fixture {
                     "fetch": { "type": "string" },
                     "first_byte_ms": { "type": "integer" },
                     "post_mib": { "type": "integer" },
+                    "hold_body": { "type": "boolean" },
                     "fetch_times": { "type": "integer" },
                     "fetch_at_once": { "type": "boolean" },
+                    "sync_fetch": { "type": "string" },
                     "download_mib": { "type": "integer" },
                     "log_flood": { "type": "integer" },
                     "descriptor_dwell_ms": { "type": "integer" },
@@ -782,6 +835,24 @@ impl Adapter for Fixture {
             passwords: None,
         };
         family::describe(&mut descriptor);
+        // Its default rate (#2655): the host paces its sources at it unless
+        // the reader sets one under the same keys.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        {
+            let properties = &mut descriptor.config_schema["properties"];
+            properties["rate_per_sec"] = serde_json::json!({
+                "type": "integer", "minimum": 1, "default": 8, "title": "Requests per second"
+            });
+            properties["rate_burst"] = serde_json::json!({
+                "type": "integer", "minimum": 1, "default": 4, "title": "Request burst"
+            });
+        }
         descriptor
     }
 
@@ -818,7 +889,7 @@ impl Adapter for Fixture {
             account: Some("harbourmaster".into()),
             server_version: Some(format!("{KIND} 0.1.0")),
             secret_expires_at: None,
-            detail: None,
+            detail: family::credentials::detail(),
             discovered: Default::default(),
         })
     }
@@ -847,6 +918,12 @@ impl Adapter for Fixture {
         let total = corpus.len();
         let of = (total - from) as u64;
         for (done, item) in (0u64..).zip(corpus.into_iter().skip(from)) {
+            if let Some(url) = &self.sync_fetch {
+                let trace = fetch::get(url, fetch::Options::default());
+                if trace.error.is_some() {
+                    return Err(SourceError::Unreachable(trace.to_json().to_string()));
+                }
+            }
             sink.walked(done, Some(of), "items");
             match sink.item(item).map_err(refused) {
                 Err(_) if swallow => {}

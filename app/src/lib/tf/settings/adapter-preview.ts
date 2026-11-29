@@ -1,12 +1,13 @@
 /**
  * What an external adapter's install and update say before the reader
  * confirms (#2031, spec #1192 story 21): the roles it claims, every host it
- * may reach and the limits it asks for, and what an update changes in them.
+ * may reach, the limits and the permissions (#2659, ADR-0065) it asks for,
+ * and what an update changes in them.
  *
  * Pure: the dialogs hand in what `preview_install_adapter` and
  * `preview_update_adapter` answered, and draw the strings that come back.
  */
-import type { AdapterLimits, AdapterPreview, RoleClaim } from "../../ipc/sources";
+import type { AdapterLimits, AdapterPermission, AdapterPreview, RoleClaim } from "../../ipc/sources";
 import { secondsLabel } from "../../time/format";
 import { roleWord } from "./settings";
 
@@ -33,17 +34,60 @@ export function rolesLine(roles: RoleClaim[]): string {
   return roles.length === 0 ? "None" : roles.map((claim) => roleWord(claim.role)).join(", ");
 }
 
-/** The limits every call is held to, each said as asked for or the default. */
+/**
+ * The limits every call is held to, each said as asked for or the default. The
+ * deadline counts the adapter's own running time, not its waits on requests or
+ * on the mirror (#2656), so it is said as running time.
+ */
 export function limitsLine(limits: AdapterLimits): string {
-  const deadline = `${secondsLabel(limits.deadline_secs)} per call (${limits.deadline_asked ? "asked for" : "the default"})`;
+  const deadline = `${secondsLabel(limits.deadline_secs)} of running time per call (${limits.deadline_asked ? "asked for" : "the default"})`;
   const memory = `${limits.memory_mib} MiB of memory (${limits.memory_asked ? "asked for" : "the default"})`;
   return `${deadline}, ${memory}`;
 }
 
+/** What a permission lets the adapter do, in knobas' words, after "It may" or "asks to"; an id the shell does not know by its id. */
+function permissionDoes(id: string): string {
+  switch (id) {
+    case "credential":
+      return "see this source's credential, its secret and account";
+    case "passwords":
+      return "fill the passwords role";
+    default:
+      return `hold the permission ${id}`;
+  }
+}
+
+/** The same as a statement: "It sees ...". */
+function permissionStatement(id: string): string {
+  switch (id) {
+    case "credential":
+      return "It sees this source's credential, its secret and account.";
+    case "passwords":
+      return "It fills the passwords role.";
+    default:
+      return `It holds the permission ${id}.`;
+  }
+}
+
+/**
+ * One permission the manifest asks for: what it lets the adapter do as a plain
+ * statement, whether it is required, and the author's sentence on what stops
+ * working without it, quoted as theirs. Until the reader can switch an
+ * optional one, it is given with the rest (#2659).
+ */
+export function permissionLine(permission: AdapterPermission): string {
+  const need = permission.required ? "Required." : "Optional, given with the rest.";
+  return `${permissionStatement(permission.id)} ${need} Without it: \u201c${permission.without}\u201d`;
+}
+
+/** Said under the permissions: the sentences are the author's claim, and what knobas does is enforce the denial. */
+export const PERMISSIONS_NOTE = "The quoted sentences are the author's. knobas enforces only a denial: what the adapter does not hold, it cannot use.";
+
 /**
  * What an update changes in what the adapter may do: the hosts it newly
- * reaches or no longer reaches, the roles it newly claims or drops, and a
- * limit that moves. Empty when the release asks for what is installed.
+ * reaches or no longer reaches, the roles it newly claims or drops, a
+ * limit that moves, and a permission it newly asks for or drops. Empty when
+ * the release asks for what is installed.
  */
 export function updateChanges(installed: AdapterPreview, release: AdapterPreview): string[] {
   const lines: string[] = [];
@@ -60,10 +104,19 @@ export function updateChanges(installed: AdapterPreview, release: AdapterPreview
   const was = installed.limits;
   const next = release.limits;
   if (was.deadline_secs !== next.deadline_secs) {
-    lines.push(`Each call may take ${secondsLabel(next.deadline_secs)}, was ${secondsLabel(was.deadline_secs)}.`);
+    lines.push(`Each call may run for ${secondsLabel(next.deadline_secs)}, was ${secondsLabel(was.deadline_secs)}.`);
   }
   if (was.memory_mib !== next.memory_mib) {
     lines.push(`Each call may use ${next.memory_mib} MiB of memory, was ${was.memory_mib} MiB.`);
+  }
+  const ids = (asks: AdapterPermission[]) => asks.map((ask) => ask.id);
+  for (const id of gained(ids(installed.permissions), ids(release.permissions))) lines.push(`It newly asks to ${permissionDoes(id)}.`);
+  for (const id of gained(ids(release.permissions), ids(installed.permissions))) lines.push(`It no longer asks to ${permissionDoes(id)}.`);
+  // An optional permission the release makes required: the update holds it
+  // whatever the reader chose before, so the dialog must open for it.
+  for (const ask of release.permissions) {
+    const was = installed.permissions.find((old) => old.id === ask.id);
+    if (ask.required && was !== undefined && !was.required) lines.push(`It now needs to ${permissionDoes(ask.id)}, which was optional.`);
   }
   return lines;
 }

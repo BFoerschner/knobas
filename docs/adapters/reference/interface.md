@@ -88,7 +88,7 @@ Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/s
 
 The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component keeps outlives the call. An adapter carries state from one call to the next only in its cursor. A component that trapped leaves nothing behind.
 
-Every call has a wall-clock deadline and a memory cap. The deadline covers instantiation, the component's own work and every host call it waits on, the sink and HTTP requests included. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
+Every call has a deadline and a memory cap. The deadline counts the component's running time: instantiation, its own work and a timer it waits on. A request in flight (its wait on the quota and on each piece of its body included) and a wait on the sink or the download sink do not count; each request has its own timeouts instead ([http.md](../http.md#pacing-and-time)). A `docs` call's deadline is wall time. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
 
 | Limit | Default | Most a manifest may ask for |
 |---|---|---|
@@ -106,7 +106,7 @@ Source: the module docs of `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-
 
 The host links all of WASI 0.2 and gives it an empty context: no preopened directory, no environment variable, no argument, stdio that goes nowhere, and a socket and name-lookup policy that refuses every address. Anything a component prints to stdout or stderr is lost; write to `log` instead. The wasip2 clocks work, and the fixture component waits on `wasi:clocks/monotonic-clock`.
 
-The only way out is `wasi:http` 0.2's outgoing handler. The host lets a request leave only for a host the adapter's manifest declares, attaches the source's credential itself to requests for the source's own address, redacts the secret out of responses from that address, and paces them on the instance's rate limit. The component never sees the secret. [http.md](../http.md) covers this in full.
+The only way out is `wasi:http` 0.2's outgoing handler. The host lets a request leave only for a host the adapter's manifest declares, attaches the source's credential itself to requests for the source's own address, redacts the secret out of responses from that address, and paces them on the instance's quota. The component never sees the secret. [http.md](../http.md) covers this in full.
 
 Two kinds of call get no way out at all. Their policy allows no host, so every request is refused before a socket opens, whatever the manifest declares:
 
@@ -235,6 +235,16 @@ Source: `ByteSlot` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `ByteS
 
 Source: `log::Host` in `crates/knobas-wasm-host/src/source.rs`, `LogBudget` in `crates/knobas-wasm-host/src/limits.rs`.
 
+## Interface `permissions`, imported, since 1.8.0
+
+In `wit/credentials.wit`. Which of the permissions the manifest asks for the reader granted ([release.md](../release.md#permissions), ADR-0065).
+
+### `held: func() -> list<string>`
+
+The ids the adapter holds, `credential` or `passwords`, in no set order. The answer is the same for every call and every source of the adapter, until the reader changes a choice and the sources are rebuilt. Ask before offering what a permission gates, so a denied one offers less. The host enforces a denial whatever the component does. The ids are strings, not an enum, so a later host's new id still links against a component built before it. The SDK wraps it as `knobas_adapter_sdk::permissions::{held, holds}`, with the ids as `CREDENTIAL` and `PASSWORDS`. A component built against 1.7.0 or earlier does not import it.
+
+Source: `permissions::Host` in `crates/knobas-wasm-host/src/family/credentials.rs`, `crates/knobas-wasm-host/src/permission.rs`.
+
 ## Interface `source`, exported, required
 
 `knobas_source::Source`, one function per trait method that crosses, in the trait's order. Everything is on one resource:
@@ -306,7 +316,7 @@ Reach the source with the configured credential and say what answered. Called wh
 
 ### `sync: func(cursor: option<cursor>) -> result<cursor, source-error>`
 
-Push every item changed since `cursor` through `sink.item`, then return the new cursor. `none` is a full sync. A sync that emitted nothing returns the cursor it was given, unchanged. The deadline holds the whole sync, the time the engine takes over each item included. What a full sync must emit and how cursors behave is in [sync.md](../sync.md).
+Push every item changed since `cursor` through `sink.item`, then return the new cursor. `none` is a full sync. A sync that emitted nothing returns the cursor it was given, unchanged. The deadline holds the whole sync; the time the engine takes over each item is a wait on the sink and does not count. What a full sync must emit and how cursors behave is in [sync.md](../sync.md).
 
 ### `write: func(op: json) -> result<write-receipt, source-error>`
 
@@ -666,7 +676,7 @@ Only the Rust SDK, `crates/knobas-adapter-sdk`, is maintained. Nothing else in t
 The host does not care how a component was made. To build one without the SDK:
 
 1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.8.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
-2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log`, `download-sink` and `byte-sink`.
+2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `permissions` and `byte-sink`.
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 

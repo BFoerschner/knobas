@@ -55,13 +55,15 @@ mod family;
 pub mod limits;
 pub mod manifest;
 mod net;
+pub mod permission;
+mod rate;
 mod redact;
 mod source;
 
 pub use source::WasmSource;
 
 #[cfg(feature = "test-util")]
-pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy};
+pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy, fake_send_budget};
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -221,6 +223,9 @@ pub struct WasmAdapter {
     hosts: Arc<[allow::HostPattern]>,
     /// The deadline and memory cap of every call into it.
     limits: limits::Limits,
+    /// The permissions it holds (ADR-0065): what the reader confirmed of
+    /// what its manifest asks for. None for a component loaded without one.
+    permissions: Arc<[permission::Permission]>,
 }
 
 struct Inner {
@@ -246,6 +251,10 @@ struct Inner {
     pub(crate) field_options: Option<ComponentExportIndex>,
     /// The optional exports of 1.8.0's families ([`family`], spec #2638).
     families: family::Families,
+    /// Which of the rate's two keys the component's own `config_schema`
+    /// declares ([`rate`], #2655): the rest are the host's, and its sources
+    /// never hand them to it.
+    rate_keys: rate::Declared,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -255,6 +264,7 @@ impl std::fmt::Debug for WasmAdapter {
             .field("version", &self.inner.version)
             .field("hosts", &self.hosts)
             .field("limits", &self.limits)
+            .field("permissions", &self.permissions)
             .finish_non_exhaustive()
     }
 }
@@ -334,18 +344,24 @@ impl WasmAdapter {
                 ticket_fields,
                 field_options,
                 families,
+                rate_keys: rate::Declared::default(),
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
+            permissions: Arc::from([]),
         };
         // Twice: the template's id is the adapter kind (`descriptor_template`'s
         // rule for a compiled-in adapter), which only the first answer names.
         let probe = adapter
             .describe(PROBE_ID, PROBE_ID)
             .map_err(|e| LoadError::Descriptor(e.to_string()))?;
-        let template = adapter
+        let mut template = adapter
             .describe(&probe.adapter_kind, &probe.adapter_kind)
             .map_err(|e| LoadError::Descriptor(e.to_string()))?;
+        // The rate's keys the component does not declare are offered as the
+        // host's, so a source's page draws them as a built-in's (#2655).
+        let rate_keys = rate::Declared::of(&template.config_schema);
+        rate::offer(&mut template.config_schema);
         if let Some(pages) = &template.web_sign_in
             && let Err(error) = knobas_source::web_sign_in::check(pages)
         {
@@ -361,9 +377,9 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("web_links: {error}")));
             }
         }
-        Arc::get_mut(&mut adapter.inner)
-            .expect("nothing else holds the adapter yet")
-            .template = template;
+        let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
+        inner.template = template;
+        inner.rate_keys = rate_keys;
         let keeps = check_tickets(
             &adapter.inner.template,
             adapter.inner.ticket_fields.is_some(),
@@ -402,6 +418,29 @@ impl WasmAdapter {
     pub fn with_limits(mut self, limits: limits::Limits) -> Self {
         self.limits = limits;
         self
+    }
+
+    /// This adapter holding `permissions` (ADR-0065): what the reader
+    /// confirmed of what its manifest asks for, as the install stored it
+    /// ([`permission::held_at_install`], [`permission::held_after_update`]).
+    /// Every call's store answers them to the `permissions` import.
+    #[must_use]
+    pub fn with_permissions(mut self, permissions: Vec<permission::Permission>) -> Self {
+        self.permissions = Arc::from(permissions);
+        self
+    }
+
+    /// The permissions it holds.
+    #[must_use]
+    pub fn permissions(&self) -> &[permission::Permission] {
+        &self.permissions
+    }
+
+    /// Whether it holds `permission`: what a function that needs one asks
+    /// before it hands the component anything.
+    #[must_use]
+    pub fn holds(&self, permission: permission::Permission) -> bool {
+        self.permissions.contains(&permission)
     }
 
     /// The deadline and memory cap of every call into it.
@@ -572,10 +611,12 @@ impl WasmAdapter {
         let policy = Arc::new(net::Policy::for_source(
             &instance,
             &self.hosts,
-            &self.inner.template.config_schema,
+            &self.inner.template,
         )?);
-        let wit_instance = convert::instance(&instance);
-        let descriptor = block_on(source::descriptor(
+        let mut wit_instance = convert::instance(&instance);
+        wit_instance.config =
+            rate::for_component(&instance.config, self.inner.rate_keys).to_string();
+        let mut descriptor = block_on(source::descriptor(
             self,
             wit_instance.clone(),
             Arc::clone(&policy),
@@ -590,6 +631,7 @@ impl WasmAdapter {
                 instance.id
             )));
         }
+        rate::offer(&mut descriptor.config_schema);
         Ok(Box::new(WasmSource::new(
             self.clone(),
             wit_instance,
@@ -687,6 +729,8 @@ pub(crate) struct HostState {
     source_id: String,
     /// What the component may still write to the log.
     log: limits::LogBudget,
+    /// The permissions its adapter holds, for the `permissions` import.
+    permissions: Arc<[permission::Permission]>,
 }
 
 impl Drop for HostState {
@@ -701,6 +745,7 @@ impl HostState {
         sink: source::SinkSlot,
         policy: Arc<net::Policy>,
         limits: limits::Limits,
+        permissions: Arc<[permission::Permission]>,
     ) -> Self {
         Self {
             // Nothing in it: no preopened directory, no environment, no
@@ -716,6 +761,7 @@ impl HostState {
             bytes: family::byte_reads::ByteSlot::none(),
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
+            permissions,
         }
     }
 
@@ -762,7 +808,13 @@ fn new_store(
 ) -> Store<HostState> {
     let mut store = Store::new(
         &adapter.inner.engine,
-        HostState::new(source_id.to_owned(), sink, policy, adapter.limits),
+        HostState::new(
+            source_id.to_owned(),
+            sink,
+            policy,
+            adapter.limits,
+            Arc::clone(&adapter.permissions),
+        ),
     );
     store.limiter(|state| &mut state.memory);
     // Yield at every tick, so the deadline (`limits::bounded`) can drop a

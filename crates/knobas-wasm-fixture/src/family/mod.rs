@@ -5,7 +5,7 @@ use knobas_adapter_sdk::SourceDescriptor;
 
 pub(crate) mod byte_reads;
 pub(crate) mod code_reads;
-mod credentials;
+pub(crate) mod credentials;
 mod follow_up;
 mod memory;
 mod passwords;
