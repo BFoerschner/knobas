@@ -65,6 +65,16 @@ pub(crate) struct ByteSlot {
     /// How many bytes were offered in all, once a write went past the cap;
     /// the read is then too large, whatever the component answers.
     over: Option<u64>,
+    /// Where an archive's bytes go instead of `written` (#2680): an
+    /// anonymous file of the host's, so neither the component nor the
+    /// host's memory holds a repository's archive whole.
+    spool: Option<Spool>,
+}
+
+/// An archive read's spool: the file and how many bytes it holds.
+struct Spool {
+    file: std::fs::File,
+    held: u64,
 }
 
 impl ByteSlot {
@@ -73,7 +83,21 @@ impl ByteSlot {
             cap: None,
             written: Vec::new(),
             over: None,
+            spool: None,
         }
+    }
+
+    /// The slot of an archive read (#2680): what is written goes to an
+    /// anonymous temporary file of the host's, up to `cap`, past which it
+    /// keeps nothing, as [`ByteSlot::to`] does.
+    pub(crate) fn spooled(cap: u64) -> std::io::Result<Self> {
+        Ok(Self {
+            spool: Some(Spool {
+                file: tempfile::tempfile()?,
+                held: 0,
+            }),
+            ..Self::to(cap)
+        })
     }
 
     /// The slot of a byte read that keeps at most `cap` bytes.
@@ -96,14 +120,71 @@ impl ByteSlot {
             *over = over.saturating_add(offered);
             return Err(past(cap));
         }
-        let total = self.written.len() as u64 + offered;
+        let held = self
+            .spool
+            .as_ref()
+            .map_or(self.written.len() as u64, |spool| spool.held);
+        let total = held + offered;
         if total > cap {
             self.over = Some(total);
             self.written = Vec::new();
+            self.spool = None;
             return Err(past(cap));
+        }
+        if let Some(spool) = &mut self.spool {
+            use std::io::Write as _;
+            // A wait on the host's disk, not the component's own time.
+            let _waiting = crate::limits::waiting();
+            spool.file.write_all(bytes).map_err(|error| {
+                wit::SourceError::Sink(format!("knobas could not keep the archive: {error}"))
+            })?;
+            spool.held = total;
+            return Ok(());
         }
         self.written.extend_from_slice(bytes);
         Ok(())
+    }
+
+    /// An archive read's answer (#2680): the spooled file, at its start,
+    /// where the component answers `"read"`; `None` where it answers no
+    /// archive. An archive past the cap, and one the component says is,
+    /// fail the read.
+    pub(crate) fn archive(
+        self,
+        source: &WasmSource,
+        answered: Result<String, wit::SourceError>,
+    ) -> Result<Option<std::fs::File>, SourceError> {
+        let past_cap = |size: u64| {
+            SourceError::protocol(format!(
+                "{} adapter: the archive is past knobas' cap of {} bytes ({size} offered); \
+                 its files are read one at a time",
+                source.adapter().kind(),
+                self.cap.unwrap_or(0)
+            ))
+        };
+        if let Some(size) = self.over {
+            return Err(past_cap(size));
+        }
+        let said: WithStanding<Option<Wrote>> = source
+            .decode_named(
+                Some(answered.map_err(convert::error_from(source.needles()))?),
+                "archive read",
+            )?
+            .unwrap_or_else(|| WithStanding::unsaid(None));
+        match said.answer {
+            None => Ok(None),
+            Some(Wrote::TooLarge { size }) => Err(past_cap(size)),
+            Some(Wrote::Read) => {
+                use std::io::Seek as _;
+                let Some(mut spool) = self.spool else {
+                    return Ok(None);
+                };
+                spool.file.rewind().map_err(|error| {
+                    SourceError::protocol(format!("knobas could not read the archive back: {error}"))
+                })?;
+                Ok(Some(spool.file))
+            }
+        }
     }
 
     /// The read's answer: too large where a write went past the cap,

@@ -13,6 +13,7 @@ use crate::bindings::exports::knobas::adapter::trees::Guest as TreesGuest;
 use crate::bindings::exports::knobas::adapter::views::Guest;
 use crate::bindings::knobas::adapter::types as wit;
 use crate::convert::{self, error_to_wit, to_json};
+use knobas_source::view::WithStanding;
 
 /// Which trees knobas already holds (1.8.0, #2675), asked during
 /// [`Adapter::read_tree`] through the `held-trees` import: the
@@ -67,6 +68,42 @@ impl<A: Adapter> TreesGuest for A {
             cap,
         )
         .map(|answer| to_json(&answer))
+        .map_err(error_to_wit)
+    }
+
+    fn read_blob(
+        instance: wit::Instance,
+        repository: String,
+        commit: String,
+        path: String,
+        cap: u64,
+    ) -> Result<String, wit::SourceError> {
+        let mut sink = crate::family::byte_reads::sink(cap);
+        Adapter::read_blob(
+            &A::new(convert::instance(instance)),
+            &repository,
+            &commit,
+            &path,
+            &mut sink,
+        )
+        .map(|answer| to_json(&WithStanding::unsaid(answer)))
+        .map_err(error_to_wit)
+    }
+
+    fn read_archive(
+        instance: wit::Instance,
+        repository: String,
+        commit: String,
+        cap: u64,
+    ) -> Result<String, wit::SourceError> {
+        let mut sink = crate::family::byte_reads::sink(cap);
+        Adapter::read_archive(
+            &A::new(convert::instance(instance)),
+            &repository,
+            &commit,
+            &mut sink,
+        )
+        .map(|answer| to_json(&WithStanding::unsaid(answer)))
         .map_err(error_to_wit)
     }
 }

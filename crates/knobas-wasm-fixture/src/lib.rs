@@ -136,7 +136,11 @@
 //!   `moving` at a branch. With a base URL each byte read first sends
 //!   `GET <base_url>/raw/<reference>/<path>`, which a test counts.
 //!   **`"large_file_mib"`** adds `docs/hull-scan.bin`, that many MiB streamed
-//!   with no size, which only a byte read finds.
+//!   with no size, which only a byte read finds. The blob read and the
+//!   archive read (#2680) write the same files; with a base URL they send
+//!   `GET <base_url>/raw/<sha>/<path>` and `GET <base_url>/archive/<sha>`.
+//!   **`"archive"`**: `"plain"` sends a tar, not gzipped, `"none"` has no
+//!   archive, `"broken"` sends bytes that are no archive.
 //! * **The stored tree** (#2675, [`family::code_reads`]): the 1.8.0 build
 //!   declares the code host's `tree_shape` and reads a commit's tree, only
 //!   the levels knobas does not hold; the config's **`"tree"`** object
@@ -421,6 +425,20 @@ pub struct Fixture {
         allow(dead_code)
     )]
     large_file_mib: u64,
+    /// How the archive read answers (#2680): the config's `"archive"`,
+    /// `""` (a `.tar.gz`) where it says none, `"plain"` (a tar), `"none"`
+    /// (no archive) or `"broken"` (bytes that are no archive).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    archive: String,
     /// How the stored tree's read bends (#2675): the config's `"tree"`
     /// object, `{}` where it says none.
     #[cfg_attr(
@@ -506,6 +524,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "mirror_fetch",
                 "diffs_behind",
                 "large_file_mib",
+                "archive",
                 "code",
                 "who_am_i",
                 "kept_script",
@@ -891,6 +910,11 @@ impl Adapter for Fixture {
                 .unwrap_or_default()
                 .to_owned(),
             large_file_mib: read("large_file_mib").unwrap_or(0),
+            archive: config
+                .get("archive")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             tree: config
                 .get("tree")
                 .filter(|tree| tree.is_object())
@@ -1022,6 +1046,7 @@ impl Adapter for Fixture {
                     "mirror_fetch": { "type": "boolean" },
                     "diffs_behind": { "type": "boolean" },
                     "large_file_mib": { "type": "integer" },
+                    "archive": { "type": "string", "enum": ["gzip", "plain", "none", "broken"] },
                     "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
@@ -1608,6 +1633,39 @@ impl Adapter for Fixture {
         cap: u64,
     ) -> Result<Option<knobas_adapter_sdk::spi::tree::TreeRead>, SourceError> {
         family::code_reads::read_tree(self, repository, commit, held, cap)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_blob(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::read_blob(self, repository, commit, path, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_archive(
+        &self,
+        repository: &str,
+        commit: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::read_archive(self, repository, commit, sink)
     }
 
     #[cfg(not(any(
