@@ -95,8 +95,9 @@ async fn a_view_s_follow_up_reads_the_next_survey_and_its_view_needs_no_request(
 }
 
 /// A follow-up is held to the adapter's deadline, as every call is: one
-/// that waits past it is stopped, which the source's log says, and nothing
-/// it would have kept is kept.
+/// that runs past it is stopped, and the source's log says so. The fixture
+/// spins rather than waits on a request, so the stop is the component's own
+/// running time whichever waits the deadline counts (#2655).
 #[tokio::test]
 async fn a_follow_up_runs_under_the_adapter_s_deadline() {
     // The subscriber is set before anything is logged.
@@ -107,9 +108,15 @@ async fn a_follow_up_runs_under_the_adapter_s_deadline() {
         deadline: Duration::from_secs(1),
         ..Limits::default()
     });
-    let source = behind(&adapter, ID, &listener, &["get:hold/3000"], SECRET);
+    let source = behind(&adapter, ID, &listener, &["spin"], SECRET);
+    let started = Instant::now();
     body(&*source, ID, "survey-1").await;
     adapter.follow_ups_settled(ID).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "stopped at its deadline, not later: {:?}",
+        started.elapsed()
+    );
     assert!(
         lines(ID)
             .iter()
@@ -118,12 +125,30 @@ async fn a_follow_up_runs_under_the_adapter_s_deadline() {
         "{:?}",
         lines(ID)
     );
-    assert_eq!(
-        source
-            .reachable_transitions("kept:get got:hold/3000")
-            .await
-            .unwrap(),
-        ["none"]
+}
+
+/// A follow-up is held to the adapter's memory cap, as every call is: one
+/// that allocates past it is stopped, and the source's log names the cap.
+#[tokio::test]
+async fn a_follow_up_runs_under_the_adapter_s_memory_cap() {
+    // The subscriber is set before anything is logged.
+    logged();
+    const ID: &str = "behind-hog";
+    let listener = Listener::start().await;
+    let adapter = adapter().with_limits(Limits {
+        memory_mib: 16,
+        ..Limits::default()
+    });
+    let source = behind(&adapter, ID, &listener, &["hog"], SECRET);
+    body(&*source, ID, "survey-1").await;
+    adapter.follow_ups_settled(ID).await;
+    assert!(
+        lines(ID)
+            .iter()
+            .any(|line| line.contains("follow-up failed")
+                && line.contains("was stopped at its memory cap of 16 MiB")),
+        "{:?}",
+        lines(ID)
     );
 }
 
@@ -227,6 +252,36 @@ async fn pending_follow_ups_are_dropped_when_the_source_is_rebuilt() {
         listener.asked(),
         ["/surveys/survey-1", "/chain/0"],
         "the chain went no further"
+    );
+}
+
+/// A follow-up already running when the source is rebuilt is aborted, not
+/// left to finish: one held on a request then would find its store retired,
+/// fail its `set`, and log that it failed.
+#[tokio::test]
+async fn a_running_follow_up_is_aborted_when_the_source_is_rebuilt() {
+    // The subscriber is set before anything is logged.
+    logged();
+    const ID: &str = "behind-aborted";
+    let listener = Listener::start().await;
+    let adapter = adapter();
+    let source = behind(&adapter, ID, &listener, &["get:hold/600"], SECRET);
+    body(&*source, ID, "survey-1").await;
+    let started = Instant::now();
+    while listener.times("/hold/600") == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no follow-up ran"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let _rebuilt = behind(&adapter, ID, &listener, &[], "tok-other");
+    // Past the hold, when an unaborted follow-up would have answered.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(
+        !lines(ID).iter().any(|line| line.contains("follow-up failed")),
+        "{:?}",
+        lines(ID)
     );
 }
 

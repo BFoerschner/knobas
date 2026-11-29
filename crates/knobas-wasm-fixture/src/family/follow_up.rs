@@ -1,4 +1,4 @@
-//! Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638): work that outlives a call: the follow-up export, called with the note an answer carried.
+//! Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638): work that outlives a call: the follow-up export, called with each note the component left during a call.
 //!
 //! What the fixture does for this family (#2666). Its `Adapter` methods in
 //! `lib.rs` call into here in one line, under a `cfg` for the current
@@ -12,7 +12,9 @@
 //! * **The follow-up** reads a note as `get:<path>` (`GET <base_url>/<path>`,
 //!   the body kept under `got:<path>`, unless it is kept already), `chain:<n>` (`GET
 //!   <base_url>/chain/<n>`, then a note `chain:<n + 1>` of its own), `fan:<n>`
-//!   (`n` notes `get:fan/<i>` of its own) or `fail` (a protocol error).
+//!   (`n` notes `get:fan/<i>` of its own), `spin` (runs until the deadline
+//!   stops it), `hog` (allocates until the memory cap stops it) or `fail` (a
+//!   protocol error).
 
 use knobas_adapter_sdk::SourceDescriptor;
 
@@ -74,6 +76,11 @@ mod current {
                 follow_up::leave(&format!("get:fan/{i}"));
             }
             return Ok(());
+        }
+        match note {
+            "spin" => crate::spin(),
+            "hog" => crate::hog(),
+            _ => {}
         }
         Err(SourceError::protocol(format!(
             "the fixture was told to fail its follow-up {note:?}"
