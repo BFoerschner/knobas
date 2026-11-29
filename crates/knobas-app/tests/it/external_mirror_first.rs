@@ -68,7 +68,9 @@ async fn mirrored_code_host(
         .execute(&pool)
         .await
         .unwrap();
-    let adapter = registry.loaded("wasm-fixture").expect("the fixture is loaded");
+    let adapter = registry
+        .loaded("wasm-fixture")
+        .expect("the fixture is loaded");
     (pool, Arc::new(registry), adapter, store, received)
 }
 
@@ -179,7 +181,10 @@ async fn a_pull_request_draws_from_its_record_first_and_its_files_need_no_reques
             sorted.sort();
             sorted
         },
-        ["/pulls/1/diffs/README.md", "/pulls/1/diffs/telemetry/crane.toml"],
+        [
+            "/pulls/1/diffs/README.md",
+            "/pulls/1/diffs/telemetry/crane.toml"
+        ],
         "a follow-up fetched each changed file's diff"
     );
     let files = shown(&pool, &registry, &live, pr, Some("diff")).await;
@@ -202,11 +207,21 @@ async fn files_pressed_before_any_read_ask_the_instance() {
     let (pool, registry, _adapter, _store, received) = mirrored_code_host("quay-cold").await;
     let live = LiveSources::default();
     live.hold_in(pool.clone());
-    let files = shown(&pool, &registry, &live, "quay-cold:harbour/quay-ops#1", Some("diff")).await;
+    let files = shown(
+        &pool,
+        &registry,
+        &live,
+        "quay-cold:harbour/quay-ops#1",
+        Some("diff"),
+    )
+    .await;
     assert_eq!(files.held_at, None, "read now, and waited for");
     assert_eq!(
         diffs_asked(&received),
-        ["/pulls/1/diffs/README.md", "/pulls/1/diffs/telemetry/crane.toml"]
+        [
+            "/pulls/1/diffs/README.md",
+            "/pulls/1/diffs/telemetry/crane.toml"
+        ]
     );
 }
 
@@ -221,7 +236,10 @@ async fn branch_and_commit_listings_draw_from_the_mirror_and_a_survey_waits() {
     live.hold_in(pool.clone());
 
     let branches = shown(&pool, &registry, &live, repo, Some("branches")).await;
-    assert!(branches.held_at.is_some(), "from the last sync: {branches:?}");
+    assert!(
+        branches.held_at.is_some(),
+        "from the last sync: {branches:?}"
+    );
     assert_eq!(row_titles(&branches.view), ["main", "crane-telemetry"]);
     let commits = shown(&pool, &registry, &live, repo, Some("commits")).await;
     assert!(commits.held_at.is_some(), "from the last sync: {commits:?}");

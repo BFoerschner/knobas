@@ -84,13 +84,25 @@ async fn a_pull_request_s_record_draws_its_page_before_the_source_answers() {
         .collect();
     assert_eq!(
         facts,
-        [("From", "crane-telemetry"), ("Into", "main"), ("State", "open")]
+        [
+            ("From", "crane-telemetry"),
+            ("Into", "main"),
+            ("State", "open")
+        ]
     );
     assert!(drawn.sections[1].deferred, "Files waits for the source");
-    let read = source.view(PR, None).await.unwrap().expect("the source's view");
+    let read = source
+        .view(PR, None)
+        .await
+        .unwrap()
+        .expect("the source's view");
     assert_ne!(read, drawn, "the source's read lands over the drawn page");
 
-    assert_eq!(source.mirror_view(PR, Some("diff"), &record), None, "Files needs the source");
+    assert_eq!(
+        source.mirror_view(PR, Some("diff"), &record),
+        None,
+        "Files needs the source"
+    );
     assert_eq!(
         source.mirror_view(SURVEY, None, &payload(&items, SURVEY)),
         None,
@@ -177,15 +189,18 @@ async fn older_components_load_and_draw_nothing_from_the_mirror() {
         knobas_wasm_host::fixture_component_v1_7(),
     ] {
         let old = WasmAdapter::load(&path).expect("an older 1.x loads");
-        let source = old
-            .build(instance("", json!({})))
-            .expect("it builds");
+        let source = old.build(instance("", json!({}))).expect("it builds");
         assert!(
             source.descriptor().mirror_listings.is_empty(),
             "{}",
             path.display()
         );
-        assert_eq!(source.mirror_view(PR, None, &record), None, "{}", path.display());
+        assert_eq!(
+            source.mirror_view(PR, None, &record),
+            None,
+            "{}",
+            path.display()
+        );
         assert_eq!(source.mirror_listing_kind(REPO, Some("branches")), None);
         assert_eq!(
             source.mirror_listing(REPO, Some("branches"), &json!({}), &[json!({})]),

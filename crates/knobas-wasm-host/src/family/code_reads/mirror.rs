@@ -84,7 +84,10 @@ pub(crate) fn mirror_listing(
         entity.to_owned(),
         section.map(str::to_owned),
         crate::convert::to_json(payload),
-        under.iter().map(crate::convert::to_json).collect::<Vec<_>>(),
+        under
+            .iter()
+            .map(crate::convert::to_json)
+            .collect::<Vec<_>>(),
     );
     draw(source, index, "mirror-listing", params, entity, section)
 }

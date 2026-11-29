@@ -1224,7 +1224,8 @@ impl Adapter for Fixture {
             feature = "v1_6",
             feature = "v1_7"
         )))]
-        if let Some(view) = key.and_then(|key| family::code_reads::mirror::read(self, key, section)) {
+        if let Some(view) = key.and_then(|key| family::code_reads::mirror::read(self, key, section))
+        {
             return view.map(Some);
         }
         #[cfg(not(any(

@@ -77,9 +77,7 @@ mod current {
         }
         payload.get("number")?.as_u64()?;
         let text = |name: &str| payload.get(name).and_then(serde_json::Value::as_str);
-        let fact = |label: &str, value: &str| {
-            serde_json::json!({ "label": label, "value": value, "tone": null })
-        };
+        let fact = |label: &str, value: &str| serde_json::json!({ "label": label, "value": value, "tone": null });
         Some(decoded(serde_json::json!({
             "sections": [
                 {
@@ -240,7 +238,10 @@ mod current {
             None => {
                 let view = code::view(key, None)?.map_err(SourceError::protocol);
                 for (path, _) in code::pr_file_diffs() {
-                    knobas_adapter_sdk::follow_up::leave(&format!("diff:{}:{path}", code::PR_NUMBER));
+                    knobas_adapter_sdk::follow_up::leave(&format!(
+                        "diff:{}:{path}",
+                        code::PR_NUMBER
+                    ));
                 }
                 Some(view)
             }
@@ -270,7 +271,11 @@ mod current {
         if fixture.base_url.is_empty() {
             return Ok(());
         }
-        let url = format!("{}/pulls/{}/diffs/{path}", fixture.base_url, code::PR_NUMBER);
+        let url = format!(
+            "{}/pulls/{}/diffs/{path}",
+            fixture.base_url,
+            code::PR_NUMBER
+        );
         fetch::send(&wasip2::http::types::Method::Get, &url, b"")
             .map(drop)
             .map_err(SourceError::Unreachable)

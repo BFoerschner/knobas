@@ -67,7 +67,10 @@ pub fn check(listings: &[MirrorListing], kinds: &[&str]) -> Result<(), String> {
             ));
         }
         if section.is_some_and(|s| s.trim().is_empty()) {
-            return Err(format!("a listing of kind {:?} names a blank section", listing.kind));
+            return Err(format!(
+                "a listing of kind {:?} names a blank section",
+                listing.kind
+            ));
         }
         for earlier in &listings[..n] {
             if earlier.section.as_deref() != section {
@@ -116,7 +119,10 @@ mod tests {
         assert_eq!(listing_kind(&listings, Some("commits")), Some("commit"));
         assert_eq!(listing_kind(&listings, Some("files")), None);
         assert_eq!(listing_kind(&listings, None), None);
-        assert_eq!(listing_kind(&[listing("repo", None, "branch")], None), Some("branch"));
+        assert_eq!(
+            listing_kind(&[listing("repo", None, "branch")], None),
+            Some("branch")
+        );
     }
 
     #[test]

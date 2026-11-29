@@ -5174,9 +5174,16 @@ mod mirror_listing_tests {
 
     #[test]
     fn a_source_answering_its_declaration_passes() {
-        let items = [item("harbour/quay-ops", "repo"), item("harbour/quay-ops@main", "branch")];
-        let answered = |_: &str, section: Option<&str>| (section == Some("branches")).then_some("branch");
-        assert_eq!(check_mirror_listings(&branches(), &KINDS, &items, &answered), Ok(()));
+        let items = [
+            item("harbour/quay-ops", "repo"),
+            item("harbour/quay-ops@main", "branch"),
+        ];
+        let answered =
+            |_: &str, section: Option<&str>| (section == Some("branches")).then_some("branch");
+        assert_eq!(
+            check_mirror_listings(&branches(), &KINDS, &items, &answered),
+            Ok(())
+        );
     }
 
     #[test]
