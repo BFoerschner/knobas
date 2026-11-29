@@ -1237,6 +1237,32 @@ test("the fixture's install previews the permissions a manifest asks for, and ho
   expect(() => handlers["install_adapter"]!({ manifest: "/releases/credential/knobas-adapter.json", sha256: plain.confirm_sha256 })).toThrow();
 });
 
+test("the fake answers each static rule an installed adapter breaks: one an older knobas installed, under pre-rules/ (#2658)", () => {
+  const handlers = demoHandlers();
+  type Row = { adapter_kind: string; refused: string | null; fails: string[] };
+  const manifest = "/releases/pre-rules/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  const [row] = (handlers["list_installed_adapters"]!({}) as Row[]).filter((r) => r.adapter_kind === "wasm-fixture");
+  expect(row!.refused).toBeNull();
+  expect(row!.fails).toHaveLength(1);
+  expect(row!.fails[0]).toMatch(/^the write ops rule \(write_ops\): descriptor\.write_ops declares "update_pagz"/);
+  handlers["uninstall_adapter"]!({ kind: "wasm-fixture", removals: [] });
+});
+
+test("an update clears the rules an older install broke: the new release passed install's (#2658)", () => {
+  const handlers = demoHandlers();
+  type Row = { adapter_kind: string; fails: string[] };
+  const manifest = "https://git.example/harbour/pre-rules/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  handlers["check_adapter_updates"]!({});
+  const { release } = handlers["preview_update_adapter"]!({ kind: "wasm-fixture" }) as { release: { confirm_sha256: string } };
+  const updated = handlers["update_adapter"]!({ kind: "wasm-fixture", sha256: release.confirm_sha256 }) as Row;
+  expect(updated.fails).toEqual([]);
+  handlers["uninstall_adapter"]!({ kind: "wasm-fixture", removals: [] });
+});
+
 test("the fixture's Jira credential expires inside the amber window from today, so the countdown is drawn (#1499)", () => {
   const handlers = demoHandlers();
   type Source = { id: string; health: { secret_expires_at: string | null } };

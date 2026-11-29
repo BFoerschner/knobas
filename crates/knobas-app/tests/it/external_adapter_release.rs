@@ -427,6 +427,46 @@ async fn an_update_whose_static_checks_fail_stays_on_the_old_version_with_the_re
     assert!(builds(&registry), "the old version still runs");
 }
 
+/// An update to a release whose descriptor breaks a static rule is refused
+/// as install refuses it, naming the rule and the declaration (#2658), and
+/// the installed release stays.
+#[tokio::test]
+async fn an_update_whose_write_ops_break_the_rule_is_refused_naming_it() {
+    let forge = Forge::start().await;
+    let first = forge.publish("v0.1.0", &fixture_bytes(), |_| {}).await;
+    let (pool, _connector) = scratch("update-breaks-rule").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_from(&pool, &registry, store.path(), &forge, &forge.repo_url()).await;
+    let breaking = patched(&newer_bytes(), "update_page", "update_pagz");
+    forge.publish("v0.2.0", &breaking, |_| {}).await;
+
+    let Err(error) = installed::update(
+        &pool,
+        &registry,
+        store.path(),
+        &forge.endpoints(),
+        "wasm-fixture",
+        None,
+    )
+    .await
+    else {
+        panic!("an update that breaks a rule must not happen");
+    };
+    let reason = error.to_ipc().message;
+    assert!(
+        reason.contains(
+            "install refused: the adapter's descriptor breaks the write ops rule (write_ops): \
+             descriptor.write_ops declares \"update_pagz\""
+        ),
+        "{reason}"
+    );
+    let status = only(&pool, &registry).await;
+    assert_eq!(status.artifact_sha256, sha_of(&first));
+    assert!(status.fails.is_empty(), "{:?}", status.fails);
+    assert!(builds(&registry), "the old version still runs");
+}
+
 // -- the update's preview and confirm (#2031) --------------------------------------
 
 /// The preview answers what is installed beside the latest release, with

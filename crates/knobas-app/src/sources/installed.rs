@@ -103,8 +103,8 @@ pub struct AdapterSource {
 }
 
 /// One installed external adapter, as Settings lists it (#1209, #1210): its
-/// pin, its sources, why it was refused at load or restore, and the last
-/// update check.
+/// pin, its sources, why it was refused at load or restore, each static rule
+/// it breaks (#2658), and the last update check.
 #[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct AdapterStatus {
@@ -120,6 +120,12 @@ pub struct AdapterStatus {
     pub sources: Vec<AdapterSource>,
     /// Why the adapter was refused at load or restore; `None` when it runs.
     pub refused: Option<String>,
+    /// Each static rule its descriptor breaks, as a sentence naming the rule
+    /// and the declaration (#2658): install refuses such an adapter, so only
+    /// one installed before the rule existed has any. It loads and runs all
+    /// the same. Empty for an adapter refused at load, whose descriptor was
+    /// never read.
+    pub fails: Vec<String>,
     /// The last update check; `None` before one ran.
     pub update: Option<UpdateCheck>,
 }
@@ -199,10 +205,16 @@ async fn status(
     registry: &Registry,
     row: Row,
 ) -> Result<AdapterStatus, sqlx::Error> {
-    let name = registry
-        .external_template(&row.adapter_kind)
-        .map_or_else(|| row.adapter_kind.clone(), |t| t.name);
+    let template = registry.external_template(&row.adapter_kind);
+    let fails = template.as_ref().map_or_else(Vec::new, |t| {
+        knobas_wasm_host::manifest::broken_rules(t)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    });
+    let name = template.map_or_else(|| row.adapter_kind.clone(), |t| t.name);
     Ok(AdapterStatus {
+        fails,
         sources: sources_of(pool, &row.adapter_kind).await?,
         refused: registry.refusal(&row.adapter_kind),
         update: registry.update(&row.adapter_kind),

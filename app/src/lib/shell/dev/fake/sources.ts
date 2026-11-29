@@ -562,8 +562,21 @@ function installAdapter(args: Record<string, unknown>) {
   // Widened: the fixture rows are literal types, and this one is not among them.
   (FIXTURE_ADAPTERS as unknown[]).push(FIXTURE_EXTERNAL);
   const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, permissions: _permissions, ...pin } = preview;
-  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, update: null });
+  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), update: null });
   return { ...pin, template: FIXTURE_EXTERNAL };
+}
+
+/**
+ * The static rules an installed adapter breaks (#2658). The real install
+ * refuses such a release, so only one an older knobas installed has any; a
+ * manifest under a `pre-rules/` folder stands for that install here, and
+ * its row names the rule it breaks. Every other install keeps them all.
+ */
+function failsOf(manifest: string): string[] {
+  if (!manifest.includes("/pre-rules/")) return [];
+  return [
+    'the write ops rule (write_ops): descriptor.write_ops declares "update_pagz", which is not a WriteOp identifier the SPI knows -- the UI renders its action bar from these, so a typo here is an action that silently never appears',
+  ];
 }
 
 /**
@@ -633,6 +646,8 @@ function updateOne(args: Record<string, unknown>): AdapterStatus {
   row.artifact_sha256 = release.artifact_sha256;
   row.hosts = release.hosts;
   row.update = null;
+  // The release an update switches to passed install's rules (#2658).
+  row.fails = [];
   return row;
 }
 

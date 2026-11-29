@@ -12,6 +12,10 @@
 //! refuses one whose hash is no longer the row's: the code that holds a
 //! credential is the code the reader installed, or none. A refused adapter is
 //! recorded on the registry, so its sources fail to build with the reason.
+//! Load runs none of install's static checks: a check a knobas release adds
+//! must not strand an adapter the reader already has (#2658), so one that
+//! breaks a static rule loads, and Settings names the rule
+//! ([`super::installed::AdapterStatus::fails`]).
 //! The row's `hosts` become the adapter's allowlist (#1203), and its
 //! `limits` the deadline and memory cap of every call into it (#1204), as
 //! install's manifest made them.
@@ -567,7 +571,14 @@ pub async fn load_installed(
                 .unwrap_or_else(|e| Err(e.to_string()))
             }
         }
-        .and_then(|adapter| registry.replace(adapter).map_err(|e| e.to_string()));
+        .and_then(|adapter| {
+            // A rule a release added after this install refuses nothing
+            // here (#2658): the adapter loads, and Settings names the rule.
+            for broken in manifest::broken_rules(&adapter.template()) {
+                tracing::warn!(%kind, %broken, "an installed external adapter breaks a static rule");
+            }
+            registry.replace(adapter).map_err(|e| e.to_string())
+        });
         match &outcome {
             Ok(()) => tracing::info!(%kind, "external adapter loaded"),
             Err(reason) => {

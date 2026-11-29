@@ -1735,6 +1735,7 @@ function adapterRow(over: Partial<AdapterStatus> = {}): AdapterStatus {
     hosts: ["{base_url}"],
     sources: [],
     refused: null,
+    fails: [],
     update: null,
     ...over,
   };
@@ -1900,6 +1901,25 @@ test("an adapter refused at restore says why (#1210)", async () => {
   await open([], ports({ listInstalledAdapters: vi.fn(() => Promise.resolve([adapterRow({ refused })])) }));
   expect(adaptersSection().textContent).toContain(`Refused: ${refused}`);
   expect(() => button("Update")).toThrow();
+});
+
+test("an adapter installed before a rule existed runs, and its row names each rule it breaks (#2658)", async () => {
+  const fails = [
+    'the write ops rule (write_ops): descriptor.write_ops declares "update_pagz", which is not a WriteOp identifier the SPI knows',
+    'the URL forms rule (url_forms): "/berths/{}" names kind "berth", which the descriptor does not emit',
+  ];
+  await open([], ports({ listInstalledAdapters: vi.fn(() => Promise.resolve([adapterRow({ fails })])) }));
+  const row = adaptersSection().querySelector<HTMLElement>(".tf-ext-row")!;
+  // Beside its facts, one line per rule; it is not refused, so no Refused line.
+  expect(row.textContent).toContain("Harbour surveys 0.1.0");
+  const lines = [...row.querySelectorAll<HTMLElement>(".tf-ext-fails")].map((line) => line.textContent?.trim());
+  expect(lines).toEqual(fails.map((fail) => `Breaks ${fail}`));
+  expect(row.textContent).not.toContain("Refused");
+});
+
+test("an adapter that keeps every rule draws no rule line (#2658)", async () => {
+  await open([], ports({ listInstalledAdapters: vi.fn(() => Promise.resolve([adapterRow()])) }));
+  expect(adaptersSection().querySelector(".tf-ext-fails")).toBeNull();
 });
 
 test("Uninstall asks once per source and sends each answer (#1210)", async () => {

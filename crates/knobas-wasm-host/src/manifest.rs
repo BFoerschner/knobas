@@ -21,8 +21,10 @@
 //! knobas adapter built against that interface version, its descriptor is
 //! well formed and names the manifest's kind and version, and every role it
 //! claims is covered by its kinds, declared paths and reads
-//! ([`knobas_source::role::check`]), and a docs-source claim comes from a
-//! component that exports the docs projection ([`check_docs`], #2442).
+//! ([`knobas_source::role::check`]), it keeps every static [`Rule`] (write
+//! ops, source actions, URL forms, code pages; #2658), and a docs-source
+//! claim comes from a component that exports the docs projection
+//! ([`check_docs`], #2442).
 //!
 //! `hosts` is the adapter's allowlist (#1203, [`crate::allow`]): each entry
 //! is a fixed host or a whole-entry template `{key}`, and a template's key
@@ -139,6 +141,105 @@ pub enum Refusal {
     /// adapter, and decrypts with a key it would have to see.
     #[error("This knobas hosts no external password adapters.")]
     NoPasswordAdapters,
+    /// The descriptor breaks one of the static [`Rule`]s (#2658).
+    #[error("the adapter's descriptor breaks {0}")]
+    Rule(Broken),
+}
+
+/// A static rule install holds a descriptor to beside its role claims
+/// (#2658): each is a contract battery clause's static half, or the check
+/// function the battery calls, so install and the battery cannot drift.
+///
+/// An installed adapter is never held to them at load: a rule a knobas
+/// release adds must not strand an adapter the reader already has. It
+/// loads, and Settings names each rule it breaks ([`broken_rules`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// `write_ops` names only ops the SPI knows, and agrees with
+    /// `Capability::Write` (battery clause 5).
+    WriteOps,
+    /// `source_actions` is declared exactly when `write_ops` lists
+    /// `source_action`, each id once (battery clause 11).
+    SourceActions,
+    /// Each of `url_forms` names a declared kind and reads as the paste
+    /// resolver needs (battery clause 12).
+    UrlForms,
+    /// Each of `code_pages` starts with `/` and carries only its page's
+    /// placeholders (battery clause 14).
+    CodePages,
+}
+
+impl Rule {
+    /// Every rule, in the order install checks them.
+    pub const ALL: [Self; 4] = [
+        Self::WriteOps,
+        Self::SourceActions,
+        Self::UrlForms,
+        Self::CodePages,
+    ];
+
+    /// The rule's name, as the reader is shown it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WriteOps => "write ops",
+            Self::SourceActions => "source actions",
+            Self::UrlForms => "URL forms",
+            Self::CodePages => "code pages",
+        }
+    }
+
+    /// The descriptor field the rule holds.
+    #[must_use]
+    pub fn declaration(self) -> &'static str {
+        match self {
+            Self::WriteOps => "write_ops",
+            Self::SourceActions => "source_actions",
+            Self::UrlForms => "url_forms",
+            Self::CodePages => "code_pages",
+        }
+    }
+
+    /// Whether `descriptor` keeps the rule, and if not, why.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the check that refused it.
+    pub fn check(self, descriptor: &SourceDescriptor) -> Result<(), String> {
+        match self {
+            Self::WriteOps => knobas_source::contract::check_write_ops(descriptor),
+            Self::SourceActions => knobas_source::contract::check_source_action_ids(descriptor),
+            Self::UrlForms => knobas_source::url_forms::check(descriptor),
+            Self::CodePages => descriptor
+                .code_pages
+                .as_ref()
+                .map_or(Ok(()), knobas_source::code_pages::check),
+        }
+    }
+}
+
+/// A [`Rule`] a descriptor breaks, and why. Reads "the write ops rule
+/// (write_ops): ...", naming the rule and the declaration.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the {} rule ({}): {reason}", rule.name(), rule.declaration())]
+pub struct Broken {
+    pub rule: Rule,
+    pub reason: String,
+}
+
+/// Every [`Rule`] `descriptor` breaks, in [`Rule::ALL`]'s order; empty when
+/// it keeps them all. Install refuses on the first; Settings lists them all
+/// for an adapter installed before a rule existed.
+#[must_use]
+pub fn broken_rules(descriptor: &SourceDescriptor) -> Vec<Broken> {
+    Rule::ALL
+        .into_iter()
+        .filter_map(|rule| {
+            rule.check(descriptor)
+                .err()
+                .map(|reason| Broken { rule, reason })
+        })
+        .collect()
 }
 
 /// A manifest and its artifact that passed every static check.
@@ -317,12 +418,14 @@ pub fn check(manifest: Manifest, artifact: Vec<u8>) -> Result<Checked, Refusal> 
 
 /// The descriptor's half of the static checks: it names the manifest's
 /// kind and version, every host template names a key its `config_schema`
-/// declares (or `base_url`), and its role claims hold.
+/// declares (or `base_url`), its role claims hold, it claims no Passwords
+/// role, and it keeps every static [`Rule`] (#2658).
 ///
 /// # Errors
 ///
 /// [`Refusal::Disagrees`], [`Refusal::Manifest`],
-/// [`Refusal::UndeclaredTemplate`] or [`Refusal::Role`].
+/// [`Refusal::UndeclaredTemplate`], [`Refusal::Role`],
+/// [`Refusal::NoPasswordAdapters`] or [`Refusal::Rule`].
 pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> Result<(), Refusal> {
     let disagrees = |field, manifest: &str, descriptor: &str| Refusal::Disagrees {
         field,
@@ -354,7 +457,11 @@ pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> R
         }
     }
     knobas_source::role::check(descriptor)?;
-    check_no_passwords(descriptor)
+    check_no_passwords(descriptor)?;
+    match broken_rules(descriptor).into_iter().next() {
+        Some(broken) => Err(Refusal::Rule(broken)),
+        None => Ok(()),
+    }
 }
 
 /// A component may not claim the Passwords role (ADR-0056): its required
@@ -619,6 +726,132 @@ mod permission_tests {
             older,
             "the manifest is not well formed: permissions are asked for from \
              knobas:adapter@1.8.0, and the manifest names 1.7.0"
+        );
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    fn manifest() -> Manifest {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "harbour", "adapter_version": "1.0.0",
+                "interface_version": "1.7.0",
+                "artifact": {{"file": "harbour.wasm", "sha256": "{}"}}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap()
+    }
+
+    /// A descriptor that keeps every rule, with `extra` laid over it.
+    fn descriptor(extra: serde_json::Value) -> SourceDescriptor {
+        let mut wire = serde_json::json!({
+            "id": "harbour", "adapter_kind": "harbour", "name": "Harbour",
+            "capabilities": ["Write"], "adapter_version": "1.0.0", "auth_methods": [],
+            "write_ops": ["comment", "source_action"], "source_actions": ["book_repair"],
+            "entity_kinds": [], "config_schema": {}
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            wire[key] = value.clone();
+        }
+        serde_json::from_value(wire).unwrap()
+    }
+
+    fn breaking(rule: Rule) -> SourceDescriptor {
+        descriptor(match rule {
+            Rule::WriteOps => serde_json::json!({ "capabilities": [] }),
+            Rule::SourceActions => {
+                serde_json::json!({ "source_actions": ["book_repair", "book_repair"] })
+            }
+            Rule::UrlForms => serde_json::json!({
+                "url_forms": [{ "kind": "berth", "template": "/berths/{}", "fields": [] }]
+            }),
+            Rule::CodePages => serde_json::json!({
+                "code_pages": { "repository": "{repo}", "file": "/{repo}/src/{ref}/{path}",
+                                "commit": "/{repo}/commit/{sha}",
+                                "range": "/{repo}/compare/{base}...{head}",
+                                "pull_request": "/{repo}/pulls/{pr}" }
+            }),
+        })
+    }
+
+    /// Install refuses a descriptor that breaks any of the four rules, and
+    /// its sentence names the rule and the declaration (#2658).
+    #[test]
+    fn install_refuses_a_descriptor_that_breaks_a_rule_naming_it() {
+        assert!(check_descriptor(&manifest(), &descriptor(serde_json::json!({}))).is_ok());
+        for (rule, says) in [
+            (
+                Rule::WriteOps,
+                "the adapter's descriptor breaks the write ops rule (write_ops): descriptor lists \
+                 write_ops",
+            ),
+            (
+                Rule::SourceActions,
+                "the adapter's descriptor breaks the source actions rule (source_actions): \
+                 descriptor.source_actions has a blank or repeated id \"book_repair\"",
+            ),
+            (
+                Rule::UrlForms,
+                "the adapter's descriptor breaks the URL forms rule (url_forms): \"/berths/{}\" \
+                 names kind \"berth\"",
+            ),
+            (
+                Rule::CodePages,
+                "the adapter's descriptor breaks the code pages rule (code_pages): ",
+            ),
+        ] {
+            let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
+            assert!(
+                matches!(&refused, Refusal::Rule(broken) if broken.rule == rule),
+                "{rule:?}: {refused:?}"
+            );
+            let message = refused.to_string();
+            assert!(message.starts_with(says), "{rule:?}: {message:?}");
+        }
+    }
+
+    /// A write op the SPI does not know breaks the write-ops rule too, and
+    /// the source-action op with no action breaks the source-actions rule.
+    #[test]
+    fn an_unknown_write_op_and_an_empty_source_action_list_break_their_rules() {
+        let unknown =
+            descriptor(serde_json::json!({ "write_ops": ["comment", "source_action", "commnet"] }));
+        assert_eq!(
+            broken_rules(&unknown)
+                .iter()
+                .map(|b| b.rule)
+                .collect::<Vec<_>>(),
+            [Rule::WriteOps]
+        );
+        let none = descriptor(serde_json::json!({ "source_actions": [] }));
+        assert_eq!(
+            broken_rules(&none)
+                .iter()
+                .map(|b| b.rule)
+                .collect::<Vec<_>>(),
+            [Rule::SourceActions]
+        );
+    }
+
+    /// Settings lists every rule an installed adapter breaks, not only the
+    /// first, in the order install checks them.
+    #[test]
+    fn broken_rules_lists_every_rule_broken() {
+        assert_eq!(broken_rules(&descriptor(serde_json::json!({}))), []);
+        let mut all = breaking(Rule::CodePages);
+        all.capabilities.clear();
+        all.source_actions.push("book_repair".to_owned());
+        all.url_forms = breaking(Rule::UrlForms).url_forms;
+        let broken = broken_rules(&all);
+        assert_eq!(broken.iter().map(|b| b.rule).collect::<Vec<_>>(), Rule::ALL);
+        assert!(
+            broken[0]
+                .to_string()
+                .starts_with("the write ops rule (write_ops): descriptor lists write_ops"),
+            "{}",
+            broken[0]
         );
     }
 }

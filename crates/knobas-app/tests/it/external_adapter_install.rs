@@ -291,6 +291,137 @@ async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
     );
 }
 
+// -- the static rules: write ops, source actions, URL forms, code pages --------
+//
+// Install holds a descriptor to each (#2658), on the path every install
+// takes (`manifest::check`). The fixture declares write ops and a source
+// action, so those two are a one-literal patch of it; it declares no URL
+// form and no code page, so those two are its template with one added.
+
+/// The fixture with `update_page`, which only its descriptor spells, made
+/// into an op the SPI does not know: the write-ops rule breaks, and the
+/// component still loads and syncs.
+fn breaking_write_ops() -> Vec<u8> {
+    patched(&fixture_bytes(), "update_page", "update_pagz")
+}
+
+#[tokio::test]
+async fn an_install_whose_write_ops_break_the_rule_is_refused_naming_it() {
+    let artifact = breaking_write_ops();
+    let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    says(
+        &message,
+        "install refused: the adapter's descriptor breaks the write ops rule (write_ops): \
+         descriptor.write_ops declares \"update_pagz\", which is not a WriteOp identifier",
+    );
+}
+
+#[tokio::test]
+async fn an_install_whose_source_actions_break_the_rule_is_refused_naming_it() {
+    let artifact = patched(&fixture_bytes(), "book_repair", "           ");
+    let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    says(
+        &message,
+        "install refused: the adapter's descriptor breaks the source actions rule \
+         (source_actions): descriptor.source_actions has a blank or repeated id",
+    );
+}
+
+#[test]
+fn a_url_form_that_breaks_the_rule_is_refused_naming_it() {
+    let mut descriptor = knobas_wasm_host::load_fixture().template();
+    descriptor.url_forms = vec![knobas_source::url_forms::UrlForm {
+        kind: "berth".to_owned(),
+        template: "/berths/{}".to_owned(),
+        fields: Vec::new(),
+    }];
+    says(
+        &descriptor_refusal(&fixture_manifest(), &descriptor),
+        "install refused: the adapter's descriptor breaks the URL forms rule (url_forms): \
+         \"/berths/{}\" names kind \"berth\", which the descriptor does not emit",
+    );
+}
+
+#[test]
+fn a_code_page_that_breaks_the_rule_is_refused_naming_it() {
+    let mut descriptor = knobas_wasm_host::load_fixture().template();
+    descriptor.code_pages = Some(knobas_source::code_pages::CodePages {
+        repository: "{repo}".to_owned(),
+        file: "/{repo}/src/{ref}/{path}".to_owned(),
+        commit: "/{repo}/commit/{sha}".to_owned(),
+        range: "/{repo}/compare/{base}...{head}".to_owned(),
+        pull_request: "/{repo}/pulls/{pr}".to_owned(),
+    });
+    says(
+        &descriptor_refusal(&fixture_manifest(), &descriptor),
+        "install refused: the adapter's descriptor breaks the code pages rule (code_pages): ",
+    );
+}
+
+/// An adapter installed by a knobas before the rules existed, and breaking
+/// one, loads at start, its sources sync, and Settings lists the rule beside
+/// its facts (#2658). The install is the row and the stored artifact an
+/// older install wrote, since this knobas's install refuses it.
+#[tokio::test]
+async fn an_adapter_installed_before_a_rule_existed_loads_and_settings_names_the_rule() {
+    let (pool, connector) = scratch("install-before-rule").await;
+    let store = tempfile::tempdir().unwrap();
+    let artifact = breaking_write_ops();
+    let sha256 = manifest::sha256(&artifact);
+    std::fs::write(install::artifact_path(store.path(), &sha256), &artifact).unwrap();
+    sqlx::query(
+        "insert into knobas.external_adapter
+           (adapter_kind, adapter_version, interface_version, source_url, tag,
+            artifact_sha256, hosts, limits)
+         values ('wasm-fixture', '0.1.0', '1.7.0', '/releases/fixture', null, $1,
+                 array['{base_url}'], '{}'::jsonb)",
+    )
+    .bind(&sha256)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let registry = Registry::default();
+    let loaded = install::load_installed(&pool, &registry, store.path())
+        .await
+        .unwrap();
+    assert_eq!(loaded, [("wasm-fixture".to_owned(), Ok(()))]);
+    assert_eq!(
+        add_and_sync(&pool, &connector, &registry, "surveys").await,
+        7
+    );
+
+    let listed = knobas_app::sources::installed::list(&pool, &registry)
+        .await
+        .unwrap();
+    let [row] = &listed[..] else {
+        panic!("one installed adapter: {listed:?}");
+    };
+    assert_eq!(row.refused, None, "it runs");
+    assert_eq!(row.adapter_version, "0.1.0");
+    let [fails] = &row.fails[..] else {
+        panic!("one rule broken: {:?}", row.fails);
+    };
+    says(
+        fails,
+        "the write ops rule (write_ops): descriptor.write_ops declares \"update_pagz\"",
+    );
+}
+
+/// The fixture as installed keeps every rule: Settings lists none.
+#[tokio::test]
+async fn an_installed_adapter_that_keeps_every_rule_lists_none() {
+    let (pool, _connector) = scratch("install-keeps-rules").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let listed = knobas_app::sources::installed::list(&pool, &registry)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].fails.is_empty(), "{:?}", listed[0].fails);
+}
+
 // -- the role claims' cover: kinds, declared paths, reads ---------------------
 //
 // The descriptor half of the checks, over descriptors the fixture cannot be
