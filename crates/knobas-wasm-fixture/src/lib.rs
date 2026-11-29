@@ -82,11 +82,12 @@
 //!   ([`fetch::Options`]), and `"spin_beside": "in_flight" | "read_pending"
 //!   | "read_pending_sleep"` hands it over and spins with it in flight, or
 //!   with a body read that found nothing left pending, or sleeps an hour on
-//!   a timer after that read and then spins (#2694); `"fetch_times"` runs the fetch that many times
-//!   in a row, as fast as the host lets it, and answers the last one: a
-//!   naive adapter, for the host's pacing (#1631); with
-//!   `"fetch_at_once": true` it sends them all before it waits on any and
-//!   answers every one, for whether the host drives them together (#2650).
+//!   a timer after that read and then spins (#2694); `"fetch_times"` runs
+//!   the fetch that many times in a row, as fast as the host lets it, and
+//!   answers the last one: a naive adapter, for the host's pacing (#1631);
+//!   with `"fetch_at_once": true` it sends them all before it waits on any
+//!   and answers every one, for whether the host drives them together
+//!   (#2650).
 //!   `mirror` and `username` are config keys it declares and never reads,
 //!   for a manifest's host template and the host's basic auth.
 //! * **`"sync_fetch": "<url>"`** makes `sync` `GET` that URL once before

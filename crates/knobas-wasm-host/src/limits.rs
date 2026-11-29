@@ -3,14 +3,16 @@
 //!
 //! **The deadline counts the time the component itself runs** (#2656,
 //! ADR-0065 *The deadline and the other limits*): the call's wall time less
-//! every stretch in which it waits on knobas. A request in flight (its wait
-//! on the instance's quota included, and each wait for the next piece
-//! of its body) and a wait on the sink do not count ([`waiting`]); its own
-//! code, instantiating it, writing a request's body (which a component may
-//! do after it hands the request over), and a wait on a timer it set do.
-//! Its own code counts even while one of its requests is in flight: a
-//! request leaves time out only while the call is not polled, since the
-//! component runs inside the poll (#2694, [`OwnTime`]). A built-in's
+//! every stretch in which it waits on knobas. A wait on the sink does not
+//! count ([`waiting`]), nor does a wait on a request in flight (its wait on
+//! the instance's quota included, and each wait for the next piece of its
+//! body); its own code, instantiating it, writing a request's body (which a
+//! component may do after it hands the request over), and a wait on a
+//! timer it set do. Its own code counts even while one of its requests is
+//! in flight: a request leaves time out only while the call is not polled,
+//! since the component runs inside the poll (#2694, [`OwnTime::beside`]).
+//! So a timer it waits on while a request is in flight is left out with
+//! the request, until that request's own bound ends it. A built-in's
 //! sync has no total deadline, and a component's large sync is no longer
 //! stopped for the time it spent on requests and on the mirror: XWiki needs
 //! four requests a page, so a thousand pages take 800 s at five a second.
@@ -361,6 +363,13 @@ pub(crate) fn engine() -> &'static Engine {
 ///   beside it does not. A beside wait may also end on its own at an
 ///   expiry, for a wait only a later read would close.
 ///
+/// Not told apart: a component that waits on a timer of its own while a
+/// request is in flight is not polled either, so that stretch is left out
+/// with the request (#2694, ruling 3). The request's own bounds end it
+/// (the pacing budget, the per-request timeout), so only a component that
+/// keeps sending requests keeps it up, and that one looks like a large
+/// sync.
+///
 /// Under a paused clock the time inside a poll is none (the clock moves
 /// only while the runtime is idle), so a paused-clock test witnesses what
 /// is left out, and a component's running is witnessed on the real clock.
@@ -440,8 +449,8 @@ impl OwnTime {
             .saturating_sub(waited)
     }
 
-    /// Whether the call's future is being polled: its code runs there.
-    fn polled(&self, polled: bool) {
+    /// Mark whether the call's future is being polled: its code runs there.
+    fn mark_polled(&self, polled: bool) {
         let mut state = self.state();
         state.settle();
         state.polled = polled;
@@ -454,7 +463,7 @@ impl OwnTime {
         state.held += 1;
         Waiting {
             time: Arc::clone(self),
-            beside: None,
+            kind: WaitKind::Held,
         }
     }
 
@@ -466,7 +475,7 @@ impl OwnTime {
         state.beside.push(until);
         Waiting {
             time: Arc::clone(self),
-            beside: Some(until),
+            kind: WaitKind::Beside(until),
         }
     }
 }
@@ -475,17 +484,25 @@ impl OwnTime {
 /// it is dropped, as [`OwnTime`] says.
 pub(crate) struct Waiting {
     time: Arc<OwnTime>,
-    /// `None` for a held wait, else the beside wait's expiry.
-    beside: Option<Option<tokio::time::Instant>>,
+    kind: WaitKind,
+}
+
+/// The two kinds of wait [`OwnTime`] tells apart.
+#[derive(Clone, Copy)]
+enum WaitKind {
+    /// The component is held in a host call until the wait ends.
+    Held,
+    /// Beside the component's code, until its expiry if it has one.
+    Beside(Option<tokio::time::Instant>),
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
         let mut state = self.time.state();
         state.settle();
-        match self.beside {
-            None => state.held -= 1,
-            Some(until) => {
+        match self.kind {
+            WaitKind::Held => state.held -= 1,
+            WaitKind::Beside(until) => {
                 if let Some(at) = state.beside.iter().position(|open| *open == until) {
                     state.beside.swap_remove(at);
                 }
@@ -518,7 +535,7 @@ struct PollEnds<'a>(&'a OwnTime);
 
 impl Drop for PollEnds<'_> {
     fn drop(&mut self) {
-        self.0.polled(false);
+        self.0.mark_polled(false);
     }
 }
 
@@ -545,7 +562,7 @@ async fn run_within<F: Future>(deadline: Duration, call: F) -> Result<F::Output,
     let mut scoped = std::pin::pin!(CALL.scope(Arc::clone(&time), call));
     // The component's code runs inside the call's poll (#2694).
     let mut call = std::future::poll_fn(|cx| {
-        time.polled(true);
+        time.mark_polled(true);
         let _ends = PollEnds(&time);
         scoped.as_mut().poll(cx)
     });
@@ -678,20 +695,20 @@ mod tests {
         let time = OwnTime::new();
         let first = time.beside(None);
         let second = time.beside(None);
-        time.polled(true);
+        time.mark_polled(true);
         tokio::time::sleep(ms(300)).await;
         assert_eq!(time.spent(), ms(300), "its code ran beside them");
-        time.polled(false);
+        time.mark_polled(false);
         tokio::time::sleep(ms(200)).await;
         drop(first);
         tokio::time::sleep(ms(100)).await;
         assert_eq!(time.spent(), ms(300), "it waited on them");
         drop(second);
-        time.polled(true);
+        time.mark_polled(true);
         let held = time.held();
         tokio::time::sleep(ms(400)).await;
         drop(held);
-        time.polled(false);
+        time.mark_polled(false);
         assert_eq!(time.spent(), ms(300), "held in a host call while polled");
         tokio::time::sleep(ms(50)).await;
         assert_eq!(time.spent(), ms(350), "no wait open");
