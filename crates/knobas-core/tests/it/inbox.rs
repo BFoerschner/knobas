@@ -2221,6 +2221,24 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
         },
     )
     .await;
+    // One entry naming me is dated and one is not: dated by the dated one,
+    // stored and walked alike, not by the item's later date.
+    let half_dated = item(
+        pool,
+        Mirrored {
+            source: "jira",
+            kind: "ticket",
+            key: "PAY-6",
+            author: Some(THEM),
+            body: "",
+            payload: serde_json::json!({ "fields": { "comment": { "comments": [
+                { "body": "look", "created": jira_time(days_ago(6)), "mentions": [ME] },
+                { "body": "again", "created": "not a time", "mentions": [ME] },
+            ] } } }),
+            updated: days_ago(1),
+        },
+    )
+    .await;
     // A source whose declarations the database never stored: walked.
     let walked = item(
         pool,
@@ -2253,6 +2271,7 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
             named(&described, ME, Some(days_ago(3))),
             named(&twice, ME, Some(days_ago(1))),
             named(&undated, ME, None),
+            named(&half_dated, ME, Some(days_ago(6))),
         ],
         "a row a name a stored declaration reaches, dated by its newest entry; \
          none for {nobody} or the harbour's {walked}"
@@ -2263,6 +2282,7 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
         described.clone(),
         twice.clone(),
         undated.clone(),
+        half_dated.clone(),
         walked.clone(),
     ];
     mine.sort();
@@ -2286,6 +2306,7 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
         commented.clone(),
         twice.clone(),
         undated.clone(),
+        half_dated.clone(),
         walked.clone(),
     ];
     mine.sort();
@@ -2343,7 +2364,7 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    let mut mine = vec![commented, undated, walked];
+    let mut mine = vec![commented, undated, half_dated, walked];
     mine.sort();
     assert_eq!(mentions_of(pool, &me()).await, mine);
 }

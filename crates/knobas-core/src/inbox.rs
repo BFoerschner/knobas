@@ -483,6 +483,14 @@ macro_rules! reviewers_not_stored {
 /// `knobas.inbox_state` became a nested loop over it (`knobas-app`'s
 /// `tests/it/read_plans.rs`).
 ///
+/// **The walk dates a mention as the table does**: each of its rows is
+/// dated by the newest dated entry naming that account on that item (a
+/// window over the item and the account, which keeps the rows), else the
+/// item's own date, so an undated entry beside a dated one does not lift
+/// the mention to the item's last move, a later date than the table holds
+/// for the same item. Pinned by
+/// `a_mention_is_found_through_the_names_the_database_stores`.
+///
 /// No payload is opened for the first half, and no body for either: 0079's
 /// stored names were looked up and then matched again in every body that
 /// held them. [`MENTION_WALKED`] is the walk over every item, which
@@ -492,9 +500,10 @@ macro_rules! mention {
         concat!(
             r"(with walked as materialized (
                select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
-                      coalesce(",
+                      coalesce(max(",
             stamp_of!("m.created"),
-            r", i.item_updated_at, i.synced_at) as at
+            r") over (partition by i.entity_id, m.mention),
+                               i.item_updated_at, i.synced_at) as at
                  from sync.item i
                 cross join lateral ",
             $crate::declared_mentions!("$4"),
@@ -1295,16 +1304,17 @@ const ALL_RULES: &str = all_rules!();
 const COUNT_ALL: &str = concat!("select count(*) as n from (", all_rules!(), ") counted");
 
 /// [`mention!`] as a walk over every item: each live item's declared
-/// mentions, out of its payload, by [`crate::declared_mentions!`]. Kept for
+/// mentions, out of its payload, by [`crate::declared_mentions!`], one row
+/// per account dated as `sync.item_mention` dates it. Kept for
 /// `tests/it/inbox.rs`, which holds the rule's two halves to it.
 #[doc(hidden)]
 pub const MENTION_WALKED: &str = shelved!(concat!(
     r"select 'mention', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
              'you are mentioned here', i.at, i.web_url, null::text
         from (select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
-                     max(coalesce(",
+                     coalesce(max(",
     stamp_of!("m.created"),
-    r", i.item_updated_at, i.synced_at)) as at
+    r"), i.item_updated_at, i.synced_at) as at
                 from sync.item i
                cross join lateral ",
     crate::declared_mentions!("$4"),
@@ -1313,7 +1323,7 @@ pub const MENTION_WALKED: &str = shelved!(concat!(
                  and ",
     crate::live_by_exclusion!("i"),
     r"
-               group by i.entity_id, i.source_id, i.kind, i.title, i.web_url) i
+               group by i.entity_id, i.source_id, i.kind, i.title, i.web_url, m.mention) i
        where i.at >= $2 - make_interval(days => ",
     window_days!(),
     r")"
