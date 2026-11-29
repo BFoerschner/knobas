@@ -153,8 +153,11 @@ async fn a_drawing_call_that_tries_to_send_a_request_is_refused() {
     let listener = Listener::start().await;
     let source = code_host(&listener, json!({ "send": true }));
     assert!(source.tree_ask(REPO, Some("files"), &record()).is_some());
+    let tree = stored(&*source).await;
+    assert!(source.tree_view(REPO, Some("files"), &record(), &tree).is_some());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(listener.times("/trees/ask"), 0, "{:?}", listener.asked());
+    assert_eq!(listener.times("/trees/view"), 0, "{:?}", listener.asked());
 }
 
 /// *Go to file* over a stored tree of a hundred thousand entries answers

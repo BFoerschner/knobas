@@ -156,9 +156,7 @@ pub(crate) fn read_tree(
 }
 
 /// What a section draws from a stored tree (#2676): [`crate::code::tree_ask`]
-/// for the fixture's own source id. `"tree": {"send": true}` makes it try
-/// to send `GET <base>/trees/ask` first, which the host refuses: the ask
-/// answers all the same, and a test sees the request never arrive.
+/// for the fixture's own source id, after [`try_send`]ing `/trees/ask`.
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -172,6 +170,22 @@ pub(crate) fn tree_ask(
     section: Option<&str>,
     payload: &serde_json::Value,
 ) -> Option<knobas_adapter_sdk::spi::tree::TreeAsk> {
+    try_send(fixture, "/trees/ask");
+    let key = fixture.key(entity)?;
+    crate::code::tree_ask(&fixture.id, key, section, payload)
+}
+
+/// With `"tree": {"send": true}`, a drawing call first tries to send
+/// `GET <base><path>`, which the host refuses: the call answers all the
+/// same, and a test sees the request never arrive.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+fn try_send(fixture: &Fixture, path: &str) {
     if fixture
         .tree
         .get("send")
@@ -179,18 +193,17 @@ pub(crate) fn tree_ask(
         == Some(true)
         && !fixture.base_url.is_empty()
     {
-        let url = format!("{}/trees/ask", fixture.base_url);
+        let url = format!("{}{path}", fixture.base_url);
         let sent = fetch::send(&wasip2::http::types::Method::Get, &url, b"");
         knobas_adapter_sdk::log::log(
             knobas_adapter_sdk::log::Level::Info,
-            &format!("the tree ask's request: {:?}", sent.err()),
+            &format!("the drawing call's request to {path}: {:?}", sent.err()),
         );
     }
-    let key = fixture.key(entity)?;
-    crate::code::tree_ask(&fixture.id, key, section, payload)
 }
 
-/// A section drawn from a stored tree (#2676): [`crate::code::stored_view`].
+/// A section drawn from a stored tree (#2676): [`crate::code::stored_view`],
+/// after [`try_send`]ing `/trees/view`.
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -204,6 +217,7 @@ pub(crate) fn tree_view(
     section: Option<&str>,
     tree: &knobas_adapter_sdk::spi::tree::StoredTree,
 ) -> Option<SourceView> {
+    try_send(fixture, "/trees/view");
     crate::code::stored_view(fixture.key(entity)?, section, tree)
 }
 
