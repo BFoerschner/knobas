@@ -47,6 +47,80 @@ fn comment_text(comment: &model::Comment) -> Option<String> {
     Some(format!("{}\n{text}", comment_line(name.as_deref())))
 }
 
+/// The thread as the payload keeps it (#2683), under `knobas.comments`: an
+/// entry per comment with text, in Gitea's order, its author's login and
+/// the name to call them by (the profile's, else the login), when it was
+/// written as Gitea stamps it, its text, and the accounts it mentions in
+/// Gitea's spelling ([`mentions_in`]). Every entry carries every key, a
+/// `null` where Gitea said nothing, as the first sync's data check wants.
+fn thread(comments: &[model::Comment]) -> Value {
+    comments
+        .iter()
+        .filter_map(|comment| {
+            let body = comment.body.as_deref().filter(|b| !b.trim().is_empty())?;
+            let user = comment.user.as_ref();
+            let login = user.and_then(|u| non_blank(u.login.as_deref()));
+            let name = user
+                .and_then(|u| non_blank(u.full_name.as_deref()))
+                .or_else(|| login.clone());
+            Some(serde_json::json!({
+                "author": login,
+                "author_name": name,
+                "created": comment.created_at.as_deref().and_then(|t| non_blank(Some(t))),
+                "body": body,
+                "mentions": mentions_in(body),
+            }))
+        })
+        .collect()
+}
+
+/// The accounts a Gitea text mentions (#2683): each `@login` whose `@`
+/// starts a word, as Gitea's own renderer links one (an address's `@`
+/// follows a letter, and mentions nobody). A login is letters, digits, `_`,
+/// `-` and `.`; a `.` or `-` it ends on closes the sentence, not the login.
+/// Each account once, in the order first written. The Inbox's *mentioned*
+/// rule reads what this finds, and no text.
+pub(crate) fn mentions_in(text: &str) -> Vec<String> {
+    let login_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let mut names: Vec<String> = Vec::new();
+    let mut previous: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        let starts_word = previous.is_none_or(|p| !(login_char(p) || matches!(p, '@' | '/' | '`')));
+        previous = Some(c);
+        if c != '@' || !starts_word {
+            continue;
+        }
+        let rest = &text[i + 1..];
+        let end = rest.find(|c: char| !login_char(c)).unwrap_or(rest.len());
+        let name = rest[..end].trim_end_matches(['.', '-']);
+        if name.starts_with(|c: char| c.is_ascii_alphanumeric()) && !names.iter().any(|n| n == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// The `knobas` object's thread and mentions (#2683) for a record whose
+/// title, body and discussion these are: what the descriptor declares at
+/// `knobas.comments` and `knobas.mentions`.
+fn discussion(
+    title: &str,
+    body: Option<&str>,
+    comments: &[model::Comment],
+) -> [(&'static str, Value); 2] {
+    [
+        ("comments", thread(comments)),
+        (
+            "mentions",
+            serde_json::json!(mentions_in(&format!(
+                "{title}\n{}",
+                body.unwrap_or_default()
+            ))),
+        ),
+    ]
+}
+
 fn non_blank(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -263,6 +337,10 @@ pub(crate) fn pr_item(
         .title
         .clone()
         .unwrap_or_else(|| format!("#{}", pr.number));
+    let payload = with_knobas(
+        with_reviewers_listed(raw),
+        discussion(&title, pr.body.as_deref(), comments),
+    );
     SyncItem {
         entity: EntityRef::new(source_id, &keys::pr_key(at.owner, at.name, pr.number)),
         kind: KIND_PR.to_owned(),
@@ -275,10 +353,30 @@ pub(crate) fn pr_item(
         ),
         author: pr.user.as_ref().and_then(|u| non_blank(u.login.as_deref())),
         updated_at: real_time(pr.updated_at).or_else(|| real_time(pr.created_at)),
-        payload: with_reviewers_listed(raw),
+        payload,
         web_url: non_blank(pr.html_url.as_deref()),
         deleted: false,
     }
+}
+
+/// `record` with `entries` written into its `knobas` object, made where the
+/// record has none (a pull request) and over whatever it holds under those
+/// names.
+fn with_knobas(mut record: Value, entries: [(&'static str, Value); 2]) -> Value {
+    if let Some(object) = record.as_object_mut() {
+        let knobas = object
+            .entry("knobas")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !knobas.is_object() {
+            *knobas = Value::Object(serde_json::Map::new());
+        }
+        if let Some(knobas) = knobas.as_object_mut() {
+            for (key, value) in entries {
+                knobas.insert(key.to_owned(), value);
+            }
+        }
+    }
+    record
 }
 
 /// A pull request's record with `requested_reviewers: null` written as `[]`
@@ -345,6 +443,7 @@ pub(crate) fn ticket_item(
             }),
         );
     }
+    let payload = with_knobas(payload, discussion(&title, issue.body.as_deref(), comments));
     SyncItem {
         entity: EntityRef::new(source_id, &key),
         kind: KIND_TICKET.to_owned(),
@@ -616,9 +715,11 @@ mod tests {
         let pr: crate::model::PullRequest = serde_json::from_value(raw.clone()).unwrap();
         let comments: Vec<crate::model::Comment> = serde_json::from_value(serde_json::json!([
             { "body": "Should the jitter be bounded?",
-              "user": { "login": "priya", "full_name": "Priya Nair" } },
+              "user": { "login": "priya", "full_name": "Priya Nair" },
+              "created_at": "2026-08-21T18:00:00Z" },
             { "body": "Bounded to +/-10 % in c90d11.",
-              "user": { "login": "mara", "full_name": "" } }
+              "user": { "login": "mara", "full_name": "" },
+              "created_at": "2026-08-22T10:20:00Z" }
         ]))
         .unwrap();
         let item = pr_item(SOURCE, &raw, at(), &pr, &comments);
@@ -640,10 +741,24 @@ mod tests {
             item.updated_at.unwrap().to_rfc3339(),
             "2026-08-22T10:20:00+00:00"
         );
-        // The payload stays the record Gitea sent: comments are searchable, not
-        // grafted onto it (spec §3a "raw payload kept"). A pull request names
-        // its repository already, at `base.repo`, so nothing is written in.
-        assert_eq!(item.payload, raw);
+        // The payload is the record Gitea sent, plus the `knobas` object with
+        // the thread and the mentions (#2683). A pull request names its
+        // repository already, at `base.repo`, so nothing else is written in.
+        let mut verbatim = item.payload.clone();
+        verbatim.as_object_mut().unwrap().remove("knobas");
+        assert_eq!(verbatim, raw);
+        assert_eq!(
+            item.payload["knobas"]["comments"],
+            serde_json::json!([
+                { "author": "priya", "author_name": "Priya Nair",
+                  "created": "2026-08-21T18:00:00Z",
+                  "body": "Should the jitter be bounded?", "mentions": [] },
+                { "author": "mara", "author_name": "mara",
+                  "created": "2026-08-22T10:20:00Z",
+                  "body": "Bounded to +/-10 % in c90d11.", "mentions": [] },
+            ])
+        );
+        assert_eq!(item.payload["knobas"]["mentions"], serde_json::json!([]));
         assert!(!item.body_text.contains("payout-service"));
     }
 
@@ -749,7 +864,8 @@ mod tests {
             raw_issue(serde_json::json!([{ "name": "Priority/High" }, { "name": "Kind/Bug" }]));
         let issue: crate::model::Issue = serde_json::from_value(raw.clone()).unwrap();
         let comments: Vec<crate::model::Comment> = serde_json::from_value(serde_json::json!([
-            { "body": "Reproduced on main.", "user": { "login": "priya" } },
+            { "body": "Reproduced on main, @mara. Not mara@corp.example.",
+              "user": { "login": "priya" }, "created_at": "2026-08-21T09:00:00Z" },
             { "body": "  ", "user": { "login": "mara" } },
             { "body": "By nobody." }
         ]))
@@ -764,7 +880,7 @@ mod tests {
         assert_eq!(
             item.body_text,
             "Payout CSV drops the currency column\n\nSeen on the EUR batch.\n\n\u{1f}priya\n\
-             Reproduced on main.\n\n\u{1f}\nBy nobody."
+             Reproduced on main, @mara. Not mara@corp.example.\n\n\u{1f}\nBy nobody."
         );
         assert_eq!(item.author.as_deref(), Some("mara"));
         assert_eq!(
@@ -777,12 +893,39 @@ mod tests {
                 "key": "tidewater/payout-service/issues/7",
                 "priority": "High",
                 "issue_type": null,
-                "parent": null
+                "parent": null,
+                // The thread (#2683): an entry per comment with text, its
+                // `@name` accounts beside it, and the record's own.
+                "comments": [
+                    { "author": "priya", "author_name": "priya",
+                      "created": "2026-08-21T09:00:00Z",
+                      "body": "Reproduced on main, @mara. Not mara@corp.example.",
+                      "mentions": ["mara"] },
+                    { "author": null, "author_name": null, "created": null,
+                      "body": "By nobody.", "mentions": [] },
+                ],
+                "mentions": [],
             })
         );
         // Everything else is the record verbatim.
         assert_eq!(item.payload["assignee"], raw["assignee"]);
         assert!(!item.deleted);
+    }
+
+    /// **Gitea's spelling of a mention** (#2683): `@` and a login, where the
+    /// `@` starts a word. An address, a bare name and a lone `@` mention
+    /// nobody; a sentence's closing `.` is not part of the login; each
+    /// account once, in the order first written.
+    #[test]
+    fn a_mention_is_an_at_and_a_login_that_starts_a_word() {
+        assert_eq!(
+            mentions_in(
+                "@mara.lindqvist, see (@jonas_b) and @mara. Mail mara@corp.example, \
+                 ask jonas or @ anyone; [@priya-n] @mara.lindqvist"
+            ),
+            ["mara.lindqvist", "jonas_b", "mara", "priya-n"]
+        );
+        assert!(mentions_in("no one").is_empty());
     }
 
     /// The priority is a scoped label's value, the scope in any case; an

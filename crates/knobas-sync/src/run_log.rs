@@ -89,6 +89,11 @@ impl SyncOutcome {
             SyncError::Source(knobas_source::SourceError::Unauthorized { .. }) => {
                 SyncOutcome::Unauthorized
             }
+            // A run held for tombstoning most of a kind (#2702) is most
+            // likely a credential the product now answers as a guest, and
+            // only a person can tell that from a real removal: no retry on a
+            // timer, and the row asks for the credential or the accept.
+            SyncError::Held(_) => SyncOutcome::Unauthorized,
             SyncError::Source(
                 knobas_source::SourceError::Unreachable(_)
                 | knobas_source::SourceError::Unconfirmed { .. },

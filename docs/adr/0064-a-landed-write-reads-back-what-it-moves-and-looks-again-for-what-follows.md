@@ -41,7 +41,7 @@ Which item kinds each adapter can read alone:
 - **Confluence**: `refresh` reads a page (`crates/knobas-source-confluence/src/source.rs:175`, `crates/knobas-source-confluence/src/sync.rs:696`).
 - **TeamCity**: `refresh` reads a build (`crates/knobas-source-teamcity/src/source.rs:206`). A build configuration is `NotOffered` there (`source.rs:208`) and is walked for its newest builds instead, moving no watermark (`source.rs:220`, `crates/knobas-source-teamcity/src/sync.rs:1162`, #2564).
 - **Uptime Kuma**: `refresh` reads a monitor from `/metrics`, and waits up to 30 s for a new monitor's first beat (`crates/knobas-source-kuma/src/source.rs:409`, `crates/knobas-source-kuma/src/refresh.rs:48`).
-- **External (WASM)**: `refresh` works only where the component exports it, WIT 1.4.0 or later (`crates/knobas-wasm-host/src/source.rs:962`). `refresh_under` is not in the WIT world (ADR-0047, *Consequences*), so every parent is `NotOffered` (the trait default, `lib.rs:2217`).
+- **External (WASM)**: `refresh` works only where the component exports it, WIT 1.4.0 or later (`crates/knobas-wasm-host/src/source.rs:962`). `refresh_under` is not in the WIT world (ADR-0047, *Consequences*), so every parent is `NotOffered` (the trait default, `lib.rs:2217`). *(Amended 2026-11-29, #2681: from 1.8.0 a component that exports `walks.refresh-under` is walked as a built-in is, so its parent effects are read back; one that does not still answers `NotOffered`.)*
 
 The gap column names the gap group, filed as sub-issues of #2586.
 
@@ -75,7 +75,7 @@ Outside the queue:
 | Write | Path | Written item, read today | What else it moves | Gap |
 |---|---|---|---|---|
 | Pleasant `CreateEntry`, `EditEntry`, `SetPassword` (`crates/knobas-source/src/passwords.rs:592`); `RequestAccess` is refused (`crates/knobas-source-pleasant/src/source.rs:594`) | a direct write (ADR-0056), `passwords_write` (`crates/knobas-app/src/commands/passwords.rs:546`), with no run after it | the entry, from one listing of its folder (`pleasant/src/source.rs:414`), written under the lock | an entry moved to another folder: its path waits for the next sync (`commands/passwords.rs:590`, `pleasant/src/source.rs:423`) | say so |
-| Any write to an external (WASM) adapter | the queue, `crates/knobas-wasm-host/src/source.rs:950` | **R** from WIT 1.4.0, else **run** | every parent effect: `refresh_under` is not in the WIT | say so |
+| Any write to an external (WASM) adapter | the queue, `crates/knobas-wasm-host/src/source.rs:950` | **R** from WIT 1.4.0, else **run** | every parent effect: `refresh_under` is not in the WIT before 1.8.0 (#2681) | say so |
 | Any write to a source that syncs only by hand | the queue | as its adapter | everything step 3 would have read: nothing until *Sync now* (`scheduler.rs:2161`) | say so |
 
 ## Gap groups
@@ -93,7 +93,7 @@ Outside the queue:
 - What a source does after the schedule's last read (a nightly automation, an approval hours later). The next run brings it. A build the write started is the exception: it is followed until it finishes.
 - A push made outside knobas, or by a command run in the checkout (ADR-0060): knobas did not make the write, so it has no effects to read. A git sync that finds the branch head moved is #2585's second trigger.
 - A source's change that no read by id or by parent can see: Gitea's recomputed mergeability of other pull requests, which leaves `updated` alone. Their pages read it live.
-- An external adapter's parent effects, until the WIT world carries `refresh_under`. That growth is its own decision (ADR-0028). Until then rule 3 says so.
+- An external adapter's parent effects, until the WIT world carries `refresh_under`. That growth is its own decision (ADR-0028). Until then rule 3 says so. *(Amended 2026-11-29, #2681: the WIT carries it from 1.8.0, `walks.refresh-under`; rule 3 now says so only for a component that does not export it.)*
 
 ## Rejected
 
@@ -147,4 +147,4 @@ Outside the queue:
 - **The toast, not the page.** The shell says it in one toast (`app/src/lib/shell/unread-toast.ts`), one sentence per source and wording, naming one item and counting the rest: *PAY-231 shows once the sync of Jira under way ends.*, *Retry SEPA payouts shows after the next sync of Jira, in about 14 min.*, *The other boards and filters with PAY-231 show after the next sync of Jira.*, *What else the write to Fix rounding moved shows after Sync now on Gitea.*, with *Sync now* on the toast for a source that syncs by hand. It stays 10 s and goes earlier once what it names arrives: a refresh of the item, or the end of a run of its source that began after the toast (any run's end, for one under way). The page holding the echo was not used: a write lands from a dozen surfaces, the item's page may not be open, and a line on a page would move what is drawn under it.
 - **Pleasant's direct write** (outside the queue) says it in its own toast: `WriteAnswer::Written` carries `path_unread`, true when the entry went to the mirror in a folder with no path (moved or made there; the one listing it was read back from names no ancestors), and the toast reads *Saved the entry. Its path shows after the next sync of Team passwords.* (*after Sync now on …* for a source that syncs by hand).
 - **Uptime Kuma with only an API key** needs nothing: such a source cannot write (`crates/knobas-source-kuma/src/refresh.rs`, the module note), so no landed write reads a created monitor as gone.
-- **An external adapter** without `refresh` (WIT before 1.4.0) tells its item as not offered, and every external adapter's parent effects stay *said* until the WIT carries `refresh_under`.
+- **An external adapter** without `refresh` (WIT before 1.4.0) tells its item as not offered, and every external adapter's parent effects stay *said* until the WIT carries `refresh_under`. *(Amended 2026-11-29, #2681: it does from 1.8.0; a component that exports `walks.refresh-under` has its parent effects read.)*

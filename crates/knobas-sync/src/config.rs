@@ -25,7 +25,7 @@ use chrono::{DateTime, Utc};
 use knobas_source::AuthMethod;
 use sqlx::PgPool;
 
-pub use crate::health::{AuthState, CredentialHealth};
+pub use crate::health::{AuthState, CredentialHealth, TombstoneHold};
 
 /// P7's ladder, in seconds: 1 → 2 → 5 → 15 → 60 minutes, then flat.
 pub const BACKOFF_LADDER_SECS: [i64; 5] = [60, 120, 300, 900, 3600];
@@ -191,7 +191,8 @@ pub struct DueSource {
 /// project rule is that a `tsvector` must never be able to wander into one.
 const COLUMNS: &str = "id, kind as adapter_kind, display_name, base_url, auth_kind, config,
                        sync_interval_secs, sync_by_hand, enabled, cursor,
-                       auth_state, auth_checked_at, auth_detail, secret_expires_at, backoff_until";
+                       auth_state, auth_checked_at, auth_detail, secret_expires_at, backoff_until,
+                       tombstone_hold";
 
 /// The raw shape of a `source_config` row, before the enums are parsed.
 #[derive(sqlx::FromRow)]
@@ -211,6 +212,13 @@ struct RawRow {
     auth_detail: Option<String>,
     secret_expires_at: Option<DateTime<Utc>>,
     backoff_until: Option<DateTime<Utc>>,
+    tombstone_hold: Option<serde_json::Value>,
+}
+
+/// A stored `tombstone_hold` (`0108`). A value that no longer reads as one
+/// is no hold: it would only ever keep an accept the reader cannot see.
+fn hold_from_db(raw: Option<serde_json::Value>) -> Option<TombstoneHold> {
+    raw.and_then(|value| serde_json::from_value(value).ok())
 }
 
 impl From<RawRow> for SourceConfigRow {
@@ -222,6 +230,7 @@ impl From<RawRow> for SourceConfigRow {
                 checked_at: raw.auth_checked_at,
                 detail: raw.auth_detail,
                 secret_expires_at: raw.secret_expires_at,
+                hold: hold_from_db(raw.tombstone_hold),
             },
             id: raw.id,
             adapter_kind: raw.adapter_kind,
@@ -547,9 +556,10 @@ upd as (
          -- what an earlier one learned.
          secret_expires_at = coalesce($4, secret_expires_at)
    where id = $1
-   returning auth_state, auth_checked_at, auth_detail, secret_expires_at
+   returning auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold
 )
 select upd.auth_state, upd.auth_checked_at, upd.auth_detail, upd.secret_expires_at,
+       upd.tombstone_hold,
        (old.auth_state is distinct from upd.auth_state
         or old.auth_detail is distinct from upd.auth_detail) as changed
   from upd cross join old
@@ -561,6 +571,7 @@ struct HealthRow {
     auth_checked_at: Option<DateTime<Utc>>,
     auth_detail: Option<String>,
     secret_expires_at: Option<DateTime<Utc>>,
+    tombstone_hold: Option<serde_json::Value>,
     changed: bool,
 }
 
@@ -573,6 +584,7 @@ impl HealthRow {
                 checked_at: self.auth_checked_at,
                 detail: self.auth_detail,
                 secret_expires_at: self.secret_expires_at,
+                hold: hold_from_db(self.tombstone_hold),
             },
             self.changed,
         )
@@ -626,7 +638,8 @@ pub async fn clear_unreachable(
         "update knobas.source_config
             set auth_state = $2, auth_detail = null, auth_checked_at = now()
           where id = $1 and auth_state = $3
-      returning auth_state, auth_checked_at, auth_detail, secret_expires_at, true as changed",
+      returning auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold,
+                true as changed",
     )
     .bind(id)
     .bind(AuthState::Unknown.as_str())
@@ -648,9 +661,10 @@ pub async fn health_all(pool: &PgPool) -> Result<Vec<CredentialHealth>, sqlx::Er
         auth_checked_at: Option<DateTime<Utc>>,
         auth_detail: Option<String>,
         secret_expires_at: Option<DateTime<Utc>>,
+        tombstone_hold: Option<serde_json::Value>,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "select id, auth_state, auth_checked_at, auth_detail, secret_expires_at
+        "select id, auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold
            from knobas.source_config order by id",
     )
     .fetch_all(pool)
@@ -663,8 +677,61 @@ pub async fn health_all(pool: &PgPool) -> Result<Vec<CredentialHealth>, sqlx::Er
             checked_at: r.auth_checked_at,
             detail: r.auth_detail,
             secret_expires_at: r.secret_expires_at,
+            hold: hold_from_db(r.tombstone_hold),
         })
         .collect())
+}
+
+/// Accept the source's held run once (#2702): the next run commits whatever
+/// it tombstones, and the run after that is guarded again. Answers the
+/// source's health with the accepted hold, or `None` when no run is held
+/// (or there is no such source), and then changes nothing.
+///
+/// # Errors
+/// [`sqlx::Error`] if the statement fails.
+pub async fn accept_tombstones(
+    pool: &PgPool,
+    id: &str,
+) -> Result<Option<CredentialHealth>, sqlx::Error> {
+    let row: Option<HealthRow> = sqlx::query_as(
+        "update knobas.source_config
+            set tombstone_hold = jsonb_set(tombstone_hold, '{accepted}', 'true')
+          where id = $1 and tombstone_hold is not null
+      returning auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold,
+                true as changed",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.into_health(id).0))
+}
+
+/// Drop the source's hold once a run has committed (#2702): what it held is
+/// settled, by the reader's accept or by a run that no longer tombstones
+/// most of a kind. Answers the health without it when there was one to
+/// drop, which is a change the caller emits; `None` when there was none.
+///
+/// The accept itself is spent in the committed run's own transaction
+/// (`run_locked`), so a run whose drop here fails still lets no second run
+/// through.
+///
+/// # Errors
+/// [`sqlx::Error`] if the statement fails.
+pub async fn release_hold(
+    pool: &PgPool,
+    id: &str,
+) -> Result<Option<CredentialHealth>, sqlx::Error> {
+    let row: Option<HealthRow> = sqlx::query_as(
+        "update knobas.source_config
+            set tombstone_hold = null
+          where id = $1 and tombstone_hold is not null
+      returning auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold,
+                true as changed",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.into_health(id).0))
 }
 
 /// Hold a source off until `until`. Persisted, so a dead source is not

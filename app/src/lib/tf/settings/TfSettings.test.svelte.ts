@@ -143,6 +143,7 @@ function ports(over: Partial<SettingsPorts> = {}): SettingsPorts {
       Promise.resolve({ ...SOURCES.find((source) => source.id === id)!, ...(patch as object) } as SourceSummary),
     ),
     backfillSource: vi.fn(() => Promise.resolve(41)),
+    acceptTombstones: vi.fn(() => Promise.resolve(43)),
     deleteSource: vi.fn(() => Promise.resolve()),
     setSourceSecret: vi.fn((id: string) => Promise.resolve(healthOf(id, "ok"))),
     testSource: vi.fn(() =>
@@ -1207,6 +1208,35 @@ test("a failing credential is said on top, and Re-enter password stores the new 
   expect(health.patched.at(-1)).toMatchObject({ source_id: "teamcity", state: "ok" });
   expect(p.syncNow).toHaveBeenCalledWith("teamcity");
   expect(target.querySelector('[role="dialog"]')).toBeNull();
+});
+
+test("a run held back for removing most of a kind says so on top, and Accept removal accepts it once and syncs (#2702)", async () => {
+  const hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
+  const held = summary("teamcity", "TeamCity", "unauthorized", { health: { ...healthOf("teamcity", "unauthorized"), hold } });
+  const p = ports({ listSources: vi.fn(() => Promise.resolve([SOURCES[0]!, held])) });
+  const { health } = await open(["source", "teamcity"], p);
+  const alert = () => target.querySelector('[role="alert"]')?.textContent ?? "";
+  expect(alert()).toContain(
+    "A sync of TeamCity would have removed 16 of 20 builds, so nothing changed. If the password changed or stopped working, re-enter it; if they were removed in TeamCity, accept the removal.",
+  );
+  expect(alert()).not.toContain("Sign-in failed");
+  expect(button("Re-enter password…")).toBeTruthy();
+
+  button("Accept removal").click();
+  await settle();
+
+  expect(p.acceptTombstones).toHaveBeenCalledTimes(1);
+  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity");
+  expect(p.syncNow).not.toHaveBeenCalled();
+  expect(health.patched.at(-1)).toMatchObject({ source_id: "teamcity", hold: { ...hold, accepted: true } });
+  expect(alert()).toContain("Removal accepted. The next sync of TeamCity removes the 16 builds it no longer finds.");
+  expect([...target.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Accept removal")).toBe(false);
+});
+
+test("a source with no held run offers no Accept removal (#2702)", async () => {
+  await open(["source", "teamcity"]);
+  expect(target.querySelector('[role="alert"]')?.textContent).toContain("Sign-in failed");
+  expect([...target.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Accept removal")).toBe(false);
 });
 
 /** Ports whose `sync:state` the test sends, and the sender. */

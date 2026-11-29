@@ -1,0 +1,29 @@
+-- 0108_what_a_run_was_held_back_for.sql -- `knobas.source_config.tombstone_hold`:
+-- the run the engine rolled back because it would have tombstoned most of a
+-- kind, and whether the reader accepted it (#2702).
+--
+-- Single-writer, like every migration. Announced under *Frozen surface* in
+-- the PR, as `docs/contract.md` section 10.8 says.
+--
+-- ## Why
+--
+-- A credential that stops working is answered by some products as an
+-- anonymous guest, with a 200 and a smaller listing. A whole walk on that
+-- answer sweeps what the guest cannot see, and an adapter that diffs a
+-- listing tombstones the rest. The engine rolls such a run back
+-- (`knobas_sync::run_locked`, the tombstone hold) and keeps here what it
+-- would have done, so the source's health line can say so and Settings can
+-- offer to accept it once.
+--
+-- ## The value
+--
+-- `null`: no run is held. Otherwise the JSON of
+-- `knobas_sync::health::TombstoneHold`: the kind, its plural, how many of its
+-- live items the run would have tombstoned, how many were live, and
+-- `accepted`. The engine writes it when it holds a run, the reader's accept
+-- sets `accepted`, and the run that commits next sets it back to `null` in
+-- its own transaction, so an accept lets exactly one run through. A restore
+-- clears it with the cursor (`backup::restart_restored_sources`): no archive
+-- carries the mirror it was about.
+
+alter table knobas.source_config add column tombstone_hold jsonb;

@@ -963,6 +963,7 @@ mod tests {
                 checked_at: None,
                 detail: None,
                 secret_expires_at: None,
+                hold: None,
             },
             last_run: None,
             next_run_at: None,

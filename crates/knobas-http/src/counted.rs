@@ -47,6 +47,30 @@ pub fn inherit<F: Future>(work: F) -> impl Future<Output = F::Output> {
     }
 }
 
+/// The counter of the work the calling task runs inside, taken where
+/// [`counted`] is running there (#2679): for a request that is not sent
+/// through an [`HttpClient`](crate::HttpClient) but must count all the
+/// same, as an external adapter's, which the WASM host sends from a future
+/// that may be driven on a task of its own. Take it on the work's own task
+/// and count each attempt that goes on the wire with [`Tally::sent`], so the
+/// held-sections pass's cap counts a component's requests as it counts a
+/// built-in's. `None` outside [`counted`].
+#[derive(Debug, Clone)]
+pub struct Tally(Arc<AtomicU64>);
+
+impl Tally {
+    /// The counter [`counted`] is running here, if it is.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        SENT.try_with(|sent| Self(Arc::clone(sent))).ok()
+    }
+
+    /// One request went on the wire.
+    pub fn sent(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 /// One request is going on the wire; counted where [`counted`] is running.
 pub(crate) fn sent() {
     let _ = SENT.try_with(|sent| sent.fetch_add(1, Ordering::SeqCst));

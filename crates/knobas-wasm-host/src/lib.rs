@@ -398,10 +398,10 @@ impl WasmAdapter {
         {
             return Err(LoadError::Descriptor(format!("web_sign_in: {error}")));
         }
-        // The mirror listings, the tree shape and the tree sections (#2675,
-        // #2676, #2677) are `manifest::Rule`s: install refuses them, and an
-        // installed adapter that breaks one loads and Settings names it
-        // (#2658).
+        // The mirror listings, the tree shape, the tree sections and the held
+        // shape (#2675, #2676, #2677, #2679) are `manifest::Rule`s: install
+        // refuses them, and an installed adapter that breaks one loads and
+        // Settings names it (#2658).
         if let Some(links) = &template.web_links
             && let Err(error) =
                 knobas_source::web_links::check(links, &manifest::kind_ids(&template))

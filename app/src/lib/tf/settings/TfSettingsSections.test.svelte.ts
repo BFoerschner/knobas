@@ -57,6 +57,7 @@ const sourcePorts: SettingsPorts = {
   listSyncRuns: () => Promise.resolve([]),
   updateSource: () => Promise.reject(new Error("unused")),
   backfillSource: () => Promise.resolve(0),
+  acceptTombstones: () => Promise.resolve(0),
   deleteSource: () => Promise.resolve(),
   setSourceSecret: () => Promise.reject(new Error("unused")),
   testSource: () => Promise.reject(new Error("unused")),

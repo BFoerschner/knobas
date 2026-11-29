@@ -46,6 +46,8 @@ pub(crate) struct Exports {
     /// `tree-views.tree-ask` and `tree-views.tree-view` (1.8.0, #2676).
     tree_ask: Option<ComponentExportIndex>,
     tree_view: Option<ComponentExportIndex>,
+    /// `walks.refresh-under` (1.8.0, #2681).
+    pub(crate) walks: walks::Exports,
 }
 
 impl Exports {
@@ -63,6 +65,7 @@ impl Exports {
             read_tree: crate::optional_export(component, TREES_EXPORT, "read-tree")?,
             tree_ask: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-ask")?,
             tree_view: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-view")?,
+            walks: walks::Exports::lookup(component)?,
         })
     }
 }
@@ -367,9 +370,11 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     if version.before(crate::FAMILIES_FROM) {
         descriptor.tree_shape = None;
         descriptor.tree_sections = None;
+        descriptor.held_shape = None;
     }
     mirror::trim(version, descriptor);
 }
 
 pub(crate) mod archive;
 pub(crate) mod mirror;
+pub(crate) mod walks;

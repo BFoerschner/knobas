@@ -88,6 +88,10 @@ An incremental run that walks only what changed cannot say it walked anything wh
 2. The cursor remembers what the source holds, and each run lists ids and tombstones the missing ones. The XWiki adapter keeps every page's full name in its cursor, about 60 bytes a page, and lists the synced spaces on every run.
 3. The cursor carries a digest per record, and each run reads everything and hands over only what changed. The [quickstart](quickstart.md)'s memo board does this.
 
+**Before you diff a listing for deletions, check it was served as the configured login.** A server that answers a dead credential as the guest, with `200`, lists only what the guest may see, and a diff against that tombstones the rest. Find what names the user on each listing answer (a response header, a field of the body) and compare it with the configured login on every answer, not once per call; an answer served as anyone else fails the run as `Unauthorized` before you hand anything. The XWiki adapter's v0.2.1 holds every listing to its `XWiki-User` header after v0.2.0, served as the guest, tombstoned all 17 pages of the test wiki. A kept who-am-I is no substitute ([memory.md](memory.md)).
+
+**knobas holds back a run that would tombstone most of a kind.** Before a run commits, the engine counts per kind what it would retire: the sweep's rows and your own new `deleted: true` items alike. When that is at least ten items and more than half of the kind's live items, the run is rolled back: nothing is tombstoned, the cursor does not move, and the source's row in Settings says how many of which kind the run would have removed and asks the reader to check the credential or accept the removal once. It covers a guest answer your own check missed, but it is the last line, not your check: a guest that sees half the wiki still retires the other half one run at a time. A source's first sync and an empty kind have nothing to retire and are never held.
+
 ## What the source left out
 
 A source sometimes refuses part of what a run reads while the rest answers: an optional API the licence does not cover, a listing the account may not open. The run still succeeds. Say what it left out, in one line, and the source's row in Settings shows it beside the last sync:
@@ -148,7 +152,7 @@ The SDK's client returns these for you ([http.md](http.md#the-sdks-client)); an 
 
 `message` is what the reader sees on the source's health line. Say what to do: the XWiki adapter answers a 404 from the REST root with *"… does not answer as XWiki's REST API: the base URL is the XWiki web app, usually ending in /xwiki"*.
 
-Check what an unauthenticated request really gets. XWiki serves a request whose basic auth failed as the guest, with `200`, wherever guests may read. A wrong password would have synced what a guest sees, so the XWiki adapter asks whom XWiki served the request as (the `XWiki-User` response header) at the start of `test_connection`, `sync`, `write` and `refresh`, and answers `Unauthorized` when it is not the configured user.
+Check what an unauthenticated request really gets. XWiki serves a request whose basic auth failed as the guest, with `200`, wherever guests may read. A wrong password would have synced what a guest sees, so the XWiki adapter asks whom XWiki served the request as (the `XWiki-User` response header) in `test_connection`, `sync`, `write` and `refresh`, and since v0.2.1 on every listing's answer, and answers `Unauthorized` when it is not the configured user. A check at the start of a call is not enough when the login is kept between calls: the kept name outlives a password changed in the product.
 
 ## Declared paths, and the trap of a string
 

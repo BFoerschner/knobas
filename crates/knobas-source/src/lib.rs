@@ -378,6 +378,21 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
     pub tree_sections: Option<view::DeclaredTreeSections>,
+    /// Which section of which kind the sync holds between sessions for an
+    /// external adapter, and where its records keep what the held-sections
+    /// pass plans from (#2679, spec #2638): [`Source::held_shape`] as a
+    /// constant, which the WASM host answers that method with
+    /// ([`held::DeclaredHeldShape`]). [`held::check`] holds it to its rules,
+    /// and contract battery clause 26 holds it to what `held_shape` answers
+    /// and to the adapter's records. A built-in answers `held_shape` itself
+    /// and declares none. Read on the Rust side; the shell never does, so it
+    /// is not on the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter of which the sync holds nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub held_shape: Option<held::DeclaredHeldShape>,
 }
 
 impl SourceDescriptor {
@@ -3175,6 +3190,7 @@ pub(crate) mod tests {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -3243,6 +3259,7 @@ pub(crate) mod tests {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,

@@ -216,3 +216,16 @@ test("the rollup says by hand only when every source it counts is synced by hand
     tone: "muted",
   });
 });
+
+test("a run held back for removing most of a kind says what it held, not a 401 (#2702)", () => {
+  const hold = { kind: "page", plural: "pages", tombstones: 58, live: 64, accepted: false };
+  const held = { ...health("confluence", "unauthorized"), hold };
+  const run = [synced("confluence", "2026-08-22T13:54:00Z", "unauthorized")];
+  expect(sourceReadings([{ id: "confluence", display_name: "Confluence" }], [held], run, NOW)).toEqual([
+    { id: "confluence", text: "Confluence: sync held, would remove 58 of 64 pages", tone: "err", syncedAt: "2026-08-22T13:54:00Z", fix: "Re-enter password" },
+  ]);
+  const accepted = { ...held, hold: { ...hold, accepted: true } };
+  expect(sourceReadings([{ id: "confluence", display_name: "Confluence" }], [accepted], run, NOW)[0]!.text).toBe(
+    "Confluence: removal of 58 pages accepted",
+  );
+});
