@@ -639,7 +639,6 @@ Source: `check_tickets`, `optional_export` and `WasmAdapter::edits_tickets` in `
 
 ```wit
 refused-writes: func(instance: instance, asks: json) -> result<json, source-error>;
-undeclared-reason: func(instance: instance, op: json) -> option<string>;
 ```
 
 `Source::refused_writes`: the writes among `asks` this instance's login cannot make, each with its reason, and what the answer stands at, which a built-in says through `Source::refusal_standing` before the read. A surface that draws a write from `write_ops` asks after drawing it, and draws a refused one disabled with the reason: a Docs page's *Edit section…* and comment box, a ticket's edits, a run's *Run*. A free function that takes the instance, like `tickets`, under the adapter's deadline and memory cap with the HTTP its manifest grants.
@@ -664,11 +663,11 @@ A rebuilt source keeps nothing, and a write the source refuses drops its source'
 
 **A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `refusals`, refuses nothing, and every write it declares is drawn enabled. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::refused_writes` refuses nothing and says no standing, so it is called every time a surface asks.
 
-**`undeclared-reason`** (#2663) is `Source::undeclared_reason`: why the instance does not declare the write `op` (a `WriteOp` as JSON), in words a person can act on, or none for the host's generic wording. The host asks only after it refused `op` as undeclared, on a fresh instance within the deadline and memory cap; the answer words the write queue's refusal and decides nothing, and a call that fails answers none. Answer what the descriptor's [`undeclared_reasons`](descriptor.md#undeclared_reasons) says for `op`: the battery, clause 20, holds the two together, and the SDK's default `Adapter::undeclared_reason` answers from that key. A component that leaves the function out (built against 1.7.0 or earlier) answers none.
+**Why a write is not declared** is no call. `Source::undeclared_reason`, which words the write queue's refusal of an op the instance does not declare, answers from the descriptor's [`undeclared_reasons`](descriptor.md#undeclared_reasons): a constant, so the host reads it from the descriptor it already holds and starts no instance (ADR-0065 *How a pure answer crosses*). The surfaces that draw the write disabled read the same key.
 
-The host does not check the functions' types at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
-Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` and `undeclared_reason` in `crates/knobas-wasm-host/src/family/refusals.rs`; `crates/knobas-source/src/grants.rs` and `WithStanding` in `crates/knobas-source/src/view.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `Adapter::refused_writes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refusals.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` and `undeclared_reason` (from the descriptor) in `crates/knobas-wasm-host/src/family/refusals.rs`; `crates/knobas-source/src/grants.rs` and `WithStanding` in `crates/knobas-source/src/view.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `Adapter::refused_writes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refusals.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
 ## Interface `bytes`, exported, optional, since 1.8.0
 

@@ -879,11 +879,6 @@ impl WasmSource {
         &self.instance
     }
 
-    /// The source's id, for the host's log lines.
-    pub(crate) fn id(&self) -> &str {
-        &self.instance.id
-    }
-
     /// Every spelling of the source's secret the host takes out of what the
     /// component hands it (#2664).
     pub(crate) fn needles(&self) -> &crate::redact::Needles {
@@ -1404,11 +1399,13 @@ impl Source for WasmSource {
         crate::family::refusals::refused_writes(self, asks).await
     }
 
-    /// `refusals.undeclared-reason` where the component exports it (1.8.0,
-    /// #2663), and `None` where it does not: a component built against
-    /// 1.7.0 or earlier, whose refusal keeps the generic wording.
+    /// What the descriptor's `undeclared_reasons` says for `op` (#2663): a
+    /// descriptor constant, so no guest call carries it (ADR-0065 *How a
+    /// pure answer crosses*) and the queue's refusal reads the reason the
+    /// surfaces draw. `None` for a component built against 1.7.0 or
+    /// earlier, whose descriptor has the key dropped.
     fn undeclared_reason(&self, op: &knobas_source::WriteOp) -> Option<String> {
-        crate::family::refusals::undeclared_reason(self, convert::to_json(op))
+        crate::family::refusals::undeclared_reason(&self.descriptor(), op)
     }
 
     /// `bytes.file-bytes`' answer without its standing (#2672).

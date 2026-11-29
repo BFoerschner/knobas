@@ -638,9 +638,9 @@ Read since 1.8.0 (#2663). For a write op this instance does not declare, why, in
 {"comment": "Comments go in under an account: add one to this source's credential in Settings."}
 ```
 
-A surface draws such a write disabled with the reason, and the refused-writes read refuses it with the reason without asking the component. The write queue refuses it at the button with `source "<id>" does not offer "<op>": <reason>`, and the flush words its refusal with [`undeclared-reason`](interface.md#refusals), which should answer the same reason: the SDK's default answers from this key. The Docs reader draws `comment`, `update_page` and `create_page` where the template gives a reason, so an instance that does declare it (an account set) offers it.
+A surface draws such a write disabled with the reason, and the refused-writes read refuses it with the reason without asking the component. The write queue refuses it at the button with `source "<id>" does not offer "<op>": <reason>`, and the flush words its refusal with the same reason, which the host reads from this key without calling the component. The Docs reader draws `comment`, `update_page` and `create_page` where the template gives a reason, so an instance that does declare it (an account set) offers it.
 
-`contract::check_undeclared_reasons` holds it at install (the *undeclared reasons* rule) and in the battery, clause 20: each key is a write op the SPI knows, none is one `write_ops` declares, and no reason is blank. The battery also asks `undeclared_reason` for each and requires the same reason back. A component built against 1.7.0 or earlier has the key dropped.
+`contract::check_undeclared_reasons` holds it at install (the *undeclared reasons* rule) and in the battery, clause 20: each key is a write op the SPI knows, none is one `write_ops` declares, and no reason is blank. The battery also asks `undeclared_reason` for each and requires the same reason back, which an installed component meets by construction: the host answers it from this key. A component built against 1.7.0 or earlier has the key dropped.
 
 Source: `check_undeclared_reasons` in `crates/knobas-source/src/contract.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `submittable` in `crates/knobas-app/src/sources/write_queue.rs`.
 
