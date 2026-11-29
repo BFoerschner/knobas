@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.5.0`. It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.8.0`. It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -108,6 +108,7 @@
 mod builds;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod docs;
+mod family;
 mod fetch;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod tickets;
@@ -564,7 +565,7 @@ impl Adapter for Fixture {
             payload_paths.push(tickets::payload_paths());
             roles.push(tickets::role());
         }
-        SourceDescriptor {
+        let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
             name: self.name.clone(),
@@ -643,7 +644,9 @@ impl Adapter for Fixture {
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
-        }
+        };
+        family::describe(&mut descriptor);
+        descriptor
     }
 
     fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
