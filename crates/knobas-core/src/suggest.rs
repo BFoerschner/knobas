@@ -336,7 +336,7 @@ const COMMIT_MESSAGE_KEY: &str = detection!(concat!(
 /// build source as well.
 ///
 /// The rule reads any source's runs: the items of a kind its adapter's stored
-/// declaration frames a run (#2706, [`crate::stored_frame_kinds!`]), as the
+/// declaration frames a run (#2706, [`crate::stored_run_kinds!`]), as the
 /// CI role finds a source's runs, so TeamCity's `build` and the fixture
 /// adapter's `run` alike. A source with no declaration stored proposes
 /// nothing from its runs.
@@ -344,8 +344,8 @@ const BUILD_PARAMETER_KEY: &str = detection!(concat!(
     "with ",
     ticket_namespaces!(),
     ",
-     runs as materialized ",
-    crate::stored_frame_kinds!("'run'"),
+     ",
+    crate::stored_run_kinds!(),
     "
      select i.entity_id, t.id, 'related',
              format('this build''s parameters name %s', k.key)

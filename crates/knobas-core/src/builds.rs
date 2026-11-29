@@ -299,12 +299,33 @@ macro_rules! frame_kinds_cte {
         concat!("frames as materialized ", $crate::frame_kinds_cte!(@body))
     };
     (@body) => {
-        "(
-  select s.key as source_id, k.key as kind, k.value->>'frame' as frame
-    from jsonb_each($1::jsonb) s
+        $crate::bound_frame_kinds!("$1", "'pipeline', 'run'")
+    };
+}
+
+/// The kinds the bound declarations `$decl` frame one of `$frames` (SQL
+/// string literals, comma-separated), as a table expression `(source_id,
+/// kind, frame)`, one row a source and kind: the one walk over bound
+/// declarations that [`frame_kinds_cte!`] and [`run_kinds!`] both read (the
+/// final whole-branch review of #2638, finding 11). A declaration that is no
+/// object, at either level, frames nothing. Not for callers outside the
+/// two.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! bound_frame_kinds {
+    ($decl:literal, $frames:literal) => {
+        concat!(
+            "(select s.key as source_id, k.key as kind, k.value->>'frame' as frame
+    from jsonb_each(case when jsonb_typeof(",
+            $decl,
+            "::jsonb) = 'object' then ",
+            $decl,
+            "::jsonb else '{}'::jsonb end) s
     cross join lateral jsonb_each(case when jsonb_typeof(s.value) = 'object' then s.value else '{}'::jsonb end) k
-   where jsonb_typeof(k.value) = 'object' and k.value->>'frame' in ('pipeline', 'run')
-)"
+   where jsonb_typeof(k.value) = 'object' and k.value->>'frame' in (",
+            $frames,
+            "))"
+        )
     };
 }
 
@@ -319,15 +340,9 @@ macro_rules! frame_kinds_cte {
 macro_rules! run_kinds {
     ($decl:literal) => {
         concat!(
-            "(select d.source_id, k.kind
-                from jsonb_each(case when jsonb_typeof(",
-            $decl,
-            "::jsonb) = 'object' then ",
-            $decl,
-            "::jsonb else '{}'::jsonb end) as d(source_id, kinds)
-               cross join lateral jsonb_each(case when jsonb_typeof(d.kinds) = 'object'
-                                                  then d.kinds else '{}'::jsonb end) as k(kind, declared)
-               where k.declared->>'frame' = 'run')"
+            "(select rk.source_id, rk.kind from ",
+            $crate::bound_frame_kinds!($decl, "'run'"),
+            " rk)"
         )
     };
 }
@@ -347,14 +362,32 @@ macro_rules! run_kinds {
 #[macro_export]
 macro_rules! is_run {
     ($row:literal) => {
+        $crate::in_frame_kinds!($row, "runs")
+    };
+}
+
+/// Whether the row `$row` is of one of the `(source_id, kind)` pairs the CTE
+/// `$cte` holds, spelled for the planner as [`is_run!`] explains: its kind
+/// against the CTE's kind names first, an array computed once a statement,
+/// so a scan of `sync.item` stays on its kind index, then the pair. The one
+/// spelling of that trick (the final whole-branch review of #2638, finding
+/// 11); [`crate::link_set_member_fits!`] carries it inside a member's case.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! in_frame_kinds {
+    ($row:literal, $cte:literal) => {
         concat!(
             "(",
             $row,
-            ".kind = any(array(select r.kind from runs r)) and (",
+            ".kind = any(array(select fk.kind from ",
+            $cte,
+            " fk)) and (",
             $row,
             ".source_id, ",
             $row,
-            ".kind) in (select r.source_id, r.kind from runs r))"
+            ".kind) in (select fk.source_id, fk.kind from ",
+            $cte,
+            " fk))"
         )
     };
 }

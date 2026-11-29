@@ -129,6 +129,22 @@ macro_rules! link_set_rule_tickets {
 /// statement that reads it in a join would otherwise have it inlined into
 /// every row. Every statement that expands [`link_set_member_fits!`] holds
 /// it; [`link_set_pattern_hits!`] holds its own.
+/// The kinds each configured source frames `run`, as the CTE `runs
+/// (source_id, kind)` that [`crate::is_run!`] reads, from the stored
+/// declarations, for a statement that binds none (`suggest.rs`' build
+/// parameters rule): [`link_set_pipeline_kinds!`]'s twin for runs.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! stored_run_kinds {
+    () => {
+        concat!(
+            "runs as materialized (select rf.source_id, rf.kind from ",
+            $crate::stored_frame_kinds!("'run'"),
+            " rf)"
+        )
+    };
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! link_set_pipeline_kinds {
