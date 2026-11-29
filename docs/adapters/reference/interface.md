@@ -82,7 +82,7 @@ Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/s
 
 ## What each call runs in
 
-The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component keeps outlives the call. An adapter carries state from one call to the next only in its cursor. A component that trapped leaves nothing behind.
+The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component holds in its own memory outlives the call. An adapter carries state from one call to the next in its cursor and, from 1.8.0, in the source's kept memory ([`memory`](#interface-memory-imported-since-180)). A component that trapped leaves nothing behind but what it put there.
 
 Every call has a deadline and a memory cap. The deadline counts the component's running time: instantiation, its own work and a timer it waits on. A request in flight (its wait on the quota and on each piece of its body included) and a wait on the sink or the download sink do not count; each request has its own timeouts instead ([http.md](../http.md#pacing-and-time)). A `docs` call's deadline is wall time. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
 
@@ -90,6 +90,7 @@ Every call has a deadline and a memory cap. The deadline counts the component's 
 |---|---|---|
 | Deadline per call | 600 s | 3600 s |
 | Memory per call | 256 MiB | 1024 MiB |
+| Kept memory per source, every name and value together (`kept_kib`, since 1.8.0) | 1024 KiB | 65536 KiB |
 | Deadline of a `docs` call | the adapter's deadline, held to at most 5 s | |
 | One log line | cut to 4 KiB | |
 | Log lines per call | 100, then one per second; the rest dropped and counted | |
@@ -176,6 +177,56 @@ A sync item as it crosses, for a wiki page:
 `run-chain-step` is `knobas_source::pipeline::RunChainStep`: `pipeline` is the step's pipeline as an `EntityRef` string, and `run` its run, which converts as a sync item does. `write-receipt` is `knobas_source::WriteReceipt`; [writes.md](../writes.md) says when `remote-id` is set.
 
 Source: `crates/knobas-wasm-host/wit/adapter.wit`, `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-spi-types/src/entity.rs`, `crates/knobas-adapter-sdk/src/convert.rs`.
+
+## Interface `memory`, imported, since 1.8.0
+
+The source's kept memory ([ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md), *The kept memory*): named values the host keeps for one source between calls. Each call still runs in a fresh instance. What a call keeps, every later call of the same source reads, whichever of the app's builds of the source it runs in (a sync, a write and a refresh each build one), and two calls running at once see each other's writes. No permission is needed. [memory.md](../memory.md) says what to keep and for how long.
+
+The store is the host's memory and nothing else. It is dropped when the source is built again with another base URL, config, credential or permission, when the adapter is updated or removed, and when knobas quits. It is never written to disk or to a backup. Its bound is the manifest's `limits.kept_kib`, counted over the bytes of every name and value together.
+
+### `get: func(name: string) -> option<list<u8>>`
+
+The value kept under `name`, or `none`. A call that runs for no source (the docs projection, a check at load) has no kept memory and gets `none`.
+
+### `set: func(name: string, value: list<u8>) -> result<_, string>`
+
+Keeps `value` under `name`, in place of what was there. The error, a sentence naming why, comes back when the store would pass its bound with the value (replacing a value frees what it held first), when the call runs for no source, or when the source was built again since the call began. Nothing is kept then.
+
+### `remove: func(name: string)`
+
+Forgets what is kept under `name`, if anything is.
+
+The SDK wraps all three as `knobas_adapter_sdk::memory::{get, get_text, set, set_text, remove}`. A component built against 1.7.0 or earlier does not import the interface.
+
+Source: `memory::Host` and `Slots` in `crates/knobas-wasm-host/src/family/memory.rs`, `WasmAdapter::build` in `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-wasm-host/wit/memory.wit`.
+
+## Interface `follow-up-notes`, imported, since 1.8.0
+
+Work that outlives a call ([ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md), *Follow-up calls*). [memory.md](../memory.md#finishing-work-behind-an-answer) shows the pattern.
+
+### `leave: func(note: string) -> bool`
+
+Leaves `note` for a follow-up call. Once the call has returned, the host calls the [`follow-up`](#interface-follow-up-exported-optional-since-180) export with it, in a fresh instance of the same source, and nobody waits on it. `true` when the host will make the call. `false` when it dropped the note, and the source's log says why, once per call and reason:
+
+| Dropped when | Log reason |
+|---|---|
+| the component exports no `follow-up` | `the component exports no follow-up` |
+| the call runs for no source (the docs projection, a check at load) | `the call runs for no source` |
+| the note is longer than 64 KiB | `the note is longer than 64 KiB` |
+| the call is itself a follow-up three deep | `follow-ups go at most three deep` |
+| one call of the source already led to 16 follow-ups, its follow-ups' own notes counted | `one call leads to at most 16 follow-ups` |
+
+A call's notes are handed on when its store goes, however the call ended: a call that failed or was stopped at its deadline still has the notes it left made.
+
+## Interface `follow-up`, exported, optional, since 1.8.0
+
+### `follow-up: func(instance: instance, note: string) -> result<_, source-error>`
+
+The work a note names. It runs under the adapter's deadline and memory cap like any call, its requests wait in the background lane behind a person's, and it reads and writes the source's kept memory: that is where its result goes, for the next call to read. It may leave notes of its own, up to the caps above. An error is logged for the source (`the external adapter's follow-up failed: …`) and fails no read. When the source is built again with another config, credential or permission, or the adapter is updated or removed, its follow-ups still pending or running are dropped.
+
+The SDK exports it for every component and calls `Adapter::follow_up(&self, note)`, which does nothing by default; `knobas_adapter_sdk::follow_up::leave` wraps the import. A component built against 1.7.0 or earlier neither imports `follow-up-notes` nor exports `follow-up`, and runs nothing after a call.
+
+Source: `crates/knobas-wasm-host/src/family/follow_up.rs`, `crates/knobas-wasm-host/wit/follow-up.wit`.
 
 ## Interface `sink`, imported
 
@@ -625,7 +676,7 @@ The `Sink` trait's `walked_whole` and `left_out` have no import either. An exter
 
 **The passwords role.** A component fills it under the `passwords` permission, through [`passwords`](#interface-passwords-exported-optional-since-180) and [`sink.otp-key`](#otp-key-func-entity-string-key-json).
 
-**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, memory between calls, work that outlives a call, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
+**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
 
 Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else; `SOURCE` and `SINK` in `crates/knobas-wasm-host/tests/it/parity.rs`; `check_passwords_permission` in `crates/knobas-wasm-host/src/manifest.rs`.
 
@@ -641,7 +692,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. `refusals.refused-writes`, the refused writes with their standing. `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write; `sink.otp-key` | #2648, #2652, #2668, #2669, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; the `memory` import; the `follow-up-notes` import and the `follow-up` export; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key` | #2648, #2652, #2665, #2666, #2668, #2669, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 

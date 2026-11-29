@@ -179,8 +179,9 @@ interface log {
 interface source {
     use types.{json, cursor, source-error, instance, sync-item, connection-info, write-receipt, run-chain-step};
 
-    /// One configured source instance. The host makes one for each call, so
-    /// an adapter keeps no state between calls but what its cursor carries.
+    /// One configured source instance. The host makes one for each call:
+    /// what an adapter keeps between calls is its cursor and what it puts in
+    /// the source's kept memory (`memory.wit`, from 1.8.0).
     resource adapter {
         constructor(instance: instance);
 

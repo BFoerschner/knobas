@@ -218,6 +218,7 @@ async fn an_outgoing_body_past_the_memory_cap_is_refused() {
     let limits = Limits {
         deadline: Duration::from_secs(10),
         memory_mib: 8,
+        ..Limits::default()
     };
     // Nine MiB, written 4 KiB at a time: the component stays under its cap,
     // and the host, which buffers the body, refuses it at the cap.

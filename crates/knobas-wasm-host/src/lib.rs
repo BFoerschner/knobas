@@ -223,6 +223,9 @@ pub struct WasmAdapter {
     hosts: Arc<[allow::HostPattern]>,
     /// The deadline and memory cap of every call into it.
     limits: limits::Limits,
+    /// Each of its sources' kept memory (#2665), shared by every copy of
+    /// this adapter and dropped with the last.
+    slots: Arc<family::memory::Slots>,
     /// The permissions it holds (ADR-0065): what the reader confirmed of
     /// what its manifest asks for. None for a component loaded without one.
     permissions: Arc<[permission::Permission]>,
@@ -348,6 +351,7 @@ impl WasmAdapter {
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
+            slots: Arc::default(),
             permissions: Arc::from([]),
         };
         // Twice: the template's id is the adapter kind (`descriptor_template`'s
@@ -417,6 +421,41 @@ impl WasmAdapter {
     #[must_use]
     pub fn with_limits(mut self, limits: limits::Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// A copy without its sources' stores, for a follow-up waiting to run
+    /// (#2666): what it holds must not keep the stores past the adapter's
+    /// last copy, whose going aborts it.
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            slots: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Until every follow-up of the source `id` has finished (#2666): what
+    /// a test waits on before it looks at what they did.
+    #[cfg(feature = "test-util")]
+    pub async fn follow_ups_settled(&self, id: &str) {
+        if let Some(kept) = self.slots.get(id) {
+            kept.behind.settled().await;
+        }
+    }
+
+    /// Whether the component exports `follow-up` (1.8.0, #2666).
+    #[must_use]
+    pub fn follows_up(&self) -> bool {
+        self.inner.families.follow_up.follow_up.is_some()
+    }
+
+    /// This adapter with stores of its own for its sources' kept memory,
+    /// as a fresh load has: what [`load_fixture`] hands each caller, whose
+    /// compiled component is loaded once for the process.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    fn with_fresh_memory(mut self) -> Self {
+        self.slots = Arc::default();
         self
     }
 
@@ -613,6 +652,20 @@ impl WasmAdapter {
             &self.hosts,
             &self.inner.template,
         )?);
+        let kept = self.slots.kept(
+            &instance.id,
+            // The permissions it holds count: a switched one rebuilds the
+            // sources (#2660), and they start with an empty store.
+            family::memory::fingerprint(
+                &instance,
+                &self
+                    .permissions
+                    .iter()
+                    .map(|permission| permission.id())
+                    .collect::<Vec<_>>(),
+            ),
+            self.limits.kept_bytes(),
+        );
         let mut wit_instance = convert::instance(&instance);
         wit_instance.config =
             rate::for_component(&instance.config, self.inner.rate_keys).to_string();
@@ -633,11 +686,18 @@ impl WasmAdapter {
             )));
         }
         rate::offer(&mut descriptor.config_schema);
+        let origin = Arc::new(family::follow_up::Origin::new(
+            self,
+            wit_instance.clone(),
+            Arc::clone(&policy),
+            kept,
+        ));
         Ok(Box::new(WasmSource::new(
             self.clone(),
             wit_instance,
             descriptor,
             policy,
+            origin,
         )))
     }
 
@@ -728,6 +788,11 @@ pub(crate) struct HostState {
     source_id: String,
     /// What the component may still write to the log.
     log: limits::LogBudget,
+    /// The kept memory of the source the call runs for (#2665); none for a
+    /// call that runs for no source.
+    kept: Option<Arc<family::memory::Kept>>,
+    /// The notes the call leaves for follow-ups (#2666).
+    notes: family::follow_up::Notes,
     /// The permissions its adapter holds, for the `permissions` import.
     permissions: Arc<[permission::Permission]>,
     /// The call reads a protected value (#2668, ADR-0065 *The two
@@ -739,8 +804,11 @@ pub(crate) struct HostState {
 }
 
 impl Drop for HostState {
+    /// The call is over, however it ended: its notes go to the follow-up
+    /// runtime (#2666).
     fn drop(&mut self) {
         self.report_dropped_log_lines();
+        self.notes.dispatch(&self.source_id);
         if self.quieted > 0 {
             tracing::info!(
                 source = self.source_id.as_str(),
@@ -773,10 +841,19 @@ impl HostState {
             download: source::DownloadSlot::none(),
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
+            kept: None,
+            notes: family::follow_up::Notes::default(),
             permissions,
             quiet: false,
             quieted: 0,
         }
+    }
+
+    /// Run the call for the source `origin`: its kept memory, and notes
+    /// that lead to its follow-ups.
+    pub(crate) fn runs_for(&mut self, origin: &Arc<family::follow_up::Origin>) {
+        self.kept = Some(Arc::clone(&origin.kept));
+        self.notes = family::follow_up::Notes::call(origin);
     }
 
     /// Say how many of the component's log lines were dropped since this
@@ -1048,8 +1125,9 @@ pub fn fixture_component_v1_3() -> std::path::PathBuf {
 /// The fixture component, loaded; panics naming the recipe that builds it.
 ///
 /// Compiled once per test binary and cloned after: a compile is most of
-/// what a test of the fixture costs, and a clone shares nothing a call can
-/// change (each call has a store of its own).
+/// what a test of the fixture costs. A clone shares nothing a call can
+/// change: each call has a store of its own, and each caller gets kept
+/// memory of its own (#2665), as a fresh load would.
 #[cfg(feature = "test-util")]
 #[must_use]
 pub fn load_fixture() -> WasmAdapter {
@@ -1066,6 +1144,7 @@ pub fn load_fixture() -> WasmAdapter {
             })
         })
         .clone()
+        .with_fresh_memory()
 }
 
 #[cfg(test)]
