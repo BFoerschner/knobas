@@ -622,7 +622,11 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
     }
     assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
     assert_eq!(wiki.cursor().await, before, "the cursor did not move");
-    let hold = wiki.health().await.hold.expect("the hold rides on the health");
+    let hold = wiki
+        .health()
+        .await
+        .hold
+        .expect("the hold rides on the health");
     assert_eq!((hold.tombstones, hold.accepted), (11, false));
 
     // Accepted, the same walk commits; the accept is the next run's to spend.
@@ -631,7 +635,9 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
         .unwrap()
         .expect("a hold to accept");
     assert_eq!(
-        wiki.refresh("P-1").await.expect("the accepted walk commits"),
+        wiki.refresh("P-1")
+            .await
+            .expect("the accepted walk commits"),
         knobas_sync::refresh::RefreshOutcome::Refreshed
     );
     assert_eq!(wiki.live().await, 9);
@@ -673,7 +679,11 @@ async fn an_accepted_run_drops_its_hold_in_its_own_commit() {
         .unwrap()
         .expect("a hold to accept");
     wiki.engine_run().await.expect("the accepted run commits");
-    assert!(wiki.health().await.hold.is_none(), "{:?}", wiki.health().await);
+    assert!(
+        wiki.health().await.hold.is_none(),
+        "{:?}",
+        wiki.health().await
+    );
 }
 
 /// A hold a refresh kept leaves the credential's state as it was, so the

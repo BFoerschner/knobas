@@ -346,7 +346,10 @@ async fn a_refused_attachment_address_carries_no_account_into_the_error() {
             .await;
         for answer in [read.map(|_| ()), saved.map(|_| ())] {
             match answer {
-                Err(SourceError::Protocol { status: None, message }) => {
+                Err(SourceError::Protocol {
+                    status: None,
+                    message,
+                }) => {
                     assert!(message.contains("not on a host"), "{message}");
                     assert!(!message.contains(SECRET), "{message}");
                     assert!(message.contains("elsewhere.example"), "{message}");

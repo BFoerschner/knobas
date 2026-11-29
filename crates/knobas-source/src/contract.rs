@@ -471,9 +471,9 @@ pub fn check_config_projects(d: &crate::SourceDescriptor) -> Result<(), String> 
             ));
         };
         let typed = |t: &serde_json::Value| t.as_str() == Some("array");
-        let array = property.get("type").is_some_and(|t| {
-            typed(t) || t.as_array().is_some_and(|types| types.iter().any(typed))
-        });
+        let array = property
+            .get("type")
+            .is_some_and(|t| typed(t) || t.as_array().is_some_and(|types| types.iter().any(typed)));
         if !array {
             return Err(format!(
                 "kind {kind:?} declares config_projects {key:?}, which config_schema does not \

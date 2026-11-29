@@ -1696,7 +1696,12 @@ async fn a_thread_and_its_mentions_resolve_the_same_in_sql_and_in_rust() {
             Vec::new(),
             strings(&["fay"]),
         ),
-        ("T4", serde_json::json!({ "other": [] }), Vec::new(), Vec::new()),
+        (
+            "T4",
+            serde_json::json!({ "other": [] }),
+            Vec::new(),
+            Vec::new(),
+        ),
     ] {
         let (sql, rust) = thread_of(&pool, &declarations, key, payload).await;
         assert_eq!(sql, (bodies.clone(), mentions.clone()), "{key} in SQL");

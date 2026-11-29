@@ -163,13 +163,10 @@ impl std::fmt::Debug for Policy {
 /// the text, so a scheme-less `//user@host/x` and its backslash spellings
 /// lose theirs too.
 fn without_account(address: &str) -> String {
-    let start = address
-        .find("://")
-        .map(|at| at + 3)
-        .or_else(|| {
-            let lead = address.len() - address.trim_start_matches(['/', '\\']).len();
-            (lead >= 2).then_some(lead)
-        });
+    let start = address.find("://").map(|at| at + 3).or_else(|| {
+        let lead = address.len() - address.trim_start_matches(['/', '\\']).len();
+        (lead >= 2).then_some(lead)
+    });
     let Some(start) = start else {
         return address.to_owned();
     };
@@ -1162,12 +1159,21 @@ mod tests {
     #[test]
     fn an_address_loses_its_account_and_nothing_else() {
         for (address, shown) in [
-            ("https://u:pw@elsewhere.example/x", "https://elsewhere.example/x"),
-            ("https://pw@elsewhere.example/x?a=b@c", "https://elsewhere.example/x?a=b@c"),
+            (
+                "https://u:pw@elsewhere.example/x",
+                "https://elsewhere.example/x",
+            ),
+            (
+                "https://pw@elsewhere.example/x?a=b@c",
+                "https://elsewhere.example/x?a=b@c",
+            ),
             ("//u:pw@elsewhere.example/x", "//elsewhere.example/x"),
             ("\\\\pw@elsewhere.example\\x", "\\\\elsewhere.example\\x"),
             ("ftp://a@b@elsewhere.example", "ftp://elsewhere.example"),
-            ("https://elsewhere.example/a@b", "https://elsewhere.example/a@b"),
+            (
+                "https://elsewhere.example/a@b",
+                "https://elsewhere.example/a@b",
+            ),
             ("attachments/a@b.png", "attachments/a@b.png"),
         ] {
             assert_eq!(without_account(address), shown, "{address}");
