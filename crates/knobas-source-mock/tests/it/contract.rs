@@ -268,7 +268,7 @@ async fn full_sync_emits_every_work_item() {
     let s = MockSource::new();
     let mut sink = VecSink(Vec::new());
     let cursor = s.sync(None, &mut sink).await.expect("full sync");
-    assert_eq!(cursor, "tidewater-v8");
+    assert_eq!(cursor, "tidewater-v9");
     assert_eq!(sink.0.len(), corpus_size(f));
 
     let ticket = sink
@@ -377,6 +377,44 @@ async fn a_ticket_carries_its_reporter_created_spent_and_worklog() {
     assert_eq!(resolve_number(&bare, &paths.time_spent), None);
 }
 
+/// **The mock says who an item mentions** (#2683), as a real adapter does:
+/// each ticket comment's `@name` accounts beside it and the ticket's own
+/// (none in the dataset's tickets, so every list is empty and present), and
+/// a page's body's and comments' at the page, as Confluence writes them.
+/// The SEPA design page's comment from priya asks `@Mara`.
+#[tokio::test]
+async fn an_item_declares_the_accounts_it_mentions() {
+    use knobas_core::payload::{resolve_comments, resolve_list};
+
+    let s = MockSource::new();
+    let mut sink = VecSink(Vec::new());
+    s.sync(None, &mut sink).await.expect("full sync");
+    let descriptor = s.descriptor();
+    let paths = |kind: &str| {
+        descriptor
+            .payload_paths
+            .iter()
+            .find(|p| p.kind == kind)
+            .unwrap_or_else(|| panic!("the mock declares its {kind}s"))
+            .clone()
+    };
+    let (tickets, pages) = (paths("ticket"), paths("page"));
+    for ticket in sink.0.iter().filter(|i| i.kind == "ticket") {
+        assert!(ticket.payload["mentions"].is_array(), "{}", ticket.entity);
+        assert!(resolve_list(&ticket.payload, &tickets.mentions).is_empty());
+        for comment in resolve_comments(&ticket.payload, &tickets.comments) {
+            assert!(comment.mentions.is_empty(), "{}", ticket.entity);
+        }
+    }
+    let page = &sink
+        .0
+        .iter()
+        .find(|i| i.kind == "page" && i.title == "SEPA payout retry design")
+        .expect("the design page")
+        .payload;
+    assert_eq!(resolve_list(page, &pages.mentions), ["Mara"]);
+}
+
 /// A caller already at the current version has nothing to fetch -- and must say
 /// so without re-emitting the whole corpus on every 5-minute tick.
 ///
@@ -394,11 +432,11 @@ async fn incremental_sync_is_empty_and_keeps_the_cursor() {
     let s = MockSource::new();
     let mut sink = VecSink(Vec::new());
     let cursor = s
-        .sync(Some("tidewater-v8".into()), &mut sink)
+        .sync(Some("tidewater-v9".into()), &mut sink)
         .await
         .expect("incremental sync");
     assert!(sink.0.is_empty());
-    assert_eq!(cursor, "tidewater-v8");
+    assert_eq!(cursor, "tidewater-v9");
 }
 
 /// ADR-0040: a built-in docs source writes a page's `body_text` with the shared
