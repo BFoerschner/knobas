@@ -23,8 +23,9 @@
 #
 # Under `.claude/` only Markdown is prose (#1982): `settings.json` wires the
 # Bash guard's `PreToolUse` hook, which `bash-guard-test.sh` tests under the
-# full `check`'s `witness-unit`, and `loop/stages.sh` is a script. The loop's
-# docs-only self-merge (`.claude/commands/ticket-loop.md`) draws the same line.
+# full `check`'s `witness-unit`, and `loop/stages.sh` is a script. The
+# docs-only self-merge (`docs/agents/working-model.md`, *Process*) draws the
+# same line.
 #
 # `app/package.json` is front unless a changed line names `@tauri-apps/plugin-`
 # (#2301, Björn approved 2026-10-30). `crates/knobas-app/tests/it/wiring.rs`

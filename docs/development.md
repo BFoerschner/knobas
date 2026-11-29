@@ -19,9 +19,9 @@ release installer does not download: it carries the archive (see *Releases*).
 
 ## The gate
 
-`just check` is the quality gate. Under the ticket loop the merge-manager runs
-it once, on the head it merges (`just gate`, below). It first
-fails on a table below that lost step with the tree (`scripts/doc-lists.py`), then
+`just check` is the quality gate. The merge-manager runs it once, on the head
+it merges (`just gate`, below). It first fails on a table below that lost step
+with the tree (`scripts/doc-lists.py`), then
 runs three halves side by side:
 
 - `front`: `svelte-check`, the Vitest suite and `vite build`.
