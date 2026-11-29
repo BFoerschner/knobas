@@ -2,8 +2,8 @@
 //! the fixture installed from its manifest, a source of it added with
 //! `"tickets": true` and synced, and the pages' reads asked of it. Its
 //! tickets keep their thread and name their parent in the fixture's own
-//! words (`remarks`, `moored_under.ref`), sharing no key name with Jira's
-//! record, so only the declared paths can explain what comes back:
+//! words (`remarks`, `moored_under.ref`), on paths that share no key name
+//! with Jira's record, so only the declared paths can explain what comes back:
 //!
 //! * the job's conversation (#2682), drawn from `remarks`;
 //! * an epic's context and the reach walk (#2684), seeded from the parent

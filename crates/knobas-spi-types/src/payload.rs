@@ -2162,7 +2162,8 @@ macro_rules! declared_names_as_parent {
 ///
 /// What the reach walk finds a sub-task's parent by, in place of the fixed
 /// `fields.parent.key` it read before; context membership reads the same
-/// rule over a source's items in bulk (`knobas_core::recorded_parent_key_is!`).
+/// rule over a source's items in bulk (`knobas_core::stored_parent_keys!`
+/// and `stored_parent_key!`).
 /// A record whose kind declares no key, or whose parent carries none, has
 /// no parent key: the walk is short, never wrong (ADR-0007's direction).
 #[macro_export]

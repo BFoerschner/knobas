@@ -66,8 +66,8 @@ pub const TICKETS: [Ticket; 3] = [
 
 /// Whether this build declares where a ticket names its parent's key and
 /// keeps its thread (#2682, #2684): the 1.8.0 build. Its tickets then say
-/// both in the fixture's own words, sharing no key name with Jira's record,
-/// so only the declaration can explain a read of either: the ticket's own
+/// both in the fixture's own words, on paths that share no key name with
+/// Jira's record (its summary and status keep the names they had), so only the declaration can explain a read of either: the ticket's own
 /// key at `ref`, its parent at `moored_under.ref`, its thread at `remarks`
 /// (`by.handle`, `by.shown`, `stamped`, `says`), and whom an entry mentions
 /// at `pinged[].handle`. An older build keeps the record it always had.
