@@ -117,6 +117,11 @@
 //!   two branches, a pull request and two commits follow the rest, and the
 //!   role's reads are answered through `view`. Only the 1.8.0 build has them
 //!   and claims the role; every older build claims neither.
+//! * **The vault** (#2668, [`family::passwords`]): the 1.8.0 build fills the
+//!   passwords role once a test patches [`family::passwords::VAULT`] in its
+//!   bytes to `passwords-role:yes`: a folder and two entries follow the
+//!   rest, and a secret is read live, with a base URL as one
+//!   `GET <base_url>/vault/<key>/<which>`.
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
@@ -418,6 +423,9 @@ impl Fixture {
         )))]
         if self.code {
             items.extend(code::items(&self.id));
+        }
+        if family::passwords::is_vault() {
+            items.extend(family::passwords::items(&self.id));
         }
         items
     }
@@ -1098,6 +1106,20 @@ impl Adapter for Fixture {
         family::refusals::refused_writes(self, asks)
     }
 
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_secret(
+        &self,
+        ask: &knobas_adapter_sdk::spi::passwords::SecretAsk,
+    ) -> Result<knobas_adapter_sdk::spi::passwords::SecretAnswer, SourceError> {
+        family::passwords::read_secret(self, ask)
+    }
+
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
         use knobas_adapter_sdk::RefreshAnswer;
@@ -1111,11 +1133,17 @@ impl Adapter for Fixture {
         if key == builds::OLDER_RUN {
             return Ok(RefreshAnswer::Item(self.run(builds::OLDER_RUN, "41")));
         }
-        Ok(self
+        // A vault's kinds are not refreshed (`passwords::kind_infos`).
+        match self
             .corpus()
             .into_iter()
             .find(|item| item.entity.to_string() == entity)
-            .map_or(RefreshAnswer::Gone, RefreshAnswer::Item))
+        {
+            Some(item) if knobas_adapter_sdk::spi::passwords::is_password_kind(&item.kind) => {
+                Ok(RefreshAnswer::NotOffered)
+            }
+            found => Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item)),
+        }
     }
 
     /// (#1208) A payload's `"survey_query"` string as one `label`

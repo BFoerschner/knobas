@@ -37,11 +37,11 @@ const SOURCE: Lists<'static> = Lists {
         "refused_writes",
         "refusal_standing",
         "refused_writes_with_standing",
+        "read_secret",
     ],
     open: &[
         "refresh_under",
         "undeclared_reason",
-        "read_secret",
         "passwords_write",
         "view_standing",
         "mirror_view",

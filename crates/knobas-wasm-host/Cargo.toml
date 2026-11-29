@@ -77,6 +77,10 @@ http-body-util = "0.1"
 bytes = "1"
 # The basic-auth pair the host attaches.
 base64 = "0.22"
+# A protected value's text cleared once it is read (#2668, ADR-0056): the
+# answer of a secret read, and a log line the call dropped. The release
+# `knobas-source` already pulls.
+zeroize = "1.9"
 
 [dev-dependencies]
 # Self-dev-dependency, so this crate's own integration tests see `test-util`

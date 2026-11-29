@@ -6,26 +6,164 @@
 //! which `WasmSource`'s method calls in one line; the `Host` impl of an
 //! import on `HostState`; and in [`trim`], the descriptor keys a component
 //! built against 1.7.0 or earlier could not have declared.
+//!
+//! **The host enforces the permission** (ADR-0065 *The two permissions*):
+//! a source of an adapter that does not hold `passwords` fills nothing of
+//! the role, whatever its component declares or answers ([`withhold`],
+//! [`fills_role`]).
 
-use knobas_source::SourceDescriptor;
-use wasmtime::component::Component;
+use knobas_source::passwords::{SecretAnswer, SecretAsk};
+use knobas_source::{SourceDescriptor, SourceError, SyncItem};
+use wasmtime::component::{Component, ComponentExportIndex};
+use zeroize::Zeroize as _;
 
-use crate::{LoadError, Version};
+use crate::permission::Permission;
+use crate::redact::Needles;
+use crate::source::WasmSource;
+use crate::{LoadError, Version, WasmAdapter, convert, wit};
+
+/// The interface the family's exports are in.
+const PASSWORDS_EXPORT: &str = "knobas:adapter/passwords";
 
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
-pub(crate) struct Exports {}
+pub(crate) struct Exports {
+    /// `passwords.read-secret` (1.8.0, #2668).
+    read_secret: Option<ComponentExportIndex>,
+}
 
 impl Exports {
     /// Find the family's exports in `component` (`crate::optional_export`).
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
-        let _ = component;
-        Ok(Self {})
+        Ok(Self {
+            read_secret: crate::optional_export(component, PASSWORDS_EXPORT, "read-secret")?,
+        })
     }
+}
+
+/// Whether a source of `adapter` described by `descriptor` fills the
+/// passwords role: it claims it, and the adapter holds the permission.
+pub(crate) fn fills_role(adapter: &WasmAdapter, descriptor: &SourceDescriptor) -> bool {
+    adapter.holds(Permission::Passwords)
+        && descriptor
+            .roles
+            .iter()
+            .any(|claim| claim.role == knobas_source::role::PASSWORDS)
+}
+
+/// Take the passwords role out of the descriptor of a source whose adapter
+/// does not hold the permission: its claim and what it offers. The reader
+/// went without it, so the page draws none of its entries' controls.
+pub(crate) fn withhold(adapter: &WasmAdapter, descriptor: &mut SourceDescriptor) {
+    if adapter.holds(Permission::Passwords) {
+        return;
+    }
+    descriptor
+        .roles
+        .retain(|claim| claim.role != knobas_source::role::PASSWORDS);
+    descriptor.passwords = None;
+}
+
+/// Whether the sync hands `item` on: a password entry or folder only from
+/// an adapter that holds the permission. One that does not has it dropped,
+/// so a denied adapter puts nothing of the role into the mirror.
+pub(crate) fn passes(adapter: &WasmAdapter, item: &SyncItem) -> bool {
+    adapter.holds(Permission::Passwords) || !knobas_source::passwords::is_password_kind(&item.kind)
+}
+
+/// `passwords.read-secret` (#2668, ADR-0056): one protected value, read
+/// live, on a fresh instance within the adapter's deadline and memory cap,
+/// with every log line of the call dropped and none of its requests sent
+/// twice ([`WasmSource::secret_read`]). The trait's default, *not offered*,
+/// without a call, for a source that does not fill the role
+/// ([`fills_role`]) and for a component that exports no read (built against
+/// 1.7.0 or earlier).
+///
+/// The answer's text is cleared once decoded. An answer that does not
+/// decode fails the read naming the adapter, and the decoder's words have
+/// every string the answer held redacted: what the read returned joins the
+/// redactor for that call, so a malformed answer cannot carry the value
+/// into an error or a log line.
+pub(crate) async fn read_secret(
+    source: &WasmSource,
+    ask: &SecretAsk,
+) -> Result<SecretAnswer, SourceError> {
+    let Some(index) = source.adapter().inner.families.passwords.read_secret else {
+        return Ok(SecretAnswer::NotOffered);
+    };
+    if !fills_role(source.adapter(), source.descriptor_ref()) {
+        return Ok(SecretAnswer::NotOffered);
+    }
+    type Answer = (Result<String, wit::SourceError>,);
+    let ask = convert::to_json(ask);
+    let answer = source
+        .secret_read::<(wit::Instance, String), Answer>(index, |instance| (instance, ask))
+        .await?;
+    let mut text = answer.map_err(convert::error)?;
+    let decoded = serde_json::from_str::<SecretAnswer>(&text).map_err(|error| {
+        let words = returned(&text).redact_text(&error.to_string());
+        SourceError::protocol(format!(
+            "{} adapter: its secret read answered no secret answer: {words}",
+            source.adapter().kind()
+        ))
+    });
+    text.zeroize();
+    decoded
+}
+
+/// Every string in the answer `text`, as the needles of the call's
+/// redactor; the whole text where it is no JSON.
+fn returned(text: &str) -> Needles {
+    fn strings(value: &mut serde_json::Value, into: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) => into.push(std::mem::take(s)),
+            serde_json::Value::Array(items) => {
+                items.iter_mut().for_each(|item| strings(item, into));
+            }
+            serde_json::Value::Object(map) => {
+                for (key, item) in map.iter_mut() {
+                    into.push(key.clone());
+                    strings(item, into);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(mut value) => strings(&mut value, &mut found),
+        Err(_) => found.push(text.to_owned()),
+    }
+    let needles = Needles::new(found.iter().cloned());
+    found.iter_mut().for_each(|s| s.zeroize());
+    needles
 }
 
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     let _ = (version, descriptor);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A malformed answer's strings are taken out of the decoder's words,
+    /// keys included: serde names an unknown variant by its key.
+    #[test]
+    fn every_string_of_a_malformed_answer_is_redacted() {
+        let text = r#"{"hunter2-very-secret": {"why": "s3cret"}}"#;
+        let error = serde_json::from_str::<SecretAnswer>(text)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("hunter2-very-secret"), "serde quotes it");
+        let words = returned(text).redact_text(&error);
+        assert!(!words.contains("hunter2"), "{words}");
+        assert!(words.contains("[redacted]"), "{words}");
+        assert_eq!(
+            returned("no json hunter2").redact_text("at no json hunter2!"),
+            "at [redacted]!"
+        );
+    }
 }

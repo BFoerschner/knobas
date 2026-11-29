@@ -227,11 +227,30 @@ fn credential(
 pub struct Hooks {
     policy: Arc<Policy>,
     limits: Limits,
+    /// No request of the call is sent a second time, not even a read the
+    /// server hung up on: the call reads a protected value, and on a
+    /// password manager every read is a line in its audit log (#2668,
+    /// ADR-0056).
+    #[expect(
+        dead_code,
+        reason = "read by the hang-up resend (#2657) once it is on this branch: nothing else \
+                  sends a request twice"
+    )]
+    once: bool,
 }
 
 impl Hooks {
     pub fn new(policy: Arc<Policy>, limits: Limits) -> Self {
-        Self { policy, limits }
+        Self {
+            policy,
+            limits,
+            once: false,
+        }
+    }
+
+    /// Send each of the call's requests at most once.
+    pub fn send_once(&mut self) {
+        self.once = true;
     }
 }
 

@@ -189,6 +189,12 @@ impl sink::Host for HostState {
 /// the reader's log file (#1641).
 impl log::Host for HostState {
     async fn log(&mut self, level: log::Level, message: String) {
+        if self.quiet {
+            let mut message = message;
+            zeroize::Zeroize::zeroize(&mut message);
+            self.quieted += 1;
+            return;
+        }
         if !self.log.admit(std::time::Instant::now()) {
             return;
         }
@@ -792,6 +798,11 @@ impl WasmSource {
         &self.adapter
     }
 
+    /// Its descriptor, as built.
+    pub(crate) fn descriptor_ref(&self) -> &SourceDescriptor {
+        &self.descriptor
+    }
+
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
     /// `page` of a component that exports the docs projection gets the
     /// search text the host builds from its projection with the shared
@@ -834,6 +845,36 @@ impl WasmSource {
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
+        self.optional_call::<P, R>(index, params, false).await
+    }
+
+    /// [`Self::optional_read`] for a read of a protected value (#2668,
+    /// ADR-0065 *The two permissions*): every log line the component writes
+    /// during the call is dropped, and none of its requests is sent again.
+    pub(crate) async fn secret_read<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+    ) -> Result<R::Ok, SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
+        self.optional_call::<P, R>(index, params, true).await
+    }
+
+    async fn optional_call<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+        secret: bool,
+    ) -> Result<R::Ok, SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
         let params = params(self.instance.clone());
         limits::bounded(&self.adapter, async {
             let mut store = new_store(
@@ -842,6 +883,10 @@ impl WasmSource {
                 SinkSlot::none(),
                 Arc::clone(&self.policy),
             );
+            if secret {
+                store.data_mut().quiet = true;
+                store.data_mut().hooks.send_once();
+            }
             let instance = self
                 .adapter
                 .inner
@@ -936,6 +981,10 @@ impl Source for WasmSource {
             while let Some(emit) = received.recv().await {
                 match emit {
                     Emit::Item(item, answer) => {
+                        if !crate::family::passwords::passes(&self.adapter, &item) {
+                            let _ = answer.send(Ok(()));
+                            continue;
+                        }
                         let item = self.indexed(item).await;
                         let _ = answer.send(sink.item(item).await);
                     }
@@ -1114,6 +1163,16 @@ impl Source for WasmSource {
     }
 
     /// `refusals.refused-writes`' answer without its standing (#2652).
+    /// `passwords.read-secret` (1.8.0, #2668): one protected value, read
+    /// live and never twice, for a source that fills the passwords role
+    /// under its permission; *not offered* without a call for any other.
+    async fn read_secret(
+        &self,
+        ask: &knobas_source::passwords::SecretAsk,
+    ) -> Result<knobas_source::passwords::SecretAnswer, SourceError> {
+        crate::family::passwords::read_secret(self, ask).await
+    }
+
     async fn refused_writes(
         &self,
         asks: &[knobas_source::grants::WriteAsk],

@@ -609,6 +609,8 @@ impl WasmAdapter {
             wit_instance.clone(),
             Arc::clone(&policy),
         ))?;
+        let mut descriptor = descriptor;
+        family::passwords::withhold(self, &mut descriptor);
         if descriptor.id != instance.id || descriptor.adapter_kind != instance.kind {
             return Err(SourceError::protocol(format!(
                 "the external adapter {:?} described itself as {:?} of kind {:?} when built as \
@@ -716,11 +718,25 @@ pub(crate) struct HostState {
     log: limits::LogBudget,
     /// The permissions its adapter holds, for the `permissions` import.
     permissions: Arc<[permission::Permission]>,
+    /// The call reads a protected value (#2668, ADR-0065 *The two
+    /// permissions*): every log line the component writes is dropped, and
+    /// only their number is written.
+    quiet: bool,
+    /// The lines dropped while `quiet`.
+    quieted: u64,
 }
 
 impl Drop for HostState {
     fn drop(&mut self) {
         self.report_dropped_log_lines();
+        if self.quieted > 0 {
+            tracing::info!(
+                source = self.source_id.as_str(),
+                "the external adapter wrote {} log lines while it read a protected value; \
+                 they were dropped",
+                self.quieted,
+            );
+        }
     }
 }
 
@@ -746,6 +762,8 @@ impl HostState {
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
             permissions,
+            quiet: false,
+            quieted: 0,
         }
     }
 
