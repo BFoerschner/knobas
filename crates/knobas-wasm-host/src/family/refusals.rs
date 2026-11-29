@@ -52,7 +52,8 @@ pub(crate) async fn refused_writes(
     let answer = source
         .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, asks))
         .await?;
-    source.decode_named(Some(answer.map_err(convert::error)?), "refused writes")
+    source
+        .decode_named(Some(answer.map_err(convert::error)?), "refused writes")
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(Vec::new())))
 }
 

@@ -58,7 +58,10 @@ async fn a_1_8_component_refuses_the_writes_its_login_cannot_make_and_says_it_mo
     );
     assert_eq!(answer.standing, Some(Standing::Moving));
     assert_eq!(
-        source.refused_writes(&asks).await.expect("the read crosses"),
+        source
+            .refused_writes(&asks)
+            .await
+            .expect("the read crosses"),
         answer.answer,
         "the answer without its standing"
     );

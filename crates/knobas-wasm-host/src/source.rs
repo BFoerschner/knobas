@@ -3,11 +3,11 @@
 use knobas_source::docs::{
     DocBlock, DocContent, EditRefused, EmbedContent, Inline, PAGE_KIND, SectionEdit, SectionRefusal,
 };
+use knobas_source::view::{Standing, WithStanding};
 use knobas_source::{
     Capability, ConnectionInfo, Cursor, RefreshAnswer, Sink, Source, SourceDescriptor, SourceError,
     SyncItem, WriteOp, WriteReceipt, pipeline, run, view,
 };
-use knobas_source::view::{Standing, WithStanding};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::Store;

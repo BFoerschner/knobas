@@ -1632,7 +1632,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(said.standing, Some(Standing::Moving));
-        assert_eq!(said.answer[0].reason, "Only the harbour master may edit Berthing rules.");
+        assert_eq!(
+            said.answer[0].reason,
+            "Only the harbour master may edit Berthing rules."
+        );
         let unsaid: WithStanding<Vec<crate::grants::RefusedWrite>> =
             serde_json::from_str(r#"{"answer": []}"#).unwrap();
         assert_eq!(unsaid.standing, None);

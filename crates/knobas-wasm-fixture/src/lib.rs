@@ -1014,10 +1014,8 @@ impl Adapter for Fixture {
     fn refused_writes(
         &self,
         asks: &[knobas_adapter_sdk::spi::grants::WriteAsk],
-    ) -> Result<
-        view::WithStanding<Vec<knobas_adapter_sdk::spi::grants::RefusedWrite>>,
-        SourceError,
-    > {
+    ) -> Result<view::WithStanding<Vec<knobas_adapter_sdk::spi::grants::RefusedWrite>>, SourceError>
+    {
         family::refusals::refused_writes(self, asks)
     }
 

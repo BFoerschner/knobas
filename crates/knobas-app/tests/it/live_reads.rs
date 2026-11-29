@@ -195,8 +195,10 @@ impl Source for Fake {
     async fn refused_writes_with_standing(
         &self,
         asks: &[knobas_source::grants::WriteAsk],
-    ) -> Result<knobas_source::view::WithStanding<Vec<knobas_source::grants::RefusedWrite>>, SourceError>
-    {
+    ) -> Result<
+        knobas_source::view::WithStanding<Vec<knobas_source::grants::RefusedWrite>>,
+        SourceError,
+    > {
         let refused = self.refused_writes(asks).await?;
         if !asks.iter().all(|ask| key(&ask.entity).starts_with("said/")) {
             return Ok(knobas_source::view::WithStanding::unsaid(refused));
