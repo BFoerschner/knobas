@@ -52,6 +52,8 @@ pub(crate) struct Kept {
     /// store then holds nothing and keeps nothing, so a call still running
     /// for the old source neither reads nor writes what the new one sees.
     retired: AtomicBool,
+    /// Its follow-ups not yet finished (#2666), aborted with it.
+    pub(crate) behind: Arc<crate::family::follow_up::Behind>,
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +74,7 @@ impl Kept {
             values: Mutex::new(Values::default()),
             bound,
             retired: AtomicBool::new(false),
+            behind: Arc::default(),
         }
     }
 
@@ -124,10 +127,12 @@ impl Kept {
         self.retired.load(Ordering::Acquire)
     }
 
-    /// Drop everything kept and keep nothing more.
+    /// Drop everything kept and keep nothing more, and abort the source's
+    /// follow-ups.
     pub(crate) fn retire(&self) {
         self.retired.store(true, Ordering::Release);
         *self.values() = Values::default();
+        self.behind.abort_all();
     }
 }
 
@@ -175,6 +180,16 @@ impl Slots {
             old.retire();
         }
         kept
+    }
+
+    /// The store of the source `id`, if one was built.
+    #[cfg(feature = "test-util")]
+    pub(crate) fn get(&self, id: &str) -> Option<Arc<Kept>> {
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .map(|(_, kept)| Arc::clone(kept))
     }
 }
 

@@ -248,10 +248,6 @@ struct Inner {
     pub(crate) ticket_fields: Option<ComponentExportIndex>,
     pub(crate) field_options: Option<ComponentExportIndex>,
     /// The optional exports of 1.8.0's families ([`family`], spec #2638).
-    #[expect(
-        dead_code,
-        reason = "read once a family's first function crosses (spec #2638)"
-    )]
     families: family::Families,
 }
 
@@ -410,6 +406,31 @@ impl WasmAdapter {
     pub fn with_limits(mut self, limits: limits::Limits) -> Self {
         self.limits = limits;
         self
+    }
+
+    /// A copy without its sources' stores, for a follow-up waiting to run
+    /// (#2666): what it holds must not keep the stores past the adapter's
+    /// last copy, whose going aborts it.
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            slots: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Until every follow-up of the source `id` has finished (#2666): what
+    /// a test waits on before it looks at what they did.
+    #[cfg(feature = "test-util")]
+    pub async fn follow_ups_settled(&self, id: &str) {
+        if let Some(kept) = self.slots.get(id) {
+            kept.behind.settled().await;
+        }
+    }
+
+    /// Whether the component exports `follow-up` (1.8.0, #2666).
+    #[must_use]
+    pub fn follows_up(&self) -> bool {
+        self.inner.families.follow_up.follow_up.is_some()
     }
 
     /// This adapter with stores of its own for its sources' kept memory,
@@ -613,12 +634,18 @@ impl WasmAdapter {
                 instance.id
             )));
         }
+        let origin = Arc::new(family::follow_up::Origin::new(
+            self,
+            wit_instance.clone(),
+            Arc::clone(&policy),
+            kept,
+        ));
         Ok(Box::new(WasmSource::new(
             self.clone(),
             wit_instance,
             descriptor,
             policy,
-            kept,
+            origin,
         )))
     }
 
@@ -712,11 +739,16 @@ pub(crate) struct HostState {
     /// The kept memory of the source the call runs for (#2665); none for a
     /// call that runs for no source.
     kept: Option<Arc<family::memory::Kept>>,
+    /// The notes the call leaves for follow-ups (#2666).
+    notes: family::follow_up::Notes,
 }
 
 impl Drop for HostState {
+    /// The call is over, however it ended: its notes go to the follow-up
+    /// runtime (#2666).
     fn drop(&mut self) {
         self.report_dropped_log_lines();
+        self.notes.dispatch(&self.source_id);
     }
 }
 
@@ -741,7 +773,15 @@ impl HostState {
             source_id,
             log: limits::LogBudget::new(std::time::Instant::now()),
             kept: None,
+            notes: family::follow_up::Notes::default(),
         }
+    }
+
+    /// Run the call for the source `origin`: its kept memory, and notes
+    /// that lead to its follow-ups.
+    pub(crate) fn runs_for(&mut self, origin: &Arc<family::follow_up::Origin>) {
+        self.kept = Some(Arc::clone(&origin.kept));
+        self.notes = family::follow_up::Notes::call(origin);
     }
 
     /// Say how many of the component's log lines were dropped since this

@@ -15,7 +15,7 @@ use wasmtime::component::{
 };
 
 use crate::bindings::knobas::adapter::{download_sink, log, sink};
-use crate::family::memory::Kept;
+use crate::family::follow_up::Origin;
 use crate::{HostState, WasmAdapter, bindings, convert, limits, net, new_store, wit};
 
 /// How many walk readings the sync's channel holds beside its one item.
@@ -45,7 +45,7 @@ pub(crate) struct SinkSlot {
 }
 
 impl SinkSlot {
-    fn none() -> Self {
+    pub(crate) fn none() -> Self {
         Self {
             items: None,
             failure: None,
@@ -207,7 +207,7 @@ impl log::Host for HostState {
 
 /// A trap, or a failure to instantiate: the component failed the call, or
 /// passed its memory cap.
-fn failed(adapter: &WasmAdapter, error: &wasmtime::Error) -> SourceError {
+pub(crate) fn failed(adapter: &WasmAdapter, error: &wasmtime::Error) -> SourceError {
     if let Some(limit) = limits::exceeded(error) {
         return limit.into_error(adapter.kind());
     }
@@ -218,17 +218,19 @@ fn failed(adapter: &WasmAdapter, error: &wasmtime::Error) -> SourceError {
 }
 
 /// A fresh store, the component instantiated in it, and its `adapter`
-/// constructed from `instance`. `kept` is the source's kept memory (#2665),
-/// none for a call that runs for no source.
+/// constructed from `instance`. `origin` is the source the call runs for
+/// (#2665, #2666), none for a call that runs for no source.
 async fn open(
     adapter: &WasmAdapter,
     instance: &wit::Instance,
     sink: SinkSlot,
     policy: Arc<net::Policy>,
-    kept: Option<Arc<Kept>>,
+    origin: Option<&Arc<Origin>>,
 ) -> Result<(Store<HostState>, bindings::Hosted, ResourceAny), SourceError> {
     let mut store = new_store(adapter, &instance.id, sink, policy);
-    store.data_mut().kept = kept;
+    if let Some(origin) = origin {
+        store.data_mut().runs_for(origin);
+    }
     let bindings = adapter
         .inner
         .pre
@@ -255,7 +257,7 @@ macro_rules! call {
                 &$self.instance,
                 SinkSlot::none(),
                 Arc::clone(&$self.policy),
-                Some(Arc::clone(&$self.kept)),
+                Some(&$self.origin),
             )
             .await?;
             bindings
@@ -774,9 +776,10 @@ pub struct WasmSource {
     descriptor: SourceDescriptor,
     /// What its calls may reach, and the credential the host attaches.
     policy: Arc<net::Policy>,
-    /// Its kept memory (#2665): the same store as every other source built
-    /// for its id with the same config, credential and permissions.
-    kept: Arc<Kept>,
+    /// What its calls run for (#2665, #2666): its kept memory, the same
+    /// store as every other source built for its id with the same config,
+    /// credential and permissions, and where its follow-ups run.
+    origin: Arc<Origin>,
 }
 
 impl WasmSource {
@@ -785,18 +788,19 @@ impl WasmSource {
         instance: wit::Instance,
         descriptor: SourceDescriptor,
         policy: Arc<net::Policy>,
-        kept: Arc<Kept>,
+        origin: Arc<Origin>,
     ) -> Self {
         Self {
             adapter,
             instance,
             descriptor,
             policy,
-            kept,
+            origin,
         }
     }
 
-    /// A fresh store for one of its calls, with `sink` and its kept memory.
+    /// A fresh store for one of its calls, with `sink`, its kept memory and
+    /// its follow-ups.
     fn store(&self, sink: SinkSlot) -> Store<HostState> {
         let mut store = new_store(
             &self.adapter,
@@ -804,7 +808,7 @@ impl WasmSource {
             sink,
             Arc::clone(&self.policy),
         );
-        store.data_mut().kept = Some(Arc::clone(&self.kept));
+        store.data_mut().runs_for(&self.origin);
         store
     }
 
@@ -926,7 +930,7 @@ impl Source for WasmSource {
                 &self.instance,
                 slot,
                 Arc::clone(&self.policy),
-                Some(Arc::clone(&self.kept)),
+                Some(&self.origin),
             )
             .await?;
             let answer = bindings

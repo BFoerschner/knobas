@@ -15,7 +15,7 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 | [sync.md](sync.md) | you write `sync` and `refresh`: items, cursors, deletions, errors |
 | [http.md](http.md) | you write the first request |
 | [writes.md](writes.md) | the adapter changes things in the source |
-| [memory.md](memory.md) | the adapter asks the same thing on every call: what to keep between calls, and for how long |
+| [memory.md](memory.md) | the adapter asks the same thing on every call, or should read ahead behind a page: what to keep between calls, for how long, and follow-up calls |
 | [docs-sources.md](docs-sources.md) | the adapter claims the wiki role |
 | [testing.md](testing.md) | before every release: the checks knobas runs, and how to run them first |
 | [release.md](release.md) | you publish: the manifest, the release, install and update |

@@ -1,4 +1,4 @@
-# Keeping values between calls
+# Keeping values between calls, and finishing work behind an answer
 
 Every call into your component runs in a fresh instance, so a value your code computes is gone when the call returns. From interface 1.8.0 the host keeps a small store of named values for each source, the **kept memory**. Use it for what you would otherwise ask the server on every call: who the login is, a session's cookie or token, a lookup table that changes once a day.
 
@@ -52,3 +52,39 @@ Do not keep:
 - **The reader's secret.** The host attaches the credential itself ([http.md](http.md)). A session a sign-in handed you is fine: it lives no longer than knobas runs.
 
 Names are yours. Prefix them by what they hold (`session:`, `fields:<project>`), so a `remove` of one kind cannot take another.
+
+## Finishing work behind an answer
+
+A built-in can answer a page and keep reading behind it: Gitea fetches a pull request's diffs after the page drew, so a press on a changed file shows at once. A component does it with a **note**. During a call, leave one with `follow_up::leave`; after the call has answered, the host calls your `Adapter::follow_up` with it in a fresh instance. Have it put what it reads in the kept memory, and have the call that later wants it look there first.
+
+```rust
+use knobas_adapter_sdk::{follow_up, memory};
+
+fn view(&self, entity: &str, section: Option<&str>) -> Result<Option<SourceView>, SourceError> {
+    let pr = self.pull_request(entity)?;
+    for file in &pr.files {
+        follow_up::leave(&format!("diff:{}:{}", pr.number, file.path));
+    }
+    Ok(Some(self.draw(&pr)))
+}
+
+fn follow_up(&self, note: &str) -> Result<(), SourceError> {
+    let Some(rest) = note.strip_prefix("diff:") else { return Ok(()) };
+    if memory::get(note).is_some() {
+        return Ok(()); // an earlier follow-up got it
+    }
+    let diff = self.fetch_diff(rest)?;
+    memory::set_text(note, &diff).map_err(SourceError::protocol)
+}
+```
+
+The fixture's `"behind"` view and its follow-up in `crates/knobas-wasm-fixture/src/family/follow_up.rs` are the tested version.
+
+What the host holds a follow-up to:
+
+- **The usual limits.** The adapter's deadline and memory cap, as any call. Its requests wait in the background lane, behind the reader's own.
+- **Nobody waits.** The call that left the note has answered already. A follow-up that fails is a line in the source's log, never a failed read: the read that wanted its result asks the server itself.
+- **A cap.** A follow-up may leave notes of its own, at most three deep, and one call of the source leads to at most 16 follow-ups in all. A note past the cap is dropped, `leave` answers `false`, and the log says why.
+- **Dropped with the source.** A follow-up still pending or running when the source is built again, or the adapter is updated or removed, is dropped with the kept memory it would have written to.
+
+A note is text up to 64 KiB. Make it name the work, not carry it: a path or an id, and let the follow-up fetch.

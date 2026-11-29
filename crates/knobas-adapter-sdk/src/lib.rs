@@ -305,6 +305,20 @@ pub mod memory {
     pub use crate::family::memory::{get, get_text, remove, set, set_text};
 }
 
+/// Work that outlives a call (1.8.0, ADR-0065 *Follow-up calls*): a note
+/// left during a call, which the host hands [`Adapter::follow_up`] after the
+/// call has answered.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub mod follow_up {
+    pub use crate::family::follow_up::leave;
+}
+
 /// Where [`Adapter::sync`] hands its items: `knobas_source::Sink`, owned by
 /// the host.
 pub struct Sink {
@@ -582,6 +596,22 @@ pub trait Adapter: Sized + 'static {
     // -- credentials
     // -- memory
     // -- follow-up calls
+    /// Do the work `note` names, after the call that left it
+    /// (`follow_up::leave`) has answered: in a fresh instance, under the
+    /// usual limits, with nobody waiting. Put what it finds in the kept
+    /// memory (`memory`), where the next call reads it. An error is logged
+    /// for the source and fails no read. The default does nothing.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn follow_up(&self, note: &str) -> Result<(), SourceError> {
+        let _ = note;
+        Ok(())
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

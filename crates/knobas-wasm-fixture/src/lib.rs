@@ -109,6 +109,9 @@
 //!   asks the listener who the login is once and keeps the answer;
 //!   `"kept_script": true` runs a script against the kept memory through
 //!   `reachable_transitions`. Only the 1.8.0 build has either.
+//! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
+//!   reads a survey's view from the listener unless a follow-up kept it, and
+//!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
@@ -262,6 +265,19 @@ pub struct Fixture {
         allow(dead_code)
     )]
     kept_script: bool,
+    /// The notes a survey's view leaves under `"behind"`, or `None` when it
+    /// reads no body from the listener (#2666, [`family::follow_up`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    behind: Option<Vec<String>>,
     /// The instance's address, where a page write is sent (#2443).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     base_url: String,
@@ -318,6 +334,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
             "code",
             "who_am_i",
             "kept_script",
+            "behind",
+            "notes",
             "mirror",
             "username",
         ]
@@ -600,6 +618,19 @@ impl Adapter for Fixture {
                 .get("kept_script")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            behind: config
+                .get("behind")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+                .then(|| {
+                    config
+                        .get("notes")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|note| note.as_str().map(str::to_owned))
+                        .collect()
+                }),
             docs_breach: config
                 .get("docs_breach")
                 .and_then(serde_json::Value::as_str)
@@ -979,9 +1010,22 @@ impl Adapter for Fixture {
         if let Some(view) = key.and_then(|key| code::view(key, section)) {
             return view.map(Some).map_err(SourceError::protocol);
         }
-        let Some((_, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
+        let Some((key, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
             return Ok(None);
         };
+        let _ = key;
+        #[allow(unused_mut)]
+        let mut body = (*body).to_owned();
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(notes) = &self.behind {
+            body = family::follow_up::survey_body(&self.base_url, key, notes)?;
+        }
         Ok(Some(decoded(serde_json::json!({
             "sections": [{
                 "id": "survey",
@@ -1161,6 +1205,18 @@ impl Adapter for Fixture {
             .into_iter()
             .find(|item| item.entity.to_string() == entity)
             .map_or(RefreshAnswer::Gone, RefreshAnswer::Item))
+    }
+
+    /// The notes a view left under `"behind"` (#2666).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn follow_up(&self, note: &str) -> Result<(), SourceError> {
+        family::follow_up::follow_up(&self.base_url, note)
     }
 
     /// (#1208) A payload's `"survey_query"` string as one `label`

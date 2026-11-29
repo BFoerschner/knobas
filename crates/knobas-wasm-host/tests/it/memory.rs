@@ -16,8 +16,8 @@ use knobas_wasm_host::{WasmAdapter, load_fixture};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A local HTTP/1.1 listener: `/whoami` answers `ada`, `/hold/<ms>` answers
-/// `held` after `ms`, and every other path its own path. Each path asked is
-/// recorded.
+/// `held` after `ms`, `/chain/<n>` answers after 300 ms, and every other path
+/// `read <path>`. Each path asked is recorded as it arrives.
 pub(crate) struct Listener {
     pub(crate) url: String,
     asked: Arc<Mutex<Vec<String>>>,
@@ -77,7 +77,12 @@ async fn answer(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<String>>>)
             tokio::time::sleep(Duration::from_millis(ms)).await;
             "held".to_owned()
         }
-        other => format!("read {other}"),
+        other => {
+            if other.starts_with("/chain/") {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            format!("read {other}")
+        }
     };
     let head = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\
@@ -92,8 +97,18 @@ async fn answer(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<String>>>)
 
 /// The fixture's source `berths` on `base_url`, with `config` and `secret`.
 pub(crate) fn instance(base_url: &str, config: serde_json::Value, secret: &str) -> SourceInstance {
+    instance_as("berths", base_url, config, secret)
+}
+
+/// [`instance`], with the id `id`.
+pub(crate) fn instance_as(
+    id: &str,
+    base_url: &str,
+    config: serde_json::Value,
+    secret: &str,
+) -> SourceInstance {
     SourceInstance {
-        id: "berths".to_owned(),
+        id: id.to_owned(),
         kind: "wasm-fixture".to_owned(),
         display_name: "Harbour berths".to_owned(),
         base_url: base_url.to_owned(),

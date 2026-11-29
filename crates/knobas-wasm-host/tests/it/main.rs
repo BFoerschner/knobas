@@ -5,6 +5,7 @@ mod code_host;
 mod docs;
 mod docs_contract;
 mod docs_writes;
+mod follow_up;
 mod guest_cost;
 mod guest_http;
 mod host;
