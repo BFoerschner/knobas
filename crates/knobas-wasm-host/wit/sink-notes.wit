@@ -4,8 +4,11 @@ package knobas:adapter@1.8.0;
 /// tells the host beside its items: a kind walked whole and what the source
 /// left out, and a one-time-code key.
 ///
-/// Its interfaces are declared in this file, and its functions join the
-/// two worlds below.
+/// Its functions are `sink`'s (`walked-whole`, `left-out`, `otp-key`, in
+/// `adapter.wit`): each is a `Sink` method, and a component hands them
+/// during `sync` beside its items, through the sink it already imports. The
+/// two worlds below stay for a function of the family that is no `sink`
+/// call.
 ///
 /// What a component of this family calls, which `world hosted` includes, so
 /// the host binds it statically; a component that does not call it never

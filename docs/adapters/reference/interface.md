@@ -268,7 +268,15 @@ Since 1.8.0. The one-time-code key of the password entry `entity` (`Sink::otp_ke
 
 `secret` is Base32, upper case, without padding; `algorithm` is `"SHA1"`, `"SHA256"` or `"SHA512"`. The host clears the key's text once decoded and keeps the key in the OS keychain once the run commits: a run that walked every entry replaces the stored keys, any other adds to them. It writes the key to no table, file or log line. A key from a source that does not fill the passwords role under its permission, for an entity of another source, or one that does not decode is dropped, and the host's log says only that one was. It returns nothing and cannot fail the sync. The SDK wraps it as `Sink::otp_key`. A component built against 1.7.0 or earlier does not import it and hands no key.
 
-Source: `sink::Host` and `WasmSource::sync` in `crates/knobas-wasm-host/src/source.rs`, `Sink` in `crates/knobas-source/src/lib.rs`, `otp_key` in `crates/knobas-wasm-host/src/family/passwords.rs`.
+### `walked-whole: func(kind: string)`
+
+Since 1.8.0. This run handed every item of `kind` the source's current scope holds, as a run handed no cursor would (`Sink::walked_whole`). Say it on a run handed a cursor that walked the kind whole anyway, because the scope changed and the position no longer applied. The engine then sweeps that kind as after a run without a cursor, and retires what the run did not hand. The other conditions still hold: the descriptor declares the kind `full_sync_exhaustive`, the run handed at least one item of it, the run is no backfill, and `sync` returns ok. Call it once the walk has ended: said of a walk that stopped early, it retires what the walk never reached. It returns nothing and cannot fail the sync. The host ignores it outside a sync and after the sink has failed. The SDK wraps it as `Sink::walked_whole`. A component built against 1.7.0 or earlier does not import it, and its runs handed a cursor sweep nothing.
+
+### `left-out: func(why: string)`
+
+Since 1.8.0. This run left part of the source out because the source would not serve it, and why, in one line the source's row shows beside its last sync (`Sink::left_out`), such as *boards unavailable: the licence does not cover them (403)*. Use it for an optional read that the source's licence or the account's access does not cover, while the reads the run stands on answered. A credential the source refused is still `unauthorized` and fails the run. The engine keeps the last line a run said. A run that says none clears the line, and a run that fails leaves it as it was. The host takes any spelling of the source's secret out of the line before the engine sees it. It returns nothing and cannot fail the sync, and the host ignores it outside a sync and after the sink has failed. The SDK wraps it as `Sink::left_out`. A component built against 1.7.0 or earlier does not import it and shows no line.
+
+Source: `sink::Host` and `WasmSource::sync` in `crates/knobas-wasm-host/src/source.rs`, `Sink` in `crates/knobas-source/src/lib.rs`, `otp_key` in `crates/knobas-wasm-host/src/family/passwords.rs`, the SDK's `walked_whole` and `left_out` in `crates/knobas-adapter-sdk/src/family/sink_notes.rs`.
 
 ## Interface `download-sink`, imported, since 1.1.0
 

@@ -35,6 +35,11 @@ enum Emit {
     },
     /// An entry's one-time-code key (1.8.0, #2669), which has no answer.
     OtpKey(String, knobas_source::passwords::OtpKey),
+    /// A kind the run walked whole (1.8.0, #2653), which has no answer.
+    WalkedWhole(String),
+    /// What the source left out, and why (1.8.0, #2653), which has no
+    /// answer.
+    LeftOut(String),
 }
 
 /// The sink a call's store holds: a channel to the engine's sink while a
@@ -206,6 +211,36 @@ impl sink::Host for HostState {
         if let (Some(items), Some(key)) = (&self.sink.items, key) {
             let _waiting = limits::waiting();
             let _ = items.send(Emit::OtpKey(entity, key)).await;
+        }
+    }
+
+    /// Handed on in order with the items, as a reading is. The engine alone
+    /// decides what it licenses (`Sink::walked_whole`): nothing for a kind
+    /// not declared exhaustive, that the run handed nothing of, or of a run
+    /// that fails.
+    async fn walked_whole(&mut self, kind: String) {
+        self.note(Emit::WalkedWhole(kind)).await;
+    }
+
+    /// Handed on in order with the items, as a reading is. The line reaches
+    /// the source's row, so the sync's pump takes the source's secret out
+    /// of it first, as it does from an error's text (#2664).
+    async fn left_out(&mut self, why: String) {
+        self.note(Emit::LeftOut(why)).await;
+    }
+}
+
+impl HostState {
+    /// Hand `note` on to the sync's pump: ignored outside a sync and once
+    /// the sync has failed, since a note cannot fail a sync, and one after
+    /// a refusal describes a run that is over.
+    async fn note(&mut self, note: Emit) {
+        if self.sink.failure.is_some() {
+            return;
+        }
+        if let Some(items) = &self.sink.items {
+            let _waiting = limits::waiting();
+            let _ = items.send(note).await;
         }
     }
 }
@@ -1141,6 +1176,10 @@ impl Source for WasmSource {
                         if let Some(entity) = self.keyed(&entity) {
                             sink.otp_key(&entity, key).await;
                         }
+                    }
+                    Emit::WalkedWhole(kind) => sink.walked_whole(&kind).await,
+                    Emit::LeftOut(why) => {
+                        sink.left_out(&self.needles().redact_text(&why)).await;
                     }
                 }
             }
