@@ -112,18 +112,25 @@ mod current {
 
     /// `GET url` on the instance, as a source's byte read asks it, where the
     /// fixture has a base URL: how a test counts the reads, and how a
-    /// stand-in that hangs up fails one.
-    fn ask(fixture: &Fixture, url: &str) -> Result<(), SourceError> {
+    /// stand-in that hangs up fails one. `once` reads it as sent once, as
+    /// the host sends a secret call's requests (#2688): a vault that hung up
+    /// did not answer.
+    fn ask(fixture: &Fixture, url: &str, once: bool) -> Result<(), SourceError> {
         if fixture.base_url.is_empty() {
             return Ok(());
         }
-        let hop = fetch::send(knobas_adapter_sdk::http::Method::Get, url, b"")?;
-        if (200..300).contains(&hop.status) {
+        let status = if once {
+            let client = knobas_adapter_sdk::http::Client::new("");
+            client.exchange(client.get(url).sent_once())?.status
+        } else {
+            fetch::send(knobas_adapter_sdk::http::Method::Get, url, b"")?.status
+        };
+        if (200..300).contains(&status) {
             Ok(())
         } else {
             Err(SourceError::Protocol {
-                status: Some(hop.status),
-                message: format!("{url} answered {}", hop.status),
+                status: Some(status),
+                message: format!("{url} answered {status}"),
             })
         }
     }
@@ -155,6 +162,7 @@ mod current {
         ask(
             fixture,
             &format!("{}/artifacts/{run}/{path}", fixture.base_url),
+            false,
         )?;
         written(bytes, sink)
     }
@@ -182,6 +190,7 @@ mod current {
             ask(
                 fixture,
                 &format!("{}/vault/{key}/attachments/{url}", fixture.base_url),
+                true,
             )?;
             knobas_adapter_sdk::log::log(
                 knobas_adapter_sdk::log::Level::Warn,
@@ -198,7 +207,7 @@ mod current {
         } else {
             format!("{}/{url}", fixture.base_url)
         };
-        ask(fixture, &asked)?;
+        ask(fixture, &asked, false)?;
         Ok(Some((name, bytes)))
     }
 

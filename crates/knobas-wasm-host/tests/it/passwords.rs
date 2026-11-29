@@ -718,7 +718,8 @@ async fn the_log_lines_of_an_attachment_read_are_dropped() {
 }
 
 /// A vault that hangs up on an attachment read or save is not asked again:
-/// one request on one connection each, as for a reveal.
+/// one request on one connection each, read as the vault not answering, as
+/// for a reveal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attachment_read_the_vault_hung_up_on_is_never_sent_again() {
     let (address, received, connections) = stand_in(Answers::HangUp).await;
@@ -726,14 +727,17 @@ async fn an_attachment_read_the_vault_hung_up_on_is_never_sent_again() {
     let read = source
         .attachment_bytes(GATE, MANUAL, knobas_source::view::ATTACHMENT_CAP)
         .await;
-    assert!(matches!(read, Err(SourceError::Unreachable(_))), "{read:?}");
+    assert!(
+        matches!(&read, Err(SourceError::Unconfirmed { status: None, message }) if message.contains("HttpProtocolError")),
+        "{read:?}"
+    );
     assert_eq!(received.lock().unwrap().len(), 1, "one request");
     assert_eq!(connections.load(Ordering::SeqCst), 1, "on one connection");
     let saved = source
         .download_attachment(GATE, MANUAL, "berth-manual.pdf", &mut Kept::default())
         .await;
     assert!(
-        matches!(saved, Err(SourceError::Unreachable(_))),
+        matches!(saved, Err(SourceError::Unconfirmed { status: None, .. })),
         "{saved:?}"
     );
     assert_eq!(
