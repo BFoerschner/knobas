@@ -1400,7 +1400,7 @@ impl Source for WasmSource {
     /// surfaces draw. `None` for a component built against 1.7.0 or
     /// earlier, whose descriptor has the key dropped.
     fn undeclared_reason(&self, op: &knobas_source::WriteOp) -> Option<String> {
-        crate::family::refusals::undeclared_reason(&self.descriptor(), op)
+        crate::family::refusals::undeclared_reason(&self.descriptor, op)
     }
 
     /// `bytes.file-bytes`' answer without its standing (#2672).
