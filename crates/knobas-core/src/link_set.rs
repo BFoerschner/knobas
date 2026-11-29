@@ -119,16 +119,6 @@ macro_rules! link_set_rule_tickets {
     };
 }
 
-/// The kinds each configured source frames `pipeline`, as the CTE
-/// `pipeline_kinds (source_id, kind)` (#2707): what a link set's `pipeline`
-/// member may be. A pipeline's kind is its source's own word (`build_config`
-/// for TeamCity, `pipeline` for the fixture adapter), so it is read from the
-/// source's stored declarations ([`crate::stored_frame_kinds!`], ADR-0019),
-/// as the Builds frame reads its pipelines by their frame and not by a list
-/// of kind names. Materialized: a few rows a statement, read once, and a
-/// statement that reads it in a join would otherwise have it inlined into
-/// every row. Every statement that expands [`link_set_member_fits!`] holds
-/// it; [`link_set_pattern_hits!`] holds its own.
 /// The kinds each configured source frames `run`, as the CTE `runs
 /// (source_id, kind)` that [`crate::is_run!`] reads, from the stored
 /// declarations, for a statement that binds none (`suggest.rs`' build
@@ -145,6 +135,16 @@ macro_rules! stored_run_kinds {
     };
 }
 
+/// The kinds each configured source frames `pipeline`, as the CTE
+/// `pipeline_kinds (source_id, kind)` (#2707): what a link set's `pipeline`
+/// member may be. A pipeline's kind is its source's own word (`build_config`
+/// for TeamCity, `pipeline` for the fixture adapter), so it is read from the
+/// source's stored declarations ([`crate::stored_frame_kinds!`], ADR-0019),
+/// as the Builds frame reads its pipelines by their frame and not by a list
+/// of kind names. Materialized: a few rows a statement, read once, and a
+/// statement that reads it in a join would otherwise have it inlined into
+/// every row. Every statement that expands [`link_set_member_fits!`] holds
+/// it; [`link_set_pattern_hits!`] holds its own.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! link_set_pipeline_kinds {

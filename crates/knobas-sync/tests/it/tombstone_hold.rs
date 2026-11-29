@@ -607,6 +607,7 @@ async fn a_held_run_shows_on_the_source_s_health_line_until_a_run_commits() {
 async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
     let wiki = Fixture::seeded(20).await;
     let before = wiki.cursor().await;
+    let verdict = wiki.health().await;
     wiki.hands(Next {
         walk_gone: keys("P", 20)[1..12].to_vec(),
         ..Next::default()
@@ -628,6 +629,13 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
         .hold
         .expect("the hold rides on the health");
     assert_eq!((hold.tombstones, hold.accepted), (11, false));
+    // A refresh records no credential verdict, held or not: the hold is all
+    // it keeps.
+    let after = wiki.health().await;
+    assert_eq!(
+        (after.state, after.checked_at, after.detail),
+        (verdict.state, verdict.checked_at, verdict.detail)
+    );
 
     // Accepted, the same walk commits; the accept is the next run's to spend.
     config::accept_tombstones(&wiki.pool, &wiki.id)
