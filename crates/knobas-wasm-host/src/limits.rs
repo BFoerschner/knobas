@@ -30,6 +30,11 @@
 //! manifest may ask for more, up to [`MAX_DEADLINE`] and [`MAX_MEMORY_MIB`];
 //! install refuses one that asks above either ([`Limits::from_manifest`]).
 //!
+//! **The kept memory's bound** (#2665, ADR-0065 *The kept memory*) is not a
+//! call's: it bounds what the host keeps for one source between calls, every
+//! name and value together. [`DEFAULT_KEPT_KIB`], and a manifest may ask for
+//! up to [`MAX_KEPT_KIB`]. A write past it is refused to the component.
+//!
 //! **The log** (#1641). Neither bounds what a component writes to the
 //! reader's log through `log`, which lands in the app's log file: a line is
 //! cut to [`LOG_LINE_BYTES`], and one call writes [`LOG_BURST`] lines and
@@ -68,6 +73,14 @@ pub const DEFAULT_MEMORY_MIB: u32 = 256;
 /// The most a manifest may ask for.
 pub const MAX_MEMORY_MIB: u32 = 1_024;
 
+/// What one source's kept memory may hold when the manifest asks for
+/// nothing, in KiB: a session, an account and a few small answers.
+pub const DEFAULT_KEPT_KIB: u32 = 1_024;
+
+/// The most a manifest may ask for, in KiB: room for a pull request's diffs
+/// fetched behind a page, per source, in the reader's memory.
+pub const MAX_KEPT_KIB: u32 = 64 * 1_024;
+
 /// How often the epoch moves, which is how often running WASM yields.
 pub const TICK: Duration = Duration::from_millis(50);
 
@@ -90,6 +103,8 @@ pub struct Limits {
     pub deadline: Duration,
     /// What one call's store may hold in its linear memories, in MiB.
     pub memory_mib: u32,
+    /// What one source's kept memory may hold between calls, in KiB.
+    pub kept_kib: u32,
 }
 
 impl Default for Limits {
@@ -97,6 +112,7 @@ impl Default for Limits {
         Self {
             deadline: DEFAULT_DEADLINE,
             memory_mib: DEFAULT_MEMORY_MIB,
+            kept_kib: DEFAULT_KEPT_KIB,
         }
     }
 }
@@ -127,6 +143,15 @@ impl Limits {
             }
             limits.memory_mib = mib;
         }
+        if let Some(kib) = asked.kept_kib {
+            if kib == 0 || kib > MAX_KEPT_KIB {
+                return Err(format!(
+                    "limits.kept_kib {kib} is outside what this knobas allows (1 to \
+                     {MAX_KEPT_KIB})"
+                ));
+            }
+            limits.kept_kib = kib;
+        }
         Ok(limits)
     }
 
@@ -134,6 +159,12 @@ impl Limits {
     #[must_use]
     pub fn memory_bytes(self) -> u64 {
         u64::from(self.memory_mib) * MIB
+    }
+
+    /// The kept memory's bound in bytes.
+    #[must_use]
+    pub fn kept_bytes(self) -> u64 {
+        u64::from(self.kept_kib) * 1024
     }
 }
 
@@ -492,6 +523,34 @@ mod tests {
         assert_eq!((later, budget.take_dropped()), (10, 12));
         let quiet = (0..150).filter(|_| budget.admit(at(1_000_000))).count();
         assert_eq!(quiet, 100);
+    }
+
+    /// The kept memory's bound (#2665): the default when the manifest asks
+    /// for none, what it asks for up to the host's maximum, and refused at
+    /// zero or above it.
+    #[test]
+    fn the_kept_bound_is_the_manifest_s_within_the_host_s_maximum() {
+        let asked = |kib| crate::manifest::Limits {
+            kept_kib: kib,
+            ..crate::manifest::Limits::default()
+        };
+        let none = Limits::from_manifest(&asked(None)).unwrap();
+        assert_eq!((none.kept_kib, none.kept_bytes()), (1_024, 1 << 20));
+        assert_eq!(
+            Limits::from_manifest(&asked(Some(65_536)))
+                .unwrap()
+                .kept_kib,
+            65_536
+        );
+        for refused in [0, 65_537] {
+            let error = Limits::from_manifest(&asked(Some(refused))).unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "limits.kept_kib {refused} is outside what this knobas allows (1 to 65536)"
+                )
+            );
+        }
     }
 
     /// Own time is the wall time less the stretches in which any wait was

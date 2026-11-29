@@ -527,7 +527,14 @@ function permissionsOf(manifest: string): AdapterPermission[] {
 
 /** What the fixture's manifest declares: its address, and a deadline it asks for. */
 const FIXTURE_HOSTS = ["{base_url}"];
-const FIXTURE_LIMITS = { deadline_secs: 60, deadline_asked: true, memory_mib: 256, memory_asked: false };
+const FIXTURE_LIMITS = {
+  deadline_secs: 60,
+  deadline_asked: true,
+  memory_mib: 256,
+  memory_asked: false,
+  kept_kib: 1024,
+  kept_asked: false,
+};
 
 function previewFor(manifest: string): AdapterPreview {
   if (!manifest.endsWith("knobas-adapter.json")) {

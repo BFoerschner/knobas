@@ -5,8 +5,8 @@
 pub(crate) mod byte_reads;
 mod code_reads;
 pub(crate) mod credentials;
-mod follow_up;
-mod memory;
+pub(crate) mod follow_up;
+pub(crate) mod memory;
 mod passwords;
 mod refusals;
 mod sink_notes;

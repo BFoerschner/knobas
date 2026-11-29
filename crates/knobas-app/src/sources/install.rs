@@ -147,6 +147,11 @@ pub struct AdapterLimits {
     pub memory_mib: u32,
     /// Whether the manifest asks for the memory cap; `false` is the default.
     pub memory_asked: bool,
+    /// The bound of each source's kept memory, in KiB (#2665): what the
+    /// adapter may keep in the reader's memory between calls.
+    pub kept_kib: u32,
+    /// Whether the manifest asks for the bound; `false` is the default.
+    pub kept_asked: bool,
 }
 
 impl AdapterLimits {
@@ -162,6 +167,10 @@ impl AdapterLimits {
                 .memory_mib
                 .unwrap_or(knobas_wasm_host::limits::DEFAULT_MEMORY_MIB),
             memory_asked: asked.memory_mib.is_some(),
+            kept_kib: asked
+                .kept_kib
+                .unwrap_or(knobas_wasm_host::limits::DEFAULT_KEPT_KIB),
+            kept_asked: asked.kept_kib.is_some(),
         }
     }
 }
