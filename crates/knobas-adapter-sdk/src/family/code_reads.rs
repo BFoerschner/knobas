@@ -165,10 +165,12 @@ impl<A: Adapter> walks::Guest for A {
         )
         .map_err(error_to_wit)?
         {
-            UnderAnswer::Walked { items, cursor } => Ok(walks::UnderAnswer::Walked(walks::Walked {
-                items: items.into_iter().map(convert::item).collect(),
-                cursor,
-            })),
+            UnderAnswer::Walked { items, cursor } => {
+                Ok(walks::UnderAnswer::Walked(walks::Walked {
+                    items: items.into_iter().map(convert::item).collect(),
+                    cursor,
+                }))
+            }
             UnderAnswer::NotOffered => Ok(walks::UnderAnswer::NotOffered),
         }
     }

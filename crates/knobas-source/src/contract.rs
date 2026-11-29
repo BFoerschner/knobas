@@ -824,7 +824,11 @@ pub fn check_held_shape(
                     return Err(format!(
                         "{what} {path:?} lands on {other} on {}, not on {}",
                         item.entity,
-                        if numbers { "a string or a number" } else { "a string" }
+                        if numbers {
+                            "a string or a number"
+                        } else {
+                            "a string"
+                        }
                     ));
                 }
             }
@@ -5809,7 +5813,10 @@ mod held_shape_tests {
         let mut corpus = corpus();
         corpus[1].payload["head"] = serde_json::json!("9b3e");
         let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
-        assert!(error.contains("head") && error.contains("nothing"), "{error}");
+        assert!(
+            error.contains("head") && error.contains("nothing"),
+            "{error}"
+        );
 
         let mut corpus = self::corpus();
         corpus[1].payload["merge_base"] = serde_json::json!(7);

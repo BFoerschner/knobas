@@ -19,7 +19,12 @@ const RULES: &str = "harbour:page-rules";
 fn walking(listener: &Listener) -> Box<dyn Source> {
     build(
         &adapter(),
-        instance_as("harbour", &listener.url, json!({ "walks": true }), "tok-2681"),
+        instance_as(
+            "harbour",
+            &listener.url,
+            json!({ "walks": true }),
+            "tok-2681",
+        ),
     )
 }
 

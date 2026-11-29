@@ -737,7 +737,11 @@ async fn a_read_held_before_the_branch_moved_gives_way_to_the_new_tip() {
     let next = knobas_app::sources::live::LiveSources::default();
     next.hold_in(host.pool.clone());
     let moved = host.shown(&next, topic, "files:telemetry").await;
-    assert_eq!(listed(&moved), ["crane.toml", "hoist.toml"], "at the new tip");
+    assert_eq!(
+        listed(&moved),
+        ["crane.toml", "hoist.toml"],
+        "at the new tip"
+    );
     assert_eq!(moved.held_at, Some(synced), "as of the sync that saw it");
     assert_eq!(
         host.asked("/tips/"),
@@ -772,7 +776,11 @@ async fn after_a_run_each_open_pull_request_s_files_are_held_for_the_next_sessio
     let held = knobas_sync::held_sections::refresh(&host.pool, &host.id, host.source.as_ref())
         .await
         .unwrap();
-    assert_eq!((held.read, held.left, held.stopped_by), (3, 0, None), "{held:?}");
+    assert_eq!(
+        (held.read, held.left, held.stopped_by),
+        (3, 0, None),
+        "{held:?}"
+    );
     assert_eq!(held.requests, 3, "the component's requests, counted");
     assert_eq!(host.asked("/pulls/").len(), 3);
 

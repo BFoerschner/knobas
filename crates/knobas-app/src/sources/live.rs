@@ -573,8 +573,7 @@ impl LiveSources {
             && let Some(tip) = &tip
             && *held_at < tip.synced_at
             && let Some((view, synced_at)) =
-                super::stored_tree::at_mirror_tip(lent.source.as_ref(), entity, section, tip)
-                    .await
+                super::stored_tree::at_mirror_tip(lent.source.as_ref(), entity, section, tip).await
         {
             self.reads().put_at(
                 key.clone(),
@@ -651,8 +650,7 @@ impl LiveSources {
         };
         if let Some(tip) = &tip
             && let Some((view, synced_at)) =
-                super::stored_tree::at_mirror_tip(lent.source.as_ref(), entity, section, tip)
-                    .await
+                super::stored_tree::at_mirror_tip(lent.source.as_ref(), entity, section, tip).await
         {
             self.reads().put_at(
                 key.clone(),

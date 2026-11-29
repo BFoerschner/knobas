@@ -35,7 +35,10 @@ async fn the_descriptor_s_held_shape_is_what_the_source_answers() {
         .expect("the fixture declares a held shape");
     assert_eq!((shape.kind, shape.section), ("pr", "diff"));
     assert_eq!((shape.state, shape.open), (&["state"][..], "open"));
-    assert_eq!((shape.base, shape.head), (&["base_sha"][..], &["head_sha"][..]));
+    assert_eq!(
+        (shape.base, shape.head),
+        (&["base_sha"][..], &["head_sha"][..])
+    );
     assert_eq!(shape.count, Some(&["comments"][..]));
     assert_eq!(
         source.descriptor().held_shape,
@@ -50,8 +53,7 @@ async fn the_descriptor_s_held_shape_is_what_the_source_answers() {
 async fn a_component_s_requests_count_in_the_work_s_request_count() {
     let listener = Listener::start().await;
     let source = code_host(&listener, json!({ "diff_gets": 3 }));
-    let (view, sent) =
-        knobas_http::counted::counted(source.view(PULL, Some("diff"))).await;
+    let (view, sent) = knobas_http::counted::counted(source.view(PULL, Some("diff"))).await;
     assert!(view.expect("the read crosses").is_some());
     assert_eq!(sent, 3, "every request the read sent");
     assert_eq!(listener.times("/pulls/1/diff"), 3);
