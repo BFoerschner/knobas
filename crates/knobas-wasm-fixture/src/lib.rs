@@ -928,7 +928,10 @@ impl Adapter for Fixture {
             ),
             code_pages: None,
             by_hand_by_default: false,
-            search_aliases: Vec::new(),
+            // What `in:` takes for its sources (#2654), declared by every
+            // build: the host reads them from a 1.8.0 component and drops
+            // them from the older ones.
+            search_aliases: vec!["fx".into(), "harbour".into()],
             passwords: None,
         };
         family::describe(&mut descriptor);

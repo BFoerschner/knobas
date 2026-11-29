@@ -12,16 +12,20 @@
 //! 3. [`Check::OtherKindRefused`]: the projection draws no other kind, the
 //!    sync's own items of other kinds and a kind the descriptor does not
 //!    declare (with a page's payload) alike. The Docs frame draws `page`.
-//! 4. [`Check::SectionsNumbered`]: a page's sections are numbered 1, 2, …
+//! 4. [`Check::EditorNamed`]: where the descriptor declares the `page`
+//!    kind's `editor_name` (#2654), it reads off every page the name the
+//!    projection draws: the Docs search names editors by it and draws no
+//!    page.
+//! 5. [`Check::SectionsNumbered`]: a page's sections are numbered 1, 2, …
 //!    in order, each either editable (its text) or refused (its reason).
-//! 5. Where the descriptor declares `update_page`:
+//! 6. Where the descriptor declares `update_page`:
 //!    [`Check::RefusedSectionRefused`], a section the projection refuses is
 //!    refused by the edit for the same reason;
 //!    [`Check::EditableSectionEdited`], an editable one is edited, against
 //!    the version the projection names; and [`Check::MissingSectionMissing`],
 //!    section 0, the one past the last and any section of a kind it does
 //!    not draw are missing.
-//! 6. Where it declares `create_page`, [`Check::NewPageBody`]: a new page's
+//! 7. Where it declares `create_page`, [`Check::NewPageBody`]: a new page's
 //!    body from text is markup, not nothing.
 //!
 //! A call that traps, runs out its deadline or its memory is a breach of the
@@ -46,6 +50,7 @@ pub enum Check {
     Export,
     PageDrawn,
     OtherKindRefused,
+    EditorNamed,
     SectionsNumbered,
     RefusedSectionRefused,
     EditableSectionEdited,
@@ -61,6 +66,7 @@ impl Check {
             Self::Export => "docs export",
             Self::PageDrawn => "page drawn",
             Self::OtherKindRefused => "other kind refused",
+            Self::EditorNamed => "editor named",
             Self::SectionsNumbered => "sections numbered",
             Self::RefusedSectionRefused => "refused section refused",
             Self::EditableSectionEdited => "editable section edited",
@@ -119,6 +125,11 @@ pub fn check(
         };
     }
     let declares = |op: &str| descriptor.write_ops.iter().any(|o| o == op);
+    let editor_paths = descriptor
+        .payload_paths
+        .iter()
+        .find(|paths| paths.kind == PAGE_KIND)
+        .map_or(&[][..], |paths| paths.editor_name.as_slice());
     let live = items.iter().filter(|item| !item.deleted);
     let pages: Vec<&SyncItem> = live.clone().filter(|item| item.kind == PAGE_KIND).collect();
     if pages.is_empty() {
@@ -156,6 +167,9 @@ pub fn check(
                 ),
             ));
         }
+        if !editor_paths.is_empty() {
+            named(page, &content, editor_paths)?;
+        }
         numbered(page, &content)?;
         if declares("update_page") {
             edits(adapter, page, &content)?;
@@ -181,7 +195,33 @@ pub fn check(
     Ok(())
 }
 
-/// Check 4 on one page.
+/// Check 4 on one page: the declared path answers as the projection does,
+/// a blank name a miss on both sides.
+fn named(
+    page: &SyncItem,
+    content: &DocContent,
+    paths: &[knobas_source::PayloadPath],
+) -> Result<(), Breach> {
+    let declared = knobas_spi_types::payload::resolve_string(&page.payload, paths);
+    let drawn = content
+        .editor_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    if declared == drawn {
+        return Ok(());
+    }
+    Err(breach(
+        Check::EditorNamed,
+        format!(
+            "{}'s declared editor_name reads {declared:?}, and the projection draws {drawn:?}",
+            page.entity
+        ),
+    ))
+}
+
+/// Check 5 on one page.
 fn numbered(page: &SyncItem, content: &DocContent) -> Result<(), Breach> {
     for (section, number) in content.sections.iter().zip(1u32..) {
         if section.number != number {
