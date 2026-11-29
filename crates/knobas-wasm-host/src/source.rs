@@ -950,6 +950,7 @@ impl WasmSource {
             if secret {
                 store.data_mut().quiet = true;
                 store.data_mut().hooks.send_once();
+                store.data_mut().notes.secret();
             }
             let instance = self
                 .adapter

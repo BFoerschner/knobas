@@ -542,3 +542,39 @@ async fn older_components_refuse_every_password_write_and_hand_no_key() {
         assert!(sink.keys.is_empty(), "{}", path.display());
     }
 }
+
+/// A secret read leaves no follow-up (#2666): the note the fixture leaves
+/// while it reads is dropped, saying why, and the follow-up's request never
+/// goes out. A follow-up's log lines would not be dropped, and its note
+/// could carry the value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reveal_leaves_no_follow_up() {
+    const ID: &str = "vault-notes-2669";
+    let lines = crate::limits::logged();
+    let (address, received, _) = stand_in(Answers::Value("Tide-Gauge-7")).await;
+    let source = vault(vec![Permission::Passwords])
+        .with_hosts(vec![
+            knobas_wasm_host::allow::HostPattern::parse(&address).unwrap(),
+        ])
+        .build(instance(
+            ID,
+            &format!("http://{address}"),
+            json!({ "behind": true, "notes": ["get:followed"] }),
+        ))
+        .expect("the vault builds");
+    let answer = source
+        .read_secret(&password_of("vault-notes-2669:pw-gate"))
+        .await;
+    assert!(matches!(answer, Ok(SecretAnswer::Value(_))));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(*received.lock().unwrap(), ["GET /vault/pw-gate/password"]);
+    assert!(
+        lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(source, line)| source == ID
+                && line.contains("a call that reads a protected value leaves no follow-up")),
+        "the drop is said"
+    );
+}

@@ -328,6 +328,18 @@ pub(crate) fn read_secret(fixture: &Fixture, ask: &SecretAsk) -> Result<SecretAn
             &format!("read {key}/{which}: {}", value.expose()),
         );
     }
+    // And leaves the notes of `"behind"` (#2666), as a careless adapter
+    // would: the host makes no follow-up of a secret read.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    for note in fixture.behind.iter().flatten() {
+        knobas_adapter_sdk::follow_up::leave(note);
+    }
     Ok(answer)
 }
 
