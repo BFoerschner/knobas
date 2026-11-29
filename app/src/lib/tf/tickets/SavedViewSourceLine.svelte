@@ -57,11 +57,14 @@
   {ago(savedViewSource.last_read)}.
   {#if savedViewSource.web_url}<a href={savedViewSource.web_url} onclick={open}>Open in {where}</a>{/if}
 </p>
-{#each savedViewSource.projects_key ? savedViewSource.unsynced : [] as { project, count } (project)}
-  <p class="tf-vw-srcline tf-vw-warn">
-    {count}
-    {count === 1 ? "ticket on it is" : "tickets on it are"} in {project}, which the {savedViewSource.system} source does not sync, so
-    {count === 1 ? "it is" : "they are"} missing here.
-    <button type="button" class="tf-btn tf-sm" onclick={() => syncToo(savedViewSource.projects_key ?? "", project)}>Sync {project} too</button>
-  </p>
-{/each}
+{#if savedViewSource.projects_key}
+  {@const field = savedViewSource.projects_key}
+  {#each savedViewSource.unsynced as { project, count } (project)}
+    <p class="tf-vw-srcline tf-vw-warn">
+      {count}
+      {count === 1 ? "ticket on it is" : "tickets on it are"} in {project}, which the {savedViewSource.system} source does not sync, so
+      {count === 1 ? "it is" : "they are"} missing here.
+      <button type="button" class="tf-btn tf-sm" onclick={() => syncToo(field, project)}>Sync {project} too</button>
+    </p>
+  {/each}
+{/if}
