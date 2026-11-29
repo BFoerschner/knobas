@@ -5,7 +5,9 @@
 //! [`Exports::lookup`] at load; the forwarding its `Source` method makes,
 //! which `WasmSource`'s method calls in one line; the `Host` impl of an
 //! import on `HostState`; and in [`trim`], the descriptor keys a component
-//! built against 1.7.0 or earlier could not have declared.
+//! built against 1.7.0 or earlier could not have declared. A function that
+//! outgrows a few lines here gets a submodule, as [`mirror`] does: its
+//! exports a field of [`Exports`], its trim called from [`trim`].
 
 use knobas_source::view::{SourceView, WithStanding};
 use knobas_source::{Source, SourceDescriptor, SourceError};
@@ -20,6 +22,8 @@ const VIEWS_EXPORT: &str = "knobas:adapter/views";
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
 pub(crate) struct Exports {
+    /// `mirrors`' drawing calls (1.8.0, #2677).
+    pub(crate) mirrors: mirror::Exports,
     /// `views.view-with-standing` (1.8.0, #2674).
     view_with_standing: Option<ComponentExportIndex>,
 }
@@ -28,6 +32,7 @@ impl Exports {
     /// Find the family's exports in `component` (`crate::optional_export`).
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
+            mirrors: mirror::Exports::lookup(component)?,
             view_with_standing: crate::optional_export(
                 component,
                 VIEWS_EXPORT,
@@ -75,5 +80,7 @@ pub(crate) async fn view_with_standing(
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    let _ = (version, descriptor);
+    mirror::trim(version, descriptor);
 }
+
+pub(crate) mod mirror;

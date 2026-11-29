@@ -96,6 +96,9 @@ The battery is safe against a live instance: it never performs a write you decla
 | 16 | the web sign-in pages are well formed |
 | 17 | the passwords role's rules, and a source with no passwords claim answers `read_secret` and `passwords_write` as one that has none |
 | 18 | the web links are well formed, each page template for a kind the descriptor declares |
+| 19 | the credential's spelling is one the host can attach: a scheme word, a Basic username, a header or a query parameter, for a token method |
+| 20 | each reason in `undeclared_reasons` is for a known op `write_ops` leaves out, is not blank, and is what `undeclared_reason` answers for it |
+| 21 | the mirror listings are well formed (each kind declared, no section holding two kinds), and `mirror_listing_kind` answers the declared held kind for each record of a listed kind |
 
 ## Writes
 

@@ -734,6 +734,66 @@ pub trait Adapter: Sized + 'static {
 
     // -- code reads
 
+    /// The view of `entity` at `section` as far as `payload`, the record
+    /// the mirror holds for it as the sync wrote it, can draw it, reading
+    /// nothing (1.8.0, #2677): `knobas_source::Source::mirror_view`. What a
+    /// page shows the first time it is opened, said to be from the last
+    /// sync, before the source's read lands over it. Draw only what the
+    /// record holds; a section it cannot fill says so in a muted line and
+    /// offers no action.
+    ///
+    /// A pure call: knobas grants it no HTTP and the docs projection's
+    /// deadline, keeps no memory for it and drops the notes it leaves. The
+    /// default draws nothing (`None`), which is what a component built
+    /// against 1.7.0 or earlier answers too: the page waits for the source.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn mirror_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<view::SourceView> {
+        let _ = (entity, section, payload);
+        None
+    }
+
+    /// The view of `entity` at `section` drawn from `payload`, its record,
+    /// and `under`, the records the mirror holds under it of the kind the
+    /// descriptor's `mirror_listings` names for the section, in no order
+    /// (1.8.0, #2677): `knobas_source::Source::mirror_listing`, such as a
+    /// repository's branches. Draw the rows the source's read draws, so
+    /// where nothing moved since the sync its answer lands on the same view.
+    /// knobas tells a listing by its section alone, so answer `None` for an
+    /// entity whose kind lists no such section.
+    ///
+    /// A pure call, as [`mirror_view`](Adapter::mirror_view) is. Declare the
+    /// section in `mirror_listings`, or knobas asks nothing. The default
+    /// draws nothing, which is what a component built against 1.7.0 or
+    /// earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn mirror_listing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        under: &[serde_json::Value],
+    ) -> Option<view::SourceView> {
+        let _ = (entity, section, payload, under);
+        None
+    }
+
     /// [`view`](Adapter::view)'s answer, and what it stands at (1.8.0,
     /// #2674): `knobas_source::Source::view` and, said with the answer,
     /// `view_standing` (ADR-0065 *How a pure answer crosses*). Say

@@ -29,3 +29,5 @@ impl<A: Adapter> Guest for A {
         .map_err(error_to_wit)
     }
 }
+
+mod mirror;

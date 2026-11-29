@@ -469,8 +469,8 @@ fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
 /// One docs call (1.5.0): export `name` of a fresh instance, in a store
 /// that allows no host, called with `params` under the docs deadline and the
 /// adapter's memory cap. `None` for every failure, logged as `what` failed,
-/// so `so`.
-async fn docs_call<P, T: 'static>(
+/// so `so`. The mirror's drawing calls are made the same way (#2677).
+pub(crate) async fn docs_call<P, T: 'static>(
     adapter: &WasmAdapter,
     index: Option<&ComponentExportIndex>,
     name: &str,
@@ -867,6 +867,11 @@ impl WasmSource {
         &self.descriptor
     }
 
+    /// The instance it was built for, as the component is handed it.
+    pub(crate) fn instance(&self) -> &wit::Instance {
+        &self.instance
+    }
+
     /// The entity a code key was handed for, where the sink may have it
     /// (#2669): an entity of this source, which fills the passwords role
     /// under its permission. Any other key is dropped, saying only that.
@@ -1185,6 +1190,34 @@ impl Source for WasmSource {
         section: Option<&str>,
     ) -> Result<WithStanding<Option<view::SourceView>>, SourceError> {
         crate::family::code_reads::view_with_standing(self, entity, section).await
+    }
+
+    /// `mirrors.mirror-view` where the component exports it (1.8.0, #2677),
+    /// a pure call; nothing drawn where it does not.
+    fn mirror_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<view::SourceView> {
+        crate::family::code_reads::mirror::mirror_view(self, entity, section, payload)
+    }
+
+    /// The descriptor's `mirror_listings` (1.8.0, #2677), by section.
+    fn mirror_listing_kind(&self, entity: &str, section: Option<&str>) -> Option<&'static str> {
+        crate::family::code_reads::mirror::listing_kind(self, entity, section)
+    }
+
+    /// `mirrors.mirror-listing` where the component exports it (1.8.0,
+    /// #2677), a pure call; nothing drawn where it does not.
+    fn mirror_listing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        under: &[serde_json::Value],
+    ) -> Option<view::SourceView> {
+        crate::family::code_reads::mirror::mirror_listing(self, entity, section, payload, under)
     }
 
     async fn pipeline_settings(
