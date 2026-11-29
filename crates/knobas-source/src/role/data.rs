@@ -308,12 +308,21 @@ fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
             }
         }
     }
+    // A monitor's address and a run's status text (#2686): a record without
+    // the key says nothing (a queued build has no status text yet), as an
+    // absent parent does, so only a wrong shape is a miss. Neither is a
+    // role's minimum, and a renamed key here would otherwise take the whole
+    // role off the source for a line of text; battery clause 6 still holds
+    // the key to the adapter's own corpus.
     for (field, candidates) in [
         ("address", &paths.address),
         ("status_text", &paths.status_text),
     ] {
         if !candidates.is_empty() {
-            needs.push(need(field, Shape::Text, Within::Record, candidates.clone()));
+            needs.push(Need {
+                absent_is_none: true,
+                ..need(field, Shape::Text, Within::Record, candidates.clone())
+            });
         }
     }
     needs
@@ -810,6 +819,24 @@ mod tests {
         assert_eq!(
             (list.field.as_str(), list.path.as_str()),
             ("links", "fields.issuelinks")
+        );
+    }
+
+    /// A status text (#2686) a record does not carry is the record saying
+    /// nothing, as a queued build does; one that is not a text is a miss.
+    #[test]
+    fn an_absent_status_text_is_no_miss_but_a_wrong_one_is() {
+        let mut d = tickets(&["fields", "priority", "name"]);
+        d.payload_paths[0].status_text = vec![PayloadPath::of(["statusText"])];
+        let [quiet] = verdicts(&d, &[ticket(Value::Null)]).try_into().unwrap();
+        assert_eq!(quiet.miss, None);
+        let mut wrong = ticket(Value::Null);
+        wrong["statusText"] = json!({ "text": "Tests failed" });
+        let [v] = verdicts(&d, &[wrong]).try_into().unwrap();
+        let miss = v.miss.expect("a miss");
+        assert_eq!(
+            (miss.field.as_str(), miss.path.as_str()),
+            ("status_text", "statusText")
         );
     }
 }
