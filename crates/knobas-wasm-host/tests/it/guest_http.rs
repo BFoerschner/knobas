@@ -496,6 +496,34 @@ async fn a_sync_whose_waits_pass_its_limit_finishes() {
     assert!(took > limit * 2, "the waits passed the limit: {took:?}");
 }
 
+/// **A component that hangs on a request whose body it never finishes is
+/// stopped at its deadline** (#2656, merger's ruling): the request is a
+/// wait on knobas only once its body is written whole, since a component
+/// writes its body after it hands the request over. One that never
+/// finishes it, and waits on the answer, never sends it; a wait counted
+/// from the hand-over left that call with no deadline at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_holding_its_request_s_body_open_is_stopped_at_its_deadline() {
+    let limit = Duration::from_secs(1);
+    let server = Server::start().await;
+    let source = build_limited(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/plain", server.url), "hold_body": true }),
+        knobas_wasm_host::limits::Limits {
+            deadline: limit,
+            ..knobas_wasm_host::limits::Limits::default()
+        },
+    );
+    let started = Instant::now();
+    let answer = tokio::time::timeout(limit * 10, fetched(&*source))
+        .await
+        .unwrap_or_else(|_| panic!("not stopped after {:?}", started.elapsed()));
+    let fault = answer.expect_err("the answer never comes");
+    assert!(fault.contains("deadline"), "{fault}");
+    assert!(started.elapsed() < limit * 5, "{:?}", started.elapsed());
+    assert!(server.seen().is_empty(), "the request never left");
+}
+
 /// **A request the server never answers ends at the built-ins' per-request
 /// timeout, and the component sees the fault** (#2656). The call's deadline
 /// no longer counts the time a request is in flight, so this is what ends

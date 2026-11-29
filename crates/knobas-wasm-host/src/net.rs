@@ -70,7 +70,9 @@
 //! has. The component's `request-options` shorten them: its connect and
 //! first-byte timeouts together bound the wait for the head, and its
 //! between-bytes timeout each wait for the next frame. Each such wait is
-//! one on knobas, which the deadline does not count. An outgoing body is buffered whole before it
+//! one on knobas, which the deadline does not count, from the moment the
+//! component's body is written whole: writing it, after the request is
+//! handed over, is the component's own time. An outgoing body is buffered whole before it
 //! leaves, so it is refused (`HTTP-request-body-size`) past the adapter's
 //! memory cap. A response body streams through to the component and is
 //! never buffered here.
@@ -328,16 +330,15 @@ impl WasiHttpHooks for Hooks {
         // its own, outside the call's lane (the priority lane, 2026-11-13).
         let lane = knobas_http::current_lane();
         // The call's running time, taken here for the same reason: the
-        // request is a wait on knobas from now until its head is in, and
-        // each wait for its body's next piece after (#2656).
+        // request is a wait on knobas from when its body is written whole
+        // until its head is in, and each wait for its body's next piece
+        // after (#2656).
         let time = crate::limits::call_time();
-        let waiting = time.as_ref().map(crate::limits::OwnTime::wait);
         // And the write queue's watch for knobas' own quota (#2657): a
         // request the quota stops before it leaves marks it, as a
         // built-in's does, so the queue tells it from a refusal.
         let mark = knobas_http::QuotaMark::current();
         Box::new(knobas_http::on_lane(lane, async move {
-            let _waiting = waiting;
             send(&policy, bounds, request, time, mark).await
         }))
     }
@@ -430,6 +431,12 @@ async fn send(
             Err(_) => HttpError::HttpRequestBodySize(None),
         })?
         .to_bytes();
+    // A wait on knobas from here until the head is in, which the call's
+    // deadline does not count (#2656). Not before: the component writes its
+    // body after it hands the request over, and that is its own time. A
+    // body it never finishes while it waits on the answer is a component
+    // that hangs, which the deadline still stops.
+    let _waiting = time.as_ref().map(crate::limits::OwnTime::wait);
     let mut request = reqwest::Request::try_from(http::Request::from_parts(parts, body))
         .map_err(|_| HttpError::HttpRequestUriInvalid)?;
     // A read the server closed its connection on before answering is sent

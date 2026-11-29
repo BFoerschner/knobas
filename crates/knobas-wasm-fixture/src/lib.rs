@@ -78,7 +78,7 @@
 //!   handed (its instance record, every hop's status, headers and body, the
 //!   error that ended the walk) as JSON: in `detail` when the walk ended on
 //!   a response, in an `Unreachable` error when it did not (#1203).
-//!   `"first_byte_ms"` and `"post_mib"` bend that request
+//!   `"first_byte_ms"`, `"post_mib"` and `"hold_body"` bend that request
 //!   ([`fetch::Options`]); `"fetch_times"` runs the fetch that many times
 //!   in a row, as fast as the host lets it, and answers the last one: a
 //!   naive adapter, for the host's pacing (#1631); with
@@ -323,6 +323,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "fetch",
                 "first_byte_ms",
                 "post_mib",
+                "hold_body",
                 "fetch_times",
                 "fetch_at_once",
                 "sync_fetch",
@@ -571,6 +572,10 @@ impl Adapter for Fixture {
         let fetch_options = fetch::Options {
             first_byte_ms: read("first_byte_ms"),
             post_mib: read("post_mib"),
+            hold_body: config
+                .get("hold_body")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         };
         Self {
             fault: read_fault(&instance.config),
@@ -726,6 +731,7 @@ impl Adapter for Fixture {
                     "fetch": { "type": "string" },
                     "first_byte_ms": { "type": "integer" },
                     "post_mib": { "type": "integer" },
+                    "hold_body": { "type": "boolean" },
                     "fetch_times": { "type": "integer" },
                     "fetch_at_once": { "type": "boolean" },
                     "sync_fetch": { "type": "string" },

@@ -6,7 +6,8 @@
 //! every stretch in which it waits on knobas. A request in flight (its wait
 //! on the instance's rate limit included, and each wait for the next piece
 //! of its body) and a wait on the sink do not count ([`waiting`]); its own
-//! code, instantiating it, and a wait on a timer it set do. A built-in's
+//! code, instantiating it, writing a request's body (which a component may
+//! do after it hands the request over), and a wait on a timer it set do. A built-in's
 //! sync has no total deadline, and a component's large sync is no longer
 //! stopped for the time it spent on requests and on the mirror: XWiki needs
 //! four requests a page, so a thousand pages take 800 s at five a second.
