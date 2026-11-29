@@ -145,7 +145,10 @@ mod tests {
         for (json, spelling) in [
             (r#"{"scheme":"Token"}"#, Spelling::Scheme("Token".into())),
             (r#"{"basic":""}"#, Spelling::Basic(String::new())),
-            (r#"{"header":"X-Api-Key"}"#, Spelling::Header("X-Api-Key".into())),
+            (
+                r#"{"header":"X-Api-Key"}"#,
+                Spelling::Header("X-Api-Key".into()),
+            ),
             (r#"{"query":"api_key"}"#, Spelling::Query("api_key".into())),
         ] {
             assert_eq!(serde_json::from_str::<Spelling>(json).unwrap(), spelling);
@@ -177,8 +180,14 @@ mod tests {
             (Spelling::Basic("a:b".into()), "holds a \":\""),
             (Spelling::Basic("a\nb".into()), "control character"),
             (Spelling::Header("X Key".into()), "not an HTTP token"),
-            (Spelling::Header("User-Agent".into()), "the host or the transport sets"),
-            (Spelling::Header("host".into()), "the host or the transport sets"),
+            (
+                Spelling::Header("User-Agent".into()),
+                "the host or the transport sets",
+            ),
+            (
+                Spelling::Header("host".into()),
+                "the host or the transport sets",
+            ),
             (Spelling::Query(String::new()), "not a non-empty name"),
             (Spelling::Query("a&b".into()), "not a non-empty name"),
             (Spelling::Query("k=v".into()), "not a non-empty name"),

@@ -1202,7 +1202,10 @@ impl Source for WasmSource {
                 (instance, entity.to_owned())
             })
             .await?;
-        self.decode_named(answer.map_err(convert::error_from(self.policy.needles()))?, "ticket fields")
+        self.decode_named(
+            answer.map_err(convert::error_from(self.policy.needles()))?,
+            "ticket fields",
+        )
     }
 
     /// `tickets.field-options`, as [`Self::ticket_fields`] calls its twin.
@@ -1226,7 +1229,10 @@ impl Source for WasmSource {
                 )
             })
             .await?;
-        self.decode_named(answer.map_err(convert::error_from(self.policy.needles()))?, "field options")
+        self.decode_named(
+            answer.map_err(convert::error_from(self.policy.needles()))?,
+            "field options",
+        )
     }
 
     async fn artifact_preview(

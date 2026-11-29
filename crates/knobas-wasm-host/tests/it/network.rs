@@ -150,7 +150,11 @@ pub(crate) fn hosts(entries: &[&str]) -> Vec<HostPattern> {
         .collect()
 }
 
-pub(crate) fn instance(base_url: &str, auth: AuthMethod, config: serde_json::Value) -> SourceInstance {
+pub(crate) fn instance(
+    base_url: &str,
+    auth: AuthMethod,
+    config: serde_json::Value,
+) -> SourceInstance {
     SourceInstance {
         id: "surveys".to_owned(),
         kind: "wasm-fixture".to_owned(),

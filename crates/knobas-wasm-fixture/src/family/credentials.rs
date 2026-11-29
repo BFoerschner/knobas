@@ -5,7 +5,6 @@
 //! world. The descriptor keys it declares go in [`describe`], in every
 //! build, so the host's tests see an older build's dropped.
 
-use knobas_adapter_sdk::SourceDescriptor;
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -14,6 +13,7 @@ use knobas_adapter_sdk::SourceDescriptor;
     feature = "v1_7"
 )))]
 pub(crate) use current::{comments, gate, signed_in, undeclared_reason};
+use knobas_adapter_sdk::SourceDescriptor;
 
 /// This family's keys in the fixture's descriptor.
 pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
@@ -113,7 +113,9 @@ mod current {
         }
         if denied(fixture) {
             for op in descriptor.write_ops.drain(..).chain(["comment".into()]) {
-                descriptor.undeclared_reasons.insert(op, NO_PERMISSION.into());
+                descriptor
+                    .undeclared_reasons
+                    .insert(op, NO_PERMISSION.into());
             }
             descriptor
                 .capabilities

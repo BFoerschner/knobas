@@ -105,8 +105,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use knobas_http::{HttpConfig, InstanceLimiter};
-use knobas_source::instance::SourceInstance;
 use knobas_source::credential::Spelling;
+use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, SourceError};
 use wasmtime_wasi_http::{Error as HttpError, RequestOptions, WasiBody, WasiHttpHooks};
 
@@ -348,7 +348,10 @@ fn sensitive(value: &str) -> Result<http::HeaderValue, SourceError> {
 }
 
 fn authorization(value: &str) -> Result<Attach, SourceError> {
-    Ok(Attach::Header(http::header::AUTHORIZATION, sensitive(value)?))
+    Ok(Attach::Header(
+        http::header::AUTHORIZATION,
+        sensitive(value)?,
+    ))
 }
 
 /// The `wasi:http` hooks of one call's store.

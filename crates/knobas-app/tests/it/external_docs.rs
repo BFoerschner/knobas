@@ -577,7 +577,10 @@ async fn a_page_the_component_s_login_may_not_edit_has_its_edit_refused_with_the
         )]
     );
     let handbook = format!("{id}:page-handbook");
-    assert_eq!(edits(&refused_on(&pool, &registry, &live, &handbook).await), []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
 }
 
 /// The refusals of a page's edit alone: its comment has its own (#2663).
@@ -605,7 +608,11 @@ async fn a_comment_the_component_offers_only_with_an_account_is_drawn_refused_wi
     let page = docs_page_inner(&pool, registry.as_ref(), &handbook)
         .await
         .expect("the page opens");
-    assert!(page.writes.contains(&"comment".to_owned()), "{:?}", page.writes);
+    assert!(
+        page.writes.contains(&"comment".to_owned()),
+        "{:?}",
+        page.writes
+    );
     assert_eq!(
         refused_on(&pool, &registry, &live, &handbook).await,
         [knobas_source::grants::RefusedWrite::of(
@@ -667,13 +674,22 @@ async fn a_moving_answer_is_shown_from_memory_and_asked_again_behind() {
     let (pool, registry, id, probes) = probing("moving").await;
     let live = knobas_app::sources::live::LiveSources::default();
     let handbook = format!("{id}:page-handbook");
-    assert_eq!(edits(&refused_on(&pool, &registry, &live, &handbook).await), []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
     assert_eq!(probes(), 1);
-    assert_eq!(edits(&refused_on(&pool, &registry, &live, &handbook).await), []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
     live.settled().await;
     assert_eq!(probes(), 1, "from memory, not asked behind within a minute");
     live.age_reads(knobas_app::sources::live::GRANTS_FRESH);
-    assert_eq!(edits(&refused_on(&pool, &registry, &live, &handbook).await), []);
+    assert_eq!(
+        edits(&refused_on(&pool, &registry, &live, &handbook).await),
+        []
+    );
     live.settled().await;
     assert_eq!(probes(), 2, "from memory, and asked again behind");
 }

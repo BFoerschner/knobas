@@ -231,7 +231,9 @@ impl Rule {
                 .as_ref()
                 .map_or(Ok(()), knobas_source::code_pages::check),
             Self::CredentialSpelling => knobas_source::credential::check_descriptor(descriptor),
-            Self::UndeclaredReasons => knobas_source::contract::check_undeclared_reasons(descriptor),
+            Self::UndeclaredReasons => {
+                knobas_source::contract::check_undeclared_reasons(descriptor)
+            }
         }
     }
 }

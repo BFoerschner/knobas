@@ -2861,9 +2861,11 @@ mod tests {
                     _ => None,
                 },
                 undeclared_reasons: match self.behavior {
-                    Behavior::GivesAReasonForComment | Behavior::AnswersAnotherReason => {
-                        [("comment".to_owned(), "Add an account to comment.".to_owned())].into()
-                    }
+                    Behavior::GivesAReasonForComment | Behavior::AnswersAnotherReason => [(
+                        "comment".to_owned(),
+                        "Add an account to comment.".to_owned(),
+                    )]
+                    .into(),
                     Behavior::GivesAReasonForADeclaredWrite => {
                         [("comment".to_owned(), "No.".to_owned())].into()
                     }

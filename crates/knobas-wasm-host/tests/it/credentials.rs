@@ -32,8 +32,7 @@ fn fixture() -> WasmAdapter {
 }
 
 fn fixture_v1_7() -> WasmAdapter {
-    WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7())
-        .expect("the 1.7.0 fixture loads")
+    WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7()).expect("the 1.7.0 fixture loads")
 }
 
 /// A token source of `server` that fetches `path` there, its credential
@@ -74,14 +73,37 @@ const EMPTY_USER_PAIR: &str = "OnRvay0xMjAzLXF1YXlzaWRlLTdmM2E=";
 #[tokio::test]
 async fn the_credential_reaches_the_instance_as_each_spelling_declares() {
     let server = Server::start(None).await;
-    let scheme = spelled(&fixture(), &server, "/scheme", serde_json::json!({"scheme": "Token"}));
-    let basic = spelled(&fixture(), &server, "/basic", serde_json::json!({"basic": ""}));
-    let header = spelled(&fixture(), &server, "/header", serde_json::json!({"header": "X-Api-Key"}));
-    let query = spelled(&fixture(), &server, "/query", serde_json::json!({"query": "api_key"}));
+    let scheme = spelled(
+        &fixture(),
+        &server,
+        "/scheme",
+        serde_json::json!({"scheme": "Token"}),
+    );
+    let basic = spelled(
+        &fixture(),
+        &server,
+        "/basic",
+        serde_json::json!({"basic": ""}),
+    );
+    let header = spelled(
+        &fixture(),
+        &server,
+        "/header",
+        serde_json::json!({"header": "X-Api-Key"}),
+    );
+    let query = spelled(
+        &fixture(),
+        &server,
+        "/query",
+        serde_json::json!({"query": "api_key"}),
+    );
     for source in [&scheme, &basic, &header, &query] {
         let (ok, text) = answer(&**source).await;
         assert!(ok, "{text}");
-        assert!(!text.contains(TOKEN) && !text.contains(EMPTY_USER_PAIR), "{text}");
+        assert!(
+            !text.contains(TOKEN) && !text.contains(EMPTY_USER_PAIR),
+            "{text}"
+        );
     }
     let seen = server.seen();
     let at = |path: &str| {
@@ -158,10 +180,18 @@ async fn a_spelled_credential_goes_only_to_the_source_s_own_origin() {
 async fn a_secret_in_the_address_is_in_nothing_the_component_or_the_log_holds() {
     let lines = logged();
     let server = Server::start(None).await;
-    let source = spelled(&fixture(), &server, "/whoami", serde_json::json!({"query": "api_key"}));
+    let source = spelled(
+        &fixture(),
+        &server,
+        "/whoami",
+        serde_json::json!({"query": "api_key"}),
+    );
     let (ok, text) = answer(&*source).await;
     assert!(ok, "{text}");
-    assert!(text.contains("request: /whoami?api_key=[redacted]"), "{text}");
+    assert!(
+        text.contains("request: /whoami?api_key=[redacted]"),
+        "{text}"
+    );
     assert!(!text.contains(TOKEN), "{text}");
     // A request that fails: reqwest's error names the address it was sent
     // to, which the host logs.
@@ -185,8 +215,9 @@ async fn a_secret_in_the_address_is_in_nothing_the_component_or_the_log_holds() 
     assert!(!error.contains(TOKEN), "{error}");
     let lines = lines.lock().unwrap();
     assert!(
-        lines.iter().any(|(source, line)| source == "surveys"
-            && line.contains("request failed")),
+        lines
+            .iter()
+            .any(|(source, line)| source == "surveys" && line.contains("request failed")),
         "the failed request is logged: {lines:?}"
     );
     for (_, line) in lines.iter() {
@@ -242,7 +273,12 @@ async fn a_component_that_declares_no_spelling_sends_a_bearer_token() {
 #[tokio::test]
 async fn an_older_component_s_spelling_is_dropped() {
     let server = Server::start(None).await;
-    let source = spelled(&fixture_v1_7(), &server, "/whoami", serde_json::json!({"header": "X-Api-Key"}));
+    let source = spelled(
+        &fixture_v1_7(),
+        &server,
+        "/whoami",
+        serde_json::json!({"header": "X-Api-Key"}),
+    );
     let (ok, text) = answer(&*source).await;
     assert!(ok, "{text}");
     assert_eq!(source.descriptor().credential_spelling, None);
@@ -264,7 +300,9 @@ fn a_malformed_spelling_fails_the_build_naming_it() {
         panic!("a spelling in a header the host sets must not build");
     };
     assert!(
-        error.to_string().contains("credential_spelling: the header \"User-Agent\""),
+        error
+            .to_string()
+            .contains("credential_spelling: the header \"User-Agent\""),
         "{error}"
     );
 }
@@ -300,7 +338,10 @@ fn the_template_accepts_an_account_and_says_why_it_does_not_comment() {
     assert!(template.accepts_account);
     assert!(!template.write_ops.contains(&"comment".to_owned()));
     assert_eq!(
-        template.undeclared_reasons.get("comment").map(String::as_str),
+        template
+            .undeclared_reasons
+            .get("comment")
+            .map(String::as_str),
         Some(NO_ACCOUNT)
     );
 }
@@ -311,10 +352,16 @@ fn a_source_declares_its_comment_only_when_an_account_is_set() {
     let descriptor = without.descriptor();
     assert!(!descriptor.write_ops.contains(&"comment".to_owned()));
     assert_eq!(
-        descriptor.undeclared_reasons.get("comment").map(String::as_str),
+        descriptor
+            .undeclared_reasons
+            .get("comment")
+            .map(String::as_str),
         Some(NO_ACCOUNT)
     );
-    assert_eq!(without.undeclared_reason(&comment()).as_deref(), Some(NO_ACCOUNT));
+    assert_eq!(
+        without.undeclared_reason(&comment()).as_deref(),
+        Some(NO_ACCOUNT)
+    );
     assert!(without.descriptor().declares(&comment()).is_err());
 
     let with = built(&fixture(), &["{base_url}"], with_account(surveys()));
@@ -344,7 +391,12 @@ fn an_older_component_answers_no_reason() {
 
 /// A source of `server` that signs in at `/token` and fetches `/whoami`
 /// with the pass, with an account and a token of the host's.
-fn signing_in(adapter: &WasmAdapter, server: &Server, token_at: &str, extra: serde_json::Value) -> Box<dyn Source> {
+fn signing_in(
+    adapter: &WasmAdapter,
+    server: &Server,
+    token_at: &str,
+    extra: serde_json::Value,
+) -> Box<dyn Source> {
     let mut config = serde_json::json!({
         "sign_in": format!("{token_at}/token"),
         "fetch": format!("{}/whoami", server.url),
@@ -429,7 +481,12 @@ async fn with_the_permission_the_redactor_still_covers_what_the_host_sees() {
     let lines = logged();
     let server = Server::start(None).await;
     let adapter = fixture().with_permissions(vec![Permission::Credential]);
-    let source = signing_in(&adapter, &server, &server.url, serde_json::json!({ "log_revealed": true }));
+    let source = signing_in(
+        &adapter,
+        &server,
+        &server.url,
+        serde_json::json!({ "log_revealed": true }),
+    );
     let info = source.test_connection().await.expect("signed in");
     let lines = lines.lock().unwrap();
     let signing = lines
@@ -468,7 +525,10 @@ fn denied_the_permission_a_signing_in_component_declares_no_writes_and_says_why(
             "{op}"
         );
     }
-    assert_eq!(source.undeclared_reason(&comment()).as_deref(), Some(NO_PERMISSION));
+    assert_eq!(
+        source.undeclared_reason(&comment()).as_deref(),
+        Some(NO_PERMISSION)
+    );
     // Given it, the same component writes.
     let allowed = built(
         &fixture().with_permissions(vec![Permission::Credential]),
@@ -479,5 +539,10 @@ fn denied_the_permission_a_signing_in_component_declares_no_writes_and_says_why(
             serde_json::json!({ "sign_in": "https://surveys.example/token" }),
         )),
     );
-    assert!(allowed.descriptor().write_ops.contains(&"comment".to_owned()));
+    assert!(
+        allowed
+            .descriptor()
+            .write_ops
+            .contains(&"comment".to_owned())
+    );
 }

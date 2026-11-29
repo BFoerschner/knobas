@@ -60,7 +60,10 @@ pub(crate) async fn refused_writes(
         .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, asks))
         .await?;
     source
-        .decode_named(Some(answer.map_err(convert::error_from(source.needles()))?), "refused writes")
+        .decode_named(
+            Some(answer.map_err(convert::error_from(source.needles()))?),
+            "refused writes",
+        )
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(Vec::new())))
 }
 
@@ -72,18 +75,12 @@ pub(crate) async fn refused_writes(
 /// decides nothing: a call that fails is logged and answers `None`, the
 /// generic wording.
 pub(crate) fn undeclared_reason(source: &WasmSource, op: &WriteOp) -> Option<String> {
-    let index = source
-        .adapter()
-        .inner
-        .families
-        .refusals
-        .undeclared_reason?;
+    let index = source.adapter().inner.families.refusals.undeclared_reason?;
     type Answer = (Option<String>,);
     let op = convert::to_json(op);
-    crate::block_on(source.optional_read::<(wit::Instance, String), Answer>(
-        index,
-        |instance| (instance, op),
-    ))
+    crate::block_on(
+        source.optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, op)),
+    )
     .inspect_err(|error| {
         tracing::debug!(
             source = %source.id(),

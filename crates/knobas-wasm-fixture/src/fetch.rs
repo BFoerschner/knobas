@@ -135,7 +135,8 @@ pub fn get_at_once(url: &str, times: u64, options: &Options) -> Trace {
         hops: Vec::new(),
         error: None,
     };
-    let pending: Result<Vec<_>, String> = (0..times).map(|_| start(url, options, None, &[])).collect();
+    let pending: Result<Vec<_>, String> =
+        (0..times).map(|_| start(url, options, None, &[])).collect();
     let answers = pending.and_then(|pending| {
         pending
             .into_iter()
@@ -191,7 +192,7 @@ fn start(
     }
     for (name, value) in extra {
         headers
-            .append(*name, value.as_bytes())
+            .append(name, value.as_bytes())
             .map_err(|e| format!("{name} refused: {e:?}"))?;
     }
     if let Some(authorization) = &options.authorization {
