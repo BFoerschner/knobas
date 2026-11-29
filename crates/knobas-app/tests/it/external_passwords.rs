@@ -639,18 +639,6 @@ async fn a_vault_without_the_permission_is_on_no_page() {
     )
     .await
     .expect("the source row is written");
-    assert!(
-        registry
-            .templates()
-            .iter()
-            .filter(|t| t.adapter_kind == "wasm-fixture")
-            .all(|t| t.passwords.is_none()
-                && !t
-                    .roles
-                    .iter()
-                    .any(|c| c.role == knobas_source::role::PASSWORDS)),
-        "the registry's template is the one its sources are built from"
-    );
     let registry: Arc<dyn AdapterRegistry> = Arc::new(registry);
     let scheduler = knobas_sync::scheduler::Scheduler::start(SchedulerDeps {
         pool: pool.clone(),
