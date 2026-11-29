@@ -163,11 +163,10 @@ pub(crate) async fn read_tree(
             ),
         });
     }
-    let read: Option<Option<TreeRead>> =
-        source.decode_named(
-            Some(answer.map_err(convert::error_from(source.needles()))?),
-            "tree read",
-        )?;
+    let read: Option<Option<TreeRead>> = source.decode_named(
+        Some(answer.map_err(convert::error_from(source.needles()))?),
+        "tree read",
+    )?;
     Ok(read.flatten().map(|read| match read {
         TreeRead::Read { root, levels, .. } => TreeRead::Read {
             root,

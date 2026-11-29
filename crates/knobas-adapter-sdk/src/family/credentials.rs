@@ -121,7 +121,13 @@ mod tests {
         assert!(!shown.contains("s3cret-token"), "{shown}");
         assert!(!shown.contains("pa55word"), "{shown}");
         assert!(shown.contains("harbourmaster"), "{shown}");
-        let none = format!("{:?}", Handed { secret: None, account: None });
+        let none = format!(
+            "{:?}",
+            Handed {
+                secret: None,
+                account: None
+            }
+        );
         assert!(none.contains("secret: None"), "{none}");
     }
 }

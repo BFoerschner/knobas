@@ -697,10 +697,10 @@ where
     let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
     // 18. The web links (ux30): each template after the base URL, one per
     //     declared kind with `{key}` once -- see `web_links::check`.
-    if let Some(links) = &d.web_links {
-        if let Err(error) = crate::web_links::check(links, &kinds) {
-            panic!("descriptor.web_links: {error}");
-        }
+    if let Some(links) = &d.web_links
+        && let Err(error) = crate::web_links::check(links, &kinds)
+    {
+        panic!("descriptor.web_links: {error}");
     }
     // 19. The credential's spelling (#2662): a scheme word, a Basic
     //     username, a header or a query parameter the host can attach, for
@@ -718,24 +718,22 @@ where
     // 21. The mirror listings (#2677): their kinds declared, no section
     //     holding two kinds, and what `mirror_listing_kind` answers for each
     //     record of a declared kind -- see `check_mirror_listings`.
-    if !d.mirror_listings.is_empty() {
-        if let Err(error) =
+    if !d.mirror_listings.is_empty()
+        && let Err(error) =
             check_mirror_listings(&d.mirror_listings, &kinds, &sink.0, &|entity, section| {
                 s.mirror_listing_kind(entity, section)
             })
-        {
-            panic!("descriptor.mirror_listings: {error}");
-        }
+    {
+        panic!("descriptor.mirror_listings: {error}");
     }
     // 22. The tree shape (#2675): its kinds declared and its paths keys,
     //     what `tree_shape` answers, and each path landing on a string or on
     //     nothing on the records above -- see `check_tree_shape`.
-    if let Some(declared) = &d.tree_shape {
-        if let Err(error) = crate::tree::check(declared, &kinds)
+    if let Some(declared) = &d.tree_shape
+        && let Err(error) = crate::tree::check(declared, &kinds)
             .and_then(|()| check_tree_shape(declared, s.tree_shape(), &sink.0))
-        {
-            panic!("descriptor.tree_shape: {error}");
-        }
+    {
+        panic!("descriptor.tree_shape: {error}");
     }
     // 23. The tree sections (#2676): their kinds declared, `dir` and `file`
     //     distinct, and a deep link by each spelling opens a file and a

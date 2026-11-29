@@ -274,9 +274,12 @@ impl Rule {
             Self::TreeShape => descriptor.tree_shape.as_ref().map_or(Ok(()), |shape| {
                 knobas_source::tree::check(shape, &kind_ids(descriptor))
             }),
-            Self::TreeSections => descriptor.tree_sections.as_ref().map_or(Ok(()), |sections| {
-                knobas_source::view::check_tree_sections(sections, &kind_ids(descriptor))
-            }),
+            Self::TreeSections => descriptor
+                .tree_sections
+                .as_ref()
+                .map_or(Ok(()), |sections| {
+                    knobas_source::view::check_tree_sections(sections, &kind_ids(descriptor))
+                }),
             Self::EditorName => {
                 knobas_source::docs::check_editor_name(descriptor).map_err(|e| e.to_string())
             }

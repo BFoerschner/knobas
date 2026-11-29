@@ -401,12 +401,11 @@ impl WasmAdapter {
         // #2676, #2677) are `manifest::Rule`s: install refuses them, and an
         // installed adapter that breaks one loads and Settings names it
         // (#2658).
-        if let Some(links) = &template.web_links {
-            if let Err(error) =
+        if let Some(links) = &template.web_links
+            && let Err(error) =
                 knobas_source::web_links::check(links, &manifest::kind_ids(&template))
-            {
-                return Err(LoadError::Descriptor(format!("web_links: {error}")));
-            }
+        {
+            return Err(LoadError::Descriptor(format!("web_links: {error}")));
         }
         let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
         inner.template = template;

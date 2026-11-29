@@ -186,11 +186,10 @@ async fn secret_call<T: serde::de::DeserializeOwned>(
         })
         .await;
     argument.zeroize();
-    let mut text = answer?.map_err(|error| {
-        protected.redact_error(convert::error_from(source.needles())(error))
-    })?;
-    let decoded = decode(source.adapter().kind(), &text, what)
-        .map_err(|error| protected.redact_error(error));
+    let mut text = answer?
+        .map_err(|error| protected.redact_error(convert::error_from(source.needles())(error)))?;
+    let decoded =
+        decode(source.adapter().kind(), &text, what).map_err(|error| protected.redact_error(error));
     text.zeroize();
     decoded
 }

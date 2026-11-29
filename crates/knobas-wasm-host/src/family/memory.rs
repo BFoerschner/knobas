@@ -146,13 +146,13 @@ pub(crate) fn fingerprint(instance: &SourceInstance, permissions: &[&str]) -> [u
     // in the clear, as the passwords family clears what it touches.
     let shown = zeroize::Zeroizing::new(
         serde_json::to_vec(&(
-        &instance.base_url,
-        &instance.config,
-        &instance.auth,
-        &instance.secret,
-        &instance.account,
-        permissions,
-    ))
+            &instance.base_url,
+            &instance.config,
+            &instance.auth,
+            &instance.secret,
+            &instance.account,
+            permissions,
+        ))
         .expect("a source instance serializes"),
     );
     sha2::Sha256::digest(&*shown).into()
