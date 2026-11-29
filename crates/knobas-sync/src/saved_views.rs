@@ -80,6 +80,14 @@ impl SavedViewKinds {
     pub fn source_name(&self) -> &str {
         &self.source_name
     }
+
+    /// The key of the source's config that lists the projects it syncs, as
+    /// the first kind declaring one says (#2686, Jira's `projects`): what a
+    /// view's *not synced* warning counts against. `None` where none does.
+    #[must_use]
+    pub fn projects_key(&self) -> Option<&str> {
+        self.paths.iter().find_map(|p| p.config_projects.as_deref())
+    }
 }
 
 /// The saved-view kinds `descriptor` emits: each declares

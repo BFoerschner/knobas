@@ -293,6 +293,22 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 at: PayloadPath::of(["mentions"]),
                 entry: PayloadPath::default(),
             }],
+            // The links Jira records between issues (#2685), as
+            // `BASE_FIELDS`' `issuelinks` serves them: each names its type
+            // and exactly one of `outwardIssue` (this issue is the subject:
+            // it blocks the other) and `inwardIssue` (it is the object). The
+            // relation is the type's outward phrase, whichever side holds
+            // it, so one link is one relation from either end.
+            links: vec![knobas_source::LinkPath {
+                at: PayloadPath::of(["fields", "issuelinks"]),
+                outward: vec![PayloadPath::of(["outwardIssue", "key"])],
+                inward: vec![PayloadPath::of(["inwardIssue", "key"])],
+                relation: vec![
+                    PayloadPath::of(["type", "outward"]),
+                    PayloadPath::of(["type", "name"]),
+                ],
+                label: vec![PayloadPath::of(["type", "name"])],
+            }],
             labels: vec![ListPath {
                 at: PayloadPath::of(["fields", "labels"]),
                 entry: PayloadPath::default(),
@@ -360,6 +376,11 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             board_type: vec![PayloadPath::of(["type"])],
             sub_query: vec![PayloadPath::of(["sub_query"])],
             sprint: vec![PayloadPath::of(["sprint"])],
+            // The config key that lists the projects a source syncs (#2686,
+            // `JiraConfig::projects`): a view's tickets in a project not
+            // listed there are its *not synced* warning, and *Sync WEB too*
+            // adds the project to it.
+            config_projects: Some("projects".to_owned()),
             ..KindPaths::default()
         },
     ]
@@ -583,6 +604,22 @@ mod tests {
                 .cloned()
                 .collect();
         assert_eq!(schema_keys, struct_keys);
+    }
+
+    /// The saved views' declared projects key (#2686) is the form's own list
+    /// of project keys, the one `JiraConfig` reads: what the *not synced*
+    /// warning counts against and *Sync WEB too* adds to.
+    #[test]
+    fn the_views_name_the_config_s_project_list_as_their_projects_key() {
+        let d = descriptor_template();
+        let key = d
+            .payload_paths
+            .iter()
+            .find_map(|p| p.config_projects.clone())
+            .expect("a kind declares the projects key");
+        assert_eq!(d.config_schema["properties"][&key]["type"], "array");
+        let parsed = crate::JiraConfig::from_json(&serde_json::json!({ key: ["PAY"] })).unwrap();
+        assert_eq!(parsed.projects, ["PAY"]);
     }
 
     /// Every default the form would submit has to parse back.

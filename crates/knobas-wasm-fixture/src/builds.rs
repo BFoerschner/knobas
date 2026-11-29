@@ -42,7 +42,7 @@ pub fn pipeline_payload() -> Value {
 }
 
 pub fn run_payload(key: &str, number: &str) -> Value {
-    json!({
+    let mut payload = json!({
         "key": key,
         "pipeline": PIPELINE,
         "state": "failed",
@@ -50,8 +50,25 @@ pub fn run_payload(key: &str, number: &str) -> Value {
         "branch": "main",
         "started": "2026-10-18T09:00:00Z",
         "finished": "2026-10-18T09:04:00Z",
-    })
+    });
+    if DECLARED {
+        payload["verdict"] = json!(VERDICT);
+    }
+    payload
 }
+
+/// Whether this build declares the run's status text (#2686): the 1.8.0
+/// build, at `verdict`, no key name of TeamCity's (`statusText`).
+const DECLARED: bool = cfg!(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)));
+
+/// The run's status text, in the 1.8.0 build.
+pub const VERDICT: &str = "brake_limit failed: 1 of 2 tests";
 
 /// The kinds the descriptor declares for the frame.
 pub fn kinds() -> [KindInfo; 2] {
@@ -98,14 +115,15 @@ pub fn payload_paths() -> [KindPaths; 2] {
                     StateValue::of("passed", Tone::Ok),
                 ],
             }],
+            status_text: if DECLARED { at("verdict") } else { Vec::new() },
             ..KindPaths::default()
         },
     ]
 }
 
-/// The CI claim: `run_log` and every optional read.
+/// The CI claim: `run_log` and every optional read the build can answer.
 pub fn role() -> RoleClaim {
-    RoleClaim::new(
+    let mut claim = RoleClaim::new(
         CI,
         [
             "run_log",
@@ -118,7 +136,18 @@ pub fn role() -> RoleClaim {
             "download",
             "run_chain",
         ],
-    )
+    );
+    // The artifact's bytes cross from 1.8.0 (#2673).
+    if cfg!(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ))) {
+        claim.reads.push("artifact_bytes".to_owned());
+    }
+    claim
 }
 
 pub fn pipeline_settings() -> Value {
@@ -175,6 +204,8 @@ pub fn run_artifacts(path: &str) -> Option<Value> {
             { "path": "reports", "name": "reports", "size": null, "folder": true, "children": 1 },
             { "path": "crane.txt", "name": "crane.txt", "size": 21, "folder": false,
               "children": null },
+            { "path": "crane-4.png", "name": "crane-4.png", "size": PHOTO.len(),
+              "folder": false, "children": null },
         ])),
         "reports" => Some(json!([
             { "path": "reports/summary.txt", "name": "summary.txt", "size": 18, "folder": false,
@@ -191,6 +222,25 @@ pub fn artifact_text(path: &str) -> Option<&'static str> {
         "reports/summary.txt" => Some("1 failed, 1 passed"),
         _ => None,
     }
+}
+
+/// The crane's photo the run kept as an artifact (#2673): the same PNG the
+/// code host's README shows.
+const PHOTO: &[u8] = include_bytes!("../assets/crane-4.png");
+
+/// An artifact file's bytes, for the viewer's image (#2673).
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub fn artifact_bytes(path: &str) -> Option<&'static [u8]> {
+    (path == "crane-4.png").then_some(PHOTO)
 }
 
 /// The run's view: a summary drawn at once, and the change and the tree,

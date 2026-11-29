@@ -971,7 +971,10 @@ async fn assert_reads_plan_without_estimates(
     let plan = explain(
         &pool,
         knobas_app::ticket_views::planned_saved_view_sources(),
-        |q| q.bind(views.clone()),
+        |q| {
+            q.bind(views.clone())
+                .bind(serde_json::json!({ "jira": "projects" }))
+        },
     )
     .await;
     wrong.extend(shapes("ticket_views counts", &plan));

@@ -158,6 +158,7 @@ const SMALL: Record<string, string> = {
   "tf/passwords/TfPwEntry.svelte  chain": "a handful by what it is: the folders an entry sits under",
   "tf/passwords/TfPwEntry.svelte  entry.fields": "a handful by what it is: one entry's custom fields",
   "tf/settings/TfPasswordsSection.svelte  rows": "a set the code fixes: the eight abilities the Passwords role allows",
+  "tf/settings/TfPasswordsSection.svelte  offers.otp_formats": "a set the adapter fixes: the places it finds a code key, declared in its descriptor (Pleasant's five; #2670)",
   "tf/docs/TfDocTree.svelte  queued": "what this session queued that the source does not hold yet",
   "tf/docs/TfDocs.svelte  forYou": "capped where it is read or drawn: *For you*: the newest few the read answers",
   "tf/docs/TfDocs.svelte  group.pages": "a handful by what it is: the pages one job names",

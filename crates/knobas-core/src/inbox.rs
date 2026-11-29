@@ -590,10 +590,10 @@ macro_rules! stamp_of {
 ///
 /// **The configuration** is the build's declared `pipeline` (TeamCity's
 /// `buildTypeId`), resolved once a source as the CTE `pipeline_paths`. The
-/// one payload key read here at a literal path is `statusText`, the item's
-/// `detail`: no [`KindPaths`](crate::payload::KindPaths) role names it, and a
-/// record without it draws `<title> failed` alone, a shorter line and never a
-/// wrong one.
+/// item's `detail` is its declared `status_text` (#2686, TeamCity's
+/// `statusText`), resolved once a source as `status_paths`: a kind that
+/// declares none, and a record that carries none, draw `<title> failed`
+/// alone, a shorter line and never a wrong one.
 ///
 /// **What "on my work" means**, and it is two arms because a red build reaches
 /// you in two ways: either **you triggered it** -- `author` is the person who
@@ -685,6 +685,15 @@ macro_rules! failed_build {
                 cross join lateral ",
             $crate::declared_candidates!("$4", "pipeline"),
             " c),
+             status_paths as materialized (
+               select i.source_id, c.segs, c.ord
+                 from (select d.source_id, 'build'::text as kind
+                         from jsonb_object_keys(case when jsonb_typeof($4::jsonb) = 'object'
+                                                     then $4::jsonb else '{}'::jsonb end)
+                              as d(source_id)) i
+                cross join lateral ",
+            $crate::declared_candidates!("$4", "status_text"),
+            " c),
              ",
             $crate::row_keys!("$4"),
             ",
@@ -699,8 +708,13 @@ macro_rules! failed_build {
          select 'failed_build', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
                 format('%s failed', i.title),
                 i.at, i.web_url,
-                (select nullif(x.payload->>'statusText', '') from sync.item x
-                  where x.entity_id = i.entity_id)
+                (select nullif(btrim(x.payload #>> p.segs), '')
+                   from sync.item x
+                   join status_paths p on p.source_id = x.source_id
+                  where x.entity_id = i.entity_id
+                    and jsonb_typeof(x.payload #> p.segs) = 'string'
+                    and nullif(btrim(x.payload #>> p.segs), '') is not null
+                  order by p.ord limit 1)
            from (select scored.*,
                         max(scored.at) filter (where scored.tone = 'ok')
                           over (partition by scored.source_id collate \"C\", scored.config collate \"C\")
@@ -771,6 +785,15 @@ macro_rules! failed_build_walked {
                               as d(source_id)) i
                 cross join lateral ",
             $crate::declared_candidates!("$4", "pipeline"),
+            " c),
+             status_paths as materialized (
+               select i.source_id, c.segs, c.ord
+                 from (select d.source_id, 'build'::text as kind
+                         from jsonb_object_keys(case when jsonb_typeof($4::jsonb) = 'object'
+                                                     then $4::jsonb else '{}'::jsonb end)
+                              as d(source_id)) i
+                cross join lateral ",
+            $crate::declared_candidates!("$4", "status_text"),
             " c)
          select 'failed_build', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
                 format('%s failed', i.title),
@@ -784,7 +807,11 @@ macro_rules! failed_build_walked {
                                 ",
             $crate::resolved_state!(),
             "->>'tone' as tone,
-                                i.payload->>'statusText' as status_text,
+                                ",
+            $crate::first_string_of!(
+                "(select p.segs, p.ord from status_paths p where p.source_id = i.source_id)"
+            ),
+            " as status_text,
                                 ",
             $crate::first_string_of!(
                 "(select p.segs, p.ord from pipeline_paths p where p.source_id = i.source_id)"

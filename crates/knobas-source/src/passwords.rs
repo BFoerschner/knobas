@@ -204,8 +204,8 @@ pub const OTP_UNREADABLE: &str = "unreadable";
 #[serde(deny_unknown_fields)]
 #[ts(export_to = "passwords.ts")]
 pub struct OtpInfo {
-    /// Where the key was found: `keepass`, `tray_totp`, `keeotp`, `otpauth`,
-    /// or [`OTP_UNREADABLE`].
+    /// Where the key was found: the id of one of the formats the source's
+    /// [`Offers::otp_formats`] declares, or [`OTP_UNREADABLE`].
     pub format: String,
     pub digits: u8,
     pub period: u16,
@@ -489,6 +489,31 @@ pub struct Offers {
     /// The direct writes it performs.
     #[serde(default)]
     pub writes: Vec<WriteKind>,
+    /// Where it finds a one-time code's key, in the order it looks (#2670):
+    /// what Settings' table of code-key formats lists, each with how many
+    /// entries had it. Declared exactly when it offers
+    /// [`one_time_codes`](Self::one_time_codes); an entry's
+    /// [`OtpInfo::format`] is one of these ids or [`OTP_UNREADABLE`].
+    #[serde(default)]
+    pub otp_formats: Vec<OtpFormat>,
+}
+
+/// One place a password source finds a one-time code's key (#2670), as
+/// Settings' table names it: the adapter declares it, so the shell names no
+/// source's formats of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "passwords.ts")]
+pub struct OtpFormat {
+    /// What an entry's [`OtpInfo::format`] says of a key found here. Never
+    /// [`OTP_UNREADABLE`].
+    pub id: String,
+    /// Who keeps the key there: "The server's own", "KeeTrayTOTP".
+    pub keeper: String,
+    /// The field or fields it is in, as the source names them.
+    pub field: String,
+    /// How the key is written there: "The key in Base32".
+    pub form: String,
 }
 
 impl Offers {

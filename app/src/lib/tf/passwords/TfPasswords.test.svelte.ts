@@ -20,7 +20,7 @@ const SITE: SiteSetting = {
   kept_since: null, offered: true, persists: true, sign_in_user: null, own_sign_in: { user: "mara.lindqvist", on: true }, confined: true,
 };
 
-const offers = { one_time_codes: true, expiry: true, usage_comments: true, audit_log: true, history: null, attachments: false, access_requests: false, marks_protected_fields: false, writes: [] };
+const offers = { one_time_codes: true, expiry: true, usage_comments: true, audit_log: true, history: null, attachments: false, access_requests: false, marks_protected_fields: false, writes: [], otp_formats: [] };
 
 function row(id: string, folder: string, title: string, flags = 0): PwRow {
   return [id, 0, folder, title, `${title.split(" ")[0]}_user`, null, "2026-08-30T10:22:00Z", flags, null, []];
@@ -806,4 +806,35 @@ test("a long attachment name is one line that gives up its middle, its end and e
   expect(box.querySelector(".tf-path-tail")?.textContent).toBe("team 2026-11.p12");
   // The size stays under the name, out of the cut.
   expect(box.textContent).toBe(name);
+});
+
+test("a second source that fills the role is drawn beside Pleasant: its folder, its entries and its one-time code (#2670)", async () => {
+  // An external vault beside the Pleasant source, its code key in a place of its own, as the dev fake's `?pw-second` draws it.
+  const base = held();
+  const vaultOffers = { ...offers, expiry: false, usage_comments: false, writes: ["edit_entry" as const, "set_password" as const], otp_formats: [{ id: "harbour_totp", keeper: "The vault's own", field: "totp", form: "The key in Base32, beside the entry" }] };
+  const view: Held = {
+    sources: [
+      base.sources[0]!,
+      { id: "harbour", name: "Harbour vault", account: null, by_hand: false, synced_at: "2026-11-22T10:22:00Z", down_at: null, never_synced: false, offers: vaultOffers, skipped_root: "harbour:pw-harbour", adapter_name: "Harbour vault (external)", web: { entry: false, folder: false } },
+    ],
+    folders: [...base.folders, { id: "harbour:pw-office", source: 1, parent: null, name: "Harbour office", comment_read: false, can_add: true }],
+    entries: [
+      ...base.entries,
+      ["harbour:pw-gate", 1, "harbour:pw-office", "Harbour office gate", "harbourmaster", null, "2026-11-21T09:00:00Z", 1, null, []],
+      ["harbour:pw-radio", 1, "harbour:pw-office", "VHF radio console", "deckhand", null, "2026-11-21T09:00:00Z", 0, null, []],
+    ],
+    recent: [],
+  };
+  const p = ports({
+    entry: vi.fn(async (id: string) =>
+      record(id, { source: "harbour", title: "Harbour office gate", folder: "harbour:pw-office", otp: { format: "harbour_totp", digits: 6, period: 30, algorithm: "SHA1" }, comment: { read: false, modify: false } }),
+    ),
+  }, view);
+  await open(p, ["entry", "harbour:pw-gate"]);
+  // Each source's folders sit under a top row named after it.
+  expect(text(".tf-pw-node .tf-pw-nm").filter((n) => n === "Team passwords" || n === "Harbour vault")).toEqual(["Harbour vault", "Team passwords"]);
+  expect(target.querySelector(".tf-pw-entry h2")?.textContent).toBe("Harbour office gate");
+  expect(text(".tf-pw-entry .tf-pw-fl")).toContain("One-time code");
+  expect(p.code).toHaveBeenCalledWith("harbour:pw-gate");
+  expect(text(".tf-pw-code")).toEqual(["482913"]);
 });

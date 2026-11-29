@@ -103,6 +103,7 @@ fn declarations() -> knobas_core::payload::Declarations {
         .with("teamcity2", vec![teamcity_build()])
         .with("forge", forge_kinds())
         .with("harbour", vec![harbour_ticket()])
+        .with("shipyard", vec![shipyard_build()])
         .with(
             "jira",
             vec![KindPaths {
@@ -240,6 +241,31 @@ fn teamcity_build() -> knobas_core::payload::KindPaths {
         // (ADR-0063).
         started: vec![PayloadPath::of(["startDate"])],
         finished: vec![PayloadPath::of(["finishDate"])],
+        // The one line on how it ended, which the Inbox draws (#2686).
+        status_text: vec![PayloadPath::of(["statusText"])],
+        ..KindPaths::default()
+    }
+}
+
+/// A CI server that keeps a build's facts under its own names (#2686):
+/// `verdict.tone`, `job`, and the status text at `verdict.note`. No key of
+/// it is TeamCity's.
+fn shipyard_build() -> knobas_core::payload::KindPaths {
+    use knobas_core::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+    use knobas_core::tone::Tone;
+    KindPaths {
+        kind: "build".to_owned(),
+        state: vec![StatePath {
+            at: PayloadPath::of(["verdict", "tone"]),
+            open: false,
+            text_at: None,
+            values: vec![
+                StateValue::of("sunk", Tone::Err),
+                StateValue::of("afloat", Tone::Ok),
+            ],
+        }],
+        pipeline: vec![PayloadPath::of(["job"])],
+        status_text: vec![PayloadPath::of(["verdict", "note"])],
         ..KindPaths::default()
     }
 }
@@ -835,10 +861,10 @@ async fn a_failed_build_i_triggered_is_mine_and_a_green_one_is_nobodys() {
     );
 }
 
-/// `statusText` is the one literal read in the failed-build rule (#2364,
-/// ADR-0007): no role names it, so its miss direction is pinned here. A red
-/// build that carries none still raises the item and says only that it failed,
-/// never a borrowed or blank tail.
+/// The status text is declared (#2686, TeamCity's `statusText`), and no role
+/// requires it, so its miss direction is pinned here. A red build that
+/// carries none still raises the item and says only that it failed, never a
+/// borrowed or blank tail.
 #[tokio::test]
 async fn a_failed_build_with_no_status_text_says_only_that_it_failed() {
     let pool = &scratch().await;
@@ -887,6 +913,65 @@ async fn a_failed_build_with_no_status_text_says_only_that_it_failed() {
     let (reason, title, detail) = said(&silent);
     assert_eq!(reason, format!("{title} failed"));
     assert_eq!(detail, None, "no status text is no second reading");
+}
+
+/// The status text is read where the build's kind declares it (#2686): a
+/// build whose record shares no key name with TeamCity's draws its own
+/// declared line, and a TeamCity-shaped record under that source draws none,
+/// since nothing reads `statusText` by name any more.
+#[tokio::test]
+async fn a_failed_build_s_status_text_is_read_where_its_kind_declares_it() {
+    let pool = &scratch().await;
+    let mirrored = |key: &'static str, payload: serde_json::Value| Mirrored {
+        source: "shipyard",
+        kind: "build",
+        key,
+        author: Some(ME),
+        body: "",
+        payload,
+        updated: days_ago(1),
+    };
+    let own = item(
+        pool,
+        mirrored(
+            "hull:7",
+            serde_json::json!({
+                "verdict": { "tone": "sunk", "note": "Ballast check failed: 2 of 9" },
+                "job": "Hull_Checks",
+            }),
+        ),
+    )
+    .await;
+    let teamcity_shaped = item(
+        pool,
+        mirrored(
+            "hull:8",
+            serde_json::json!({
+                "verdict": { "tone": "sunk" },
+                "job": "Keel_Checks",
+                "statusText": "3 tests failed",
+            }),
+        ),
+    )
+    .await;
+
+    let items = stream(pool).await;
+    let detail = |id: &str| {
+        items
+            .iter()
+            .find(|i| i.key == format!("failed_build:{id}"))
+            .map(|i| i.detail.clone())
+            .expect("the build is on the stream")
+    };
+    assert_eq!(
+        detail(&own).as_deref(),
+        Some("Ballast check failed: 2 of 9")
+    );
+    assert_eq!(
+        detail(&teamcity_shaped),
+        None,
+        "TeamCity's key is not this source's status text"
+    );
 }
 
 /// Story 4, second arm: a build CI triggered on my pull request finds me
