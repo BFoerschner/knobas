@@ -945,6 +945,7 @@ impl Adapter for Fixture {
             passwords: None,
             // Its tree shape (#2675) is the code-reads family's to declare.
             tree_shape: None,
+            tree_sections: None,
         };
         family::describe(&mut descriptor);
         // Its default rate (#2655): the host paces its sources at it unless
@@ -1401,6 +1402,40 @@ impl Adapter for Fixture {
         cap: u64,
     ) -> Result<Option<knobas_adapter_sdk::spi::tree::TreeRead>, SourceError> {
         family::code_reads::read_tree(self, repository, commit, held, cap)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_adapter_sdk::spi::tree::TreeAsk> {
+        family::code_reads::tree_ask(self, entity, section, payload)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_adapter_sdk::spi::tree::StoredTree,
+    ) -> Option<view::SourceView> {
+        let _ = payload;
+        family::code_reads::tree_view(self, entity, section, tree)
     }
 
     #[cfg(not(any(

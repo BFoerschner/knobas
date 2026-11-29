@@ -659,6 +659,90 @@ where
             panic!("descriptor.tree_shape: {error}");
         }
     }
+    // 20. The tree sections (#2676): their kinds declared, `dir` and `file`
+    //     distinct, and a deep link by each spelling opens a file and a
+    //     folder of each kind's tree -- see `check_tree_sections`.
+    if let Some(declared) = &d.tree_sections {
+        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
+        if let Err(error) = crate::view::check_tree_sections(declared, &kinds) {
+            panic!("descriptor.tree_sections: {error}");
+        }
+        if let Err(error) = check_tree_sections(&*s, declared, &sink.0).await {
+            panic!("descriptor.tree_sections: {error}");
+        }
+    }
+}
+
+/// Clause 20 past [`crate::view::check_tree_sections`]'s rules: for the first
+/// record of each declared kind whose view draws its tree's top, the first
+/// file and the first folder of that top open by the declared spellings,
+/// `file` and `dir` followed by the name, as a deep link builds them before
+/// any listing named their sections: a `File` block of that path, and a
+/// `Tree` block. A kind whose view draws no top here is not weighed.
+///
+/// # Errors
+///
+/// The first section that did not open as its spelling says, in words.
+pub async fn check_tree_sections(
+    s: &dyn crate::Source,
+    declared: &crate::view::DeclaredTreeSections,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    use crate::view::{Block, EntryKind};
+    for kind in &declared.kinds {
+        let Some(item) = items.iter().find(|i| &i.kind == kind && !i.deleted) else {
+            continue;
+        };
+        let entity = item.entity.to_string();
+        let Ok(Some(view)) = s.view(&entity, None).await else {
+            continue;
+        };
+        let top = view
+            .sections
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .find_map(|b| match b {
+                Block::Tree { trail, entries, .. } if trail.len() <= 1 => Some(entries.clone()),
+                _ => None,
+            });
+        let Some(entries) = top else { continue };
+        let first = |wanted: EntryKind| entries.iter().find(|e| e.kind == wanted);
+        let entity = entity.as_str();
+        let blocks = |section: String| async move {
+            match s.view(entity, Some(&section)).await {
+                Ok(Some(view)) => Ok(view
+                    .sections
+                    .into_iter()
+                    .flat_map(|s| s.blocks)
+                    .collect::<Vec<_>>()),
+                other => Err(format!("{section:?} of {entity} answers {other:?}")),
+            }
+        };
+        if let Some(file) = first(EntryKind::File) {
+            let section = format!("{}{}", declared.sections.file, file.name);
+            let found = blocks(section.clone()).await?;
+            if !found
+                .iter()
+                .any(|b| matches!(b, Block::File { path, .. } if *path == file.name))
+            {
+                return Err(format!(
+                    "{section:?} of {} opens no file {:?}",
+                    item.entity, file.name
+                ));
+            }
+        }
+        if let Some(dir) = first(EntryKind::Dir) {
+            let section = format!("{}{}", declared.sections.dir, dir.name);
+            let found = blocks(section.clone()).await?;
+            if !found.iter().any(|b| matches!(b, Block::Tree { .. })) {
+                return Err(format!(
+                    "{section:?} of {} opens no folder {:?}",
+                    item.entity, dir.name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Clause 19 past [`crate::tree::check`]'s rules: `answered`, what the
@@ -2853,6 +2937,7 @@ mod tests {
                 web_sign_in: None,
                 web_links: None,
                 tree_shape: None,
+                tree_sections: None,
                 code_pages: None,
                 by_hand_by_default: false,
                 passwords: None,
@@ -4914,6 +4999,7 @@ mod password_tests {
                 web_sign_in: None,
                 web_links: None,
                 tree_shape: None,
+                tree_sections: None,
                 by_hand_by_default: true,
                 passwords: claimed.then(|| Offers {
                     one_time_codes: true,

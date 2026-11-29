@@ -58,6 +58,7 @@ impl knobas_sync::scheduler::AdapterRegistry for WithCustom {
             web_sign_in: None,
             web_links: None,
             tree_shape: None,
+            tree_sections: None,
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,

@@ -385,19 +385,25 @@ impl Registry {
     }
 
     /// How the tree of `entity_kind`'s view names its sections by path, for
-    /// an adapter of `kind` (#2298). `None` for a kind that draws no tree or
-    /// an adapter that declares none, an external one among them.
+    /// an adapter of `kind` (#2298): a built-in's row, or a loaded external
+    /// adapter's descriptor's `tree_sections` (#2676). `None` for a kind
+    /// that draws no tree or an adapter that declares none.
     #[must_use]
     pub fn tree_sections(
         &self,
         kind: &str,
         entity_kind: &str,
     ) -> Option<knobas_source::view::TreeSections> {
-        ADAPTERS
+        if let Some(row) = ADAPTERS.iter().find(|a| a.kind == kind) {
+            return row.tree.and_then(|tree| tree(entity_kind));
+        }
+        self.read()
+            .loaded
             .iter()
-            .find(|a| a.kind == kind)
-            .and_then(|a| a.tree)
-            .and_then(|tree| tree(entity_kind))
+            .find(|a| a.kind() == kind)?
+            .template()
+            .tree_sections?
+            .of(entity_kind)
     }
 
     /// The Docs writes of an adapter kind (#862): a section edit and a new

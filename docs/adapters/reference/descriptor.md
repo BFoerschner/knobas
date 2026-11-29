@@ -10,7 +10,7 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 
 | When | What is read | What refuses it |
 |---|---|---|
-| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules; from one built against 1.8.0, a `tree_shape` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
+| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules; from one built against 1.8.0, a `tree_shape` or `tree_sections` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
 | Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
@@ -141,6 +141,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
 | `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
 | `tree_shape` | `DeclaredTreeShape` object | no | absent; read since 1.8.0 |
+| `tree_sections` | `DeclaredTreeSections` object | no | absent; read since 1.8.0 |
 
 ### `id`
 
@@ -578,6 +579,24 @@ Read since 1.8.0 (#2675). Where a code host's records keep what the sync's tree 
 Declare it with the `trees.read-tree` export ([interface.md](interface.md#interface-trees-exported-optional-since-180)); without the export the pass asks the source for nothing. A component built against 1.7.0 or earlier has the key dropped, and knobas stores no tree of its repositories.
 
 Source: `DeclaredTreeShape` and `check` in `crates/knobas-source/src/tree.rs`; `check_tree_shape` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/interned.rs`; `crates/knobas-sync/src/stored_trees.rs`.
+
+### `tree_sections`
+
+Read since 1.8.0 (#2676). How the trees of a kind's view name their sections by path, so a deep link to a file several folders down finds its section before any listing has named it. A built-in's are in the app's adapter table; an external adapter declares them here, and an entity's detail carries them to the shell, which builds an id only from these words. Only a prefetch: the section a listing names is the one the shell keeps.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `kinds` | array of string | The kinds whose view draws the tree: a repository, a branch. |
+| `dir` | string | What a folder's path follows in its section id: `files:` makes `files:src/lib`. |
+| `file` | string | What a file's path follows in its section id: `file:` makes `file:src/lib.rs`. |
+
+```json
+{"kinds": ["repo", "branch"], "dir": "files:", "file": "file:"}
+```
+
+`view::check_tree_sections` holds it to these rules at load and in the battery, clause 20, and names the first one broken: at least one kind, each declared in `entity_kinds` and named once; `dir` and `file` not blank and not the same. The battery also opens, for the first record of each kind whose view draws its tree's top, the first file and the first folder of that top by these spellings, and wants a `file` block of that path and a `tree` block. A component built against 1.7.0 or earlier has the key dropped, and a deep link to its files waits for a listing.
+
+Source: `DeclaredTreeSections` and `check_tree_sections` in `crates/knobas-source/src/view.rs`; `check_tree_sections` in `crates/knobas-source/src/contract.rs`; `Registry::tree_sections` in `crates/knobas-app/src/sources/registry.rs`.
 
 ## `SourceError`
 

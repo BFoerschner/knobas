@@ -226,7 +226,11 @@ pub trait HeldTrees: Send + Sync {
 }
 
 /// Where in a tree a section stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// On an external adapter's wire (#2676): `{"dir": "src"}`, `"every"`,
+/// `{"file": "src/lib.rs"}`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TreePlace {
     /// A directory by its path from the top, `""` the top.
     Dir(String),
@@ -241,10 +245,11 @@ pub enum TreePlace {
 /// ([`Source::tree_ask`](crate::Source::tree_ask)): the branch whose stored
 /// tree it reads, the commit the section names where it names one (else the
 /// branch's head as the mirror holds it), and where in the tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TreeAsk {
     /// The branch's entity id.
     pub branch: String,
+    #[serde(default)]
     pub commit: Option<String>,
     pub place: TreePlace,
 }
@@ -253,7 +258,10 @@ pub struct TreeAsk {
 /// level the section's place needs (a directory's way down from the top, or
 /// all of them for [`TreePlace::Every`]) by sha, and the repository's page
 /// as the mirror holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Handed to an external adapter's `tree-view` as its JSON (#2676), the
+/// blobs' bytes as arrays of numbers.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoredTree {
     pub commit: String,
     pub root: String,

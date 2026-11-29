@@ -8,6 +8,7 @@
 //! under this family's line in the trait, with a default.
 
 use crate::Adapter;
+use crate::bindings::exports::knobas::adapter::tree_views::Guest as TreeViewsGuest;
 use crate::bindings::exports::knobas::adapter::trees::Guest as TreesGuest;
 use crate::bindings::exports::knobas::adapter::views::Guest;
 use crate::bindings::knobas::adapter::types as wit;
@@ -85,5 +86,44 @@ impl<A: Adapter> Guest for A {
         )
         .map(|answer| to_json(&answer))
         .map_err(error_to_wit)
+    }
+}
+
+/// `tree-views` (#2676): the adapter's drawing from a stored tree, its
+/// answers as JSON. A payload or tree that does not decode answers none.
+impl<A: Adapter> TreeViewsGuest for A {
+    fn tree_ask(
+        instance: wit::Instance,
+        entity: String,
+        section: Option<String>,
+        payload: String,
+    ) -> Option<String> {
+        let payload = serde_json::from_str(&payload).ok()?;
+        Adapter::tree_ask(
+            &A::new(convert::instance(instance)),
+            &entity,
+            section.as_deref(),
+            &payload,
+        )
+        .map(|ask| to_json(&ask))
+    }
+
+    fn tree_view(
+        instance: wit::Instance,
+        entity: String,
+        section: Option<String>,
+        payload: String,
+        tree: String,
+    ) -> Option<String> {
+        let payload = serde_json::from_str(&payload).ok()?;
+        let tree = serde_json::from_str(&tree).ok()?;
+        Adapter::tree_view(
+            &A::new(convert::instance(instance)),
+            &entity,
+            section.as_deref(),
+            &payload,
+            &tree,
+        )
+        .map(|view| to_json(&view))
     }
 }

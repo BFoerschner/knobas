@@ -763,6 +763,61 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
+    /// What `section` of `entity`'s view draws from a stored tree, where it
+    /// draws one (1.8.0, #2676): `knobas_source::Source::tree_ask`. The
+    /// branch's entity id, the commit the section names (none for one read
+    /// at the branch's head), and the place: a folder, every file (*Go to
+    /// file*), or a file. `payload` is the entity's mirror record. Pure: it
+    /// runs with no network (every request is refused) and five seconds at
+    /// most, as the docs projection does. The branch it names is also the
+    /// one knobas reads the tip of for a section that names no commit.
+    ///
+    /// The default draws nothing from the store (`None`), which is what a
+    /// component built against 1.7.0 or earlier answers too: each tree page
+    /// then waits on [`view`](Adapter::view).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_source::tree::TreeAsk> {
+        let _ = (entity, section, payload);
+        None
+    }
+
+    /// `section` of `entity`'s view drawn from `tree`, the stored levels
+    /// [`tree_ask`](Adapter::tree_ask) named (1.8.0, #2676):
+    /// `knobas_source::Source::tree_view`, drawn as [`view`](Adapter::view)
+    /// draws the same section at the same commit, so the source's answer
+    /// read behind lands on the same view. `None` where the levels do not
+    /// hold the place. Pure, under the same limits as `tree_ask`.
+    ///
+    /// The default draws nothing (`None`).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_source::tree::StoredTree,
+    ) -> Option<view::SourceView> {
+        let _ = (entity, section, payload, tree);
+        None
+    }
+
     // -- passwords
     // -- credentials
     // -- memory

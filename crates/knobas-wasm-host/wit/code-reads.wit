@@ -35,6 +35,32 @@ interface held-trees {
 world code-reads-exports {
     export views;
     export trees;
+    export tree-views;
+}
+
+/// Drawing from a stored tree (#2676): `knobas_source::Source::tree_ask` and
+/// `tree_view`, guest calls with no network and a short deadline, as the
+/// docs projection is: each runs in a fresh instance whose requests are all
+/// refused, within the adapter's deadline held to five seconds of wall time.
+/// A failure, a trap or an answer that does not decode is logged and answers
+/// none, and the page then waits on the source's view as before.
+interface tree-views {
+    use types.{json, instance};
+
+    /// What `section` of `entity`'s view draws from a stored tree, where it
+    /// draws one: `{"branch": entity id, "commit": sha | null, "place":
+    /// {"dir": path} | "every" | {"file": path}}`, or none. `payload` is the
+    /// entity's mirror record (a repository's names its default branch).
+    /// The branch it names is also the one `tip-branch` reads, for a section
+    /// that names no commit.
+    tree-ask: func(instance: instance, entity: string, section: option<string>, payload: json) -> option<json>;
+
+    /// `section` of `entity`'s view drawn from `tree`, the stored levels
+    /// `tree-ask` named (`knobas_source::tree::StoredTree`'s JSON: `commit`,
+    /// `root`, `levels` by sha, `repository_url`, `blobs` by sha as arrays
+    /// of bytes), as the source's own read at the same commit draws it: a
+    /// `SourceView`, or none where the levels do not hold the place.
+    tree-view: func(instance: instance, entity: string, section: option<string>, payload: json, tree: json) -> option<json>;
 }
 
 /// The stored tree's read (#2675): `knobas_source::Source::read_tree`.

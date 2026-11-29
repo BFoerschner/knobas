@@ -303,6 +303,21 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
     pub tree_shape: Option<tree::DeclaredTreeShape>,
+    /// How the trees of an external adapter's views name their sections by
+    /// path, and which kinds' views draw one (#2676, spec #2638): what the
+    /// app's adapter table holds for a built-in (`TreeSections`, #2298),
+    /// carried to the shell on an entity's detail so a deep link to a file
+    /// finds its section. [`view::check_tree_sections`] holds it to its
+    /// rules, and contract battery clause 20 opens a file and a folder of
+    /// each kind's tree by the spellings it declares. A built-in declares
+    /// none. Read on the Rust side; the detail carries the `TreeSections`
+    /// it names.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter whose trees name no sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub tree_sections: Option<view::DeclaredTreeSections>,
 }
 
 impl SourceDescriptor {
@@ -3091,6 +3106,7 @@ mod tests {
             web_sign_in: None,
             web_links: None,
             tree_shape: None,
+            tree_sections: None,
             code_pages: None,
             by_hand_by_default: false,
             passwords: None,
@@ -3154,6 +3170,7 @@ mod tests {
             web_sign_in: None,
             web_links: None,
             tree_shape: None,
+            tree_sections: None,
             code_pages: None,
             ..a_descriptor()
         };

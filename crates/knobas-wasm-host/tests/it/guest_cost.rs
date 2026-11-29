@@ -22,6 +22,10 @@
 //!   runtime, a store, the component instantiated, one call.
 //! - **page, docs**: the projection of a small page (a heading, three
 //!   paragraphs, a list), for a drawing call that does some work.
+//! - **tree ask** and **tree view** (#2676): the code host's two drawing
+//!   calls from a stored tree, the second over `main`'s two levels, on the
+//!   same path as the docs projection (no host reachable, a thread and
+//!   runtime of their own), through the built source.
 //!
 //! *Cold* is the first call of a freshly loaded adapter and source, which is
 //! what the first page open after a start or an adapter's rebuild pays (the
@@ -72,6 +76,47 @@ enum Call {
     NothingSource,
     NothingDocs,
     PageDocs,
+    TreeAsk,
+    TreeView,
+}
+
+const REPO: &str = "berths:harbour/quay-ops";
+
+fn repository() -> serde_json::Value {
+    json!({ "full_name": "harbour/quay-ops", "default_branch": "main" })
+}
+
+/// `main`'s two levels, as the store would hand them to the tree view.
+fn small_tree() -> knobas_source::tree::StoredTree {
+    let item = |name: &str, mode: u32, sha: &str| knobas_source::tree::TreeItem {
+        name: name.to_owned(),
+        mode,
+        size: 255,
+        sha: sha.to_owned(),
+    };
+    knobas_source::tree::StoredTree {
+        commit: "4f1c2a9e0b7d3c5a8e6f1b2d4c7a9e0f3b5d8c1a".to_owned(),
+        root: "a".repeat(40),
+        levels: [
+            (
+                "a".repeat(40),
+                vec![
+                    item("README.md", 0o100_644, &"b".repeat(40)),
+                    item("docs", 0o040_000, &"c".repeat(40)),
+                ],
+            ),
+            (
+                "c".repeat(40),
+                vec![
+                    item("berth-manual.pdf", 0o100_644, &"d".repeat(40)),
+                    item("crane-4.png", 0o100_644, &"e".repeat(40)),
+                ],
+            ),
+        ]
+        .into(),
+        repository_url: None,
+        blobs: std::collections::HashMap::new(),
+    }
 }
 
 impl Call {
@@ -80,6 +125,8 @@ impl Call {
             Self::NothingSource => "nothing, source",
             Self::NothingDocs => "nothing, docs",
             Self::PageDocs => "page, docs",
+            Self::TreeAsk => "tree ask",
+            Self::TreeView => "tree view",
         }
     }
 
@@ -100,6 +147,16 @@ impl Call {
             }
             Self::NothingDocs => assert!(adapter.project("survey", &json!({})).is_none()),
             Self::PageDocs => assert!(adapter.project("page", &page()).is_some()),
+            Self::TreeAsk => assert!(
+                source
+                    .tree_ask(REPO, Some("files"), &repository())
+                    .is_some()
+            ),
+            Self::TreeView => assert!(
+                source
+                    .tree_view(REPO, Some("files"), &repository(), &small_tree())
+                    .is_some()
+            ),
         }
         started.elapsed()
     }
@@ -145,7 +202,13 @@ fn what_a_fresh_instance_costs_per_call() {
         })
         .collect();
     rows.push(row("load (compile and probes)", loads));
-    for call in [Call::NothingSource, Call::NothingDocs, Call::PageDocs] {
+    for call in [
+        Call::NothingSource,
+        Call::NothingDocs,
+        Call::PageDocs,
+        Call::TreeAsk,
+        Call::TreeView,
+    ] {
         let cold: Vec<Duration> = (0..COLD)
             .map(|_| {
                 let adapter = load();

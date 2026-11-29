@@ -427,7 +427,7 @@ pub(crate) async fn project(
 
 /// The store a docs call runs in (#2442, #2443): its policy allows no host,
 /// so a request the component sends is refused before a socket opens.
-fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
+pub(crate) fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
     new_store(
         adapter,
         adapter.kind(),
@@ -438,7 +438,7 @@ fn docs_store(adapter: &WasmAdapter) -> Store<HostState> {
 
 /// A docs call's deadline: the adapter's, held to at most
 /// [`limits::PROJECTION_DEADLINE`].
-fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
+pub(crate) fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
     adapter.limits().deadline.min(limits::PROJECTION_DEADLINE)
 }
 
@@ -446,7 +446,7 @@ fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
 /// that allows no host, called with `params` under the docs deadline and the
 /// adapter's memory cap. `None` for every failure, logged as `what` failed,
 /// so `so`.
-async fn docs_call<P, T: 'static>(
+pub(crate) async fn docs_call<P, T: 'static>(
     adapter: &WasmAdapter,
     index: Option<&ComponentExportIndex>,
     name: &str,
@@ -832,6 +832,11 @@ impl WasmSource {
     /// The adapter this source is an instance of.
     pub(crate) fn adapter(&self) -> &WasmAdapter {
         &self.adapter
+    }
+
+    /// The instance its calls are made for.
+    pub(crate) fn instance(&self) -> &wit::Instance {
+        &self.instance
     }
 
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
@@ -1265,6 +1270,25 @@ impl Source for WasmSource {
     /// not.
     fn tree_shape(&self) -> Option<knobas_source::tree::TreeShape> {
         self.tree_shape.clone()
+    }
+
+    fn tree_ask(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_source::tree::TreeAsk> {
+        crate::family::code_reads::tree_ask(self, entity, section, payload)
+    }
+
+    fn tree_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        tree: &knobas_source::tree::StoredTree,
+    ) -> Option<knobas_source::view::SourceView> {
+        crate::family::code_reads::tree_view(self, entity, section, payload, tree)
     }
 
     async fn read_tree(

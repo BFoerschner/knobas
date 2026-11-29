@@ -6,7 +6,9 @@
 //! build, so the host's tests see an older build's dropped.
 
 use knobas_adapter_sdk::spi::tree::{DeclaredPullShape, DeclaredTreeShape};
-use knobas_adapter_sdk::spi::view::{SourceView, Standing, WithStanding};
+use knobas_adapter_sdk::spi::view::{
+    DeclaredTreeSections, SourceView, Standing, TreeSections, WithStanding,
+};
 use knobas_adapter_sdk::{Adapter, SourceDescriptor, SourceError};
 
 use crate::{Fixture, fetch};
@@ -153,9 +155,69 @@ pub(crate) fn read_tree(
     }))
 }
 
-/// This family's keys in the fixture's descriptor: its tree shape (#2675),
-/// which the host drops from a build older than 1.8.0.
+/// What a section draws from a stored tree (#2676): [`crate::code::tree_ask`]
+/// for the fixture's own source id. `"tree": {"send": true}` makes it try
+/// to send `GET <base>/trees/ask` first, which the host refuses: the ask
+/// answers all the same, and a test sees the request never arrive.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub(crate) fn tree_ask(
+    fixture: &Fixture,
+    entity: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+) -> Option<knobas_adapter_sdk::spi::tree::TreeAsk> {
+    if fixture
+        .tree
+        .get("send")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && !fixture.base_url.is_empty()
+    {
+        let url = format!("{}/trees/ask", fixture.base_url);
+        let sent = fetch::send(&wasip2::http::types::Method::Get, &url, b"");
+        knobas_adapter_sdk::log::log(
+            knobas_adapter_sdk::log::Level::Info,
+            &format!("the tree ask's request: {:?}", sent.err()),
+        );
+    }
+    let key = fixture.key(entity)?;
+    crate::code::tree_ask(&fixture.id, key, section, payload)
+}
+
+/// A section drawn from a stored tree (#2676): [`crate::code::stored_view`].
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub(crate) fn tree_view(
+    fixture: &Fixture,
+    entity: &str,
+    section: Option<&str>,
+    tree: &knobas_adapter_sdk::spi::tree::StoredTree,
+) -> Option<SourceView> {
+    crate::code::stored_view(fixture.key(entity)?, section, tree)
+}
+
+/// This family's keys in the fixture's descriptor: its tree shape (#2675)
+/// and its trees' sections (#2676), which the host drops from a build
+/// older than 1.8.0.
 pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
+    descriptor.tree_sections = Some(DeclaredTreeSections {
+        kinds: vec!["repo".into(), "branch".into()],
+        sections: TreeSections {
+            dir: "files:".into(),
+            file: "file:".into(),
+        },
+    });
     let path = |key: &str| vec![key.to_owned()];
     descriptor.tree_shape = Some(DeclaredTreeShape {
         repository: "repo".into(),

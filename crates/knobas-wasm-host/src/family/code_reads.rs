@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use knobas_source::tree::{HeldTrees, REQUESTS_PER_RUN, TreeRead};
+use knobas_source::tree::{HeldTrees, REQUESTS_PER_RUN, StoredTree, TreeAsk, TreeRead};
 use knobas_source::view::{SourceView, WithStanding};
 use knobas_source::{Source, SourceDescriptor, SourceError};
 use tokio::sync::{mpsc, oneshot};
-use wasmtime::component::{Component, ComponentExportIndex};
+use wasmtime::component::{Component, ComponentExportIndex, ComponentNamedList, Lower};
 
 use crate::bindings::knobas::adapter::held_trees;
 use crate::source::WasmSource;
@@ -25,6 +25,9 @@ const VIEWS_EXPORT: &str = "knobas:adapter/views";
 /// The interface the stored tree's read is in.
 const TREES_EXPORT: &str = "knobas:adapter/trees";
 
+/// The interface the drawing calls from a stored tree are in.
+const TREE_VIEWS_EXPORT: &str = "knobas:adapter/tree-views";
+
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
 pub(crate) struct Exports {
@@ -32,6 +35,9 @@ pub(crate) struct Exports {
     view_with_standing: Option<ComponentExportIndex>,
     /// `trees.read-tree` (1.8.0, #2675).
     read_tree: Option<ComponentExportIndex>,
+    /// `tree-views.tree-ask` and `tree-views.tree-view` (1.8.0, #2676).
+    tree_ask: Option<ComponentExportIndex>,
+    tree_view: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -44,6 +50,8 @@ impl Exports {
                 "view-with-standing",
             )?,
             read_tree: crate::optional_export(component, TREES_EXPORT, "read-tree")?,
+            tree_ask: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-ask")?,
+            tree_view: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-view")?,
         })
     }
 }
@@ -190,10 +198,100 @@ pub(crate) async fn view_with_standing(
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(None)))
 }
 
+/// One drawing call from a stored tree (#2676), as the docs projection is
+/// made: the export at `index` of a fresh instance in a store that allows
+/// no host, so a request it sends is refused before a socket opens, within
+/// the adapter's deadline held to [`crate::limits::PROJECTION_DEADLINE`] of
+/// wall time and its memory cap, on a thread of its own, since the trait's
+/// method is synchronous. Its JSON answer decoded as `T`; `None` where the
+/// component exports no such call, answers none, or fails, which is logged
+/// as `what` failing.
+fn pure<P, T>(
+    source: &WasmSource,
+    index: Option<ComponentExportIndex>,
+    name: &str,
+    params: P,
+    what: &str,
+) -> Option<T>
+where
+    P: ComponentNamedList + Lower + Send + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    let index = index?;
+    let adapter = source.adapter();
+    let text: Option<String> = crate::block_on(crate::source::docs_call(
+        adapter,
+        Some(&index),
+        name,
+        params,
+        what,
+        "the page waits on the source's view",
+    ))?;
+    match serde_json::from_str(&text?) {
+        Ok(answer) => Some(answer),
+        Err(error) => {
+            tracing::warn!(
+                adapter = adapter.kind(),
+                "{what} answered what knobas cannot read, so the page waits on the source's \
+                 view: {error}"
+            );
+            None
+        }
+    }
+}
+
+/// `tree-views.tree-ask` where the component exports it (#2676), and the
+/// trait's default, none, where it does not.
+pub(crate) fn tree_ask(
+    source: &WasmSource,
+    entity: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+) -> Option<TreeAsk> {
+    pure(
+        source,
+        source.adapter().inner.families.code_reads.tree_ask,
+        "tree-ask",
+        (
+            source.instance().clone(),
+            entity.to_owned(),
+            section.map(str::to_owned),
+            convert::to_json(payload),
+        ),
+        &format!("the tree ask of {entity}"),
+    )
+}
+
+/// `tree-views.tree-view` where the component exports it (#2676), and the
+/// trait's default, none, where it does not.
+pub(crate) fn tree_view(
+    source: &WasmSource,
+    entity: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+    tree: &StoredTree,
+) -> Option<SourceView> {
+    let tree = serde_json::to_string(tree).ok()?;
+    pure(
+        source,
+        source.adapter().inner.families.code_reads.tree_view,
+        "tree-view",
+        (
+            source.instance().clone(),
+            entity.to_owned(),
+            section.map(str::to_owned),
+            convert::to_json(payload),
+            tree,
+        ),
+        &format!("the tree view of {entity}"),
+    )
+}
+
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     if version.major == 1 && version.minor < 8 {
         descriptor.tree_shape = None;
+        descriptor.tree_sections = None;
     }
 }

@@ -382,6 +382,17 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("web_links: {error}")));
             }
         }
+        // Its tree sections (#2676), the battery's static half of clause 20.
+        if let Some(sections) = &template.tree_sections {
+            let kinds: Vec<&str> = template
+                .entity_kinds
+                .iter()
+                .map(|k| k.id.as_str())
+                .collect();
+            if let Err(error) = knobas_source::view::check_tree_sections(sections, &kinds) {
+                return Err(LoadError::Descriptor(format!("tree_sections: {error}")));
+            }
+        }
         // Its tree shape (#2675), the battery's static half of clause 19.
         if let Some(shape) = &template.tree_shape {
             let kinds: Vec<&str> = template
@@ -767,7 +778,7 @@ fn placeholder_descriptor() -> SourceDescriptor {
 /// Run `future` to completion on a thread of its own, so a synchronous SPI
 /// call (`build`, `descriptor`) can reach the component from anywhere,
 /// including from inside a runtime that would refuse a nested `block_on`.
-fn block_on<F>(future: F) -> F::Output
+pub(crate) fn block_on<F>(future: F) -> F::Output
 where
     F: std::future::Future + Send,
     F::Output: Send,

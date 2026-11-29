@@ -291,20 +291,70 @@ async fn the_app_asks_its_local_clone_first() {
 
 const TOPIC_SHA: &str = "9b3e7d1f5a2c8e4b6d0f3a7c1e5b9d2f4a8c6e0b";
 
-/// The installed fixture's code host `id` with `config`, synced, then built
-/// again on a stand-in instance that records what it is asked, as the tree
-/// pass after a run reads it; the pool, that source, and the tree levels the
-/// stand-in was asked for. Each test names its own source: the tree pass
-/// runs one pass a source id at a time across the process.
-async fn synced_code_host(
-    id: &str,
-    config: serde_json::Value,
-) -> (
-    sqlx::PgPool,
-    Box<dyn knobas_source::Source>,
-    tempfile::TempDir,
-    impl Fn() -> Vec<String>,
-) {
+/// The installed fixture's code host, synced, its instance a stand-in that
+/// records what it is asked: the pool, the source as the tree pass after a
+/// run builds it, the registry the app's reads build theirs from.
+struct Synced {
+    id: String,
+    pool: sqlx::PgPool,
+    source: Box<dyn knobas_source::Source>,
+    registry: std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    _store: tempfile::TempDir,
+    received: std::sync::Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>,
+}
+
+impl Synced {
+    /// The paths of the `GET`s the stand-in was asked that start with
+    /// `prefix`.
+    fn asked(&self, prefix: &str) -> Vec<String> {
+        self.received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "GET" && path.starts_with(prefix))
+            .map(|(_, path, _)| path.clone())
+            .collect()
+    }
+
+    /// The tree levels the stand-in was asked for.
+    fn levels(&self) -> Vec<String> {
+        self.asked("/trees/")
+    }
+
+    async fn refresh(&self) -> knobas_sync::stored_trees::Filled {
+        knobas_sync::stored_trees::refresh(&self.pool, &self.id, self.source.as_ref())
+            .await
+            .unwrap()
+    }
+
+    /// `section` of `entity` as a page asks it.
+    async fn shown(
+        &self,
+        live: &knobas_app::sources::live::LiveSources,
+        entity: &str,
+        section: &str,
+    ) -> knobas_app::sources::live::ShownView {
+        let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+            std::sync::Arc::new(knobas_secrets::MemoryStore::new());
+        knobas_app::sources::crud::shown(
+            &self.pool,
+            &secrets,
+            &self.registry,
+            live,
+            entity,
+            Some(section),
+        )
+        .await
+        .unwrap()
+        .expect("drawn")
+    }
+}
+
+/// The installed fixture's code host `id` with `config`, synced, then moved
+/// onto a stand-in instance, as the tree pass after a run and a page's read
+/// build it. Each test names its own source: the tree pass runs one pass a
+/// source id at a time across the process.
+async fn synced_code_host(id: &str, config: serde_json::Value) -> Synced {
     use knobas_sync::scheduler::AdapterRegistry as _;
     let (pool, connector) = scratch("code-trees").await;
     let store = tempfile::tempdir().unwrap();
@@ -321,6 +371,12 @@ async fn synced_code_host(
         .await
         .unwrap();
     let (url, received) = crate::external_docs::instance_server("").await;
+    sqlx::query("update knobas.source_config set base_url = $1, auth_kind = 'none' where id = $2")
+        .bind(&url)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let source = registry
         .build(knobas_source::instance::SourceInstance {
             id: id.to_owned(),
@@ -333,16 +389,14 @@ async fn synced_code_host(
             config,
         })
         .unwrap();
-    let levels = move || {
-        received
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(method, path, _)| method == "GET" && path.starts_with("/trees/"))
-            .map(|(_, path, _)| path.clone())
-            .collect()
-    };
-    (pool, source, store, levels)
+    Synced {
+        id: id.to_owned(),
+        pool,
+        source,
+        registry: std::sync::Arc::new(registry),
+        _store: store,
+        received,
+    }
 }
 
 /// `(branch, commit, root stored?, entries)` of every stored row of `id`.
@@ -362,8 +416,9 @@ async fn stored(pool: &sqlx::PgPool, id: &str) -> Vec<(String, String, bool, i64
 /// both; a pass with nothing moved reads nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_a_run_knobas_holds_each_moved_branch_s_tree() {
-    let (pool, source, _store, levels) =
-        synced_code_host("quay-trees", serde_json::json!({ "code": true })).await;
+    let host = synced_code_host("quay-trees", serde_json::json!({ "code": true })).await;
+    let (pool, source) = (host.pool.clone(), &host.source);
+    let levels = || host.levels();
     let filled = knobas_sync::stored_trees::refresh(&pool, "quay-trees", source.as_ref())
         .await
         .unwrap();
@@ -398,7 +453,7 @@ async fn after_a_run_knobas_holds_each_moved_branch_s_tree() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tree_past_the_stored_cap_is_recorded_as_too_large() {
     let cap = knobas_sync::stored_trees::TREE_CAP;
-    let (pool, source, _store, _levels) = synced_code_host(
+    let host = synced_code_host(
         "quay-wide",
         serde_json::json!({
             "code": true,
@@ -406,6 +461,7 @@ async fn a_tree_past_the_stored_cap_is_recorded_as_too_large() {
         }),
     )
     .await;
+    let (pool, source) = (host.pool.clone(), &host.source);
     let filled = knobas_sync::stored_trees::refresh(&pool, "quay-wide", source.as_ref())
         .await
         .unwrap();
@@ -423,7 +479,7 @@ async fn a_tree_past_the_stored_cap_is_recorded_as_too_large() {
 /// instance with it, and the branches are left for the next run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_past_the_time_budget_is_dropped_and_its_branches_left() {
-    let (pool, source, _store, _levels) = synced_code_host(
+    let host = synced_code_host(
         "quay-spin",
         serde_json::json!({
             "code": true,
@@ -431,6 +487,7 @@ async fn a_read_past_the_time_budget_is_dropped_and_its_branches_left() {
         }),
     )
     .await;
+    let (pool, source) = (host.pool.clone(), &host.source);
     let started = std::time::Instant::now();
     let filled = knobas_sync::stored_trees::refresh_within(
         &pool,
@@ -448,4 +505,95 @@ async fn a_read_past_the_time_budget_is_dropped_and_its_branches_left() {
     );
     assert_eq!(filled.left, 2, "{filled:?}");
     assert!(stored(&pool, "quay-spin").await.is_empty());
+}
+
+// -- drawn from the store (#2676) ----------------------------------------------
+
+/// The fixture repository's tree page draws from the tree the pass stored,
+/// as the component's own read at the same commit draws it, without waiting
+/// on any request: nothing reached the instance before the page had its
+/// view. Each is checked behind as a built-in's top is (ADR-0042), since the
+/// fixture's section ids name no commit.
+#[tokio::test]
+async fn the_repository_s_tree_page_draws_from_the_store_with_no_request() {
+    let host = synced_code_host(
+        "quay-drawn",
+        serde_json::json!({ "code": true, "view_standing": "moving" }),
+    )
+    .await;
+    host.refresh().await;
+    let repo = "quay-drawn:harbour/quay-ops";
+    let live = knobas_app::sources::live::LiveSources::default();
+    live.hold_in(host.pool.clone());
+    let synced: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("select synced_at from sync.item where entity_id = $1")
+            .bind(format!("{repo}@refs/heads/main"))
+            .fetch_one(&host.pool)
+            .await
+            .unwrap();
+    for section in ["files", "files:docs", "paths"] {
+        let shown = host.shown(&live, repo, section).await;
+        assert_eq!(shown.held_at, Some(synced), "{section}: as of the sync");
+        assert!(
+            host.asked("/views/").is_empty(),
+            "{section}: drawn before any request: {:?}",
+            host.asked("/")
+        );
+        live.settled().await;
+        assert_eq!(
+            Some(shown.view),
+            host.source.view(repo, Some(section)).await.unwrap(),
+            "{section}: the store draws the source's own read"
+        );
+        host.received.lock().unwrap().clear();
+    }
+}
+
+/// A deep link to a file finds its section by path: the repository's detail
+/// carries the spellings the descriptor declares, and the section built
+/// from them opens the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deep_link_to_a_file_opens_with_its_section_found() {
+    let host = synced_code_host("quay-link", serde_json::json!({ "code": true })).await;
+    let repo = "quay-link:harbour/quay-ops";
+    let detail =
+        knobas_app::commands::entity::get_entity_inner(&host.pool, host.registry.as_ref(), repo)
+            .await
+            .unwrap();
+    let sections = detail
+        .tree
+        .expect("the repository's tree names its sections");
+    assert_eq!(
+        sections,
+        knobas_source::view::TreeSections {
+            dir: "files:".to_owned(),
+            file: "file:".to_owned()
+        }
+    );
+    let live = knobas_app::sources::live::LiveSources::default();
+    let path = "docs/crane-4.png";
+    let shown = host
+        .shown(&live, repo, &format!("{}{path}", sections.file))
+        .await;
+    assert!(
+        shown
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .any(|b| matches!(
+                b,
+                knobas_source::view::Block::File { path: p, .. } if p == path
+            )),
+        "{:?}",
+        shown.view
+    );
+    let pr = knobas_app::commands::entity::get_entity_inner(
+        &host.pool,
+        host.registry.as_ref(),
+        "quay-link:harbour/quay-ops#1",
+    )
+    .await
+    .unwrap();
+    assert_eq!(pr.tree, None, "a kind whose view draws no tree");
 }
