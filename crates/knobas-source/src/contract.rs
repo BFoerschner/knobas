@@ -2124,8 +2124,9 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
         // pipeline's chain of groups (#849), a repository's teams (#966), the
-        // runs a run waits on (#2594). One rule for all seven.
-        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 7] = [
+        // runs a run waits on (#2594), the accounts a record mentions outside
+        // its thread (#2683). One rule for all eight.
+        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 8] = [
             (field::REVIEWERS, &paths.reviewers),
             (field::REVISION, &paths.revision),
             (field::LABELS, &paths.labels),
@@ -2133,6 +2134,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::GROUP_PATH, &paths.group_path),
             (field::TEAMS, &paths.teams),
             (field::WAITS_ON, &paths.waits_on),
+            (field::MENTIONS, &paths.mentions),
         ];
 
         // Clause 2 for one path on one item, and the evidence clause 3 wants
@@ -2875,6 +2877,8 @@ mod tests {
         AttachmentsThatAreNoList,
         /// A thread declared at a string (#2682).
         CommentsThatAreNoList,
+        /// The record's own mentions declared at a string (#2683).
+        MentionsThatAreNoList,
         /// A parent's key declared at a key the parent objects lack (#2684).
         ParentKeyAtAMissingKey,
         /// Declares what a run is doing now at a key its records do not
@@ -3463,6 +3467,13 @@ mod tests {
                             comments: vec![knobas_spi_types::payload::CommentPath {
                                 at: PayloadPath::of(["key"]),
                                 ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::MentionsThatAreNoList => vec![KindPaths {
+                            mentions: vec![knobas_spi_types::payload::ListPath {
+                                at: PayloadPath::of(["key"]),
+                                entry: PayloadPath::default(),
                             }],
                             ..good
                         }],
@@ -4642,6 +4653,15 @@ mod tests {
             Behavior::CommentsThatAreNoList,
             "declares comments of kind \"ticket\" at [\"key\"], which does not lead to an \
              array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_record_mentions_that_are_no_list() {
+        rejects(
+            Behavior::MentionsThatAreNoList,
+            "declares mentions of kind \"ticket\" at [\"key\"], which leads to a string",
         )
         .await;
     }

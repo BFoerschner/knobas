@@ -227,7 +227,8 @@ pub(super) fn needs_of(field: Field, paths: &KindPaths) -> (Shape, Vec<PayloadPa
 /// wherever they are declared (#2682, #2684): a renamed key fails the check
 /// rather than switching a feature off without a word. Each thread
 /// candidate's list, and inside its entries the text, the author, the time
-/// and the mentions list; each parent candidate's key, inside the parent.
+/// and the mentions list; the record's own mentions list (#2683); each
+/// parent candidate's key, inside the parent.
 /// A thread or a parent the record does not have is no evidence.
 fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
     let need =
@@ -271,6 +272,14 @@ fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
                 needs.push(need(field, shape, entries(), candidates));
             }
         }
+    }
+    if !paths.mentions.is_empty() {
+        needs.push(need(
+            "mentions",
+            Shape::List,
+            Within::Record,
+            paths.mentions.iter().map(|l| l.at.clone()).collect(),
+        ));
     }
     for parent in paths.parent.iter().filter(|p| !p.key.is_empty()) {
         needs.push(need(
@@ -719,6 +728,35 @@ mod tests {
         assert_eq!(
             (list.field.as_str(), list.path.as_str()),
             ("comments", "fields.comment.comments")
+        );
+    }
+
+    /// The accounts a record mentions outside its thread (#2683) are held
+    /// as the thread is: a list where declared fills the role, and a
+    /// misnamed one is a miss naming it rather than mentions that stop.
+    #[test]
+    fn a_declared_record_mentions_list_is_held_at_first_sync() {
+        let declaring = |at: &str| {
+            let mut d = threaded("body", "key");
+            d.payload_paths[0].mentions = vec![ListPath {
+                at: PayloadPath::of([at]),
+                entry: PayloadPath::default(),
+            }];
+            d
+        };
+        let mut record = with_thread(json!([]));
+        record["mentions"] = json!(["mara"]);
+        let [v] = verdicts(&declaring("mentions"), std::slice::from_ref(&record))
+            .try_into()
+            .unwrap();
+        assert_eq!(v.miss, None);
+        let [miss] = verdicts(&declaring("mentionz"), &[record])
+            .try_into()
+            .unwrap();
+        let miss = miss.miss.expect("a miss");
+        assert_eq!(
+            (miss.field.as_str(), miss.path.as_str()),
+            ("mentions", "mentionz")
         );
     }
 }
