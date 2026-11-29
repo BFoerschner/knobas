@@ -55,6 +55,7 @@ mod family;
 pub mod limits;
 pub mod manifest;
 mod net;
+pub mod permission;
 mod redact;
 mod source;
 

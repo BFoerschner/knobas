@@ -57,6 +57,10 @@ pub struct Manifest {
     /// The limits the adapter asks for ([`Manifest::limits`]).
     #[serde(default)]
     pub limits: Limits,
+    /// The permissions the adapter asks for (1.8.0, ADR-0065,
+    /// [`crate::permission`]); absent asks for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<crate::permission::Ask>,
 }
 
 /// The component a manifest names: a file beside the manifest, and its hash.
@@ -175,6 +179,7 @@ impl Manifest {
         manifest.interface()?;
         manifest.host_patterns()?;
         manifest.limits()?;
+        manifest.check_permissions()?;
         let file = &manifest.artifact.file;
         // One normal component, and no `:`: on Windows `C:x.wasm` is a
         // drive-relative path, which `Path::join` would follow off the release.
@@ -214,6 +219,36 @@ impl Manifest {
     /// [`Refusal::Limits`] for one that is zero or above the host's maximum.
     pub fn limits(&self) -> Result<crate::limits::Limits, Refusal> {
         crate::limits::Limits::from_manifest(&self.limits).map_err(Refusal::Limits)
+    }
+
+    /// The permission list holds no id twice and no blank sentence, and
+    /// comes from a manifest of 1.8.0 or later, whose component can ask what
+    /// it holds. An unknown id or a missing field never decodes.
+    fn check_permissions(&self) -> Result<(), Refusal> {
+        if !self.permissions.is_empty() {
+            let interface = self.interface()?;
+            if interface.major == 1 && interface.minor < 8 {
+                return Err(Refusal::Manifest(format!(
+                    "permissions are asked for from {PACKAGE}@1.8.0, and the manifest names \
+                     {interface}"
+                )));
+            }
+        }
+        for (at, ask) in self.permissions.iter().enumerate() {
+            if ask.without.trim().is_empty() {
+                return Err(Refusal::Manifest(format!(
+                    "permission {:?} says nothing on what stops working without it",
+                    ask.id.id()
+                )));
+            }
+            if self.permissions[..at].iter().any(|earlier| earlier.id == ask.id) {
+                return Err(Refusal::Manifest(format!(
+                    "permission {:?} is asked for twice",
+                    ask.id.id()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The interface version the manifest names.
@@ -471,5 +506,110 @@ mod password_tests {
             check_no_passwords(&offers),
             Err(Refusal::NoPasswordAdapters)
         ));
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use crate::permission::{Ask, Permission};
+
+    fn asking(interface: &str, permissions: &str) -> Result<Manifest, Refusal> {
+        Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "{interface}",
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}},
+                "permissions": {permissions}}}"#,
+            "a".repeat(64)
+        ))
+    }
+
+    fn refusal(interface: &str, permissions: &str) -> String {
+        asking(interface, permissions).unwrap_err().to_string()
+    }
+
+    /// The manifest lists each permission with its id, whether it is
+    /// required, and the author's sentence; a manifest without the list asks
+    /// for none (#2659).
+    #[test]
+    fn a_manifest_reads_each_permission_it_asks_for() {
+        let manifest = asking(
+            "1.8.0",
+            r#"[{"id": "credential", "required": true, "without": "Nothing signs in."},
+                {"id": "passwords", "required": false, "without": "No secret shows."}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.permissions,
+            [
+                Ask {
+                    id: Permission::Credential,
+                    required: true,
+                    without: "Nothing signs in.".to_owned(),
+                },
+                Ask {
+                    id: Permission::Passwords,
+                    required: false,
+                    without: "No secret shows.".to_owned(),
+                },
+            ]
+        );
+        let none = Manifest::parse(&format!(
+            r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                "interface_version": "1.7.0",
+                "artifact": {{"file": "vault.wasm", "sha256": "{}"}}}}"#,
+            "a".repeat(64)
+        ))
+        .unwrap();
+        assert!(none.permissions.is_empty());
+    }
+
+    /// An id the host does not know, a permission without its sentence, one
+    /// asked twice, and a list from a manifest older than 1.8.0 (whose
+    /// component could not ask what it holds) are refused at install.
+    #[test]
+    fn an_unknown_id_or_a_permission_without_its_sentence_is_refused() {
+        let unknown = refusal(
+            "1.8.0",
+            r#"[{"id": "disk", "required": true, "without": "No files."}]"#,
+        );
+        assert!(unknown.starts_with("the manifest is not well formed: "), "{unknown}");
+        assert!(
+            unknown.contains(
+                "permission \"disk\" is not one this knobas knows (credential, passwords)"
+            ),
+            "{unknown}"
+        );
+        let unsaid = refusal("1.8.0", r#"[{"id": "credential", "required": true}]"#);
+        assert!(unsaid.contains("missing field `without`"), "{unsaid}");
+        let blank = refusal(
+            "1.8.0",
+            r#"[{"id": "credential", "required": true, "without": "  "}]"#,
+        );
+        assert_eq!(
+            blank,
+            "the manifest is not well formed: permission \"credential\" says nothing on what \
+             stops working without it"
+        );
+        let undecided = refusal("1.8.0", r#"[{"id": "credential", "without": "x"}]"#);
+        assert!(undecided.contains("missing field `required`"), "{undecided}");
+        let twice = refusal(
+            "1.8.0",
+            r#"[{"id": "credential", "required": true, "without": "a"},
+                {"id": "credential", "required": false, "without": "b"}]"#,
+        );
+        assert_eq!(
+            twice,
+            "the manifest is not well formed: permission \"credential\" is asked for twice"
+        );
+        let older = refusal(
+            "1.7.0",
+            r#"[{"id": "credential", "required": true, "without": "a"}]"#,
+        );
+        assert_eq!(
+            older,
+            "the manifest is not well formed: permissions are asked for from \
+             knobas:adapter@1.8.0, and the manifest names 1.7.0"
+        );
     }
 }
