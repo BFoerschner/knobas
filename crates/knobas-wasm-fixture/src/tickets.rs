@@ -1,4 +1,4 @@
-//! The fixture's tickets (ADR-0054): two berth tickets of a ticket system,
+//! The fixture's tickets (ADR-0054): three berth tickets of a ticket system,
 //! synced when the config says `"tickets": true`, so every other test's
 //! corpus stays as it was.
 //!
@@ -39,7 +39,7 @@ pub type Ticket = (
 );
 
 /// The fixture's tickets.
-pub const TICKETS: [Ticket; 2] = [
+pub const TICKETS: [Ticket; 3] = [
     (
         "BERTH-1",
         "Fender panels cracked at berth 7",
@@ -56,7 +56,63 @@ pub const TICKETS: [Ticket; 2] = [
         None,
         &[],
     ),
+    (
+        "BERTH-3",
+        "Quay 4 fender programme",
+        "In Progress",
+        "Medium",
+        None,
+        &[],
+    ),
 ];
+
+/// Whether this build declares where a ticket names its parent's key and
+/// keeps its thread (#2682, #2684): the 1.8.0 build. Its tickets then say
+/// both in the fixture's own words, on paths that share no key name with
+/// Jira's record (its summary and status keep the names they had), so only the declaration can explain a read of either: the ticket's own
+/// key at `ref`, its parent at `moored_under.ref`, its thread at `remarks`
+/// (`by.handle`, `by.shown`, `stamped`, `says`), and whom an entry mentions
+/// at `pinged[].handle`. An older build keeps the record it always had.
+const DECLARED: bool = cfg!(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)));
+
+/// The ticket's type: BERTH-3 is the epic BERTH-1 sits under.
+fn sort(key: &str) -> &'static str {
+    if key == "BERTH-3" { "Epic" } else { "Task" }
+}
+
+/// The ticket a ticket sits under, by key.
+fn moored_under(key: &str) -> Option<&'static str> {
+    (key == "BERTH-1").then_some("BERTH-3")
+}
+
+/// A ticket's thread, in the fixture's words. Ana's remark on BERTH-1 hands
+/// the order to the harbourmaster in a spelling that is neither `@name` nor
+/// `[~name]`; who it mentions is the list beside it, not its text.
+fn remarks(key: &str) -> serde_json::Value {
+    if key != "BERTH-1" {
+        return serde_json::json!([]);
+    }
+    serde_json::json!([
+        {
+            "by": { "handle": "pilot-ana", "shown": "Ana Pilot" },
+            "stamped": "2026-11-20T08:00:00Z",
+            "says": "Panels 3 and 4 are split. Over to the harbourmaster for the order.",
+            "pinged": [{ "handle": "harbourmaster" }]
+        },
+        {
+            "by": { "handle": "harbourmaster", "shown": "Ines Harbourmaster" },
+            "stamped": "2026-11-20T09:30:00Z",
+            "says": "Ordered.",
+            "pinged": []
+        }
+    ])
+}
 
 /// The workflow: from each status, where a ticket can go.
 pub fn reach(status: &str) -> &'static [&'static str] {
@@ -180,11 +236,36 @@ pub fn payload_paths() -> KindPaths {
             at: PayloadPath::of(["labels"]),
             entry: PayloadPath::default(),
         }],
-        parent: vec![ParentPath {
-            kind: KIND.into(),
-            at: PayloadPath::of(["parent"]),
-            names: vec![PayloadPath::of(["key"])],
+        parent: vec![if DECLARED {
+            ParentPath {
+                kind: KIND.into(),
+                at: PayloadPath::of(["moored_under"]),
+                names: vec![PayloadPath::of(["ref"])],
+                key: vec![PayloadPath::of(["ref"])],
+            }
+        } else {
+            ParentPath {
+                kind: KIND.into(),
+                at: PayloadPath::of(["parent"]),
+                names: vec![PayloadPath::of(["key"])],
+                key: Vec::new(),
+            }
         }],
+        comments: if DECLARED {
+            vec![knobas_adapter_sdk::spi::CommentPath {
+                at: PayloadPath::of(["remarks"]),
+                author: vec![PayloadPath::of(["by", "handle"])],
+                author_name: vec![PayloadPath::of(["by", "shown"])],
+                created: vec![PayloadPath::of(["stamped"])],
+                body: vec![PayloadPath::of(["says"])],
+                mentions: vec![ListPath {
+                    at: PayloadPath::of(["pinged"]),
+                    entry: PayloadPath::of(["handle"]),
+                }],
+            }]
+        } else {
+            Vec::new()
+        },
         project_key: at("project"),
         attachments: if ATTACHES {
             vec![AttachmentPath {
@@ -234,17 +315,32 @@ pub fn item(source: &str, base_url: &str, ticket: &Ticket) -> SyncItem {
         body_text: format!("quaywright ticket: {summary}"),
         author: Some("harbourmaster".into()),
         updated_at: Utc.with_ymd_and_hms(2026, 11, 21, 9, 0, 0).single(),
-        payload: serde_json::json!({
-            "key": key,
-            "summary": summary,
-            "status": status,
-            "priority": priority,
-            "assignee": assignee,
-            "labels": labels,
-            "type": "Task",
-            "project": "BERTH",
-            "parent": null,
-        }),
+        payload: if DECLARED {
+            serde_json::json!({
+                "ref": key,
+                "summary": summary,
+                "status": status,
+                "priority": priority,
+                "assignee": assignee,
+                "labels": labels,
+                "type": sort(key),
+                "project": "BERTH",
+                "moored_under": moored_under(key).map(|up| serde_json::json!({ "ref": up })),
+                "remarks": remarks(key),
+            })
+        } else {
+            serde_json::json!({
+                "key": key,
+                "summary": summary,
+                "status": status,
+                "priority": priority,
+                "assignee": assignee,
+                "labels": labels,
+                "type": sort(key),
+                "project": "BERTH",
+                "parent": null,
+            })
+        },
         web_url: None,
         deleted: false,
     };

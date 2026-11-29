@@ -941,6 +941,7 @@ fn ticket_declarations() -> Declarations {
                 kind: "ticket".to_owned(),
                 at: PayloadPath::of(["epic"]),
                 names: vec![PayloadPath::of(["key"])],
+                key: Vec::new(),
             }],
             ..KindPaths::default()
         }],

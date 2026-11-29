@@ -48,13 +48,16 @@ For a person before a tag, and for an agent building an adapter end to end: work
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to eight rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to eleven rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
   - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
   - [ ] **code pages**: each of `code_pages` starts with `/` and carries only its page's placeholders;
   - [ ] **credential spelling**: a `credential_spelling` is one the host can attach, for `Pat` or `ApiToken` ([reference/descriptor.md](reference/descriptor.md#credential_spelling));
   - [ ] **undeclared reasons**: each of `undeclared_reasons` names an op knobas knows that `write_ops` leaves out, with a reason that is not blank;
+  - [ ] **mirror listings**: each of `mirror_listings` names declared kinds and no blank section, no kind declares a section twice, and no section holds two kinds ([reference/descriptor.md](reference/descriptor.md#mirror_listings));
+  - [ ] **tree shape**: a `tree_shape` names declared kinds, each path at least one key and none blank, and `open` is not blank ([reference/descriptor.md](reference/descriptor.md#tree_shape));
+  - [ ] **tree sections**: `tree_sections` names at least one declared kind, each once, with `dir` and `file` not blank and not the same ([reference/descriptor.md](reference/descriptor.md#tree_sections));
   - [ ] **editor name**: an `editor_name` path is declared on the `page` kind alone, and none is the empty path;
   - [ ] **search aliases**: each of `search_aliases` is a lowercase letter then lowercase letters, digits and `-`, at most 32 characters, listed once.
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.

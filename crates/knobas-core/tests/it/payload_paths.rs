@@ -20,8 +20,8 @@
 
 use knobas_core::payload::{
     Declarations, KindPaths, ListPath, ParentPath, PayloadPath, ProjectPath, StateChip, StatePath,
-    StateValue, parent_path, resolve_flag, resolve_list, resolve_names_as_parent, resolve_parents,
-    resolve_project_path, resolve_state, resolve_string,
+    StateValue, parent_path, resolve_flag, resolve_list, resolve_names_as_parent,
+    resolve_parent_key, resolve_parents, resolve_project_path, resolve_state, resolve_string,
 };
 use knobas_core::tone::Tone;
 use sqlx::{PgPool, Row};
@@ -484,6 +484,7 @@ fn parent_declarations() -> Declarations {
         kind: "repo".to_owned(),
         at: PayloadPath::of(at.iter().copied()),
         names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+        key: Vec::new(),
     };
     Declarations::empty()
         .with(
@@ -509,6 +510,7 @@ fn parent_declarations() -> Declarations {
                     kind: "page".to_owned(),
                     at: PayloadPath::of(["ancestors"]),
                     names: vec![PayloadPath::of(["title"])],
+                    key: Vec::new(),
                 }],
                 ..KindPaths::default()
             }],
@@ -522,11 +524,13 @@ fn parent_declarations() -> Declarations {
                         kind: "ticket".to_owned(),
                         at: PayloadPath::of(["fields", "epic"]),
                         names: vec![PayloadPath::of(["key"])],
+                        key: Vec::new(),
                     },
                     ParentPath {
                         kind: "ticket".to_owned(),
                         at: PayloadPath::of(["fields", "parent"]),
                         names: vec![PayloadPath::of(["key"])],
+                        key: Vec::new(),
                     },
                 ],
                 ..KindPaths::default()
@@ -636,6 +640,7 @@ async fn a_parent_at_that_leads_to_neither_shape_misses_in_both() {
                 kind: "repo".to_owned(),
                 at: PayloadPath::of(Vec::<String>::new()),
                 names: vec![PayloadPath::of(["name"])],
+                key: Vec::new(),
             }],
             ..KindPaths::default()
         }],
@@ -1451,4 +1456,102 @@ async fn a_project_chain_misses_in_both() {
     )
     .await;
     assert_eq!((sql, rust), (vec![], vec![]), "no declarations, no chain");
+}
+
+// -- the parent's key (#2684) ---------------------------------------------------
+//
+// What context membership and the reach walk join on: `declared_parent_key!`
+// in SQL, `resolve_parent_key` in Rust.
+
+/// One item's parent key, through each implementation.
+async fn parent_keys(
+    pool: &PgPool,
+    declarations: &Declarations,
+    key: &str,
+    payload: serde_json::Value,
+) -> (Option<String>, Option<String>) {
+    const KEY: &str = concat!(
+        "select ",
+        knobas_core::declared_parent_key!("$1"),
+        " as key from sync.live_item i where i.entity_id = $2"
+    );
+    item(pool, "berths", "ticket", key, &payload).await;
+    let sql: Option<String> = sqlx::query_scalar(KEY)
+        .bind(declarations.as_param())
+        .bind(format!("berths:{key}"))
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{key}'s parent key must resolve: {e}"));
+    let empty = KindPaths::default();
+    let declared = declarations.get("berths", "ticket").unwrap_or(&empty);
+    (sql, resolve_parent_key(&payload, &declared.parent))
+}
+
+fn keyed_parents() -> Declarations {
+    let parent = |at: &[&str], key: &str| ParentPath {
+        kind: "ticket".to_owned(),
+        at: PayloadPath::of(at.iter().copied()),
+        names: vec![PayloadPath::of(["title"])],
+        key: vec![PayloadPath::of(["nope"]), PayloadPath::of([key])],
+    };
+    Declarations::empty().with(
+        "berths",
+        vec![KindPaths {
+            kind: "ticket".to_owned(),
+            parent: vec![parent(&["moored_under"], "ref"), parent(&["chain"], "id")],
+            ..KindPaths::default()
+        }],
+    )
+}
+
+#[tokio::test]
+async fn a_parents_key_resolves_the_same_in_sql_and_in_rust() {
+    let pool = scratch().await;
+    let declarations = keyed_parents();
+    for (key, payload, expected) in [
+        (
+            "K1",
+            serde_json::json!({ "moored_under": { "ref": " BERTH-3 " } }),
+            Some("BERTH-3"),
+        ),
+        (
+            "K2",
+            serde_json::json!({ "moored_under": { "title": "no key" }, "chain": [{ "id": "A" }, { "id": "B" }] }),
+            Some("B"),
+        ),
+        (
+            "K3",
+            serde_json::json!({ "moored_under": { "ref": "  " } }),
+            None,
+        ),
+        ("K4", serde_json::json!({ "moored_under": "BERTH-3" }), None),
+        ("K5", serde_json::json!({ "chain": [] }), None),
+        (
+            "K8",
+            serde_json::json!({ "chain": [{ "id": "A" }, 4] }),
+            None,
+        ),
+        (
+            "K9",
+            serde_json::json!({ "moored_under": { "ref": 7 } }),
+            None,
+        ),
+        (
+            "K6",
+            serde_json::json!({ "fields": { "parent": { "key": "PAY-1" } } }),
+            None,
+        ),
+    ] {
+        let (sql, rust) = parent_keys(&pool, &declarations, key, payload).await;
+        assert_eq!(sql.as_deref(), expected, "{key} in SQL");
+        assert_eq!(rust.as_deref(), expected, "{key} in Rust");
+    }
+    let (sql, rust) = parent_keys(
+        &pool,
+        &Declarations::empty(),
+        "K7",
+        serde_json::json!({ "moored_under": { "ref": "BERTH-3" } }),
+    )
+    .await;
+    assert_eq!((sql, rust), (None, None), "no declarations, no key");
 }

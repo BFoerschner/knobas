@@ -125,6 +125,7 @@ pub fn payload_paths() -> KindPaths {
             kind: PAGE_KIND.into(),
             at: PayloadPath::of(["ancestors"]),
             names: vec![PayloadPath::of(["title"])],
+            key: Vec::new(),
         }],
         ..KindPaths::default()
     }

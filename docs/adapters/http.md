@@ -46,7 +46,7 @@ Most adapters need `["{base_url}"]` and nothing else. The reader sees the resolv
 
 ## The credential
 
-The component never sees the secret. The host attaches it to every request whose origin (scheme, host and port) is the source's address, and to no other:
+Without the `credential` permission ([signing-in.md](signing-in.md)), the component never sees the secret. The host attaches it to every request whose origin (scheme, host and port) is the source's address, and to no other:
 
 | `auth_methods` entry the reader picked | What the host sends |
 |---|---|
@@ -54,11 +54,11 @@ The component never sees the secret. The host attaches it to every request whose
 | `UserPassword` | `Authorization: Basic`, from the config's `username` and the secret |
 | `OAuth` | nothing: the source fails to build |
 
-An `Authorization` header the component set on such a request is removed. A `UserPassword` source whose config has no `username` fails to build, so declare `username` in `config_schema` when you offer that method.
+An `Authorization` header the component set on such a request is removed, unless the adapter holds the `credential` permission: then it stays and the host attaches nothing of its own ([signing-in.md](signing-in.md#what-the-host-still-does)). A `UserPassword` source whose config has no `username` fails to build, so declare `username` in `config_schema` when you offer that method.
 
 ### Where the server wants the token
 
-A server that wants a token somewhere other than `Authorization: Bearer` says so in the descriptor's `credential_spelling` (from 1.8.0, [descriptor.md](reference/descriptor.md#credential_spelling)). The host attaches the token that way instead, still only to the source's own origin, and the component still never sees it:
+A server that wants a token somewhere other than `Authorization: Bearer` says so in the descriptor's `credential_spelling` (from 1.8.0, [descriptor.md](reference/descriptor.md#credential_spelling)). The host attaches the token that way instead, still only to the source's own origin, and without the `credential` permission the component still never sees it:
 
 | `credential_spelling` | What the host sends |
 |---|---|
@@ -69,7 +69,7 @@ A server that wants a token somewhere other than `Authorization: Bearer` says so
 | `{"header": "X-Api-Key"}` | `X-Api-Key: <secret>`: a header of the server's own name, in place of one the component set |
 | `{"query": "api_key"}` | `?api_key=<secret>` on the address, form-encoded, in place of a parameter of that name the component set; the component's other parameters stay as it wrote them |
 
-The spelling applies to `Pat` and `ApiToken`. `UserPassword` is always `Basic` with the config's `username`. A component's own `Authorization` is removed whatever the spelling. The redactor covers every spelling: a server that echoes the address it was asked for hands the component `?api_key=[redacted]`, and the host's log lines never print a request's address. Install refuses a spelling that breaks its rules (the *credential spelling* rule), and a component built against 1.7.0 or earlier has its spelling dropped: its token goes as `Bearer`.
+The spelling applies to `Pat` and `ApiToken`. `UserPassword` is always `Basic` with the config's `username`. Without the `credential` permission, a component's own `Authorization` is removed whatever the spelling. The redactor covers every spelling: a server that echoes the address it was asked for hands the component `?api_key=[redacted]`, and the host's log lines never print a request's address. Install refuses a spelling that breaks its rules (the *credential spelling* rule), and a component built against 1.7.0 or earlier has its spelling dropped: its token goes as `Bearer`.
 
 A server with no token to attach, where you sign in with a username and a password and get a pass back, is [signing-in.md](signing-in.md)'s.
 

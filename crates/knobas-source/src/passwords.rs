@@ -423,6 +423,7 @@ pub fn payload_paths() -> Vec<KindPaths> {
             kind: FOLDER_KIND.to_owned(),
             at: PayloadPath::of(["path"]),
             names: vec![PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     vec![

@@ -1,4 +1,4 @@
-//! Refusals, a family of `knobas:adapter@1.8.0` (spec #2638): why a write op is refused: the refused-writes read and its standing, and the reason for an undeclared write.
+//! Refusals, a family of `knobas:adapter@1.8.0` (spec #2638): why a write op is refused: the refused-writes read and its standing.
 //!
 //! The SDK's glue for `wit/refusals.wit`, compiled only against the current
 //! world. A function of this family puts here: the generated `Guest` impl
@@ -21,13 +21,5 @@ impl<A: Adapter> Guest for A {
         Adapter::refused_writes(&A::new(convert::instance(instance)), &asks)
             .map(|answer| to_json(&answer))
             .map_err(error_to_wit)
-    }
-
-    /// `refusals.undeclared-reason` (#2663): the op decoded, the adapter's
-    /// answer. An op that does not decode has no reason.
-    fn undeclared_reason(instance: wit::Instance, op: String) -> Option<String> {
-        // Typed by the trait's parameter: the op is only read, never sent.
-        let op = from_json(&op, "write op").ok()?;
-        Adapter::undeclared_reason(&A::new(convert::instance(instance)), &op)
     }
 }

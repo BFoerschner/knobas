@@ -433,6 +433,7 @@ fn forge_paths() -> Vec<KindPaths> {
             kind: "repository".to_owned(),
             at: PayloadPath::of(at.iter().copied()),
             names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     vec![

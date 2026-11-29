@@ -50,6 +50,7 @@ Do not keep:
 - **What the mirror already holds.** A synced item is knobas' to keep. The kept memory is for what the server answers about itself and the session, not a second copy of its records.
 - **Anything you cannot fetch again.** The store is gone at the next start.
 - **The reader's secret.** The host attaches the credential itself ([http.md](http.md)). A session a sign-in handed you is fine: it lives no longer than knobas runs.
+- **A protected value.** A password, a one-time-code key or an attachment's bytes that `read-secret` or `passwords-write` handled is held by knobas for at most 30 seconds and written to no cache ([ADR-0056](../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)). The kept memory stays writable during those calls, so a password manager can keep its session there, but a protected value never goes into it: keep the session, never what it read.
 
 Names are yours. Prefix them by what they hold (`session:`, `fields:<project>`), so a `remove` of one kind cannot take another.
 

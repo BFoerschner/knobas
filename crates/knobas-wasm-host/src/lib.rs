@@ -50,6 +50,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 pub mod allow;
 mod convert;
+mod declared_paths;
 pub mod docs_contract;
 mod family;
 mod interned;
@@ -91,9 +92,23 @@ pub const INTERFACE_VERSION: Version = Version {
     patch: 0,
 };
 
-/// The minor of 1.x from which the host reads the descriptor's
-/// `web_sign_in` (ADR-0050, ux30).
-const WEB_SIGN_IN_FROM_MINOR: u64 = 7;
+/// The version from which the host reads the descriptor's `web_sign_in`
+/// and `web_links` (ADR-0050, ux30).
+const WEB_SIGN_IN_FROM: Version = Version {
+    major: 1,
+    minor: 7,
+    patch: 0,
+};
+
+/// The version from which spec #2638's families and their keys exist
+/// (ADR-0065): a component built [`Version::before`] it has each family's
+/// descriptor keys dropped, and its manifest may not ask for a permission
+/// or a kept-memory bound. The one place 1.8.0 is spelled for that gate.
+pub(crate) const FAMILIES_FROM: Version = Version {
+    major: 1,
+    minor: 8,
+    patch: 0,
+};
 
 /// The interface the component exports, without its version.
 const SOURCE_EXPORT: &str = "knobas:adapter/source";
@@ -184,6 +199,14 @@ impl Version {
     #[must_use]
     pub fn is_hosted(self) -> bool {
         self.major == INTERFACE_VERSION.major && self.minor <= INTERFACE_VERSION.minor
+    }
+
+    /// Whether this version is older than `than`, by major then minor; the
+    /// patch does not count. A minor only adds, so a component built
+    /// before the version that added a key could not have declared it.
+    #[must_use]
+    pub fn before(self, than: Self) -> bool {
+        (self.major, self.minor) < (than.major, than.minor)
     }
 }
 
@@ -375,48 +398,15 @@ impl WasmAdapter {
         {
             return Err(LoadError::Descriptor(format!("web_sign_in: {error}")));
         }
-        // Its mirror listings (#2677), the battery's static half of clause 21.
+        // The mirror listings, the tree shape and the tree sections (#2675,
+        // #2676, #2677) are `manifest::Rule`s: install refuses them, and an
+        // installed adapter that breaks one loads and Settings names it
+        // (#2658).
+        if let Some(links) = &template.web_links
+            && let Err(error) =
+                knobas_source::web_links::check(links, &manifest::kind_ids(&template))
         {
-            let kinds: Vec<&str> = template
-                .entity_kinds
-                .iter()
-                .map(|k| k.id.as_str())
-                .collect();
-            if let Err(error) = knobas_source::mirror::check(&template.mirror_listings, &kinds) {
-                return Err(LoadError::Descriptor(format!("mirror_listings: {error}")));
-            }
-        }
-        if let Some(links) = &template.web_links {
-            let kinds: Vec<&str> = template
-                .entity_kinds
-                .iter()
-                .map(|k| k.id.as_str())
-                .collect();
-            if let Err(error) = knobas_source::web_links::check(links, &kinds) {
-                return Err(LoadError::Descriptor(format!("web_links: {error}")));
-            }
-        }
-        // Its tree sections (#2676), the battery's static half of clause 23.
-        if let Some(sections) = &template.tree_sections {
-            let kinds: Vec<&str> = template
-                .entity_kinds
-                .iter()
-                .map(|k| k.id.as_str())
-                .collect();
-            if let Err(error) = knobas_source::view::check_tree_sections(sections, &kinds) {
-                return Err(LoadError::Descriptor(format!("tree_sections: {error}")));
-            }
-        }
-        // Its tree shape (#2675), the battery's static half of clause 22.
-        if let Some(shape) = &template.tree_shape {
-            let kinds: Vec<&str> = template
-                .entity_kinds
-                .iter()
-                .map(|k| k.id.as_str())
-                .collect();
-            if let Err(error) = knobas_source::tree::check(shape, &kinds) {
-                return Err(LoadError::Descriptor(format!("tree_shape: {error}")));
-            }
+            return Err(LoadError::Descriptor(format!("web_links: {error}")));
         }
         let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
         inner.template = template;
@@ -483,7 +473,7 @@ impl WasmAdapter {
     /// Whether the component exports `follow-up` (1.8.0, #2666).
     #[must_use]
     pub fn follows_up(&self) -> bool {
-        self.inner.families.follow_up.follow_up.is_some()
+        self.inner.families.follow_up.exported()
     }
 
     /// This adapter with stores of its own for its sources' kept memory,
@@ -1017,7 +1007,7 @@ fn new_store(
 /// `web_sign_in` and `web_links` read: 1.7.0 and every later minor, and any
 /// later major.
 fn reads_web_sign_in(version: &Version) -> bool {
-    version.major > 1 || version.minor >= WEB_SIGN_IN_FROM_MINOR
+    !version.before(WEB_SIGN_IN_FROM)
 }
 
 /// Where `just wasm-fixture` writes the fixture component, or
@@ -1248,6 +1238,24 @@ pub fn load_fixture() -> WasmAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A version is before another by its major, then its minor; the patch
+    /// does not count, and a later major is before no 1.x.
+    #[test]
+    fn a_version_is_before_another_by_major_then_minor() {
+        let v = |major, minor, patch| Version {
+            major,
+            minor,
+            patch,
+        };
+        assert!(v(1, 7, 9).before(FAMILIES_FROM));
+        assert!(v(1, 0, 0).before(FAMILIES_FROM));
+        assert!(!v(1, 8, 0).before(FAMILIES_FROM));
+        assert!(!v(1, 8, 3).before(v(1, 8, 5)));
+        assert!(!v(1, 9, 0).before(FAMILIES_FROM));
+        assert!(!v(2, 0, 0).before(FAMILIES_FROM));
+        assert!(v(1, 9, 0).before(v(2, 0, 0)));
+    }
 
     /// The web sign-in pages are read from 1.7.0 on, and from any later
     /// major whatever its minor.

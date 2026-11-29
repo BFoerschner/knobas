@@ -26,7 +26,7 @@ use crate::family::memory::Kept;
 use crate::{HostState, LoadError, Version, WasmAdapter, convert, limits, net, new_store, wit};
 
 /// The interface the component exports `follow-up` in.
-const EXPORT: &str = "knobas:adapter/follow-up";
+const FOLLOW_UP_EXPORT: &str = "knobas:adapter/follow-up";
 
 /// How deep follow-ups go: a source's call is depth 0, and a note left at
 /// depth `d` is a follow-up at `d + 1`, made only up to this.
@@ -43,15 +43,20 @@ pub const MAX_NOTE_BYTES: usize = 64 << 10;
 #[derive(Debug, Default)]
 pub(crate) struct Exports {
     /// `follow-up.follow-up`.
-    pub(crate) follow_up: Option<ComponentExportIndex>,
+    follow_up: Option<ComponentExportIndex>,
 }
 
 impl Exports {
     /// Find the family's exports in `component` (`crate::optional_export`).
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
-            follow_up: crate::optional_export(component, EXPORT, "follow-up")?,
+            follow_up: crate::optional_export(component, FOLLOW_UP_EXPORT, "follow-up")?,
         })
+    }
+
+    /// Whether the component exports `follow-up`.
+    pub(crate) fn exported(&self) -> bool {
+        self.follow_up.is_some()
     }
 }
 
@@ -113,7 +118,7 @@ pub(crate) struct Notes {
     /// The follow-ups the call's whole tree may still make.
     budget: Arc<AtomicU32>,
     left: Vec<String>,
-    dropped: BTreeMap<&'static str, u32>,
+    dropped: BTreeMap<String, u32>,
     /// The call reads or writes a protected value (#2668): it leaves no follow-up, whose
     /// log lines would not be dropped and whose note could carry the value.
     secret: bool,
@@ -140,19 +145,24 @@ impl Notes {
     fn leave(&mut self, note: String) -> bool {
         let refusal = match &self.origin {
             _ if self.secret => {
-                Some("a call that reads or writes a protected value leaves no follow-up")
+                Some("a call that reads or writes a protected value leaves no follow-up".to_owned())
             }
-            None => Some("the call runs for no source"),
+            None => Some("the call runs for no source".to_owned()),
             Some(origin) if !origin.adapter.follows_up() => {
-                Some("the component exports no follow-up")
+                Some("the component exports no follow-up".to_owned())
             }
-            Some(_) if note.len() > MAX_NOTE_BYTES => Some("the note is longer than 64 KiB"),
-            Some(_) if self.depth >= MAX_DEPTH => Some("follow-ups go at most three deep"),
+            Some(_) if note.len() > MAX_NOTE_BYTES => Some(format!(
+                "the note is longer than {} KiB",
+                MAX_NOTE_BYTES >> 10
+            )),
+            Some(_) if self.depth >= MAX_DEPTH => {
+                Some(format!("follow-ups go at most {MAX_DEPTH} deep"))
+            }
             Some(_) => self
                 .budget
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
                 .is_err()
-                .then_some("one call leads to at most 16 follow-ups"),
+                .then(|| format!("one call leads to at most {MAX_COUNT} follow-ups")),
         };
         match refusal {
             None => {
