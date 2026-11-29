@@ -53,7 +53,9 @@
 //! own new tombstones alike, and a run past [`HOLD_AT_LEAST`] and more than
 //! half of a kind's live items is rolled back as [`SyncError::Held`]. The
 //! reader accepts it once (`config::accept_tombstones`) and the next run
-//! goes through.
+//! goes through. A refresh under a parent (ADR-0047) is counted the same
+//! way, since its walk may hand any number of tombstones; it honours an
+//! accept but leaves it for the run to spend.
 
 pub mod alerts;
 pub mod analyze;
@@ -959,7 +961,7 @@ async fn run_locked(
 
 /// Whether the reader accepted the source's held run (#2702). A source with
 /// no configuration row ([`run_once`] on an unconfigured source) has none.
-async fn hold_accepted(
+pub(crate) async fn hold_accepted(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
 ) -> Result<bool, SyncError> {
@@ -976,7 +978,7 @@ async fn hold_accepted(
 /// How many of each kind's items are live, before the adapter runs: the
 /// share the tombstone hold measures against (#2702). A kind with none is
 /// absent, so a first sync and an empty kind have nothing to retire.
-async fn live_per_kind(
+pub(crate) async fn live_per_kind(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
 ) -> Result<HashMap<String, u64>, SyncError> {
@@ -1007,7 +1009,7 @@ async fn live_per_kind(
 /// dead does not count. A tombstone handed for an item the mirror never held
 /// counts too; it is measured against the kind's live items, which it was
 /// not among, so it can only make the hold more careful.
-async fn would_hold(
+pub(crate) async fn would_hold(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
     live_before: &HashMap<String, u64>,
@@ -1056,7 +1058,11 @@ fn past_threshold(tombstones: u64, live: u64) -> bool {
 /// in flight, and the trigger that press made joined this run rather than
 /// starting another: overwriting it would answer the press with the same
 /// hold again.
-async fn keep_hold(pool: &PgPool, source_id: &str, hold: &TombstoneHold) {
+pub(crate) async fn keep_hold<'c>(
+    db: impl sqlx::PgExecutor<'c>,
+    source_id: &str,
+    hold: &TombstoneHold,
+) {
     let value = serde_json::to_value(hold).expect("a TombstoneHold serializes");
     if let Err(error) = sqlx::query(
         "update knobas.source_config
@@ -1066,7 +1072,7 @@ async fn keep_hold(pool: &PgPool, source_id: &str, hold: &TombstoneHold) {
     )
     .bind(source_id)
     .bind(value)
-    .execute(pool)
+    .execute(db)
     .await
     {
         tracing::warn!(source_id, %error, "the held run's hold could not be kept");

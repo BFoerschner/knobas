@@ -17,7 +17,7 @@ use knobas_secrets::{MemoryStore, Secret, SecretStore};
 use knobas_source::instance::SourceInstance;
 use knobas_source::{
     AuthMethod, ConnectionInfo, Cursor, KindInfo, Sink, Source, SourceDescriptor, SourceError,
-    SyncItem, WriteOp,
+    SyncItem, UnderAnswer, WriteOp,
 };
 use knobas_sync::SyncError;
 use knobas_sync::config::{self, AuthKind, InsertConfig};
@@ -38,6 +38,8 @@ struct Next {
     /// Presses *Accept removal* on this pool while the run is in flight,
     /// after the run read whether a hold was accepted.
     accept_mid_run: Option<PgPool>,
+    /// The pages a refresh under a parent (ADR-0047) hands as deleted.
+    walk_gone: Vec<String>,
 }
 
 /// A wiki of one exhaustive kind, `page`, handing what [`Next`] says.
@@ -142,6 +144,22 @@ impl Source for Wiki {
             .and_then(|n| n.parse().ok())
             .unwrap_or(0);
         Ok(format!("run-{}", run + 1))
+    }
+
+    async fn refresh_under(
+        &self,
+        _entity: &str,
+        _cursor: Option<&str>,
+    ) -> Result<UnderAnswer, SourceError> {
+        let next = self.next.lock().unwrap().clone();
+        Ok(UnderAnswer::Walked {
+            items: next
+                .walk_gone
+                .iter()
+                .map(|key| page(&self.id, key, true))
+                .collect(),
+            cursor: Some("walked".to_owned()),
+        })
     }
 
     async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
@@ -262,6 +280,17 @@ impl Fixture {
             .await
             .unwrap();
         knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, &self.wiki()).await
+    }
+
+    /// A refresh of page `key`, which the wiki answers with a walk under it.
+    async fn refresh(&self, key: &str) -> Result<knobas_sync::refresh::RefreshOutcome, SyncError> {
+        let mut conn = knobas_db::test_util::test_connector()
+            .await
+            .connect()
+            .await
+            .unwrap();
+        let entity = knobas_core::entity::EntityRef::new(&self.id, key).to_string();
+        knobas_sync::refresh::refresh_item(&mut conn, &self.wiki(), &entity).await
     }
 
     /// One scheduled run: logged, judged and settled as the scheduler does.
@@ -560,4 +589,61 @@ async fn a_held_run_shows_on_the_source_s_health_line_until_a_run_commits() {
     assert_eq!(health.state, AuthState::Ok);
     assert!(health.hold.is_none(), "{health:?}");
     assert_eq!(wiki.live().await, 4);
+}
+
+/// A refresh under a parent (ADR-0047) writes what the walk hands, its
+/// tombstones included, so it is held as a run is (the final review of
+/// #2638, finding 1): a component's walk that hands 11 of 20 pages as
+/// deleted is rolled back, the cursor stays where it stood, and the hold
+/// rides on the source's health for the reader to accept.
+#[tokio::test]
+async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
+    let wiki = Fixture::seeded(20).await;
+    let before = wiki.cursor().await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    match wiki.refresh("P-1").await {
+        Err(SyncError::Held(hold)) => {
+            assert_eq!(
+                (hold.kind.as_str(), hold.tombstones, hold.live),
+                ("page", 11, 20)
+            );
+        }
+        other => panic!("the refresh was not held: {other:?}"),
+    }
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.cursor().await, before, "the cursor did not move");
+    let hold = wiki.health().await.hold.expect("the hold rides on the health");
+    assert_eq!((hold.tombstones, hold.accepted), (11, false));
+
+    // Accepted, the same walk commits; the accept is the next run's to spend.
+    config::accept_tombstones(&wiki.pool, &wiki.id)
+        .await
+        .unwrap()
+        .expect("a hold to accept");
+    assert_eq!(
+        wiki.refresh("P-1").await.expect("the accepted walk commits"),
+        knobas_sync::refresh::RefreshOutcome::Refreshed
+    );
+    assert_eq!(wiki.live().await, 9);
+    assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
+}
+
+/// A walk's tombstones under the threshold commit: half of a kind is not
+/// more than half.
+#[tokio::test]
+async fn a_refresh_under_a_parent_under_the_threshold_commits() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..11].to_vec(),
+        ..Next::default()
+    });
+    assert_eq!(
+        wiki.refresh("P-1").await.expect("half commits"),
+        knobas_sync::refresh::RefreshOutcome::Refreshed
+    );
+    assert_eq!(wiki.live().await, 10);
+    assert_eq!(wiki.cursor().await.as_deref(), Some("walked"));
 }
