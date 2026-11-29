@@ -69,8 +69,12 @@ The per-system implementation that speaks a source's API and emits its items.
 _Avoid_: plugin, client
 
 **External adapter**:
-An [adapter](#adapter) installed from a repository that follows the [adapter standard](#adapter-standard), pinned to one release and updated only when the reader asks. Its opposite is a **built-in adapter**, compiled into knobas. Both are held to the same [role](#role) requirements.
+An [adapter](#adapter) installed from a repository that follows the [adapter standard](#adapter-standard), pinned to one release and updated only when the reader asks. Its opposite is a **built-in adapter**, compiled into knobas. Both are held to the same [role](#role) requirements, and an external adapter can do whatever a built-in can, given the [permissions](#permission) it needs.
 _Avoid_: plugin, extension, add-on
+
+**Permission**:
+A power beyond the sandbox's default that an [external adapter](#external-adapter)'s manifest asks for and the reader grants, such as seeing the source's credential or filling the passwords [role](#role). Each is required, so declining it means not installing the adapter, or optional, so the adapter works without it and offers less. The reader's choice covers every source of that adapter.
+_Avoid_: grant (what a credential may write), capability, entitlement
 
 **Adapter standard**:
 What a repository must contain and implement for knobas to install an [external adapter](#external-adapter) from it.

@@ -1,15 +1,15 @@
-# The `knobas:adapter` interface, 1.5.0
+# The `knobas:adapter` interface, 1.7.0
 
-An external adapter is one WebAssembly component that knobas runs under wasmtime as one more source. Elsewhere this is called a WASM plugin; knobas does not use that word. The component is built against the WIT package `knobas:adapter`, and this page is the reference for its version 1.5.0: every interface, every function, which Rust type each JSON string is, when the host calls it and what the host does with the answer.
+An external adapter is one WebAssembly component that knobas runs under wasmtime as one more source. Elsewhere this is called a WASM plugin; knobas does not use that word. The component is built against the WIT package `knobas:adapter`, and this page is the reference for its version 1.7.0: every interface, every function, which Rust type each JSON string is, when the host calls it and what the host does with the answer.
 
 What an adapter says about itself is on its own page, [descriptor.md](descriptor.md). How to start is in [quickstart.md](../quickstart.md).
 
-Source: `crates/knobas-wasm-host/wit/adapter.wit`, the one copy of the current WIT. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/adapter.wit` and `crates/knobas-adapter-sdk/wit-1.3.0/adapter.wit`. Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
+Source: `crates/knobas-wasm-host/wit/adapter.wit`, the one copy of the current WIT. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/`, `wit-1.3.0/`, `wit-1.5.0/` and `wit-1.6.0/`, each holding its `adapter.wit`. Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
 
 ## Package and worlds
 
 ```wit
-package knobas:adapter@1.5.0;
+package knobas:adapter@1.7.0;
 
 world hosted {
     import sink;
@@ -24,12 +24,13 @@ world adapter {
     export query;
     export refresh;
     export docs;
+    export tickets;
 }
 ```
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh` and `docs` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log` and `download-sink` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs` and `tickets` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log` and `download-sink` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -42,7 +43,7 @@ knobas' adapter SPI is the `Source` trait in `crates/knobas-source/src/lib.rs`. 
 - WIT records and variants, for the types the host branches on: the instance, a sync item, the connection info, a write receipt, a run-chain step, the error and the refresh answer.
 - `type json = string`, for every other SPI type. The string is exactly what `serde_json` writes for the named Rust type in `knobas-source`, and the host decodes it with that type's own `Deserialize`. Each `json` parameter or result below names its type.
 
-A `json` answer that does not decode fails the call with `SourceError::Protocol` and the message `the adapter's <what> does not decode: <serde error>`, where `<what>` is `descriptor`, `view`, `pipeline settings`, `run log`, `run tests`, `test history`, `run artifacts`, `artifact preview` or `query translation`. A docs projection that does not decode is logged and drawn as the source's failure instead.
+A `json` answer that does not decode fails the call with `SourceError::Protocol` and the message `the adapter's <what> does not decode: <serde error>`, where `<what>` is `descriptor`, `view`, `pipeline settings`, `run log`, `run tests`, `test history`, `run artifacts`, `artifact preview` or `query translation`. A `tickets` answer fails the same way, with the adapter kind in front: `<kind> adapter: the adapter's ticket fields does not decode: <serde error>`, or `field options`. A docs projection that does not decode is logged and drawn as the source's failure instead.
 
 | Where | Direction | Rust type of the JSON |
 |---|---|---|
@@ -63,6 +64,8 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `docs.project` parameter `payload` | to | a record's payload as this adapter emitted it |
 | `docs.project` result | from | `knobas_source::docs::DocContent` |
 | `docs.edit-section` parameter `payload` | to | a record's payload as this adapter emitted it |
+| `tickets.ticket-fields` result | from | `knobas_source::ticket::TicketFields` |
+| `tickets.field-options` result | from | `knobas_source::ticket::FieldOptions` |
 
 Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/source.rs`.
 
@@ -261,6 +264,15 @@ The host calls it at load, twice, with no network: first with an instance whose 
 
 When the component exports no `refresh`, the host removes `Refresh` from the descriptor's capabilities whatever the JSON says. A descriptor that does not decode refuses the load with `the component's descriptor is refused: ...`.
 
+Since 1.7.0 the host reads two optional keys of the descriptor that it dropped before:
+
+- `web_sign_in`, where the source's own website shows its sign-in form, so a web sign-in saved in Settings is typed into it by itself, and `uses_credential` fills that form with the source's own username and password;
+- `web_links`, where the website shows one item of a kind, and its front page.
+
+Their shapes and rules are under [`web_sign_in`](descriptor.md#web_sign_in) and [`web_links`](descriptor.md#web_links) in descriptor.md. The host checks the template's keys at load and refuses one that breaks a rule with `the component's descriptor is refused: web_sign_in: <why>` or `... web_links: <why>`. From a component built against 1.6.0 or earlier the host drops both keys from every descriptor it reads, whatever the JSON says, before any check: such a source's site offers *Fill sign-in* alone and opens at its base URL.
+
+At load the host also holds the `edit_ticket` write to the `tickets` export: a template that declares the write from a component without the export is refused with `the component cannot be linked: it declares the "edit_ticket" write and exports no knobas:adapter/tickets, which a ticket's fields are read through`. See [`tickets`](#interface-tickets-exported-optional-since-160).
+
 ### `test-connection: func() -> result<connection-info, source-error>`
 
 Reach the source with the configured credential and say what answered. Called when a source is added, when its secret is re-entered, and by the credential-health poll. Classify failures as `sync` does.
@@ -434,22 +446,78 @@ A new page's body in the source's markup from the editor's plain text: `## ` sta
 
 Source: `project`, `settle`, `edit_section`, `body_from_text` and `WasmSource::indexed` in `crates/knobas-wasm-host/src/source.rs`; `check_docs` in `crates/knobas-wasm-host/src/manifest.rs`; `crates/knobas-source/src/docs.rs`; `Adapter::project` and its neighbours in `crates/knobas-adapter-sdk/src/lib.rs`; [ADR-0040](../../adr/0040-a-docs-source-projects-at-read-time-through-a-shared-reader.md).
 
+## Interface `tickets`, exported, optional, since 1.6.0
+
+```wit
+ticket-fields: func(instance: instance, entity: string) -> result<option<json>, source-error>;
+field-options: func(instance: instance, entity: string, field: string, typed: string) -> result<option<json>, source-error>;
+```
+
+`Source::ticket_fields` and `Source::field_options`: what a person may change on one ticket besides its status, and the choices of one field. Both are free functions that take the instance, like `downloads`, and run under the adapter's deadline and memory cap with the HTTP its manifest grants, since they read the source. The change itself is one write, `edit_ticket`, which `adapter.write` performs like every op; its fields are in [descriptor.md](descriptor.md#write_ops). The status is not one of the fields: it moves through `transition`.
+
+The export and the write are two signals for one fact ([ADR-0054](../../adr/0054-a-ticket-is-edited-by-one-write-and-its-source-says-what-it-lets-a-person-change.md)):
+
+- A component that declares `edit_ticket` must export `tickets`, or the load is refused, as [`descriptor`](#descriptor-func---json) says. The `ticket-system` claim must then read `ticket_fields`, and a claim that reads it without the write is refused too ([descriptor.md](descriptor.md#why-a-claim-is-refused)).
+- A component that exports `tickets` without declaring the write loads, and the host never calls it. The Rust SDK's `export!` exports the interface for every component built against 1.6.0 or later, a wiki's included, and the SDK's default `ticket_fields` and `field_options` answer `None`.
+- A component built against 1.5.0 or earlier exports no `tickets`: its source answers `None` to both reads and offers no edits. It cannot declare `edit_ticket` either, by the first rule.
+
+The host does not check these two functions' types at load, as it does for `downloads`, `refresh` and `docs`. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+
+### `ticket-fields`
+
+The fields of the ticket `entity` a person may change, in the order the source shows them, each with the value the source holds now, as a `ticket::TicketFields`. `none` is an entity this adapter offers no edits on. knobas reads it when a ticket's page opens and when a surface is about to offer an edit, and never stores it.
+
+```json
+{"fields": [
+  {"id": "title", "label": "Summary", "kind": {"type": "text"}, "value": "Buoy 3 is unlit", "required": true},
+  {"id": "assignee", "label": "Assignee", "kind": {"type": "search", "scope": "people", "person": true}, "value": "hal", "shown": "Hal Master"},
+  {"id": "priority", "label": "Priority", "kind": {"type": "choice", "options": [{"value": "2", "label": "High"}, {"value": "3", "label": "Medium"}]}, "value": "3", "shown": "Medium"},
+  {"id": "labels", "label": "Labels", "kind": {"type": "labels", "scope": null, "create": true}, "value": ["harbour"]},
+  {"id": "due", "label": "Due date", "kind": {"type": "date"}, "value": null, "readonly": "Not on this ticket's edit screen."}
+]}
+```
+
+`kind` is tagged on `type`: `text`, `choice` with all its `options`, `search` with a `scope` read through `field-options` and `person` for accounts, `labels` with an optional `scope` and `create`, `date` as `YYYY-MM-DD`, `number` and `flag`. `title`, `assignee`, `priority` and `labels` are knobas' own ids, the four `edit_ticket` names: `title` is `text`, `assignee` is `search` with `person` or `choice`, `priority` is `choice` or `search`, `labels` is `labels`. Any other id is the adapter's own, and its value comes back to the adapter untouched in `edit_ticket`'s `fields`. `value` is `null` or the form its kind takes. `readonly` says in words a person can act on why the field cannot be changed now. The host drops each field that breaks these rules, logs why, and draws the rest. The battery, clause 15, holds every answer to them.
+
+### `field-options`
+
+The choices of `field` on `entity` that match `typed`, the first of them when `typed` is empty, as a `ticket::FieldOptions`. `none` is a field with no list. Asked for a `search` field, and for a `labels` field with a `scope`, as the person types.
+
+```json
+{"options": [{"value": "hal", "label": "Hal Master", "hint": "hal"}], "complete": false}
+```
+
+`complete: false` says the source has more than it sent, and a longer `typed` asks again.
+
+Source: `check_tickets`, `optional_export` and `WasmAdapter::edits_tickets` in `crates/knobas-wasm-host/src/lib.rs`; `optional_read`, `ticket_fields` and `field_options` in `crates/knobas-wasm-host/src/source.rs`; `crates/knobas-source/src/ticket.rs`; `ticket_fields` in `crates/knobas-app/src/sources/crud.rs`; `Adapter::ticket_fields` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/tickets.rs`; ADR-0054.
+
 ## What the interface does not carry
 
-The WIT transcribes most of the `Source` trait, not all of it. These trait methods have no WIT function, so every external adapter gets the trait's default:
+The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. The parity guard, `crates/knobas-wasm-host/tests/it/parity.rs`, lists every trait method as carried, open or excepted, and fails when a new method stands in none of the lists. The open list is the known gaps, tracked by [#2445](https://github.com/BFoerschner/knobas/issues/2445); it only shrinks, and nothing is excepted. Each open method has no WIT function, so every external adapter gets the trait's default:
 
 | Trait method | What an external adapter therefore answers |
 |---|---|
+| `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
 | `undeclared_reason` | `None`: an undeclared write is refused with the generic wording |
-| `refused_writes`, `refusal_standing` | nothing refused; asked every time |
-| `view_standing`, `bytes_standing` | `Live`: no view is kept in memory |
-| `file_bytes` | `None`: reads no file bytes |
+| `refused_writes`, `refusal_standing` | nothing refused, and `Live`: asked every time |
+| `read_secret`, `passwords_write` | `NotOffered`, and a refusal as undeclared: see the passwords role below |
+| `view_standing` | `Live`: no view is kept in memory |
+| `mirror_view`, `mirror_listing_kind`, `mirror_listing` | `None`: a page opened for the first time draws nothing from the mirror before the source's read lands |
+| `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
+| `tree_shape`, `read_tree`, `tree_ask`, `tree_view` | `None`: no tree is stored, and no section is drawn from one |
+| `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
+| `tip_branch`, `view_at_tip` | `None`: no view is drawn at the branch head the mirror holds |
+| `file_bytes`, `bytes_standing` | `None`, `Live`: reads no file bytes |
 | `artifact_bytes` | `None`: reads no artifact bytes |
 | `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 
-The `Sink` trait's `walked_whole` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, and cannot report a part of the source it left out.
+The `Sink` trait's `walked_whole`, `otp_key` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, cannot hand over a code key, and cannot report a part of the source it left out.
 
-Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`, and the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else.
+**The passwords role.** Install refuses a component whose descriptor claims the `passwords` role or carries `passwords`, with `This knobas hosts no external password adapters.` The role's required read, `read_secret`, has no export, so the host could not call it ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)).
+
+**Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are the reader's rate on a guest's requests, a credential outside `Authorization: Bearer` or `Basic`, memory between calls, work that outlives a call, several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
+
+Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` impl in `crates/knobas-wasm-host/src/source.rs`, which forwards nothing else; `SOURCE` and `SINK` in `crates/knobas-wasm-host/tests/it/parity.rs`; `check_no_passwords` in `crates/knobas-wasm-host/src/manifest.rs`.
 
 ## Version history
 
@@ -461,18 +529,20 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`, and the `Sourc
 | 1.3.0 | `sink.walked` | #1380 |
 | 1.4.0 | the `refresh` export | #2101 |
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
+| 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
+| 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
 
-A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use or an export the host looks up as optional, which is how an older component keeps linking.
+A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
-The Rust SDK's crate version is the interface version it binds; a test holds the two together. Its `v1_0` and `v1_3` features build against the frozen 1.0.0 and 1.3.0 worlds, for the host's own tests of older components. An adapter has no use for them.
+The Rust SDK's crate version is the interface version it binds; a test holds the two together. Its `v1_0`, `v1_3`, `v1_5` and `v1_6` features build against the frozen 1.0.0, 1.3.0, 1.5.0 and 1.6.0 worlds, for the host's own tests of older components. An adapter has no use for them.
 
 Source: `crates/knobas-wasm-host/wit/adapter.wit`, `crates/knobas-adapter-sdk/Cargo.toml`, `crates/knobas-adapter-sdk/src/lib.rs`.
 
 ## Hosting rule
 
-A knobas release hosts one major version of `knobas:adapter`. This one hosts 1.x up to 1.5.0. A component built against the same major and a minor no newer than the host's is hosted; the patch does not count. Every other is refused at load with `the component is built against knobas:adapter@<found>, and this knobas hosts knobas:adapter@1.x up to 1.5.0`.
+A knobas release hosts one major version of `knobas:adapter`. This one hosts 1.x up to 1.7.0. A component built against the same major and a minor no newer than the host's is hosted; the patch does not count. Every other is refused at load with `the component is built against knobas:adapter@<found>, and this knobas hosts knobas:adapter@1.x up to 1.7.0`.
 
-The host finds an optional export by asking for `knobas:adapter/<interface>@1.5.0`, and wasmtime's semver-compatible lookup finds the interface a component built against any 1.x exports. An interface of another major or another name is not found. When the component does export an optional interface, the host checks at load that each function has the type 1.5.0 gives it, and refuses the load otherwise, for example `its refresh does not have the type knobas hosts: ...`.
+The host finds an optional export by asking for `knobas:adapter/<interface>@1.7.0`, and wasmtime's semver-compatible lookup finds the interface a component built against any 1.x exports. An interface of another major or another name is not found. When the component does export an optional interface, the host checks at load that each function of `downloads`, `refresh` and `docs` has the type 1.7.0 gives it, and refuses the load otherwise, for example `its refresh does not have the type knobas hosts: ...`. `query` and `tickets` are checked when they are called.
 
 The release manifest names the interface version too. Install refuses a manifest whose `interface_version` this knobas cannot host, and an artifact built against any other version than the one the manifest names, patch included. See [release.md](../release.md).
 
@@ -484,11 +554,11 @@ Only the Rust SDK, `crates/knobas-adapter-sdk`, is maintained. Nothing else in t
 
 The host does not care how a component was made. To build one without the SDK:
 
-1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.5.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
+1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.7.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
 2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`.
-3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline` and `view::Block` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
+3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query` and `refresh` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields` and `field-options` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.
