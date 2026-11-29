@@ -12,7 +12,7 @@
 //! offered.
 
 use knobas_adapter_sdk::spi::UnderAnswer;
-use knobas_adapter_sdk::{SourceError, SyncItem, WriteOp, memory};
+use knobas_adapter_sdk::{SourceError, SyncItem, memory};
 
 use crate::Fixture;
 
@@ -24,18 +24,15 @@ pub(crate) fn walked(fixture: &Fixture, item: &SyncItem) -> bool {
     fixture.walks && item.kind == knobas_adapter_sdk::spi::docs::PAGE_KIND
 }
 
-/// Keep what `op`, a page edit that landed, moved.
-pub(crate) fn landed(fixture: &Fixture, op: &WriteOp) {
+/// Keep what a page edit that landed moved: `entity`'s page, written over
+/// `base_version` with `body`. The fixture's `write` hands it the edit's
+/// parts, so this module names no write op (the sync's write choke-point
+/// guard).
+pub(crate) fn landed(fixture: &Fixture, entity: &str, base_version: i64, body: &str) {
     if !fixture.walks {
         return;
     }
-    if let WriteOp::UpdatePage {
-        entity,
-        base_version,
-        body,
-    } = op
-        && let Some(key) = fixture.key(entity)
-    {
+    if let Some(key) = fixture.key(entity) {
         let note = serde_json::json!({ "version": base_version + 1, "body": body });
         // A store that refuses it leaves the walk with nothing to bring:
         // the next run does.

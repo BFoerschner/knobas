@@ -1503,7 +1503,14 @@ impl Adapter for Fixture {
                     feature = "v1_6",
                     feature = "v1_7"
                 )))]
-                family::code_reads::walks::landed(self, &op);
+                if let WriteOp::UpdatePage {
+                    entity,
+                    base_version,
+                    body,
+                } = &op
+                {
+                    family::code_reads::walks::landed(self, entity, *base_version, body);
+                }
                 Ok(receipt)
             }
             // Declared only with an account (#2663).
