@@ -173,7 +173,7 @@ async fn a_follow_up_s_notes_are_held_to_a_cap_on_depth_and_count() {
         lines(DEEP)
             .iter()
             .any(|line| line
-                .contains("1 note(s) the host dropped: follow-ups go at most three deep")),
+                .contains("1 note(s) the host dropped: follow-ups go at most 3 deep")),
         "{:?}",
         lines(DEEP)
     );

@@ -186,46 +186,13 @@ async fn secret_call<T: serde::de::DeserializeOwned>(
         })
         .await;
     argument.zeroize();
-    let mut text = answer?
-        .map_err(|error| convert::error_from(source.needles())(redacted(error, &protected)))?;
+    let mut text = answer?.map_err(|error| {
+        protected.redact_error(convert::error_from(source.needles())(error))
+    })?;
     let decoded = decode(source.adapter().kind(), &text, what)
-        .map_err(|error| redacted_error(error, &protected));
+        .map_err(|error| protected.redact_error(error));
     text.zeroize();
     decoded
-}
-
-/// The component's error with every spelling of `protected` taken out of
-/// its words.
-fn redacted(error: wit::SourceError, protected: &Needles) -> wit::SourceError {
-    let words = |text: String| protected.redact_text(&text);
-    match error {
-        wit::SourceError::Unreachable(detail) => wit::SourceError::Unreachable(words(detail)),
-        wit::SourceError::Unconfirmed(wit::Fault { status, message }) => {
-            wit::SourceError::Unconfirmed(wit::Fault {
-                status,
-                message: words(message),
-            })
-        }
-        wit::SourceError::Protocol(wit::Fault { status, message }) => {
-            wit::SourceError::Protocol(wit::Fault {
-                status,
-                message: words(message),
-            })
-        }
-        wit::SourceError::Sink(detail) => wit::SourceError::Sink(words(detail)),
-        other @ (wit::SourceError::Unauthorized(_) | wit::SourceError::Moved(_)) => other,
-    }
-}
-
-/// [`decode`]'s error with every spelling of `protected` taken out too.
-fn redacted_error(error: SourceError, protected: &Needles) -> SourceError {
-    match error {
-        SourceError::Protocol { status, message } => SourceError::Protocol {
-            status,
-            message: protected.redact_text(&message),
-        },
-        other => other,
-    }
 }
 
 /// The code key `key` (JSON) a sync handed for `entity` (#2669), decoded,

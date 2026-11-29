@@ -932,8 +932,9 @@ impl WasmSource {
     /// One call of an optional export at `index` on a fresh instance of the
     /// component, within the adapter's deadline and memory cap and with its
     /// HTTP allowance: the reads of `tickets` (1.6.0) and of the 1.8.0
-    /// families (`family::refusals`), typed `P` to `R`,
-    /// `params` building the arguments from the instance record.
+    /// families (the refused writes, the byte reads, the views with their
+    /// standing and at a tip), typed `P` to `R`, `params` building the
+    /// arguments from the instance record.
     pub(crate) async fn optional_read<P, R>(
         &self,
         index: ComponentExportIndex,
@@ -1042,8 +1043,9 @@ impl WasmSource {
         .await
     }
 
-    /// A `tickets` or `refusals` answer decoded as the SPI type `what`
-    /// names, a failure to decode naming the adapter (ADR-0054).
+    /// An answer of `tickets` or of a 1.8.0 family's read (the refused
+    /// writes, the byte reads, the views, the tree read) decoded as the SPI
+    /// type `what` names, a failure to decode naming the adapter (ADR-0054).
     pub(crate) fn decode_named<T: serde::de::DeserializeOwned>(
         &self,
         answer: Option<String>,

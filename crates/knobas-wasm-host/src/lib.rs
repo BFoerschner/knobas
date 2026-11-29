@@ -473,7 +473,7 @@ impl WasmAdapter {
     /// Whether the component exports `follow-up` (1.8.0, #2666).
     #[must_use]
     pub fn follows_up(&self) -> bool {
-        self.inner.families.follow_up.follow_up.is_some()
+        self.inner.families.follow_up.exported()
     }
 
     /// This adapter with stores of its own for its sources' kept memory,
