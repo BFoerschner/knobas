@@ -95,6 +95,11 @@ fn a_path_joins_the_base_url_and_keeps_its_prefix() {
         client().url_for("https://mirror.test/x"),
         "https://mirror.test/x"
     );
+    // A URL in the query does not make the path absolute.
+    assert_eq!(
+        client().url_for("/login?next=https://wiki.test/x"),
+        "http://wiki.test/rest/login?next=https://wiki.test/x"
+    );
     assert_eq!(
         client()
             .get("/search")
@@ -118,13 +123,21 @@ fn a_read_follows_a_redirect_to_its_target() {
         .answer(
             "http://wiki.test/rest/new?x=1",
             302,
-            &[("location", "/rest/last")],
+            &[("location", "/rest/last?back=http://wiki.test/rest/old")],
             "",
         )
-        .answer("http://wiki.test/rest/last", 200, &[], "landed");
+        .answer(
+            "http://wiki.test/rest/last?back=http://wiki.test/rest/old",
+            200,
+            &[],
+            "landed",
+        );
     let response = send_on(&script, &client(), client().get("/old")).unwrap();
     assert_eq!(response.text(), "landed");
-    assert_eq!(response.url, "http://wiki.test/rest/last");
+    assert_eq!(
+        response.url,
+        "http://wiki.test/rest/last?back=http://wiki.test/rest/old"
+    );
     assert_eq!(script.log().len(), 6, "{:?}", script.log());
 }
 
@@ -186,13 +199,19 @@ fn a_redirect_to_another_origin_carries_no_authorization() {
     send_on(
         &script,
         &client(),
-        client().get("/a").header("Authorization", "Bearer pass"),
+        client()
+            .get("/a")
+            .header("Authorization", "Bearer pass")
+            .header("Proxy-Authorization", "Basic proxy")
+            .header("Cookie", "session=1"),
     )
     .unwrap();
     let sent = script.sent.borrow();
-    let auth = |i: usize| sent[i].1.iter().any(|(n, _)| n == "authorization");
-    assert!(auth(0) && auth(1));
-    assert!(!auth(2), "{:?}", sent[2]);
+    let carries = |i: usize, name: &str| sent[i].1.iter().any(|(n, _)| n == name);
+    for name in ["authorization", "proxy-authorization", "cookie"] {
+        assert!(carries(0, name) && carries(1, name), "{name}");
+        assert!(!carries(2, name), "{name}: {:?}", sent[2]);
+    }
 }
 
 /// **A body past the cap is refused**, naming the cap; a failing status
@@ -373,4 +392,10 @@ fn off_wasm_a_request_is_unreachable() {
         client().get_json::<serde_json::Value>("/x"),
         Err(SourceError::Unreachable(text)) if text.contains("no network")
     ));
+}
+
+/// The default cap is the built-ins' (`knobas_http::MAX_BODY`).
+#[test]
+fn the_default_cap_is_the_built_ins() {
+    assert_eq!(MAX_BODY, knobas_http::MAX_BODY);
 }

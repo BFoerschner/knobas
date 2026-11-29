@@ -60,12 +60,13 @@ pub(crate) struct Fault {
 pub(crate) fn transport(fault: &Fault, once: bool, url: &str) -> SourceError {
     let code = &fault.code;
     match fault.stage {
-        // knobas' own quota: `Protocol` with no status, as a built-in's
-        // send reports the same stop. The host marked the call, so the write
-        // queue sends such a write again rather than reading it as refused.
+        // knobas' own quota, or the call's request cap: `Protocol` with no
+        // status, as a built-in's send reports the same stop. On the quota
+        // the host marked the call, so the write queue sends such a write
+        // again rather than reading it as refused.
         Stage::NotSent => SourceError::protocol(format!(
-            "{url}: knobas' local rate limit had no room for this request, so it was not sent \
-             ({code})"
+            "{url}: knobas had no room for this request (its rate limit, or the requests one \
+             call may send), so it was not sent ({code})"
         )),
         Stage::Refused => SourceError::protocol(format!(
             "{url}: knobas refused the request before it left ({code})"

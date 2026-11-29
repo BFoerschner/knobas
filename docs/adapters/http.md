@@ -105,7 +105,7 @@ A transport failure reaches the component as a bare `wasi:http` error code, with
 | What happened | A read | A write |
 |---|---|---|
 | The connection never opened: `ConnectionRefused`, a DNS failure, `ConnectionTimeout`, TLS | `Unreachable` | `Unreachable`: it did nothing, and the write queue sends it again |
-| knobas' own quota stopped it before it left (`ConnectionLimitReached`) | `Protocol`, no status | `Protocol`, no status: the host has marked the call as stopped by knobas' quota, so the write queue sends it again rather than reading it as refused |
+| knobas' own quota, or the cap on one call's requests, stopped it before it left (`ConnectionLimitReached`) | `Protocol`, no status | `Protocol`, no status: on the quota the host has marked the call as stopped by knobas, so the write queue sends it again rather than reading it as refused |
 | It left and no answer came in time (`ConnectionReadTimeout`) | `Unreachable` | `Unconfirmed`: it may have landed, so the queue holds it for a person to check ([writes.md](writes.md)) |
 | It left and the server hung up, or the answer broke the protocol (`HttpProtocolError`) | `Protocol`, no status | `Unconfirmed` |
 | A gateway answered `502` or `504` | `Protocol` with the status | `Unconfirmed` with the status: the gateway cannot say whether the source acted |

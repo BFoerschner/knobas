@@ -151,7 +151,7 @@ impl Client {
     /// is.
     #[must_use]
     pub fn url_for(&self, path: &str) -> String {
-        if path.contains("://") {
+        if is_absolute(path) {
             path.to_owned()
         } else {
             format!("{}/{}", self.base_url, path.trim_start_matches('/'))
@@ -496,10 +496,17 @@ fn finish<W: Wire>(
             let next = resolve(&request.url, &location);
             if origin(&next) != origin(&request.url) {
                 // Never a credential to another origin, as a browser's and
-                // reqwest's redirects do not carry one.
-                request
-                    .headers
-                    .retain(|(n, _)| !matches!(n.as_str(), "authorization" | "cookie"));
+                // reqwest's redirects do not carry one (reqwest's list).
+                request.headers.retain(|(n, _)| {
+                    !matches!(
+                        n.as_str(),
+                        "authorization"
+                            | "proxy-authorization"
+                            | "cookie"
+                            | "cookie2"
+                            | "www-authenticate"
+                    )
+                });
             }
             request.url = next;
             pending = start(wire, &request)?;
@@ -568,7 +575,7 @@ fn check(client: &Client, read: Read) -> Result<Response, SourceError> {
 /// `location` resolved against `base`: absolute, scheme-relative, rooted at
 /// the host, or relative to `base`'s directory.
 fn resolve(base: &str, location: &str) -> String {
-    if location.contains("://") {
+    if is_absolute(location) {
         return location.to_owned();
     }
     let (scheme, rest) = base.split_once("://").unwrap_or(("http", base));
@@ -583,6 +590,17 @@ fn resolve(base: &str, location: &str) -> String {
     let path = path.split(['?', '#']).next().unwrap_or("");
     let directory = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     format!("{scheme}://{authority}{directory}/{location}")
+}
+
+/// Whether `url` starts with a scheme and `://`, as `https://host/x` does
+/// and `/login?next=https://host/x` does not.
+fn is_absolute(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 /// A URL's scheme and authority, lower case.

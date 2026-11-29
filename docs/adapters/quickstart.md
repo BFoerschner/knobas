@@ -52,7 +52,7 @@ The SDK is not on crates.io: its bindings read the WIT from the knobas repositor
 
 ## 3. HTTP
 
-The SDK's client, `knobas_adapter_sdk::http::Client`, sends the requests. It reads every answer as knobas' built-in adapters do: a 401 or 403 is `Unauthorized`, a server that never answered is `Unreachable`, any other failing status is `Protocol` carrying it. On the host target it fails every request as `Unreachable`, so the pure code still tests there. [http.md](http.md#the-sdks-client) says what it does, and what the host does to each request.
+The SDK's client, `knobas_adapter_sdk::http::Client`, sends the requests. It reads every answer as knobas' built-in adapters do: a 401 or 403 is `Unauthorized`, a server it never reached is `Unreachable`, a write that left and got no answer is `Unconfirmed`, any other failing status is `Protocol` carrying it. On the host target it fails every request as `Unreachable`, so the pure code still tests there. [http.md](http.md#the-sdks-client) says what it does, and what the host does to each request.
 
 ## 4. The adapter
 
