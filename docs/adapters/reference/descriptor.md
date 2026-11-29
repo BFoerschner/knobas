@@ -372,7 +372,8 @@ The battery, clause 6, holds a declaration to the adapter's own corpus: every `k
 | `response_time` | number, milliseconds | knobas' monitor samples, the Monitors tab | monitoring `monitor` |
 | `base` | string, the branch's title | the branch a pull request is opened into | code-host `pr` |
 | `attachments` | `AttachmentPath` to an array of objects | the ticket page's Attachments | |
-| `comments` | `CommentPath` to an array of objects (since 1.8.0) | the job's conversation | |
+| `comments` | `CommentPath` to an array of objects (since 1.8.0) | the job's conversation; each entry's `mentions`, the Inbox's *mentioned* | |
+| `mentions` | `ListPath` of accounts (since 1.8.0) | the Inbox's *mentioned*: the accounts the record mentions outside its thread, in its title, a description or a page's body ([below](#mentions)) | |
 | `editor_name` | string, a display name; on the `page` kind only; read since 1.8.0 | the Docs search's editor on each hit, read off the mirror with no page drawn ([below](#the-pages-editor-name)) | |
 
 An ISO 8601 instant may be RFC 3339, extended with a colonless offset such as `2026-08-12T10:00:00.000+0200`, or basic such as `20260822T102000+0000`.
@@ -412,6 +413,15 @@ A `CommentPath` (since 1.8.0) is where a record keeps its thread: `{"at": Payloa
  "created": [["stamped"]], "body": [["says"]],
  "mentions": [{"at": ["pinged"], "entry": ["handle"]}]}
 ```
+
+### Mentions
+
+The Inbox's *mentioned* item (since 1.8.0) comes from the accounts your adapter says a record mentions, and from nothing else: knobas reads no name out of a title, a body or a comment's text. Two places say it:
+
+- each thread entry's `mentions`, in the `CommentPath` above. Such a mention is dated by the entry's `created`;
+- the kind's own `mentions`, a `ListPath` like `reviewers`: the accounts the record mentions outside its thread, in its title, a ticket's description or a page's body. Such a mention is dated by the kind's `created` where the record has one, else by the item's own date. A kind with no thread puts every mention here; a page whose comments are part of its record does, and its date follows its discussion.
+
+An account is spelled as `author` and `assignee` are, and matched whole and case-sensitively against the reader's configured usernames. Fill both from your source's own spelling of a mention (Jira's `[~name]`, Gitea's `@name`, Confluence's user link), and write each list on every record and entry, `[]` where nobody is mentioned. A kind that declares neither produces no mention.
 
 A `ProjectPath` is `{"at": PayloadPath, "key": [PayloadPath], "name": [PayloadPath]}`. `at` leads to an array of project objects, outermost first, ending in the item's own project. `key` and `name` are candidates inside each object; a project with no readable key is left out.
 
@@ -460,7 +470,7 @@ A `ticket-system` claim reads `ticket_fields` exactly when `write_ops` declares 
 
 An external adapter has no way to answer `artifact_bytes`: the interface carries no function for it, as [interface.md](interface.md#what-the-interface-does-not-carry) says. The claim passes the check and the read answers nothing.
 
-On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is. A claimed kind's `comments` and its parents' `key` are held the same way wherever they are declared: the thread's list, each entry's text, author, name, time and mentions list, and the key inside a parent the record has. Write each declared entry field on every entry (an empty `mentions` list as `[]`), since an entry object missing a key the others have, where none resolved it, is the misspelling the check looks for.
+On a source's first sync, knobas runs the same required paths against the emitted records. A path that misses there does not stop the sync, but the shell does not draw that role's surface for the source. An absent `parent` key is not a miss, since a ticket may have no parent; an absent `parent` of kind `repo` is. A claimed kind's `comments`, `mentions` and its parents' `key` are held the same way wherever they are declared: the thread's list, each entry's text, author, name, time and mentions list, the record's mentions list, and the key inside a parent the record has. Write each declared entry field on every entry (an empty `mentions` list as `[]`), since an entry object missing a key the others have, where none resolved it, is the misspelling the check looks for.
 
 #### Custom roles
 
