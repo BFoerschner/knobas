@@ -9,9 +9,9 @@
 # build script, against its own SDK pin, and runs `knobas-adapter-check` over
 # the manifest and component it wrote, then over the release's own two
 # assets. That binary calls `knobas_wasm_host::manifest::check`, the function
-# install calls, so every rule install holds is held here without a copy. Install's only other refusal,
-# a kind a built-in or an installed adapter already has, needs a registry and
-# is not run.
+# install calls, so every rule install holds is held here without a copy.
+# Install's only other refusal, a kind a built-in or an installed adapter
+# already has, needs a registry and is not run.
 #
 # Needs no XWiki and no secret: the repository is public, and nothing here
 # reaches a wiki. The adapter's live checks against a real XWiki stay in its
