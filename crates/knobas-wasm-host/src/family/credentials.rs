@@ -24,6 +24,15 @@ impl Exports {
     }
 }
 
+/// The `permissions` import (#2659, ADR-0065): the ids of what the call's
+/// adapter holds ([`crate::WasmAdapter::with_permissions`]). A function that
+/// a permission gates asks `HostState::permissions` the same way.
+impl crate::bindings::knobas::adapter::permissions::Host for crate::HostState {
+    async fn held(&mut self) -> Vec<String> {
+        self.permissions.iter().map(|p| p.id().to_owned()).collect()
+    }
+}
+
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {

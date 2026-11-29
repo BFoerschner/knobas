@@ -82,6 +82,10 @@
 //!   naive adapter, for the host's pacing (#1631). `mirror` and `username`
 //!   are config keys it declares and never reads, for a manifest's host
 //!   template and the host's basic auth.
+//! * **The permissions** (1.8.0, #2659): `test_connection`, when it fetches
+//!   nothing, answers in `detail` `{"permissions": [...]}`, the ids the host's
+//!   `permissions` import says the adapter holds. The older builds answer no
+//!   `detail`.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -667,7 +671,7 @@ impl Adapter for Fixture {
             account: Some("harbourmaster".into()),
             server_version: Some(format!("{KIND} 0.1.0")),
             secret_expires_at: None,
-            detail: None,
+            detail: family::credentials::detail(),
             discovered: Default::default(),
         })
     }

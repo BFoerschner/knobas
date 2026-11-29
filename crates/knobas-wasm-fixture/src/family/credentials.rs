@@ -11,3 +11,29 @@ use knobas_adapter_sdk::SourceDescriptor;
 pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     let _ = descriptor;
 }
+
+/// What `test_connection` answers in `detail` when it fetches nothing
+/// (#2659): `{"permissions": [<id>, ...]}`, what the host's `permissions`
+/// import says this adapter holds, so a test reads it back. `None` from a
+/// build against 1.7.0 or earlier, which has no such import.
+pub(crate) fn detail() -> Option<String> {
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    {
+        let held = knobas_adapter_sdk::permissions::held();
+        Some(serde_json::json!({ "permissions": held }).to_string())
+    }
+    #[cfg(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ))]
+    None
+}
