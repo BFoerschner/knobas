@@ -632,7 +632,11 @@ impl Fixture {
         items.extend(docs::pages(&self.id, self.docs_breach.as_deref()));
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         if self.tickets {
-            items.extend(tickets::TICKETS.iter().map(|t| tickets::item(&self.id, t)));
+            items.extend(
+                tickets::TICKETS
+                    .iter()
+                    .map(|t| tickets::item(&self.id, &self.base_url, t)),
+            );
         }
         #[cfg(not(any(
             feature = "v1_0",
@@ -1591,6 +1595,55 @@ impl Adapter for Fixture {
         sink: &mut knobas_adapter_sdk::ByteSink,
     ) -> Result<view::WithStanding<Option<knobas_adapter_sdk::ByteAnswer>>, SourceError> {
         family::byte_reads::file_bytes(self, entity, path, commit, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn artifact_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::artifact_bytes(self, entity, path, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn attachment_bytes(
+        &self,
+        entity: &str,
+        url: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::attachment_bytes(self, entity, url, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn download_attachment(
+        &self,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut knobas_adapter_sdk::DownloadSink,
+    ) -> Result<bool, SourceError> {
+        family::byte_reads::download_attachment(self, entity, url, name, sink)
     }
 
     #[cfg(not(any(

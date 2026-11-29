@@ -71,4 +71,57 @@ impl<A: Adapter> Guest for A {
         .map_err(error_to_wit)?;
         Ok(to_json(&answer))
     }
+
+    /// `bytes.artifact-bytes` (#2673), its answer with no standing.
+    fn artifact_bytes(
+        instance: wit::Instance,
+        entity: String,
+        path: String,
+        cap: u64,
+    ) -> Result<String, wit::SourceError> {
+        let mut sink = ByteSink { cap };
+        let answer = Adapter::artifact_bytes(
+            &A::new(convert::instance(instance)),
+            &entity,
+            &path,
+            &mut sink,
+        )
+        .map_err(error_to_wit)?;
+        Ok(to_json(&WithStanding::unsaid(answer)))
+    }
+
+    /// `bytes.attachment-bytes` (#2673), its answer with no standing.
+    fn attachment_bytes(
+        instance: wit::Instance,
+        entity: String,
+        url: String,
+        cap: u64,
+    ) -> Result<String, wit::SourceError> {
+        let mut sink = ByteSink { cap };
+        let answer = Adapter::attachment_bytes(
+            &A::new(convert::instance(instance)),
+            &entity,
+            &url,
+            &mut sink,
+        )
+        .map_err(error_to_wit)?;
+        Ok(to_json(&WithStanding::unsaid(answer)))
+    }
+}
+
+/// The download target's attachment (1.8.0, #2673), as `downloads.download`
+/// hands it: `{"kind": "attachment", "url", "name"}`.
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AttachmentTarget {
+    Attachment { url: String, name: String },
+}
+
+/// `downloads.download`'s target when it is an attachment: its address and
+/// name; `None` for a run's target. The glue hands it to
+/// [`Adapter::download_attachment`] in place of [`Adapter::download`].
+pub(crate) fn attachment_target(target: &str) -> Option<(String, String)> {
+    match serde_json::from_str::<AttachmentTarget>(target).ok()? {
+        AttachmentTarget::Attachment { url, name } => Some((url, name)),
+    }
 }

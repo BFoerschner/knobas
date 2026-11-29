@@ -251,6 +251,14 @@ interface downloads {
 
     /// `target` is a `run::DownloadTarget` as JSON. `false` is "this adapter
     /// keeps no runs", as the trait's default.
+    ///
+    /// From 1.8.0 (#2673) a target may also be one attachment of `entity`,
+    /// `{"kind": "attachment", "url": "<address>", "name": "<file name>"}`:
+    /// `Source::download_attachment`, `url` and its refusal as for
+    /// `bytes.attachment-bytes`, `name` the name the mirror lists it under,
+    /// and `false` "this adapter reads no attachments". The host sends such a
+    /// target only to a component built against 1.8.0 or later, so one
+    /// built earlier keeps its run downloads and reads no attachment.
     download: func(instance: instance, entity: string, target: json) -> result<bool, source-error>;
 }
 

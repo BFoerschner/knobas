@@ -136,6 +136,8 @@ fn answer(path: &str) -> Option<&'static str> {
         // The edit the vault takes; a new password for the gate is the
         // read's path, answered the same.
         "/vault/pw-radio" => Some(""),
+        // The gate's attachment, which the vault writes from its own copy.
+        "/vault/pw-gate/attachments/gate-manual" => Some("ok"),
         // Hung up on before it answers.
         _ => None,
     }
@@ -671,4 +673,67 @@ async fn a_vault_without_the_permission_is_on_no_page() {
     ));
     let held = cmd::passwords_held(app.handle().clone()).await.unwrap();
     assert!(held.sources.is_empty(), "{:?}", held.sources);
+}
+
+/// The gate's attachment previews through the Secrets page's command and
+/// saves to a file (#2673): one live request each, the bytes the vault
+/// holds, nothing kept between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_vault_entry_s_attachment_previews_and_saves() {
+    use base64::Engine as _;
+    const BERTH_PDF: &[u8] = include_bytes!("../../../knobas-wasm-fixture/assets/berth-manual.pdf");
+    let vault = Vault::new("vault-attachment").await;
+    let answer =
+        cmd::password_attachment(vault.handle(), "vault:pw-gate".into(), "gate-manual".into())
+            .await
+            .unwrap();
+    let knobas_app::commands::passwords::AttachmentAnswer::Read {
+        name, size, data, ..
+    } = answer
+    else {
+        panic!("not read: {answer:?}");
+    };
+    assert_eq!(name, "berth-manual.pdf");
+    assert_eq!(size, BERTH_PDF.len() as u64);
+    assert_eq!(
+        data,
+        base64::engine::general_purpose::STANDARD.encode(BERTH_PDF)
+    );
+    assert_eq!(vault.sent(), ["GET /vault/pw-gate/attachments/gate-manual"]);
+
+    // *Save*, as `password_attachment_save` streams it, into a folder of
+    // the test's own rather than the Downloads folder.
+    let handle = vault.handle();
+    let sources = knobas_app::sources::state(&handle).unwrap();
+    let source = knobas_app::sources::crud::run_source(
+        &sources.pool,
+        &sources.secrets,
+        &sources.registry,
+        &sources.live,
+        "vault:pw-gate",
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = knobas_app::downloads::FileSink::new(dir.path());
+    assert!(
+        source
+            .download_attachment(
+                "vault:pw-gate",
+                "gate-manual",
+                "berth-manual.pdf",
+                &mut sink
+            )
+            .await
+            .expect("the attachment saves")
+    );
+    let saved = sink.finish().await.unwrap();
+    assert_eq!(saved.file_name().unwrap(), "berth-manual.pdf");
+    assert_eq!(std::fs::read(&saved).unwrap(), BERTH_PDF);
+    assert_eq!(
+        vault.sent().len(),
+        2,
+        "one request each: {:?}",
+        vault.sent()
+    );
 }

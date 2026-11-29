@@ -491,6 +491,14 @@ download: func(instance: instance, entity: string, target: json) -> result<bool,
 
 `false` means the adapter keeps no runs. A free function, not a method of `adapter`: it takes the instance as its first parameter. A component that does not export it is never called, and its source answers `false`. CI role, optional read `download`.
 
+**An attachment** (since 1.8.0, #2673) is one more target, *Save* on a ticket's or a password entry's attachment (`Source::download_attachment`):
+
+```json
+{"kind":"attachment","url":"attachments/BERTH-1/berth-manual.pdf","name":"berth-manual.pdf"}
+```
+
+`entity` is the ticket or the entry, `url` its attachment's address as for [`attachment-bytes`](#attachment-bytes), refused the same way before any call, and `name` the name the mirror lists it under, which you pass to `download-sink.start`. `false` is "this adapter reads no attachments". For a source that fills the passwords role it is a secret call, as the read is. The host sends this target only to a component built against 1.8.0 or later, so one built earlier keeps its run downloads and saves no attachment. The Rust SDK routes it to `Adapter::download_attachment`, whose default answers `false`, and every other target to `Adapter::download`.
+
 Source: `WasmSource::download` in `crates/knobas-wasm-host/src/source.rs`, `DownloadTarget` in `crates/knobas-source/src/run.rs`.
 
 ## Interface `query`, exported, optional, since 1.2.0
@@ -667,7 +675,11 @@ Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` and `undecl
 
 ```wit
 file-bytes: func(instance: instance, entity: string, path: string, commit: option<string>, cap: u64) -> result<json, source-error>;
+artifact-bytes: func(instance: instance, entity: string, path: string, cap: u64) -> result<json, source-error>;
+attachment-bytes: func(instance: instance, entity: string, url: string, cap: u64) -> result<json, source-error>;
 ```
+
+### `file-bytes`
 
 `Source::file_bytes`: the bytes of the file at `path` in `entity`'s tree, written into `byte-sink`, at most `cap` of them, and what the read stands at, which a built-in says through `Source::bytes_standing` before the read. A repository page draws a README's images and a PDF with it. `commit` is a file block's `commit`, handed back; `None` reads at the entity's own reference. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
 
@@ -683,11 +695,27 @@ knobas reads a file at a commit its local clone of the repository holds from the
 
 **A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `bytes`, reads no file bytes: knobas shows no image or PDF from its repositories. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::file_bytes` answers `null` with no standing.
 
-**For a later byte read.** Every byte read of this family writes into the same `byte-sink` and answers in the same shape, so artifact and attachment bytes cross as file bytes do.
+### `artifact-bytes`
+
+`Source::artifact_bytes` (#2673): the bytes of one artifact file of run `entity`, at `path` as `adapter.run-artifacts` listed it, written into `byte-sink`, at most `cap` of them (knobas asks 5 MiB). The file viewer draws an image or a PDF artifact with it. The answer is `file-bytes`' shape. knobas reads a run's artifacts live and keeps none, so a `standing` is ignored. A path that is no artifact file is `protocol`. CI role, optional read `artifact_bytes`: claim it when the function answers.
+
+### `attachment-bytes`
+
+`Source::attachment_bytes` (#2673): the bytes of one attachment of `entity`, written into `byte-sink`, at most `cap` of them (5 MiB). The ticket page previews a screenshot with it, and the Secrets page a password entry's file. `url` is the attachment's address as the component emitted it into the mirror: a ticket kind's declared attachment `content` ([descriptor.md](descriptor.md#payload_paths)), a password entry's `AttachmentMeta.id`. The answer is `file-bytes`' shape. knobas keeps an attachment once read, since its address names one file, so a `standing` is ignored.
+
+**Which addresses reach the component.** An `http(s)` address on a host the manifest does not declare, an address of any other scheme, and one with an account in it are refused by the host before the call, as `protocol` with no status: `<kind> adapter: the attachment address <url> is not on a host the adapter's manifest declares, so knobas does not ask for it`. An address with no scheme (`attachments/BERTH-1/crane-4.png`, `gate-manual`) is an id the component resolves against its own instance, and reaches it. Whatever reaches it, its requests still go only where the manifest allows.
+
+**A password entry's attachment** is a protected value ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)). For a source that fills the passwords role under its permission, every attachment read and save is a secret call, as [`read-secret`](#interface-passwords-exported-optional-since-180) is: the host drops every log line the call writes, sends none of its requests twice, and makes no follow-up of it. Declare `attachments: true` in [`passwords`](descriptor.md#passwords) and the claim's read `entry_attachments` together, and list each entry's files in its record's `attachments`.
+
+**Saving one** is the [`downloads`](#interface-downloads-exported-optional-since-110) target's attachment, not this function: the bytes stream to the file and are never held whole.
+
+**A component that leaves them out.** A component built against 1.7.0 or earlier, or one whose SDK defaults answer, reads no artifact or attachment (`null`): the file viewer says *No preview* for its artifacts, and the ticket page and the Secrets page preview none of its attachments. The SDK's defaults `Adapter::artifact_bytes` and `Adapter::attachment_bytes` answer `None`.
+
+### All three
 
 The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
-Source: `crates/knobas-wasm-host/wit/byte-reads.wit`; `file_bytes` and `read_bytes` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `LiveSources::bytes_with_standing` in `crates/knobas-app/src/sources/live.rs`; `Adapter::file_bytes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/byte_reads.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+Source: `crates/knobas-wasm-host/wit/byte-reads.wit`; `file_bytes`, `artifact_bytes`, `attachment_bytes`, `download_attachment` and `read_bytes` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `Policy::refuses_address` in `crates/knobas-wasm-host/src/net.rs`; `LiveSources::bytes_with_standing` in `crates/knobas-app/src/sources/live.rs`; `Adapter::file_bytes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/byte_reads.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
 ## Interface `views`, exported, optional, since 1.8.0
 
@@ -849,8 +877,6 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 | `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
 | `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
 | `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
-| `artifact_bytes` | `None`: reads no artifact bytes |
-| `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
 
 The `Sink` trait's `walked_whole` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, and cannot report a part of the source it left out.
 
@@ -872,7 +898,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing`; `mirrors.mirror-view` and `mirrors.mirror-listing`, with the descriptor's `mirror_listings`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key`; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons` | #2648, #2652, #2662, #2663, #2664, #2665, #2666, #2672, #2674, #2677, #2668, #2669, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `bytes.artifact-bytes`, `bytes.attachment-bytes` and the `downloads` target's attachment; `views.view-with-standing`; `mirrors.mirror-view` and `mirrors.mirror-listing`, with the descriptor's `mirror_listings`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key`; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons` | #2648, #2652, #2662, #2663, #2664, #2665, #2666, #2672, #2673, #2674, #2677, #2668, #2669, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
@@ -901,6 +927,6 @@ The host does not care how a component was made. To build one without the SDK:
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `view-with-standing`, `mirror-view`, `mirror-listing`, `read-secret` and `passwords-write` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `mirror-view`, `mirror-listing`, `read-secret` and `passwords-write` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.

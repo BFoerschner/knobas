@@ -50,6 +50,7 @@ mod everything_fixture;
 mod external_adapter;
 mod external_adapter_install;
 mod external_adapter_release;
+mod external_attachments;
 mod external_code_host;
 mod external_docs;
 mod external_kept;

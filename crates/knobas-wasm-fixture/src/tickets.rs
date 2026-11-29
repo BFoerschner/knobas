@@ -18,7 +18,9 @@
 
 use chrono::{TimeZone, Utc};
 use knobas_adapter_sdk::spi::role::RoleClaim;
-use knobas_adapter_sdk::spi::{EntityRef, KindInfo, KindPaths, ListPath, ParentPath, PayloadPath};
+use knobas_adapter_sdk::spi::{
+    AttachmentPath, EntityRef, KindInfo, KindPaths, ListPath, ParentPath, PayloadPath,
+};
 use knobas_adapter_sdk::{SourceError, SyncItem, WriteReceipt};
 
 use crate::fetch;
@@ -82,6 +84,72 @@ pub const LABELS: [&str; 3] = ["fenders", "reefers", "cranes"];
 #[cfg(not(feature = "v1_5"))]
 pub const PRIORITIES: [&str; 3] = ["High", "Medium", "Low"];
 
+/// Whether this build reads attachments' bytes (1.8.0, #2673): only then
+/// does a ticket list its attachments.
+const ATTACHES: bool = cfg!(not(any(
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)));
+
+/// The berth ticket's attachments, `(name, mime, bytes)`: the crane's photo
+/// and the berth manual, the code host's own files (#2673).
+const ATTACHMENTS: [(&str, &str, &[u8]); 2] = [
+    (
+        "crane-4.png",
+        "image/png",
+        include_bytes!("../assets/crane-4.png"),
+    ),
+    (
+        "berth-manual.pdf",
+        "application/pdf",
+        include_bytes!("../assets/berth-manual.pdf"),
+    ),
+];
+
+/// The ticket that has [`ATTACHMENTS`].
+const ATTACHED_TO: &str = "BERTH-1";
+
+/// The attachment of ticket `key` at `url`, its name and bytes: the
+/// address its `content` names, `attachments/<key>/<name>` after the base
+/// URL or alone. `None` for an address it does not list.
+#[cfg_attr(
+    any(feature = "v1_5", feature = "v1_6", feature = "v1_7"),
+    allow(dead_code)
+)]
+pub fn attachment(key: &str, url: &str) -> Option<(&'static str, &'static [u8])> {
+    let (at, name) = url.rsplit_once("attachments/")?.1.split_once('/')?;
+    if !ATTACHES || at != key || key != ATTACHED_TO {
+        return None;
+    }
+    ATTACHMENTS
+        .iter()
+        .find(|(file, ..)| *file == name)
+        .map(|(file, _, bytes)| (*file, *bytes))
+}
+
+/// The attachments `key` lists, each with its `content` address: under
+/// `base_url` where there is one, else an id the fixture resolves itself.
+fn attachments_of(key: &str, base_url: &str) -> serde_json::Value {
+    if key != ATTACHED_TO {
+        return serde_json::json!([]);
+    }
+    let list: Vec<serde_json::Value> = ATTACHMENTS
+        .iter()
+        .map(|(name, mime, bytes)| {
+            let path = format!("attachments/{key}/{name}");
+            serde_json::json!({
+                "id": format!("{key}-{name}"),
+                "name": name,
+                "mime": mime,
+                "size": bytes.len(),
+                "content": if base_url.is_empty() { path } else { format!("{base_url}/{path}") },
+            })
+        })
+        .collect();
+    serde_json::Value::Array(list)
+}
+
 /// The fixture's own field: a due date.
 #[cfg(not(feature = "v1_5"))]
 pub const DUE: &str = "due";
@@ -118,6 +186,19 @@ pub fn payload_paths() -> KindPaths {
             names: vec![PayloadPath::of(["key"])],
         }],
         project_key: at("project"),
+        attachments: if ATTACHES {
+            vec![AttachmentPath {
+                at: PayloadPath::of(["attachments"]),
+                id: at("id"),
+                name: at("name"),
+                mime: at("mime"),
+                size: at("size"),
+                content: at("content"),
+                ..AttachmentPath::default()
+            }]
+        } else {
+            Vec::new()
+        },
         ..KindPaths::default()
     }
 }
@@ -144,9 +225,9 @@ pub fn write_ops() -> Vec<String> {
     ops
 }
 
-pub fn item(source: &str, ticket: &Ticket) -> SyncItem {
+pub fn item(source: &str, base_url: &str, ticket: &Ticket) -> SyncItem {
     let (key, summary, status, priority, assignee, labels) = *ticket;
-    SyncItem {
+    let mut item = SyncItem {
         entity: EntityRef::new(source, key),
         kind: KIND.into(),
         title: summary.into(),
@@ -166,7 +247,11 @@ pub fn item(source: &str, ticket: &Ticket) -> SyncItem {
         }),
         web_url: None,
         deleted: false,
+    };
+    if ATTACHES {
+        item.payload["attachments"] = attachments_of(key, base_url);
     }
+    item
 }
 
 /// The ticket whose key `key` is.

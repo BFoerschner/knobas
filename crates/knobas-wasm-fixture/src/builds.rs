@@ -103,9 +103,9 @@ pub fn payload_paths() -> [KindPaths; 2] {
     ]
 }
 
-/// The CI claim: `run_log` and every optional read.
+/// The CI claim: `run_log` and every optional read the build can answer.
 pub fn role() -> RoleClaim {
-    RoleClaim::new(
+    let mut claim = RoleClaim::new(
         CI,
         [
             "run_log",
@@ -118,7 +118,18 @@ pub fn role() -> RoleClaim {
             "download",
             "run_chain",
         ],
-    )
+    );
+    // The artifact's bytes cross from 1.8.0 (#2673).
+    if cfg!(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ))) {
+        claim.reads.push("artifact_bytes".to_owned());
+    }
+    claim
 }
 
 pub fn pipeline_settings() -> Value {
@@ -175,6 +186,8 @@ pub fn run_artifacts(path: &str) -> Option<Value> {
             { "path": "reports", "name": "reports", "size": null, "folder": true, "children": 1 },
             { "path": "crane.txt", "name": "crane.txt", "size": 21, "folder": false,
               "children": null },
+            { "path": "crane-4.png", "name": "crane-4.png", "size": PHOTO.len(),
+              "folder": false, "children": null },
         ])),
         "reports" => Some(json!([
             { "path": "reports/summary.txt", "name": "summary.txt", "size": 18, "folder": false,
@@ -191,6 +204,25 @@ pub fn artifact_text(path: &str) -> Option<&'static str> {
         "reports/summary.txt" => Some("1 failed, 1 passed"),
         _ => None,
     }
+}
+
+/// The crane's photo the run kept as an artifact (#2673): the same PNG the
+/// code host's README shows.
+const PHOTO: &[u8] = include_bytes!("../assets/crane-4.png");
+
+/// An artifact file's bytes, for the viewer's image (#2673).
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub fn artifact_bytes(path: &str) -> Option<&'static [u8]> {
+    (path == "crane-4.png").then_some(PHOTO)
 }
 
 /// The run's view: a summary drawn at once, and the change and the tree,

@@ -17,8 +17,9 @@
 //! `set_password`.
 
 use knobas_adapter_sdk::spi::passwords::{
-    self, EntryHead, EntryRecord, FolderRecord, Offers, OtpAlgorithm, OtpFormat, OtpInfo, OtpKey,
-    PathStep, SecretAnswer, SecretAsk, SecretRef, SecretText, Write, WriteKind, Written,
+    self, AttachmentMeta, Attachments, EntryHead, EntryRecord, FolderRecord, Offers, OtpAlgorithm,
+    OtpFormat, OtpInfo, OtpKey, PathStep, SecretAnswer, SecretAsk, SecretRef, SecretText, Write,
+    WriteKind, Written,
 };
 use knobas_adapter_sdk::spi::role::RoleClaim;
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem};
@@ -63,6 +64,30 @@ pub const ENTRIES: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
+/// The gate's entry's one attachment, `(id, name, bytes)` (#2673): the
+/// berth manual, listed by an id the vault resolves itself.
+const MANUAL: (&str, &str, &[u8]) = (
+    "gate-manual",
+    "berth-manual.pdf",
+    include_bytes!("../../assets/berth-manual.pdf"),
+);
+
+/// The attachment `id` of the vault's entry `key`, its name and bytes;
+/// `None` in a build that is no vault, or for one the entry does not list.
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub(crate) fn attachment(key: &str, id: &str) -> Option<(&'static str, &'static [u8])> {
+    (is_vault() && key == ENTRIES[0].0 && id == MANUAL.0).then_some((MANUAL.1, MANUAL.2))
+}
+
 /// The code key of the gate's entry (the first of [`ENTRIES`]): RFC 4648's
 /// Base32 of `Hello!\xDE\xAD\xBE\xEF`, which no title, body or payload spells.
 pub const GATE_KEY: &str = "JBSWY3DPEHPK3PXP";
@@ -98,7 +123,8 @@ fn offers() -> Offers {
         usage_comments: false,
         audit_log: true,
         history: None,
-        attachments: false,
+        // Read and saved through the byte reads (#2673).
+        attachments: true,
         access_requests: false,
         marks_protected_fields: false,
         writes: vec![WriteKind::EditEntry, WriteKind::SetPassword],
@@ -154,6 +180,15 @@ fn entry(source: &str, key: &str, title: Option<&str>, coded: bool) -> Option<Sy
         folder: Some(step(OFFICE).id),
         path: vec![step(HARBOUR), step(OFFICE)],
         otp: coded.then(otp_info),
+        attachments: if key == ENTRIES[0].0 {
+            Attachments::Listed(vec![AttachmentMeta {
+                id: MANUAL.0.to_owned(),
+                name: MANUAL.1.to_owned(),
+                size: Some(MANUAL.2.len() as u64),
+            }])
+        } else {
+            Attachments::None
+        },
         can_read: true,
         can_modify: true,
         ..EntryRecord::default()
@@ -364,7 +399,10 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     descriptor.payload_paths.extend(passwords::payload_paths());
     descriptor.roles.push(RoleClaim {
         role: passwords::PASSWORDS.into(),
-        reads: vec![passwords::READ_SECRET.into()],
+        reads: vec![
+            passwords::READ_SECRET.into(),
+            passwords::ENTRY_ATTACHMENTS.into(),
+        ],
     });
     descriptor.passwords = Some(offers());
 }

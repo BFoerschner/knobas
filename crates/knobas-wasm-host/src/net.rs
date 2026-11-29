@@ -458,6 +458,30 @@ enum Verdict {
 }
 
 impl Policy {
+    /// Why the host will not hand the component `address`, an address a
+    /// source emitted for an attachment's bytes (#2673), or `None` where it
+    /// may: an `http(s)` address on a host the allowlist allows, or one with
+    /// no scheme, an id the component resolves against its own instance (a
+    /// password entry's attachment id). An address of any other scheme, or
+    /// with an account in it, is refused too. The component's requests stay
+    /// under the allowlist whatever this says; this keeps a foreign address
+    /// from reaching the component at all.
+    pub(crate) fn refuses_address(&self, address: &str) -> Option<String> {
+        if matches!(
+            url::Url::parse(address),
+            Err(url::ParseError::RelativeUrlWithoutBase)
+        ) {
+            return None;
+        }
+        match Target::origin_of(address) {
+            Some(target) if self.allowlist.allows(&target) => None,
+            _ => Some(format!(
+                "the attachment address {address} is not on a host the adapter's manifest \
+                 declares, so knobas does not ask for it"
+            )),
+        }
+    }
+
     fn judge(&self, uri: &http::Uri) -> Verdict {
         let scheme = uri.scheme_str().unwrap_or_default();
         let authority = uri.authority().map_or("", http::uri::Authority::as_str);

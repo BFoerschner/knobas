@@ -919,6 +919,17 @@ impl HostState {
         }
     }
 
+    /// Make this a call that reads or writes a protected value (#2668,
+    /// ADR-0065 *The two permissions*): every log line it writes is
+    /// dropped, none of its requests is sent twice, and it leaves no
+    /// follow-up. Every secret call, a secret read, a password write, an
+    /// entry's attachment read or save (#2673), is set up here.
+    pub(crate) fn protected(&mut self) {
+        self.quiet = true;
+        self.hooks.send_once();
+        self.notes.secret();
+    }
+
     /// Run the call for the source `origin`: its kept memory, and notes
     /// that lead to its follow-ups.
     pub(crate) fn runs_for(&mut self, origin: &Arc<family::follow_up::Origin>) {

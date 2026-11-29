@@ -875,6 +875,11 @@ impl WasmSource {
         self.policy.needles()
     }
 
+    /// Where its requests may go, and what the host attaches to them.
+    pub(crate) fn policy(&self) -> &net::Policy {
+        &self.policy
+    }
+
     /// Its descriptor, as built.
     pub(crate) fn descriptor_ref(&self) -> &SourceDescriptor {
         &self.descriptor
@@ -961,18 +966,9 @@ impl WasmSource {
         R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
         R::Ok: Send,
     {
-        self.optional_call_in::<P, R, ()>(
-            index,
-            params,
-            |state| {
-                state.quiet = true;
-                state.hooks.send_once();
-                state.notes.secret();
-            },
-            |_| (),
-        )
-        .await
-        .map(|(answer, _)| answer)
+        self.optional_call_in::<P, R, ()>(index, params, HostState::protected, |_| ())
+            .await
+            .map(|(answer, _)| answer)
     }
 
     /// [`Self::optional_read`] with `bytes` as the call's byte sink, handed
@@ -993,6 +989,32 @@ impl WasmSource {
             index,
             params,
             |state| state.bytes = bytes,
+            |state| std::mem::replace(&mut state.bytes, ByteSlot::none()),
+        )
+        .await
+    }
+
+    /// [`Self::optional_call`] for a byte read of a protected value, an
+    /// entry's attachment (#2673): the byte slot as there, the store as
+    /// [`Self::secret_read`]'s ([`HostState::protected`]).
+    pub(crate) async fn secret_bytes<P, R>(
+        &self,
+        index: ComponentExportIndex,
+        params: impl FnOnce(wit::Instance) -> P,
+        bytes: ByteSlot,
+    ) -> Result<(R::Ok, ByteSlot), SourceError>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + OneResult + 'static,
+        R::Ok: Send,
+    {
+        self.optional_call_in::<P, R, _>(
+            index,
+            params,
+            |state| {
+                state.protected();
+                state.bytes = bytes;
+            },
             |state| std::mem::replace(&mut state.bytes, ByteSlot::none()),
         )
         .await
@@ -1566,17 +1588,67 @@ impl Source for WasmSource {
         target: &run::DownloadTarget,
         sink: &mut dyn run::DownloadSink,
     ) -> Result<bool, SourceError> {
+        self.download_to(entity, &convert::to_json(target), sink, false)
+            .await
+    }
+
+    /// The download target's attachment (1.8.0, #2673), where the component
+    /// is built against 1.8.0 or later: `family::byte_reads`.
+    async fn download_attachment(
+        &self,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut dyn run::DownloadSink,
+    ) -> Result<bool, SourceError> {
+        crate::family::byte_reads::download_attachment(self, entity, url, name, sink).await
+    }
+
+    /// `bytes.artifact-bytes` (1.8.0, #2673): `family::byte_reads`.
+    async fn artifact_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        cap: u64,
+    ) -> Result<Option<view::FileBytes>, SourceError> {
+        crate::family::byte_reads::artifact_bytes(self, entity, path, cap).await
+    }
+
+    /// `bytes.attachment-bytes` (1.8.0, #2673): `family::byte_reads`.
+    async fn attachment_bytes(
+        &self,
+        entity: &str,
+        url: &str,
+        cap: u64,
+    ) -> Result<Option<view::FileBytes>, SourceError> {
+        crate::family::byte_reads::attachment_bytes(self, entity, url, cap).await
+    }
+}
+
+impl WasmSource {
+    /// `downloads.download` of `target` (JSON), as [`Source::download`]
+    /// says; `protected` makes it a secret call
+    /// ([`HostState::protected`]): an entry's attachment (#2673).
+    pub(crate) async fn download_to(
+        &self,
+        entity: &str,
+        target: &str,
+        sink: &mut dyn run::DownloadSink,
+        protected: bool,
+    ) -> Result<bool, SourceError> {
         if !self.adapter.downloads() {
             return Ok(false);
         }
-        let target = convert::to_json(target);
         let (chunks, mut received) = mpsc::channel::<Chunk>(1);
         let run = async {
             let mut store = self.store(SinkSlot::none());
+            if protected {
+                store.data_mut().protected();
+            }
             store.data_mut().download = DownloadSlot::to(chunks);
             let func = download_func(&self.adapter, &mut store).await?;
             let (answer,) = func
-                .call_async(&mut store, (&self.instance, entity, &target))
+                .call_async(&mut store, (&self.instance, entity, target))
                 .await
                 .map_err(|e| failed(&self.adapter, &e))?;
             let failure = store.data_mut().download.failure.take();
