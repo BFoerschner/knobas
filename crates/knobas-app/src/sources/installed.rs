@@ -13,7 +13,9 @@
 //! the latest release as [`update`] does, and answers it beside what is
 //! installed, so the reader sees what an update changes before it switches;
 //! [`update`] is then held to the release the reader was shown
-//! ([`install::confirm_sha256`]).
+//! ([`install::confirm_sha256`]). A permission the release newly asks for is
+//! in that hash, so it switches in only on a fresh confirm, and an update no
+//! reader confirmed may ask for nothing the adapter does not hold (#2659).
 //!
 //! **Uninstall** takes one answer per source of the adapter, *purge* or
 //! *keep*, and removes each source through the source-removal path
@@ -24,7 +26,9 @@
 //! manifest declared) and never the `.wasm`, which lives in the profile's
 //! store. [`reinstall_restored`] fetches each row's release at its recorded
 //! tag and refuses an artifact whose hash is not the row's; a refused one
-//! is recorded on the registry and the rest go on.
+//! is recorded on the registry and the rest go on. The row's permissions
+//! and which of them it held (#2659) come back with it, so the reinstalled
+//! adapter holds what the backed-up one held, and nothing is asked again.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -153,6 +157,8 @@ struct Row {
     artifact_sha256: String,
     hosts: Vec<String>,
     limits: sqlx::types::Json<knobas_wasm_host::manifest::Limits>,
+    permissions: sqlx::types::Json<Vec<knobas_wasm_host::permission::Ask>>,
+    permissions_held: Vec<String>,
 }
 
 /// The rows' select, with `$tail` after it: one spelling of the columns.
@@ -160,7 +166,7 @@ macro_rules! rows_sql {
     ($tail:literal) => {
         concat!(
             "select adapter_kind, adapter_version, interface_version, source_url, tag,
-                    artifact_sha256, hosts, limits
+                    artifact_sha256, hosts, limits, permissions, permissions_held
                from knobas.external_adapter ",
             $tail
         )
@@ -351,6 +357,7 @@ pub async fn preview_update(
             .map_or_else(|| installed.adapter_kind.clone(), |t| t.name.clone()),
         roles: template.map(|t| t.roles).unwrap_or_default(),
         limits: install::AdapterLimits::of(&installed.limits),
+        permissions: install::AdapterPermission::of(&installed.permissions),
         adapter_kind: installed.adapter_kind,
         adapter_version: installed.adapter_version,
         interface_version: installed.interface_version,
@@ -360,6 +367,7 @@ pub async fn preview_update(
             &installed.artifact_sha256,
             &installed.hosts,
             &installed.limits,
+            &installed.permissions,
         ),
         artifact_sha256: installed.artifact_sha256,
         hosts: installed.hosts,
@@ -390,16 +398,23 @@ pub async fn update(
 ) -> Result<AdapterStatus, InstallError> {
     let installed = row(pool, kind).await?;
     let fetched = latest_checked(registry, endpoints, &installed).await?;
-    install::held_to(&fetched, confirmed)?;
+    let was_held = install::from_ids(&installed.permissions_held);
+    install::held_to(&fetched, confirmed, &was_held)?;
     let install::Fetched { tag, checked } = fetched;
     let m = &checked.manifest;
+    let held = knobas_wasm_host::permission::held_after_update(
+        &installed.permissions,
+        &was_held,
+        &m.permissions,
+    );
     install::store_artifact(store, &m.artifact.sha256, &checked.artifact)
         .await
         .map_err(InstallError::Store)?;
     sqlx::query(
         "update knobas.external_adapter
             set adapter_version = $2, interface_version = $3, tag = $4,
-                artifact_sha256 = $5, hosts = $6, limits = $7, installed_at = now()
+                artifact_sha256 = $5, hosts = $6, limits = $7, permissions = $8,
+                permissions_held = $9, installed_at = now()
           where adapter_kind = $1",
     )
     .bind(kind)
@@ -409,10 +424,12 @@ pub async fn update(
     .bind(&m.artifact.sha256)
     .bind(&m.hosts)
     .bind(sqlx::types::Json(&m.limits))
+    .bind(sqlx::types::Json(&m.permissions))
+    .bind(install::ids(&held))
     .execute(pool)
     .await?;
     // Cannot fail: the kind is installed, so no compiled-in row has it.
-    registry.replace(checked.adapter)?;
+    registry.replace(checked.adapter.with_permissions(held))?;
     tracing::info!(%kind, ?tag, sha256 = %m.artifact.sha256, "external adapter updated");
     if installed.artifact_sha256 != m.artifact.sha256 {
         drop_unused_artifact(pool, store, &installed.artifact_sha256).await;
@@ -537,9 +554,10 @@ async fn reinstall_one(
     let load = |bytes: Vec<u8>| {
         let (kind, sha, hosts) = (row.adapter_kind.clone(), pinned.clone(), row.hosts.clone());
         let limits = row.limits.0.clone();
+        let held = install::from_ids(&row.permissions_held);
         async move {
             tokio::task::spawn_blocking(move || {
-                install::load_one(&kind, &sha, &bytes, &hosts, &limits)
+                install::load_one(&kind, &sha, &bytes, &hosts, &limits, held)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))

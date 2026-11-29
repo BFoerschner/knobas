@@ -3,7 +3,7 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPreview, AdapterStatus, AuthMethod, AuthState, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { fills } from "../../../tf/roles.svelte";
@@ -509,9 +509,20 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
 const FIXTURE_SHA = "5".repeat(64);
 const NEWER_SHA = "6".repeat(64);
 
-/** What a confirm sends back for a release (`confirm_sha256`): its artifact, hosts and limits as one string. */
-function confirmOf(artifact: string, hosts: string[]): string {
-  return `${artifact}|${hosts.join(",")}`;
+/** What a confirm sends back for a release (`confirm_sha256`): its artifact, hosts, limits and permissions as one string. */
+function confirmOf(artifact: string, hosts: string[], permissions: AdapterPermission[] = []): string {
+  return `${artifact}|${hosts.join(",")}|${permissions.map((p) => p.id).join(",")}`;
+}
+
+/**
+ * What a manifest under a `/credential/` directory asks for (#2659): to see
+ * the source's credential, required, with the author's sentence. Any other
+ * manifest asks for no permission.
+ */
+function permissionsOf(manifest: string): AdapterPermission[] {
+  return manifest.includes("/credential/")
+    ? [{ id: "credential", required: true, without: "Signing in to a harbour behind its SSO gateway fails." }]
+    : [];
 }
 
 /** What the fixture's manifest declares: its address, and a deadline it asks for. */
@@ -533,15 +544,16 @@ function previewFor(manifest: string): AdapterPreview {
     source_url: manifest,
     tag: manifest.startsWith("https://") ? "v0.1.0" : null,
     artifact_sha256: FIXTURE_SHA,
-    confirm_sha256: confirmOf(FIXTURE_SHA, FIXTURE_HOSTS),
+    confirm_sha256: confirmOf(FIXTURE_SHA, FIXTURE_HOSTS, permissionsOf(manifest)),
     hosts: FIXTURE_HOSTS,
     roles: FIXTURE_EXTERNAL.roles,
     limits: FIXTURE_LIMITS,
+    permissions: permissionsOf(manifest),
   };
 }
 
 /** The backend's refusal of a confirm the release no longer matches. */
-const RELEASE_CHANGED = "the release changed after it was checked: its artifact, hosts or limits are not the ones shown";
+const RELEASE_CHANGED = "the release changed after it was checked: its artifact, hosts, limits or permissions are not the ones shown";
 
 function installAdapter(args: Record<string, unknown>) {
   const preview = previewFor(String(args["manifest"] ?? ""));
@@ -555,7 +567,7 @@ function installAdapter(args: Record<string, unknown>) {
   }
   // Widened: the fixture rows are literal types, and this one is not among them.
   (FIXTURE_ADAPTERS as unknown[]).push(FIXTURE_EXTERNAL);
-  const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, ...pin } = preview;
+  const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, permissions: _permissions, ...pin } = preview;
   INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), update: null });
   return { ...pin, template: FIXTURE_EXTERNAL };
 }
@@ -603,11 +615,13 @@ function checkUpdates(): AdapterStatus[] {
  */
 function previewUpdate(args: Record<string, unknown>) {
   const row = installed(args["kind"]);
+  const permissions = permissionsOf(row.source_url);
   const now: AdapterPreview = {
     ...row,
-    confirm_sha256: confirmOf(row.artifact_sha256, row.hosts),
+    confirm_sha256: confirmOf(row.artifact_sha256, row.hosts, permissions),
     roles: FIXTURE_EXTERNAL.roles,
     limits: FIXTURE_LIMITS,
+    permissions,
   };
   const available = row.update?.state === "available" ? row.update : null;
   const release: AdapterPreview = available
@@ -616,7 +630,7 @@ function previewUpdate(args: Record<string, unknown>) {
         tag: available.tag,
         adapter_version: available.adapter_version,
         artifact_sha256: NEWER_SHA,
-        confirm_sha256: confirmOf(NEWER_SHA, [...FIXTURE_HOSTS, "archive.harbour.example"]),
+        confirm_sha256: confirmOf(NEWER_SHA, [...FIXTURE_HOSTS, "archive.harbour.example"], permissions),
         hosts: [...FIXTURE_HOSTS, "archive.harbour.example"],
       }
     : now;

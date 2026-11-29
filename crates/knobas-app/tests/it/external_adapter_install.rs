@@ -997,8 +997,8 @@ async fn an_install_of_another_artifact_than_the_one_confirmed_is_refused() {
     assert_eq!(ipc.code, knobas_app::IpcErrorCode::Invalid);
     says(
         &ipc.message,
-        "the release changed after it was checked: its artifact, hosts or limits are not the ones \
-         shown",
+        "the release changed after it was checked: its artifact, hosts, limits or permissions are \
+         not the ones shown",
     );
     assert_eq!(installed_rows(&pool).await, 0, "no row");
     assert_eq!(stored(store.path()), 0, "no artifact");
@@ -1166,4 +1166,29 @@ async fn an_external_source_s_declared_sign_in_page_is_filled_by_itself() {
         ["surveys"],
         "the declared page asks for the saved sign-in"
     );
+}
+
+/// A permission id this knobas does not know, or one without its sentence,
+/// is refused at install, with the reason the reader is shown (#2659).
+#[tokio::test]
+async fn a_permission_the_host_does_not_know_or_without_its_sentence_is_refused() {
+    let unknown = refusal_of(|m| {
+        m["permissions"] = serde_json::json!([
+            { "id": "scratch_disk", "required": false, "without": "No cache." },
+        ]);
+    })
+    .await;
+    says(
+        &unknown,
+        "install refused: the manifest is not well formed: ",
+    );
+    says(
+        &unknown,
+        "permission \"scratch_disk\" is not one this knobas knows (credential, passwords)",
+    );
+    let unsaid = refusal_of(|m| {
+        m["permissions"] = serde_json::json!([{ "id": "credential", "required": true }]);
+    })
+    .await;
+    says(&unsaid, "missing field `without`");
 }

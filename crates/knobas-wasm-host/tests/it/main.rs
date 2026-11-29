@@ -11,6 +11,7 @@ mod host;
 mod limits;
 mod network;
 mod parity;
+mod permissions;
 mod reads;
 mod refresh;
 mod refusals;

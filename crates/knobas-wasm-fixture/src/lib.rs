@@ -94,6 +94,10 @@
 //!   `rate_per_sec` and `rate_burst` with defaults of eight and four, so
 //!   the host paces its sources at those unless the config sets them; an
 //!   older build declares neither and refuses either as an unknown key.
+//! * **The permissions** (1.8.0, #2659): `test_connection`, when it fetches
+//!   nothing, answers in `detail` `{"permissions": [...]}`, the ids the host's
+//!   `permissions` import says the adapter holds. The older builds answer no
+//!   `detail`.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -840,7 +844,7 @@ impl Adapter for Fixture {
             account: Some("harbourmaster".into()),
             server_version: Some(format!("{KIND} 0.1.0")),
             secret_expires_at: None,
-            detail: None,
+            detail: family::credentials::detail(),
             discovered: Default::default(),
         })
     }

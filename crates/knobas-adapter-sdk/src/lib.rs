@@ -287,6 +287,20 @@ pub mod log {
     pub use crate::bindings::knobas::adapter::log::{Level, log};
 }
 
+/// The permissions the reader granted this adapter (1.8.0, ADR-0065): what
+/// its manifest's `permissions` asks for and the reader confirmed. Built
+/// against 1.7.0 or earlier, an adapter can ask for none.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub mod permissions {
+    pub use crate::family::credentials::{CREDENTIAL, PASSWORDS, held, holds};
+}
+
 /// Where [`Adapter::sync`] hands its items: `knobas_source::Sink`, owned by
 /// the host.
 pub struct Sink {

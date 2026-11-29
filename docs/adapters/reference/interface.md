@@ -218,6 +218,16 @@ Source: `DownloadSlot` in `crates/knobas-wasm-host/src/source.rs`.
 
 Source: `log::Host` in `crates/knobas-wasm-host/src/source.rs`, `LogBudget` in `crates/knobas-wasm-host/src/limits.rs`.
 
+## Interface `permissions`, imported, since 1.8.0
+
+In `wit/credentials.wit`. Which of the permissions the manifest asks for the reader granted ([release.md](../release.md#permissions), ADR-0065).
+
+### `held: func() -> list<string>`
+
+The ids the adapter holds, `credential` or `passwords`, in no set order. The answer is the same for every call and every source of the adapter, until the reader changes a choice and the sources are rebuilt. Ask before offering what a permission gates, so a denied one offers less. The host enforces a denial whatever the component does. The ids are strings, not an enum, so a later host's new id still links against a component built before it. The SDK wraps it as `knobas_adapter_sdk::permissions::{held, holds}`, with the ids as `CREDENTIAL` and `PASSWORDS`. A component built against 1.7.0 or earlier does not import it.
+
+Source: `permissions::Host` in `crates/knobas-wasm-host/src/family/credentials.rs`, `crates/knobas-wasm-host/src/permission.rs`.
+
 ## Interface `source`, exported, required
 
 `knobas_source::Source`, one function per trait method that crosses, in the trait's order. Everything is on one resource:
@@ -597,7 +607,7 @@ Only the Rust SDK, `crates/knobas-adapter-sdk`, is maintained. Nothing else in t
 The host does not care how a component was made. To build one without the SDK:
 
 1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.8.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
-2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`.
+2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `permissions`.
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
