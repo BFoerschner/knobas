@@ -1,0 +1,57 @@
+//! `knobas-adapter-check <knobas-adapter.json>`: a release's manifest and the
+//! artifact beside it, held to install's static checks under this host
+//! (#2651). It calls [`manifest::check`], the function install calls, and no
+//! copy of it, so a rule install gains is a rule this holds.
+//!
+//! CI runs it over the XWiki adapter at a pinned ref
+//! (`scripts/xwiki-adapter-check.sh`), so a host change that would refuse a
+//! real adapter fails before a release does. An author can run it over their
+//! own build too.
+//!
+//! Exit 0 with one line naming the adapter when install would take it; exit 1
+//! naming the adapter (or the manifest's path, before the manifest is read)
+//! and install's reason when it would refuse; exit 2 on a wrong call.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use knobas_wasm_host::manifest::{self, Manifest, Refusal};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [path] = args.as_slice() else {
+        eprintln!("usage: knobas-adapter-check <knobas-adapter.json>");
+        return ExitCode::from(2);
+    };
+    let path = Path::new(path);
+    let manifest = match read(path) {
+        Ok(manifest) => manifest,
+        Err(reason) => {
+            eprintln!("knobas-adapter-check: {}: {reason}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let name = format!("{} {}", manifest.adapter_kind, manifest.adapter_version);
+    let interface = manifest.interface_version.clone();
+    let checked = std::fs::read(path.with_file_name(&manifest.artifact.file))
+        .map_err(|error| Refusal::ArtifactUnreadable {
+            file: manifest.artifact.file.clone(),
+            error,
+        })
+        .and_then(|artifact| manifest::check(manifest, artifact));
+    match checked {
+        Ok(_) => {
+            println!("{name} on knobas:adapter@{interface} passes install's checks");
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("knobas-adapter-check: {name} is refused: {refusal}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read(path: &Path) -> Result<Manifest, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Manifest::parse(&text).map_err(|e| e.to_string())
+}

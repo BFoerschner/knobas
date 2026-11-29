@@ -43,6 +43,14 @@ let checked = knobas_wasm_host::manifest::check(manifest, artifact)?;
 
 In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the four static rules (write ops, source actions, URL forms, code pages: the contract battery's clauses 5, 11, 12 and 14, whose descriptor-only halves run here too), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
 
+The same call is a binary in `knobas-wasm-host`, so you can run it without a check crate of your own: `cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json` from a knobas checkout. It exits 0 with a line naming your adapter when install would take it, and 1 with install's reason when install would refuse it.
+
+### knobas holds the XWiki adapter to these checks
+
+knobas' CI builds the [XWiki adapter](https://github.com/BFoerschner/knobas-adapter-xwiki) at a pinned release, with its own build script and its own SDK pin, and runs `knobas-adapter-check` over the result, and over the release's own two assets, under the host at the commit under test (the `xwiki-adapter` workflow; `just xwiki-adapter` runs it locally, and the pin is at the top of `scripts/xwiki-adapter-check.sh`). It runs whenever a change touches the host, the crates the host depends on, the lockfile or the toolchain.
+
+What it proves: a change to knobas that would make install refuse an adapter readers already have, built on an older interface version, fails before a release ships it. What it does not prove: anything the live layers below check. It reaches no XWiki and runs no sync, so it says nothing about your adapter, nor about whether a host change alters what a loaded adapter does at run time. Keep running your own checks against your own build.
+
 ### Live: the rest
 
 ```rust
@@ -84,6 +92,10 @@ The battery is safe against a live instance: it never performs a write you decla
 | 12 | URL forms read as the paste resolver needs |
 | 13 | `Capability::Refresh` agrees with what `refresh` answers, kind by kind, and a refresh hands back what the sync did |
 | 14 | code page templates are well formed |
+| 15 | `ticket_fields` answers exactly when `edit_ticket` is declared, each answer in the vocabulary's rules; an empty edit and an edit of an unoffered field are refused before anything is sent; every searched field's list answers |
+| 16 | the web sign-in pages are well formed |
+| 17 | the passwords role's rules, and a source with no passwords claim answers `read_secret` and `passwords_write` as one that has none |
+| 18 | the web links are well formed, each page template for a kind the descriptor declares |
 
 ## Writes
 

@@ -660,6 +660,14 @@ extension-xpi:
 fmt:
     env -u RUSTUP_TOOLCHAIN cargo fmt --all --check
 
+# What the `xwiki-adapter` workflow runs, the same way. The pin is in the
+# script. Needs the network for the adapter's repository and its SDK, no XWiki
+# and no secret.
+#
+# The XWiki adapter, built at its pin and held to install's checks (#2651).
+xwiki-adapter:
+    scripts/xwiki-adapter-check.sh
+
 # The fixture external adapter (#1198, ADR-0028), built to a WASM component
 # for the WASM host's tests and the registry's: `knobas-wasm-host`'s
 # `fixture_component()` reads it from here. The target comes with the toolchain
