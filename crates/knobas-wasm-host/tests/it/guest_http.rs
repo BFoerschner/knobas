@@ -151,7 +151,9 @@ fn build(base_url: &str, config: serde_json::Value) -> Box<dyn Source> {
 /// or the error that ended its fetch.
 async fn fetched(source: &dyn Source) -> Result<serde_json::Value, String> {
     match source.test_connection().await {
-        Ok(info) => Ok(serde_json::from_str(&info.detail.expect("a fetch answers its hops")).unwrap()),
+        Ok(info) => {
+            Ok(serde_json::from_str(&info.detail.expect("a fetch answers its hops")).unwrap())
+        }
         Err(error) => Err(format!("{error:?}")),
     }
 }
@@ -160,7 +162,11 @@ fn header<'a>(hop: &'a serde_json::Value, name: &str) -> Option<&'a str> {
     hop["headers"]
         .as_array()?
         .iter()
-        .find(|pair| pair[0].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .find(|pair| {
+            pair[0]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
         .and_then(|pair| pair[1].as_str())
 }
 
@@ -172,12 +178,7 @@ const HOLD_MS: u64 = 600;
 /// `count` requests to `path`, sent by the component at once
 /// (`"fetch_at_once"`), within `lane`, and when each reached `server`, from
 /// the first.
-async fn at_once(
-    server: &Server,
-    url: &str,
-    count: u64,
-    lane: knobas_http::Lane,
-) -> Vec<Duration> {
+async fn at_once(server: &Server, url: &str, count: u64, lane: knobas_http::Lane) -> Vec<Duration> {
     let source = build(
         &server.url,
         serde_json::json!({
@@ -190,7 +191,11 @@ async fn at_once(
     let hops = knobas_http::on_lane(lane, fetched(&*source))
         .await
         .expect("every request is answered");
-    assert_eq!(hops["hops"].as_array().map(Vec::len), Some(count as usize), "{hops}");
+    assert_eq!(
+        hops["hops"].as_array().map(Vec::len),
+        Some(count as usize),
+        "{hops}"
+    );
     let arrivals: Vec<Instant> = server.seen().iter().map(|seen| seen.at).collect();
     assert_eq!(arrivals.len(), count as usize, "{:?}", server.seen());
     arrivals.iter().map(|at| *at - arrivals[0]).collect()
@@ -300,7 +305,10 @@ async fn an_unasked_brotli_answer_from_the_instance_is_refused() {
 async fn another_declared_host_s_gzip_is_decoded_and_its_brotli_passed_through() {
     let instance = Server::start().await;
     let mirror = Server::start().await;
-    for (path, body, coding) in [("/gzip", PLAIN, None), ("/br", "\u{b}\u{2}\u{fffd}\0", Some("br"))] {
+    for (path, body, coding) in [
+        ("/gzip", PLAIN, None),
+        ("/br", "\u{b}\u{2}\u{fffd}\0", Some("br")),
+    ] {
         let source = build(
             &instance.url,
             serde_json::json!({ "fetch": format!("{}{path}", mirror.url), "mirror": mirror.url }),
@@ -349,19 +357,28 @@ async fn a_request_the_server_holds_for_25_s_is_answered() {
         let clock = async {
             let real = Instant::now();
             while server.seen().is_empty() {
-                assert!(real.elapsed() < Duration::from_secs(20), "the request never came");
+                assert!(
+                    real.elapsed() < Duration::from_secs(20),
+                    "the request never came"
+                );
                 tokio::task::yield_now().await;
             }
             tokio::time::sleep_until(started + LONG_POLL + Duration::from_millis(1)).await;
             let real = Instant::now();
             while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                assert!(real.elapsed() < Duration::from_secs(20), "the answer never came");
+                assert!(
+                    real.elapsed() < Duration::from_secs(20),
+                    "the answer never came"
+                );
                 tokio::task::yield_now().await;
             }
         };
         let ((answer, took), ()) = tokio::join!(call, clock);
         let answer = answer.unwrap_or_else(|e| panic!("{first_byte_ms:?}: {e}"));
         assert_eq!(answer["hops"][0]["body"], "held", "{answer}");
-        assert!(took >= LONG_POLL, "{first_byte_ms:?}: answered after {took:?}");
+        assert!(
+            took >= LONG_POLL,
+            "{first_byte_ms:?}: answered after {took:?}"
+        );
     }
 }

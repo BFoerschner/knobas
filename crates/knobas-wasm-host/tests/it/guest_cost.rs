@@ -84,11 +84,18 @@ impl Call {
     }
 
     /// The time of one call on `adapter` and `source`.
-    fn time(&self, runtime: &tokio::runtime::Runtime, adapter: &WasmAdapter, source: &dyn Source) -> Duration {
+    fn time(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        adapter: &WasmAdapter,
+        source: &dyn Source,
+    ) -> Duration {
         let started = Instant::now();
         match self {
             Self::NothingSource => {
-                let info = runtime.block_on(source.test_connection()).expect("answered");
+                let info = runtime
+                    .block_on(source.test_connection())
+                    .expect("answered");
                 assert_eq!(info.account.as_deref(), Some("harbourmaster"));
             }
             Self::NothingDocs => assert!(adapter.project("survey", &json!({})).is_none()),
