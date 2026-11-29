@@ -42,6 +42,27 @@ pub(crate) fn error(error: wit::SourceError) -> SourceError {
     }
 }
 
+/// [`error`], with every spelling of the source's secret taken out of its
+/// text (#2664): a component handed the credential could put it there, and
+/// the text reaches the reader's log and the source's health line.
+pub(crate) fn error_from(
+    needles: &crate::redact::Needles,
+) -> impl Fn(wit::SourceError) -> SourceError + '_ {
+    move |from| match error(from) {
+        SourceError::Unreachable(detail) => SourceError::Unreachable(needles.scrub(&detail)),
+        SourceError::Unconfirmed { status, message } => SourceError::Unconfirmed {
+            status,
+            message: needles.scrub(&message),
+        },
+        SourceError::Protocol { status, message } => SourceError::Protocol {
+            status,
+            message: needles.scrub(&message),
+        },
+        SourceError::Sink(detail) => SourceError::Sink(needles.scrub(&detail)),
+        other => other,
+    }
+}
+
 /// The engine's error, as the component receives it from `sink.item`.
 pub(crate) fn to_wit_error(error: &SourceError) -> wit::SourceError {
     match error {

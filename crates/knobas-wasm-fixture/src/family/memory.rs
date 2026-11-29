@@ -66,7 +66,7 @@ pub(crate) fn who_am_i(base_url: &str) -> Result<String, knobas_adapter_sdk::Sou
 )))]
 pub(crate) fn answer(url: &str) -> Result<String, knobas_adapter_sdk::SourceError> {
     use knobas_adapter_sdk::SourceError;
-    let trace = crate::fetch::get(url, crate::fetch::Options::default());
+    let trace = crate::fetch::get(url, &crate::fetch::Options::default());
     match (trace.hops.last(), trace.error) {
         (_, Some(error)) => Err(SourceError::Unreachable(error)),
         (Some(hop), None) if hop.status == 200 => Ok(hop.body.clone()),

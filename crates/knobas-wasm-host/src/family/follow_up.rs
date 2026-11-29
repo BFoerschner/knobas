@@ -282,7 +282,7 @@ async fn run(origin: Arc<Origin>, note: String, depth: u32, budget: Arc<AtomicU3
             .call_async(&mut store, (origin.instance.clone(), note))
             .await
             .map_err(|e| crate::source::failed(adapter, &e))?;
-        answer.map_err(convert::error)
+        answer.map_err(convert::error_from(origin.policy.needles()))
     }))
     .await;
     if let Err(error) = answer {

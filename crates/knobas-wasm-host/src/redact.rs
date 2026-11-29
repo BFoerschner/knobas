@@ -46,6 +46,19 @@ impl Needles {
             .any(|n| bytes.windows(n.len()).any(|w| w == n.as_slice()))
     }
 
+    /// `text` with every spelling replaced by [`REDACTED`]: a component's
+    /// log line, which a component that holds the `credential` permission
+    /// could write the secret into (#2664).
+    #[must_use]
+    pub fn scrub(&self, text: &str) -> String {
+        if !self.found_in(text.as_bytes()) {
+            return text.to_owned();
+        }
+        let mut out = Vec::with_capacity(text.len());
+        self.redact(text.as_bytes(), &mut out, true);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     /// Redact `buf` into `out`. Unless `last`, stop where fewer bytes are
     /// left than the longest spelling, and answer where: those bytes may be
     /// the start of a spelling that the next chunk completes.

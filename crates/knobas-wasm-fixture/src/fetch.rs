@@ -15,7 +15,7 @@ use wasip2::http::types::{Fields, Method, OutgoingBody, OutgoingRequest, Request
 use wasip2::io::streams::StreamError;
 
 /// How the fetch's first request is sent.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Options {
     /// `request-options`' first-byte timeout, in milliseconds.
     pub first_byte_ms: Option<u64>,
@@ -24,6 +24,10 @@ pub struct Options {
     /// Neither finish nor drop the request's body, and wait on the answer
     /// all the same: a component that hangs on its own request (#2656).
     pub hold_body: bool,
+    /// An `Authorization` the component sets itself, which the host takes
+    /// off a request for the instance (#2662) unless the adapter holds the
+    /// `credential` permission (#2664).
+    pub authorization: Option<String>,
 }
 
 /// Redirects the fixture follows before it gives up.
@@ -64,14 +68,14 @@ impl Trace {
 
 /// `GET url` (or what `options` make of it), following up to [`MAX_HOPS`]
 /// absolute redirects.
-pub fn get(url: &str, options: Options) -> Trace {
+pub fn get(url: &str, options: &Options) -> Trace {
     let mut trace = Trace {
         hops: Vec::new(),
         error: None,
     };
     let mut next = url.to_owned();
     for _ in 0..MAX_HOPS {
-        match one(&next, options, None) {
+        match one(&next, options, None, &[]) {
             Err(error) => {
                 trace.error = Some(format!("{next}: {error}"));
                 return trace;
@@ -99,17 +103,39 @@ pub fn get(url: &str, options: Options) -> Trace {
 /// for the docs writes, which send a page to the instance.
 #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
 pub fn send(method: &Method, url: &str, body: &[u8]) -> Result<Hop, String> {
-    one(url, Options::default(), Some((method, body)))
+    one(url, &Options::default(), Some((method, body)), &[])
+}
+
+/// [`send`] with `headers` of the component's own (#2664): a sign-in's
+/// form body, a pass it signs its next requests with. A `content-type`
+/// among them stands in for the JSON one.
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub fn send_with(
+    method: &Method,
+    url: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+) -> Result<Hop, String> {
+    one(url, &Options::default(), Some((method, body)), headers)
 }
 
 /// `GET url` `times` times, every request sent before the first is waited
 /// on, then each answer read in turn; no redirect followed (#2650).
-pub fn get_at_once(url: &str, times: u64, options: Options) -> Trace {
+pub fn get_at_once(url: &str, times: u64, options: &Options) -> Trace {
     let mut trace = Trace {
         hops: Vec::new(),
         error: None,
     };
-    let pending: Result<Vec<_>, String> = (0..times).map(|_| start(url, options, None)).collect();
+    let pending: Result<Vec<_>, String> = (0..times).map(|_| start(url, options, None, &[])).collect();
     let answers = pending.and_then(|pending| {
         pending
             .into_iter()
@@ -123,8 +149,13 @@ pub fn get_at_once(url: &str, times: u64, options: Options) -> Trace {
     trace
 }
 
-fn one(url: &str, options: Options, send: Option<(&Method, &[u8])>) -> Result<Hop, String> {
-    let pending = start(url, options, send)?;
+fn one(
+    url: &str,
+    options: &Options,
+    send: Option<(&Method, &[u8])>,
+    extra: &[(&str, &str)],
+) -> Result<Hop, String> {
+    let pending = start(url, options, send, extra)?;
     finish(url, &pending)
 }
 
@@ -132,8 +163,9 @@ fn one(url: &str, options: Options, send: Option<(&Method, &[u8])>) -> Result<Ho
 /// still to come.
 fn start(
     url: &str,
-    options: Options,
+    options: &Options,
     send: Option<(&Method, &[u8])>,
+    extra: &[(&str, &str)],
 ) -> Result<outgoing_handler::FutureIncomingResponse, String> {
     let (scheme, rest) = url
         .split_once("://")
@@ -148,9 +180,24 @@ fn start(
         headers
             .append("content-length", bytes.len().to_string().as_bytes())
             .map_err(|e| format!("content-length refused: {e:?}"))?;
+        if !extra
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            headers
+                .append("content-type", b"application/json")
+                .map_err(|e| format!("content-type refused: {e:?}"))?;
+        }
+    }
+    for (name, value) in extra {
         headers
-            .append("content-type", b"application/json")
-            .map_err(|e| format!("content-type refused: {e:?}"))?;
+            .append(*name, value.as_bytes())
+            .map_err(|e| format!("{name} refused: {e:?}"))?;
+    }
+    if let Some(authorization) = &options.authorization {
+        headers
+            .append("authorization", authorization.as_bytes())
+            .map_err(|e| format!("authorization refused: {e:?}"))?;
     }
     let request = OutgoingRequest::new(headers);
     let scheme = match scheme {
