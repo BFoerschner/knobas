@@ -235,7 +235,12 @@ fn a_body_past_the_cap_is_refused() {
 #[test]
 fn what_came_back_reads_as_the_built_ins_read_it() {
     let script = Script::default()
-        .answer("http://wiki.test/rest/gone", 404, &[], "{\"message\":\"no\"}")
+        .answer(
+            "http://wiki.test/rest/gone",
+            404,
+            &[],
+            "{\"message\":\"no\"}",
+        )
         .answer("http://wiki.test/rest/who", 401, &[], "")
         .fault(
             "http://wiki.test/rest/w",
@@ -292,7 +297,10 @@ fn a_body_goes_with_its_type_and_length_and_json_is_asked_for() {
             .map(|(_, v)| v.as_str())
     };
     assert_eq!(get("accept"), Some("application/json"));
-    assert_eq!(get("content-type"), Some("application/x-www-form-urlencoded"));
+    assert_eq!(
+        get("content-type"),
+        Some("application/x-www-form-urlencoded")
+    );
     assert_eq!(get("content-length"), Some("17"));
 }
 
@@ -326,6 +334,37 @@ fn a_set_is_handed_over_whole_before_any_answer_is_waited_on() {
     assert!(matches!(answers[1], Err(SourceError::Unreachable(_))));
     assert_eq!(answers[2].as_ref().unwrap_err().status(), Some(500));
     assert_eq!(answers[3].as_ref().unwrap().text(), "four");
+}
+
+/// A read marked as sent once reads a lost answer as a write does.
+#[test]
+fn a_read_sent_once_reads_a_lost_answer_as_unconfirmed() {
+    let script = Script::default()
+        .fault(
+            "http://wiki.test/rest/secret",
+            Stage::Lost { timeout: false },
+            "HttpProtocolError",
+        )
+        .answer("http://wiki.test/rest/gate", 502, &[], "");
+    let c = client();
+    assert!(matches!(
+        send_on(&script, &c, c.get("/secret").sent_once()),
+        Err(SourceError::Unconfirmed { status: None, .. })
+    ));
+    assert!(matches!(
+        send_on(&script, &c, c.get("/gate").sent_once()),
+        Err(SourceError::Unconfirmed {
+            status: Some(502),
+            ..
+        })
+    ));
+    assert!(matches!(
+        send_on(&script, &c, c.get("/gate")),
+        Err(SourceError::Protocol {
+            status: Some(502),
+            ..
+        })
+    ));
 }
 
 #[test]

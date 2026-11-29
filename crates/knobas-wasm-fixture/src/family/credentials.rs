@@ -56,11 +56,11 @@ pub(crate) fn detail() -> Option<String> {
     feature = "v1_7"
 )))]
 mod current {
+    use knobas_adapter_sdk::http::Method;
     use knobas_adapter_sdk::log::{Level, log};
     use knobas_adapter_sdk::permissions::{CREDENTIAL, holds};
     use knobas_adapter_sdk::spi::Capability;
     use knobas_adapter_sdk::{ConnectionInfo, SourceDescriptor, SourceError, credential, memory};
-    use knobas_adapter_sdk::http::Method;
 
     use crate::{Fixture, fetch};
 

@@ -9,14 +9,16 @@
 //! reads as a built-in's write sent with `no_retry` does (#1125, #1821): one
 //! that reached the source and got no answer, or a gateway's `502`/`504`, is
 //! [`SourceError::Unconfirmed`], which the write queue holds for a person
-//! rather than sending twice.
+//! rather than sending twice. So does a read the caller marks as sent once
+//! ([`Request::sent_once`](super::Request::sent_once)): a secret read, which
+//! the host never repeats either.
 //!
 //! The SDK's tests hold every reading here to `knobas_http`'s own, status by
 //! status.
 
 use knobas_source::SourceError;
 
-use super::{BodyMessage, ForbiddenReading, Method};
+use super::{BodyMessage, ForbiddenReading};
 
 /// How much of an error body reaches a message: `knobas_http`'s
 /// `classify::BODY_EXCERPT`.
@@ -52,8 +54,10 @@ pub(crate) struct Fault {
     pub(crate) code: String,
 }
 
-/// The fault a request that got no answer means.
-pub(crate) fn transport(fault: &Fault, method: Method, url: &str) -> SourceError {
+/// The fault a request that got no answer means. `once`: the request is
+/// sent once and never again (a write, or a read marked so), so one that
+/// left may have been acted on.
+pub(crate) fn transport(fault: &Fault, once: bool, url: &str) -> SourceError {
     let code = &fault.code;
     match fault.stage {
         // knobas' own quota: `Protocol` with no status, as a built-in's
@@ -68,30 +72,26 @@ pub(crate) fn transport(fault: &Fault, method: Method, url: &str) -> SourceError
         )),
         Stage::NeverConnected => SourceError::Unreachable(format!("{url}: {code}")),
         // It may have landed: never sent again, held for a person to check.
-        Stage::Lost { .. } if !method.is_read() => SourceError::Unconfirmed {
+        Stage::Lost { .. } if once => SourceError::Unconfirmed {
             status: None,
-            message: format!("{url}: no answer to the write: {code}"),
+            message: format!("{url}: no answer to a request sent once: {code}"),
         },
         Stage::Lost { timeout: true } => SourceError::Unreachable(format!("{url}: {code}")),
         Stage::Lost { timeout: false } => SourceError::protocol(format!("{url}: {code}")),
     }
 }
 
-/// The fault a non-success status means, for a request sent with `method`:
-/// `knobas_http::response_error`, then, for a write, `once_sent`.
+/// The fault a non-success status means: `knobas_http::response_error`,
+/// then, for a request sent `once`, `once_sent`.
 pub(crate) fn status(
-    method: Method,
+    once: bool,
     status: u16,
     body: &str,
     body_message: Option<BodyMessage>,
     forbidden: Option<ForbiddenReading>,
 ) -> SourceError {
     let error = response_error(status, body, body_message, forbidden);
-    if method.is_read() {
-        error
-    } else {
-        once_sent(error)
-    }
+    if once { once_sent(error) } else { error }
 }
 
 /// `knobas_http::response_error`: the caller's [`ForbiddenReading`] on a
@@ -290,7 +290,8 @@ mod tests {
     use knobas_http::StatusCode;
 
     fn rule(body: &str) -> Option<String> {
-        body.strip_prefix("rule:").map(|rest| format!("lifted {rest}"))
+        body.strip_prefix("rule:")
+            .map(|rest| format!("lifted {rest}"))
     }
 
     /// **Every status reads as the built-ins' client reads it**: the same
@@ -305,7 +306,7 @@ mod tests {
             for body in bodies {
                 for body_message in [None, Some(rule as BodyMessage)] {
                     for forbidden in [None, Some(rule as ForbiddenReading)] {
-                        let ours = status_of(Method::Get, code, body, body_message, forbidden);
+                        let ours = status_of(false, code, body, body_message, forbidden);
                         let theirs =
                             knobas_http::response_error(status, body, body_message, forbidden);
                         assert_eq!(
@@ -325,7 +326,7 @@ mod tests {
     fn a_write_s_answer_reads_as_a_built_in_s_write_sent_once() {
         for code in 100..=599u16 {
             let status = StatusCode::from_u16(code).unwrap();
-            let ours = status_of(Method::Post, code, "gateway", None, None);
+            let ours = status_of(true, code, "gateway", None, None);
             let theirs = knobas_http::classify::once_sent(
                 knobas_http::status_error(status, "gateway", None),
                 true,
@@ -333,7 +334,7 @@ mod tests {
             assert_eq!(format!("{ours:?}"), format!("{theirs:?}"), "{code}");
         }
         assert!(matches!(
-            status_of(Method::Put, 504, "", None, None),
+            status_of(true, 504, "", None, None),
             SourceError::Unconfirmed {
                 status: Some(504),
                 ..
@@ -342,13 +343,13 @@ mod tests {
     }
 
     fn status_of(
-        method: Method,
+        once: bool,
         code: u16,
         body: &str,
         body_message: Option<BodyMessage>,
         forbidden: Option<ForbiddenReading>,
     ) -> SourceError {
-        status(method, code, body, body_message, forbidden)
+        status(once, code, body, body_message, forbidden)
     }
 
     fn fault(stage: Stage) -> Fault {
@@ -366,32 +367,32 @@ mod tests {
     #[test]
     fn a_request_that_got_no_answer_reads_by_where_it_got_to() {
         let url = "http://berths.test/a";
-        for method in [Method::Get, Method::Post] {
+        for once in [false, true] {
             assert!(matches!(
-                transport(&fault(Stage::NeverConnected), method, url),
+                transport(&fault(Stage::NeverConnected), once, url),
                 SourceError::Unreachable(text) if text == "http://berths.test/a: Code"
             ));
             assert!(matches!(
-                transport(&fault(Stage::NotSent), method, url),
+                transport(&fault(Stage::NotSent), once, url),
                 SourceError::Protocol { status: None, message } if message.contains("not sent")
             ));
             assert!(matches!(
-                transport(&fault(Stage::Refused), method, url),
+                transport(&fault(Stage::Refused), once, url),
                 SourceError::Protocol { status: None, .. }
             ));
         }
         for timeout in [true, false] {
             assert!(matches!(
-                transport(&fault(Stage::Lost { timeout }), Method::Patch, url),
+                transport(&fault(Stage::Lost { timeout }), true, url),
                 SourceError::Unconfirmed { status: None, message } if message.contains("Code")
             ));
         }
         assert!(matches!(
-            transport(&fault(Stage::Lost { timeout: true }), Method::Get, url),
+            transport(&fault(Stage::Lost { timeout: true }), false, url),
             SourceError::Unreachable(_)
         ));
         assert!(matches!(
-            transport(&fault(Stage::Lost { timeout: false }), Method::Head, url),
+            transport(&fault(Stage::Lost { timeout: false }), false, url),
             SourceError::Protocol { status: None, .. }
         ));
     }
@@ -402,7 +403,13 @@ mod tests {
             over_cap(32 * 1024 * 1024),
             "the answer is larger than 32 MiB, the most knobas reads of one answer"
         );
-        assert_eq!(over_cap(64 * 1024), "the answer is larger than 64 KiB, the most knobas reads of one answer");
-        assert_eq!(over_cap(100), "the answer is larger than 100 bytes, the most knobas reads of one answer");
+        assert_eq!(
+            over_cap(64 * 1024),
+            "the answer is larger than 64 KiB, the most knobas reads of one answer"
+        );
+        assert_eq!(
+            over_cap(100),
+            "the answer is larger than 100 bytes, the most knobas reads of one answer"
+        );
     }
 }

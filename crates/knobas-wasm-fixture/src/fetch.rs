@@ -180,10 +180,7 @@ fn one(url: &str, options: &Options) -> Result<Hop, String> {
 
 /// Send one request, its body written whole, and hand back its response
 /// still to come.
-fn start(
-    url: &str,
-    options: &Options,
-) -> Result<outgoing_handler::FutureIncomingResponse, String> {
+fn start(url: &str, options: &Options) -> Result<outgoing_handler::FutureIncomingResponse, String> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| format!("{url:?} is not an absolute URL"))?;

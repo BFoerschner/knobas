@@ -168,6 +168,7 @@ impl Client {
             body: Vec::new(),
             first_byte: None,
             between_bytes: None,
+            once: !method.is_read(),
             refused: None,
         }
     }
@@ -243,6 +244,8 @@ pub struct Request {
     body: Vec<u8>,
     first_byte: Option<Duration>,
     between_bytes: Option<Duration>,
+    /// Read as a request sent once (every write is).
+    once: bool,
     /// Why the request cannot be sent, found while it was built (a body
     /// that does not encode).
     refused: Option<String>,
@@ -334,6 +337,18 @@ impl Request {
         }
     }
 
+    /// Read this read as one sent once and never again, as every write is,
+    /// and as a built-in's request sent with `no_retry` is: an answer lost
+    /// after it left, or a gateway's `502` or `504`, is
+    /// [`SourceError::Unconfirmed`] rather than a failed read. For a read
+    /// the host sends once, a secret read: a page shows such a fault as the
+    /// source not answering, where it shows a protocol error as one of its
+    /// own.
+    #[must_use]
+    pub fn sent_once(self) -> Self {
+        Self { once: true, ..self }
+    }
+
     /// The headers as they go out: `accept: application/json` unless one
     /// is set, and a length for a body or a write.
     fn wire_headers(&self) -> Vec<(String, String)> {
@@ -396,6 +411,7 @@ struct Read {
     over_cap: bool,
     broke: Option<read::Fault>,
     method: Method,
+    once: bool,
 }
 
 fn send_on<W: Wire>(wire: &W, client: &Client, request: Request) -> Result<Response, SourceError> {
@@ -446,7 +462,7 @@ fn start<W: Wire>(wire: &W, request: &Request) -> Result<W::Pending, SourceError
         first_byte: request.first_byte,
         between_bytes: request.between_bytes,
     })
-    .map_err(|fault| read::transport(&fault, request.method, &request.url))
+    .map_err(|fault| read::transport(&fault, request.once, &request.url))
 }
 
 /// Wait for `pending`'s answer, following a read's redirects.
@@ -460,7 +476,7 @@ fn finish<W: Wire>(
     loop {
         let answer: Answer = wire
             .finish(pending, client.max_body)
-            .map_err(|fault| read::transport(&fault, request.method, &request.url))?;
+            .map_err(|fault| read::transport(&fault, request.once, &request.url))?;
         let location = answer
             .headers
             .iter()
@@ -499,6 +515,7 @@ fn finish<W: Wire>(
             over_cap: answer.over_cap,
             broke: answer.broke,
             method: request.method,
+            once: request.once,
         });
     }
 }
@@ -540,7 +557,7 @@ fn check(client: &Client, read: Read) -> Result<Response, SourceError> {
         read.response.text()
     };
     Err(read::status(
-        read.method,
+        read.once,
         status,
         &body,
         client.body_message,

@@ -405,7 +405,10 @@ mod tests {
         vec![
             vec![page(&[1, 2]), page(&[3]), page(&[4, 5]), page(&[])],
             vec![page(&[])],
-            vec![Page(vec![1, 2], Some(3), None), Page(vec![3], Some(3), None)],
+            vec![
+                Page(vec![1, 2], Some(3), None),
+                Page(vec![3], Some(3), None),
+            ],
             vec![page(&[1]), page(&[2]), page(&[3]), page(&[4]), page(&[5])],
             vec![
                 Page(vec![1], None, Some("/next?2".into())),
