@@ -169,3 +169,27 @@ fn nothing_but_whitespace_is_nothing() {
     assert_eq!(from_html("  <p> </p>\n<div>\t</div>"), "");
     assert_eq!(from_html(""), "");
 }
+
+/// The fixture component's BERTH-1 description (`knobas-wasm-fixture`'s
+/// `tickets::NOTES_HTML`), converted on the host target: the text
+/// `knobas-wasm-host`'s `the_sdk_s_converter_turns_a_ticket_s_html_into_markdown_inside_the_component`
+/// pins for the same conversion inside the component.
+#[test]
+fn the_fixture_s_description_converts_on_the_host_as_inside_the_component() {
+    assert_eq!(
+        from_html(
+            "<h2>Damage</h2><p>Panels <strong>3</strong> and <em>4</em> \
+             are split; see the <a href=\"https://quay.example/survey/7\">survey</a>.</p>\
+             <ul><li>Order panels</li><li>Fit them at <code>low tide</code></li></ul>\
+             <blockquote><p>Do not moor at berth 7.</p></blockquote>\
+             <table><tr><th>Panel</th><th>State</th></tr><tr><td>3</td><td>split</td></tr></table>\
+             <pre><code>torque 120 Nm</code></pre>"
+        ),
+        "## Damage\n\n\
+         Panels **3** and *4* are split; see the [survey](https://quay.example/survey/7).\n\n\
+         - Order panels\n- Fit them at `low tide`\n\n\
+         > Do not moor at berth 7.\n\n\
+         | Panel | State |\n| --- | --- |\n| 3 | split |\n\n\
+         ```\ntorque 120 Nm\n```"
+    );
+}

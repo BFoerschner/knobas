@@ -121,7 +121,12 @@
 //! * **The tickets** (ADR-0054, [`tickets`]): with `"tickets": true` two berth
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
-//!   nor the 1.3.0 build has tickets.
+//!   nor the 1.3.0 build has tickets. The 1.8.0 build adds their board, a
+//!   saved view listing two of them and two tickets of the `DOCK` harbour,
+//!   which the source does not sync: **`"harbours"`** lists the harbours it
+//!   does, the config key the board declares as naming its projects (#2686).
+//! * **The monitor** (1.8.0, #2686, [`monitors`]): with `"monitor": true` a
+//!   quay lamp, whose declared address is at `beam.on`.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -200,6 +205,14 @@ mod fetch;
     feature = "v1_7"
 )))]
 mod long_poll;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod monitors;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod tickets;
 
@@ -303,6 +316,18 @@ pub struct Fixture {
     /// Whether the corpus holds the berth tickets (ADR-0054).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     tickets: bool,
+    /// Whether the corpus holds the quay lamp (#2686).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    monitor: bool,
     /// Whether the corpus holds the code host's records (#2671).
     #[cfg_attr(
         any(
@@ -556,6 +581,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "declares_refresh",
                 "docs_breach",
                 "tickets",
+                "monitor",
+                "harbours",
                 "refusal_standing",
                 "view_standing",
                 "mirror_fetch",
@@ -701,6 +728,27 @@ impl Fixture {
         )))]
         if self.code {
             items.extend(code::items(&self.id));
+        }
+        // The berth board (#2686), with the tickets it lists.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.tickets {
+            items.push(tickets::board(&self.id));
+        }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.monitor {
+            items.push(monitors::item(&self.id));
         }
         if family::passwords::is_vault() {
             items.extend(family::passwords::items(&self.id));
@@ -893,6 +941,10 @@ impl Adapter for Fixture {
                 .get("code")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            monitor: config
+                .get("monitor")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             mirror_fetch: config
                 .get("mirror_fetch")
                 .and_then(serde_json::Value::as_bool)
@@ -1028,6 +1080,11 @@ impl Adapter for Fixture {
             entity_kinds.extend(code::kinds());
             payload_paths.extend(code::payload_paths());
             roles.push(code::role());
+            // The berth board and the quay lamp (#2686).
+            entity_kinds.push(tickets::board_kind());
+            payload_paths.push(tickets::board_paths());
+            entity_kinds.push(monitors::kind());
+            payload_paths.push(monitors::payload_paths());
         }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
@@ -1170,6 +1227,12 @@ impl Adapter for Fixture {
             });
             properties["rate_burst"] = serde_json::json!({
                 "type": "integer", "minimum": 1, "default": 4, "title": "Request burst"
+            });
+            properties["monitor"] = serde_json::json!({ "type": "boolean" });
+            // The harbours the source syncs (#2686), the key the board
+            // declares as naming its projects.
+            properties["harbours"] = serde_json::json!({
+                "type": "array", "items": { "type": "string" }, "default": [], "title": "Harbours"
             });
         }
         descriptor

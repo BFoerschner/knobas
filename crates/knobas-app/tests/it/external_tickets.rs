@@ -7,7 +7,14 @@
 //!
 //! * the job's conversation (#2682), drawn from `remarks`;
 //! * an epic's context and the reach walk (#2684), seeded from the parent
-//!   key at `moored_under.ref`.
+//!   key at `moored_under.ref`;
+//! * the link proposals (#2685), from the links recorded at `ties`;
+//! * the description (#2687), stored as HTML at the source, converted to
+//!   Markdown inside the component and declared so;
+//! * the board's *not synced* warning (#2686), counted against the config
+//!   key the board declares, `harbours`;
+//! * and, with `"monitor": true`, the quay lamp's asset proposal (#2686),
+//!   from the address declared at `beam.on`.
 
 use knobas_app::conversation::thread;
 use knobas_app::sources::Registry;
@@ -21,17 +28,19 @@ use crate::external_adapter_install::{add_source, install_fixture, scratch};
 /// and the ticket-system role judged filled by the first sync's data check,
 /// which holds the declared thread and parent key too.
 async fn synced(label: &str) -> (sqlx::PgPool, Registry, tempfile::TempDir) {
+    synced_with(label, serde_json::json!({ "tickets": true })).await
+}
+
+/// [`synced`], the source configured with `config`.
+async fn synced_with(
+    label: &str,
+    config: serde_json::Value,
+) -> (sqlx::PgPool, Registry, tempfile::TempDir) {
     let (pool, connector) = scratch(label).await;
     let store = tempfile::tempdir().unwrap();
     let registry = Registry::default();
     install_fixture(&pool, &registry, store.path()).await;
-    let source = add_source(
-        &pool,
-        &registry,
-        "berths",
-        serde_json::json!({ "tickets": true }),
-    )
-    .await;
+    let source = add_source(&pool, &registry, "berths", config).await;
     let mut conn = connector.connect().await.unwrap();
     knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
         .await
@@ -110,4 +119,136 @@ async fn an_external_epic_s_children_join_its_context_and_its_reach() {
         .map(|r| r.entity_id)
         .collect();
     assert_eq!(reached, ["berths:BERTH-1"]);
+}
+
+/// The link the fixture records on both its ends, outward on BERTH-2 at
+/// `ties[].to.ref` and inward on BERTH-1 at `ties[].from.ref`, becomes one
+/// proposal: BERTH-2 waits on BERTH-1, in the source's own words (#2685).
+#[tokio::test]
+async fn an_external_ticket_s_recorded_links_become_link_proposals() {
+    let (pool, registry, _store) = synced("tickets-links").await;
+    knobas_app::commands::search::declare(&pool, &registry)
+        .await
+        .unwrap();
+    let rule = knobas_core::suggest::rule("source_recorded_relation").expect("the rule");
+    knobas_core::suggest::detect_rule(&pool, rule)
+        .await
+        .expect("the pass");
+    let proposed: Vec<(String, String, String, Option<String>)> = knobas_core::suggest::proposals(
+        &pool,
+        &[],
+        None,
+        200,
+    )
+    .await
+    .expect("the tray")
+    .into_iter()
+    .map(|e| (e.link.from_id, e.link.to_id, e.link.relation, e.link.reason))
+    .collect();
+    assert_eq!(
+        proposed,
+        [(
+            "berths:BERTH-2".to_owned(),
+            "berths:BERTH-1".to_owned(),
+            "waits on".to_owned(),
+            Some("berths already records this link (Dependency)".to_owned()),
+        )]
+    );
+}
+
+/// BERTH-1's description is the HTML its source stores, converted to
+/// Markdown by the SDK inside the component, and its kind declares
+/// Markdown: the reader draws it as Markdown (#2687).
+#[tokio::test]
+async fn an_external_ticket_s_html_description_draws_as_markdown() {
+    let (pool, registry, _store) = synced("tickets-markdown").await;
+    let detail = knobas_app::commands::entity::get_entity_inner(&pool, &registry, "berths:BERTH-1")
+        .await
+        .unwrap();
+    assert_eq!(detail.markup, knobas_source::Markup::Markdown);
+    assert_eq!(
+        detail.description.as_deref(),
+        Some(
+            "## Damage\n\n\
+             Panels **3** and *4* are split; see the [survey](https://quay.example/survey/7).\n\n\
+             - Order panels\n- Fit them at `low tide`\n\n\
+             > Do not moor at berth 7.\n\n\
+             | Panel | State |\n| --- | --- |\n| 3 | split |\n\n\
+             ```\ntorque 120 Nm\n```"
+        )
+    );
+}
+
+/// The board lists two DOCK tickets the source does not have, and the
+/// source syncs the harbours its config lists at `harbours`, the key the
+/// board declares as naming its projects (#2686): DOCK is the board's
+/// *not synced* warning, and *Sync DOCK too* adds to `harbours`.
+#[tokio::test]
+async fn an_external_board_s_unsynced_projects_are_read_through_its_declared_config_key() {
+    let (pool, registry, _store) = synced_with(
+        "tickets-board",
+        serde_json::json!({ "tickets": true, "harbours": ["BERTH"] }),
+    )
+    .await;
+    let rows = knobas_app::ticket_views::list(&pool, &registry, None)
+        .await
+        .unwrap();
+    let board = rows
+        .iter()
+        .find_map(|row| {
+            (row.view.saved_view.as_deref() == Some("berths:board-7"))
+                .then(|| row.saved_view_source.clone())
+                .flatten()
+        })
+        .expect("the board is a ticket view");
+    let unsynced: Vec<(&str, u64)> = board
+        .unsynced
+        .iter()
+        .map(|u| (u.project.as_str(), u.count))
+        .collect();
+    assert_eq!(unsynced, [("DOCK", 2)]);
+    assert_eq!(board.projects_key.as_deref(), Some("harbours"));
+}
+
+/// The quay lamp watches the address declared at `beam.on`, no key name of
+/// Uptime Kuma's, and an asset whose hostname is that address's host is
+/// proposed as monitored by it (#2686).
+#[tokio::test]
+async fn an_external_monitor_s_declared_address_feeds_asset_proposals() {
+    let (pool, registry, _store) =
+        synced_with("tickets-monitor", serde_json::json!({ "tickets": true, "monitor": true })).await;
+    knobas_app::commands::search::declare(&pool, &registry)
+        .await
+        .unwrap();
+    let quay = knobas_app::assets::create(
+        &pool,
+        None,
+        "vm",
+        "quay",
+        &[(
+            "hostname".to_owned(),
+            knobas_app::assets::PropertyValue::Text {
+                value: "quay.example".to_owned(),
+            },
+        )],
+    )
+    .await
+    .unwrap()
+    .value;
+    let rule = knobas_core::suggest::rule("monitor_url_host").expect("the rule");
+    let written = knobas_core::suggest::detect_rule(&pool, rule)
+        .await
+        .expect("the pass");
+    assert_eq!(written, 1);
+    let proposed: Vec<(String, String, String)> =
+        knobas_core::suggest::proposals(&pool, &[], None, 200)
+            .await
+            .expect("the tray")
+            .into_iter()
+            .map(|e| (e.link.from_id, e.link.to_id, e.link.relation))
+            .collect();
+    assert_eq!(
+        proposed,
+        [(quay.id, "berths:lamp-1".to_owned(), "monitored-by".to_owned())]
+    );
 }

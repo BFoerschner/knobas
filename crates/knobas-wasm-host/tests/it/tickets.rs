@@ -332,3 +332,79 @@ async fn the_thread_and_the_parent_key_cross_in_the_descriptor_from_1_8_on() {
     assert!(older.parent[0].key.is_empty());
     assert_eq!(older.parent.len(), 1, "the parent itself is kept");
 }
+
+/// What the 1.8.0 fixture's tickets, board, lamp and run declare in place of
+/// fixed keys (#2685, #2686): the links at `ties`, the board's projects key
+/// `harbours`, the lamp's address at `beam.on` and the run's status text at
+/// `verdict`, each crossing in the descriptor; a 1.7.0 build declares none.
+#[tokio::test]
+async fn the_links_address_status_text_and_projects_key_cross_from_1_8_on() {
+    let paths = |adapter: &WasmAdapter| {
+        adapter
+            .build(instance(
+                "https://berths.example",
+                json!({ "tickets": true, "monitor": true }),
+            ))
+            .expect("the fixture builds")
+            .descriptor()
+            .payload_paths
+    };
+    let current = paths(&load_fixture());
+    let of = |kind: &str| {
+        current
+            .iter()
+            .find(|p| p.kind == kind)
+            .unwrap_or_else(|| panic!("{kind} declared: {current:?}"))
+    };
+    assert_eq!(of("ticket").links[0].at.segments(), ["ties"]);
+    assert_eq!(of("berth_board").config_projects.as_deref(), Some("harbours"));
+    assert_eq!(of("monitor").address[0].segments(), ["beam", "on"]);
+    assert_eq!(of("run").status_text[0].segments(), ["verdict"]);
+
+    let old = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7()).expect("1.7.0 loads");
+    for kind in paths(&old) {
+        assert!(kind.links.is_empty(), "{kind:?}");
+        assert!(kind.address.is_empty(), "{kind:?}");
+        assert!(kind.status_text.is_empty(), "{kind:?}");
+        assert_eq!(kind.config_projects, None, "{kind:?}");
+    }
+}
+
+/// The SDK's HTML to Markdown converter runs inside a component (#2687): the
+/// fixture converts BERTH-1's stored HTML as it syncs, and declares
+/// Markdown. The SDK's own test of the same HTML on the host target
+/// (`knobas_adapter_sdk::markdown`'s `the_fixture_s_description_converts_on_the_host_as_inside_the_component`) pins the
+/// same text, so the two targets convert alike.
+#[tokio::test]
+async fn the_sdk_s_converter_turns_a_ticket_s_html_into_markdown_inside_the_component() {
+    let source = load_fixture()
+        .build(instance(
+            "https://berths.example",
+            json!({ "tickets": true }),
+        ))
+        .expect("the fixture builds");
+    let mut sink = knobas_source::contract::VecSink(Vec::new());
+    source.sync(None, &mut sink).await.expect("the sync runs");
+    let berth = sink
+        .0
+        .iter()
+        .find(|i| i.entity.to_string() == "berths:BERTH-1")
+        .expect("BERTH-1 synced");
+    assert_eq!(
+        berth.payload["notes"],
+        "## Damage\n\n\
+         Panels **3** and *4* are split; see the [survey](https://quay.example/survey/7).\n\n\
+         - Order panels\n- Fit them at `low tide`\n\n\
+         > Do not moor at berth 7.\n\n\
+         | Panel | State |\n| --- | --- |\n| 3 | split |\n\n\
+         ```\ntorque 120 Nm\n```"
+    );
+    let ticket = source
+        .descriptor()
+        .payload_paths
+        .into_iter()
+        .find(|p| p.kind == "ticket")
+        .unwrap();
+    assert_eq!(ticket.markup, knobas_source::Markup::Markdown);
+    assert_eq!(ticket.description[0].segments(), ["notes"]);
+}
