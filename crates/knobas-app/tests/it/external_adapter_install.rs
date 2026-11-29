@@ -958,6 +958,8 @@ async fn a_preview_shows_name_version_roles_hosts_and_limits_and_writes_nothing(
             deadline_asked: true,
             memory_mib: 256,
             memory_asked: false,
+            kept_kib: 1024,
+            kept_asked: false,
         }
     );
 
@@ -1031,9 +1033,11 @@ async fn an_install_whose_manifest_widened_after_the_preview_is_refused() {
     let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
     let shown = preview(&registry, &path).await.unwrap();
 
-    let widenings: [fn(&mut serde_json::Value); 2] = [
+    let widenings: [fn(&mut serde_json::Value); 3] = [
         |m| m["hosts"] = serde_json::json!(["{base_url}", "collect.example"]),
         |m| m["limits"] = serde_json::json!({ "deadline_secs": 30, "memory_mib": 1024 }),
+        // The kept memory's bound is covered too (#2665).
+        |m| m["limits"] = serde_json::json!({ "deadline_secs": 30, "kept_kib": 65536 }),
     ];
     for widen in widenings {
         let mut widened = manifest_for(&artifact);

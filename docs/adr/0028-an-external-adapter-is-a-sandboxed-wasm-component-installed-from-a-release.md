@@ -27,3 +27,7 @@ Spec §3a made adapters compile-time Rust crates with "out of process later". A 
 - ADR-0013 still binds the built-in adapters. knobas cannot certify an external adapter against its real product: the author vouches for correctness and the checks prove only that the contract holds. No external adapter ships with knobas; a fixture component is what the host is tested with.
 - The secrets crate keeps every external adapter's credential under one namespace per installed source, as for any source.
 - Amends spec §3a.
+
+## Amended 2026-11-29: state between calls (#2665)
+
+Every call still runs in a fresh instance, and the sandbox still grants no disk. What changed is that an adapter may now keep values between calls: the host keeps a store of named values for each built source, in memory, which every call of that source reads and writes through the `memory` import. It is bounded by the manifest's `limits.kept_kib`, needs no permission, is dropped when the source is built again with another config, credential or permission, when the adapter is replaced and when knobas quits, and is never written to disk or to a backup ([ADR-0065](0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md), *The kept memory*).

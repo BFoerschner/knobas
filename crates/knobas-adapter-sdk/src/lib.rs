@@ -287,6 +287,38 @@ pub mod log {
     pub use crate::bindings::knobas::adapter::log::{Level, log};
 }
 
+/// What the host keeps for this source between calls (1.8.0, #2665,
+/// ADR-0065 *The kept memory*): named values every later call of the source
+/// reads, and every call running at once shares. Each call still runs in a
+/// fresh instance. The store is in memory only, bounded by the manifest's
+/// `limits.kept_kib`, and gone when the source's config, credential or
+/// permissions change, when the adapter is updated, and when knobas quits:
+/// keep only what can be fetched again. Needs no permission.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub mod memory {
+    pub use crate::family::memory::{get, get_text, remove, set, set_text};
+}
+
+/// Work that outlives a call (1.8.0, ADR-0065 *Follow-up calls*): a note
+/// left during a call, which the host hands [`Adapter::follow_up`] after the
+/// call has answered.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub mod follow_up {
+    pub use crate::family::follow_up::leave;
+}
+
 /// The permissions the reader granted this adapter (1.8.0, ADR-0065): what
 /// its manifest's `permissions` asks for and the reader confirmed. Built
 /// against 1.7.0 or earlier, an adapter can ask for none.
@@ -359,9 +391,10 @@ impl DownloadSink {
 /// What each method answers, and what the contract battery holds it to, is
 /// the `Source` method of the same name; only the shape differs. A
 /// component makes blocking calls, so every method is synchronous. The host
-/// makes one instance for each call, with [`new`](Adapter::new), so an
-/// adapter keeps no state between calls but what its cursor carries. The
-/// optional reads default as `Source`'s do.
+/// makes one instance for each call, with [`new`](Adapter::new): what an
+/// adapter keeps between calls is its cursor and, from 1.8.0, what it puts
+/// in the source's kept memory (`memory`). The optional reads default as
+/// `Source`'s do.
 pub trait Adapter: Sized + 'static {
     /// The instance one call runs against.
     fn new(instance: Instance) -> Self;
@@ -613,6 +646,22 @@ pub trait Adapter: Sized + 'static {
     // -- credentials
     // -- memory
     // -- follow-up calls
+    /// Do the work `note` names, after the call that left it
+    /// (`follow_up::leave`) has answered: in a fresh instance, under the
+    /// usual limits, with nobody waiting. Put what it finds in the kept
+    /// memory (`memory`), where the next call reads it. An error is logged
+    /// for the source and fails no read. The default does nothing.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn follow_up(&self, note: &str) -> Result<(), SourceError> {
+        let _ = note;
+        Ok(())
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

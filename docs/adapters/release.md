@@ -13,7 +13,7 @@ Source: `crates/knobas-wasm-host/src/manifest.rs`, `crates/knobas-app/src/source
   "interface_version": "1.5.0",
   "artifact": { "file": "knobas_adapter_xwiki.wasm", "sha256": "f5c07da6…" },
   "hosts": ["{base_url}"],
-  "limits": { "deadline_secs": 900, "memory_mib": 256 }
+  "limits": { "deadline_secs": 900, "memory_mib": 256, "kept_kib": 64 }
 }
 ```
 
@@ -25,7 +25,7 @@ Source: `crates/knobas-wasm-host/src/manifest.rs`, `crates/knobas-app/src/source
 | `artifact.file` | a bare file name beside the manifest: no directory, no `:` |
 | `artifact.sha256` | the file's SHA-256, 64 lower-case hex digits |
 | `hosts` | the allowlist, `{base_url}`, `{<config key>}` or a fixed host ([http.md](http.md#which-hosts-a-request-may-reach)); empty reaches nothing |
-| `limits` | optional: `deadline_secs` up to 3600 (default 600), `memory_mib` up to 1024 (default 256); zero, or more than the maximum, is refused. The deadline is running time: the time the component itself runs in one call, not its waits on requests, on the quota or on the sink ([http.md](http.md#pacing-and-time)). Install shows it as *of running time per call* |
+| `limits` | optional: `deadline_secs` up to 3600 (default 600), `memory_mib` up to 1024 (default 256), and from interface 1.8.0 `kept_kib` up to 65536 (default 1024), the bound of each source's kept memory ([memory.md](memory.md)); zero, or more than the maximum, is refused. The deadline is running time: the time the component itself runs in one call, not its waits on requests, on the quota or on the sink ([http.md](http.md#pacing-and-time)). Install shows it as *of running time per call* |
 | `permissions` | optional, from interface 1.8.0: the [permissions](#permissions) the adapter asks for; absent asks for none |
 
 Every field is required but `hosts`, `limits` and `permissions`, and a field the manifest does not know is refused: a misspelt `host` would otherwise install an adapter that reaches nothing. Write the manifest from your build so the hash and versions cannot drift; the XWiki adapter's [`scripts/build.sh`](https://github.com/BFoerschner/knobas-adapter-xwiki/blob/main/scripts/build.sh) reads the version from `Cargo.toml` and hashes the component it just linked.
@@ -78,7 +78,7 @@ Releases are fetched over HTTPS through knobas' HTTP stack, with no credential: 
 
 ## Install, update, uninstall, restore
 
-**Install** fetches the release and runs every static check ([testing.md](testing.md#static-what-install-checks)), then shows the reader the adapter's name, version, roles, the hosts it may reach, the permissions it asks for and its limits, and writes nothing. Only *Install* installs, held to the hash of what was shown, so a release that moved in between is refused. knobas stores the component in the profile under its hash, records the repository, the tag and the hash, and re-hashes the stored file at every start: the code that holds a credential is the code the reader installed, or none. Install refuses a kind a built-in or an installed adapter already has.
+**Install** fetches the release and runs every static check ([testing.md](testing.md#static-what-install-checks)), then shows the reader the adapter's name, version, roles, the hosts it may reach, the permissions it asks for and its limits (the kept memory's bound among them), and writes nothing. Only *Install* installs, held to the hash of what was shown, so a release that moved in between is refused. knobas stores the component in the profile under its hash, records the repository, the tag and the hash, and re-hashes the stored file at every start: the code that holds a credential is the code the reader installed, or none. Install refuses a kind a built-in or an installed adapter already has.
 
 **Update.** knobas checks for a newer release and says one exists; it never switches on its own. Updating shows the new release beside the installed one, runs every static check on it, and is held to what was shown. A refused update leaves the installed adapter as it was. Loading at start runs none of the static checks: an adapter that breaks a rule a later knobas added keeps loading, and Settings names the rule on its row.
 

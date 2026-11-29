@@ -127,6 +127,13 @@
 //!   two branches, a pull request and two commits follow the rest, and the
 //!   role's reads are answered through `view`. Only the 1.8.0 build has them
 //!   and claims the role; every older build claims neither.
+//! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
+//!   asks the listener who the login is once and keeps the answer;
+//!   `"kept_script": true` runs a script against the kept memory through
+//!   `reachable_transitions`. Only the 1.8.0 build has either.
+//! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
+//!   reads a survey's view from the listener unless a follow-up kept it, and
+//!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
@@ -257,6 +264,44 @@ pub struct Fixture {
         allow(dead_code)
     )]
     code: bool,
+    /// Whether `sync`, `write` and `refresh` ask who the login is (#2665,
+    /// [`family::memory`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    who_am_i: bool,
+    /// Whether `reachable_transitions` runs a `kept:` script (#2665).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    kept_script: bool,
+    /// The notes a survey's view leaves under `"behind"`, or `None` when it
+    /// reads no body from the listener (#2666, [`family::follow_up`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    behind: Option<Vec<String>>,
     /// The instance's address, where a page write is sent (#2443).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     base_url: String,
@@ -341,6 +386,10 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "tickets",
                 "refusal_standing",
                 "code",
+                "who_am_i",
+                "kept_script",
+                "behind",
+                "notes",
                 "mirror",
                 "username",
             ]
@@ -540,6 +589,22 @@ impl Fixture {
         })
     }
 
+    /// Who the login is, when `"who_am_i"` asks (#2665): asked of the
+    /// listener once, then read from the kept memory.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn ask_who(&self) -> Result<(), SourceError> {
+        if self.who_am_i {
+            family::memory::who_am_i(&self.base_url)?;
+        }
+        Ok(())
+    }
+
     fn no_workflow(&self) -> SourceError {
         SourceError::protocol(format!(
             "the {KIND} adapter has no workflow: source {:?} offers no transitions",
@@ -617,6 +682,27 @@ impl Adapter for Fixture {
                 .get("code")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            who_am_i: config
+                .get("who_am_i")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            kept_script: config
+                .get("kept_script")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            behind: config
+                .get("behind")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+                .then(|| {
+                    config
+                        .get("notes")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|note| note.as_str().map(str::to_owned))
+                        .collect()
+                }),
             docs_breach: config
                 .get("docs_breach")
                 .and_then(serde_json::Value::as_str)
@@ -858,6 +944,14 @@ impl Adapter for Fixture {
             Ok(Fault::Hog) => hog(),
             _ => {}
         }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.ask_who()?;
         let from = match cursor.as_deref() {
             None => 0,
             Some(c) => c
@@ -893,6 +987,14 @@ impl Adapter for Fixture {
     /// every other write is refused with a protocol error naming it, unless
     /// `"performs_undeclared"` makes it perform them all.
     fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.ask_who()?;
         let text = serde_json::to_string(&op).expect("a write op serializes");
         let refuse = || {
             SourceError::protocol(format!(
@@ -937,6 +1039,18 @@ impl Adapter for Fixture {
 
     /// A berth ticket's workflow (ADR-0054); every other entity has none.
     fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.kept_script
+            && let Some(script) = entity.strip_prefix("kept:")
+        {
+            return Ok(family::memory::script(&self.base_url, script));
+        }
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         if let Some(ticket) = self.key(entity).and_then(tickets::find) {
             return Ok(tickets::reach(ticket.2)
@@ -1000,9 +1114,22 @@ impl Adapter for Fixture {
         if let Some(view) = key.and_then(|key| code::view(key, section)) {
             return view.map(Some).map_err(SourceError::protocol);
         }
-        let Some((_, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
+        let Some((key, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
             return Ok(None);
         };
+        let _ = key;
+        #[allow(unused_mut)]
+        let mut body = (*body).to_owned();
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(notes) = &self.behind {
+            body = family::follow_up::survey_body(&self.base_url, key, notes)?;
+        }
         Ok(Some(decoded(serde_json::json!({
             "sections": [{
                 "id": "survey",
@@ -1175,6 +1302,14 @@ impl Adapter for Fixture {
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
         use knobas_adapter_sdk::RefreshAnswer;
         self.healthy()?;
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        self.ask_who()?;
         let Some(key) = self.key(entity) else {
             return Err(SourceError::protocol(format!(
                 "{entity} is not an item of source {:?}",
@@ -1189,6 +1324,18 @@ impl Adapter for Fixture {
             .into_iter()
             .find(|item| item.entity.to_string() == entity)
             .map_or(RefreshAnswer::Gone, RefreshAnswer::Item))
+    }
+
+    /// The notes a view left under `"behind"` (#2666).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn follow_up(&self, note: &str) -> Result<(), SourceError> {
+        family::follow_up::follow_up(&self.base_url, note)
     }
 
     /// (#1208) A payload's `"survey_query"` string as one `label`

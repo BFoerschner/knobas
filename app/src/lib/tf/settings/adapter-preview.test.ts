@@ -15,7 +15,7 @@ function release(over: Partial<AdapterPreview> = {}): AdapterPreview {
     confirm_sha256: "7".repeat(64),
     hosts: ["{base_url}", "api.example.com"],
     roles: [{ role: "ci", reads: ["run_log"] }],
-    limits: { deadline_secs: 600, deadline_asked: false, memory_mib: 256, memory_asked: false },
+    limits: { deadline_secs: 600, deadline_asked: false, memory_mib: 256, memory_asked: false, kept_kib: 1024, kept_asked: false },
     permissions: [],
     ...over,
   };
@@ -29,7 +29,7 @@ test("an update that narrows says what it no longer reaches or claims, and a dea
   const next = release({
     hosts: ["{base_url}", "{mirror}"],
     roles: [{ role: "wasm-fixture:survey-desk", reads: [] }],
-    limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 256, memory_asked: false },
+    limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 256, memory_asked: false, kept_kib: 1024, kept_asked: false },
   });
   expect(updateChanges(release(), next)).toEqual([
     "It may newly reach the host in its mirror setting.",
@@ -45,10 +45,21 @@ test("a claim whose reads change is the same role", () => {
 });
 
 test("the limits say which the manifest asks for and which are the default", () => {
-  expect(limitsLine(release().limits)).toBe("10m of running time per call (the default), 256 MiB of memory (the default)");
-  expect(limitsLine({ deadline_secs: 600, deadline_asked: false, memory_mib: 512, memory_asked: true })).toBe(
-    "10m of running time per call (the default), 512 MiB of memory (asked for)",
+  expect(limitsLine(release().limits)).toBe(
+    "10m of running time per call (the default), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)",
   );
+  expect(
+    limitsLine({ deadline_secs: 600, deadline_asked: false, memory_mib: 512, memory_asked: true, kept_kib: 64, kept_asked: true }),
+  ).toBe(
+    "10m of running time per call (the default), 512 MiB of memory (asked for), 64 KiB kept per source between calls (asked for)",
+  );
+});
+
+test("an update that moves the kept memory's bound says so (#2665)", () => {
+  const next = release({
+    limits: { deadline_secs: 600, deadline_asked: false, memory_mib: 256, memory_asked: false, kept_kib: 8192, kept_asked: true },
+  });
+  expect(updateChanges(release(), next)).toEqual(["Each source may keep 8 MiB between calls, was 1 MiB."]);
 });
 
 test("an adapter with no host and no role says so", () => {

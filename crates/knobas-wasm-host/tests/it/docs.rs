@@ -380,6 +380,7 @@ fn a_projection_that_traps_spins_or_hogs_is_no_content_and_the_adapter_goes_on()
     let adapter = load_fixture().with_limits(Limits {
         deadline: Duration::from_secs(1),
         memory_mib: 32,
+        ..Limits::default()
     });
     for key in ["trap", "spin", "hog"] {
         let mut asks = payload("<p>words</p>");

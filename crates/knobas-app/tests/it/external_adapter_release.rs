@@ -524,6 +524,8 @@ async fn an_update_preview_shows_the_release_beside_what_is_installed_and_switch
             deadline_asked: true,
             memory_mib: 256,
             memory_asked: false,
+            kept_kib: 1024,
+            kept_asked: false,
         }
     );
     assert_eq!(preview.release.tag.as_deref(), Some("v0.2.0"));
@@ -537,6 +539,8 @@ async fn an_update_preview_shows_the_release_beside_what_is_installed_and_switch
             deadline_asked: false,
             memory_mib: 512,
             memory_asked: true,
+            kept_kib: 1024,
+            kept_asked: false,
         }
     );
 
