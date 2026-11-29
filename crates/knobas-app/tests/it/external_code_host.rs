@@ -640,9 +640,8 @@ fn listed(shown: &knobas_app::sources::live::ShownView) -> Vec<String> {
 /// A branch's folder the store does not draw is answered at the tip the
 /// mirror holds, as of the sync that saw it, and checked behind; after the
 /// branch moves and a run sees it, the next ask is answered at the new tip:
-/// a file only that commit holds. (A section asked and held before the move
-/// is drawn from the held read first and read behind, as ADR-0042 orders
-/// it: the held reads before the mirror's tip.)
+/// a file only that commit holds. (A section held before the move:
+/// `a_read_held_before_the_branch_moved_gives_way_to_the_new_tip`.)
 #[tokio::test]
 async fn a_branch_s_view_is_answered_at_the_tip_the_mirror_holds() {
     const MOVED_SHA: &str = "c7d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d7";
@@ -694,4 +693,65 @@ async fn a_branch_s_view_is_answered_at_the_tip_the_mirror_holds() {
         [format!("/tips/{TOPIC_SHA}"), format!("/tips/{MOVED_SHA}")]
     );
     next.settled().await;
+}
+
+/// A folder of the branch knobas held a read of before a push is answered at
+/// the new tip once a run saw the push, not from that older read (#2695,
+/// ADR-0042 as amended 2026-11-29); a read held after that run is drawn
+/// before the tip again.
+#[tokio::test]
+async fn a_read_held_before_the_branch_moved_gives_way_to_the_new_tip() {
+    const MOVED_SHA: &str = "c7d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d7";
+    let host = synced_code_host("quay-held-tip", serde_json::json!({ "code": true })).await;
+    let topic = "quay-held-tip:harbour/quay-ops@refs/heads/crane-telemetry";
+    let held_at = || async {
+        sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "select read_at from sync.held_read where entity_id = $1",
+        )
+        .bind(topic)
+        .fetch_one(&host.pool)
+        .await
+        .unwrap()
+    };
+    // Read, and held by the read behind it.
+    let first = knobas_app::sources::live::LiveSources::default();
+    first.hold_in(host.pool.clone());
+    let shown = host.shown(&first, topic, "files:telemetry").await;
+    assert_eq!(listed(&shown), ["crane.toml"]);
+    first.settled().await;
+    let before_push = held_at().await;
+
+    // A run saw the branch move, after that read was held.
+    let synced: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "update sync.item set payload = jsonb_set(payload, '{head_sha}', to_jsonb($2::text)),
+                synced_at = now()
+          where entity_id = $1
+          returning synced_at",
+    )
+    .bind(topic)
+    .bind(MOVED_SHA)
+    .fetch_one(&host.pool)
+    .await
+    .unwrap();
+    assert!(before_push < synced);
+    let next = knobas_app::sources::live::LiveSources::default();
+    next.hold_in(host.pool.clone());
+    let moved = host.shown(&next, topic, "files:telemetry").await;
+    assert_eq!(listed(&moved), ["crane.toml", "hoist.toml"], "at the new tip");
+    assert_eq!(moved.held_at, Some(synced), "as of the sync that saw it");
+    assert_eq!(
+        host.asked("/tips/"),
+        [format!("/tips/{TOPIC_SHA}"), format!("/tips/{MOVED_SHA}")]
+    );
+    next.settled().await;
+
+    // The read behind it is held after that sync, so it is drawn first.
+    let after_push = held_at().await;
+    assert!(synced < after_push);
+    let third = knobas_app::sources::live::LiveSources::default();
+    third.hold_in(host.pool.clone());
+    let again = host.shown(&third, topic, "files:telemetry").await;
+    assert_eq!(again.held_at, Some(after_push), "the newer held read");
+    assert_eq!(host.asked("/tips/").len(), 2, "no read at the tip");
+    third.settled().await;
 }
