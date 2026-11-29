@@ -1062,7 +1062,8 @@ async fn a_synced_issue_carries_its_attachment_list() {
 /// adapter wrote before `attachment` joined the field list (version 4) is
 /// read as none, so the first run after the upgrade walks every issue and
 /// each one arrives with its `fields.attachment`. So is one from before
-/// #2455's comment lines (version 5), which rewrites every `body_text`.
+/// #2455's comment lines (version 5), which rewrites every `body_text`, and
+/// one from before #2683's mentions lists (version 6).
 #[tokio::test]
 async fn a_cursor_from_before_the_attachment_list_orders_a_full_re_sync() {
     let jira = spawn_mock_jira().await;
@@ -1075,7 +1076,24 @@ async fn a_cursor_from_before_the_attachment_list_orders_a_full_re_sync() {
     );
 
     let mut before: serde_json::Value = serde_json::from_str(&cursor).unwrap();
-    assert_eq!(before["v"], 6);
+    assert_eq!(before["v"], 7);
+    // From before #2683's `mentions` lists (version 6): every issue again,
+    // each carrying the lists.
+    before["v"] = serde_json::json!(6);
+    let mut mentions = VecSink(Vec::new());
+    source
+        .sync(Some(before.to_string()), &mut mentions)
+        .await
+        .unwrap();
+    assert_eq!(
+        mentions.0.len(),
+        every.len(),
+        "a version-6 cursor walks the whole source"
+    );
+    assert!(
+        mentions.0.iter().all(|i| i.payload["mentions"].is_array()),
+        "and every issue carries its mentions list"
+    );
     before["v"] = serde_json::json!(5);
     let mut comment_lines = VecSink(Vec::new());
     source

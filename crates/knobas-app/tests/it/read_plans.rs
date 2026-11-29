@@ -1282,19 +1282,19 @@ fn item_scans_filtered_per_row(node: &serde_json::Value) -> Vec<String> {
     found
 }
 
-/// The key of `sync.item_mention` (migration `0079`): the names each prose
-/// body writes at somebody, by name.
+/// The key of `sync.item_mention` (migration `0109`, which replaced
+/// `0079`'s): the accounts each item's adapter declares it mentions, by name.
 const NAMES_INDEX: &str = "item_mention_pkey";
 
 /// Whether the plan finds its items through `sync.item_mention`, by
 /// [`NAMES_INDEX`] or, on a table of a few pages, by reading it whole, and
-/// matches no body the names did not lead to. The mention
-/// rule read every prose item's body for the reader's name (12 ms of the
-/// stream on the probe's 18,500, #1170), then the bodies holding the name's
-/// trigrams (`0049`), which for a username that is also a word was thousands
-/// of them (the query audit of 2026-11-12). Through the stored names it
-/// reads the items that write the name at somebody, which for a name nobody
-/// wrote is none.
+/// matches no body. The mention rule read every prose item's body for the
+/// reader's name (12 ms of the stream on the probe's 18,500, #1170), then
+/// the bodies holding the name's trigrams (`0049`), which for a username
+/// that is also a word was thousands of them (the query audit of
+/// 2026-11-12). Through the stored names it reads the items that mention
+/// the name, which for a name nobody mentions is none; since #2683 it reads
+/// no body at all.
 fn reads_stored_names(node: &serde_json::Value) -> bool {
     scans_names(node) && !matches_bodies_in_a_scan(node)
 }

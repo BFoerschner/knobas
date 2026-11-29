@@ -957,6 +957,18 @@ attachments: Array<AttachmentPath>,
  */
 comments?: Array<CommentPath>, 
 /**
+ * The accounts the record mentions **outside its declared thread**
+ * (#2683): in its title, a ticket's description, a page's body. Spelled
+ * as [`assignee`](Self::assignee) is, a list the adapter fills from its
+ * own spelling of a mention, as [`CommentPath::mentions`] is for an
+ * entry: knobas reads no name out of the text. The Inbox's *mentioned*
+ * rule reads it, and dates such a mention by the record's
+ * [`created`](Self::created) where that reads, else by the item's own
+ * date. Every candidate is read, as [`reviewers`](Self::reviewers) is.
+ * Off the wire when empty, for [`comments`](Self::comments)' reason.
+ */
+mentions?: Array<ListPath>, 
+/**
  * The links a ticket's source records to other tickets (#2685): Jira's
  * `fields.issuelinks`, each link's other end and type declared inside
  * its entry. Each becomes a link proposal (`knobas_core::suggest`'s

@@ -69,11 +69,10 @@
 //! that declares neither produces no items of those two categories, which is
 //! the same absence a source shaped differently produced before.
 //!
-//! The other two are unchanged and still spelled here: the mention rule reads
-//! `body_text`, which §4.1 normalizes, and the failed-build rule reads a
-//! build's *outcome* and its configuration -- a different fact from any of the
-//! declared fields, and one no reader outside this rule wants. They are a
-//! later ticket's to expire, if ever.
+//! The mention rule reads the accounts **the source declares** an item
+//! mentions too (#2683): it searched `body_text` for `@name` and `[~name]`
+//! until then. The failed-build rule reads a build's declared state and
+//! pipeline (#2364), and `statusText` at a literal path for its detail.
 //!
 //! Every such read is written to **miss** rather than to guess when the shape
 //! is absent: a payload that does not carry the path contributes nothing, so a
@@ -417,183 +416,157 @@ macro_rules! reviewers_not_stored {
     };
 }
 
-/// Somebody wrote your name at you.
+/// Somebody mentioned you.
 ///
-/// Read out of `body_text` and not out of a payload, which makes this the one
-/// rule that is true for **every** source by construction: interfaces §4.1
-/// makes every adapter build `body_text` from the item's title, description
-/// and comment texts, so a mention in a reply is in there whatever the record
-/// looks like.
+/// **The adapter says who an item mentions** (#2683, spec #2638): each entry
+/// of the thread its kind declares carries the accounts it mentions
+/// (`CommentPath::mentions`), and the record those it mentions outside the
+/// thread, in its title, a description or a page's body
+/// (`KindPaths::mentions`). The adapter fills both from its own spelling of
+/// a mention (Jira's `[~name]`, Gitea's `@name`, Confluence's user link);
+/// **knobas reads no name out of a text**. Before, this rule searched
+/// `body_text` for the two spellings Gitea and Jira use, so a source that
+/// wrote a mention another way never reached the Inbox. A source that
+/// declares no mention produces no item of this category, the ADR-0007 miss.
 ///
-/// What counts as a mention, stated: the identity's username preceded by `@`
-/// or by `[~` -- the two spellings the sources knobas syncs actually use
-/// (Gitea and Confluence write `@name`, Jira Data Center writes `[~name]`) --
-/// and **not** followed by another name character, `.` or `-`. The trailing
-/// exclusion is what stops an account called `mara` matching every `@mara.
-/// lindqvist`, which is a rule firing for somebody else's mentions and is the
-/// specific failure the negative control pins. It costs one narrow false
-/// negative -- a mention at the very end of a sentence, `@mara.` -- and that
-/// is the direction to be wrong in.
+/// What counts as a mention of me: one of my accounts (`$1`), as the source
+/// spells it, **equal** to a declared value. Case-sensitive, the same
+/// construction author matching has (#82). No prefix or pattern of a name
+/// matches: an account called `mara` is not mentioned by `mara.lindqvist`.
 ///
-/// Matching is **case-sensitive**, the same construction author matching has
-/// (#82): the identity is a username as the source spells it.
+/// **When I was mentioned**: the moment a mention entered the item, not the
+/// moment the item last moved. Before #2682's ruling a mention was dated by
+/// the item's `updated`, so any move of a ticket that had ever named me -- a
+/// worklog, a transition, a comment naming somebody else -- raised "you are
+/// mentioned here" afresh, past *done* and inside the window. Now the newest
+/// of the instants the entries naming me carry: a comment's `created`; for a
+/// mention outside the thread the record's declared `created` (Jira's
+/// `fields.created`), since a description has no date of its own and a
+/// mention edited into an old one is missed, ADR-0007's direction. Only
+/// where none of them is dated (a kind that declares no `created`, a stamp
+/// that is no timestamp) is the mention dated by the item's own date.
 ///
-/// Prose kinds only, and a window. A mention lives in a blob of text that has
-/// no state saying it was answered, so nothing at the source ever resolves it;
-/// without the window, switching the inbox on would produce every ticket that
-/// ever named you. [`WINDOW_DAYS`] on the mention's own date
-/// ([`mentioned_at!`]) is the stated limit, and *done* is what clears an
+/// A window. A mention has no state saying it was answered, so nothing at
+/// the source ever resolves it; without the window, switching the inbox on
+/// would produce every ticket that ever named you. [`WINDOW_DAYS`] on the
+/// mention's own date is the stated limit, and *done* is what clears an
 /// older one -- and lets it come back when somebody names you again, not
 /// whenever the item moves.
 ///
-/// **The rule reads the items that write the name and moved inside the
-/// window** (the query audit of 2026-11-12), found through two stored facts
-/// and no body:
+/// **The items that mention me are found through the names the database
+/// stores** (`sync.item_mention`, migration `0109`), as the review request
+/// finds its pull requests (migration `0080`), in two halves, a source in
+/// exactly one:
 ///
-/// * `sync.item_mention` (migration `0079`) holds, for each `@` and `[~` of a
-///   prose item's body, the run of name characters after it. An item that
-///   writes a name `N` at somebody stores `N`'s own leading run of name
-///   characters, which is `N` for a name made of them, so the items storing
-///   that text are a superset of the rule's matches (the migration says why)
-///   and the expressions below decide on them alone.
-/// * The item's own date is inside the window. The window is on the
-///   mention's date, and a mention is dated by a comment, by the item's
-///   `created` or by the item itself, none of them later than the item's own
-///   date: both sources whose records carry a thread (Jira, the mock) move an
-///   item's `updated` with every comment.
+/// * a source whose mention declaration (its kind's `comments`, `mentions`
+///   and `created`, `sync.mention_paths`) a stored declaration of the kind
+///   gives: the items storing one of my names under that same declaration,
+///   a probe of the table's key per name, each row carrying its date. The
+///   stored rows are [`crate::declared_mentions!`]'s over that declaration,
+///   written as the item is, so they are the walk's answer;
+/// * any other source that declares mentions (declarations the database
+///   never stored: a test's, an adapter not yet written down): the walk,
+///   [`crate::declared_mentions!`] over that source's items of the kind.
 ///
-/// Before, the names were looked for through the bodies' trigram index
-/// (#1170, below), which answers with every body holding a name's letters:
-/// 4,465 bodies for a username that is also a word, each fetched and matched
-/// again, and every match then had its thread read to date it, 115 ms of
-/// every stream on a mirror of 39,770 items. **Which way the date test fails,
-/// stated** (ADR-0007): a comment dated after its item's own date, which no
-/// adapter produces, is not looked for until the item next moves. Pinned by
-/// `a_mention_is_looked_for_in_the_items_that_moved_inside_the_window`; the
-/// stored names by `a_mention_is_found_through_the_names_its_body_stores`.
+/// The walk is a materialized CTE of its own: written inline beside the
+/// stored half, its cost estimate drew the stream's join to
+/// `knobas.inbox_state` into a nested loop over it on tables never analyzed
+/// (`knobas-app`'s `tests/it/read_plans.rs`). It reads no item where no
+/// bound declaration is left unstored.
 ///
-/// **The names were looked for through an index** (#1170). Read item by item
-/// (#785's `strpos` ahead of the expression, per name in an `exists`), the
-/// rule read all 18,500 of the probe's prose bodies: 12 ms of the stream for
-/// every reader. Now the first test is **one expression for every name at
-/// once**, an alternation built from `$1` with no subquery, so a plan made
-/// for the bound names sees it as a constant: `item_body_trgm_idx` (migration
-/// `0049`, trigrams of the prose kinds' bodies) answers it and the planner
-/// costs it by the names' own trigrams. The rule then reads only the bodies
-/// holding them, none for a name nobody wrote. The names are joined on
-/// `chr(1)` and escaped together, which can only widen the alternation (a
-/// name holding a `chr(1)` becomes its two halves), so the second test --
-/// each name's own expression, #785's without its `strpos` -- decides. Both
-/// are spelled by `mention_of!`. `cardinality`
-/// keeps an empty `$1` empty: the alternation of no names matches any `@`.
-/// Pinned by `a_name_with_pattern_characters_is_matched_literally`. Both
-/// tests stay, on the items the stored names and the window kept. Neither is
-/// what finds them any more, so both are written over the body joined to an
-/// empty text the names' subquery carries (`named.pad`): no index answers
-/// that, so the planner is not offered the trigram index's estimate of a
-/// handful of rows for what turns out to be thousands, and it names both
-/// relations, so it is tested after their join and never on a body the
-/// names did not lead to.
+/// **One row per mention, not per item**: an item that names me twice, or
+/// under two of my names, is two rows, and [`shelved!`]'s `distinct on`
+/// keeps the newest, which is the item's date: the window and *done* are
+/// tested per row before it, so the newest row survives exactly when the
+/// newest mention does. Aggregated here, the halves were estimated at a
+/// row or two on tables never analyzed, and the stream's join to
+/// `knobas.inbox_state` became a nested loop over it (`knobas-app`'s
+/// `tests/it/read_plans.rs`).
 ///
-/// **When the comment was written is read last**, on the items every test
-/// above kept. That join is fenced (`offset 0`), because `mentioned_at!`
-/// walks an item's comments and the planner, offered its test beside the
-/// others, ran it on each of the 1,227 items of the window before it joined
-/// them to the 1,163 storing the name: 50 of the rule's 55 ms for 59
-/// mentions.
+/// **The walk dates a mention as the table does**: each of its rows is
+/// dated by the newest dated entry naming that account on that item (a
+/// window over the item and the account, which keeps the rows), else the
+/// item's own date, so an undated entry beside a dated one does not lift
+/// the mention to the item's last move, a later date than the table holds
+/// for the same item. Pinned by
+/// `a_mention_is_found_through_the_names_the_database_stores`.
+///
+/// No payload is opened for the first half, and no body for either: 0079's
+/// stored names were looked up and then matched again in every body that
+/// held them. [`MENTION_WALKED`] is the walk over every item, which
+/// `tests/it/inbox.rs` holds both halves to.
 macro_rules! mention {
     () => {
         concat!(
-            r"select 'mention', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
-                     'you are mentioned here',
-                     m.at, i.web_url, null::text
-                from (select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
-                             i.payload #> '{}'::text[] as payload,
-                             i.item_updated_at, i.synced_at
-                        from (select distinct mt.entity_id, ''::text as pad
-                                from sync.item_mention mt
-                               where mt.token = any (array(
-                                       select substring(u from '^[A-Za-z0-9_.-]*')
-                                         from unnest($1::text[]) as u))
-                              offset 0) named
-                        join sync.item i on i.entity_id = named.entity_id
-                       where ",
+            r"(with walked as materialized (
+               select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
+                      coalesce(max(",
+            stamp_of!("m.created"),
+            r") over (partition by i.entity_id, m.mention),
+                               i.item_updated_at, i.synced_at) as at
+                 from sync.item i
+                cross join lateral ",
+            $crate::declared_mentions!("$4"),
+            r" m
+                where i.source_id = any (array(select n.s from (",
+            mentions_not_stored!(),
+            r") n(s, k)))
+                  and (i.source_id || chr(1) || i.kind) = any (array(
+                        select n.s || chr(1) || n.k from (",
+            mentions_not_stored!(),
+            r") n(s, k)))
+                  and m.mention = any($1)
+             )
+             select 'mention', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
+                    'you are mentioned here',
+                    i.at, i.web_url, null::text
+               from (select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
+                            coalesce(named.at, i.item_updated_at, i.synced_at) as at
+                       from (select mt.entity_id, mt.paths, mt.at
+                               from sync.item_mention mt
+                              where mt.mention = any($1)
+                             offset 0) named
+                       join sync.item i on i.entity_id = named.entity_id
+                      where named.paths = sync.mention_paths($4::jsonb #> array[i.source_id, i.kind])
+                     union all
+                     select w.entity_id, w.source_id, w.kind, w.title, w.web_url, w.at
+                       from walked w
+                     offset 0) i
+              where ",
             live_once!("i"),
             r"
-                         and i.kind in ('ticket','pr','page','note')
-                         and (i.item_updated_at >= $2 - make_interval(days => ",
+                and i.at >= $2 - make_interval(days => ",
             window_days!(),
-            r")
-                              or (i.item_updated_at is null
-                                  and i.synced_at >= $2 - make_interval(days => ",
-            window_days!(),
-            r")))
-                         and cardinality($1::text[]) > 0
-                         and (i.body_text || named.pad) ~ replace(",
-            mention_of!("array_to_string($1::text[], chr(1))"),
-            r", chr(1), '|')
-                         and (i.body_text || named.pad) ~ any (array(select ",
-            mention_of!("u"),
-            r" from unnest($1::text[]) as u))
-                      offset 0) i
-               cross join lateral ",
-            mentioned_at!(),
-            r" m
-               where m.at >= $2 - make_interval(days => ",
-            window_days!(),
-            r")"
+            r"))"
         )
     };
 }
 
-/// **When I was mentioned**, as a one-row relation `(at)` for the row `i`:
-/// the moment a mention entered the item, not the moment the item last moved.
-///
-/// Before this, a mention was dated by the item's `updated`, so any move of a
-/// ticket that had ever named me -- a worklog, a transition, a field edit, a
-/// comment naming somebody else -- raised "you are mentioned here" afresh,
-/// past *done* and inside the window, and opening it showed nothing new.
-///
-/// Where the record carries the thread its kind declares (#2682, the
-/// conversation's read: `KindPaths::comments`, bound at `$4`):
-///
-/// 1. the newest dated comment that names me, by the rule's own per-name
-///    expression;
-/// 2. else the item's declared `created` (Jira's `fields.created`): the
-///    mention is in the title or the description, which has no date of its
-///    own. A mention edited into an old ticket's description is missed --
-///    ADR-0007's direction, the one the trailing-`.` exclusion also takes --
-///    rather than raised on every move of the ticket;
-/// 3. else the item's own date, as before.
-///
-/// An item with no declared thread in the payload (Gitea, whose comments are
-/// folded into `body_text` only; Confluence, whose comment walk re-emits the
-/// page) keeps the item's date: nothing finer is on the record. A stamp that
-/// is not a timestamp is no stamp (`pg_input_is_valid`), so one bad record
-/// cannot fail the stream.
-macro_rules! mentioned_at {
+/// The `(source, kind)` pairs whose bound declaration gives mentions that no
+/// stored declaration of the kind gives the same way, so
+/// `sync.item_mention` holds no row under them and [`mention!`] walks their
+/// payloads. The test is the one `sync.resolve_item_mentions` (migration
+/// `0109`) writes by: it stores under every stored declaration that
+/// declares a mention (`sync.declares_mentions`), keyed by
+/// `sync.mention_paths`. The stored declarations are read once, as an
+/// array no row of the bound ones is correlated with, and [`mention!`]
+/// reads the pairs as two arrays too, so the walk is one pass over those
+/// sources' items, and none where there is no such pair.
+macro_rules! mentions_not_stored {
     () => {
-        concat!(
-            r"(select case when not ",
-            $crate::declares_a_thread!("$4"),
-            r"
-                          then coalesce(i.item_updated_at, i.synced_at)
-                          else coalesce(
-                            (select max(",
-            stamp_of!("e.created"),
-            r")
-                               from ",
-            $crate::declared_comments!("$4"),
-            r" e
-                              where e.body ~ any (array(select ",
-            mention_of!("u"),
-            r" from unnest($1::text[]) as u))),
-                            ",
-            stamp_of!($crate::declared_string!("$4", "created")),
-            r",
-                            coalesce(i.item_updated_at, i.synced_at))
-                     end as at)"
-        )
+        "select s.key, k.key
+           from jsonb_each(case when jsonb_typeof($4::jsonb) = 'object'
+                                then $4::jsonb else '{}'::jsonb end) as s(key, kinds)
+          cross join lateral jsonb_each(case when jsonb_typeof(s.kinds) = 'object'
+                                             then s.kinds else '{}'::jsonb end) as k(key, p)
+          where sync.declares_mentions(k.p)
+            and jsonb_build_array(k.key, sync.mention_paths(k.p)) <> all (array(
+                  select jsonb_build_array(kp.p->>'kind', sync.mention_paths(kp.p))
+                    from sync.parent_declaration spd
+                   cross join lateral jsonb_array_elements(
+                           case when jsonb_typeof(spd.payload_paths) = 'array'
+                                then spd.payload_paths else '[]'::jsonb end) as kp(p)
+                   where sync.declares_mentions(kp.p)))"
     };
 }
 
@@ -606,21 +579,6 @@ macro_rules! stamp_of {
             ", 'timestamptz') then (",
             $text,
             ")::timestamptz end)"
-        )
-    };
-}
-
-/// The expression a mention of `$names` matches: `@` or `[~`, the text of
-/// `$names` with every expression character escaped, then the end or a
-/// character no name continues with. One spelling for both of
-/// `mention!`'s tests, so the alternation cannot drift narrower than the
-/// per-name expression that decides.
-macro_rules! mention_of {
-    ($names:literal) => {
-        concat!(
-            r"('(\[~|@)(' || regexp_replace(",
-            $names,
-            r", '([\\^$.|?*+()\[\]{}])', '\\\1', 'g') || ')($|[^A-Za-z0-9_.-])')"
         )
     };
 }
@@ -1344,6 +1302,32 @@ const ALL_RULES: &str = all_rules!();
 /// that no test comparing the inbox against itself can catch, so there is no
 /// second `where` to get wrong.
 const COUNT_ALL: &str = concat!("select count(*) as n from (", all_rules!(), ") counted");
+
+/// [`mention!`] as a walk over every item: each live item's declared
+/// mentions, out of its payload, by [`crate::declared_mentions!`], one row
+/// per account dated as `sync.item_mention` dates it. Kept for
+/// `tests/it/inbox.rs`, which holds the rule's two halves to it.
+#[doc(hidden)]
+pub const MENTION_WALKED: &str = shelved!(concat!(
+    r"select 'mention', i.entity_id, i.source_id, i.entity_id, i.kind, i.title,
+             'you are mentioned here', i.at, i.web_url, null::text
+        from (select i.entity_id, i.source_id, i.kind, i.title, i.web_url,
+                     coalesce(max(",
+    stamp_of!("m.created"),
+    r"), i.item_updated_at, i.synced_at) as at
+                from sync.item i
+               cross join lateral ",
+    crate::declared_mentions!("$4"),
+    r" m
+               where m.mention = any($1)
+                 and ",
+    crate::live_by_exclusion!("i"),
+    r"
+               group by i.entity_id, i.source_id, i.kind, i.title, i.web_url, m.mention) i
+       where i.at >= $2 - make_interval(days => ",
+    window_days!(),
+    r")"
+));
 
 /// [`review_request!`] as it read before `sync.item_reviewer`: every live
 /// pull request's declared reviewers, out of its payload. Kept for

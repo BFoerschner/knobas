@@ -97,6 +97,7 @@ impl Source for Wiki {
             search_aliases: Vec::new(),
             passwords: None,
             write_ops: Vec::new(),
+            held_shape: None,
             entity_kinds: vec![KindInfo {
                 id: "page".into(),
                 label: "page".into(),

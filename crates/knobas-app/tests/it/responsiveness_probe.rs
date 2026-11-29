@@ -245,7 +245,15 @@ impl Source for Synthetic {
                             "assignee": {"name": "mara", "key": "mara"},
                             "project": {"key": format!("{prefix}{}", i % 4), "name": prefix},
                             "parent": {"key": format!("{prefix}-{}", i / 20)},
-                        }
+                        },
+                        // Who the ticket mentions, where the Jira adapter
+                        // writes it (#2683): one in ten names `mara`, the
+                        // rest nobody, as a list on every ticket.
+                        "mentions": if i % 10 == 0 {
+                            serde_json::json!(["mara"])
+                        } else {
+                            serde_json::json!([])
+                        },
                     }),
                 ),
                 "build" => (
