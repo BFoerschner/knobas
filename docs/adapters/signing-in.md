@@ -1,6 +1,6 @@
 # Signing in your own way
 
-Most servers take a token on every request, and the host attaches it for you, spelled where the server wants it ([http.md](http.md#where-the-server-wants-the-token)). Your component never sees it. Some servers have no token to attach. You sign in with a username and a password, get a pass back (a bearer token, a session id), and send that on the next requests. Pleasant Password Server and Uptime Kuma both work like this. The host cannot build that request for you: from interface 1.8.0 your component builds it, with the reader's permission to see the credential ([ADR-0065](../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md), *Credentials without the permission*).
+Most servers take a token on every request, and the host attaches it for you, spelled where the server wants it ([http.md](http.md#where-the-server-wants-the-token)). Your component never sees it. Some servers have no token to attach. You sign in with a username and a password, get a pass back (a bearer token, a session id), and send that on the next requests. Pleasant Password Server works like this, and Uptime Kuma keeps a session after the sign-in ([below](#a-session-over-long-polling)). The host cannot build that request for you: from interface 1.8.0 your component builds it, with the reader's permission to see the credential ([ADR-0065](../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md), *Credentials without the permission*).
 
 ## Ask for the permission
 
@@ -43,6 +43,22 @@ The fixture does exactly this: `signed_in` in `crates/knobas-wasm-fixture/src/fa
 Where the reader keeps the username and password depends on your descriptor. Declare `accepts_account` and Settings offers an account (a username and a password) beside the source's secret; the secret can then stay a token for the requests the host signs. With `UserPassword` the secret is the password and the username is in the config.
 
 A pass expires. When the server answers `401` with a kept pass, remove it (`memory::remove("pass")`), sign in once more and try again; a second `401` is the reader's credential, so raise `SourceError::Unauthorized`. The kept memory is dropped whenever the reader edits the source's credential, so a new password never meets an old pass.
+
+## A session over long polling
+
+Some servers keep a session instead of handing out a pass. Uptime Kuma's speaks socket.io, whose client falls back to HTTP long polling and never needs a websocket: your component can speak it over plain requests. The sandbox grants no socket and no websocket, so polling is the transport.
+
+1. `GET <server>/socket.io/?EIO=4&transport=polling` opens a session. The answer is `0` and a JSON object; keep its `sid`, which goes in the query of every later request (`&sid=<sid>`). Ignore its `upgrades`.
+2. `POST 40` (body `text/plain`) joins the default namespace.
+3. `GET` polls. The server holds each poll until it has something to say, or until its `pingInterval` (Kuma's is 25 s) passes, and answers `2`, a ping: `POST 3` back and poll again. A payload can hold several packets, separated by the byte `0x1e`. Wait for `42["loginRequired"]`.
+4. `POST 42<n>["login",{"username":"…","password":"…","token":""}]` with the account `credential::reveal()` hands you, and poll until the ack `43<n>[{"ok":true,…}]`. `"ok":false` is the reader's credential: `SourceError::Unauthorized`.
+5. Every write is an event with the next ack id, `42<n+1>[...]`, and its ack. Skip the other packets the server pushes meanwhile.
+
+Keep the session, its `sid` and the next ack id, in the kept memory under a name of your own, so the next call skips steps 1 to 4. A server that no longer knows a session answers `400` (`Session ID unknown`): it restarted, or its ping timeout passed between your calls, since nobody answers its pings while no call runs. Remove the kept session, sign in once more and try again, once. The kept memory is dropped when the reader edits the credential, so a new password never meets an old session.
+
+A held poll is no problem for the host: a request is answered for up to 30 s before its head, and the call's deadline does not count the time you wait on it ([http.md](http.md#pacing-and-time)). Do not ask for a first-byte timeout under the server's ping interval.
+
+The fixture does this: `crates/knobas-wasm-fixture/src/long_poll.rs` books a repair through such a session, and `crates/knobas-wasm-host/tests/it/long_poll.rs`, against a listener that answers as Kuma's server does, is the witness.
 
 ## What the host still does
 
