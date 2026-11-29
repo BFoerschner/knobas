@@ -1,0 +1,103 @@
+# The XWiki adapter, built at its pin and held to install's static checks
+# under the host at the commit under test (#2651, spec #2638 story 73).
+#
+# knobas builds no real external adapter of its own. An interface or host
+# change that refuses the one readers have installed would otherwise show
+# first at a reader's install. Everything this job does is
+# `scripts/xwiki-adapter-check.sh`, which `just xwiki-adapter` runs the same
+# way on a developer's machine; the pin is written there and nowhere else.
+# The script calls install's own check (`knobas_wasm_host::manifest::check`,
+# through the `knobas-adapter-check` bin), so a rule install gains is a rule
+# this job holds without an edit here.
+#
+# No XWiki and no secret: the adapter's repository is public, and nothing
+# reaches a wiki. Its live checks against a real XWiki stay in its own
+# repository.
+#
+# **Automatic, but only for what can change the verdict.** `check.yml` stays
+# manual (2026-09-05, 2026-11-22: a full Rust build per push takes 15 to 40
+# minutes). This builds one crate of the workspace, the host, and the
+# adapter's component, on a free standard runner, and only when a push or a
+# pull request touches the host, the crates it depends on, the lockfile, the
+# toolchain, or this check itself. Every other push skips it.
+name: xwiki-adapter
+
+on:
+  push:
+    branches: [ux-polish, main]
+    paths:
+      - crates/knobas-wasm-host/**
+      - crates/knobas-source/**
+      - crates/knobas-spi-types/**
+      - crates/knobas-core/**
+      - crates/knobas-http/**
+      - vendor/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - scripts/xwiki-adapter-check.sh
+      - .github/workflows/xwiki-adapter.yml
+  # The same list as above; keep the two together.
+  pull_request:
+    paths:
+      - crates/knobas-wasm-host/**
+      - crates/knobas-source/**
+      - crates/knobas-spi-types/**
+      - crates/knobas-core/**
+      - crates/knobas-http/**
+      - vendor/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - scripts/xwiki-adapter-check.sh
+      - .github/workflows/xwiki-adapter.yml
+  workflow_dispatch:
+
+# A later push to the same ref supersedes the run of an earlier one.
+concurrency:
+  group: xwiki-adapter-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # As in light.yml: a pull request from `ux-polish` or `main` itself is
+    # already checked by its push run.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      (github.head_ref != 'ux-polish' && github.head_ref != 'main')
+    runs-on: ubuntu-latest
+    # A cold run compiles wasmtime for the host and the adapter's component
+    # with LTO: minutes. This bounds the stuck run, not the slow one.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The channel from `rust-toolchain.toml`, as check.yml reads it, with
+      # the component target the adapter builds for. The adapter's own
+      # `rust-toolchain.toml` names its channel; rustup installs that one on
+      # first use if it differs.
+      - id: toolchain
+        name: Read the pinned toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (same commit as master)
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          targets: wasm32-wasip2
+
+      # The host's build is cached. The adapter is checked out and built
+      # outside the workspace, cold each time: its component is one small
+      # crate and the SDK.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the XWiki adapter at its pin and run install's checks
+        env:
+          XWIKI_ADAPTER_DIR: ${{ runner.temp }}/xwiki-adapter
+        run: scripts/xwiki-adapter-check.sh
