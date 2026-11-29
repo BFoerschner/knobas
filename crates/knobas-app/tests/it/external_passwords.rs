@@ -3,7 +3,9 @@
 //! installs only from a manifest that asks for the `passwords` permission;
 //! a source of it syncs and fills the role; and a reveal through the page's
 //! commands is one live request to the vault, never sent again, held for 30
-//! seconds, and copied on the Rust side.
+//! seconds, and copied on the Rust side. A password saved through it
+//! reaches the vault once and is never queued, and its code keys reach the
+//! keychain after a run commits and no row of the mirror (#2669).
 //!
 //! The vault is a local stand-in for the product, as the host's network
 //! tests use.
@@ -13,12 +15,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use knobas_app::commands::passwords::{self as cmd, ReadAnswer};
+use knobas_app::commands::passwords::{self as cmd, CodeAnswer, ReadAnswer, WriteAnswer};
 use knobas_app::passwords::PasswordsState;
 use knobas_app::passwords::clipboard::ClipboardPort;
 use knobas_app::sources::install::{self, InstallError};
 use knobas_app::sources::{Registry, SourcesState};
-use knobas_source::passwords::SecretRef;
+use knobas_source::passwords::{SecretRef, SecretText, Write};
 use knobas_sync::role_check::Judged;
 use knobas_sync::scheduler::{AdapterRegistry, RunConnections, SchedulerDeps, SyncEvents};
 use sqlx::PgPool;
@@ -130,6 +132,9 @@ fn answer(path: &str) -> Option<&'static str> {
     match path {
         "/vault/pw-gate/password" => Some("Tide-Gauge-7"),
         "/vault/pw-gate/field/PIN" => Some("4412"),
+        // The edit the vault takes; a new password for the gate is the
+        // read's path, answered the same.
+        "/vault/pw-radio" => Some(""),
         // Hung up on before it answers.
         _ => None,
     }
@@ -210,6 +215,7 @@ impl SyncEvents for Quiet {
 /// stand-in synced, and the page's state over them.
 struct Vault {
     app: tauri::App<MockRuntime>,
+    pool: PgPool,
     board: Board,
     received: Arc<Mutex<Vec<String>>>,
     _store: tempfile::TempDir,
@@ -241,27 +247,38 @@ impl Vault {
                 config: serde_json::json!({}),
                 sync_interval_secs: 86_400,
                 enabled: true,
-                sync_by_hand: true,
+                sync_by_hand: false,
             },
         )
         .await
         .expect("the source row is written");
-        let source = registry
-            .build(knobas_source::instance::SourceInstance {
-                id: "vault".to_owned(),
-                kind: "wasm-fixture".to_owned(),
-                display_name: "Harbour vault".to_owned(),
-                base_url: url,
-                auth: None,
-                secret: None,
-                account: None,
-                config: serde_json::json!({}),
-            })
-            .expect("the vault builds");
-        let mut conn = connector.connect().await.unwrap();
-        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+
+        let registry: Arc<dyn AdapterRegistry> = Arc::new(registry);
+        let secrets: Arc<dyn knobas_secrets::SecretStore> =
+            Arc::new(knobas_secrets::MemoryStore::new());
+        let scheduler = knobas_sync::scheduler::Scheduler::start(SchedulerDeps {
+            pool: pool.clone(),
+            connections: Arc::new(Connections(connector.clone())),
+            registry: Arc::clone(&registry),
+            secrets: secrets.clone(),
+            events: Arc::new(Quiet),
+            timing: knobas_sync::scheduler::SchedulerTiming {
+                startup_delay: Duration::from_secs(3600),
+                tick: Duration::from_secs(3600),
+                shutdown_grace: knobas_sync::scheduler::SHUTDOWN_GRACE,
+            },
+            quit: knobas_sync::scheduler::Quit::default(),
+        })
+        .await
+        .expect("a scheduler");
+        // The run the scheduler makes, so the run's code keys are kept as a
+        // committed run's are.
+        scheduler
+            .sync_after_write("vault")
             .await
-            .expect("the vault syncs");
+            .expect("the vault syncs")
+            .expect("a run was made");
+        let mut conn = connector.connect().await.unwrap();
         let judged = knobas_sync::role_check::load(&mut conn, "vault")
             .await
             .unwrap();
@@ -275,31 +292,12 @@ impl Vault {
             received.lock().unwrap().is_empty(),
             "a sync reads no secret"
         );
-
-        let registry: Arc<dyn AdapterRegistry> = Arc::new(registry);
-        let secrets: Arc<dyn knobas_secrets::SecretStore> =
-            Arc::new(knobas_secrets::MemoryStore::new());
-        let scheduler = knobas_sync::scheduler::Scheduler::start(SchedulerDeps {
-            pool: pool.clone(),
-            connections: Arc::new(Connections(connector)),
-            registry: Arc::clone(&registry),
-            secrets: secrets.clone(),
-            events: Arc::new(Quiet),
-            timing: knobas_sync::scheduler::SchedulerTiming {
-                startup_delay: Duration::from_secs(3600),
-                tick: Duration::from_secs(3600),
-                shutdown_grace: knobas_sync::scheduler::SHUTDOWN_GRACE,
-            },
-            quit: knobas_sync::scheduler::Quit::default(),
-        })
-        .await
-        .expect("a scheduler");
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("a mock app");
         app.manage(SourcesState {
             live: Default::default(),
-            pool,
+            pool: pool.clone(),
             scheduler,
             secrets,
             registry,
@@ -311,6 +309,7 @@ impl Vault {
         ));
         Self {
             app,
+            pool,
             board,
             received,
             _store: store,
@@ -406,4 +405,147 @@ async fn a_reveal_the_vault_hung_up_on_is_never_retried() {
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(vault.sent(), ["GET /vault/pw-radio/password"]);
+}
+
+/// How many writes wait in the write queue.
+async fn queued(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("select count(*) from knobas.write_queue")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A password saved on the gate reaches the vault once and waits in no
+/// queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_password_reaches_the_vault_once_and_is_never_queued() {
+    let vault = Vault::new("vault-write").await;
+    let answer = cmd::passwords_write(
+        vault.handle(),
+        Write::SetPassword {
+            entity: "vault:pw-gate".into(),
+            password: SecretText::new("Spring-Tide-9"),
+            comment: None,
+            listed_in: None,
+        },
+    )
+    .await
+    .expect("the write answers");
+    assert!(
+        matches!(&answer, WriteAnswer::Written { entity_id, .. } if entity_id == "vault:pw-gate"),
+        "{answer:?}"
+    );
+    assert_eq!(vault.sent(), ["PUT /vault/pw-gate/password"]);
+    assert_eq!(queued(&vault.pool).await, 0);
+}
+
+/// A vault that hangs up on the write is sent it once: the page says it
+/// went out unanswered, and nothing is queued or sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_write_the_vault_hung_up_on_is_never_retried_or_queued() {
+    let vault = Vault::new("vault-write-hangup").await;
+    let answer = cmd::passwords_write(
+        vault.handle(),
+        Write::SetPassword {
+            entity: "vault:pw-radio".into(),
+            password: SecretText::new("Spring-Tide-9"),
+            comment: None,
+            listed_in: None,
+        },
+    )
+    .await
+    .expect("the write answers");
+    assert!(
+        matches!(answer, WriteAnswer::Unconfirmed { .. }),
+        "{answer:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(vault.sent(), ["PUT /vault/pw-radio/password"]);
+    assert_eq!(queued(&vault.pool).await, 0);
+}
+
+/// RFC 6238's SHA-1 seed in Base32.
+const SEED_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+/// A code key an edit returns goes to the keychain: the edited entry makes
+/// codes at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_key_the_edit_returns_goes_to_the_keychain() {
+    let vault = Vault::new("vault-edit-key").await;
+    assert!(
+        matches!(
+            cmd::otp_code(vault.handle(), "vault:pw-radio".into())
+                .await
+                .unwrap(),
+            CodeAnswer::NotOffered
+        ),
+        "no code before the edit"
+    );
+    let answer = cmd::passwords_write(
+        vault.handle(),
+        Write::EditEntry {
+            entity: "vault:pw-radio".into(),
+            title: None,
+            username: None,
+            address: None,
+            notes: None,
+            expires: None,
+            folder: None,
+            otp_key: Some(SecretText::new(SEED_KEY)),
+            comment: None,
+            listed_in: None,
+        },
+    )
+    .await
+    .expect("the edit answers");
+    assert!(matches!(answer, WriteAnswer::Written { .. }), "{answer:?}");
+    assert_eq!(vault.sent(), ["PUT /vault/pw-radio"]);
+    let code = cmd::otp_code(vault.handle(), "vault:pw-radio".into())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            &code,
+            CodeAnswer::Code {
+                digits: 6,
+                period: 30,
+                ..
+            }
+        ),
+        "{code:?}"
+    );
+    assert_eq!(queued(&vault.pool).await, 0);
+}
+
+/// The run's code key reached the keychain once the run committed: the gate
+/// makes codes. No row of the mirror holds it, in its title, search text or
+/// payload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_synced_code_key_is_in_the_keychain_and_in_no_row() {
+    let vault = Vault::new("vault-sync-key").await;
+    let code = cmd::otp_code(vault.handle(), "vault:pw-gate".into())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            &code,
+            CodeAnswer::Code {
+                digits: 6,
+                period: 30,
+                ..
+            }
+        ),
+        "{code:?}"
+    );
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "select title, body_text, payload::text from sync.item where source_id = 'vault'",
+    )
+    .fetch_all(&vault.pool)
+    .await
+    .unwrap();
+    assert!(!rows.is_empty());
+    for (title, body, payload) in rows {
+        let row = format!("{title}\n{body}\n{payload}").to_ascii_lowercase();
+        assert!(!row.contains("jbswy3dpehpk3pxp"), "{row}");
+    }
 }

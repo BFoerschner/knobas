@@ -2,16 +2,18 @@
 //! ADR-0056, ADR-0065 *The two permissions*): the fixture patched into a
 //! vault claims the role, and its secret read is called through the
 //! `Source` object: live, one request and never a second, with every log
-//! line of the call dropped. An adapter without the `passwords` permission
+//! line of the call dropped; its direct writes are sent once and never
+//! queued; and its code keys travel through the sink beside the entries,
+//! never in one (#2669). An adapter without the `passwords` permission
 //! fills nothing of the role, and a component built against 1.7.0 or
-//! earlier gets the trait's default.
+//! earlier gets the trait's defaults.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use knobas_source::contract::{Fault, KeySink, battery};
 use knobas_source::instance::SourceInstance;
-use knobas_source::passwords::{SecretAnswer, SecretAsk, SecretRef};
+use knobas_source::passwords::{SecretAnswer, SecretAsk, SecretRef, SecretText, Write};
 use knobas_source::role::data::DataCheck;
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::permission::Permission;
@@ -313,6 +315,15 @@ async fn without_the_permission_the_vault_fills_nothing_of_the_role() {
             .all(|i| !knobas_source::passwords::is_password_kind(&i.kind)),
         "no entry or folder reached the sink"
     );
+    assert!(sink.keys.is_empty(), "no code key reached the sink");
+    assert!(
+        matches!(
+            source.passwords_write(set_password("Spring-Tide-9")).await,
+            Err(SourceError::Protocol { status: None, .. })
+        ),
+        "a write is refused by name"
+    );
+    assert!(received.lock().unwrap().is_empty(), "nothing was sent");
 }
 
 /// The fixture as built is no vault: no claim, and no secret.
@@ -354,5 +365,170 @@ async fn older_components_load_and_answer_not_offered() {
             "{}",
             path.display()
         );
+    }
+}
+
+/// The gate's code key, as the fixture hands it: spelt here, not read from
+/// the fixture.
+const GATE_KEY: &str = "JBSWY3DPEHPK3PXP";
+
+fn set_password(password: &str) -> Write {
+    Write::SetPassword {
+        entity: GATE.to_owned(),
+        password: SecretText::new(password),
+        comment: None,
+        listed_in: None,
+    }
+}
+
+/// A sync hands the gate's code key to the sink beside its entry: the key
+/// is in no item's title, search text or payload, and in no line the host
+/// logged for the source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_hands_the_code_key_beside_its_entry_and_nowhere_else() {
+    const ID: &str = "vault-keys-2669";
+    let lines = crate::limits::logged();
+    let source = vault(vec![Permission::Passwords])
+        .build(instance(ID, "", json!({})))
+        .expect("the vault builds");
+    let mut sink = KeySink::default();
+    source.sync(None, &mut sink).await.expect("the sync runs");
+    let keys: Vec<(&str, &str, u8, u16)> = sink
+        .keys
+        .iter()
+        .map(|(entity, key)| (entity.as_str(), key.secret.expose(), key.digits, key.period))
+        .collect();
+    assert_eq!(keys, [("vault-keys-2669:pw-gate", GATE_KEY, 6, 30)]);
+    let needle = GATE_KEY.to_ascii_lowercase();
+    for item in &sink.items {
+        let text = format!("{}\n{}\n{}", item.title, item.body_text, item.payload);
+        assert!(
+            !text.to_ascii_lowercase().contains(&needle),
+            "{}",
+            item.entity
+        );
+    }
+    assert!(
+        lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(source, _)| source == ID)
+            .all(|(_, line)| !line.to_ascii_lowercase().contains(&needle)),
+        "the key reached the log"
+    );
+}
+
+/// A password saved on the gate reaches the vault once, as its body's
+/// request, and answers the entry as a sync would emit it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_is_saved_with_one_request() {
+    let (address, received, _) = stand_in(Answers::Value("")).await;
+    let source = reaching(&address, "vault");
+    let written = source
+        .passwords_write(set_password("Spring-Tide-9"))
+        .await
+        .expect("the write lands");
+    assert_eq!(
+        written.item.map(|i| i.entity.to_string()).as_deref(),
+        Some(GATE)
+    );
+    assert!(written.otp_key.is_none());
+    assert_eq!(*received.lock().unwrap(), ["PUT /vault/pw-gate/password"]);
+}
+
+/// A vault that hangs up on the write is not sent it again: the write is
+/// unconfirmed, and the vault saw one request on one connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_write_the_vault_hung_up_on_is_never_sent_again() {
+    let (address, received, connections) = stand_in(Answers::HangUp).await;
+    let source = reaching(&address, "vault");
+    let answer = source.passwords_write(set_password("Spring-Tide-9")).await;
+    assert!(
+        matches!(answer, Err(SourceError::Unconfirmed { .. })),
+        "{:?}",
+        answer.map(|_| ())
+    );
+    assert_eq!(received.lock().unwrap().len(), 1, "one request");
+    assert_eq!(connections.load(Ordering::SeqCst), 1, "on one connection");
+}
+
+/// An edit that sets a code key answers it, and the entry it answers says
+/// it has one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_answers_the_code_key_it_set() {
+    let source = granted();
+    let written = source
+        .passwords_write(Write::EditEntry {
+            entity: "vault:pw-radio".to_owned(),
+            title: Some("VHF radio console, bridge".to_owned()),
+            username: None,
+            address: None,
+            notes: None,
+            expires: None,
+            folder: None,
+            otp_key: Some(SecretText::new("ORSXG5BRGIZTI")),
+            comment: None,
+            listed_in: None,
+        })
+        .await
+        .expect("the edit lands");
+    let key = written.otp_key.expect("the key it set");
+    assert_eq!(key.secret.expose(), "ORSXG5BRGIZTI");
+    let item = written.item.expect("the entry");
+    assert_eq!(item.title, "VHF radio console, bridge");
+    assert!(item.payload["otp"].is_object(), "{}", item.payload);
+    assert!(!item.payload.to_string().contains("ORSXG5BRGIZTI"));
+}
+
+/// A write the descriptor does not list is refused by name, and nothing
+/// reaches the vault: the host does not call the component.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undeclared_write_is_refused_with_nothing_sent() {
+    let (address, received, _) = stand_in(Answers::Value("")).await;
+    let source = reaching(&address, "vault");
+    let answer = source
+        .passwords_write(Write::RequestAccess {
+            entity: GATE.to_owned(),
+            comment: "night shift".to_owned(),
+        })
+        .await;
+    assert!(
+        matches!(answer, Err(SourceError::Protocol { status: None, .. })),
+        "{:?}",
+        answer.map(|_| ())
+    );
+    assert!(received.lock().unwrap().is_empty());
+}
+
+/// A component built against any frozen world exports no password write
+/// and imports no code-key sink: it refuses every write by name and hands
+/// no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn older_components_refuse_every_password_write_and_hand_no_key() {
+    for path in [
+        knobas_wasm_host::fixture_component_v1_0(),
+        knobas_wasm_host::fixture_component_v1_3(),
+        knobas_wasm_host::fixture_component_v1_5(),
+        knobas_wasm_host::fixture_component_v1_6(),
+        knobas_wasm_host::fixture_component_v1_7(),
+    ] {
+        let old = WasmAdapter::load(&path)
+            .expect("an older 1.x loads")
+            .with_permissions(vec![Permission::Passwords]);
+        let source = old
+            .build(instance("vault", "", json!({})))
+            .expect("it builds");
+        assert!(
+            matches!(
+                source.passwords_write(set_password("x")).await,
+                Err(SourceError::Protocol { status: None, .. })
+            ),
+            "{}",
+            path.display()
+        );
+        let mut sink = KeySink::default();
+        source.sync(None, &mut sink).await.expect("it syncs");
+        assert!(sink.keys.is_empty(), "{}", path.display());
     }
 }

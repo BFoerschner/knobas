@@ -31,6 +31,8 @@ enum Emit {
         of: Option<u64>,
         unit: String,
     },
+    /// An entry's one-time-code key (1.8.0, #2669), which has no answer.
+    OtpKey(String, knobas_source::passwords::OtpKey),
 }
 
 /// The sink a call's store holds: a channel to the engine's sink while a
@@ -188,6 +190,20 @@ impl sink::Host for HostState {
         if let Some(items) = &self.sink.items {
             let _waiting = limits::waiting();
             let _ = items.send(Emit::Walked { done, of, unit }).await;
+        }
+    }
+
+    /// Handed on in order with the items, its text cleared once decoded
+    /// (ADR-0056). Ignored outside a sync and once the sync has failed, as a
+    /// reading is; the sync's pump drops one the source may not hand.
+    async fn otp_key(&mut self, entity: String, key: String) {
+        let key = crate::family::passwords::otp_key(&self.source_id, key);
+        if self.sink.failure.is_some() {
+            return;
+        }
+        if let (Some(items), Some(key)) = (&self.sink.items, key) {
+            let _waiting = limits::waiting();
+            let _ = items.send(Emit::OtpKey(entity, key)).await;
         }
     }
 }
@@ -811,6 +827,25 @@ impl WasmSource {
         &self.descriptor
     }
 
+    /// The entity a code key was handed for, where the sink may have it
+    /// (#2669): an entity of this source, which fills the passwords role
+    /// under its permission. Any other key is dropped, saying only that.
+    fn keyed(&self, entity: &str) -> Option<knobas_source::EntityRef> {
+        let parsed = knobas_source::EntityRef::parse(entity)
+            .ok()
+            .filter(|e| e.namespace == self.instance.id);
+        let fills = crate::family::passwords::fills_role(&self.adapter, &self.descriptor);
+        if parsed.is_none() || !fills {
+            tracing::warn!(
+                source = self.instance.id.as_str(),
+                "the external adapter handed a one-time-code key this source may not keep; it \
+                 was dropped"
+            );
+            return None;
+        }
+        parsed
+    }
+
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
     /// `page` of a component that exports the docs projection gets the
     /// search text the host builds from its projection with the shared
@@ -997,6 +1032,11 @@ impl Source for WasmSource {
                         let _ = answer.send(sink.item(item).await);
                     }
                     Emit::Walked { done, of, unit } => sink.walked(done, of, &unit).await,
+                    Emit::OtpKey(entity, key) => {
+                        if let Some(entity) = self.keyed(&entity) {
+                            sink.otp_key(&entity, key).await;
+                        }
+                    }
                 }
             }
         };
@@ -1180,6 +1220,17 @@ impl Source for WasmSource {
         ask: &knobas_source::passwords::SecretAsk,
     ) -> Result<knobas_source::passwords::SecretAnswer, SourceError> {
         crate::family::passwords::read_secret(self, ask).await
+    }
+
+    /// `passwords.passwords-write` (1.8.0, #2669): one direct write, sent
+    /// once and never queued, for a source that fills the passwords role
+    /// under its permission and declares the write; refused by name, with
+    /// nothing sent, for any other.
+    async fn passwords_write(
+        &self,
+        write: knobas_source::passwords::Write,
+    ) -> Result<knobas_source::passwords::Written, SourceError> {
+        crate::family::passwords::passwords_write(self, write).await
     }
 
     async fn refused_writes(

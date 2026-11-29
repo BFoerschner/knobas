@@ -11,11 +11,14 @@
 //! a component that claims the role installs only from a manifest that asks
 //! for the `passwords` permission, and every other test's manifest asks
 //! none. A vault serves two folders and two entries ([`HARBOUR`],
-//! [`OFFICE`], [`ENTRIES`]) after the rest of the corpus, and reads a secret live.
+//! [`OFFICE`], [`ENTRIES`]) after the rest of the corpus, reads a secret
+//! live, hands the gate's code key [`GATE_KEY`] through the sink beside its
+//! entry (#2669), and performs two direct writes, `edit_entry` and
+//! `set_password`.
 
 use knobas_adapter_sdk::spi::passwords::{
-    self, EntryHead, EntryRecord, FolderRecord, Offers, PathStep, SecretAnswer, SecretAsk,
-    SecretRef,
+    self, EntryHead, EntryRecord, FolderRecord, Offers, OtpAlgorithm, OtpInfo, OtpKey, PathStep,
+    SecretAnswer, SecretAsk, SecretRef, SecretText, Write, WriteKind, Written,
 };
 use knobas_adapter_sdk::spi::role::RoleClaim;
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem};
@@ -60,10 +63,33 @@ pub const ENTRIES: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
+/// The code key of the gate's entry (the first of [`ENTRIES`]): RFC 4648's
+/// Base32 of `Hello!\xDE\xAD\xBE\xEF`, which no title, body or payload spells.
+pub const GATE_KEY: &str = "JBSWY3DPEHPK3PXP";
+
+/// How every code of the vault is made: six digits each 30 s, SHA-1.
+fn otp_info() -> OtpInfo {
+    OtpInfo {
+        format: "otpauth".to_owned(),
+        digits: 6,
+        period: 30,
+        algorithm: OtpAlgorithm::Sha1,
+    }
+}
+
+fn otp_key(secret: SecretText) -> OtpKey {
+    OtpKey {
+        secret,
+        digits: 6,
+        period: 30,
+        algorithm: OtpAlgorithm::Sha1,
+    }
+}
+
 /// The vault's descriptor keys, for [`describe`] to add.
 fn offers() -> Offers {
     Offers {
-        one_time_codes: false,
+        one_time_codes: true,
         expiry: false,
         usage_comments: false,
         audit_log: true,
@@ -71,7 +97,7 @@ fn offers() -> Offers {
         attachments: false,
         access_requests: false,
         marks_protected_fields: false,
-        writes: Vec::new(),
+        writes: vec![WriteKind::EditEntry, WriteKind::SetPassword],
     }
 }
 
@@ -98,27 +124,134 @@ pub(crate) fn items(source: &str) -> Vec<SyncItem> {
         folder(HARBOUR, Vec::new()),
         folder(OFFICE, vec![step(HARBOUR)]),
     ];
-    for (key, title, username, address) in ENTRIES {
-        let record = EntryRecord {
-            username: Some(username.to_owned()),
-            address: Some(address.to_owned()),
-            folder: Some(step(OFFICE).id),
-            path: vec![step(HARBOUR), step(OFFICE)],
-            can_read: true,
-            can_modify: true,
-            ..EntryRecord::default()
-        };
-        items.push(passwords::entry_item(
-            EntryHead {
-                source: source.to_owned(),
-                key: key.to_owned(),
-                title: title.to_owned(),
-                updated_at: None,
-            },
-            &record,
-        ));
+    for (key, ..) in ENTRIES {
+        items.extend(entry(source, key, None, key == ENTRIES[0].0));
     }
     items
+}
+
+/// The entry `key` of [`ENTRIES`] as a sync emits it, under `title` where
+/// given, saying it has a code key where `coded`. `None` for no such entry.
+fn entry(source: &str, key: &str, title: Option<&str>, coded: bool) -> Option<SyncItem> {
+    let (key, listed, username, address) = ENTRIES.into_iter().find(|(k, ..)| *k == key)?;
+    let step = |(key, name): (&str, &str)| PathStep {
+        id: format!("{source}:{key}"),
+        name: name.to_owned(),
+    };
+    let record = EntryRecord {
+        username: Some(username.to_owned()),
+        address: Some(address.to_owned()),
+        folder: Some(step(OFFICE).id),
+        path: vec![step(HARBOUR), step(OFFICE)],
+        otp: coded.then(otp_info),
+        can_read: true,
+        can_modify: true,
+        ..EntryRecord::default()
+    };
+    Some(passwords::entry_item(
+        EntryHead {
+            source: source.to_owned(),
+            key: key.to_owned(),
+            title: title.unwrap_or(listed).to_owned(),
+            updated_at: None,
+        },
+        &record,
+    ))
+}
+
+/// The code key a sync hands beside `item` (#2669): the gate's, and no
+/// other entry's.
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub(crate) fn key_beside(fixture: &Fixture, item: &SyncItem) -> Option<OtpKey> {
+    (is_vault() && fixture.key(&item.entity.to_string()) == Some(ENTRIES[0].0))
+        .then(|| otp_key(SecretText::new(GATE_KEY)))
+}
+
+/// One direct write (#2669): `set_password` as `PUT <base>/vault/<key>/password`
+/// with the password as its body, `edit_entry` as `PUT <base>/vault/<key>`
+/// with the changed title and whether a code key was set, each sent once and
+/// without a base URL not sent at all. A `2xx` answers the entry as a sync
+/// would emit it, and the code key the edit set; any other status is
+/// refused with it; no answer is [`SourceError::Unconfirmed`]. Every other
+/// write, and every write of a fixture that is no vault, is refused by name.
+#[cfg_attr(
+    any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ),
+    allow(dead_code)
+)]
+pub(crate) fn passwords_write(fixture: &Fixture, write: Write) -> Result<Written, SourceError> {
+    let undeclared = passwords::undeclared(&fixture.id, write.kind());
+    if !is_vault() {
+        return Err(undeclared);
+    }
+    let send = |path: &str, body: &[u8]| -> Result<(), SourceError> {
+        if fixture.base_url.is_empty() {
+            return Ok(());
+        }
+        let url = format!("{}/vault/{path}", fixture.base_url);
+        let hop =
+            fetch::send(&wasip2::http::types::Method::Put, &url, body).map_err(|message| {
+                SourceError::Unconfirmed {
+                    status: None,
+                    message,
+                }
+            })?;
+        match hop.status {
+            200..=299 => Ok(()),
+            status => Err(SourceError::Protocol {
+                status: Some(status),
+                message: hop.body,
+            }),
+        }
+    };
+    let no_entry =
+        |entity: &str| SourceError::protocol(format!("{entity} is no entry of the vault"));
+    match write {
+        Write::SetPassword {
+            entity, password, ..
+        } => {
+            let key = fixture.key(&entity).ok_or_else(|| no_entry(&entity))?;
+            let item = entry(&fixture.id, key, None, key == ENTRIES[0].0)
+                .ok_or_else(|| no_entry(&entity))?;
+            send(&format!("{key}/password"), password.expose().as_bytes())?;
+            Ok(Written {
+                item: Some(item),
+                otp_key: None,
+            })
+        }
+        Write::EditEntry {
+            entity,
+            title,
+            otp_key: key,
+            ..
+        } => {
+            let at = fixture.key(&entity).ok_or_else(|| no_entry(&entity))?;
+            let coded = key.is_some() || at == ENTRIES[0].0;
+            let item =
+                entry(&fixture.id, at, title.as_deref(), coded).ok_or_else(|| no_entry(&entity))?;
+            let body = serde_json::json!({ "title": title, "otp": key.is_some() });
+            send(at, body.to_string().as_bytes())?;
+            Ok(Written {
+                item: Some(item),
+                otp_key: key.map(otp_key),
+            })
+        }
+        _ => Err(undeclared),
+    }
 }
 
 /// The part of the vault's address a secret `which` is read at.

@@ -38,11 +38,11 @@ const SOURCE: Lists<'static> = Lists {
         "refusal_standing",
         "refused_writes_with_standing",
         "read_secret",
+        "passwords_write",
     ],
     open: &[
         "refresh_under",
         "undeclared_reason",
-        "passwords_write",
         "view_standing",
         "mirror_view",
         "mirror_listing_kind",
@@ -66,8 +66,8 @@ const SOURCE: Lists<'static> = Lists {
 };
 
 const SINK: Lists<'static> = Lists {
-    carried: &["item", "walked"],
-    open: &["walked_whole", "otp_key", "left_out"],
+    carried: &["item", "walked", "otp_key"],
+    open: &["walked_whole", "left_out"],
     excepted: &[],
 };
 

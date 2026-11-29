@@ -13,7 +13,8 @@ use crate::bindings::knobas::adapter::types as wit;
 use crate::convert::{self, error_to_wit, from_json, to_json};
 
 /// `passwords.read-secret` (#2668): the ask decoded, the adapter's answer
-/// encoded as `SecretAnswer`'s JSON.
+/// encoded as `SecretAnswer`'s JSON; `passwords.passwords-write` (#2669):
+/// the write decoded, the answer encoded as `Written`'s JSON.
 impl<A: Adapter> Guest for A {
     fn read_secret(instance: wit::Instance, ask: String) -> Result<String, wit::SourceError> {
         let ask: knobas_source::passwords::SecretAsk =
@@ -21,5 +22,28 @@ impl<A: Adapter> Guest for A {
         Adapter::read_secret(&A::new(convert::instance(instance)), &ask)
             .map(|answer| to_json(&answer))
             .map_err(error_to_wit)
+    }
+
+    fn passwords_write(instance: wit::Instance, write: String) -> Result<String, wit::SourceError> {
+        let write: knobas_source::passwords::Write =
+            from_json(&write, "password write").map_err(error_to_wit)?;
+        Adapter::passwords_write(&A::new(convert::instance(instance)), write)
+            .map(|written| to_json(&written))
+            .map_err(error_to_wit)
+    }
+}
+
+/// `sink.otp-key` (#2669, ADR-0056).
+impl crate::Sink {
+    /// Hand the host the one-time-code key of the entry `entity`, beside its
+    /// item and never in its payload: the one way a code key leaves an
+    /// adapter. The host keeps it in the OS keychain once the run commits.
+    /// It cannot fail the sync; a key the host may not keep is dropped.
+    pub fn otp_key(
+        &mut self,
+        entity: &knobas_source::EntityRef,
+        key: &knobas_source::passwords::OtpKey,
+    ) {
+        crate::bindings::knobas::adapter::sink::otp_key(&entity.to_string(), &to_json(key));
     }
 }

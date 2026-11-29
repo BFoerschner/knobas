@@ -640,6 +640,33 @@ pub trait Adapter: Sized + 'static {
         Ok(knobas_source::passwords::SecretAnswer::NotOffered)
     }
 
+    /// A direct write to the password manager (1.8.0, #2669, ADR-0056):
+    /// `knobas_source::Source::passwords_write`, sent once when the reader
+    /// presses *Save*, never queued. The host calls it only for a write the
+    /// descriptor's `passwords.writes` lists. Send the write once and never
+    /// again; a write that went out and got no answer is
+    /// [`SourceError::Unconfirmed`]. Answer the entry as a sync would emit it,
+    /// and a code key the write set, which the host keeps in the keychain.
+    ///
+    /// The default refuses every write by name, which is what a component
+    /// built against 1.7.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn passwords_write(
+        &self,
+        write: knobas_source::passwords::Write,
+    ) -> Result<knobas_source::passwords::Written, SourceError> {
+        Err(knobas_source::passwords::undeclared(
+            &self.descriptor().id,
+            write.kind(),
+        ))
+    }
+
     // -- credentials
     // -- memory
     // -- follow-up calls

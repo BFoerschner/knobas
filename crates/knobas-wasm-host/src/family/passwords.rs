@@ -12,7 +12,7 @@
 //! the role, whatever its component declares or answers ([`withhold`],
 //! [`fills_role`]).
 
-use knobas_source::passwords::{SecretAnswer, SecretAsk};
+use knobas_source::passwords::{OtpKey, SecretAnswer, SecretAsk, Write, Written};
 use knobas_source::{SourceDescriptor, SourceError, SyncItem};
 use wasmtime::component::{Component, ComponentExportIndex};
 use zeroize::Zeroize as _;
@@ -30,6 +30,8 @@ const PASSWORDS_EXPORT: &str = "knobas:adapter/passwords";
 pub(crate) struct Exports {
     /// `passwords.read-secret` (1.8.0, #2668).
     read_secret: Option<ComponentExportIndex>,
+    /// `passwords.passwords-write` (1.8.0, #2669).
+    passwords_write: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -37,6 +39,11 @@ impl Exports {
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
             read_secret: crate::optional_export(component, PASSWORDS_EXPORT, "read-secret")?,
+            passwords_write: crate::optional_export(
+                component,
+                PASSWORDS_EXPORT,
+                "passwords-write",
+            )?,
         })
     }
 }
@@ -100,20 +107,80 @@ pub(crate) async fn read_secret(
         .secret_read::<(wit::Instance, String), Answer>(index, |instance| (instance, ask))
         .await?;
     let mut text = answer.map_err(convert::error)?;
-    let decoded = decode(source.adapter().kind(), &text);
+    let decoded = decode(
+        source.adapter().kind(),
+        &text,
+        "its secret read answered no secret answer",
+    );
     text.zeroize();
     decoded
 }
 
-/// The answer `text` of adapter `kind`'s secret read, decoded; one that does
-/// not decode is an error naming the adapter, the decoder's words with every
-/// string of `text` redacted.
-fn decode(kind: &str, text: &str) -> Result<SecretAnswer, SourceError> {
-    serde_json::from_str::<SecretAnswer>(text).map_err(|error| {
+/// `passwords.passwords-write` (#2669, ADR-0056): one direct write, sent
+/// once, never queued, on a fresh instance as the secret read is (log lines
+/// dropped, no request sent twice). Refused by name with nothing sent
+/// ([`knobas_source::passwords::undeclared`], battery clause 17 rule 8) for
+/// a source that does not fill the role, a write its descriptor's
+/// `passwords.writes` does not list, and a component that exports no write.
+/// The answer's text is cleared once decoded; one that does not decode is
+/// redacted as the read's is.
+pub(crate) async fn passwords_write(
+    source: &WasmSource,
+    write: Write,
+) -> Result<Written, SourceError> {
+    let descriptor = source.descriptor_ref();
+    let refused = || knobas_source::passwords::undeclared(&descriptor.id, write.kind());
+    let Some(index) = source.adapter().inner.families.passwords.passwords_write else {
+        return Err(refused());
+    };
+    let declared = descriptor
+        .passwords
+        .as_ref()
+        .is_some_and(|offers| offers.writes(write.kind()));
+    if !fills_role(source.adapter(), descriptor) || !declared {
+        return Err(refused());
+    }
+    type Answer = (Result<String, wit::SourceError>,);
+    let write = convert::to_json(&write);
+    let answer = source
+        .secret_read::<(wit::Instance, String), Answer>(index, |instance| (instance, write))
+        .await?;
+    let mut text = answer.map_err(convert::error)?;
+    let decoded = decode(
+        source.adapter().kind(),
+        &text,
+        "its password write answered no written entry",
+    );
+    text.zeroize();
+    decoded
+}
+
+/// The code key `key` (JSON) a sync handed for `entity` (#2669), decoded,
+/// its text cleared; `None` for one that does not decode, which the host
+/// drops saying only that it did.
+pub(crate) fn otp_key(source_id: &str, mut key: String) -> Option<OtpKey> {
+    let decoded = serde_json::from_str::<OtpKey>(&key).ok();
+    key.zeroize();
+    if decoded.is_none() {
+        tracing::warn!(
+            source = source_id,
+            "the external adapter handed a one-time-code key that does not decode; it was dropped"
+        );
+    }
+    decoded
+}
+
+/// The answer `text` of adapter `kind`'s secret read or write, decoded; one
+/// that does not decode is an error naming the adapter and `what` went
+/// wrong, the decoder's words with every string of `text` redacted.
+fn decode<T: serde::de::DeserializeOwned>(
+    kind: &str,
+    text: &str,
+    what: &str,
+) -> Result<T, SourceError> {
+    serde_json::from_str::<T>(text).map_err(|error| {
         let words = returned(text).redact_text(&error.to_string());
-        SourceError::protocol(format!(
-            "{kind} adapter: its secret read answered no secret answer: {words}"
-        ))
+        SourceError::protocol(format!("{kind} adapter: {what}: {words}"))
     })
 }
 
@@ -165,7 +232,10 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("hunter2-very-secret"), "serde quotes it");
-        let words = decode("vault", text).unwrap_err().to_string();
+        let words =
+            decode::<SecretAnswer>("vault", text, "its secret read answered no secret answer")
+                .unwrap_err()
+                .to_string();
         assert!(!words.contains("hunter2"), "{words}");
         assert!(
             words.contains("vault adapter: its secret read answered no secret answer: ")
@@ -173,7 +243,7 @@ mod tests {
             "{words}"
         );
         assert!(matches!(
-            decode("vault", r#"{"Value": "Tide-Gauge-7"}"#),
+            decode::<SecretAnswer>("vault", r#"{"Value": "Tide-Gauge-7"}"#, "no answer"),
             Ok(SecretAnswer::Value(v)) if v.expose() == "Tide-Gauge-7"
         ));
         assert_eq!(

@@ -131,7 +131,9 @@
 //!   passwords role once a test patches [`family::passwords::VAULT`] in its
 //!   bytes to `passwords-role:yes`: a folder and two entries follow the
 //!   rest, and a secret is read live, with a base URL as one
-//!   `GET <base_url>/vault/<key>/<which>`.
+//!   `GET <base_url>/vault/<key>/<which>`. The gate's code key goes through
+//!   the sink beside its entry, and `set_password` and `edit_entry` are `PUT`s
+//!   under `<base_url>/vault/` (#2669).
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
@@ -888,9 +890,28 @@ impl Adapter for Fixture {
                 }
             }
             sink.walked(done, Some(of), "items");
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            let key = family::passwords::key_beside(self, &item).map(|k| (item.entity.clone(), k));
             match sink.item(item).map_err(refused) {
                 Err(_) if swallow => {}
                 answer => answer?,
+            }
+            // Beside its entry, never in its payload (#2669).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )))]
+            if let Some((entity, key)) = key {
+                sink.otp_key(&entity, &key);
             }
         }
         sink.walked(of, Some(of), "items");
@@ -1191,6 +1212,20 @@ impl Adapter for Fixture {
         ask: &knobas_adapter_sdk::spi::passwords::SecretAsk,
     ) -> Result<knobas_adapter_sdk::spi::passwords::SecretAnswer, SourceError> {
         family::passwords::read_secret(self, ask)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn passwords_write(
+        &self,
+        write: knobas_adapter_sdk::spi::passwords::Write,
+    ) -> Result<knobas_adapter_sdk::spi::passwords::Written, SourceError> {
+        family::passwords::passwords_write(self, write)
     }
 
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
