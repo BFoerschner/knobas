@@ -60,16 +60,15 @@ pub(crate) async fn refused_writes(
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(Vec::new())))
 }
 
-/// Why the instance does not declare `op` (#2663): what `descriptor`'s
-/// `undeclared_reasons` says for it. A descriptor constant, as ADR-0065
-/// *How a pure answer crosses* puts it, so it sends nothing and starts no
-/// instance: the write queue's refusal and the surfaces that draw the write
-/// disabled read the one answer.
-pub(crate) fn undeclared_reason(
-    descriptor: &SourceDescriptor,
-    op: &knobas_source::WriteOp,
-) -> Option<String> {
-    descriptor.undeclared_reasons.get(op.identifier()).cloned()
+/// Why the instance does not declare the op `identifier` names (#2663):
+/// what `descriptor`'s `undeclared_reasons` says for it. A descriptor
+/// constant, as ADR-0065 *How a pure answer crosses* puts it, so it sends
+/// nothing and starts no instance: the write queue's refusal and the
+/// surfaces that draw the write disabled read the one answer. It takes the
+/// op's identifier, not the op, so this file stays off the write path the
+/// choke-point test guards (`knobas-sync`'s `write_choke_point.rs`).
+pub(crate) fn undeclared_reason(descriptor: &SourceDescriptor, identifier: &str) -> Option<String> {
+    descriptor.undeclared_reasons.get(identifier).cloned()
 }
 
 /// Drop from `descriptor` what a component built against `version` could
