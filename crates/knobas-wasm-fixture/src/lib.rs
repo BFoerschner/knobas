@@ -79,9 +79,11 @@
 //!   `"first_byte_ms"` and `"post_mib"` bend that request
 //!   ([`fetch::Options`]); `"fetch_times"` runs the fetch that many times
 //!   in a row, as fast as the host lets it, and answers the last one: a
-//!   naive adapter, for the host's pacing (#1631). `mirror` and `username`
-//!   are config keys it declares and never reads, for a manifest's host
-//!   template and the host's basic auth.
+//!   naive adapter, for the host's pacing (#1631); with
+//!   `"fetch_at_once": true` it sends them all before it waits on any and
+//!   answers every one, for whether the host drives them together (#2650).
+//!   `mirror` and `username` are config keys it declares and never reads,
+//!   for a manifest's host template and the host's basic auth.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -196,6 +198,8 @@ pub struct Fixture {
     fetch_options: fetch::Options,
     /// How many times in a row `test_connection` runs the fetch.
     fetch_times: u64,
+    /// Whether those fetches are all sent before any is waited on (#2650).
+    fetch_at_once: bool,
     /// The instance record as the host handed it over, for the fetch answer.
     received: serde_json::Value,
     /// The MiB a download of every artifact streams.
@@ -273,6 +277,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
             "first_byte_ms",
             "post_mib",
             "fetch_times",
+            "fetch_at_once",
             "download_mib",
             "log_flood",
             "descriptor_dwell_ms",
@@ -513,6 +518,10 @@ impl Adapter for Fixture {
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),
+            fetch_at_once: config
+                .get("fetch_at_once")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             download_mib: read("download_mib").unwrap_or(1),
             log_flood: read("log_flood").unwrap_or(0),
             descriptor_dwell_ms: read("descriptor_dwell_ms").unwrap_or(0),
@@ -650,6 +659,7 @@ impl Adapter for Fixture {
                     "first_byte_ms": { "type": "integer" },
                     "post_mib": { "type": "integer" },
                     "fetch_times": { "type": "integer" },
+                    "fetch_at_once": { "type": "boolean" },
                     "download_mib": { "type": "integer" },
                     "log_flood": { "type": "integer" },
                     "descriptor_dwell_ms": { "type": "integer" },
@@ -707,13 +717,18 @@ impl Adapter for Fixture {
         self.healthy()?;
         flood(self.log_flood);
         if let Some(url) = &self.fetch {
-            let mut trace = fetch::get(url, self.fetch_options);
-            for _ in 1..self.fetch_times {
-                if trace.error.is_some() {
-                    break;
+            let trace = if self.fetch_at_once {
+                fetch::get_at_once(url, self.fetch_times, self.fetch_options)
+            } else {
+                let mut trace = fetch::get(url, self.fetch_options);
+                for _ in 1..self.fetch_times {
+                    if trace.error.is_some() {
+                        break;
+                    }
+                    trace = fetch::get(url, self.fetch_options);
                 }
-                trace = fetch::get(url, self.fetch_options);
-            }
+                trace
+            };
             let mut answer = trace.to_json();
             answer["instance"] = self.received.clone();
             if trace.error.is_some() {
