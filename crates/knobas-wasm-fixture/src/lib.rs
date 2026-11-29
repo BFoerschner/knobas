@@ -79,11 +79,15 @@
 //!   error that ended the walk) as JSON: in `detail` when the walk ended on
 //!   a response, in an `Unreachable` error when it did not (#1203).
 //!   `"first_byte_ms"`, `"post_mib"` and `"hold_body"` bend that request
-//!   ([`fetch::Options`]); `"fetch_times"` runs the fetch that many times
-//!   in a row, as fast as the host lets it, and answers the last one: a
-//!   naive adapter, for the host's pacing (#1631); with
-//!   `"fetch_at_once": true` it sends them all before it waits on any and
-//!   answers every one, for whether the host drives them together (#2650).
+//!   ([`fetch::Options`]), and `"spin_beside": "in_flight" | "read_pending"
+//!   | "read_pending_sleep"` hands it over and spins with it in flight, or
+//!   with a body read that found nothing left pending, or sleeps an hour on
+//!   a timer after that read and then spins (#2694); `"fetch_times"` runs
+//!   the fetch that many times in a row, as fast as the host lets it, and
+//!   answers the last one: a naive adapter, for the host's pacing (#1631);
+//!   with `"fetch_at_once": true` it sends them all before it waits on any
+//!   and answers every one, for whether the host drives them together
+//!   (#2650).
 //!   `mirror` and `username` are config keys it declares and never reads,
 //!   for a manifest's host template and the host's basic auth.
 //! * **The SDK's HTTP client by name** (#2688, #2689, [`client`]):
@@ -139,7 +143,11 @@
 //!   `moving` at a branch. With a base URL each byte read first sends
 //!   `GET <base_url>/raw/<reference>/<path>`, which a test counts.
 //!   **`"large_file_mib"`** adds `docs/hull-scan.bin`, that many MiB streamed
-//!   with no size, which only a byte read finds.
+//!   with no size, which only a byte read finds. The blob read and the
+//!   archive read (#2680) write the same files; with a base URL they send
+//!   `GET <base_url>/raw/<sha>/<path>` and `GET <base_url>/archive/<sha>`.
+//!   **`"archive"`**: `"plain"` sends a tar, not gzipped, `"none"` has no
+//!   archive, `"broken"` sends bytes that are no archive.
 //! * **The stored tree** (#2675, [`family::code_reads`]): the 1.8.0 build
 //!   declares the code host's `tree_shape` and reads a commit's tree, only
 //!   the levels knobas does not hold; the config's **`"tree"`** object
@@ -154,6 +162,11 @@
 //! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
 //!   reads a survey's view from the listener unless a follow-up kept it, and
 //!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
+//! * **A long-poll session** (#2667, [`long_poll`]): with `"long_poll":
+//!   "<url>"` the 1.8.0 build performs [`BOOK_REPAIR`] through a socket.io
+//!   session over HTTP long polling there, as Uptime Kuma's client does: it
+//!   signs in with the account the host reveals (the `credential`
+//!   permission) and keeps the session for the next write.
 //! * **The vault** (#2668, [`family::passwords`]): the 1.8.0 build fills the
 //!   passwords role once a test patches [`family::passwords::VAULT`] in its
 //!   bytes to `passwords-role:yes`: two folders and two entries follow the
@@ -179,6 +192,14 @@ mod code;
 mod docs;
 mod family;
 mod fetch;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod long_poll;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod tickets;
 
@@ -389,6 +410,19 @@ pub struct Fixture {
         allow(dead_code)
     )]
     sign_in: Option<String>,
+    /// Where [`BOOK_REPAIR`] goes through a sign-in session over HTTP long
+    /// polling (#2667, [`long_poll`]).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    long_poll: Option<String>,
     /// Whether the sign-in logs the password it was handed, for the host's
     /// redactor (#2664).
     #[cfg_attr(
@@ -427,6 +461,20 @@ pub struct Fixture {
         allow(dead_code)
     )]
     large_file_mib: u64,
+    /// How the archive read answers (#2680): the config's `"archive"`,
+    /// `""` (a `.tar.gz`) where it says none, `"plain"` (a tar), `"none"`
+    /// (no archive) or `"broken"` (bytes that are no archive).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    archive: String,
     /// How the stored tree's read bends (#2675): the config's `"tree"`
     /// object, `{}` where it says none.
     #[cfg_attr(
@@ -496,6 +544,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "first_byte_ms",
                 "post_mib",
                 "hold_body",
+                "spin_beside",
                 "fetch_times",
                 "fetch_at_once",
                 "sync_fetch",
@@ -512,6 +561,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "mirror_fetch",
                 "diffs_behind",
                 "large_file_mib",
+                "archive",
                 "code",
                 "who_am_i",
                 "kept_script",
@@ -523,6 +573,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "credential_spelling",
                 "own_authorization",
                 "sign_in",
+                "long_poll",
                 "log_revealed",
             ]
             .contains(&k.as_str())
@@ -803,6 +854,11 @@ impl Adapter for Fixture {
                 .get("own_authorization")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            spin_beside: config
+                .get("spin_beside")
+                .and_then(serde_json::Value::as_str)
+                .and_then(fetch::SpinBeside::parse),
+            between_bytes_ms: None,
         };
         Self {
             fault: read_fault(&instance.config),
@@ -886,6 +942,10 @@ impl Adapter for Fixture {
                 .get("sign_in")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            long_poll: config
+                .get("long_poll")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             log_revealed: config
                 .get("log_revealed")
                 .and_then(serde_json::Value::as_bool)
@@ -896,6 +956,11 @@ impl Adapter for Fixture {
                 .unwrap_or_default()
                 .to_owned(),
             large_file_mib: read("large_file_mib").unwrap_or(0),
+            archive: config
+                .get("archive")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             tree: config
                 .get("tree")
                 .filter(|tree| tree.is_object())
@@ -1011,6 +1076,7 @@ impl Adapter for Fixture {
                     "first_byte_ms": { "type": "integer" },
                     "post_mib": { "type": "integer" },
                     "hold_body": { "type": "boolean" },
+                    "spin_beside": { "type": "string", "enum": ["in_flight", "read_pending", "read_pending_sleep"] },
                     "fetch_times": { "type": "integer" },
                     "fetch_at_once": { "type": "boolean" },
                     "sync_fetch": { "type": "string" },
@@ -1027,6 +1093,7 @@ impl Adapter for Fixture {
                     "mirror_fetch": { "type": "boolean" },
                     "diffs_behind": { "type": "boolean" },
                     "large_file_mib": { "type": "integer" },
+                    "archive": { "type": "string", "enum": ["gzip", "plain", "none", "broken"] },
                     "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
@@ -1261,6 +1328,16 @@ impl Adapter for Fixture {
                         .iter()
                         .any(|(k, _, _)| Some(*k) == self.key(&entity)) =>
             {
+                #[cfg(not(any(
+                    feature = "v1_0",
+                    feature = "v1_3",
+                    feature = "v1_5",
+                    feature = "v1_6",
+                    feature = "v1_7"
+                )))]
+                if let (Some(url), Some(key)) = (&self.long_poll, self.key(&entity)) {
+                    return long_poll::book_a_repair(url, key);
+                }
                 Ok(WriteReceipt { remote_id: None })
             }
             #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
@@ -1670,6 +1747,39 @@ impl Adapter for Fixture {
         cap: u64,
     ) -> Result<Option<knobas_adapter_sdk::spi::tree::TreeRead>, SourceError> {
         family::code_reads::read_tree(self, repository, commit, held, cap)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_blob(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::read_blob(self, repository, commit, path, sink)
+    }
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_archive(
+        &self,
+        repository: &str,
+        commit: &str,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::ByteAnswer>, SourceError> {
+        family::byte_reads::read_archive(self, repository, commit, sink)
     }
 
     #[cfg(not(any(

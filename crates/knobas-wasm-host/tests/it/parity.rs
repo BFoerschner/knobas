@@ -50,6 +50,8 @@ const SOURCE: Lists<'static> = Lists {
         "file_bytes_with_standing",
         "tree_shape",
         "read_tree",
+        "read_blob",
+        "read_archive",
         "tree_ask",
         "tree_view",
         "tip_branch",
@@ -58,7 +60,7 @@ const SOURCE: Lists<'static> = Lists {
         "attachment_bytes",
         "download_attachment",
     ],
-    open: &["refresh_under", "held_shape", "read_blob", "read_archive"],
+    open: &["refresh_under", "held_shape"],
     excepted: &[],
 };
 

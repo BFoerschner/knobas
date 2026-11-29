@@ -38,6 +38,12 @@ impl ByteSink {
     }
 }
 
+/// The sink of a byte read capped at `cap`: every byte read of the SDK's,
+/// in this family and in the code reads' blob and archive (#2680).
+pub(crate) fn sink(cap: u64) -> ByteSink {
+    ByteSink { cap }
+}
+
 /// What a byte read answers of the bytes (1.8.0, #2672): the bytes
 /// themselves went into the [`ByteSink`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

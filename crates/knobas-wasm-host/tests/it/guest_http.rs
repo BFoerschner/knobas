@@ -50,6 +50,8 @@ impl Seen {
 ///   asked;
 /// - `/hangup` reads the first request for it whole and closes the
 ///   connection without a word, and answers `200 again` to every later one.
+/// - `/stall/<ms>` sends its head at once and its body `ms` later, on
+///   tokio's clock.
 struct Server {
     url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -137,6 +139,10 @@ async fn exchange(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>)
             (None, b"held".to_vec())
         }
     };
+    let stall = path
+        .strip_prefix("/stall/")
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis);
     let coding = coding.map_or(String::new(), |c| format!("content-encoding: {c}\r\n"));
     let head = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n{coding}content-length: {}\r\n\
@@ -144,6 +150,10 @@ async fn exchange(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>)
         body.len()
     );
     let _ = socket.write_all(head.as_bytes()).await;
+    if let Some(stall) = stall {
+        let _ = socket.flush().await;
+        tokio::time::sleep(stall).await;
+    }
     let _ = socket.write_all(&body).await;
     let _ = socket.shutdown().await;
     while socket.read(&mut chunk).await.is_ok_and(|read| read > 0) {}
@@ -522,6 +532,98 @@ async fn a_call_holding_its_request_s_body_open_is_stopped_at_its_deadline() {
     assert!(fault.contains("deadline"), "{fault}");
     assert!(started.elapsed() < limit * 5, "{:?}", started.elapsed());
     assert!(server.seen().is_empty(), "the request never left");
+}
+
+/// **A component that runs while a request it sent is in flight is stopped
+/// at its deadline** (#2694). It hands a request over, which the server
+/// holds an hour, and spins without waiting on it. A deadline that left
+/// out every stretch with a request in flight counted none of the spin
+/// until the head timed out, 30 s on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_running_beside_its_request_in_flight_is_stopped_at_its_deadline() {
+    let limit = Duration::from_secs(1);
+    let server = Server::start().await;
+    let source = build_limited(
+        &server.url,
+        serde_json::json!({
+            "fetch": format!("{}/hold/3600000", server.url),
+            "spin_beside": "in_flight",
+        }),
+        knobas_wasm_host::limits::Limits {
+            deadline: limit,
+            ..knobas_wasm_host::limits::Limits::default()
+        },
+    );
+    let started = Instant::now();
+    let answer = tokio::time::timeout(limit * 10, fetched(&*source))
+        .await
+        .unwrap_or_else(|_| panic!("not stopped after {:?}", started.elapsed()));
+    let fault = answer.expect_err("a spin never answers");
+    assert!(fault.contains("deadline"), "{fault}");
+    assert!(started.elapsed() < limit * 5, "{:?}", started.elapsed());
+    assert_eq!(server.seen().len(), 1, "the request left");
+}
+
+/// **A component that runs after a read of a body found nothing is stopped
+/// at its deadline** (#2694). The server sends the head and holds the body
+/// an hour; the component reads the body once without blocking, which
+/// finds nothing, and spins without reading it again. That read opened a
+/// wait on knobas that only a later read closed, so a deadline that left
+/// out open waits never counted the spin, and with no later read the
+/// stall timer never fired either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_running_after_a_body_read_found_nothing_is_stopped_at_its_deadline() {
+    let limit = Duration::from_secs(1);
+    let server = Server::start().await;
+    let source = build_limited(
+        &server.url,
+        serde_json::json!({
+            "fetch": format!("{}/stall/3600000", server.url),
+            "spin_beside": "read_pending",
+        }),
+        knobas_wasm_host::limits::Limits {
+            deadline: limit,
+            ..knobas_wasm_host::limits::Limits::default()
+        },
+    );
+    let started = Instant::now();
+    let answer = tokio::time::timeout(limit * 10, fetched(&*source))
+        .await
+        .unwrap_or_else(|_| panic!("not stopped after {:?}", started.elapsed()));
+    let fault = answer.expect_err("a spin never answers");
+    assert!(fault.contains("deadline"), "{fault}");
+    assert!(started.elapsed() < limit * 5, "{:?}", started.elapsed());
+}
+
+/// **A component that sleeps after a body read found nothing is stopped at
+/// its deadline** (#2694). As above, but after the read it sleeps an hour
+/// on a timer of its own, with a between-bytes timeout of half a second
+/// asked for that body. The read's wait on knobas ends at that gap, though
+/// nothing reads the body again to close it; a wait left open until the
+/// next read left that sleep out, and nothing stopped the call for the
+/// hour.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_sleeping_after_a_body_read_found_nothing_is_stopped_at_its_deadline() {
+    let limit = Duration::from_secs(1);
+    let server = Server::start().await;
+    let source = build_limited(
+        &server.url,
+        serde_json::json!({
+            "fetch": format!("{}/stall/3600000", server.url),
+            "spin_beside": "read_pending_sleep",
+        }),
+        knobas_wasm_host::limits::Limits {
+            deadline: limit,
+            ..knobas_wasm_host::limits::Limits::default()
+        },
+    );
+    let started = Instant::now();
+    let answer = tokio::time::timeout(limit * 10, fetched(&*source))
+        .await
+        .unwrap_or_else(|_| panic!("not stopped after {:?}", started.elapsed()));
+    let fault = answer.expect_err("a sleep of an hour never answers");
+    assert!(fault.contains("deadline"), "{fault}");
+    assert!(started.elapsed() < limit * 5, "{:?}", started.elapsed());
 }
 
 /// **A request the server never answers ends at the built-ins' per-request
