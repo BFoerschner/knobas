@@ -17,8 +17,8 @@
 //! `set_password`.
 
 use knobas_adapter_sdk::spi::passwords::{
-    self, EntryHead, EntryRecord, FolderRecord, Offers, OtpAlgorithm, OtpInfo, OtpKey, PathStep,
-    SecretAnswer, SecretAsk, SecretRef, SecretText, Write, WriteKind, Written,
+    self, EntryHead, EntryRecord, FolderRecord, Offers, OtpAlgorithm, OtpFormat, OtpInfo, OtpKey,
+    PathStep, SecretAnswer, SecretAsk, SecretRef, SecretText, Write, WriteKind, Written,
 };
 use knobas_adapter_sdk::spi::role::RoleClaim;
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem};
@@ -67,10 +67,14 @@ pub const ENTRIES: [(&str, &str, &str, &str); 2] = [
 /// Base32 of `Hello!\xDE\xAD\xBE\xEF`, which no title, body or payload spells.
 pub const GATE_KEY: &str = "JBSWY3DPEHPK3PXP";
 
+/// The one place the vault keeps a code's key, its own word for it (#2670):
+/// no format id of Pleasant's, so a page that shows it reads the declaration.
+pub const OTP_FORMAT: &str = "harbour_totp";
+
 /// How every code of the vault is made: six digits each 30 s, SHA-1.
 fn otp_info() -> OtpInfo {
     OtpInfo {
-        format: "otpauth".to_owned(),
+        format: OTP_FORMAT.to_owned(),
         digits: 6,
         period: 30,
         algorithm: OtpAlgorithm::Sha1,
@@ -98,6 +102,12 @@ fn offers() -> Offers {
         access_requests: false,
         marks_protected_fields: false,
         writes: vec![WriteKind::EditEntry, WriteKind::SetPassword],
+        otp_formats: vec![OtpFormat {
+            id: OTP_FORMAT.to_owned(),
+            keeper: "The vault's own".to_owned(),
+            field: "totp".to_owned(),
+            form: "The key in Base32, beside the entry".to_owned(),
+        }],
     }
 }
 

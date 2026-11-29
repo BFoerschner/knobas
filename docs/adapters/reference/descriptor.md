@@ -513,10 +513,12 @@ What a password source offers beyond the `passwords` role's minimum (`knobas_sou
 ```json
 {"one_time_codes": true, "expiry": false, "usage_comments": false, "audit_log": true,
  "history": null, "attachments": false, "access_requests": false,
- "marks_protected_fields": false, "writes": ["edit_entry", "set_password"]}
+ "marks_protected_fields": false, "writes": ["edit_entry", "set_password"],
+ "otp_formats": [{"id": "harbour_totp", "keeper": "The vault's own", "field": "totp",
+                  "form": "The key in Base32, beside the entry"}]}
 ```
 
-The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. `one_time_codes` says the sync hands code keys through [`sink.otp-key`](interface.md#otp-key-func-entity-string-key-json); `writes` lists the direct writes [`passwords-write`](interface.md#passwords-write) performs, and the host refuses any other unsent. History, attachments and access requests need reads that do not cross yet: leave them off.
+The two kinds, `password_entry` and `password_folder`, carry the role's fixed records (`EntryRecord`, `FolderRecord`) and nothing else; build them with `passwords::entry_item` and `passwords::folder_item`, and declare them with `passwords::kind_infos` and `passwords::payload_paths`. `one_time_codes` says the sync hands code keys through [`sink.otp-key`](interface.md#otp-key-func-entity-string-key-json); `otp_formats` says where the adapter finds a code's key, in the order it looks, and is declared exactly when `one_time_codes` is (`role::check` refuses one without the other, a format id given twice, and the id `unreadable`). Settings lists each place as a row of its *Where the one-time code keys are* table: `keeper`, `field` and `form` are its words, and the count beside them is how many entries' `otp.format` name its `id`. An entry's `otp.format` is one of these ids, or `unreadable` for a key the adapter could not read (the battery's clause 17). `writes` lists the direct writes [`passwords-write`](interface.md#passwords-write) performs, and the host refuses any other unsent. History, attachments and access requests need reads that do not cross yet: leave them off.
 
 ### `web_sign_in`
 

@@ -550,3 +550,137 @@ async fn a_synced_code_key_is_in_the_keychain_and_in_no_row() {
         assert!(!row.contains("jbswy3dpehpk3pxp"), "{row}");
     }
 }
+
+/// The vault's entries and their one-time codes are on the page as a
+/// built-in's are (#2670): its folders and entries, the gate's flagged as
+/// coded, and the place it keeps code keys declared by the adapter, so
+/// Settings' table lists the vault's own format, never one of Pleasant's,
+/// with the one entry the sync found there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_vault_s_entries_and_their_codes_are_on_the_page_and_in_settings() {
+    let vault = Vault::new("vault-page").await;
+    let held = cmd::passwords_held(vault.handle()).await.unwrap();
+    assert_eq!(held.sources.len(), 1, "{:?}", held.sources);
+    let source = &held.sources[0];
+    assert_eq!(source.id, "vault");
+    assert!(source.offers.one_time_codes);
+    let formats: Vec<(&str, &str)> = source
+        .offers
+        .otp_formats
+        .iter()
+        .map(|f| (f.id.as_str(), f.keeper.as_str()))
+        .collect();
+    assert_eq!(formats, [("harbour_totp", "The vault's own")]);
+    let flags = |id: &str| {
+        held.entries
+            .iter()
+            .find(|row| row.0 == id)
+            .unwrap_or_else(|| panic!("{id} is on the page: {:?}", held.entries))
+            .7
+    };
+    use knobas_app::passwords::reads::HAS_CODE;
+    assert_eq!(flags("vault:pw-gate") & HAS_CODE, HAS_CODE);
+    assert_eq!(flags("vault:pw-radio") & HAS_CODE, 0);
+    // The vault's one top folder is its shared root, left out as Pleasant's
+    // is: the office is what the page lists.
+    let folders: Vec<&str> = held.folders.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(folders, ["Harbour office"]);
+
+    let facts = cmd::password_source_facts(vault.handle(), "vault".into())
+        .await
+        .unwrap();
+    assert_eq!(facts.entries, 2);
+    assert_eq!(facts.formats, [("harbour_totp".to_owned(), 1)]);
+}
+
+/// A vault installed with its optional passwords permission declined fills
+/// nothing of the role (#2670, ruling): the Secrets page lists none of its
+/// sources and offers nothing of it, whatever its component's template
+/// claims, as its built sources fill nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vault_without_the_permission_is_on_no_page() {
+    let (pool, connector) = scratch("vault-declined").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let artifact = vault_bytes();
+    let mut manifest = manifest_for(&artifact);
+    manifest["permissions"] =
+        serde_json::json!([{ "id": "passwords", "required": false, "without": ASKS }]);
+    let (_dir, path) = release(&artifact, &manifest.to_string());
+    let input = path.display().to_string();
+    let endpoints = knobas_app::sources::remote::Endpoints::default();
+    let shown = install::preview_install(&registry, &endpoints, &input)
+        .await
+        .expect("the preview passes");
+    install::install_from(
+        &pool,
+        &registry,
+        store.path(),
+        &endpoints,
+        &input,
+        Some(&shown.confirm_sha256),
+        &[knobas_wasm_host::permission::Permission::Passwords],
+    )
+    .await
+    .expect("the vault installs without the permission");
+    knobas_sync::config::insert(
+        &pool,
+        &knobas_sync::config::InsertConfig {
+            id: "vault".to_owned(),
+            adapter_kind: "wasm-fixture".to_owned(),
+            display_name: "Harbour vault".to_owned(),
+            base_url: "http://127.0.0.1:9".to_owned(),
+            auth_kind: knobas_sync::config::AuthKind::None,
+            config: serde_json::json!({}),
+            sync_interval_secs: 86_400,
+            enabled: true,
+            sync_by_hand: true,
+        },
+    )
+    .await
+    .expect("the source row is written");
+    assert!(
+        registry
+            .templates()
+            .iter()
+            .filter(|t| t.adapter_kind == "wasm-fixture")
+            .all(|t| t.passwords.is_none()
+                && !t
+                    .roles
+                    .iter()
+                    .any(|c| c.role == knobas_source::role::PASSWORDS)),
+        "the registry's template is the one its sources are built from"
+    );
+    let registry: Arc<dyn AdapterRegistry> = Arc::new(registry);
+    let scheduler = knobas_sync::scheduler::Scheduler::start(SchedulerDeps {
+        pool: pool.clone(),
+        connections: Arc::new(Connections(connector.clone())),
+        registry: Arc::clone(&registry),
+        secrets: Arc::new(knobas_secrets::MemoryStore::new()),
+        events: Arc::new(Quiet),
+        timing: knobas_sync::scheduler::SchedulerTiming {
+            startup_delay: Duration::from_secs(3600),
+            tick: Duration::from_secs(3600),
+            shutdown_grace: knobas_sync::scheduler::SHUTDOWN_GRACE,
+        },
+        quit: knobas_sync::scheduler::Quit::default(),
+    })
+    .await
+    .expect("a scheduler");
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("a mock app");
+    app.manage(SourcesState {
+        live: Default::default(),
+        pool: pool.clone(),
+        scheduler,
+        secrets: Arc::new(knobas_secrets::MemoryStore::new()),
+        registry,
+    });
+    app.manage(PasswordsState::new(
+        Box::new(Board::default()),
+        Arc::new(|_| {}),
+    ));
+    let held = cmd::passwords_held(app.handle().clone()).await.unwrap();
+    assert!(held.sources.is_empty(), "{:?}", held.sources);
+}

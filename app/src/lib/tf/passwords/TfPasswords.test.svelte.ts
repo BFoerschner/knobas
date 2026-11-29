@@ -807,3 +807,20 @@ test("a long attachment name is one line that gives up its middle, its end and e
   // The size stays under the name, out of the cut.
   expect(box.textContent).toBe(name);
 });
+
+test("a second source that fills the role is drawn beside Pleasant: its folder, its entries and its one-time code (#2670)", async () => {
+  // The dev fake's `?pw-second`: an external vault beside the Pleasant source, its code key in a place of its own.
+  const { handlers } = await import("../../shell/dev/fake/passwords");
+  const fake = handlers(new URLSearchParams("pw-second"));
+  const view = fake["passwords_held"]!({}) as Held;
+  const p = ports({
+    entry: vi.fn(async (id: string) => fake["passwords_entry"]!({ entityId: id }) as PwEntry),
+  }, view);
+  await open(p, ["entry", "harbour:pw-gate"]);
+  // Each source's folders sit under a top row named after it.
+  expect(text(".tf-pw-node .tf-pw-nm").filter((n) => n === "Team passwords" || n === "Harbour vault")).toEqual(["Harbour vault", "Team passwords"]);
+  expect(target.querySelector(".tf-pw-entry h2")?.textContent).toBe("Harbour office gate");
+  expect(text(".tf-pw-entry .tf-pw-fl")).toContain("One-time code");
+  expect(p.code).toHaveBeenCalledWith("harbour:pw-gate");
+  expect(text(".tf-pw-code")).toEqual(["482913"]);
+});

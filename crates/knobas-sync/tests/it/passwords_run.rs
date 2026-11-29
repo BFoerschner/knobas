@@ -76,6 +76,12 @@ impl Source for Vault {
             by_hand_by_default: true,
             passwords: Some(Offers {
                 one_time_codes: true,
+                otp_formats: vec![knobas_source::passwords::OtpFormat {
+                    id: "keepass".into(),
+                    keeper: "KeePass 2.47+, built in".into(),
+                    field: "TimeOtp-Secret-Base32".into(),
+                    form: "The key in Base32".into(),
+                }],
                 ..Offers::default()
             }),
         }

@@ -689,8 +689,9 @@ where
     }
     // 17. Passwords (ADR-0056): the records are the role's and nothing else,
     //     no code key reached an item, a secret read answers for an entry and
-    //     only for one, and a write the source does not perform is refused
-    //     before anything is sent.
+    //     only for one, a write the source does not perform is refused
+    //     before anything is sent, and a code key's format is one the
+    //     descriptor declares.
     check_passwords(&*s, &d, &sink.0, &otp_keys).await;
     // 18. The web links (ux30): each template after the base URL, one per
     //     declared kind with `{key}` once -- see `web_links::check`.
@@ -1068,6 +1069,27 @@ pub async fn check_passwords(
             "clause 17 rule 3: a code key was handed over for {entity}, which the sync emitted \
              no entry for"
         );
+    }
+
+    // Rule 9 (#2670): an entry's code key was found in a format the
+    // descriptor declares, the one Settings' table lists it under, or it is
+    // a key knobas could not read.
+    for (item, record) in &entries {
+        if let Some(otp) = &record.otp {
+            assert!(
+                otp.format == OTP_UNREADABLE
+                    || offers.otp_formats.iter().any(|f| f.id == otp.format),
+                "clause 17 rule 9: {}'s record says its code key is in format {:?}, which \
+                 descriptor.passwords.otp_formats does not declare ({:?})",
+                item.entity,
+                otp.format,
+                offers
+                    .otp_formats
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     // Rule 4: an entry is found by its open text and nothing else: the body
@@ -5184,6 +5206,9 @@ mod password_tests {
         UnclaimedAnswers,
         /// Rule 8: an undeclared write sent and answered.
         UndeclaredWriteSent,
+        /// Rule 9: a code key found in a format the descriptor does not
+        /// declare.
+        UndeclaredOtpFormat,
     }
 
     const KEY: &str = "JBSWY3DPEHPK3PXP";
@@ -5230,6 +5255,12 @@ mod password_tests {
                 passwords: claimed.then(|| Offers {
                     one_time_codes: true,
                     writes: vec![WriteKind::SetPassword],
+                    otp_formats: vec![passwords::OtpFormat {
+                        id: "keepass".into(),
+                        keeper: "KeePass 2.47+, built in".into(),
+                        field: "TimeOtp-Secret-Base32".into(),
+                        form: "The key in Base32".into(),
+                    }],
                     ..Offers::default()
                 }),
             }
@@ -5273,7 +5304,11 @@ mod password_tests {
                     },
                 ],
                 otp: Some(OtpInfo {
-                    format: "keepass".into(),
+                    format: if self.0 == Pw::UndeclaredOtpFormat {
+                        "tray_totp".into()
+                    } else {
+                        "keepass".into()
+                    },
                     digits: 6,
                     period: 30,
                     algorithm: OtpAlgorithm::Sha1,
@@ -5473,6 +5508,12 @@ mod password_tests {
     #[should_panic(expected = "clause 17 rule 7")]
     async fn rule_7_a_source_with_no_claim_that_answers_a_secret() {
         clause(Pw::UnclaimedAnswers).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "clause 17 rule 9")]
+    async fn rule_9_a_code_key_in_a_format_the_descriptor_does_not_declare() {
+        clause(Pw::UndeclaredOtpFormat).await;
     }
 
     #[tokio::test]

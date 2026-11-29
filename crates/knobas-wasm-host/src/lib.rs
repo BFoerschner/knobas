@@ -659,6 +659,18 @@ impl WasmAdapter {
         self.inner.template.clone()
     }
 
+    /// The template as this adapter's sources are built (#2670): without
+    /// the passwords role where the adapter does not hold its permission, as
+    /// [`Self::build`] takes it out of each source's descriptor. What a
+    /// reader's pages take an adapter's roles and offers from; install's
+    /// checks read [`Self::template`], which keeps what the component claims.
+    #[must_use]
+    pub fn held_template(&self) -> SourceDescriptor {
+        let mut descriptor = self.template();
+        family::passwords::withhold(self, &mut descriptor);
+        descriptor
+    }
+
     /// A source of this adapter, from a configured instance: the registry's
     /// `build`. The component's descriptor is read once, here.
     ///

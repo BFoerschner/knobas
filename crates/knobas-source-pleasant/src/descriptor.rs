@@ -62,6 +62,7 @@ pub fn descriptor_template() -> SourceDescriptor {
                 WriteKind::EditEntry,
                 WriteKind::SetPassword,
             ],
+            otp_formats: crate::otp::formats(),
         }),
     }
 }
