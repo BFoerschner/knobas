@@ -621,7 +621,6 @@ impl WasmAdapter {
             wit_instance.clone(),
             Arc::clone(&policy),
         ))?;
-        let mut descriptor = descriptor;
         family::passwords::withhold(self, &mut descriptor);
         if descriptor.id != instance.id || descriptor.adapter_kind != instance.kind {
             return Err(SourceError::protocol(format!(
