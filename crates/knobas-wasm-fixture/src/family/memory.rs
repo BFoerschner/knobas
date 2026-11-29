@@ -7,7 +7,10 @@
 //!
 //! * **`"who_am_i": true`** makes `sync`, `write` and `refresh` ask
 //!   `GET <base_url>/whoami` who the login is, unless the kept memory holds
-//!   the answer under [`WHO`]; the answer is kept there. The kept login is
+//!   the answer under [`WHO`]; the answer is kept there once checked, as
+//!   `docs/adapters/memory.md` teaches: held to `"login"` where the config
+//!   names one, and otherwise refused when it is a guest's or an anonymous
+//!   one ([`is_guest`]), as unauthorized and unkept. The kept login is
 //!   what answers are compared with, never proof of who answered (#2703,
 //!   `docs/adapters/memory.md`): a sync also lists `GET <base_url>/surveys`
 //!   and diffs it for deletions, and that listing must name the kept login
@@ -44,7 +47,9 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
 }
 
 /// Who the login is: the kept answer, or `GET <base_url>/whoami`'s body,
-/// which is then kept.
+/// which is kept once checked. Held to `login` where the config names one;
+/// otherwise a guest's or an anonymous answer is refused, since a kept
+/// guest name would match every later guest listing (#2703).
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -52,14 +57,39 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     feature = "v1_6",
     feature = "v1_7"
 )))]
-pub(crate) fn who_am_i(base_url: &str) -> Result<String, knobas_adapter_sdk::SourceError> {
+pub(crate) fn who_am_i(
+    base_url: &str,
+    login: Option<&str>,
+) -> Result<String, knobas_adapter_sdk::SourceError> {
     use knobas_adapter_sdk::{SourceError, memory};
     if let Some(who) = memory::get_text(WHO) {
         return Ok(who);
     }
     let body = answer(&format!("{base_url}/whoami"))?;
-    memory::set_text(WHO, &body).map_err(SourceError::protocol)?;
-    Ok(body)
+    let who = body.trim();
+    let refused = match login {
+        Some(login) => who != login.trim(),
+        None => is_guest(who),
+    };
+    if refused {
+        return Err(SourceError::Unauthorized { status: None });
+    }
+    memory::set_text(WHO, who).map_err(SourceError::protocol)?;
+    Ok(who.to_owned())
+}
+
+/// Whether a who-am-I answer names no login at all: empty, `anonymous`, or
+/// a guest (`guest`, XWiki's `XWikiGuest`).
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+fn is_guest(who: &str) -> bool {
+    let who = who.to_ascii_lowercase();
+    who.is_empty() || who == "anonymous" || who.ends_with("guest")
 }
 
 /// The survey keys `GET <base_url>/surveys` lists, one per line, held to

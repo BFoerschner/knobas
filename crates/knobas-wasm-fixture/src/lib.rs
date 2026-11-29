@@ -178,7 +178,9 @@
 //!   rather than read by id, bringing what a landed `update_page` moved.
 //!   Only the 1.8.0 build walks.
 //! * **The kept memory** (#2665, [`family::memory`]): `"who_am_i": true`
-//!   asks the listener who the login is once and keeps the answer, and a
+//!   asks the listener who the login is once and keeps the answer, held
+//!   to `"login"` where the config names one and refused when it is a
+//!   guest's or an anonymous one, and a
 //!   sync diffs the listener's survey listing for deletions only once that
 //!   answer names the kept login (#2703);
 //!   `"kept_script": true` runs a script against the kept memory through
@@ -439,6 +441,19 @@ pub struct Fixture {
         allow(dead_code)
     )]
     who_am_i: bool,
+    /// The login the config names (`"login"`), which a who-am-I answer is
+    /// held to (#2703).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    login: Option<String>,
     /// Whether `reachable_transitions` runs a `kept:` script (#2665).
     #[cfg_attr(
         any(
@@ -656,6 +671,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "pulls",
                 "diff_gets",
                 "who_am_i",
+                "login",
                 "kept_script",
                 "behind",
                 "notes",
@@ -919,7 +935,7 @@ impl Fixture {
     )))]
     fn ask_who(&self) -> Result<Option<String>, SourceError> {
         if self.who_am_i {
-            return family::memory::who_am_i(&self.base_url).map(Some);
+            return family::memory::who_am_i(&self.base_url, self.login.as_deref()).map(Some);
         }
         Ok(None)
     }
@@ -1062,6 +1078,10 @@ impl Adapter for Fixture {
                 .get("who_am_i")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            login: config
+                .get("login")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             kept_script: config
                 .get("kept_script")
                 .and_then(serde_json::Value::as_bool)
