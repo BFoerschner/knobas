@@ -319,6 +319,44 @@ async fn an_attachment_address_outside_the_allowed_hosts_is_refused_unsent() {
     assert_eq!(asked(), ["GET /attachments/BERTH-1/crane-4.png"]);
 }
 
+/// An attachment address with an account in it is refused, and the refusal
+/// names it without the account: a component that put the source's own
+/// secret in the address does not get it into the log or the health line
+/// (the final review of #2638, finding 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_attachment_address_carries_no_account_into_the_error() {
+    const SECRET: &str = "tok-review-final-7d3e";
+    let source = load_fixture()
+        .build(SourceInstance {
+            secret: Some(SECRET.to_owned()),
+            ..instance(json!({ "tickets": true }))
+        })
+        .expect("the fixture builds");
+    for address in [
+        format!("https://berth:{SECRET}@elsewhere.example/attachments/BERTH-1/crane-4.png"),
+        format!("https://{SECRET}@elsewhere.example/attachments/BERTH-1/crane-4.png"),
+        format!("https://{SECRET}:x@elsewhere.example/attachments/BERTH-1/crane-4.png"),
+    ] {
+        let read = source
+            .attachment_bytes(TICKET, &address, ATTACHMENT_CAP)
+            .await;
+        let mut kept = Kept::default();
+        let saved = source
+            .download_attachment(TICKET, &address, "crane-4.png", &mut kept)
+            .await;
+        for answer in [read.map(|_| ()), saved.map(|_| ())] {
+            match answer {
+                Err(SourceError::Protocol { status: None, message }) => {
+                    assert!(message.contains("not on a host"), "{message}");
+                    assert!(!message.contains(SECRET), "{message}");
+                    assert!(message.contains("elsewhere.example"), "{message}");
+                }
+                other => panic!("{address}: {other:?}"),
+            }
+        }
+    }
+}
+
 /// A stand-in instance that answers every request `200` and records each as
 /// `"METHOD /path"`.
 async fn counting_instance() -> (String, impl Fn() -> Vec<String>) {

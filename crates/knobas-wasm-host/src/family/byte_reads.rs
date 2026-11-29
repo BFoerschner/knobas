@@ -301,13 +301,14 @@ pub(crate) async fn artifact_bytes(
 
 /// The host's refusal of an attachment address the component may not be
 /// handed ([`crate::net::Policy::refuses_address`]): a foreign host's, or
-/// another scheme's.
+/// another scheme's. Through the redactor, as every error a component's
+/// text reaches is: the address is the component's.
 fn refused(source: &WasmSource, url: &str) -> Result<(), SourceError> {
     match source.policy().refuses_address(url) {
-        Some(why) => Err(SourceError::protocol(format!(
+        Some(why) => Err(source.needles().redact_error(SourceError::protocol(format!(
             "{} adapter: {why}",
             source.adapter().kind()
-        ))),
+        )))),
         None => Ok(()),
     }
 }
@@ -358,8 +359,7 @@ pub(crate) async fn download_attachment(
     sink: &mut dyn knobas_source::run::DownloadSink,
 ) -> Result<bool, SourceError> {
     refused(source, url)?;
-    let version = source.adapter().version();
-    if version.major == 1 && version.minor < 8 {
+    if source.adapter().version().before(crate::FAMILIES_FROM) {
         return Ok(false);
     }
     let target = serde_json::json!({ "kind": "attachment", "url": url, "name": name }).to_string();

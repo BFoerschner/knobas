@@ -157,6 +157,30 @@ impl std::fmt::Debug for Policy {
     }
 }
 
+/// `address` with any account it names dropped (`https://user:pw@host/x`
+/// is `https://host/x`): the account came from the component, and may be
+/// the source's own secret (the final review of #2638, finding 4). Done on
+/// the text, so a scheme-less `//user@host/x` and its backslash spellings
+/// lose theirs too.
+fn without_account(address: &str) -> String {
+    let start = address
+        .find("://")
+        .map(|at| at + 3)
+        .or_else(|| {
+            let lead = address.len() - address.trim_start_matches(['/', '\\']).len();
+            (lead >= 2).then_some(lead)
+        });
+    let Some(start) = start else {
+        return address.to_owned();
+    };
+    let rest = &address[start..];
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{}{}", &address[..start], &rest[at + 1..]),
+        None => address.to_owned(),
+    }
+}
+
 impl Policy {
     /// The policy of a call that reaches nothing: the descriptor probes at
     /// load, before any source exists.
@@ -493,8 +517,9 @@ impl Policy {
         match Target::origin_of(address) {
             Some(target) if self.allowlist.allows(&target) => None,
             _ => Some(format!(
-                "the attachment address {address} is not on a host the adapter's manifest \
-                 declares, so knobas does not ask for it"
+                "the attachment address {} is not on a host the adapter's manifest \
+                 declares, so knobas does not ask for it",
+                without_account(address)
             )),
         }
     }
@@ -1131,6 +1156,23 @@ pub fn fake_proxy(name: &str, proxy: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An address's account is dropped in every spelling a refusal can
+    /// name, and an address with none is left as it is.
+    #[test]
+    fn an_address_loses_its_account_and_nothing_else() {
+        for (address, shown) in [
+            ("https://u:pw@elsewhere.example/x", "https://elsewhere.example/x"),
+            ("https://pw@elsewhere.example/x?a=b@c", "https://elsewhere.example/x?a=b@c"),
+            ("//u:pw@elsewhere.example/x", "//elsewhere.example/x"),
+            ("\\\\pw@elsewhere.example\\x", "\\\\elsewhere.example\\x"),
+            ("ftp://a@b@elsewhere.example", "ftp://elsewhere.example"),
+            ("https://elsewhere.example/a@b", "https://elsewhere.example/a@b"),
+            ("attachments/a@b.png", "attachments/a@b.png"),
+        ] {
+            assert_eq!(without_account(address), shown, "{address}");
+        }
+    }
 
     /// An address with no scheme is an id, unless it names a host of its
     /// own, in any spelling a join to the instance's address reads as one
