@@ -2324,11 +2324,15 @@ pub trait Source: Send + Sync {
     ///
     /// The default answers nothing: the right answer for an adapter whose
     /// credential cannot be narrower than the adapter (a mock, Uptime Kuma,
-    /// whose account holds every right), and what every WASM guest answers.
-    /// An adapter whose credential can be narrower overrides it, finding out
-    /// as the paragraph above allows; an adapter that does not override it
-    /// answers nothing. Where the app keeps the answer
-    /// ([`refusal_standing`](Source::refusal_standing) not `Live`), a failed
+    /// whose account holds every right), and what a WASM guest that does
+    /// not export `refusals` answers. An adapter whose credential can be
+    /// narrower overrides it, finding out as the paragraph above allows; an
+    /// adapter that does not override it answers nothing. A caller that keeps
+    /// the answer asks
+    /// [`refused_writes_with_standing`](Source::refused_writes_with_standing)
+    /// instead, which an external adapter's standing comes with. Where the
+    /// app keeps the answer (its standing, said with it or by
+    /// [`refusal_standing`](Source::refusal_standing), not `Live`), a failed
     /// read or probe is an error, never an answer that refuses nothing
     /// (#2306): the app asks a kept answer again behind, so a failure
     /// answered as taken would stand. An adapter asked every time may leave
@@ -2348,10 +2352,29 @@ pub trait Source: Send + Sync {
     /// #2241): [`Standing::Live`](view::Standing::Live), the default, is
     /// asked every time; [`Standing::Moving`](view::Standing::Moving) is
     /// answered from memory where the app holds it and asked again behind.
-    /// Pure: it reads nothing from the source.
+    /// Pure: it reads nothing from the source. An adapter that says the
+    /// standing with the answer instead
+    /// ([`refused_writes_with_standing`](Source::refused_writes_with_standing))
+    /// leaves it at the default.
     fn refusal_standing(&self, ask: &grants::WriteAsk) -> view::Standing {
         let _ = ask;
         view::Standing::Live
+    }
+    /// [`refused_writes`](Source::refused_writes)' answer, and what it
+    /// stands at where the source says so with the answer (#2652, ADR-0065
+    /// *How a pure answer crosses*): what the app's kept-read layer asks. A
+    /// standing said with the answer holds for every ask in `asks`, and the
+    /// app keeps it beside each ask's answer; `None` leaves each ask's
+    /// standing to [`refusal_standing`](Source::refusal_standing).
+    ///
+    /// The default is `refused_writes`' answer with no standing, which is
+    /// how every built-in adapter answers. An external adapter, which
+    /// cannot be asked before the read, overrides it.
+    async fn refused_writes_with_standing(
+        &self,
+        asks: &[grants::WriteAsk],
+    ) -> Result<view::WithStanding<Vec<grants::RefusedWrite>>, SourceError> {
+        Ok(view::WithStanding::unsaid(self.refused_writes(asks).await?))
     }
     /// The statuses this entity's workflow offers **from where it stands right
     /// now**, in the source's own spelling (`CONTEXT.md`: *reachable

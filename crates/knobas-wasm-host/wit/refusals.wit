@@ -13,8 +13,28 @@ package knobas:adapter@1.8.0;
 world refusals-imports {
 }
 
+/// The writes a source's login cannot make, as the component finds out
+/// (#2652): `knobas_source::Source::refused_writes`, and what the answer
+/// stands at, said with it (ADR-0065 *How a pure answer crosses*).
+interface refusals {
+    use types.{json, instance, source-error};
+
+    /// The writes among `asks` the instance's login cannot make, each with
+    /// its reason. `asks` is a JSON list of `WriteAsk` (`entity`, `op`, an
+    /// optional `field`). The answer is JSON:
+    /// `{"answer": [RefusedWrite], "standing": "live" | "fixed" | "moving"}`,
+    /// `standing` optional; one that is left out is `live`. An ask it does
+    /// not answer is no verdict. It has the adapter's HTTP allowance and may
+    /// send requests of any method, but never a write that could change
+    /// anything: a read of what the login may do, or a write the source
+    /// refuses before it changes anything. A failed read is an error, never
+    /// an answer that refuses nothing, where the answer is kept.
+    refused-writes: func(instance: instance, asks: json) -> result<json, source-error>;
+}
+
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
-/// 1.0 to 1.7 still loads. Empty until a function joins.
+/// 1.0 to 1.7 still loads.
 world refusals-exports {
+    export refusals;
 }

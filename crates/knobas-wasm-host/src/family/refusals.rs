@@ -7,21 +7,54 @@
 //! import on `HostState`; and in [`trim`], the descriptor keys a component
 //! built against 1.7.0 or earlier could not have declared.
 
-use knobas_source::SourceDescriptor;
-use wasmtime::component::Component;
+use knobas_source::grants::{RefusedWrite, WriteAsk};
+use knobas_source::view::WithStanding;
+use knobas_source::{SourceDescriptor, SourceError};
+use wasmtime::component::{Component, ComponentExportIndex};
 
-use crate::{LoadError, Version};
+use crate::source::WasmSource;
+use crate::{LoadError, Version, convert, wit};
+
+/// The interface the family's exports are in.
+const REFUSALS_EXPORT: &str = "knobas:adapter/refusals";
 
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
-pub(crate) struct Exports {}
+pub(crate) struct Exports {
+    /// `refusals.refused-writes` (1.8.0, #2652).
+    refused_writes: Option<ComponentExportIndex>,
+}
 
 impl Exports {
     /// Find the family's exports in `component` (`crate::optional_export`).
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
-        let _ = component;
-        Ok(Self {})
+        Ok(Self {
+            refused_writes: crate::optional_export(component, REFUSALS_EXPORT, "refused-writes")?,
+        })
     }
+}
+
+/// `refusals.refused-writes` where the component exports it (#2652), on a
+/// fresh instance within the adapter's deadline and memory cap and with its
+/// HTTP allowance, so it may send requests of any method while it finds
+/// out; and the trait's default, nothing refused and no standing, where it
+/// does not: a component built against 1.7.0 or earlier. An answer that
+/// does not decode fails the read, naming the adapter.
+pub(crate) async fn refused_writes(
+    source: &WasmSource,
+    asks: &[WriteAsk],
+) -> Result<WithStanding<Vec<RefusedWrite>>, SourceError> {
+    let Some(index) = source.adapter().inner.families.refusals.refused_writes else {
+        return Ok(WithStanding::unsaid(Vec::new()));
+    };
+    type Answer = (Result<String, wit::SourceError>,);
+    let asks = convert::to_json(&asks);
+    let answer = source
+        .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, asks))
+        .await?;
+    source
+        .decode_named(Some(answer.map_err(convert::error)?), "refused writes")
+        .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(Vec::new())))
 }
 
 /// Drop from `descriptor` what a component built against `version` could

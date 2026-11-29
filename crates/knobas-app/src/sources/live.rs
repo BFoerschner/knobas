@@ -39,7 +39,10 @@
 //! listener, which tells the shell (`view:fresh`), so a page showing it
 //! draws it again. [`LiveSources::refused`] keeps a write's grants the same
 //! way where the adapter says they move (`Source::refusal_standing`): Gitea's
-//! probe is asked once per repository, not once per file opened.
+//! probe is asked once per repository, not once per file opened. An external
+//! adapter says the standing with its answer instead
+//! (`Source::refused_writes_with_standing`, #2652, ADR-0065), and the
+//! standing is kept beside the answer, so nothing is asked before the read.
 //!
 //! # Pages show what knobas last read (ADR-0042)
 //!
@@ -74,7 +77,7 @@ use chrono::{DateTime, Utc};
 
 use knobas_secrets::SecretStore;
 use knobas_source::grants::{RefusedWrite, WriteAsk};
-use knobas_source::view::{FileBytes, SourceView, Standing};
+use knobas_source::view::{FileBytes, SourceView, Standing, WithStanding};
 use knobas_source::{AuthMethod, Source, SourceError};
 use knobas_sync::scheduler::AdapterRegistry;
 use sqlx::PgPool;
@@ -975,9 +978,15 @@ impl LiveSources {
     }
 
     /// The asks among `asks` the source's credential cannot make, as
-    /// `Source::refused_writes` answers: each ask the adapter says moves is
-    /// answered from the cache where it holds it, and asked again behind;
-    /// the rest are asked now, together.
+    /// `Source::refused_writes` answers: each ask whose kept answer stands
+    /// fixed or moving is answered from the cache, and a moving one asked
+    /// again behind; the rest are asked now, together.
+    ///
+    /// **The standing is kept beside the answer** (#2652, ADR-0065): taken
+    /// from the answer where the source says it with it, as an external
+    /// adapter does, else from `Source::refusal_standing`, as a built-in
+    /// says it. So the cache is looked in before the source is asked
+    /// anything, and no call runs before the read.
     ///
     /// **A read that fails is never drawn as allowed** (#2306). Asked now,
     /// each of its asks is refused with [`unasked`]'s reason and nothing is
@@ -988,20 +997,12 @@ impl LiveSources {
         let mut kept_keys = Vec::new();
         let mut ask_now: Vec<WriteAsk> = Vec::new();
         for ask in asks {
-            let key = match lent.source.refusal_standing(ask) {
-                Standing::Live => {
-                    ask_now.push(ask.clone());
-                    continue;
-                }
-                Standing::Fixed | Standing::Moving => Key::of_ask(lent.generation, ask),
-            };
+            let key = Key::of_ask(lent.generation, ask);
             let kept = self.reads().get_at(&key);
             match kept {
-                Some((Answer::Refused(kept), at)) => {
+                Some((Answer::Refused(kept, standing), at)) => {
                     answered.extend(kept);
-                    if lent.source.refusal_standing(ask) == Standing::Moving
-                        && Utc::now() - at >= GRANTS_FRESH
-                    {
+                    if standing == Standing::Moving && Utc::now() - at >= GRANTS_FRESH {
                         kept_keys.push(key);
                     }
                 }
@@ -1012,23 +1013,23 @@ impl LiveSources {
             self.read_behind(&lent.source, kept_keys);
         }
         if !ask_now.is_empty() {
-            let fresh = match lent.source.refused_writes(&ask_now).await {
+            let fresh = match lent.source.refused_writes_with_standing(&ask_now).await {
                 Ok(fresh) => fresh,
                 Err(error) => {
                     tracing::debug!(%error, "grants asked now failed; refused, kept nowhere");
                     let why = unasked(&error);
                     answered.extend(ask_now.iter().map(|ask| RefusedWrite::of(ask, why.clone())));
                     ask_now.clear();
-                    Vec::new()
+                    WithStanding::unsaid(Vec::new())
                 }
             };
             let mut reads = self.reads();
             for ask in &ask_now {
-                let refusal = fresh.iter().find(|r| r.refuses(ask)).cloned();
-                if lent.source.refusal_standing(ask) != Standing::Live {
+                let (refusal, standing) = verdict(&fresh, lent.source.as_ref(), ask);
+                if standing != Standing::Live {
                     reads.put(
                         Key::of_ask(lent.generation, ask),
-                        Answer::Refused(refusal.clone()),
+                        Answer::Refused(refusal.clone(), standing),
                     );
                 }
                 answered.extend(refusal);
@@ -1125,12 +1126,18 @@ impl LiveSources {
             }
             if !asks.is_empty() {
                 let of: Vec<WriteAsk> = asks.iter().map(|(_, ask)| ask.clone()).collect();
-                match source.refused_writes(&of).await {
+                match source.refused_writes_with_standing(&of).await {
                     Ok(fresh) => {
                         let mut reads = this.reads();
                         for (key, ask) in &asks {
-                            let refusal = fresh.iter().find(|r| r.refuses(ask)).cloned();
-                            reads.replace(key, Answer::Refused(refusal));
+                            let (refusal, standing) = verdict(&fresh, source.as_ref(), ask);
+                            // An answer that now says it is live is kept no
+                            // more: the next ask asks.
+                            if standing == Standing::Live {
+                                reads.remove(key);
+                            } else {
+                                reads.replace(key, Answer::Refused(refusal, standing));
+                            }
                         }
                     }
                     Err(error) => {
@@ -1358,10 +1365,27 @@ impl Key {
 
 /// A kept answer: a view, whether one write is refused and why, or a file's
 /// bytes.
+/// One ask's verdict in a refused-writes answer, and what it stands at:
+/// the standing said with the answer, else the source's own
+/// `refusal_standing` for the ask (#2652).
+fn verdict(
+    fresh: &WithStanding<Vec<RefusedWrite>>,
+    source: &dyn Source,
+    ask: &WriteAsk,
+) -> (Option<RefusedWrite>, Standing) {
+    let refusal = fresh.answer.iter().find(|r| r.refuses(ask)).cloned();
+    let standing = fresh
+        .standing
+        .unwrap_or_else(|| source.refusal_standing(ask));
+    (refusal, standing)
+}
+
 #[derive(Clone)]
 enum Answer {
     View(Option<SourceView>),
-    Refused(Option<RefusedWrite>),
+    /// Whether one write is refused and why, and what the answer stands
+    /// at, kept beside it (#2652).
+    Refused(Option<RefusedWrite>, Standing),
     Bytes(Option<Arc<FileBytes>>),
     Piped(Arc<crate::file_pipeline::PipeRun>),
     /// A read other than a view, as JSON (ADR-0042).
@@ -1377,11 +1401,17 @@ impl Answer {
         let json = match self {
             Self::View(view) => serde_json::to_vec(view).ok()?,
             Self::Json(json) => serde_json::to_vec(json.as_ref()).ok()?,
-            // Refused with no words is not the same answer as taken.
-            Self::Refused(refused) => refused.as_ref().map_or_else(
-                || b"taken".to_vec(),
-                |r| [b"refused:", r.reason.as_bytes()].concat(),
-            ),
+            // Refused with no words is not the same answer as taken, and a
+            // standing that moved is a moved answer, so a read behind keeps
+            // the new one.
+            Self::Refused(refused, standing) => [
+                refused.as_ref().map_or_else(
+                    || b"taken".to_vec(),
+                    |r| [b"refused:", r.reason.as_bytes()].concat(),
+                ),
+                format!(" {standing:?}").into_bytes(),
+            ]
+            .concat(),
             Self::Bytes(read) => {
                 let bytes = match read.as_deref() {
                     Some(FileBytes::Read(bytes)) => bytes.len(),
@@ -1590,14 +1620,20 @@ mod tests {
         };
         let key = Key::of_ask(0, &ask);
         let mut reads = Reads::new(1 << 20);
-        reads.put(key.clone(), Answer::Refused(None));
+        reads.put(key.clone(), Answer::Refused(None, Standing::Moving));
         assert!(reads.replace(
             &key,
-            Answer::Refused(Some(RefusedWrite::of(&ask, String::new())))
+            Answer::Refused(
+                Some(RefusedWrite::of(&ask, String::new())),
+                Standing::Moving
+            )
         ));
         assert!(!reads.replace(
             &key,
-            Answer::Refused(Some(RefusedWrite::of(&ask, String::new())))
+            Answer::Refused(
+                Some(RefusedWrite::of(&ask, String::new())),
+                Standing::Moving
+            )
         ));
     }
 }
