@@ -2055,11 +2055,15 @@ async fn a_restored_source_starts_from_the_top_and_keeps_everything_else() {
     // nobody filled in.
     sqlx::query(
         "update knobas.source_config
-            set cursor = $2, sync_interval_secs = 900, enabled = false
+            set cursor = $2, sync_interval_secs = 900, enabled = false,
+                tombstone_hold = $3
           where id = $1",
     )
     .bind(&estate.source)
     .bind(r#"{"v":1,"since":"2026-09-01T00:00:00Z"}"#)
+    .bind(serde_json::json!({
+        "kind": "ticket", "plural": "tickets", "tombstones": 12, "live": 12, "accepted": true
+    }))
     .execute(&sharer.pool)
     .await
     .expect("the sharer has synced, so it stands somewhere");
@@ -2071,20 +2075,30 @@ async fn a_restored_source_starts_from_the_top_and_keeps_everything_else() {
         .await
         .expect("restore");
 
-    let (cursor, base_url, interval, enabled): (Option<String>, String, i32, bool) =
-        sqlx::query_as(
-            "select cursor, base_url, sync_interval_secs, enabled
+    let (cursor, base_url, interval, enabled, hold): (
+        Option<String>,
+        String,
+        i32,
+        bool,
+        Option<serde_json::Value>,
+    ) = sqlx::query_as(
+        "select cursor, base_url, sync_interval_secs, enabled, tombstone_hold
            from knobas.source_config where id = $1",
-        )
-        .bind(&estate.source)
-        .fetch_one(&colleague.pool)
-        .await
-        .expect("the restored source configuration");
+    )
+    .bind(&estate.source)
+    .fetch_one(&colleague.pool)
+    .await
+    .expect("the restored source configuration");
 
     assert_eq!(
         cursor, None,
         "the sharer's position is against a mirror this machine does not have; \
          resuming from it fetches nothing and every link stays dangling"
+    );
+    assert_eq!(
+        hold, None,
+        "a held run (#2702) was about the sharer's mirror, and an accept of it would let \
+         this machine's next run through unguarded"
     );
     assert_eq!(
         (base_url.as_str(), interval, enabled),
