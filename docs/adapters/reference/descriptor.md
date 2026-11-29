@@ -617,6 +617,7 @@ A surface draws such a write disabled with the reason, and the refused-writes re
 `contract::check_undeclared_reasons` holds it at install (the *undeclared reasons* rule) and in the battery, clause 20: each key is a write op the SPI knows, none is one `write_ops` declares, and no reason is blank. The battery also asks `undeclared_reason` for each and requires the same reason back. A component built against 1.7.0 or earlier has the key dropped.
 
 Source: `check_undeclared_reasons` in `crates/knobas-source/src/contract.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `submittable` in `crates/knobas-app/src/sources/write_queue.rs`.
+
 ### `search_aliases`
 
 Read since 1.8.0. The short names `in:` and `source:` take for your adapter's sources, as `in:ji` takes the Jiras and `in:cf` Confluence. An alias names your adapter kind, so `in:<alias>` narrows a search to every enabled source of it, a second one added later included.
@@ -635,7 +636,7 @@ How `in:<word>` resolves, first match winning:
 4. an alias an installed adapter declares, to the sources of every adapter that declares it;
 5. a unique prefix of a source's id or display name.
 
-So an alias that is one of knobas' own is shadowed: it keeps its built-in meaning, even with no source of that adapter configured, and yours never answers. An alias that is the kind of a configured adapter is shadowed by that adapter's sources. Two installed adapters that list the same alias share it: `in:<alias>` narrows to the sources of both. Install refuses none of these, so a knobas release that adds an alias of its own never refuses an adapter a reader has; pick an alias that is not in the list above. A component built against 1.7.0 or earlier has the key dropped.
+So an alias that is one of knobas' own is shadowed: it keeps its built-in meaning, even with no source of that adapter configured, and yours never answers. An alias that is the kind of a configured adapter is shadowed by that adapter's sources, from the day the reader adds its first source. Two installed adapters that list the same alias share it: `in:<alias>` narrows to the sources of both. Install refuses none of these, so a knobas release that adds an alias of its own never refuses an adapter a reader has; pick an alias that is not in the list above, nor another adapter's kind. A component built against 1.7.0 or earlier has the key dropped.
 
 Source: `crates/knobas-source/src/search_aliases.rs`; `Vocabulary::resolve_source` in `crates/knobas-search/src/vocab.rs`.
 

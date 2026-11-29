@@ -284,7 +284,7 @@ impl Vocabulary {
     /// carries them so that coverage can see the rows they left behind; this is
     /// the consumer for which they must not exist, because a query cannot be
     /// narrowed to a source the sources list no longer offers. `nameable()` is
-    /// spelled once and used by all four steps -- a step that forgot it would
+    /// spelled once and used by all five steps -- a step that forgot it would
     /// put a source the user turned off back in the chip row, and only for the
     /// spelling that step handles.
     #[must_use]
