@@ -306,7 +306,7 @@ pub fn items(source: &str) -> Vec<SyncItem> {
             format!("{REPO}@{sha}"),
             "commit",
             title,
-            serde_json::json!({ "sha": sha, "repository": repository(), "branch": branch }),
+            serde_json::json!({ "sha": sha, "repository": repository(), "branch": branch, "message": title }),
         ));
     }
     items
@@ -404,7 +404,43 @@ fn diff_block(files: Vec<DiffFile>) -> Block {
 
 /// The pull request's two files, with one thread on the README's new line.
 fn pr_diff() -> Block {
-    let mut files = knobas_adapter_sdk::spi::diff::parse(TOPIC_DIFF);
+    pr_diff_of(TOPIC_DIFF)
+}
+
+/// Each file the pull request changes and its part of the diff, in the
+/// diff's order (#2677): what a follow-up fetches behind its page.
+pub fn pr_file_diffs() -> Vec<(String, String)> {
+    TOPIC_DIFF
+        .split_inclusive('\n')
+        .fold(Vec::<String>::new(), |mut parts, line| {
+            match parts.last_mut() {
+                Some(part) if !line.starts_with("diff --git ") => part.push_str(line),
+                _ => parts.push(line.to_owned()),
+            }
+            parts
+        })
+        .into_iter()
+        .map(|part| {
+            let path = knobas_adapter_sdk::spi::diff::parse(&part)
+                .first()
+                .map(|file| file.path.clone())
+                .unwrap_or_default();
+            (path, part)
+        })
+        .collect()
+}
+
+/// The pull request's *Files* section drawn from `diff`, with its thread.
+pub fn pr_files_section(diff: &str) -> SourceView {
+    SourceView::new(vec![ViewSection {
+        count: Some(2),
+        ..section("diff", "Files", vec![pr_diff_of(diff)])
+    }])
+}
+
+/// `diff`'s files, with one thread on the README's new line.
+fn pr_diff_of(diff: &str) -> Block {
+    let mut files = knobas_adapter_sdk::spi::diff::parse(diff);
     files[0].threads.push(LineThread {
         side: ReviewSide::New,
         line: 8,

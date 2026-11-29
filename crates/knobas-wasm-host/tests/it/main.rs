@@ -12,6 +12,7 @@ mod guest_http;
 mod host;
 mod limits;
 mod memory;
+mod mirrors;
 mod network;
 mod parity;
 mod passwords;

@@ -18,6 +18,7 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     sink_notes::describe(descriptor);
     byte_reads::describe(descriptor);
     code_reads::describe(descriptor);
+    code_reads::mirror::describe(descriptor);
     passwords::describe(descriptor);
     credentials::describe(descriptor);
     memory::describe(descriptor);

@@ -281,6 +281,32 @@ pub struct Fixture {
         allow(dead_code)
     )]
     code: bool,
+    /// Whether a drawing call from the mirror first sends a request (#2677,
+    /// [`family::code_reads::mirror`]), which the host refuses.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    mirror_fetch: bool,
+    /// Whether the pull request's view leaves a note per changed file, whose
+    /// follow-up fetches that file's diff and keeps it (#2677).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    diffs_behind: bool,
     /// Whether `sync`, `write` and `refresh` ask who the login is (#2665,
     /// [`family::memory`]).
     #[cfg_attr(
@@ -428,6 +454,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "tickets",
                 "refusal_standing",
                 "view_standing",
+                "mirror_fetch",
+                "diffs_behind",
                 "large_file_mib",
                 "code",
                 "who_am_i",
@@ -729,6 +757,14 @@ impl Adapter for Fixture {
                 .get("code")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            mirror_fetch: config
+                .get("mirror_fetch")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            diffs_behind: config
+                .get("diffs_behind")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             who_am_i: config
                 .get("who_am_i")
                 .and_then(serde_json::Value::as_bool)
@@ -888,6 +924,8 @@ impl Adapter for Fixture {
                     "tickets": { "type": "boolean" },
                     "refusal_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
                     "view_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
+                    "mirror_fetch": { "type": "boolean" },
+                    "diffs_behind": { "type": "boolean" },
                     "large_file_mib": { "type": "integer" },
                     "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
@@ -1186,6 +1224,16 @@ impl Adapter for Fixture {
             feature = "v1_6",
             feature = "v1_7"
         )))]
+        if let Some(view) = key.and_then(|key| family::code_reads::mirror::read(self, key, section)) {
+            return view.map(Some);
+        }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
         if let Some(view) = key.and_then(|key| code::view(key, section)) {
             return view.map(Some).map_err(SourceError::protocol);
         }
@@ -1476,7 +1524,46 @@ impl Adapter for Fixture {
         feature = "v1_7"
     )))]
     fn follow_up(&self, note: &str) -> Result<(), SourceError> {
+        if let Some(done) = family::code_reads::mirror::follow_up(self, note) {
+            return done;
+        }
         family::follow_up::follow_up(&self.base_url, note)
+    }
+
+    /// The pull request's page from its record (#2677).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn mirror_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<view::SourceView> {
+        family::code_reads::mirror::mirror_view(self, entity, section, payload)
+    }
+
+    /// The repository's branches and commits from the records under it
+    /// (#2677).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn mirror_listing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+        under: &[serde_json::Value],
+    ) -> Option<view::SourceView> {
+        family::code_reads::mirror::mirror_listing(self, entity, section, payload, under)
     }
 
     /// (#1208) A payload's `"survey_query"` string as one `label`
