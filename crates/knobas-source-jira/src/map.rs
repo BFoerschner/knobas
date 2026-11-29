@@ -44,7 +44,10 @@ pub(crate) fn to_sync_item(
             .updated
             .as_deref()
             .and_then(crate::time::parse_jira_time),
-        payload: with_sprints(with_epic(&raw.raw, epic_link_field), sprint_field),
+        payload: with_mentions(with_sprints(
+            with_epic(&raw.raw, epic_link_field),
+            sprint_field,
+        )),
         // P5: `/browse/<key>` is the URL a human opens. It is built from the
         // configured base URL rather than `serverInfo.baseUrl`, because the URL
         // the user typed is the one reachable from the user's machine.
@@ -165,6 +168,58 @@ fn sprint(value: &serde_json::Value) -> Option<serde_json::Value> {
             .map_or_else(|_| serde_json::json!(id), |n| serde_json::json!(n))
     });
     Some(serde_json::json!({ "id": id, "name": get("name"), "state": state }))
+}
+
+/// The record with the accounts it mentions declared beside what mentions
+/// them (#2683): each comment of `fields.comment.comments` gains `mentions`,
+/// the accounts its `body` writes as `[~name]`, and the record gains
+/// `mentions`, those its summary and description write. A fourth departure
+/// from §3a's verbatim payload, for #598's reason: the descriptor's
+/// `comments[].mentions` and `mentions` read them, and the Inbox's
+/// *mentioned* rule reads no name out of a text. **Always written**, empty
+/// where nothing is mentioned, so the data check tells "nobody" from a
+/// misspelt path; written over whatever Jira sends under the name, which it
+/// does not use.
+fn with_mentions(mut payload: serde_json::Value) -> serde_json::Value {
+    let text_at = |payload: &serde_json::Value, key: &str| {
+        payload["fields"][key].as_str().unwrap_or_default().to_owned()
+    };
+    let own = mentions_in(&format!(
+        "{}\n{}",
+        text_at(&payload, "summary"),
+        text_at(&payload, "description")
+    ));
+    if let Some(comments) = payload
+        .pointer_mut("/fields/comment/comments")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for comment in comments.iter_mut().filter(|c| c.is_object()) {
+            let names = mentions_in(comment["body"].as_str().unwrap_or_default());
+            comment["mentions"] = serde_json::json!(names);
+        }
+    }
+    if let Some(record) = payload.as_object_mut() {
+        record.insert("mentions".to_owned(), serde_json::json!(own));
+    }
+    payload
+}
+
+/// The accounts a Jira text mentions: each `[~name]`, Jira Data Center's
+/// wiki markup for a user, its name trimmed, once each in the order first
+/// written. An unclosed `[~` or an empty name is none.
+pub(crate) fn mentions_in(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[~") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find(']') else { break };
+        let name = after[..end].trim();
+        if !name.is_empty() && !name.contains('\n') && !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    names
 }
 
 /// A comment as `body_text` holds it: its author's line, then its text, so the
@@ -388,11 +443,31 @@ mod tests {
     }
 
     /// The payload without the `sprints` every ticket carries (#811), which
-    /// must be the empty list where no Sprint field was configured.
+    /// must be the empty list where no Sprint field was configured, and
+    /// without the `mentions` lists (#2683), which the fixture's texts leave
+    /// empty.
     fn without_sprints(payload: &serde_json::Value) -> serde_json::Value {
-        let mut rest = payload.clone();
+        let mut rest = without_mentions(payload);
         let sprints = rest.as_object_mut().unwrap().remove("sprints");
         assert_eq!(sprints, Some(serde_json::json!([])), "{payload}");
+        rest
+    }
+
+    /// The payload without the empty `mentions` lists [`with_mentions`]
+    /// writes on the record and on each comment.
+    fn without_mentions(payload: &serde_json::Value) -> serde_json::Value {
+        let mut rest = payload.clone();
+        let own = rest.as_object_mut().unwrap().remove("mentions");
+        assert_eq!(own, Some(serde_json::json!([])), "{payload}");
+        if let Some(comments) = rest
+            .pointer_mut("/fields/comment/comments")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for comment in comments {
+                let listed = comment.as_object_mut().unwrap().remove("mentions");
+                assert_eq!(listed, Some(serde_json::json!([])), "{payload}");
+            }
+        }
         rest
     }
 
@@ -571,6 +646,37 @@ mod tests {
         // The typed view is what the completion check reads next run; leaving
         // it at 3 would re-fetch this issue's comments forever.
         assert_eq!(raw.issue.fields.comment.as_ref().unwrap().total, Some(2));
+    }
+
+    /// **The adapter says who each comment mentions** (#2683): the accounts
+    /// a comment writes as `[~name]`, Jira Data Center's spelling, beside it
+    /// at `mentions`, and those the summary and description write, at the
+    /// record's `mentions`. A name in prose, `@name` and an unclosed `[~` are
+    /// no Jira mention. Every comment carries the list, an empty one where it
+    /// names nobody, as the data check wants.
+    #[test]
+    fn each_comment_and_the_record_declare_the_accounts_they_mention() {
+        let mut raw = epic();
+        let comment = |id: &str, body: &str| -> crate::model::RawComment {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "author": { "name": "priya" }, "body": body,
+                "created": "2026-08-02T09:00:00.000+0200",
+            }))
+            .unwrap()
+        };
+        raw.set_comments(vec![
+            comment("1", "[~mara.lindqvist] and [~jonas.becker], see [~mara.lindqvist]"),
+            comment("2", "mara.lindqvist wrote it; ask @jonas.becker or [~unclosed"),
+        ]);
+        raw.raw["fields"]["description"] = serde_json::json!("Owned by [~priya].");
+        let item = to_sync_item("jira", "https://jira.tidewater.example", None, None, &raw);
+        let comments = &item.payload["fields"]["comment"]["comments"];
+        assert_eq!(
+            comments[0]["mentions"],
+            serde_json::json!(["mara.lindqvist", "jonas.becker"])
+        );
+        assert_eq!(comments[1]["mentions"], serde_json::json!([]));
+        assert_eq!(item.payload["mentions"], serde_json::json!(["priya"]));
     }
 
     #[test]

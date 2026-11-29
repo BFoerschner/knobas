@@ -271,7 +271,10 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             markup: knobas_source::Markup::JiraWiki,
             // The thread (#2682), as `BASE_FIELDS`' `comment` serves it and
             // the sync's completion fills it beyond what `/search` inlines:
-            // the author by login, else key, named by display name.
+            // the author by login, else key, named by display name. Each
+            // comment's `mentions` and the record's are the `[~name]`
+            // accounts `map::with_mentions` writes beside them (#2683), what
+            // the Inbox's *mentioned* rule reads.
             comments: vec![knobas_source::CommentPath {
                 at: PayloadPath::of(["fields", "comment", "comments"]),
                 author: vec![
@@ -281,7 +284,14 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 author_name: vec![PayloadPath::of(["author", "displayName"])],
                 created: vec![PayloadPath::of(["created"])],
                 body: vec![PayloadPath::of(["body"])],
-                mentions: Vec::new(),
+                mentions: vec![ListPath {
+                    at: PayloadPath::of(["mentions"]),
+                    entry: PayloadPath::default(),
+                }],
+            }],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["mentions"]),
+                entry: PayloadPath::default(),
             }],
             labels: vec![ListPath {
                 at: PayloadPath::of(["fields", "labels"]),
