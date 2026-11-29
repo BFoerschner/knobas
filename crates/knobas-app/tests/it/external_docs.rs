@@ -534,6 +534,8 @@ async fn a_component_write_the_quota_stopped_waits_to_be_sent_again() {
         received.lock().unwrap()
     );
     drop(strict);
+}
+
 /// What the Docs view asks of a page's writes (`TfDocs`: each of the page's
 /// `writes` on the page), through the command's own function.
 async fn refused_on(
