@@ -6,7 +6,7 @@
 //! Every assertion is on a Docs read or a stored row.
 
 use knobas_app::commands::entity::{
-    docs_create_page_payload, docs_edit_section_payload, docs_page_inner,
+    docs_create_page_payload, docs_edit_section_payload, docs_page_inner, docs_search_inner,
 };
 use knobas_app::sources::Registry;
 use knobas_source::docs::{DocBlock, Inline};
@@ -455,6 +455,65 @@ async fn a_new_page_on_the_component_s_space_is_created_from_the_text() {
                 "body": "<p>Springs run fast.</p><h2>Neaps</h2><ul><li>slack at noon</li></ul>",
             }),
         )]
+    );
+}
+
+/// The editors the Docs search names for `query`, by hit title, over
+/// `adapter`'s pages (the test database may hold another test's), and how
+/// many pages the component drew to name them all, of how many hits.
+async fn searched_editors(
+    adapter: &WasmAdapter,
+    query: &str,
+) -> (Vec<(String, String)>, u64, usize) {
+    let registry = Registry::with_external(vec![adapter.clone()]);
+    let (pool, id) = synced(&registry).await;
+    let before = adapter.projections();
+    let found = docs_search_inner(&pool, &registry, query, None)
+        .await
+        .unwrap()
+        .expect("words are a query");
+    let mut named: Vec<(String, String)> = found
+        .hits
+        .iter()
+        .filter(|hit| hit.entity_id.starts_with(&format!("{id}:")))
+        .map(|hit| {
+            (
+                hit.title.clone(),
+                hit.editor_name.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    named.sort();
+    (named, adapter.projections() - before, found.hits.len())
+}
+
+/// **The Docs search names each hit's editor from the declared path**
+/// (#2654): the fixture's `page` kind declares `editor_name`, so a search
+/// over its pages names Hal Master on each and the component draws no page.
+/// An older build of the same fixture declares nothing, and its search
+/// draws each hit to name the same editor, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_docs_search_names_each_editor_from_the_declared_path_and_draws_no_page() {
+    let both = vec![
+        ("Berthing rules".to_owned(), "Hal Master".to_owned()),
+        ("Harbour handbook".to_owned(), "Hal Master".to_owned()),
+    ];
+    // Its own load, not `load_fixture`'s shared one: the count is every
+    // clone's, and a test beside this one drawing the shared fixture's pages
+    // would be counted here.
+    let declaring = WasmAdapter::load(&knobas_wasm_host::fixture_component()).unwrap();
+    let (named, drawn, _) = searched_editors(&declaring, "harbour").await;
+    assert_eq!(named, both);
+    assert_eq!(drawn, 0, "no page is drawn to name an editor");
+
+    let older = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7()).unwrap();
+    let (named, drawn, hits) = searched_editors(&older, "harbour").await;
+    assert_eq!(named, both);
+    assert!(hits >= 2, "{hits}");
+    assert_eq!(
+        drawn,
+        u64::try_from(hits).unwrap(),
+        "a component that declares no path draws each hit"
     );
 }
 

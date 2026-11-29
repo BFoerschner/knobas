@@ -74,6 +74,7 @@ impl Source for Vault {
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             by_hand_by_default: true,
+            search_aliases: Vec::new(),
             passwords: Some(Offers {
                 one_time_codes: true,
                 ..Offers::default()

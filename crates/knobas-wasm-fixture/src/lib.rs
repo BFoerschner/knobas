@@ -86,6 +86,9 @@
 //!   answers every one, for whether the host drives them together (#2650).
 //!   `mirror` and `username` are config keys it declares and never reads,
 //!   for a manifest's host template and the host's basic auth.
+//! * **The SDK's HTTP client by name** (#2688, #2689, [`client`]):
+//!   `"client_send"`, `"client_walk"`, `"client_at_once"` and
+//!   `"sync_at_once"`.
 //! * **`"sync_fetch": "<url>"`** makes `sync` `GET` that URL once before
 //!   it hands each item, as an adapter that reads a record per item does:
 //!   a sync whose time goes on requests and pacing, for the host's
@@ -167,6 +170,7 @@
 //!   without one it does not translate (`none`).
 
 mod builds;
+mod client;
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -259,6 +263,8 @@ pub struct Fixture {
     fetch_at_once: bool,
     /// The URL `sync` reads once before it hands each item (#2656).
     sync_fetch: Option<String>,
+    /// What the config asks of the SDK's HTTP client by name (#2688).
+    client: client::Asks,
     /// The instance record as the host handed it over, for the fetch answer.
     received: serde_json::Value,
     /// The MiB a download of every artifact streams.
@@ -539,6 +545,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "log_revealed",
             ]
             .contains(&k.as_str())
+            && !client::KEYS.contains(&k.as_str())
     }) {
         return Err(format!(
             "config has a key the fixture does not know: {key:?}"
@@ -695,7 +702,7 @@ impl Fixture {
     /// answer's body.
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn send_page(&self, op: &WriteOp) -> Result<WriteReceipt, SourceError> {
-        use wasip2::http::types::Method;
+        use knobas_adapter_sdk::http::Method;
         let (method, url, sent) = match op {
             WriteOp::UpdatePage {
                 entity,
@@ -733,18 +740,11 @@ impl Fixture {
                 )));
             }
         };
-        // Knobas' own quota stopped it before it left (#2657): a
-        // status-less `Protocol`, as a built-in's client reports the same
-        // stop, which the host's mark tells from a refusal.
-        let hop = fetch::send(&method, &url, sent.to_string().as_bytes()).map_err(|error| {
-            if error.contains("ConnectionLimitReached") {
-                SourceError::protocol(format!(
-                    "knobas' local rate limit had no room for {url}, so it was not sent"
-                ))
-            } else {
-                SourceError::Unreachable(error)
-            }
-        })?;
+        // The client reads a failure as a built-in's does (#2688): knobas'
+        // own quota stopping it before it left is a status-less `Protocol`
+        // (#2657), which the host's mark tells from a refusal; a write that
+        // left and got no answer is `Unconfirmed`.
+        let hop = fetch::send(method, &url, sent.to_string().as_bytes())?;
         if !(200..300).contains(&hop.status) {
             return Err(SourceError::protocol(format!(
                 "{url} answered {}: {}",
@@ -828,6 +828,7 @@ impl Adapter for Fixture {
                 .get("fetch_at_once")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            client: client::Asks::read(config),
             sync_fetch: config
                 .get("sync_fetch")
                 .and_then(serde_json::Value::as_str)
@@ -1088,6 +1089,10 @@ impl Adapter for Fixture {
             ),
             code_pages: None,
             by_hand_by_default: false,
+            // What `in:` takes for its sources (#2654), declared by every
+            // build: the host reads them from a 1.8.0 component and drops
+            // them from the older ones.
+            search_aliases: vec!["fx".into(), "harbour".into()],
             passwords: None,
             // Its tree shape (#2675) is the code-reads family's to declare.
             tree_shape: None,
@@ -1140,6 +1145,9 @@ impl Adapter for Fixture {
         )))]
         if let Some(url) = &self.sign_in {
             return family::credentials::signed_in(self, url);
+        }
+        if let Some(answer) = self.client.test_connection() {
+            return answer;
         }
         if let Some(url) = &self.fetch {
             let trace = if self.fetch_at_once {
@@ -1203,6 +1211,7 @@ impl Adapter for Fixture {
                     SourceError::protocol(format!("cursor {c:?} is not one the fixture wrote"))
                 })?,
         };
+        self.client.before_sync()?;
         let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
         let corpus = self.corpus();
         let total = corpus.len();

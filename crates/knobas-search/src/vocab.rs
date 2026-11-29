@@ -85,6 +85,12 @@ pub struct Vocabulary {
     /// [`Self::load`]: a searcher with a picker fills it from the names the
     /// picker holds, so it costs no read. Empty, no key is read.
     pub projects: crate::typed_key::Projects,
+    /// The search aliases external adapters declare (#2654,
+    /// `SourceDescriptor::search_aliases`), each as `(alias, adapter kind)`,
+    /// sorted. Empty from [`Self::load`]; [`Self::aliasing`] fills it from
+    /// the adapters' templates. [`Self::resolve_source`] reads it after
+    /// [`SOURCE_ALIASES`] and the adapter kinds, which shadow it.
+    pub aliases: Vec<(String, String)>,
 }
 
 /// Built-in source aliases (spec §4), mapping an alias to an **adapter kind**
@@ -213,6 +219,7 @@ impl Vocabulary {
             kinds,
             declarations: Declarations::empty(),
             projects: crate::typed_key::Projects::default(),
+            aliases: Vec::new(),
         })
     }
 
@@ -236,6 +243,20 @@ impl Vocabulary {
         self
     }
 
+    /// The same vocabulary, with the search aliases each adapter kind in
+    /// `declared` lists (#2654): `(adapter kind, its aliases)`, from its
+    /// template's `search_aliases`.
+    #[must_use]
+    pub fn aliasing(mut self, declared: impl IntoIterator<Item = (String, Vec<String>)>) -> Self {
+        self.aliases = declared
+            .into_iter()
+            .flat_map(|(kind, aliases)| aliases.into_iter().map(move |a| (a, kind.clone())))
+            .collect();
+        self.aliases.sort();
+        self.aliases.dedup();
+        self
+    }
+
     /// Which configured source instances a `source:token` or `in:token` names.
     ///
     /// Resolution order, most specific first:
@@ -245,7 +266,13 @@ impl Vocabulary {
     /// 2. a built-in **alias** ([`SOURCE_ALIASES`]) resolved to an adapter
     ///    kind, then every configured instance of it;
     /// 3. the **adapter kind** typed out in full, for an adapter with no alias;
-    /// 4. a **unique** case-insensitive prefix of a configured id or display
+    /// 4. an alias an external adapter **declares** ([`Self::aliases`],
+    ///    #2654), then every configured instance of every adapter that
+    ///    declares it. A built-in alias is never read here, even with no
+    ///    instance of its adapter configured: the built-in meaning shadows
+    ///    a declared one, and steps 1 and 3 already answered for an id or a
+    ///    kind;
+    /// 5. a **unique** case-insensitive prefix of a configured id or display
     ///    name, which is what makes the box answer while the name is still
     ///    being typed. Ambiguous prefixes resolve to nothing rather than to a
     ///    guess.
@@ -257,7 +284,7 @@ impl Vocabulary {
     /// carries them so that coverage can see the rows they left behind; this is
     /// the consumer for which they must not exist, because a query cannot be
     /// narrowed to a source the sources list no longer offers. `nameable()` is
-    /// spelled once and used by all four steps -- a step that forgot it would
+    /// spelled once and used by all five steps -- a step that forgot it would
     /// put a source the user turned off back in the chip row, and only for the
     /// spelling that step handles.
     #[must_use]
@@ -282,6 +309,23 @@ impl Vocabulary {
             .collect();
         if !by_kind.is_empty() {
             return by_kind;
+        }
+
+        if !SOURCE_ALIASES.iter().any(|(alias, _)| *alias == needle) {
+            let kinds: Vec<&str> = self
+                .aliases
+                .iter()
+                .filter(|(alias, _)| *alias == needle)
+                .map(|(_, kind)| kind.as_str())
+                .collect();
+            let by_declared: Vec<String> = self
+                .nameable()
+                .filter(|s| kinds.contains(&s.adapter_kind.as_str()))
+                .map(|s| s.id.clone())
+                .collect();
+            if !by_declared.is_empty() {
+                return by_declared;
+            }
         }
 
         let by_prefix: Vec<String> = self
@@ -337,6 +381,7 @@ impl Vocabulary {
             kinds: KindCatalog::from_kinds(["ticket", "pr", "build", "page", "commit"]),
             declarations: Declarations::empty(),
             projects: crate::typed_key::Projects::default(),
+            aliases: Vec::new(),
         }
     }
 }
@@ -702,6 +747,72 @@ mod tests {
         assert!(v.resolve_source("as").is_empty());
     }
 
+    /// The fixture with two external adapters' sources: a wiki whose
+    /// adapter lists `xw`, `wiki` (a built-in alias, Confluence's), `gitea`
+    /// (a built-in adapter kind) and `docs`; and a notebook whose adapter
+    /// lists `docs` too and `bk`, its one source turned off.
+    fn with_external() -> Vocabulary {
+        let mut v = Vocabulary::fixture();
+        let source = |id: &str, kind: &str, enabled: bool| SourceVocab {
+            id: id.to_owned(),
+            adapter_kind: kind.to_owned(),
+            display_name: id.to_owned(),
+            username: None,
+            enabled,
+        };
+        v.sources.push(source("harbour", "xwiki", true));
+        v.sources.push(source("ledger", "notebook", false));
+        v.sources.push(source("quay", "xwiki", true));
+        v.aliasing([
+            (
+                "xwiki".to_owned(),
+                vec!["xw".into(), "wiki".into(), "gitea".into(), "docs".into()],
+            ),
+            ("notebook".to_owned(), vec!["docs".into(), "bk".into()]),
+        ])
+    }
+
+    /// An external adapter's declared alias (#2654) names its kind, so it
+    /// resolves to every enabled source of it, as `in:ji` does the Jiras.
+    #[test]
+    fn a_declared_alias_resolves_to_every_enabled_source_of_its_adapter() {
+        let v = with_external();
+        assert_eq!(v.resolve_source("xw"), ["harbour", "quay"]);
+        assert_eq!(v.resolve_source("XW"), ["harbour", "quay"]);
+        // Its one source is off: nothing to narrow to, and no guess.
+        assert!(v.resolve_source("bk").is_empty());
+        // The kind typed out still resolves, as for any adapter.
+        assert_eq!(v.resolve_source("xwiki"), ["harbour", "quay"]);
+    }
+
+    /// The ruling of #2654: a built-in alias or a configured adapter kind
+    /// shadows a declared alias, so installing an adapter never changes what
+    /// a query already meant; an exact id beats both, as it beats a built-in
+    /// alias. Two adapters that list one alias share it.
+    #[test]
+    fn a_built_in_alias_or_kind_shadows_a_declared_one_and_two_adapters_share_one() {
+        let v = with_external();
+        // `wiki` is Confluence's, and no Confluence is configured: it still
+        // means Confluence, and resolves to nothing.
+        assert!(v.resolve_source("wiki").is_empty());
+        // `gitea` is a configured source's id and a built-in kind.
+        assert_eq!(v.resolve_source("gitea"), ["gitea"]);
+        // Both adapters list `docs`; the notebook's source is off.
+        assert_eq!(v.resolve_source("docs"), ["harbour", "quay"]);
+        // An exact id beats a declared alias that would widen it.
+        let mut named = with_external();
+        named.sources.push(SourceVocab {
+            id: "xw".to_owned(),
+            adapter_kind: "gitea".to_owned(),
+            display_name: "xw".to_owned(),
+            username: None,
+            enabled: true,
+        });
+        assert_eq!(named.resolve_source("xw"), ["xw"]);
+        // Without the declarations the alias names nothing.
+        assert!(Vocabulary::fixture().resolve_source("xw").is_empty());
+    }
+
     #[test]
     fn declared_metadata_wins_and_everything_else_is_derived() {
         let catalog = KindCatalog::from_descriptors([descriptor(&[KindInfo {
@@ -944,6 +1055,7 @@ mod tests {
             undeclared_reasons: Default::default(),
             code_pages: None,
             by_hand_by_default: false,
+            search_aliases: Vec::new(),
             passwords: None,
             write_ops: Vec::new(),
             entity_kinds: kinds.to_vec(),

@@ -409,6 +409,13 @@ Since 1.7.0 the host reads two optional keys of the descriptor that it dropped b
 
 Their shapes and rules are under [`web_sign_in`](descriptor.md#web_sign_in) and [`web_links`](descriptor.md#web_links) in descriptor.md. The host checks the template's keys at load and refuses one that breaks a rule with `the component's descriptor is refused: web_sign_in: <why>` or `... web_links: <why>`. From a component built against 1.6.0 or earlier the host drops both keys from every descriptor it reads, whatever the JSON says, before any check: such a source's site offers *Fill sign-in* alone and opens at its base URL.
 
+Since 1.8.0 the host reads two more constants of the descriptor, so knobas never starts the component to ask for them:
+
+- the `page` kind's `editor_name` under `payload_paths`, where a page's record names its last editor, which the Docs search reads instead of drawing the page ([descriptor.md](descriptor.md#the-pages-editor-name));
+- `search_aliases`, the short names `in:` takes for the adapter's sources ([descriptor.md](descriptor.md#search_aliases)).
+
+Install refuses a malformed one; the host does not check them at load. From a component built against 1.7.0 or earlier it drops both from every descriptor it reads: its Docs search draws each hit to name the editor, and `in:` takes no alias of it.
+
 At load the host also holds the `edit_ticket` write to the `tickets` export: a template that declares the write from a component without the export is refused with `the component cannot be linked: it declares the "edit_ticket" write and exports no knobas:adapter/tickets, which a ticket's fields are read through`. See [`tickets`](#interface-tickets-exported-optional-since-160).
 
 ### `test-connection: func() -> result<connection-info, source-error>`
@@ -892,7 +899,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing`; `mirrors.mirror-view` and `mirrors.mirror-listing`, with the descriptor's `mirror_listings`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key`; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons` | #2648, #2652, #2662, #2663, #2664, #2665, #2666, #2672, #2674, #2677, #2668, #2669, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing`; `mirrors.mirror-view` and `mirrors.mirror-listing`, with the descriptor's `mirror_listings`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key`; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons`; the descriptor's `editor_name` on the `page` kind and `search_aliases` | #2648, #2652, #2654, #2662, #2663, #2664, #2665, #2666, #2672, #2674, #2677, #2668, #2669, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 

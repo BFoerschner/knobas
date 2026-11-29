@@ -158,6 +158,10 @@ pub struct Searcher {
     /// [`Self::declaring`] stores), so a bare searcher answers it from
     /// whatever was stored last.
     payload_paths: Vec<(String, Vec<knobas_core::payload::KindPaths>)>,
+    /// Each adapter kind's declared search aliases (#2654), read from the
+    /// same templates as [`Self::payload_paths`]: what every query's
+    /// vocabulary resolves `in:` with after the built-in table.
+    aliases: Vec<(String, Vec<String>)>,
     /// Whether notes are searched. False while *Show notes and quick capture*
     /// is off (#940, R-13a.6): the notes corpus leaves every statement, so
     /// `note:` finds nothing, and `kind:` stops offering `note`. The notes
@@ -202,6 +206,7 @@ impl Searcher {
             pool,
             kinds: KindCatalog::default(),
             payload_paths: Vec::new(),
+            aliases: Vec::new(),
             notes_shown: true,
             bounds: (sql::RANKED_WHOLE, sql::WALK),
             windows: cfg!(windows),
@@ -334,6 +339,7 @@ impl Searcher {
             pool,
             kinds,
             payload_paths: Vec::new(),
+            aliases: Vec::new(),
             notes_shown: true,
             bounds: (sql::RANKED_WHOLE, sql::WALK),
             windows: cfg!(windows),
@@ -346,12 +352,24 @@ impl Searcher {
     /// The same searcher, reading what these adapters declare about their
     /// payloads -- their **templates**, since where a source keeps its parent
     /// is a property of the adapter kind and not of the instance (#277's
-    /// reading, which `knobas_app::sources::paths` makes too).
+    /// reading, which `knobas_app::sources::paths` makes too). Their search
+    /// aliases too (#2654).
     #[must_use]
     pub fn with_payload_paths(
         mut self,
         templates: impl IntoIterator<Item = knobas_source::SourceDescriptor>,
     ) -> Self {
+        let templates: Vec<knobas_source::SourceDescriptor> = templates.into_iter().collect();
+        self.aliases = templates
+            .iter()
+            .filter(|template| !template.search_aliases.is_empty())
+            .map(|template| {
+                (
+                    template.adapter_kind.clone(),
+                    template.search_aliases.clone(),
+                )
+            })
+            .collect();
         self.payload_paths = templates
             .into_iter()
             .map(|template| (template.adapter_kind, template.payload_paths))
@@ -474,7 +492,8 @@ impl Searcher {
             .collect();
         let mut vocab = Vocabulary::load(&self.pool, self.kinds.clone())
             .await?
-            .declaring(&templates);
+            .declaring(&templates)
+            .aliasing(self.aliases.iter().cloned());
         if let Some(picker) = &self.picker {
             // Read on their own where the names are not yet (ux26): the
             // first key typed after a start reads as the key. A failed read

@@ -114,6 +114,7 @@ mod convert;
 )))]
 mod family;
 mod glue;
+pub mod http;
 
 #[cfg(not(any(
     feature = "v1_0",

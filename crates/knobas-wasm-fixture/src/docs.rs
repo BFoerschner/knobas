@@ -32,8 +32,10 @@
 //! `"docs_breach"`, which the sync writes into each page's payload as
 //! `"breach"`: `draws_any_kind` draws a page's payload as whatever kind it
 //! is asked for, `numbers_from_zero` numbers the sections from 0,
-//! `edits_refused_sections` edits a section the projection refuses, and
-//! `edits_another_version` edits against the version after the payload's.
+//! `edits_refused_sections` edits a section the projection refuses,
+//! `edits_another_version` edits against the version after the payload's,
+//! and `names_another_editor` draws an editor other than the one its
+//! declared `editor_name` path reads (#2654).
 //!
 //! **The misbehaving projections**, by payload key, for the host's limits:
 //! `"fetch": "<url>"` sends a request first and traps when it is refused,
@@ -110,10 +112,13 @@ pub fn kind() -> KindInfo {
     }
 }
 
-/// Where a page keeps its space and its parent, as the wiki role needs.
+/// Where a page keeps its space and its parent, as the wiki role needs,
+/// and its editor's name (#2654): declared by every build, read by the host
+/// from a 1.8.0 one, so the Docs search names it without drawing the page.
 pub fn payload_paths() -> KindPaths {
     KindPaths {
         kind: PAGE_KIND.into(),
+        editor_name: vec![PayloadPath::of(["editor"])],
         project_key: vec![PayloadPath::of(["space", "key"])],
         project_name: vec![PayloadPath::of(["space", "name"])],
         parent: vec![ParentPath {
@@ -201,7 +206,11 @@ pub fn project(kind: &str, payload: &Value) -> Option<DocContent> {
         .collect();
     Some(DocContent {
         version: payload["version"].as_u64(),
-        editor_name: payload["editor"].as_str().map(str::to_owned),
+        editor_name: if breaks(payload, "names_another_editor") {
+            Some("Someone Else".into())
+        } else {
+            payload["editor"].as_str().map(str::to_owned)
+        },
         labels: payload["labels"]
             .as_array()
             .into_iter()

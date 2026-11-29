@@ -367,7 +367,9 @@ impl Registry {
     /// built source and no secret. A loaded external adapter that exports
     /// the docs projection (1.5.0, #2442) draws through its component,
     /// which needs neither either: each call instantiates it afresh, so the
-    /// adapter loaded now draws every mirrored page, with no re-sync.
+    /// adapter loaded now draws every mirrored page, with no re-sync. Its
+    /// editors are read off the path its `page` kind declares
+    /// (`editor_name`, 1.8.0, #2654), where it declares one.
     #[must_use]
     pub fn doc_projection(&self, kind: &str) -> Option<knobas_sync::scheduler::Projection> {
         if let Some(row) = ADAPTERS.iter().find(|a| a.kind == kind) {
@@ -378,9 +380,28 @@ impl Registry {
             });
         }
         let adapter = self.docs_component(kind)?;
-        Some(knobas_sync::scheduler::Projection::new(
-            move |kind, payload| adapter.project(kind, payload),
-        ))
+        let editor = adapter
+            .template()
+            .payload_paths
+            .into_iter()
+            .find(|paths| paths.kind == knobas_source::docs::PAGE_KIND)
+            .map(|paths| paths.editor_name)
+            .filter(|paths| !paths.is_empty());
+        let projection = knobas_sync::scheduler::Projection::new(move |kind, payload| {
+            adapter.project(kind, payload)
+        });
+        // The editor read off the path the `page` kind declares (#2654), so
+        // the Docs search draws no page to name one; the docs contract holds
+        // the path to the projection.
+        Some(match editor {
+            Some(paths) => projection.naming_editors_by(move |kind, payload| {
+                if kind != knobas_source::docs::PAGE_KIND {
+                    return None;
+                }
+                knobas_core::payload::resolve_string(payload, &paths)
+            }),
+            None => projection,
+        })
     }
 
     /// The loaded external adapter of `kind` that exports 1.5.0's `docs`

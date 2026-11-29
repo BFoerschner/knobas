@@ -4201,9 +4201,11 @@ name = "knobas-adapter-sdk"
 version = "1.8.0"
 dependencies = [
  "chrono",
+ "knobas-http",
  "knobas-source",
  "serde",
  "serde_json",
+ "wasip2",
  "wit-bindgen 0.62.0",
 ]
 

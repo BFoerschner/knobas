@@ -459,6 +459,18 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<PayloadPath>>", optional)]
     pub reporter_name: Vec<PayloadPath>,
+    /// The display name of who made a page's revision (#2654), declared on
+    /// the Docs frame's `page` kind and nowhere else: what the Docs search
+    /// names a hit's last editor by, read off the mirror without the page
+    /// being drawn. It must answer what the adapter's docs projection
+    /// answers as `editor_name`. Read as [`resolve_string`] reads, so a
+    /// blank name is a miss. Empty: the search draws the page to learn it.
+    ///
+    /// Off the wire when empty, for [`assignee_name`](Self::assignee_name)'s
+    /// reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PayloadPath>>", optional)]
+    pub editor_name: Vec<PayloadPath>,
     /// When a ticket was filed (#2403), an ISO 8601 instant as
     /// [`started`](Self::started) is written: Jira's `fields.created`,
     /// Gitea's `created_at`. Empty for every kind with no such date.
@@ -958,6 +970,9 @@ pub mod field {
     pub const SUB_QUERY: &str = "sub_query";
     pub const SPRINT: &str = "sprint";
     pub const ATTACHMENTS: &str = "attachments";
+    /// Off the wire when empty, as `assignee_name` is, so it is not in
+    /// [`ALL`], which holds a default declaration's keys.
+    pub const EDITOR_NAME: &str = "editor_name";
 
     /// Every field that says where to look, in declaration order: plain
     /// paths, `reviewers`' list paths, `parent`'s parent declarations and
