@@ -1050,14 +1050,24 @@ fn past_threshold(tombstones: u64, live: u64) -> bool {
 /// the run rolled back. Warned about, never raised: the run's own failure
 /// is what the caller reports, and a hold that was not kept only loses the
 /// accept button, never a tombstone.
+///
+/// An accept already stored is kept. This run read none (a run that reads
+/// one is never held), so the reader pressed *Accept removal* while it was
+/// in flight, and the trigger that press made joined this run rather than
+/// starting another: overwriting it would answer the press with the same
+/// hold again.
 async fn keep_hold(pool: &PgPool, source_id: &str, hold: &TombstoneHold) {
     let value = serde_json::to_value(hold).expect("a TombstoneHold serializes");
-    if let Err(error) =
-        sqlx::query("update knobas.source_config set tombstone_hold = $2 where id = $1")
-            .bind(source_id)
-            .bind(value)
-            .execute(pool)
-            .await
+    if let Err(error) = sqlx::query(
+        "update knobas.source_config
+            set tombstone_hold = $2::jsonb || jsonb_build_object(
+                    'accepted', coalesce((tombstone_hold->>'accepted')::boolean, false))
+          where id = $1",
+    )
+    .bind(source_id)
+    .bind(value)
+    .execute(pool)
+    .await
     {
         tracing::warn!(source_id, %error, "the held run's hold could not be kept");
     }

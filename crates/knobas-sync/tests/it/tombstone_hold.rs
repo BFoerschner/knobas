@@ -35,6 +35,9 @@ struct Next {
     gone: Vec<String>,
     /// Whether it says it walked `page` whole.
     whole: bool,
+    /// Presses *Accept removal* on this pool while the run is in flight,
+    /// after the run read whether a hold was accepted.
+    accept_mid_run: Option<PgPool>,
 }
 
 /// A wiki of one exhaustive kind, `page`, handing what [`Next`] says.
@@ -118,6 +121,11 @@ impl Source for Wiki {
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
         let next = self.next.lock().unwrap().clone();
+        if let Some(pool) = &next.accept_mid_run {
+            config::accept_tombstones(pool, &self.id)
+                .await
+                .expect("the accept is a statement of its own");
+        }
         for key in &next.live {
             sink.item(page(&self.id, key, false)).await?;
         }
@@ -348,7 +356,7 @@ async fn an_adapter_s_tombstones_past_the_threshold_are_rolled_back() {
     wiki.hands(Next {
         live: Vec::new(),
         gone: keys("P", 20)[3..].to_vec(),
-        whole: false,
+        ..Next::default()
     });
     let hold = held(wiki.engine_run().await);
     assert_eq!((hold.tombstones, hold.live), (17, 20));
@@ -400,7 +408,7 @@ async fn a_first_sync_and_an_empty_kind_are_never_held() {
     wiki.hands(Next {
         live: keys("P", 3),
         gone: keys("G", 15),
-        whole: false,
+        ..Next::default()
     });
     let report = wiki.engine_run().await.expect("a first sync commits");
     assert_eq!(report.deleted, 15);
@@ -443,6 +451,62 @@ async fn accepting_once_lets_the_next_run_commit_and_the_one_after_is_guarded_ag
     let hold = held(wiki.engine_run().await);
     assert_eq!((hold.tombstones, hold.live), (22, 25));
     assert!(!hold.accepted);
+}
+
+/// A tombstone handed again for a page already dead keeps its first stamp,
+/// so it retires nothing: ten pages removed in a committed run and handed
+/// as deleted again by the next do not hold it, though ten is past half of
+/// the ten still live.
+#[tokio::test]
+async fn a_tombstone_handed_again_for_a_dead_page_is_not_counted() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    assert_eq!(wiki.engine_run().await.expect("half commits").deleted, 10);
+    let report = wiki
+        .engine_run()
+        .await
+        .expect("the same ten tombstones again retire nothing");
+    assert_eq!(report.deleted, 10);
+    assert_eq!(wiki.live().await, 10);
+}
+
+/// The reader presses *Accept removal* while a run is in flight: the press
+/// joins that run (the scheduler dedupes a trigger against the run in
+/// flight), which read no accept and is held again. The accept outlives it,
+/// so the next run goes through instead of answering the press with the
+/// same hold.
+#[tokio::test]
+async fn an_accept_pressed_while_a_held_run_is_in_flight_outlives_it() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        accept_mid_run: Some(wiki.pool.clone()),
+        ..Next::default()
+    });
+    assert!(!held(wiki.engine_run().await).accepted);
+    assert!(
+        wiki.health().await.hold.is_some_and(|h| h.accepted),
+        "the held run overwrote the accept pressed while it ran"
+    );
+
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        ..Next::default()
+    });
+    let report = wiki.engine_run().await.expect("the accepted run commits");
+    assert_eq!(report.swept, 15);
 }
 
 /// Nothing held, nothing to accept.
