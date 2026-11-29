@@ -68,6 +68,7 @@ async fn install(
         &endpoints,
         &input,
         Some(&shown.confirm_sha256),
+        &[],
     )
     .await
 }
