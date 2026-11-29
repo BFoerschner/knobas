@@ -372,18 +372,91 @@ const PAGE_TEXT_KEY: &str = detection!(concat!(
     live!("i")
 ));
 
+/// The links each configured source's adapter declares its kinds record
+/// (#2685), from the database's stored declarations
+/// (`sync.parent_declaration`, ADR-0019; a kind listed twice gives its first
+/// entry, as [`crate::stored_declaration!`] does): one row per source, kind
+/// and `links` candidate with a non-empty `at`, as `(source_id, kind, ord,
+/// at, earlier, outward, inward, relation, label)`. `at` is the candidate's
+/// path as a `text[]`; `earlier` the `at` of every candidate before it, as
+/// jsonb, so that a record answers to its first candidate leading to an
+/// array; the other four are the candidate's own path lists, jsonb.
+///
+/// Resolved once a statement and materialized, a few rows a source, so no
+/// item's row walks the declaration (the speed lesson of #2682's reads).
+macro_rules! link_paths {
+    () => {
+        concat!(
+            "link_paths as materialized (
+               select d.source_id, d.kind, t.ord, ",
+            crate::declared_segments!("t.p->'at'"),
+            " as at,
+                      coalesce((select jsonb_agg(e.p->'at' order by e.ord)
+                                  from jsonb_array_elements(d.links) with ordinality as e(p, ord)
+                                 where e.ord < t.ord), '[]'::jsonb) as earlier,
+                      t.p->'outward' as outward, t.p->'inward' as inward,
+                      t.p->'relation' as relation, t.p->'label' as label
+                 from (select distinct on (sc.id, kp.p->>'kind') sc.id as source_id,
+                              kp.p->>'kind' as kind,
+                              case when jsonb_typeof(kp.p->'links') = 'array'
+                                   then kp.p->'links' else '[]'::jsonb end as links
+                         from knobas.source_config sc
+                         join sync.parent_declaration pd on pd.adapter_kind = sc.kind
+                        cross join lateral jsonb_array_elements(
+                          case when jsonb_typeof(pd.payload_paths) = 'array'
+                               then pd.payload_paths else '[]'::jsonb end) with ordinality as kp(p, ord)
+                        where kp.p->>'kind' is not null
+                        order by sc.id, kp.p->>'kind', kp.ord) d
+                cross join lateral jsonb_array_elements(d.links) with ordinality as t(p, ord)
+                where cardinality(",
+            crate::declared_segments!("t.p->'at'"),
+            ") > 0)"
+        )
+    };
+}
+
+/// The first of the candidate paths `$paths` (a jsonb array of paths, a
+/// [`link_paths!`] column) that leads to a non-blank string inside the link
+/// entry `l.e`, trimmed, or `null`: [`knobas_spi_types::payload::resolve_string`]'s
+/// rule, read inside one entry.
+macro_rules! link_text {
+    ($paths:literal) => {
+        concat!(
+            "(select nullif(btrim(l.e #>> x.segs), '')
+                from (select ",
+            crate::declared_segments!("x.p"),
+            " as segs, x.ord
+                        from jsonb_array_elements(case when jsonb_typeof(",
+            $paths,
+            ") = 'array' then ",
+            $paths,
+            " else '[]'::jsonb end) with ordinality as x(p, ord)) x
+               where jsonb_typeof(l.e #> x.segs) = 'string'
+                 and nullif(btrim(l.e #>> x.segs), '') is not null
+               order by x.ord limit 1)"
+        )
+    };
+}
+
 /// A relation the source system already states.
 ///
-/// Jira reports these on the issue as `fields.issuelinks`, each naming a type
-/// and exactly one of `outwardIssue` / `inwardIssue`. The **outward phrase is
-/// always the relation** and the direction is what changes: `A` with an
-/// `outwardIssue` `B` under "blocks" is `A -> B`, and `A` with an `inwardIssue`
-/// `B` under the same type is `B -> A`. Storing the inward phrase instead would
-/// give one relationship two spellings and two panel groups.
+/// Where a kind keeps the links its source records is the adapter's to say
+/// (#2685, [`LinkPath`](knobas_spi_types::payload::LinkPath)): the array,
+/// and inside each entry the other end's key (`outward` when the record is
+/// the link's subject, `inward` when it is its object), the relation as read
+/// from the subject, and the type's name. Jira declares
+/// `fields.issuelinks`, each naming a type and exactly one of `outwardIssue`
+/// / `inwardIssue`. The **outward phrase is always the relation** and the
+/// direction is what changes: `A` with an `outwardIssue` `B` under "blocks"
+/// is `A -> B`, and `A` with an `inwardIssue` `B` under the same type is
+/// `B -> A`. Storing the inward phrase instead would give one relationship
+/// two spellings and two panel groups.
 ///
-/// A source-shaped read outside an adapter (ADR-0007): the `jsonb_typeof`
-/// guard below is the miss -- an absent or differently-shaped `issuelinks`
-/// contributes nothing rather than guessing.
+/// The declarations are the stored ones ([`link_paths!`]), so a source with
+/// none stored, or a kind that declares no links, proposes nothing. The
+/// guards are the miss (ADR-0007): a list that is not an array, an entry
+/// whose other end or relation does not read, contributes nothing rather
+/// than guessing.
 ///
 /// The other end is addressed in the **same source** (`source_id || ':' ||
 /// key`): two Jiras are two namespaces, and matching by bare key across them
@@ -392,24 +465,44 @@ const PAGE_TEXT_KEY: &str = detection!(concat!(
 /// It is still only a proposal. A relation Jira states is evidence, but M2's
 /// rule is that nothing enters the graph unconfirmed.
 const SOURCE_RECORDED_RELATION: &str = detection!(concat!(
-    "select case when side.outward then i.entity_id else other.id end,
+    "with ",
+    link_paths!(),
+    "
+     select case when side.outward then i.entity_id else other.id end,
             case when side.outward then other.id else i.entity_id end,
             lower(side.relation),
             format('%s already records this link (%s)', i.source_id, side.label)
        from sync.item i
-       cross join lateral jsonb_array_elements(i.payload->'fields'->'issuelinks') as l
+       join link_paths c on c.source_id = i.source_id and c.kind = i.kind
+       cross join lateral jsonb_array_elements(
+              case when jsonb_typeof(i.payload #> c.at) = 'array'
+                   then i.payload #> c.at else '[]'::jsonb end) as l(e)
        cross join lateral (
-              select coalesce(l->'outwardIssue'->>'key', l->'inwardIssue'->>'key') as other_key,
-                     (l->'outwardIssue') is not null                               as outward,
-                     nullif(trim(coalesce(l->'type'->>'outward', l->'type'->>'name', '')), '')
-                                                                                   as relation,
-                     coalesce(l->'type'->>'name', 'link')                          as label) side
+              select ",
+    link_text!("c.outward"),
+    " as outward_key, ",
+    link_text!("c.inward"),
+    " as inward_key, ",
+    link_text!("c.relation"),
+    " as relation, ",
+    link_text!("c.label"),
+    " as label) read
+       cross join lateral (
+              select coalesce(read.outward_key, read.inward_key) as other_key,
+                     read.outward_key is not null                 as outward,
+                     read.relation                                as relation,
+                     coalesce(read.label, 'link')                 as label) side
        cross join lateral (
               select o.id
                 from knobas.entity o
                where o.id = i.source_id || ':' || side.other_key
                  and o.deleted_at is null) other
-      where jsonb_typeof(i.payload->'fields'->'issuelinks') = 'array'
+      where jsonb_typeof(l.e) = 'object'
+        and not exists (
+              select 1 from jsonb_array_elements(c.earlier) as x(p)
+               where jsonb_typeof(i.payload #> ",
+    crate::declared_segments!("x.p"),
+    ") = 'array')
         and side.other_key is not null
         and side.relation is not null
         and ",

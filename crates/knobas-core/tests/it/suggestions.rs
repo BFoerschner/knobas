@@ -61,6 +61,52 @@ async fn with_payload(
     from(pool, SOURCE, kind, key, title, "", payload).await
 }
 
+/// The source `source`, configured with the adapter `adapter`, whose stored
+/// declaration (`sync.parent_declaration`, as bring-up writes it) says its
+/// tickets record links at `links`, a [`LinkPath`] list (#2685).
+///
+/// [`LinkPath`]: knobas_spi_types::payload::LinkPath
+async fn declare_links(pool: &PgPool, source: &str, adapter: &str, links: serde_json::Value) {
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ($1, $2, $1, 'http://127.0.0.1:1', 'pat')
+         on conflict (id) do nothing",
+    )
+    .bind(source)
+    .bind(adapter)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ($1, $2)
+         on conflict (adapter_kind) do update set payload_paths = excluded.payload_paths",
+    )
+    .bind(adapter)
+    .bind(serde_json::json!([{ "kind": "ticket", "links": links }]))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Where Jira's tickets record their links, as `knobas_source_jira`'s
+/// descriptor declares it: `fields.issuelinks`, the other end's key in
+/// `outwardIssue` or `inwardIssue`, the relation its type's outward phrase,
+/// else its name.
+fn jira_links() -> serde_json::Value {
+    serde_json::json!([{
+        "at": ["fields", "issuelinks"],
+        "outward": [["outwardIssue", "key"]],
+        "inward": [["inwardIssue", "key"]],
+        "relation": [["type", "outward"], ["type", "name"]],
+        "label": [["type", "name"]]
+    }])
+}
+
+/// The Jira source [`SOURCE`], declaring [`jira_links`].
+async fn declare_jira(pool: &PgPool) {
+    declare_links(pool, SOURCE, "jira", jira_links()).await;
+}
+
 /// An entity that exists but has never been mirrored -- knobas' own kinds, and
 /// anything a link may point at that detection cannot see.
 async fn entity_only(pool: &PgPool, namespace: &str, kind: &str, key: &str) -> String {
@@ -529,6 +575,16 @@ async fn no_key_rule_proposes_from_a_dead_item_or_to_a_withdrawn_ticket() {
         expected.insert((live, ticket.clone()));
     }
 
+    // Jira's declaration, and the same on the turned-off source's adapter,
+    // so that only its being off keeps PAY-6 out.
+    declare_jira(&pool).await;
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths)
+         select 'gitea', payload_paths from sync.parent_declaration where adapter_kind = 'jira'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let links_to = |key: &str| {
         serde_json::json!({"fields": {"issuelinks": [
             {"type": {"name": "Blocks", "outward": "blocks"}, "outwardIssue": {"key": key}}
@@ -582,6 +638,7 @@ async fn no_key_rule_proposes_from_a_dead_item_or_to_a_withdrawn_ticket() {
 #[tokio::test]
 async fn a_relation_the_source_records_becomes_a_proposal_with_the_sources_own_wording() {
     let pool = scratch().await;
+    declare_jira(&pool).await;
     let blocker = with_payload(
         &pool,
         "ticket",
@@ -630,6 +687,7 @@ async fn a_relation_the_source_records_becomes_a_proposal_with_the_sources_own_w
 #[tokio::test]
 async fn an_inward_source_relation_is_stored_as_the_outward_phrase() {
     let pool = scratch().await;
+    declare_jira(&pool).await;
     let blocked = with_payload(
         &pool,
         "ticket",
@@ -663,6 +721,8 @@ async fn an_inward_source_relation_is_stored_as_the_outward_phrase() {
 #[tokio::test]
 async fn a_source_relation_never_reaches_into_another_source() {
     let pool = scratch().await;
+    declare_jira(&pool).await;
+    declare_links(&pool, "jira-eu", "jira", jira_links()).await;
     let issuer = with_payload(
         &pool,
         "ticket",
@@ -693,6 +753,114 @@ async fn a_source_relation_never_reaches_into_another_source() {
         between(&tray(&pool).await, &issuer, &impostor).is_none(),
         "PAY-252 in another Jira is not the PAY-252 this issue links to"
     );
+}
+
+/// Where a source records its links is its adapter's to declare (#2685): a
+/// payload that shares no key name with Jira's proposes the same links
+/// through its own declaration, both ways, and Jira's declaration reads
+/// nothing of it.
+#[tokio::test]
+async fn links_a_source_records_at_its_own_declared_paths_become_proposals() {
+    let pool = scratch().await;
+    declare_links(
+        &pool,
+        "harbour",
+        "harbour",
+        serde_json::json!([{
+            "at": ["ties"],
+            "outward": [["to", "ref"]],
+            "inward": [["from", "ref"]],
+            "relation": [["sort", "says"]],
+            "label": [["sort", "named"]]
+        }]),
+    )
+    .await;
+    let moors = from(
+        &pool,
+        "harbour",
+        "ticket",
+        "BERTH-1",
+        "Moor the barge",
+        "",
+        serde_json::json!({"ref": "BERTH-1", "ties": [
+            {"sort": {"named": "Moorings", "says": "Moors"}, "to": {"ref": "BERTH-2"}},
+            {"sort": {"named": "Tows", "says": "tows"}, "from": {"ref": "BERTH-3"}},
+            {"sort": {"named": "Nameless"}, "to": {"ref": "BERTH-3"}},
+            {"sort": {"named": "Nowhere", "says": "drifts to"}}
+        ]}),
+    )
+    .await;
+    let moored = from(&pool, "harbour", "ticket", "BERTH-2", "Barge", "", serde_json::json!({})).await;
+    let tug = from(&pool, "harbour", "ticket", "BERTH-3", "Tug", "", serde_json::json!({})).await;
+    // Jira's shape under the harbour source: its declaration names no
+    // `fields.issuelinks`, so this proposes nothing.
+    let jira_shaped = from(
+        &pool,
+        "harbour",
+        "ticket",
+        "BERTH-4",
+        "Jira-shaped",
+        "",
+        serde_json::json!({"fields": {"issuelinks": [
+            {"type": {"name": "Blocks", "outward": "blocks"}, "outwardIssue": {"key": "BERTH-2"}}
+        ]}}),
+    )
+    .await;
+
+    run_rule(&pool, "source_recorded_relation").await;
+
+    let stored: std::collections::BTreeSet<(String, String, String, String)> = sqlx::query_as(
+        "select from_id, to_id, relation, reason from knobas.proposed_link",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(
+        stored,
+        [
+            (
+                moors.clone(),
+                moored.clone(),
+                "moors".to_owned(),
+                "harbour already records this link (Moorings)".to_owned()
+            ),
+            (
+                tug.clone(),
+                moors.clone(),
+                "tows".to_owned(),
+                "harbour already records this link (Tows)".to_owned()
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        "the outward end points from BERTH-1, the inward one to it; an entry with no \
+         relation or no other end is left out, and {jira_shaped} reads as no links"
+    );
+}
+
+/// A kind that declares no links proposes none, whatever its payload holds:
+/// the fixed `fields.issuelinks` is read nowhere outside an adapter (#2685).
+#[tokio::test]
+async fn a_source_that_declares_no_links_proposes_none() {
+    let pool = scratch().await;
+    declare_links(&pool, SOURCE, "jira", serde_json::json!([])).await;
+    with_payload(
+        &pool,
+        "ticket",
+        "PAY-261",
+        "Blocker",
+        serde_json::json!({"fields": {"issuelinks": [
+            {"type": {"name": "Blocks", "outward": "blocks"}, "outwardIssue": {"key": "PAY-262"}}
+        ]}}),
+    )
+    .await;
+    item(&pool, "ticket", "PAY-262", "Blocked", "").await;
+
+    run_rule(&pool, "source_recorded_relation").await;
+
+    assert!(tray(&pool).await.is_empty());
 }
 
 #[tokio::test]
