@@ -151,12 +151,15 @@ jobs:
 
       # A released `knobas:adapter@X` world is frozen: components built for
       # it must keep loading. The world in development lives in
-      # `crates/knobas-wasm-host/wit/adapter.wit`; when the next minor starts,
-      # the released one is copied to `crates/knobas-adapter-sdk/wit-X/`
-      # (1.5.0 moved there for 1.6.0). So worlds are matched by the version
-      # their `package` line declares, not by path: each version declared in
-      # the release tag must still be declared at HEAD, byte for byte. The
-      # unreleased 1.6.0 in `wit/` stays free to change until a tag has it.
+      # `crates/knobas-wasm-host/wit/`; when the next minor starts, the
+      # released one is copied to `crates/knobas-adapter-sdk/wit-X/` (1.7.0
+      # moved there for 1.8.0). So worlds are matched by the version their
+      # `adapter.wit`'s `package` line declares, not by path: each version
+      # declared in the release tag must still be declared at HEAD, and its
+      # folder must hold the same files byte for byte (the same git tree),
+      # since from 1.8.0 a world is `adapter.wit` and one file per family
+      # (#2648). The unreleased world in `wit/` stays free to change until a
+      # tag has it.
       - name: Released WIT worlds are unchanged
         if: ${{ !cancelled() && steps.base.outcome == 'success' }}
         env:
@@ -176,13 +179,14 @@ jobs:
             esac
           done
           for f in $(worlds "$BASE"); do
-            v=$(version "$BASE" "$f"); blob=$(git rev-parse "$BASE:$f")
+            v=$(version "$BASE" "$f"); dir=${f%/adapter.wit}; tree=$(git rev-parse "$BASE:$dir")
             found=
             for g in $(worlds HEAD); do
               [ "$(version HEAD "$g")" = "$v" ] || continue
               found=1
-              if [ "$(git rev-parse "HEAD:$g")" != "$blob" ]; then
-                echo "::error file=$g::knobas:adapter@$v was released in $BASE ($f) and is frozen; $g differs. Restore it: git show $BASE:$f > $g"
+              if [ "$(git rev-parse "HEAD:${g%/adapter.wit}")" != "$tree" ]; then
+                git --no-pager diff --stat "$BASE:$dir" "HEAD:${g%/adapter.wit}"
+                echo "::error file=$g::knobas:adapter@$v was released in $BASE ($dir) and is frozen; ${g%/adapter.wit} differs (above). Restore each file: git show $BASE:$dir/<file> > ${g%/adapter.wit}/<file>, and remove any the release does not have"
                 status=1
               fi
             done
