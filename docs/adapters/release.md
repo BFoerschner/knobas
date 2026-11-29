@@ -25,7 +25,7 @@ Source: `crates/knobas-wasm-host/src/manifest.rs`, `crates/knobas-app/src/source
 | `artifact.file` | a bare file name beside the manifest: no directory, no `:` |
 | `artifact.sha256` | the file's SHA-256, 64 lower-case hex digits |
 | `hosts` | the allowlist, `{base_url}`, `{<config key>}` or a fixed host ([http.md](http.md#which-hosts-a-request-may-reach)); empty reaches nothing |
-| `limits` | optional: `deadline_secs` up to 3600 (default 600), `memory_mib` up to 1024 (default 256); zero, or more than the maximum, is refused |
+| `limits` | optional: `deadline_secs` up to 3600 (default 600), `memory_mib` up to 1024 (default 256); zero, or more than the maximum, is refused. The deadline is running time: the time the component itself runs in one call, not its waits on requests, on the rate limit or on the sink ([http.md](http.md#pacing-and-time)). Install shows it as *of running time per call* |
 
 Every field is required but `hosts` and `limits`, and a field the manifest does not know is refused: a misspelt `host` would otherwise install an adapter that reaches nothing. Write the manifest from your build so the hash and versions cannot drift; the XWiki adapter's [`scripts/build.sh`](https://github.com/BFoerschner/knobas-adapter-xwiki/blob/main/scripts/build.sh) reads the version from `Cargo.toml` and hashes the component it just linked.
 

@@ -84,6 +84,10 @@
 //!   answers every one, for whether the host drives them together (#2650).
 //!   `mirror` and `username` are config keys it declares and never reads,
 //!   for a manifest's host template and the host's basic auth.
+//! * **`"sync_fetch": "<url>"`** makes `sync` `GET` that URL once before
+//!   it hands each item, as an adapter that reads a record per item does:
+//!   a sync whose time goes on requests and pacing, for the host's
+//!   deadline (#2656).
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -188,6 +192,8 @@ pub struct Fixture {
     fetch_times: u64,
     /// Whether those fetches are all sent before any is waited on (#2650).
     fetch_at_once: bool,
+    /// The URL `sync` reads once before it hands each item (#2656).
+    sync_fetch: Option<String>,
     /// The instance record as the host handed it over, for the fetch answer.
     received: serde_json::Value,
     /// The MiB a download of every artifact streams.
@@ -254,6 +260,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
             "post_mib",
             "fetch_times",
             "fetch_at_once",
+            "sync_fetch",
             "download_mib",
             "log_flood",
             "descriptor_dwell_ms",
@@ -487,6 +494,10 @@ impl Adapter for Fixture {
                 .get("fetch_at_once")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            sync_fetch: config
+                .get("sync_fetch")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             download_mib: read("download_mib").unwrap_or(1),
             log_flood: read("log_flood").unwrap_or(0),
             descriptor_dwell_ms: read("descriptor_dwell_ms").unwrap_or(0),
@@ -711,6 +722,12 @@ impl Adapter for Fixture {
         let total = corpus.len();
         let of = (total - from) as u64;
         for (done, item) in (0u64..).zip(corpus.into_iter().skip(from)) {
+            if let Some(url) = &self.sync_fetch {
+                let trace = fetch::get(url, fetch::Options::default());
+                if trace.error.is_some() {
+                    return Err(SourceError::Unreachable(trace.to_json().to_string()));
+                }
+            }
             sink.walked(done, Some(of), "items");
             match sink.item(item).map_err(refused) {
                 Err(_) if swallow => {}

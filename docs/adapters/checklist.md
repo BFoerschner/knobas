@@ -27,7 +27,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] The cursor has a version; a cursor of another version is a walk from the top.
 - [ ] Faults: 401/403 is `Unauthorized`, no answer is `Unreachable`, the rest `Protocol` with a message that says what to do. The same in `test_connection` and `sync`.
 - [ ] `refresh`, if offered, builds its item with the same code as `sync`.
-- [ ] A full sync fits the deadline at five requests a second ([http.md](http.md#pacing-and-time)); ask for a longer one in `limits` if it does not.
+- [ ] The component's own work in one call fits the deadline, which counts running time, not requests or the sink ([http.md](http.md#pacing-and-time)); ask for a longer one in `limits` if it does not.
 
 ## Writes
 

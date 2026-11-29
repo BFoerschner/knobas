@@ -73,7 +73,7 @@ Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/s
 
 The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component keeps outlives the call. An adapter carries state from one call to the next only in its cursor. A component that trapped leaves nothing behind.
 
-Every call has a wall-clock deadline and a memory cap. The deadline covers instantiation, the component's own work and every host call it waits on, the sink and HTTP requests included. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
+Every call has a deadline and a memory cap. The deadline counts the component's running time: instantiation, its own work and a timer it waits on. A request in flight (its wait on the rate limit and on each piece of its body included) and a wait on the sink or the download sink do not count; each request has its own timeouts instead ([http.md](../http.md#pacing-and-time)). A `docs` call's deadline is wall time. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
 
 | Limit | Default | Most a manifest may ask for |
 |---|---|---|
@@ -279,7 +279,7 @@ Reach the source with the configured credential and say what answered. Called wh
 
 ### `sync: func(cursor: option<cursor>) -> result<cursor, source-error>`
 
-Push every item changed since `cursor` through `sink.item`, then return the new cursor. `none` is a full sync. A sync that emitted nothing returns the cursor it was given, unchanged. The deadline holds the whole sync, the time the engine takes over each item included. What a full sync must emit and how cursors behave is in [sync.md](../sync.md).
+Push every item changed since `cursor` through `sink.item`, then return the new cursor. `none` is a full sync. A sync that emitted nothing returns the cursor it was given, unchanged. The deadline holds the whole sync; the time the engine takes over each item is a wait on the sink and does not count. What a full sync must emit and how cursors behave is in [sync.md](../sync.md).
 
 ### `write: func(op: json) -> result<write-receipt, source-error>`
 

@@ -385,3 +385,141 @@ async fn a_request_the_server_holds_for_25_s_is_answered() {
         );
     }
 }
+
+// -- the deadline counts the component's own time (#2656) -----------------------
+
+/// [`build`], held to `limits`.
+fn build_limited(
+    base_url: &str,
+    config: serde_json::Value,
+    limits: knobas_wasm_host::limits::Limits,
+) -> Box<dyn Source> {
+    let instance = SourceInstance {
+        id: "berths".to_owned(),
+        kind: "wasm-fixture".to_owned(),
+        display_name: "Harbour berths".to_owned(),
+        base_url: base_url.to_owned(),
+        auth: Some(AuthMethod::Pat),
+        secret: Some("tok-2656-berth-4c2d".to_owned()),
+        account: None,
+        config,
+    };
+    knobas_wasm_host::load_fixture()
+        .with_hosts(vec![HostPattern::parse("{base_url}").unwrap()])
+        .with_limits(limits)
+        .build(instance)
+        .unwrap_or_else(|e| panic!("the fixture must build: {e:?}"))
+}
+
+/// A sink that takes `per_item` over each item, as a mirror busy with a
+/// write does.
+struct SlowSink {
+    per_item: Duration,
+    items: Vec<knobas_source::SyncItem>,
+}
+
+#[async_trait::async_trait]
+impl knobas_source::Sink for SlowSink {
+    async fn item(
+        &mut self,
+        item: knobas_source::SyncItem,
+    ) -> Result<(), knobas_source::SourceError> {
+        tokio::time::sleep(self.per_item).await;
+        self.items.push(item);
+        Ok(())
+    }
+}
+
+/// **A sync whose wall time passes its limit on waits finishes** (#2656,
+/// ADR-0065 *The deadline and the other limits*). The fixture reads its
+/// instance once before each of its seven items; the instance holds every
+/// request 250 ms, a built-in client beside it holds the shared quota to
+/// two a second, and the sink takes 100 ms an item. That is well past two
+/// seconds of wall time against a limit of one, and the component itself
+/// runs for milliseconds of it. A deadline that counted the waits stopped
+/// the run at one second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_whose_waits_pass_its_limit_finishes() {
+    let limit = Duration::from_secs(1);
+    let server = Server::start().await;
+    let _strict = knobas_http::HttpClient::new(knobas_http::HttpConfig {
+        base_url: server.url.clone(),
+        requests_per_second: 2,
+        burst: 1,
+        ..knobas_http::HttpConfig::default()
+    })
+    .expect("client");
+    let source = build_limited(
+        &server.url,
+        serde_json::json!({ "sync_fetch": format!("{}/hold/250", server.url) }),
+        knobas_wasm_host::limits::Limits {
+            deadline: limit,
+            ..knobas_wasm_host::limits::Limits::default()
+        },
+    );
+    let mut sink = SlowSink {
+        per_item: Duration::from_millis(100),
+        items: Vec::new(),
+    };
+    let started = Instant::now();
+    let cursor = source.sync(None, &mut sink).await;
+    let took = started.elapsed();
+    let cursor = cursor.unwrap_or_else(|e| panic!("the sync is stopped after {took:?}: {e:?}"));
+    assert_eq!(cursor, "7", "every item was handed");
+    assert_eq!(sink.items.len(), 7);
+    assert_eq!(server.seen().len(), 7, "one request an item");
+    assert!(took > limit * 2, "the waits passed the limit: {took:?}");
+}
+
+/// **A request the server never answers ends at the built-ins' per-request
+/// timeout, and the component sees the fault** (#2656). The call's deadline
+/// no longer counts the time a request is in flight, so this is what ends
+/// one: 30 s (`knobas_http::HttpConfig::default().request_timeout`), with
+/// no timeout of the component's own, against a server that holds it an
+/// hour.
+///
+/// On tokio's paused clock, kept from jumping while the request travels, as
+/// in [`a_request_the_server_holds_for_25_s_is_answered`]; then let jump
+/// only to a millisecond past the timeout.
+#[tokio::test(start_paused = true)]
+async fn a_request_the_server_never_answers_ends_at_the_per_request_timeout() {
+    let per_request = knobas_http::HttpConfig::default().request_timeout;
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/hold/3600000", server.url) }),
+    );
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let started = tokio::time::Instant::now();
+    let call = async {
+        let answer = fetched(&*source).await;
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        (answer, started.elapsed())
+    };
+    let clock = async {
+        let real = Instant::now();
+        while server.seen().is_empty() {
+            assert!(
+                real.elapsed() < Duration::from_secs(20),
+                "the request never came"
+            );
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep_until(started + per_request + Duration::from_millis(1)).await;
+        let real = Instant::now();
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(
+                real.elapsed() < Duration::from_secs(20),
+                "the fault never came"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    let ((answer, took), ()) = tokio::join!(call, clock);
+    let fault = answer.expect_err("an hour's hold is not waited out");
+    assert!(fault.contains("ConnectionReadTimeout"), "{fault}");
+    assert!(
+        took >= per_request && took < per_request + Duration::from_secs(1),
+        "ended after {took:?}"
+    );
+}

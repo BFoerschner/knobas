@@ -4,7 +4,7 @@
 
 ## One call, one run
 
-knobas calls `sync(cursor)` on the source's schedule, never below the descriptor's `min_sync_interval_secs` (default 60). Each call is one run under the manifest's deadline, ten minutes by default. The host makes a fresh component for the call, so the cursor you return is the only thing the next run knows.
+knobas calls `sync(cursor)` on the source's schedule, never below the descriptor's `min_sync_interval_secs` (default 60). Each call is one run under the manifest's deadline, ten minutes of the component's own running time by default; its waits on requests and on the sink do not count ([http.md](http.md#pacing-and-time)). The host makes a fresh component for the call, so the cursor you return is the only thing the next run knows.
 
 ```rust
 fn sync(&self, cursor: Option<Cursor>, sink: &mut Sink) -> Result<Cursor, SourceError>
