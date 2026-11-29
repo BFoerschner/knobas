@@ -727,7 +727,13 @@ async fn the_readme_knobas_stores_comes_from_the_blob_read() {
 /// The installed fixture's files read for *Everything* after its trees are
 /// stored, as the scheduler's passes after a run read them: the pass's
 /// count and the index the search reads.
-async fn files_read(host: &Synced) -> (knobas_sync::code_files::Passed, knobas_sync::code_files::Files, tempfile::TempDir) {
+async fn files_read(
+    host: &Synced,
+) -> (
+    knobas_sync::code_files::Passed,
+    knobas_sync::code_files::Files,
+    tempfile::TempDir,
+) {
     host.refresh().await;
     let dir = tempfile::tempdir().unwrap();
     let files = knobas_sync::code_files::Files {
@@ -805,11 +811,7 @@ async fn a_fixture_without_the_archive_is_indexed_file_by_file() {
     )
     .await;
     let (passed, files, _dir) = files_read(&host).await;
-    assert_eq!(
-        (passed.repositories, passed.archives),
-        (1, 0),
-        "{passed:?}"
-    );
+    assert_eq!((passed.repositories, passed.archives), (1, 0), "{passed:?}");
     assert_eq!(
         (passed.files, passed.reads),
         (8, 8),

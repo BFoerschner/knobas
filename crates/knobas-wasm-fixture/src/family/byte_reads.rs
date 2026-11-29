@@ -260,7 +260,11 @@ mod archive {
                 for (n, slot) in table.iter_mut().enumerate() {
                     let mut c = n as u32;
                     for _ in 0..8 {
-                        c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                        c = if c & 1 == 1 {
+                            0xEDB8_8320 ^ (c >> 1)
+                        } else {
+                            c >> 1
+                        };
                     }
                     *slot = c;
                 }
@@ -286,8 +290,8 @@ mod archive {
                 gzip.started = true;
             }
             for byte in bytes {
-                gzip.crc = gzip.table[((gzip.crc ^ u32::from(*byte)) & 0xFF) as usize]
-                    ^ (gzip.crc >> 8);
+                gzip.crc =
+                    gzip.table[((gzip.crc ^ u32::from(*byte)) & 0xFF) as usize] ^ (gzip.crc >> 8);
             }
             gzip.size = gzip.size.wrapping_add(bytes.len() as u32);
             let mut rest = bytes;
@@ -303,7 +307,11 @@ mod archive {
         }
 
         /// One stored deflate block of `pending`, emptied.
-        fn block(sink: &mut ByteSink, pending: &mut Vec<u8>, last: bool) -> Result<(), SourceError> {
+        fn block(
+            sink: &mut ByteSink,
+            pending: &mut Vec<u8>,
+            last: bool,
+        ) -> Result<(), SourceError> {
             let len = pending.len() as u16;
             let mut head = vec![u8::from(last)];
             head.extend_from_slice(&len.to_le_bytes());
@@ -322,7 +330,15 @@ mod archive {
                 header[at..at + text.len()].copy_from_slice(text);
             };
             put(&mut header, 0, path.as_bytes());
-            put(&mut header, 100, if kind == b'5' { b"0000755\0" } else { b"0000644\0" });
+            put(
+                &mut header,
+                100,
+                if kind == b'5' {
+                    b"0000755\0"
+                } else {
+                    b"0000644\0"
+                },
+            );
             put(&mut header, 108, b"0000000\0");
             put(&mut header, 116, b"0000000\0");
             put(&mut header, 124, format!("{size:011o}\0").as_bytes());

@@ -164,7 +164,12 @@ pub fn file_bytes(branch: &str, path: &str) -> Option<&'static [u8]> {
 pub fn tree_files(branch: &str, wide: u64) -> Vec<(String, &'static [u8])> {
     let mut all: Vec<(String, &'static [u8])> = files(branch)
         .into_iter()
-        .map(|(path, ..)| (path.to_owned(), file_bytes(branch, path).unwrap_or_default()))
+        .map(|(path, ..)| {
+            (
+                path.to_owned(),
+                file_bytes(branch, path).unwrap_or_default(),
+            )
+        })
         .collect();
     all.extend((0..wide).map(|n| (format!("wide/f{n:06}.txt"), WIDE_LINE)));
     all

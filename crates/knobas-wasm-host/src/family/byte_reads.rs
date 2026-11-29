@@ -180,7 +180,9 @@ impl ByteSlot {
                     return Ok(None);
                 };
                 spool.file.rewind().map_err(|error| {
-                    SourceError::protocol(format!("knobas could not read the archive back: {error}"))
+                    SourceError::protocol(format!(
+                        "knobas could not read the archive back: {error}"
+                    ))
                 })?;
                 Ok(Some(spool.file))
             }

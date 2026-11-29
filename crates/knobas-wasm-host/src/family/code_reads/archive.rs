@@ -59,7 +59,14 @@ pub(crate) async fn read_blob(
     path: &str,
     cap: u64,
 ) -> Result<Option<Vec<u8>>, SourceError> {
-    let Some(index) = source.adapter().inner.families.code_reads.archives.read_blob else {
+    let Some(index) = source
+        .adapter()
+        .inner
+        .families
+        .code_reads
+        .archives
+        .read_blob
+    else {
         return Ok(None);
     };
     let (repository, commit, path) = (repository.to_owned(), commit.to_owned(), path.to_owned());
@@ -86,7 +93,14 @@ pub(crate) async fn read_archive(
     wanted: &(dyn for<'p> Fn(&'p str) -> bool + Sync),
     each: &mut (dyn FnMut(String, Vec<u8>) + Send),
 ) -> Result<Option<u32>, SourceError> {
-    let Some(index) = source.adapter().inner.families.code_reads.archives.read_archive else {
+    let Some(index) = source
+        .adapter()
+        .inner
+        .families
+        .code_reads
+        .archives
+        .read_archive
+    else {
         return Ok(None);
     };
     type Answer = (Result<String, wit::SourceError>,);

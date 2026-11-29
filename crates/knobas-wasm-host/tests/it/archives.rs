@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use knobas_source::{Source, SourceError};
-use knobas_wasm_host::limits::Limits;
 use knobas_wasm_host::WasmAdapter;
+use knobas_wasm_host::limits::Limits;
 use serde_json::json;
 
 use crate::memory::{Listener, adapter, build, instance_as};
@@ -26,7 +26,11 @@ const BERTH_PDF: &[u8] = include_bytes!("../../../knobas-wasm-fixture/assets/ber
 
 /// The fixture's code host on `listener`, with `config` added to its code
 /// corpus.
-fn code_host_on(listener: &Listener, adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn Source> {
+fn code_host_on(
+    listener: &Listener,
+    adapter: &WasmAdapter,
+    config: serde_json::Value,
+) -> Box<dyn Source> {
     let mut all = json!({ "code": true, "rate_per_sec": 1000, "rate_burst": 1000 });
     for (key, value) in config.as_object().cloned().unwrap_or_default() {
         all[key] = value;
@@ -171,7 +175,12 @@ async fn older_components_load_and_read_no_blob_and_no_archive() {
             .expect("the default answers");
         assert_eq!(blob, None, "{}", path.display());
         let (answer, got) = archive(source.as_ref(), |_| true).await;
-        assert_eq!(answer.expect("the default answers"), None, "{}", path.display());
+        assert_eq!(
+            answer.expect("the default answers"),
+            None,
+            "{}",
+            path.display()
+        );
         assert!(got.is_empty());
     }
 }
