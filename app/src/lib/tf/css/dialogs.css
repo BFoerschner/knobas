@@ -157,4 +157,7 @@
 /* An adapter's release before the confirm (#2031): a path or URL breaks anywhere. */
 .tf-ext-from { overflow-wrap: anywhere; }
 .tf-ext-changes { margin: 0; padding-left: 18px; font-size: calc(var(--t-sm) * var(--fs)); }
+/* An install's permissions (#2659): one line each, then the note that the sentences are the author's. */
+.tf-ext-perms { margin: 0; padding-left: 18px; }
+.tf-ext-perm-note { margin: 4px 0 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 

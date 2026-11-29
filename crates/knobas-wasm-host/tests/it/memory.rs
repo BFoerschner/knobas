@@ -217,6 +217,32 @@ async fn the_store_is_dropped_when_the_source_s_config_or_credential_changes() {
     assert_eq!(run(&*reloaded, "get who").await, ["none"]);
 }
 
+/// A permission switched (#2660's switch replaces the adapter with one
+/// holding another set, and the app builds its sources again): the source
+/// built from it starts with an empty store, and the old one is gone.
+#[tokio::test]
+async fn the_store_is_dropped_when_a_permission_is_switched() {
+    use knobas_wasm_host::permission::Permission;
+    let listener = Listener::start().await;
+    let config = serde_json::json!({ "kept_script": true });
+    let without = adapter().with_permissions(vec![]);
+    let source = build(&without, instance(&listener.url, config.clone(), SECRET));
+    assert_eq!(run(&*source, "set who ada").await, ["ok"]);
+    let again = build(&without, instance(&listener.url, config.clone(), SECRET));
+    assert_eq!(run(&*again, "get who").await, ["ada"], "nothing switched");
+
+    let with = without
+        .clone()
+        .with_permissions(vec![Permission::Credential]);
+    let switched = build(&with, instance(&listener.url, config.clone(), SECRET));
+    assert_eq!(run(&*switched, "get who").await, ["none"]);
+    assert_eq!(
+        run(&*source, "get who").await,
+        ["none"],
+        "the old store went"
+    );
+}
+
 /// Two calls of the source running at once: the second reads what the
 /// first kept while the first is still waiting on the listener, and the
 /// first, once answered, reads what the second kept.

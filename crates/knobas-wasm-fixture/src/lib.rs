@@ -84,6 +84,10 @@
 //!   answers every one, for whether the host drives them together (#2650).
 //!   `mirror` and `username` are config keys it declares and never reads,
 //!   for a manifest's host template and the host's basic auth.
+//! * **The permissions** (1.8.0, #2659): `test_connection`, when it fetches
+//!   nothing, answers in `detail` `{"permissions": [...]}`, the ids the host's
+//!   `permissions` import says the adapter holds. The older builds answer no
+//!   `detail`.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -101,6 +105,14 @@
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
 //!   nor the 1.3.0 build has tickets.
+//! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
+//!   may not edit the rules page, and says so with a reason. With a base URL
+//!   it asks the instance about every other page's edit with an
+//!   empty-bodied `PUT <base_url>/pages/<key>`, which a server refuses
+//!   before it changes anything: a `403` refuses the edit with the
+//!   answer's words. **`"refusal_standing"`** is what the answer says it
+//!   stands at: `"moving"` (the default), `"live"`, `"fixed"`, or
+//!   `"unsaid"` for no standing.
 //! * **The code host** (#2671, [`code`]): with `"code": true` a repository,
 //!   two branches, a pull request and two commits follow the rest, and the
 //!   role's reads are answered through `view`. Only the 1.8.0 build has them
@@ -281,6 +293,18 @@ pub struct Fixture {
     /// The instance's address, where a page write is sent (#2443).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     base_url: String,
+    /// What its refused-writes answer says it stands at (#2652).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    refusal_standing: String,
 }
 
 /// The size of one message of a log flood.
@@ -331,6 +355,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
             "declares_refresh",
             "docs_breach",
             "tickets",
+            "refusal_standing",
             "code",
             "who_am_i",
             "kept_script",
@@ -635,6 +660,11 @@ impl Adapter for Fixture {
                 .get("docs_breach")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            refusal_standing: config
+                .get("refusal_standing")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("moving")
+                .to_owned(),
             received: serde_json::json!({
                 "id": instance.id,
                 "kind": instance.kind,
@@ -754,6 +784,7 @@ impl Adapter for Fixture {
                     "declares_refresh": { "type": "boolean" },
                     "docs_breach": { "type": "string" },
                     "tickets": { "type": "boolean" },
+                    "refusal_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
                     "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
@@ -832,7 +863,7 @@ impl Adapter for Fixture {
             account: Some("harbourmaster".into()),
             server_version: Some(format!("{KIND} 0.1.0")),
             secret_expires_at: None,
-            detail: None,
+            detail: family::credentials::detail(),
             discovered: Default::default(),
         })
     }
@@ -1178,6 +1209,21 @@ impl Adapter for Fixture {
 
     // (#2443) A new page's body: the SDK's default, its plain HTML of the
     // text, which is the fixture's markup.
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refused_writes(
+        &self,
+        asks: &[knobas_adapter_sdk::spi::grants::WriteAsk],
+    ) -> Result<view::WithStanding<Vec<knobas_adapter_sdk::spi::grants::RefusedWrite>>, SourceError>
+    {
+        family::refusals::refused_writes(self, asks)
+    }
 
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {

@@ -725,6 +725,7 @@ function previewAnswer(): AdapterPreview {
       { role: "ci", reads: ["run_log"] },
     ],
     limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 256, memory_asked: false, kept_kib: 1024, kept_asked: false },
+    permissions: [],
   };
 }
 
@@ -879,8 +880,45 @@ test("Add a source shows an adapter's roles, hosts and limits before it installs
     ["From", "/releases/knobas-adapter.json"],
     ["Roles", "wasm-fixture:survey-desk, CI"],
     ["Hosts", "It may reach this source's address, api.example.com and the host in its mirror setting, and no other host."],
+    ["Permissions", "None"],
     ["Limits", "30s per call (asked for), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)"],
   ]);
+});
+
+test("Add a source shows each permission an adapter asks for beside its hosts, and whose sentence it is (#2659)", async () => {
+  const p = ports({
+    previewInstallAdapter: vi.fn(() =>
+      Promise.resolve({
+        ...previewAnswer(),
+        permissions: [
+          { id: "credential", required: true, without: "Signing in behind SSO fails." },
+          { id: "passwords", required: false, without: "No secret reads." },
+        ],
+      }),
+    ),
+    installAdapter: vi.fn(() => Promise.resolve(installAnswer())),
+  });
+  await open([], p);
+  button("Add a source…").click();
+  await settle();
+  type("#tf-add-manifest", "/releases/knobas-adapter.json");
+  dialogButton("Install…").click();
+  await settle();
+
+  const terms = [...confirmDialog().querySelectorAll(".tf-facts dt")].map((dt) => dt.textContent);
+  expect(terms.slice(3, 5)).toEqual(["Hosts", "Permissions"]);
+  expect([...confirmDialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
+    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+    "It fills the passwords role. Optional, given with the rest. Without it: \u201cNo secret reads.\u201d",
+  ]);
+  // A required one is a statement: nothing to switch.
+  expect(confirmDialog().querySelectorAll('.tf-facts input[type="checkbox"]')).toHaveLength(0);
+  expect(confirmDialog().querySelector(".tf-ext-perm-note")?.textContent).toBe(
+    "The quoted sentences are the author's. knobas enforces only a denial: what the adapter does not hold, it cannot use.",
+  );
+  confirmButton("Install").click();
+  await settle();
+  expect(p.installAdapter).toHaveBeenCalledWith("/releases/knobas-adapter.json", "c".repeat(64));
 });
 
 test("Cancel on Install <name>? installs nothing and offers nothing new (#2031)", async () => {
@@ -1800,6 +1838,31 @@ test("an update that may reach more hosts or claims more roles says what changed
   await settle();
   expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64));
   expect(adaptersSection().textContent).toContain("Harbour surveys 0.2.0");
+});
+
+test("an update that asks for a permission the adapter did not have shows it and waits for Update (#2659)", async () => {
+  const credential = { id: "credential", required: true, without: "Signing in behind SSO fails." };
+  const p = ports({
+    listInstalledAdapters: vi.fn(() =>
+      Promise.resolve([adapterRow({ update: { state: "available", tag: "v0.2.0", adapter_version: "0.2.0" } })]),
+    ),
+    previewUpdateAdapter: vi.fn(() => Promise.resolve(updatePreview({ permissions: [credential] }))),
+    updateAdapter: vi.fn(() => Promise.resolve(adapterRow({ tag: "v0.2.0", adapter_version: "0.2.0" }))),
+  });
+  await open([], p);
+  button("Update").click();
+  await settle();
+
+  expect(p.updateAdapter).not.toHaveBeenCalled();
+  expect([...dialog().querySelectorAll(".tf-ext-changes li")].map((li) => li.textContent)).toEqual([
+    "It newly asks to see this source's credential, its secret and account.",
+  ]);
+  expect([...dialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
+    "It sees this source's credential, its secret and account. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+  ]);
+  dialogButton("Update").click();
+  await settle();
+  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64));
 });
 
 test("a refused update says why and that the installed version stays (#1209)", async () => {

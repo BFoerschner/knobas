@@ -5,11 +5,11 @@ use knobas_adapter_sdk::SourceDescriptor;
 
 mod byte_reads;
 mod code_reads;
-mod credentials;
+pub(crate) mod credentials;
 pub(crate) mod follow_up;
 pub(crate) mod memory;
 mod passwords;
-mod refusals;
+pub(crate) mod refusals;
 mod sink_notes;
 
 /// Every family's keys in the fixture's descriptor, in every build.

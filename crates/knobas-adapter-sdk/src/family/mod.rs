@@ -4,7 +4,7 @@
 
 mod byte_reads;
 mod code_reads;
-mod credentials;
+pub(crate) mod credentials;
 pub(crate) mod follow_up;
 pub(crate) mod memory;
 mod passwords;

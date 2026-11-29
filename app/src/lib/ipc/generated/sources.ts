@@ -34,6 +34,26 @@ kept_kib: number,
 kept_asked: boolean, };
 
 /**
+ * One permission a manifest asks for (#2659, ADR-0065), as written: the
+ * dialog draws knobas' own words for the id beside the author's sentence.
+ */
+export type AdapterPermission = { 
+/**
+ * `credential` or `passwords` (`knobas_wasm_host::permission::Permission`).
+ */
+id: string, 
+/**
+ * Declining it means not installing; an optional one the adapter works
+ * without and offers less.
+ */
+required: boolean, 
+/**
+ * The author's one sentence on what stops working without it. knobas
+ * does not judge it; it enforces only the denial.
+ */
+without: string, };
+
+/**
  * What the reader is shown before an install or an update (#2031): every
  * check has passed and nothing is written. `confirm_sha256` is what the
  * confirm sends back, so what installs is what was shown.
@@ -59,7 +79,12 @@ hosts: Array<string>,
  * The roles its descriptor claims; empty for an installed adapter
  * refused at load, whose descriptor was never read.
  */
-roles: Array<RoleClaim>, limits: AdapterLimits, };
+roles: Array<RoleClaim>, limits: AdapterLimits, 
+/**
+ * The permissions its manifest asks for (#2659, ADR-0065), in its
+ * order. The confirm hash covers them.
+ */
+permissions: Array<AdapterPermission>, };
 
 /**
  * A source of an installed adapter, for uninstall's question.

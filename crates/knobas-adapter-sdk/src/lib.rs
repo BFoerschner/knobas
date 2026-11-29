@@ -319,6 +319,20 @@ pub mod follow_up {
     pub use crate::family::follow_up::leave;
 }
 
+/// The permissions the reader granted this adapter (1.8.0, ADR-0065): what
+/// its manifest's `permissions` asks for and the reader confirmed. Built
+/// against 1.7.0 or earlier, an adapter can ask for none.
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub mod permissions {
+    pub use crate::family::credentials::{CREDENTIAL, PASSWORDS, held, holds};
+}
+
 /// Where [`Adapter::sync`] hands its items: `knobas_source::Sink`, owned by
 /// the host.
 pub struct Sink {
@@ -589,6 +603,42 @@ pub trait Adapter: Sized + 'static {
     // `v1_0` to `v1_7`); its glue is in `family/<name>.rs`.
     //
     // -- refusals
+
+    /// The writes among `asks` this instance's login cannot make, each with
+    /// its reason, and what the answer stands at (1.8.0, #2652):
+    /// `knobas_source::Source::refused_writes` and, said with the answer,
+    /// `refusal_standing` (ADR-0065 *How a pure answer crosses*). An ask it
+    /// does not answer is no verdict, and the write is drawn as before.
+    ///
+    /// It may send requests of any method, but never a write that could
+    /// change anything: a read of what the login may do, or a write the
+    /// source refuses before it changes anything (Gitea's empty-bodied
+    /// creates). Say [`Standing::Moving`](spi::view::Standing::Moving) and
+    /// knobas answers the next ask from memory and asks again behind it;
+    /// `Fixed` keeps it for the session; `Live`, or no standing, asks every
+    /// time. Where the answer is kept, a failed read is an error, never an
+    /// answer that refuses nothing.
+    ///
+    /// The default refuses nothing and says no standing, which is what a
+    /// component built against 1.7.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refused_writes(
+        &self,
+        asks: &[knobas_source::grants::WriteAsk],
+    ) -> Result<
+        knobas_source::view::WithStanding<Vec<knobas_source::grants::RefusedWrite>>,
+        SourceError,
+    > {
+        let _ = asks;
+        Ok(knobas_source::view::WithStanding::unsaid(Vec::new()))
+    }
+
     // -- sink notes
     // -- byte reads
     // -- code reads

@@ -55,6 +55,7 @@ mod family;
 pub mod limits;
 pub mod manifest;
 mod net;
+pub mod permission;
 mod redact;
 mod source;
 
@@ -224,6 +225,9 @@ pub struct WasmAdapter {
     /// Each of its sources' kept memory (#2665), shared by every copy of
     /// this adapter and dropped with the last.
     slots: Arc<family::memory::Slots>,
+    /// The permissions it holds (ADR-0065): what the reader confirmed of
+    /// what its manifest asks for. None for a component loaded without one.
+    permissions: Arc<[permission::Permission]>,
 }
 
 struct Inner {
@@ -258,6 +262,7 @@ impl std::fmt::Debug for WasmAdapter {
             .field("version", &self.inner.version)
             .field("hosts", &self.hosts)
             .field("limits", &self.limits)
+            .field("permissions", &self.permissions)
             .finish_non_exhaustive()
     }
 }
@@ -341,6 +346,7 @@ impl WasmAdapter {
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
             slots: Arc::default(),
+            permissions: Arc::from([]),
         };
         // Twice: the template's id is the adapter kind (`descriptor_template`'s
         // rule for a compiled-in adapter), which only the first answer names.
@@ -441,6 +447,29 @@ impl WasmAdapter {
     fn with_fresh_memory(mut self) -> Self {
         self.slots = Arc::default();
         self
+    }
+
+    /// This adapter holding `permissions` (ADR-0065): what the reader
+    /// confirmed of what its manifest asks for, as the install stored it
+    /// ([`permission::held_at_install`], [`permission::held_after_update`]).
+    /// Every call's store answers them to the `permissions` import.
+    #[must_use]
+    pub fn with_permissions(mut self, permissions: Vec<permission::Permission>) -> Self {
+        self.permissions = Arc::from(permissions);
+        self
+    }
+
+    /// The permissions it holds.
+    #[must_use]
+    pub fn permissions(&self) -> &[permission::Permission] {
+        &self.permissions
+    }
+
+    /// Whether it holds `permission`: what a function that needs one asks
+    /// before it hands the component anything.
+    #[must_use]
+    pub fn holds(&self, permission: permission::Permission) -> bool {
+        self.permissions.contains(&permission)
     }
 
     /// The deadline and memory cap of every call into it.
@@ -615,7 +644,16 @@ impl WasmAdapter {
         )?);
         let kept = self.slots.kept(
             &instance.id,
-            family::memory::fingerprint(&instance, &[]),
+            // The permissions it holds count: a switched one rebuilds the
+            // sources (#2660), and they start with an empty store.
+            family::memory::fingerprint(
+                &instance,
+                &self
+                    .permissions
+                    .iter()
+                    .map(|permission| permission.id())
+                    .collect::<Vec<_>>(),
+            ),
             self.limits.kept_bytes(),
         );
         let wit_instance = convert::instance(&instance);
@@ -741,6 +779,8 @@ pub(crate) struct HostState {
     kept: Option<Arc<family::memory::Kept>>,
     /// The notes the call leaves for follow-ups (#2666).
     notes: family::follow_up::Notes,
+    /// The permissions its adapter holds, for the `permissions` import.
+    permissions: Arc<[permission::Permission]>,
 }
 
 impl Drop for HostState {
@@ -758,6 +798,7 @@ impl HostState {
         sink: source::SinkSlot,
         policy: Arc<net::Policy>,
         limits: limits::Limits,
+        permissions: Arc<[permission::Permission]>,
     ) -> Self {
         Self {
             // Nothing in it: no preopened directory, no environment, no
@@ -774,6 +815,7 @@ impl HostState {
             log: limits::LogBudget::new(std::time::Instant::now()),
             kept: None,
             notes: family::follow_up::Notes::default(),
+            permissions,
         }
     }
 
@@ -827,7 +869,13 @@ fn new_store(
 ) -> Store<HostState> {
     let mut store = Store::new(
         &adapter.inner.engine,
-        HostState::new(source_id.to_owned(), sink, policy, adapter.limits),
+        HostState::new(
+            source_id.to_owned(),
+            sink,
+            policy,
+            adapter.limits,
+            Arc::clone(&adapter.permissions),
+        ),
     );
     store.limiter(|state| &mut state.memory);
     // Yield at every tick, so the deadline (`limits::bounded`) can drop a

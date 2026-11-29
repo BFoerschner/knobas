@@ -1040,3 +1040,319 @@ async fn an_update_that_cannot_reach_its_release_is_a_failed_check() {
     );
     assert!(builds(&registry));
 }
+
+// -- permissions (#2659, ADR-0065) ---------------------------------------------
+
+const SIGN_IN: &str = "Without it, signing in to an instance behind SSO fails.";
+
+/// The permission to see the credential, required, as a manifest asks for it.
+fn asks_credential(m: &mut serde_json::Value) {
+    m["permissions"] = serde_json::json!([
+        { "id": "credential", "required": true, "without": SIGN_IN },
+    ]);
+}
+
+/// What the loaded adapter's component was told it holds, as the fixture's
+/// `test_connection` reads it back.
+async fn told(registry: &Registry) -> serde_json::Value {
+    let source = registry
+        .build(knobas_source::instance::SourceInstance {
+            id: "surveys".to_owned(),
+            kind: "wasm-fixture".to_owned(),
+            display_name: "Harbour surveys".to_owned(),
+            base_url: String::new(),
+            auth: None,
+            secret: None,
+            account: None,
+            config: serde_json::json!({ "fault": "none" }),
+        })
+        .expect("the fixture builds");
+    let info = source
+        .test_connection()
+        .await
+        .expect("the fixture connects");
+    let detail: serde_json::Value = serde_json::from_str(&info.detail.unwrap()).unwrap();
+    detail["permissions"].clone()
+}
+
+async fn preview_install(forge: &Forge, registry: &Registry) -> install::AdapterPreview {
+    install::preview_install(registry, &forge.endpoints(), &forge.repo_url())
+        .await
+        .expect("the release passes every check")
+}
+
+async fn install_confirmed(
+    pool: &PgPool,
+    registry: &Registry,
+    store: &Path,
+    forge: &Forge,
+    confirmed: &str,
+) -> Result<install::InstalledAdapter, InstallError> {
+    install::install_from(
+        pool,
+        registry,
+        store,
+        &forge.endpoints(),
+        &forge.repo_url(),
+        Some(confirmed),
+    )
+    .await
+}
+
+/// The preview carries each permission the manifest asks for; the confirmed
+/// install stores what the reader confirmed, and the component holds it, also
+/// after a restart reads the row again.
+#[tokio::test]
+async fn a_confirmed_install_holds_the_permissions_its_preview_showed() {
+    let forge = Forge::start().await;
+    forge
+        .publish("v0.1.0", &fixture_bytes(), |m| {
+            m["permissions"] = serde_json::json!([
+                { "id": "credential", "required": true, "without": SIGN_IN },
+                { "id": "passwords", "required": false, "without": "No secret reads." },
+            ]);
+        })
+        .await;
+    let (pool, _connector) = scratch("permissions-install").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+
+    let shown = preview_install(&forge, &registry).await;
+    assert_eq!(
+        shown.permissions,
+        [
+            install::AdapterPermission {
+                id: "credential".to_owned(),
+                required: true,
+                without: SIGN_IN.to_owned(),
+            },
+            install::AdapterPermission {
+                id: "passwords".to_owned(),
+                required: false,
+                without: "No secret reads.".to_owned(),
+            },
+        ]
+    );
+    install_confirmed(
+        &pool,
+        &registry,
+        store.path(),
+        &forge,
+        &shown.confirm_sha256,
+    )
+    .await
+    .expect("the confirmed release installs");
+    // Until the reader can switch one (the next ticket), an optional
+    // permission is granted with the rest.
+    assert_eq!(
+        told(&registry).await,
+        serde_json::json!(["credential", "passwords"])
+    );
+
+    let restarted = Registry::default();
+    install::load_installed(&pool, &restarted, store.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        told(&restarted).await,
+        serde_json::json!(["credential", "passwords"])
+    );
+}
+
+/// An adapter whose manifest asks for nothing holds nothing.
+#[tokio::test]
+async fn an_install_that_asks_for_nothing_holds_nothing() {
+    let forge = Forge::start().await;
+    forge.publish("v0.1.0", &fixture_bytes(), |_| {}).await;
+    let (pool, _connector) = scratch("permissions-none").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let shown = preview_install(&forge, &registry).await;
+    assert!(shown.permissions.is_empty());
+    install_confirmed(
+        &pool,
+        &registry,
+        store.path(),
+        &forge,
+        &shown.confirm_sha256,
+    )
+    .await
+    .unwrap();
+    assert_eq!(told(&registry).await, serde_json::json!([]));
+}
+
+/// The confirm hash covers the permissions: a manifest that asks for one,
+/// or says another sentence, after the preview, around the same artifact, is
+/// refused as changed. An install no reader confirmed takes no permission.
+#[tokio::test]
+async fn an_install_whose_permissions_changed_after_the_preview_is_refused() {
+    let forge = Forge::start().await;
+    forge.publish("v0.1.0", &fixture_bytes(), |_| {}).await;
+    let (pool, _connector) = scratch("permissions-changed").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let shown = preview_install(&forge, &registry).await;
+    forge
+        .publish("v0.1.0", &fixture_bytes(), asks_credential)
+        .await;
+
+    let Err(error) = install_confirmed(
+        &pool,
+        &registry,
+        store.path(),
+        &forge,
+        &shown.confirm_sha256,
+    )
+    .await
+    else {
+        panic!("a permission the reader was not shown must not install");
+    };
+    assert_eq!(
+        error.to_ipc().message,
+        "the release changed after it was checked: its artifact, hosts, limits or permissions \
+         are not the ones shown"
+    );
+    let asked = preview_install(&forge, &registry).await;
+    forge
+        .publish("v0.1.0", &fixture_bytes(), |m| {
+            asks_credential(m);
+            m["permissions"][0]["without"] = "Nothing at all stops working.".into();
+        })
+        .await;
+    assert!(
+        install_confirmed(
+            &pool,
+            &registry,
+            store.path(),
+            &forge,
+            &asked.confirm_sha256
+        )
+        .await
+        .is_err(),
+        "another sentence is another permission list"
+    );
+
+    let Err(unconfirmed) = install::install_from(
+        &pool,
+        &registry,
+        store.path(),
+        &forge.endpoints(),
+        &forge.repo_url(),
+        None,
+    )
+    .await
+    else {
+        panic!("an install no reader confirmed takes no permission");
+    };
+    assert_eq!(
+        unconfirmed.to_ipc().message,
+        "the release asks for the permission \"credential\", which no reader confirmed"
+    );
+    assert!(installed::list(&pool, &registry).await.unwrap().is_empty());
+}
+
+/// An update that asks for a permission the adapter did not have shows it
+/// beside what is installed, and switches only on a fresh confirm: never
+/// unconfirmed, never on a confirm from before the permission was asked.
+#[tokio::test]
+async fn an_update_asking_for_a_new_permission_shows_it_and_needs_a_fresh_confirm() {
+    let forge = Forge::start().await;
+    forge.publish("v0.1.0", &fixture_bytes(), |_| {}).await;
+    let (pool, _connector) = scratch("permissions-update").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_from(&pool, &registry, store.path(), &forge, &forge.repo_url()).await;
+    forge.publish("v0.2.0", &newer_bytes(), |_| {}).await;
+    let before = installed::preview_update(&pool, &registry, &forge.endpoints(), "wasm-fixture")
+        .await
+        .unwrap()
+        .release
+        .confirm_sha256;
+    let newer = forge
+        .publish("v0.2.0", &newer_bytes(), asks_credential)
+        .await;
+
+    let preview = installed::preview_update(&pool, &registry, &forge.endpoints(), "wasm-fixture")
+        .await
+        .unwrap();
+    assert!(preview.installed.permissions.is_empty());
+    assert_eq!(
+        preview.release.permissions,
+        [install::AdapterPermission {
+            id: "credential".to_owned(),
+            required: true,
+            without: SIGN_IN.to_owned(),
+        }]
+    );
+    for confirmed in [None, Some(before.as_str())] {
+        let Err(error) = installed::update(
+            &pool,
+            &registry,
+            store.path(),
+            &forge.endpoints(),
+            "wasm-fixture",
+            confirmed,
+        )
+        .await
+        else {
+            panic!("{confirmed:?} is no confirm of the new permission");
+        };
+        assert_eq!(
+            error.to_ipc().code,
+            knobas_app::IpcErrorCode::Invalid,
+            "{error}"
+        );
+        assert_eq!(only(&pool, &registry).await.tag.as_deref(), Some("v0.1.0"));
+        assert_eq!(told(&registry).await, serde_json::json!([]));
+    }
+
+    installed::update(
+        &pool,
+        &registry,
+        store.path(),
+        &forge.endpoints(),
+        "wasm-fixture",
+        Some(&preview.release.confirm_sha256),
+    )
+    .await
+    .expect("the fresh confirm switches");
+    assert_eq!(only(&pool, &registry).await.artifact_sha256, sha_of(&newer));
+    assert_eq!(told(&registry).await, serde_json::json!(["credential"]));
+    let again = installed::preview_update(&pool, &registry, &forge.endpoints(), "wasm-fixture")
+        .await
+        .unwrap();
+    assert_eq!(again.installed.permissions, again.release.permissions);
+}
+
+/// The stored permissions are the `knobas` schema's, so a backup carries
+/// them and the restore's reinstall holds them again (#2659's ruling).
+#[tokio::test]
+async fn a_backup_restored_holds_the_permissions_the_install_held() {
+    let forge = Forge::start().await;
+    forge
+        .publish("v0.1.0", &fixture_bytes(), asks_credential)
+        .await;
+    let registry = Registry::default();
+    let (old, old_archives, old_store) = backup_service("permissions-old", &registry, &forge).await;
+    let shown = preview_install(&forge, &registry).await;
+    install_confirmed(
+        &old.pool,
+        &registry,
+        old_store.path(),
+        &forge,
+        &shown.confirm_sha256,
+    )
+    .await
+    .unwrap();
+    let file = knobas_app::backup::export_now(&old).await.unwrap().file;
+
+    let restored = Registry::default();
+    let (fresh, archives, _store) = backup_service("permissions-fresh", &restored, &forge).await;
+    std::fs::copy(old_archives.path().join(&file), archives.path().join(&file)).unwrap();
+    knobas_app::backup::restore(&fresh, &file)
+        .await
+        .expect("the restore");
+
+    assert_eq!(only(&fresh.pool, &restored).await.refused, None);
+    assert_eq!(told(&restored).await, serde_json::json!(["credential"]));
+}
