@@ -91,6 +91,12 @@
 //!   assert_eq!(blocks[1], DocBlock::Placeholder { name: "wiki:poll".into() });
 //!   ```
 //!
+//! * **HTML as Markdown** (#2687) is [`markdown::from_html`], beside the
+//!   shared HTML reader: a ticket system that stores its prose as HTML
+//!   converts it and declares [`spi::Markup::Markdown`], since knobas's
+//!   markups stay `text`, `markdown` and `jira_wiki`. Its docs list what it
+//!   drops. Turning the reader's Markdown back into HTML on a write is the
+//!   adapter's.
 //! * **The docs contract** holds the projection and the writes together
 //!   (`knobas_wasm_host::docs_contract`, held on a component that claims the
 //!   wiki role or exports `docs`): every `page`
@@ -115,6 +121,7 @@ mod convert;
 mod family;
 mod glue;
 pub mod http;
+pub mod markdown;
 
 #[cfg(not(any(
     feature = "v1_0",
