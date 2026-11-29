@@ -56,13 +56,14 @@ pub mod limits;
 pub mod manifest;
 mod net;
 pub mod permission;
+mod rate;
 mod redact;
 mod source;
 
 pub use source::WasmSource;
 
 #[cfg(feature = "test-util")]
-pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy};
+pub use net::{fake_dns, fake_dns_hangs, fake_dns_slow, fake_proxy, fake_send_budget};
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -253,6 +254,10 @@ struct Inner {
     pub(crate) field_options: Option<ComponentExportIndex>,
     /// The optional exports of 1.8.0's families ([`family`], spec #2638).
     families: family::Families,
+    /// Which of the rate's two keys the component's own `config_schema`
+    /// declares ([`rate`], #2655): the rest are the host's, and its sources
+    /// never hand them to it.
+    rate_keys: rate::Declared,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -342,6 +347,7 @@ impl WasmAdapter {
                 ticket_fields,
                 field_options,
                 families,
+                rate_keys: rate::Declared::default(),
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
@@ -353,9 +359,13 @@ impl WasmAdapter {
         let probe = adapter
             .describe(PROBE_ID, PROBE_ID)
             .map_err(|e| LoadError::Descriptor(e.to_string()))?;
-        let template = adapter
+        let mut template = adapter
             .describe(&probe.adapter_kind, &probe.adapter_kind)
             .map_err(|e| LoadError::Descriptor(e.to_string()))?;
+        // The rate's keys the component does not declare are offered as the
+        // host's, so a source's page draws them as a built-in's (#2655).
+        let rate_keys = rate::Declared::of(&template.config_schema);
+        rate::offer(&mut template.config_schema);
         if let Some(pages) = &template.web_sign_in
             && let Err(error) = knobas_source::web_sign_in::check(pages)
         {
@@ -371,9 +381,9 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("web_links: {error}")));
             }
         }
-        Arc::get_mut(&mut adapter.inner)
-            .expect("nothing else holds the adapter yet")
-            .template = template;
+        let inner = Arc::get_mut(&mut adapter.inner).expect("nothing else holds the adapter yet");
+        inner.template = template;
+        inner.rate_keys = rate_keys;
         let keeps = check_tickets(
             &adapter.inner.template,
             adapter.inner.ticket_fields.is_some(),
@@ -640,7 +650,7 @@ impl WasmAdapter {
         let policy = Arc::new(net::Policy::for_source(
             &instance,
             &self.hosts,
-            &self.inner.template.config_schema,
+            &self.inner.template,
         )?);
         let kept = self.slots.kept(
             &instance.id,
@@ -656,8 +666,10 @@ impl WasmAdapter {
             ),
             self.limits.kept_bytes(),
         );
-        let wit_instance = convert::instance(&instance);
-        let descriptor = block_on(source::descriptor(
+        let mut wit_instance = convert::instance(&instance);
+        wit_instance.config =
+            rate::for_component(&instance.config, self.inner.rate_keys).to_string();
+        let mut descriptor = block_on(source::descriptor(
             self,
             wit_instance.clone(),
             Arc::clone(&policy),
@@ -672,6 +684,7 @@ impl WasmAdapter {
                 instance.id
             )));
         }
+        rate::offer(&mut descriptor.config_schema);
         let origin = Arc::new(family::follow_up::Origin::new(
             self,
             wit_instance.clone(),

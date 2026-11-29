@@ -25,6 +25,8 @@ const PLAIN: &str = "Seven berths free at the north quay.\n";
 /// One request the server saw.
 #[derive(Debug, Clone)]
 struct Seen {
+    method: String,
+    path: String,
     headers: Vec<(String, String)>,
     at: Instant,
 }
@@ -45,7 +47,9 @@ impl Seen {
 /// - `/gzip` answers [`GZIPPED`] with `content-encoding: gzip`, whatever
 ///   was asked;
 /// - `/br` answers four bytes with `content-encoding: br`, whatever was
-///   asked.
+///   asked;
+/// - `/hangup` reads the first request for it whole and closes the
+///   connection without a word, and answers `200 again` to every later one.
 struct Server {
     url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -84,23 +88,44 @@ async fn exchange(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>)
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     }
-    let text = String::from_utf8_lossy(&buf).into_owned();
+    let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let text = String::from_utf8_lossy(&buf[..head_end]).into_owned();
     let mut lines = text.split("\r\n");
-    let path = lines
-        .next()
-        .and_then(|l| l.split(' ').nth(1))
-        .unwrap_or("/")
-        .to_owned();
-    let headers = lines
+    let mut start = lines.next().unwrap_or_default().split(' ');
+    let method = start.next().unwrap_or_default().to_owned();
+    let path = start.next().unwrap_or("/").to_owned();
+    let headers: Vec<(String, String)> = lines
         .take_while(|l| !l.is_empty())
         .filter_map(|l| l.split_once(':'))
         .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
         .collect();
-    log.lock().unwrap().push(Seen {
-        headers,
-        at: Instant::now(),
-    });
+    let length: usize = headers
+        .iter()
+        .find(|(n, _)| n == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    while buf.len() < head_end + length {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let first_hangup = {
+        let mut log = log.lock().unwrap();
+        let first = path == "/hangup" && log.iter().all(|seen| seen.path != "/hangup");
+        log.push(Seen {
+            method,
+            path: path.clone(),
+            headers,
+            at: Instant::now(),
+        });
+        first
+    };
+    if first_hangup {
+        return;
+    }
     let (coding, body): (Option<&str>, Vec<u8>) = match path.as_str() {
+        "/hangup" => (None, b"again".to_vec()),
         "/gzip" => (Some("gzip"), GZIPPED.to_vec()),
         "/br" => (Some("br"), b"\x0b\x02\x80\x00".to_vec()),
         held => {
@@ -382,6 +407,236 @@ async fn a_request_the_server_holds_for_25_s_is_answered() {
         assert!(
             took >= LONG_POLL,
             "{first_byte_ms:?}: answered after {took:?}"
+        );
+    }
+}
+
+// -- the deadline counts the component's own time (#2656) -----------------------
+
+/// [`build`], held to `limits`.
+fn build_limited(
+    base_url: &str,
+    config: serde_json::Value,
+    limits: knobas_wasm_host::limits::Limits,
+) -> Box<dyn Source> {
+    let instance = SourceInstance {
+        id: "berths".to_owned(),
+        kind: "wasm-fixture".to_owned(),
+        display_name: "Harbour berths".to_owned(),
+        base_url: base_url.to_owned(),
+        auth: Some(AuthMethod::Pat),
+        secret: Some("tok-2656-berth-4c2d".to_owned()),
+        account: None,
+        config,
+    };
+    knobas_wasm_host::load_fixture()
+        .with_hosts(vec![HostPattern::parse("{base_url}").unwrap()])
+        .with_limits(limits)
+        .build(instance)
+        .unwrap_or_else(|e| panic!("the fixture must build: {e:?}"))
+}
+
+/// A sink that takes `per_item` over each item, as a mirror busy with a
+/// write does.
+struct SlowSink {
+    per_item: Duration,
+    items: Vec<knobas_source::SyncItem>,
+}
+
+#[async_trait::async_trait]
+impl knobas_source::Sink for SlowSink {
+    async fn item(
+        &mut self,
+        item: knobas_source::SyncItem,
+    ) -> Result<(), knobas_source::SourceError> {
+        tokio::time::sleep(self.per_item).await;
+        self.items.push(item);
+        Ok(())
+    }
+}
+
+/// **A sync whose wall time passes its limit on waits finishes** (#2656,
+/// ADR-0065 *The deadline and the other limits*). The fixture reads its
+/// instance once before each of its seven items; the instance holds every
+/// request 250 ms, a built-in client beside it holds the shared quota to
+/// two a second, and the sink takes 100 ms an item. That is well past two
+/// seconds of wall time against a limit of one, and the component itself
+/// runs for milliseconds of it. A deadline that counted the waits stopped
+/// the run at one second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_whose_waits_pass_its_limit_finishes() {
+    let limit = Duration::from_secs(1);
+    let server = Server::start().await;
+    let _strict = knobas_http::HttpClient::new(knobas_http::HttpConfig {
+        base_url: server.url.clone(),
+        requests_per_second: 2,
+        burst: 1,
+        ..knobas_http::HttpConfig::default()
+    })
+    .expect("client");
+    let source = build_limited(
+        &server.url,
+        serde_json::json!({ "sync_fetch": format!("{}/hold/250", server.url) }),
+        knobas_wasm_host::limits::Limits {
+            deadline: limit,
+            ..knobas_wasm_host::limits::Limits::default()
+        },
+    );
+    let mut sink = SlowSink {
+        per_item: Duration::from_millis(100),
+        items: Vec::new(),
+    };
+    let started = Instant::now();
+    let cursor = source.sync(None, &mut sink).await;
+    let took = started.elapsed();
+    let cursor = cursor.unwrap_or_else(|e| panic!("the sync is stopped after {took:?}: {e:?}"));
+    assert_eq!(cursor, "7", "every item was handed");
+    assert_eq!(sink.items.len(), 7);
+    assert_eq!(server.seen().len(), 7, "one request an item");
+    assert!(took > limit * 2, "the waits passed the limit: {took:?}");
+}
+
+/// **A component that hangs on a request whose body it never finishes is
+/// stopped at its deadline** (#2656, merger's ruling): the request is a
+/// wait on knobas only once its body is written whole, since a component
+/// writes its body after it hands the request over. One that never
+/// finishes it, and waits on the answer, never sends it; a wait counted
+/// from the hand-over left that call with no deadline at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_holding_its_request_s_body_open_is_stopped_at_its_deadline() {
+    let limit = Duration::from_secs(1);
+    let server = Server::start().await;
+    let source = build_limited(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/plain", server.url), "hold_body": true }),
+        knobas_wasm_host::limits::Limits {
+            deadline: limit,
+            ..knobas_wasm_host::limits::Limits::default()
+        },
+    );
+    let started = Instant::now();
+    let answer = tokio::time::timeout(limit * 10, fetched(&*source))
+        .await
+        .unwrap_or_else(|_| panic!("not stopped after {:?}", started.elapsed()));
+    let fault = answer.expect_err("the answer never comes");
+    assert!(fault.contains("deadline"), "{fault}");
+    assert!(started.elapsed() < limit * 5, "{:?}", started.elapsed());
+    assert!(server.seen().is_empty(), "the request never left");
+}
+
+/// **A request the server never answers ends at the built-ins' per-request
+/// timeout, and the component sees the fault** (#2656). The call's deadline
+/// no longer counts the time a request is in flight, so this is what ends
+/// one: 30 s (`knobas_http::HttpConfig::default().request_timeout`), with
+/// no timeout of the component's own, against a server that holds it an
+/// hour.
+///
+/// On tokio's paused clock, kept from jumping while the request travels, as
+/// in [`a_request_the_server_holds_for_25_s_is_answered`]; then let jump
+/// only to a millisecond past the timeout.
+#[tokio::test(start_paused = true)]
+async fn a_request_the_server_never_answers_ends_at_the_per_request_timeout() {
+    let per_request = knobas_http::HttpConfig::default().request_timeout;
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/hold/3600000", server.url) }),
+    );
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let started = tokio::time::Instant::now();
+    let call = async {
+        let answer = fetched(&*source).await;
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        (answer, started.elapsed())
+    };
+    let clock = async {
+        let real = Instant::now();
+        while server.seen().is_empty() {
+            assert!(
+                real.elapsed() < Duration::from_secs(20),
+                "the request never came"
+            );
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep_until(started + per_request + Duration::from_millis(1)).await;
+        let real = Instant::now();
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(
+                real.elapsed() < Duration::from_secs(20),
+                "the fault never came"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    let ((answer, took), ()) = tokio::join!(call, clock);
+    let fault = answer.expect_err("an hour's hold is not waited out");
+    assert!(fault.contains("ConnectionReadTimeout"), "{fault}");
+    assert!(
+        took >= per_request && took < per_request + Duration::from_secs(1),
+        "ended after {took:?}"
+    );
+}
+
+// -- the built-ins' connection handling (#2657) ---------------------------------
+
+/// **A read the server hung up on is sent once more** (#2657), as a
+/// built-in's is (#1818): the first `GET` reaches the server, which closes
+/// the connection without answering, as a keep-alive connection its idle
+/// timeout closed looks; the host sends it again, and the component reads
+/// the second answer.
+#[tokio::test]
+async fn a_read_the_server_hung_up_on_is_sent_once_more() {
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/hangup", server.url) }),
+    );
+    let answer = fetched(&*source).await.expect("the second answer");
+    assert_eq!(answer["hops"][0]["body"], "again", "{answer}");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|s| s.method == "GET"), "{seen:?}");
+}
+
+/// **A write the server hung up on is not** (#2657): it may have been acted
+/// on, so it reaches the server once and the component sees the fault.
+#[tokio::test]
+async fn a_write_the_server_hung_up_on_is_not_sent_again() {
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/hangup", server.url), "post_mib": 1 }),
+    );
+    let fault = fetched(&*source).await.expect_err("no answer came");
+    assert!(fault.contains("hangup"), "{fault}");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].method, "POST");
+}
+
+/// **Every request carries knobas' `User-Agent`** (#2657), as a built-in's
+/// does: `knobas/<version> (<adapter_kind>/<adapter_version>)`, so an admin
+/// reading the access log can tell what is calling, an external adapter
+/// included. To another declared host as well as to the instance.
+#[tokio::test]
+async fn a_component_s_request_carries_knobas_user_agent() {
+    let instance = Server::start().await;
+    let mirror = Server::start().await;
+    let expected = format!("knobas/{} (wasm-fixture/0.1.0)", env!("CARGO_PKG_VERSION"));
+    for (server, url) in [
+        (&instance, format!("{}/hold/0", instance.url)),
+        (&mirror, format!("{}/hold/0", mirror.url)),
+    ] {
+        let source = build(
+            &instance.url,
+            serde_json::json!({ "fetch": url, "mirror": mirror.url }),
+        );
+        fetched(&*source).await.expect("answered");
+        let seen = server.seen();
+        assert_eq!(
+            seen.last().and_then(|s| s.header("user-agent")),
+            Some(expected.as_str()),
+            "{seen:?}"
         );
     }
 }

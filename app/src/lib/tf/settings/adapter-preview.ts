@@ -34,9 +34,13 @@ export function rolesLine(roles: RoleClaim[]): string {
   return roles.length === 0 ? "None" : roles.map((claim) => roleWord(claim.role)).join(", ");
 }
 
-/** The limits every call is held to, each said as asked for or the default. */
+/**
+ * The limits every call is held to, each said as asked for or the default. The
+ * deadline counts the adapter's own running time, not its waits on requests or
+ * on the mirror (#2656), so it is said as running time.
+ */
 export function limitsLine(limits: AdapterLimits): string {
-  const deadline = `${secondsLabel(limits.deadline_secs)} per call (${limits.deadline_asked ? "asked for" : "the default"})`;
+  const deadline = `${secondsLabel(limits.deadline_secs)} of running time per call (${limits.deadline_asked ? "asked for" : "the default"})`;
   const memory = `${limits.memory_mib} MiB of memory (${limits.memory_asked ? "asked for" : "the default"})`;
   const kept = `${kibLabel(limits.kept_kib)} kept per source between calls (${limits.kept_asked ? "asked for" : "the default"})`;
   return `${deadline}, ${memory}, ${kept}`;
@@ -106,7 +110,7 @@ export function updateChanges(installed: AdapterPreview, release: AdapterPreview
   const was = installed.limits;
   const next = release.limits;
   if (was.deadline_secs !== next.deadline_secs) {
-    lines.push(`Each call may take ${secondsLabel(next.deadline_secs)}, was ${secondsLabel(was.deadline_secs)}.`);
+    lines.push(`Each call may run for ${secondsLabel(next.deadline_secs)}, was ${secondsLabel(was.deadline_secs)}.`);
   }
   if (was.memory_mib !== next.memory_mib) {
     lines.push(`Each call may use ${next.memory_mib} MiB of memory, was ${was.memory_mib} MiB.`);

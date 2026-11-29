@@ -36,7 +36,7 @@ test("an update that narrows says what it no longer reaches or claims, and a dea
     "It no longer reaches api.example.com.",
     "It newly claims wasm-fixture:survey-desk.",
     "It no longer claims CI.",
-    "Each call may take 30s, was 10m.",
+    "Each call may run for 30s, was 10m.",
   ]);
 });
 
@@ -46,11 +46,13 @@ test("a claim whose reads change is the same role", () => {
 
 test("the limits say which the manifest asks for and which are the default", () => {
   expect(limitsLine(release().limits)).toBe(
-    "10m per call (the default), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)",
+    "10m of running time per call (the default), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)",
   );
   expect(
     limitsLine({ deadline_secs: 600, deadline_asked: false, memory_mib: 512, memory_asked: true, kept_kib: 64, kept_asked: true }),
-  ).toBe("10m per call (the default), 512 MiB of memory (asked for), 64 KiB kept per source between calls (asked for)");
+  ).toBe(
+    "10m of running time per call (the default), 512 MiB of memory (asked for), 64 KiB kept per source between calls (asked for)",
+  );
 });
 
 test("an update that moves the kept memory's bound says so (#2665)", () => {

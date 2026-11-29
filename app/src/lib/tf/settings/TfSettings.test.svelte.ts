@@ -881,7 +881,7 @@ test("Add a source shows an adapter's roles, hosts and limits before it installs
     ["Roles", "wasm-fixture:survey-desk, CI"],
     ["Hosts", "It may reach this source's address, api.example.com and the host in its mirror setting, and no other host."],
     ["Permissions", "None"],
-    ["Limits", "30s per call (asked for), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)"],
+    ["Limits", "30s of running time per call (asked for), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)"],
   ]);
 });
 
