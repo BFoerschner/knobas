@@ -91,6 +91,9 @@ impl Kept {
 
     /// Keep `value` under `name`, unless the store would pass its bound.
     pub(crate) fn set(&self, name: String, value: Vec<u8>) -> Result<(), String> {
+        // Asked under the lock `retire` clears the values under, so a value
+        // set while the store is retired is never kept past the clearing.
+        let mut values = self.values();
         if self.retired() {
             return Err(
                 "the source was built again since this call began, and its kept \
@@ -98,7 +101,6 @@ impl Kept {
                     .to_owned(),
             );
         }
-        let mut values = self.values();
         let freed = values.map.get(&name).map_or(0, |old| size(&name, old));
         let used = values.used - freed + size(&name, &value);
         if used > self.bound {
