@@ -2,7 +2,7 @@
 
 An **external adapter** is how a system knobas has no built-in adapter for gets into knobas: one WebAssembly component, published as a release on a forge, that a reader installs from inside the app. People looking for this often search for "knobas plugins"; the glossary's word is external adapter ([`CONTEXT.md`](../../CONTEXT.md#external-adapter)), and these pages use it.
 
-The component runs in a sandbox with no disk, no environment and no keychain. Its one way out is HTTP to the hosts its manifest declares. knobas attaches the reader's credential to those requests itself, so the component never holds a secret ([ADR-0028](../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md)). Inside the sandbox it is an ordinary source: it syncs items into the mirror, answers live reads, performs writes, and fills the [roles](../../CONTEXT.md#role) it claims, so its items appear on the same surfaces as Jira's or Confluence's.
+The component runs in a sandbox with no disk, no environment and no keychain. Its one way out is HTTP to the hosts its manifest declares. knobas attaches the reader's credential to those requests itself, so the component never holds a secret unless the reader grants it the `credential` permission at install ([signing-in.md](signing-in.md), [ADR-0028](../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md)). Inside the sandbox it is an ordinary source: it syncs items into the mirror, answers live reads, performs writes, and fills the [roles](../../CONTEXT.md#role) it claims, so its items appear on the same surfaces as Jira's or Confluence's.
 
 The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoerschner/knobas-adapter-xwiki), an XWiki adapter that fills the wiki role, writes back, and is checked against a real XWiki. Every guide below points into it.
 
@@ -24,7 +24,7 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 
 Two reference pages hold the exact shapes:
 
-- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.8.0, every function and every JSON type, and what an external adapter cannot do yet.
+- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.8.0, every function and every JSON type, and how each `Source` method reaches an external adapter.
 - [reference/descriptor.md](reference/descriptor.md): everything an adapter declares about itself, field by field, with the role minimums.
 
 ## What knobas gives you, and what it does not

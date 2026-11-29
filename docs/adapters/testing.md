@@ -25,8 +25,8 @@ Record real responses once and test against them: the XWiki adapter's `adapter/t
 
 ```toml
 [dependencies]
-knobas-wasm-host = { git = "https://github.com/BFoerschner/knobas", tag = "v3.2.9-ux7" }
-knobas-source = { git = "https://github.com/BFoerschner/knobas", tag = "v3.2.9-ux7" }
+knobas-wasm-host = { git = "https://github.com/BFoerschner/knobas", tag = "<release>" }
+knobas-source = { git = "https://github.com/BFoerschner/knobas", tag = "<release>" }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ```

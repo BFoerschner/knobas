@@ -137,7 +137,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `url_forms` | array of `UrlForm` | no | `[]` |
 | `code_pages` | `CodePages` object | no | absent |
 | `by_hand_by_default` | boolean | no | `false` |
-| `passwords` | `passwords::Offers` object | no | absent; install refuses it |
+| `passwords` | `passwords::Offers` object | no | absent; install accepts it only from a manifest that asks for the `passwords` permission (1.8.0) |
 | `mirror_listings` | array of `MirrorListing` | no | `[]`; read since 1.8.0 |
 | `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
 | `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
