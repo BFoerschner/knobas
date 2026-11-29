@@ -53,6 +53,7 @@ mod external_adapter_release;
 mod external_code_host;
 mod external_docs;
 mod external_kept;
+mod external_mirror_first;
 mod external_passwords;
 mod external_views;
 mod favourites_ipc;

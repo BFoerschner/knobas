@@ -1,7 +1,8 @@
 //! Strings an external adapter's descriptor declares, made `'static` once
 //! (#2675): the SPI's shapes the sync's passes plan from
-//! (`knobas_source::tree::TreeShape`) hold `&'static str`s, as a built-in's
-//! constants are, and a component's are read at run time.
+//! (`knobas_source::tree::TreeShape`) and the kind a mirror listing holds
+//! (#2677) are `&'static str`s, as a built-in's constants are, and a
+//! component's are read at run time.
 //!
 //! Each distinct string and path is leaked once for the life of the
 //! process and handed out again after, so building a source again (every

@@ -319,6 +319,7 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
         source_actions: Vec::new(),
         clone_from: Vec::new(),
         url_forms: Vec::new(),
+        mirror_listings: Vec::new(),
         web_sign_in: None,
         web_links: None,
         tree_shape: None,

@@ -289,3 +289,5 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
         }),
     });
 }
+
+pub(crate) mod mirror;

@@ -62,6 +62,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         web_links: None,
         tree_shape: None,
         tree_sections: None,
+        mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
         web_sign_in: Some(knobas_source::web_sign_in::WebSignInPages::at(&[

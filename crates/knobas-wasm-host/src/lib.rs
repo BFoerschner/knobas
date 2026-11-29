@@ -372,6 +372,17 @@ impl WasmAdapter {
         {
             return Err(LoadError::Descriptor(format!("web_sign_in: {error}")));
         }
+        // Its mirror listings (#2677), the battery's static half of clause 21.
+        {
+            let kinds: Vec<&str> = template
+                .entity_kinds
+                .iter()
+                .map(|k| k.id.as_str())
+                .collect();
+            if let Err(error) = knobas_source::mirror::check(&template.mirror_listings, &kinds) {
+                return Err(LoadError::Descriptor(format!("mirror_listings: {error}")));
+            }
+        }
         if let Some(links) = &template.web_links {
             let kinds: Vec<&str> = template
                 .entity_kinds
@@ -382,7 +393,7 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("web_links: {error}")));
             }
         }
-        // Its tree sections (#2676), the battery's static half of clause 22.
+        // Its tree sections (#2676), the battery's static half of clause 23.
         if let Some(sections) = &template.tree_sections {
             let kinds: Vec<&str> = template
                 .entity_kinds
@@ -393,7 +404,7 @@ impl WasmAdapter {
                 return Err(LoadError::Descriptor(format!("tree_sections: {error}")));
             }
         }
-        // Its tree shape (#2675), the battery's static half of clause 21.
+        // Its tree shape (#2675), the battery's static half of clause 22.
         if let Some(shape) = &template.tree_shape {
             let kinds: Vec<&str> = template
                 .entity_kinds
