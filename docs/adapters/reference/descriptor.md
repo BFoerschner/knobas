@@ -10,7 +10,7 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 
 | When | What is read | What refuses it |
 |---|---|---|
-| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
+| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules; from one built against 1.8.0, `mirror_listings` that break theirs. A template that declares `edit_ticket` from a component that does not export `tickets`. |
 | Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
@@ -138,6 +138,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `code_pages` | `CodePages` object | no | absent |
 | `by_hand_by_default` | boolean | no | `false` |
 | `passwords` | `passwords::Offers` object | no | absent; install refuses it |
+| `mirror_listings` | array of `MirrorListing` | no | `[]`; read since 1.8.0 |
 | `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
 | `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
 
@@ -536,6 +537,29 @@ Read since 1.7.0. Where the source's own website shows its sign-in form. A sourc
 A component built against 1.6.0 or earlier has the key dropped, and its site offers *Fill sign-in* alone. Absent, the site offers the same.
 
 Source: `crates/knobas-source/src/web_sign_in.rs`; `own_user` and `fill_from` in `crates/knobas-app/src/site.rs`; `WasmAdapter::declares_web_sign_in` in `crates/knobas-wasm-host/src/lib.rs`; [ADR-0050](../../adr/0050-a-sources-site-is-a-web-view-of-its-own-with-no-way-into-knobas.md).
+
+### `mirror_listings`
+
+Read since 1.8.0 (#2677). Which sections of a page are drawn from the records the mirror holds under the entity, and of which kind those records are, so a page opened for the first time shows its listing before the source answers, as a built-in's repository shows its branches. A built-in answers `Source::mirror_listing_kind` itself; an external adapter declares the answers here, and the host answers that method with them. The listing itself is drawn by the [`mirrors.mirror-listing`](interface.md#interface-mirrors-exported-optional-since-180) export.
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `kind` | string | The kind of the entity whose page shows the section. |
+| `section` | string, optional | The section, as the view names it; left out, the view's default. |
+| `holds` | string | The kind of the records under the entity the listing is drawn from: those whose declared `parent` in `payload_paths` names it. |
+
+```json
+[{"kind": "repo", "section": "branches", "holds": "branch"},
+ {"kind": "repo", "section": "commits", "holds": "commit"}]
+```
+
+**knobas tells a listing by its section.** An entity id does not say its kind, so the host answers a section with the kind the entries naming it hold, for an entity of any kind; `mirror-listing` answers none for an entity whose kind lists no such section.
+
+`mirror::check` holds it to these rules at load and in the battery, clause 20, and names the first one broken: each `kind` and `holds` is one `entity_kinds` declares; no section is blank; no kind declares a section twice; no section holds two kinds. The battery also holds it to what `Source::mirror_listing_kind` answers for each record of a declared kind the sync emitted.
+
+Declare it with the `mirrors` export; without the export the host answers none, and knobas asks for no listing. A component built against 1.7.0 or earlier has the key dropped.
+
+Source: `MirrorListing`, `listing_kind` and `check` in `crates/knobas-source/src/mirror.rs`; `check_mirror_listings` in `crates/knobas-source/src/contract.rs`; `crates/knobas-wasm-host/src/family/code_reads/mirror.rs`.
 
 ### `web_links`
 
