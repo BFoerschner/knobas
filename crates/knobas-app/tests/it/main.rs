@@ -52,6 +52,7 @@ mod external_adapter_install;
 mod external_adapter_release;
 mod external_code_host;
 mod external_docs;
+mod external_passwords;
 mod favourites_ipc;
 mod file_pipelines;
 mod files_on_sync;
