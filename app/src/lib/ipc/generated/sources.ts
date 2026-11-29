@@ -59,8 +59,8 @@ export type AdapterSource = { id: string, display_name: string, };
 
 /**
  * One installed external adapter, as Settings lists it (#1209, #1210): its
- * pin, its sources, why it was refused at load or restore, and the last
- * update check.
+ * pin, its sources, why it was refused at load or restore, each static rule
+ * it breaks (#2658), and the last update check.
  */
 export type AdapterStatus = { adapter_kind: string, 
 /**
@@ -71,6 +71,14 @@ name: string, adapter_version: string, interface_version: string, source_url: st
  * Why the adapter was refused at load or restore; `None` when it runs.
  */
 refused: string | null, 
+/**
+ * Each static rule its descriptor breaks, as a sentence naming the rule
+ * and the declaration (#2658): install refuses such an adapter, so only
+ * one installed before the rule existed has any. It loads and runs all
+ * the same. Empty for an adapter refused at load, whose descriptor was
+ * never read.
+ */
+fails: Array<string>, 
 /**
  * The last update check; `None` before one ran.
  */

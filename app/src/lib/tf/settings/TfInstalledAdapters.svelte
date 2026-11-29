@@ -16,6 +16,11 @@
   An adapter refused at load or restore says why on its row (a restore whose
   release changed hash is one), and can still be uninstalled.
 
+  An adapter installed before a static rule existed, and breaking it, loads
+  and runs all the same (#2658); its row names each rule it breaks, one line
+  each, as *Breaks the <rule> rule (<declaration>): <why>*. Install and
+  update refuse such a release.
+
   *Uninstall…* asks once per source of the adapter what *Remove…* on its
   page asks, keep what it synced or delete it, and sends one answer each.
   Drawn only once one adapter is installed: the built-in ones are not here.
@@ -200,6 +205,10 @@
               <!-- Text: a reason quotes what the release and the checks wrote. -->
               <span class="tf-stg-si {said.err ? 'tf-stg-errt' : ''}">{said.text}</span>
             {/if}
+            {#each row.fails as fail (fail)}
+              <!-- Text: the check's own sentence, naming the rule and the declaration (#2658). -->
+              <span class="tf-stg-si tf-stg-warnt tf-ext-fails">Breaks {fail}</span>
+            {/each}
           </span>
           <span class="tf-trail">
             {#if row.update?.state === "available" && row.refused === null}

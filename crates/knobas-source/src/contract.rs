@@ -325,6 +325,90 @@ fn known_write_ops(src_id: &str) -> Vec<(&'static str, crate::WriteOp)> {
     .collect()
 }
 
+/// Clause 5's static half: every declared write op is a [`WriteOp`]
+/// identifier the SPI knows, and `Capability::Write` is declared exactly
+/// when `write_ops` lists one. Install holds an external adapter to it
+/// (#2658), and the battery panics with its sentence.
+///
+/// [`WriteOp`]: crate::WriteOp
+///
+/// # Errors
+///
+/// A sentence naming `descriptor.write_ops` and what is wrong with it.
+pub fn check_write_ops(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let known = known_write_ops(&d.id);
+    if let Some(id) = d
+        .write_ops
+        .iter()
+        .find(|id| !known.iter().any(|(k, _)| *k == id.as_str()))
+    {
+        return Err(format!(
+            "descriptor.write_ops declares {id:?}, which is not a WriteOp identifier the SPI \
+             knows -- the UI renders its action bar from these, so a typo here is an action that \
+             silently never appears"
+        ));
+    }
+    // `Capability::Write` and `write_ops` are two signals for one fact. Left
+    // unchecked they drift, and neither of the two ways they can disagree is a
+    // valid state: a source that advertises writing with nothing to offer, or
+    // one whose actions the UI renders while the source reads as read-only.
+    let declares_write = d.capabilities.contains(&crate::Capability::Write);
+    if declares_write && d.write_ops.is_empty() {
+        return Err(
+            "descriptor declares Capability::Write but lists no write_ops -- there is \
+                    no action for the UI to offer"
+                .to_owned(),
+        );
+    }
+    if !declares_write && !d.write_ops.is_empty() {
+        return Err(format!(
+            "descriptor lists write_ops {:?} but does not declare Capability::Write -- the source \
+             reads as read-only while advertising actions",
+            d.write_ops
+        ));
+    }
+    Ok(())
+}
+
+/// Clause 11's static half: `source_actions` is declared exactly when
+/// `write_ops` lists [`SOURCE_ACTION`](crate::SOURCE_ACTION), and each id is
+/// there once and not blank. Install holds an external adapter to it
+/// (#2658), and the battery panics with its sentence.
+///
+/// # Errors
+///
+/// A sentence naming `descriptor.source_actions` and what is wrong with it.
+pub fn check_source_action_ids(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let declares_op = d.write_ops.iter().any(|w| w == crate::SOURCE_ACTION);
+    if !declares_op && !d.source_actions.is_empty() {
+        return Err(format!(
+            "descriptor.source_actions declares {:?} but write_ops does not list {:?} -- the \
+             shell draws no source action for a source that does not offer the op",
+            d.source_actions,
+            crate::SOURCE_ACTION
+        ));
+    }
+    if declares_op && d.source_actions.is_empty() {
+        return Err(format!(
+            "write_ops lists {:?} but descriptor.source_actions declares none -- there is no \
+             action for it to perform",
+            crate::SOURCE_ACTION
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(id) = d
+        .source_actions
+        .iter()
+        .find(|id| id.trim().is_empty() || !seen.insert(id.as_str()))
+    {
+        return Err(format!(
+            "descriptor.source_actions has a blank or repeated id {id:?} -- a view's action and \
+             the queued write name the action by it"
+        ));
+    }
+    Ok(())
+}
+
 /// The id clause 11 asks an adapter to perform as a source action, which it
 /// must not declare. Named after the battery, so no adapter's real action
 /// is called this.
@@ -462,31 +546,10 @@ where
     //    compiled-in adapter this holds it to its own refusal, the defence
     //    behind the flush's; over a WASM guest it is the host's refusal it
     //    sees.
-    let known = known_write_ops(&src_id);
-    for id in &d.write_ops {
-        assert!(
-            known.iter().any(|(k, _)| *k == id.as_str()),
-            "descriptor.write_ops declares {id:?}, which is not a WriteOp identifier the SPI \
-             knows -- the UI renders its action bar from these, so a typo here is an action that \
-             silently never appears"
-        );
+    if let Err(error) = check_write_ops(&d) {
+        panic!("{error}");
     }
-    // `Capability::Write` and `write_ops` are two signals for one fact. Left
-    // unchecked they drift, and neither of the two ways they can disagree is a
-    // valid state: a source that advertises writing with nothing to offer, or
-    // one whose actions the UI renders while the source reads as read-only.
-    let declares_write = d.capabilities.contains(&crate::Capability::Write);
-    assert!(
-        !declares_write || !d.write_ops.is_empty(),
-        "descriptor declares Capability::Write but lists no write_ops -- there is no action for \
-         the UI to offer"
-    );
-    assert!(
-        declares_write || d.write_ops.is_empty(),
-        "descriptor lists write_ops {:?} but does not declare Capability::Write -- the source \
-         reads as read-only while advertising actions",
-        d.write_ops
-    );
+    let known = known_write_ops(&src_id);
     for (id, op) in known {
         if d.write_ops.iter().any(|w| w.as_str() == id) {
             // Declared: an adapter runs this battery against its real backend,
@@ -1257,28 +1320,10 @@ fn declared_paths(paths: &crate::KindPaths) -> Vec<knobas_spi_types::payload::Pa
 /// does not was already probed by clause 5. The skip is pinned by
 /// `accepts_a_declared_source_action_without_performing_it`.
 async fn check_source_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor) {
-    let declares_op = d.write_ops.iter().any(|w| w == crate::SOURCE_ACTION);
-    assert!(
-        declares_op || d.source_actions.is_empty(),
-        "descriptor.source_actions declares {:?} but write_ops does not list {:?} -- the shell \
-         draws no source action for a source that does not offer the op",
-        d.source_actions,
-        crate::SOURCE_ACTION
-    );
-    assert!(
-        !declares_op || !d.source_actions.is_empty(),
-        "write_ops lists {:?} but descriptor.source_actions declares none -- there is no action \
-         for it to perform",
-        crate::SOURCE_ACTION
-    );
-    let mut seen = std::collections::HashSet::new();
-    for id in &d.source_actions {
-        assert!(
-            !id.trim().is_empty() && seen.insert(id.as_str()),
-            "descriptor.source_actions has a blank or repeated id {id:?} -- a view's action and \
-             the queued write name the action by it"
-        );
+    if let Err(error) = check_source_action_ids(d) {
+        panic!("{error}");
     }
+    let declares_op = d.write_ops.iter().any(|w| w == crate::SOURCE_ACTION);
     if !declares_op
         || d.source_actions
             .iter()

@@ -60,7 +60,7 @@ Releases are fetched over HTTPS through knobas' HTTP stack, with no credential: 
 
 **Install** fetches the release and runs every static check ([testing.md](testing.md#static-what-install-checks)), then shows the reader the adapter's name, version, roles, the hosts it may reach and its limits, and writes nothing. Only *Install* installs, held to the hash of what was shown, so a release that moved in between is refused. knobas stores the component in the profile under its hash, records the repository, the tag and the hash, and re-hashes the stored file at every start: the code that holds a credential is the code the reader installed, or none. Install refuses a kind a built-in or an installed adapter already has.
 
-**Update.** knobas checks for a newer release and says one exists; it never switches on its own. Updating shows the new release beside the installed one, runs every static check on it, and is held to what was shown. A refused update leaves the installed adapter as it was.
+**Update.** knobas checks for a newer release and says one exists; it never switches on its own. Updating shows the new release beside the installed one, runs every static check on it, and is held to what was shown. A refused update leaves the installed adapter as it was. Loading at start runs none of the static checks: an adapter that breaks a rule a later knobas added keeps loading, and Settings names the rule on its row.
 
 **Uninstall** asks, for each source of the adapter, what *Remove source and its items* asks: purge its items, or keep them, disabled.
 
