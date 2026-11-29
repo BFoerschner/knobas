@@ -10,7 +10,7 @@ pub(crate) mod follow_up;
 pub(crate) mod memory;
 pub(crate) mod passwords;
 pub(crate) mod refusals;
-mod sink_notes;
+pub(crate) mod sink_notes;
 
 /// Every family's keys in the fixture's descriptor, in every build.
 pub(crate) fn describe(descriptor: &mut SourceDescriptor) {

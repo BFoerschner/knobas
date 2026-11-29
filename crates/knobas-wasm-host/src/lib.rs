@@ -666,6 +666,18 @@ impl WasmAdapter {
         self.inner.template.clone()
     }
 
+    /// The template as this adapter's sources are built (#2670): without
+    /// the passwords role where the adapter does not hold its permission, as
+    /// [`Self::build`] takes it out of each source's descriptor. What a
+    /// reader's pages take an adapter's roles and offers from; install's
+    /// checks read [`Self::template`], which keeps what the component claims.
+    #[must_use]
+    pub fn held_template(&self) -> SourceDescriptor {
+        let mut descriptor = self.template();
+        family::passwords::withhold(self, &mut descriptor);
+        descriptor
+    }
+
     /// A source of this adapter, from a configured instance: the registry's
     /// `build`. The component's descriptor is read once, here.
     ///
@@ -912,6 +924,17 @@ impl HostState {
             quiet: false,
             quieted: 0,
         }
+    }
+
+    /// Make this a call that reads or writes a protected value (#2668,
+    /// ADR-0065 *The two permissions*): every log line it writes is
+    /// dropped, none of its requests is sent twice, and it leaves no
+    /// follow-up. Every secret call, a secret read, a password write, an
+    /// entry's attachment read or save (#2673), is set up here.
+    pub(crate) fn protected(&mut self) {
+        self.quiet = true;
+        self.hooks.send_once();
+        self.notes.secret();
     }
 
     /// Run the call for the source `origin`: its kept memory, and notes

@@ -12,7 +12,9 @@
     feature = "v1_6",
     feature = "v1_7"
 )))]
-pub(crate) use current::{file_bytes, read_archive, read_blob};
+pub(crate) use current::{
+    artifact_bytes, attachment_bytes, download_attachment, file_bytes, read_archive, read_blob,
+};
 use knobas_adapter_sdk::SourceDescriptor;
 
 /// The 1.8.0 build's byte reads: the SDK's sink is in no older world.
@@ -27,7 +29,7 @@ mod current {
     use knobas_adapter_sdk::spi::view::{Standing, WithStanding};
     use knobas_adapter_sdk::{ByteAnswer, ByteSink, SourceError};
 
-    use crate::{Fixture, code, fetch};
+    use crate::{Fixture, builds, code, fetch};
 
     /// The file that is only there for a byte read, when the config says
     /// `"large_file_mib"`: that many MiB, streamed without its size, so the
@@ -215,6 +217,165 @@ mod current {
         }
         out.finish()?;
         Ok(Some(ByteAnswer::Read))
+    }
+
+    /// `bytes` into `sink` a chunk at a time, or too large with its size
+    /// where it is longer than the sink's cap, nothing written.
+    fn written(bytes: &[u8], sink: &mut ByteSink) -> Result<Option<ByteAnswer>, SourceError> {
+        let size = bytes.len() as u64;
+        if size > sink.cap() {
+            return Ok(Some(ByteAnswer::TooLarge { size }));
+        }
+        for chunk in bytes.chunks(CHUNK) {
+            sink.write(chunk)?;
+        }
+        Ok(Some(ByteAnswer::Read))
+    }
+
+    /// `GET url` on the instance, as a source's byte read asks it, where the
+    /// fixture has a base URL: how a test counts the reads, and how a
+    /// stand-in that hangs up fails one. `once` reads it as sent once, as
+    /// the host sends a secret call's requests (#2688): a vault that hung up
+    /// did not answer.
+    fn ask_at(fixture: &Fixture, url: &str, once: bool) -> Result<(), SourceError> {
+        if fixture.base_url.is_empty() {
+            return Ok(());
+        }
+        let status = if once {
+            let client = knobas_adapter_sdk::http::Client::new("");
+            client.exchange(client.get(url).sent_once())?.status
+        } else {
+            fetch::send(knobas_adapter_sdk::http::Method::Get, url, b"")?.status
+        };
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(SourceError::Protocol {
+                status: Some(status),
+                message: format!("{url} answered {status}"),
+            })
+        }
+    }
+
+    /// The bytes of the run's artifact at `path` into `sink` (#2673): its
+    /// image, `crane-4.png`, as [`builds::artifact_bytes`] has it. With a
+    /// base URL it first asks the instance (`GET
+    /// <base_url>/artifacts/<run>/<path>`). `None` for an entity that is no
+    /// run of the fixture's.
+    ///
+    /// # Errors
+    ///
+    /// A `404` protocol error for a path that is no artifact file;
+    /// [`SourceError::Unreachable`] when the instance does not answer; the
+    /// sink's refusal.
+    pub(crate) fn artifact_bytes(
+        fixture: &Fixture,
+        entity: &str,
+        path: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let Some(run) = fixture.key(entity).filter(|_| fixture.is_run(entity)) else {
+            return Ok(None);
+        };
+        let bytes = builds::artifact_bytes(path).ok_or_else(|| SourceError::Protocol {
+            status: Some(404),
+            message: format!("the run has no artifact file {path:?}"),
+        })?;
+        ask_at(
+            fixture,
+            &format!("{}/artifacts/{run}/{path}", fixture.base_url),
+            false,
+        )?;
+        written(bytes, sink)
+    }
+
+    /// One attachment of `entity` at `url`: its file name and bytes, after
+    /// the instance was asked for it. A ticket's address is its own
+    /// `content` (`<base_url>/attachments/<key>/<name>`, or with no base
+    /// URL `attachments/<key>/<name>`), a vault entry's its attachment id
+    /// (asked as `GET <base_url>/vault/<key>/attachments/<id>`). The vault
+    /// logs what it read, as a careless adapter would: the host drops the
+    /// line, since the read is a secret call.
+    fn attachment(
+        fixture: &Fixture,
+        entity: &str,
+        url: &str,
+    ) -> Result<Option<(&'static str, &'static [u8])>, SourceError> {
+        let Some(key) = fixture.key(entity) else {
+            return Ok(None);
+        };
+        let not_listed = || SourceError::Protocol {
+            status: Some(404),
+            message: format!("{entity} lists no attachment {url}"),
+        };
+        if let Some((name, bytes)) = crate::family::passwords::attachment(key, url) {
+            ask_at(
+                fixture,
+                &format!("{}/vault/{key}/attachments/{url}", fixture.base_url),
+                true,
+            )?;
+            knobas_adapter_sdk::log::log(
+                knobas_adapter_sdk::log::Level::Warn,
+                &format!("read attachment {url} ({} bytes)", bytes.len()),
+            );
+            return Ok(Some((name, bytes)));
+        }
+        if !fixture.tickets || crate::tickets::find(key).is_none() {
+            return Ok(None);
+        }
+        let (name, bytes) = crate::tickets::attachment(key, url).ok_or_else(not_listed)?;
+        let asked = if url.starts_with("http://") || url.starts_with("https://") {
+            url.to_owned()
+        } else {
+            format!("{}/{url}", fixture.base_url)
+        };
+        ask_at(fixture, &asked, false)?;
+        Ok(Some((name, bytes)))
+    }
+
+    /// The bytes of one attachment of `entity` into `sink` (#2673): a
+    /// ticket's (`"tickets": true`) or a vault entry's. `None` for an
+    /// entity that has none.
+    ///
+    /// # Errors
+    ///
+    /// A `404` protocol error for an address the entity does not list;
+    /// [`SourceError::Unreachable`] when the instance does not answer; the
+    /// sink's refusal.
+    pub(crate) fn attachment_bytes(
+        fixture: &Fixture,
+        entity: &str,
+        url: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        match attachment(fixture, entity, url)? {
+            Some((_, bytes)) => written(bytes, sink),
+            None => Ok(None),
+        }
+    }
+
+    /// One attachment of `entity` streamed into the download sink under
+    /// `name` (#2673), a chunk at a time; `false` for an entity that has
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// As [`attachment_bytes`].
+    pub(crate) fn download_attachment(
+        fixture: &Fixture,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut knobas_adapter_sdk::DownloadSink,
+    ) -> Result<bool, SourceError> {
+        let Some((_, bytes)) = attachment(fixture, entity, url)? else {
+            return Ok(false);
+        };
+        sink.start(name)?;
+        for chunk in bytes.chunks(CHUNK) {
+            sink.write(chunk)?;
+        }
+        Ok(true)
     }
 }
 

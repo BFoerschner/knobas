@@ -1011,3 +1011,23 @@ test("a monitored-by link made from an open monitor is read back by the roster a
   // The same pair twice is refused, as the backend refuses a link it holds.
   expect(() => h["create_link"]!({ fromId: asset, toId: canary.entity_id, relation: "monitored-by", note: null })).toThrow();
 });
+
+test("passwords: ?pw-second adds a second filler, an external vault whose Settings table reads its own declared format (#2670)", async () => {
+  const sources = await import("./fake/sources");
+  sources.seed(new URLSearchParams("pw-second"));
+  const h = demoHandlers(new URLSearchParams("pw-second")) as Calls;
+  type Summary = { id: string; adapter_kind: string; roles: { role: string }[] };
+  type Descriptor = { adapter_kind: string; passwords?: { otp_formats: { id: string }[] } | null };
+  const fillers = (h["list_sources"]!({}) as Summary[]).filter((s) => s.roles.some((c) => c.role === "passwords"));
+  expect(fillers.map((s) => [s.id, s.adapter_kind])).toEqual([["team", "pleasant"], ["harbour", "harbour-vault"]]);
+  const formats = (kind: string) => (h["list_adapters"]!({}) as Descriptor[]).find((d) => d.adapter_kind === kind)?.passwords?.otp_formats.map((f) => f.id);
+  expect(formats("harbour-vault")).toEqual(["harbour_totp"]);
+  expect(formats("pleasant")).toEqual(["pleasant", "keepass", "tray_totp", "keeotp", "otpauth"]);
+  expect(h["password_source_facts"]!({ sourceId: "harbour" })).toEqual({ entries: 2, folders: 1, formats: [["harbour_totp", 1]] });
+  const held = h["passwords_held"]!({}) as { sources: { id: string }[]; entries: unknown[][] };
+  expect(held.sources.map((s) => s.id)).toEqual(["team", "harbour"]);
+  expect(held.entries.filter((r) => r[1] === 1).map((r) => r[0])).toEqual(["harbour:pw-gate", "harbour:pw-radio"]);
+  expect(h["otp_code"]!({ entityId: "harbour:pw-gate" })).toMatchObject({ kind: "code", digits: 6 });
+  // Without the switch the page has Pleasant alone.
+  expect(((demoHandlers() as Calls)["passwords_held"]!({}) as { sources: unknown[] }).sources).toHaveLength(1);
+});

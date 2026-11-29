@@ -48,6 +48,28 @@ interface bytes {
     /// read at a full commit sha may say `fixed`; one at a branch never. A
     /// path that is no file is a `protocol` error.
     file-bytes: func(instance: instance, entity: string, path: string, commit: option<string>, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::artifact_bytes` (#2673): the bytes of one
+    /// artifact file of run `entity`, at `path` as `run-artifacts` listed
+    /// it, at most `cap` of them: the file viewer's image or PDF. The read
+    /// is never kept (the run's artifacts are read live), so a `standing`
+    /// is ignored. A path that is no artifact file is a `protocol` error.
+    artifact-bytes: func(instance: instance, entity: string, path: string, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::attachment_bytes` (#2673): the bytes of one
+    /// attachment of `entity`, at most `cap` of them: a ticket's
+    /// screenshot, a password entry's file. `url` is the attachment's
+    /// address as the component emitted it into the mirror (a ticket's
+    /// declared `content`, a password entry's attachment id). The host
+    /// refuses, without a call, an `http(s)` address on a host the manifest
+    /// does not declare and an address of any other scheme; an address with
+    /// no scheme is an id the component resolves itself, unless it starts
+    /// with two slashes and so names a host of its own. An attachment is
+    /// kept once read, as its address names one file, so a `standing` is
+    /// ignored. For a source that fills the passwords role, the call is a
+    /// secret call: its log lines are dropped and none of its requests is
+    /// sent twice.
+    attachment-bytes: func(instance: instance, entity: string, url: string, cap: u64) -> result<json, source-error>;
 }
 
 /// What a component of this family implements, which `world adapter`

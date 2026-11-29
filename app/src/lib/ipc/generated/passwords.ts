@@ -151,7 +151,15 @@ marks_protected_fields: boolean,
 /**
  * The direct writes it performs.
  */
-writes: Array<WriteKind>, };
+writes: Array<WriteKind>, 
+/**
+ * Where it finds a one-time code's key, in the order it looks (#2670):
+ * what Settings' table of code-key formats lists, each with how many
+ * entries had it. Declared exactly when it offers
+ * [`one_time_codes`](Self::one_time_codes); an entry's
+ * [`OtpInfo::format`] is one of these ids or [`OTP_UNREADABLE`].
+ */
+otp_formats: Array<OtpFormat>, };
 
 /**
  * How a one-time code is made: the hash.
@@ -159,12 +167,36 @@ writes: Array<WriteKind>, };
 export type OtpAlgorithm = "SHA1" | "SHA256" | "SHA512";
 
 /**
+ * One place a password source finds a one-time code's key (#2670), as
+ * Settings' table names it: the adapter declares it, so the shell names no
+ * source's formats of its own.
+ */
+export type OtpFormat = { 
+/**
+ * What an entry's [`OtpInfo::format`] says of a key found here. Never
+ * [`OTP_UNREADABLE`].
+ */
+id: string, 
+/**
+ * Who keeps the key there: "The server's own", "KeeTrayTOTP".
+ */
+keeper: string, 
+/**
+ * The field or fields it is in, as the source names them.
+ */
+field: string, 
+/**
+ * How the key is written there: "The key in Base32".
+ */
+form: string, };
+
+/**
  * That an entry has a code key and how its codes are made. **Never the key.**
  */
 export type OtpInfo = { 
 /**
- * Where the key was found: `keepass`, `tray_totp`, `keeotp`, `otpauth`,
- * or [`OTP_UNREADABLE`].
+ * Where the key was found: the id of one of the formats the source's
+ * [`Offers::otp_formats`] declares, or [`OTP_UNREADABLE`].
  */
 format: string, digits: number, period: number, algorithm: OtpAlgorithm, };
 
