@@ -12,7 +12,7 @@ const SITE: SiteSetting = {
 function source(over: Partial<PwSource> = {}): PwSource {
   return {
     id: "pw", name: "Team passwords", account: "mara", by_hand: true, synced_at: null, down_at: null, never_synced: false,
-    offers: { one_time_codes: false, expiry: false, usage_comments: false, audit_log: false, history: null, attachments: false, access_requests: false, marks_protected_fields: false, writes: [] },
+    offers: { one_time_codes: false, expiry: false, usage_comments: false, audit_log: false, history: null, attachments: false, access_requests: false, marks_protected_fields: false, writes: [], otp_formats: [] },
     skipped_root: null, adapter_name: "Any", web: { entry: true, folder: true },
     ...over,
   };
