@@ -108,5 +108,11 @@ export function updateChanges(installed: AdapterPreview, release: AdapterPreview
   const ids = (asks: AdapterPermission[]) => asks.map((ask) => ask.id);
   for (const id of gained(ids(installed.permissions), ids(release.permissions))) lines.push(`It newly asks to ${permissionDoes(id)}.`);
   for (const id of gained(ids(release.permissions), ids(installed.permissions))) lines.push(`It no longer asks to ${permissionDoes(id)}.`);
+  // An optional permission the release makes required: the update holds it
+  // whatever the reader chose before, so the dialog must open for it.
+  for (const ask of release.permissions) {
+    const was = installed.permissions.find((old) => old.id === ask.id);
+    if (ask.required && was !== undefined && !was.required) lines.push(`It now needs to ${permissionDoes(ask.id)}, which was optional.`);
+  }
   return lines;
 }

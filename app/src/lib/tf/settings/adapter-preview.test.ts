@@ -80,4 +80,9 @@ test("an update says a permission it newly asks for or no longer asks for (#2659
     "It no longer asks to see this source's credential, its secret and account.",
   ]);
   expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, without: "Other words." }] }))).toEqual([]);
+  // Made required: the update holds it whatever was chosen, so it is said and the dialog opens.
+  expect(updateChanges(release({ permissions: [PASSWORDS] }), release({ permissions: [{ ...PASSWORDS, required: true }] }))).toEqual([
+    "It now needs to fill the passwords role, which was optional.",
+  ]);
+  expect(updateChanges(release({ permissions: [CREDENTIAL] }), release({ permissions: [{ ...CREDENTIAL, required: false }] }))).toEqual([]);
 });
