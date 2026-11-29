@@ -475,7 +475,10 @@ impl LiveSources {
     /// earlier. A view never read is drawn from the mirror's record where the
     /// adapter draws anything from it (`Source::mirror_view`), as of the sync
     /// that wrote it, and read behind. Only a view knobas holds nothing of is
-    /// read now, and waited for; its answer is kept, and held.
+    /// read now, and waited for; its answer is kept, and held. A held read
+    /// of a section that reads a branch's head gives way to the view at the
+    /// head the mirror holds when it is older than the sync that saw that
+    /// head (#2695).
     ///
     /// # Errors
     ///
@@ -556,6 +559,30 @@ impl LiveSources {
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(at), None));
         }
+        // A held read of a section that reads a branch's head, older than the
+        // sync that saw the head the mirror holds now, gives way to the view
+        // at that head (#2695, ADR-0042 as amended 2026-11-29): it may stand
+        // at a commit a push since left behind.
+        let tip = match (store.as_ref(), &held) {
+            (Some(pool), Some(_)) if !fixed => {
+                super::stored_tree::mirror_tip(pool, lent.source.as_ref(), entity, section).await
+            }
+            _ => None,
+        };
+        if let Some((held_at, _)) = &held
+            && let Some(tip) = &tip
+            && *held_at < tip.synced_at
+            && let Some((view, synced_at)) =
+                super::stored_tree::at_mirror_tip(lent.source.as_ref(), entity, section, tip).await
+        {
+            self.reads().put_at(
+                key.clone(),
+                Answer::View(Some(view.clone()), before),
+                synced_at,
+            );
+            self.read_behind(&lent.source, vec![key]);
+            return Ok((Some(view), Some(synced_at), unkept));
+        }
         // Held with the standing its source said, it follows that standing as
         // a built-in's follows its own (#2674).
         if let Some((at, answer)) = held
@@ -614,10 +641,16 @@ impl LiveSources {
         // mirror holds there (the forge-rounds pass, 2026-11-15), one round
         // of the forge where learning the tip took two more, as of the sync
         // that saw it; read behind, and never held.
-        if !fixed
-            && let Some(pool) = store.as_ref()
+        let tip = match (tip, store.as_ref()) {
+            (Some(tip), _) => Some(tip),
+            (None, Some(pool)) if !fixed => {
+                super::stored_tree::mirror_tip(pool, lent.source.as_ref(), entity, section).await
+            }
+            (None, _) => None,
+        };
+        if let Some(tip) = &tip
             && let Some((view, synced_at)) =
-                super::stored_tree::at_mirror_tip(pool, lent.source.as_ref(), entity, section).await
+                super::stored_tree::at_mirror_tip(lent.source.as_ref(), entity, section, tip).await
         {
             self.reads().put_at(
                 key.clone(),

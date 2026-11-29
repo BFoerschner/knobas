@@ -56,11 +56,13 @@ const SOURCE: Lists<'static> = Lists {
         "tree_view",
         "tip_branch",
         "view_at_tip",
+        "refresh_under",
+        "held_shape",
         "artifact_bytes",
         "attachment_bytes",
         "download_attachment",
     ],
-    open: &["refresh_under", "held_shape"],
+    open: &[],
     excepted: &[],
 };
 

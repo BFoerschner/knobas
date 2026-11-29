@@ -1,6 +1,6 @@
 //! Strings an external adapter's descriptor declares, made `'static` once
 //! (#2675): the SPI's shapes the sync's passes plan from
-//! (`knobas_source::tree::TreeShape`) and the kind a mirror listing holds
+//! (`knobas_source::tree::TreeShape`, `knobas_source::held::HeldShape`) and the kind a mirror listing holds
 //! (#2677) are `&'static str`s, as a built-in's constants are, and a
 //! component's are read at run time.
 //!
@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use knobas_source::held::{DeclaredHeldShape, HeldShape};
 use knobas_source::tree::{DeclaredTreeShape, PullShape, TreeShape};
 
 fn strings() -> &'static Mutex<HashSet<&'static str>> {
@@ -61,6 +62,20 @@ pub(crate) fn tree_shape(declared: &DeclaredTreeShape) -> TreeShape {
             state: path(&pull.state),
             open: str(&pull.open),
         }),
+    }
+}
+
+/// The held shape a descriptor declares, as the held-sections pass reads
+/// one (#2679).
+pub(crate) fn held_shape(declared: &DeclaredHeldShape) -> HeldShape {
+    HeldShape {
+        kind: str(&declared.kind),
+        section: str(&declared.section),
+        state: path(&declared.state),
+        open: str(&declared.open),
+        base: path(&declared.base),
+        head: path(&declared.head),
+        count: declared.count.as_deref().map(path),
     }
 }
 

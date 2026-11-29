@@ -87,6 +87,7 @@ impl Source for Flood {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,

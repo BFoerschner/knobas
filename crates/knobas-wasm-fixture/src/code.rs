@@ -347,21 +347,7 @@ pub fn items(source: &str) -> Vec<SyncItem> {
             }),
         ));
     }
-    items.push(item(
-        format!("{REPO}#{PR_NUMBER}"),
-        "pr",
-        "Report crane telemetry every minute",
-        serde_json::json!({
-            "number": PR_NUMBER,
-            "repository": repository(),
-            "state": "open",
-            "head": TOPIC,
-            "base": MAIN,
-            "head_sha": TOPIC_SHA,
-            "reviewers": [{ "login": "pilot-ana" }],
-            "merged": false,
-        }),
-    ));
+    items.push(pull(source, PR_NUMBER));
     for (sha, branch, title, _) in COMMITS {
         items.push(item(
             format!("{REPO}@{sha}"),
@@ -371,6 +357,42 @@ pub fn items(source: &str) -> Vec<SyncItem> {
         ));
     }
     items
+}
+
+/// Pull request `number` of the repository, open from `crane-telemetry`
+/// into `main`: the merge base and the head are what the descriptor's
+/// `held_shape` plans from (#2679), its `comments` the count.
+pub fn pull(source: &str, number: u64) -> SyncItem {
+    SyncItem {
+        entity: EntityRef::new(source, &format!("{REPO}#{number}")),
+        kind: "pr".into(),
+        title: "Report crane telemetry every minute".into(),
+        body_text: String::new(),
+        author: Some("harbourmaster".into()),
+        updated_at: Utc.with_ymd_and_hms(2026, 10, 18, 9, 8, 0).single(),
+        payload: serde_json::json!({
+            "number": number,
+            "repository": repository(),
+            "state": "open",
+            "head": TOPIC,
+            "base": MAIN,
+            "head_sha": TOPIC_SHA,
+            "base_sha": MAIN_SHA,
+            "comments": 1,
+            "reviewers": [{ "login": "pilot-ana" }],
+            "merged": false,
+        }),
+        web_url: None,
+        deleted: false,
+    }
+}
+
+/// The number of a pull request's key, `harbour/quay-ops#<n>`.
+pub fn pull_number(key: &str) -> Option<u64> {
+    key.strip_prefix(&format!("{REPO}#"))?
+        .parse()
+        .ok()
+        .filter(|n| *n >= 1)
 }
 
 fn section(id: &str, title: &str, blocks: Vec<Block>) -> ViewSection {
@@ -397,7 +419,7 @@ pub fn view(key: &str, wanted: Option<&str>) -> Option<Result<SourceView, String
         }
         return Some(tree_view(name, wanted).map_or_else(missing, Ok));
     }
-    if key == format!("{REPO}#{PR_NUMBER}") {
+    if pull_number(key).is_some() {
         return Some(match wanted {
             None => Ok(SourceView::new(vec![
                 section(

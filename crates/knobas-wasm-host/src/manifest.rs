@@ -196,11 +196,15 @@ pub enum Rule {
     /// Each of `search_aliases` is spelled as an instance id, listed once
     /// (battery clause 25, #2654).
     SearchAliases,
+    /// A `held_shape` names a declared kind, `section` and `open` are not
+    /// blank, and its paths are keys (battery clause 26's static half,
+    /// #2679).
+    HeldShape,
 }
 
 impl Rule {
     /// Every rule, in the order install checks them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -212,6 +216,7 @@ impl Rule {
         Self::TreeSections,
         Self::EditorName,
         Self::SearchAliases,
+        Self::HeldShape,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -229,6 +234,7 @@ impl Rule {
             Self::TreeSections => "tree sections",
             Self::EditorName => "editor name",
             Self::SearchAliases => "search aliases",
+            Self::HeldShape => "held shape",
         }
     }
 
@@ -247,6 +253,7 @@ impl Rule {
             Self::TreeSections => "tree_sections",
             Self::EditorName => "payload_paths",
             Self::SearchAliases => "search_aliases",
+            Self::HeldShape => "held_shape",
         }
     }
 
@@ -286,6 +293,9 @@ impl Rule {
             Self::SearchAliases => {
                 knobas_source::search_aliases::check(descriptor).map_err(|e| e.to_string())
             }
+            Self::HeldShape => descriptor.held_shape.as_ref().map_or(Ok(()), |shape| {
+                knobas_source::held::check(shape, &kind_ids(descriptor))
+            }),
         }
     }
 }
@@ -956,6 +966,10 @@ mod rule_tests {
                                    "monogram": "B", "full_sync_exhaustive": true }],
                 "tree_sections": { "kinds": ["berth"], "dir": "files", "file": "files" }
             }),
+            Rule::HeldShape => serde_json::json!({
+                "held_shape": { "kind": "dock", "section": "diff", "state": ["state"],
+                                "open": "open", "base": ["base_sha"], "head": ["head_sha"] }
+            }),
         })
     }
 
@@ -1018,6 +1032,11 @@ mod rule_tests {
                 Rule::TreeSections,
                 "the adapter's descriptor breaks the tree sections rule (tree_sections): ",
             ),
+            (
+                Rule::HeldShape,
+                "the adapter's descriptor breaks the held shape rule (held_shape): kind \"dock\" \
+                 is not one of the descriptor's entity_kinds",
+            ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
             assert!(
@@ -1069,6 +1088,7 @@ mod rule_tests {
         all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;
         all.tree_shape = breaking(Rule::TreeShape).tree_shape;
         all.tree_sections = breaking(Rule::TreeSections).tree_sections;
+        all.held_shape = breaking(Rule::HeldShape).held_shape;
         let broken = broken_rules(&all);
         assert_eq!(broken.iter().map(|b| b.rule).collect::<Vec<_>>(), Rule::ALL);
         assert!(

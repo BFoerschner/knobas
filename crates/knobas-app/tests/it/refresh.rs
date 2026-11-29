@@ -324,6 +324,7 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
         web_links: None,
         tree_shape: None,
         tree_sections: None,
+        held_shape: None,
         credential_spelling: None,
         undeclared_reasons: Default::default(),
         code_pages: None,
