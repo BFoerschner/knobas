@@ -692,10 +692,12 @@ where
     //     only for one, and a write the source does not perform is refused
     //     before anything is sent.
     check_passwords(&*s, &d, &sink.0, &otp_keys).await;
+    // The declared kind ids, which clauses 18 and 21 to 23 check names
+    // against.
+    let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
     // 18. The web links (ux30): each template after the base URL, one per
     //     declared kind with `{key}` once -- see `web_links::check`.
     if let Some(links) = &d.web_links {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
         if let Err(error) = crate::web_links::check(links, &kinds) {
             panic!("descriptor.web_links: {error}");
         }
@@ -717,7 +719,6 @@ where
     //     holding two kinds, and what `mirror_listing_kind` answers for each
     //     record of a declared kind -- see `check_mirror_listings`.
     if !d.mirror_listings.is_empty() {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
         if let Err(error) =
             check_mirror_listings(&d.mirror_listings, &kinds, &sink.0, &|entity, section| {
                 s.mirror_listing_kind(entity, section)
@@ -730,7 +731,6 @@ where
     //     what `tree_shape` answers, and each path landing on a string or on
     //     nothing on the records above -- see `check_tree_shape`.
     if let Some(declared) = &d.tree_shape {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
         if let Err(error) = crate::tree::check(declared, &kinds)
             .and_then(|()| check_tree_shape(declared, s.tree_shape(), &sink.0))
         {
@@ -741,7 +741,6 @@ where
     //     distinct, and a deep link by each spelling opens a file and a
     //     folder of each kind's tree -- see `check_tree_sections`.
     if let Some(declared) = &d.tree_sections {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
         if let Err(error) = crate::view::check_tree_sections(declared, &kinds) {
             panic!("descriptor.tree_sections: {error}");
         }
