@@ -648,7 +648,7 @@ where
             panic!("descriptor.web_links: {error}");
         }
     }
-    // 20. The mirror listings (#2677): their kinds declared, no section
+    // 19. The mirror listings (#2677): their kinds declared, no section
     //     holding two kinds, and what `mirror_listing_kind` answers for each
     //     record of a declared kind -- see `check_mirror_listings`.
     if !d.mirror_listings.is_empty() {
@@ -663,7 +663,7 @@ where
     }
 }
 
-/// Clause 20: `listings` in [`crate::mirror::check`]'s rules against the
+/// Clause 19: `listings` in [`crate::mirror::check`]'s rules against the
 /// descriptor's `kinds`, and `answered`, what the source's
 /// `mirror_listing_kind` answers, naming the declared held kind for each
 /// section of each record in `items` of the listing's kind: the WASM host

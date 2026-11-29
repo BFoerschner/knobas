@@ -270,7 +270,7 @@ pub struct SourceDescriptor {
     /// adapter (#2677, spec #2638, [`mirror`]): [`Source::mirror_listing_kind`]
     /// as a constant, which the WASM host answers that method with.
     /// [`mirror::check`] holds it to its rules, and contract battery clause
-    /// 20 holds it to what `mirror_listing_kind` answers for the adapter's
+    /// 19 holds it to what `mirror_listing_kind` answers for the adapter's
     /// records. A built-in answers `mirror_listing_kind` itself and declares
     /// none. Read on the Rust side; the shell never does, so it is not on
     /// the IPC wire's types.

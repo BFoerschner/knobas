@@ -371,7 +371,7 @@ impl WasmAdapter {
         {
             return Err(LoadError::Descriptor(format!("web_sign_in: {error}")));
         }
-        // Its mirror listings (#2677), the battery's static half of clause 20.
+        // Its mirror listings (#2677), the battery's static half of clause 19.
         {
             let kinds: Vec<&str> = template
                 .entity_kinds

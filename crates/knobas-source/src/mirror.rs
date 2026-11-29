@@ -46,7 +46,7 @@ pub fn listing_kind<'a>(listings: &'a [MirrorListing], section: Option<&str>) ->
 /// `kinds`: each `kind` and `holds` one of them, no blank section, no kind
 /// and section declared twice, and no section holding two kinds (the
 /// module's *The host tells a listing by its section*). At load and in the
-/// contract battery, clause 20.
+/// contract battery, clause 19.
 ///
 /// # Errors
 ///
