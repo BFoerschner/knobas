@@ -1,0 +1,473 @@
+//! The fixture's code host (#2671, spec #2638): one repository, two
+//! branches, a pull request between them and a commit on each, synced when
+//! the config says `"code": true`, so every other test's corpus stays as it
+//! was. Only the 1.8.0 build has this module, so only it claims the role.
+//!
+//! The role's reads are answered through `view`, over the functions that
+//! cross today: the repository's (and a branch's) tree and files
+//! (`repository_tree`, `file_contents`), the pull request's diff with one
+//! line thread (`pull_request_diff`, `line_threads`), and a commit's diff
+//! (`commit_diff`). `clone_urls` is the descriptor's `clone_from`: the base
+//! URL.
+//!
+//! Keys are Gitea's grammar: `harbour/quay-ops`, `harbour/quay-ops#1`,
+//! `harbour/quay-ops@<sha>`, `harbour/quay-ops@refs/heads/<name>`. Section
+//! ids are too: `files` (the tree's top), `files:<dir>`, `file:<path>`.
+
+use chrono::{TimeZone, Utc};
+use knobas_adapter_sdk::SyncItem;
+use knobas_adapter_sdk::spi::diff::{DiffFile, LineComment, LineThread};
+use knobas_adapter_sdk::spi::role::RoleClaim;
+use knobas_adapter_sdk::spi::view::{
+    Block, Crumb, EntryKind, Fact, SourceView, TreeEntry, ViewSection,
+};
+use knobas_adapter_sdk::spi::{
+    EntityRef, KindInfo, KindPaths, ListPath, ParentPath, PayloadPath, ReviewSide, StatePath,
+    StateValue, Tone,
+};
+
+/// The repository's key: `owner/name`.
+pub const REPO: &str = "harbour/quay-ops";
+/// Its bare name.
+const NAME: &str = "quay-ops";
+/// Its default branch.
+pub const MAIN: &str = "main";
+/// The second branch, the pull request's head.
+pub const TOPIC: &str = "crane-telemetry";
+/// The commit `main` stands at: the handbook, the image and the PDF.
+pub const MAIN_SHA: &str = "4f1c2a9e0b7d3c5a8e6f1b2d4c7a9e0f3b5d8c1a";
+/// The commit `crane-telemetry` stands at, one past `main`.
+pub const TOPIC_SHA: &str = "9b3e7d1f5a2c8e4b6d0f3a7c1e5b9d2f4a8c6e0b";
+/// The pull request's number.
+pub const PR_NUMBER: u64 = 1;
+
+/// The README on `main`: a heading, the crane's image by a relative path, and
+/// a link to the PDF.
+pub const README: &str = "# Quay operations\n\nHow the harbour runs its quay cranes.\n\n![Quay crane 4](docs/crane-4.png)\n\nThe berth manual is [docs/berth-manual.pdf](docs/berth-manual.pdf).\n";
+/// The README on `crane-telemetry`: one line more.
+const README_TOPIC: &str = "# Quay operations\n\nHow the harbour runs its quay cranes.\n\n![Quay crane 4](docs/crane-4.png)\n\nThe berth manual is [docs/berth-manual.pdf](docs/berth-manual.pdf).\nCrane telemetry is reported every minute.\n";
+/// `telemetry/crane.toml`, added on `crane-telemetry`.
+const CRANE_TOML: &str = "[crane-4]\ninterval_secs = 60\n";
+
+/// `(path, size, text)` of a tree's files, `None` text for a binary one.
+type File = (&'static str, u64, Option<&'static str>);
+
+/// The files at a branch's tip, in path order.
+fn files(branch: &str) -> Vec<File> {
+    let mut files: Vec<File> = vec![
+        ("README.md", README.len() as u64, Some(README)),
+        ("docs/berth-manual.pdf", 4096, None),
+        ("docs/crane-4.png", 2048, None),
+    ];
+    if branch == TOPIC {
+        files[0] = ("README.md", README_TOPIC.len() as u64, Some(README_TOPIC));
+        files.push((
+            "telemetry/crane.toml",
+            CRANE_TOML.len() as u64,
+            Some(CRANE_TOML),
+        ));
+    }
+    files
+}
+
+/// `(sha, branch, title, unified diff)` per commit.
+const COMMITS: [(&str, &str, &str, &str); 2] = [
+    (
+        MAIN_SHA,
+        MAIN,
+        "Add the quay operations handbook",
+        "diff --git a/README.md b/README.md\nnew file mode 100644\nindex 0000000..1a2b3c4\n--- /dev/null\n+++ b/README.md\n@@ -0,0 +1,7 @@\n+# Quay operations\n+\n+How the harbour runs its quay cranes.\n+\n+![Quay crane 4](docs/crane-4.png)\n+\n+The berth manual is [docs/berth-manual.pdf](docs/berth-manual.pdf).\ndiff --git a/docs/berth-manual.pdf b/docs/berth-manual.pdf\nnew file mode 100644\nindex 0000000..2b3c4d5\nBinary files /dev/null and b/docs/berth-manual.pdf differ\ndiff --git a/docs/crane-4.png b/docs/crane-4.png\nnew file mode 100644\nindex 0000000..3c4d5e6\nBinary files /dev/null and b/docs/crane-4.png differ\n",
+    ),
+    (
+        TOPIC_SHA,
+        TOPIC,
+        "Report crane telemetry every minute",
+        TOPIC_DIFF,
+    ),
+];
+
+/// What `crane-telemetry` changes over `main`: the pull request's two files.
+const TOPIC_DIFF: &str = "diff --git a/README.md b/README.md\nindex 1a2b3c4..4d5e6f7 100644\n--- a/README.md\n+++ b/README.md\n@@ -5,3 +5,4 @@\n ![Quay crane 4](docs/crane-4.png)\n \n The berth manual is [docs/berth-manual.pdf](docs/berth-manual.pdf).\n+Crane telemetry is reported every minute.\ndiff --git a/telemetry/crane.toml b/telemetry/crane.toml\nnew file mode 100644\nindex 0000000..5e6f708\n--- /dev/null\n+++ b/telemetry/crane.toml\n@@ -0,0 +1,2 @@\n+[crane-4]\n+interval_secs = 60\n";
+
+pub fn kinds() -> [KindInfo; 4] {
+    let kind = |id: &str, label: &str, plural: &str, monogram: &str| KindInfo {
+        id: id.into(),
+        label: label.into(),
+        plural: plural.into(),
+        monogram: monogram.into(),
+        full_sync_exhaustive: true,
+        refreshes: true,
+        title_stays_in_mirror: false,
+    };
+    [
+        kind("repo", "Repository", "Repositories", "RP"),
+        kind("branch", "Branch", "Branches", "BR"),
+        kind("pr", "Pull request", "Pull requests", "PR"),
+        kind("commit", "Commit", "Commits", "CM"),
+    ]
+}
+
+/// Every path the code-host minimum requires, each landing on the payloads
+/// [`items`] writes. A parent is the repository object, named by its
+/// `full_name` and its bare `name`, as Gitea's are.
+pub fn payload_paths() -> [KindPaths; 4] {
+    let in_repo = || {
+        vec![ParentPath {
+            kind: "repo".into(),
+            at: PayloadPath::of(["repository"]),
+            names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+        }]
+    };
+    let at = |key: &str| vec![PayloadPath::of([key])];
+    [
+        KindPaths {
+            kind: "repo".into(),
+            default_branch: at("default_branch"),
+            ..KindPaths::default()
+        },
+        KindPaths {
+            kind: "branch".into(),
+            parent: in_repo(),
+            commit: at("head_sha"),
+            default_branch: at("default_branch"),
+            ..KindPaths::default()
+        },
+        KindPaths {
+            kind: "pr".into(),
+            parent: in_repo(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                open: false,
+                text_at: None,
+                values: vec![
+                    StateValue::of("open", Tone::Info),
+                    StateValue::of("merged", Tone::Ok),
+                    StateValue::of("closed", Tone::Muted),
+                ],
+            }],
+            head: at("head"),
+            base: at("base"),
+            commit: at("head_sha"),
+            reviewers: vec![ListPath {
+                at: PayloadPath::of(["reviewers"]),
+                entry: PayloadPath::of(["login"]),
+            }],
+            merged: at("merged"),
+            ..KindPaths::default()
+        },
+        KindPaths {
+            kind: "commit".into(),
+            parent: in_repo(),
+            commit: at("sha"),
+            ..KindPaths::default()
+        },
+    ]
+}
+
+/// The code-host claim: every read of the minimum, spelled out as the other
+/// role corpora spell theirs. Not read from `role::minimum`: that links the
+/// whole minimum table into the component, whose wiki writes spell
+/// `update_page` a second time, and the install and update tests that patch
+/// the descriptor's one `update_page` (#2658) then find two. A read added to
+/// the minimum fails
+/// `code_host::the_fixture_claims_the_code_host_and_passes_install_s_role_check`.
+pub fn role() -> RoleClaim {
+    RoleClaim::new(
+        knobas_adapter_sdk::spi::role::CODE_HOST,
+        [
+            "pull_request_diff",
+            "commit_diff",
+            "repository_tree",
+            "file_contents",
+            "line_threads",
+            knobas_adapter_sdk::spi::role::CLONE_URLS,
+        ],
+    )
+}
+
+fn branch_key(name: &str) -> String {
+    format!("{REPO}@refs/heads/{name}")
+}
+
+fn repository() -> serde_json::Value {
+    serde_json::json!({ "full_name": REPO, "name": NAME })
+}
+
+/// The repository, its branches, its pull request and its commits, in that
+/// order.
+pub fn items(source: &str) -> Vec<SyncItem> {
+    let item = |key: String, kind: &str, title: &str, payload: serde_json::Value| SyncItem {
+        entity: EntityRef::new(source, &key),
+        kind: kind.into(),
+        title: title.into(),
+        body_text: String::new(),
+        author: Some("harbourmaster".into()),
+        updated_at: Utc.with_ymd_and_hms(2026, 10, 18, 9, 8, 0).single(),
+        payload,
+        web_url: None,
+        deleted: false,
+    };
+    let mut items = vec![item(
+        REPO.into(),
+        "repo",
+        REPO,
+        serde_json::json!({ "full_name": REPO, "name": NAME, "default_branch": MAIN }),
+    )];
+    for (name, sha) in [(MAIN, MAIN_SHA), (TOPIC, TOPIC_SHA)] {
+        items.push(item(
+            branch_key(name),
+            "branch",
+            name,
+            serde_json::json!({
+                "name": name,
+                "repository": repository(),
+                "head_sha": sha,
+                "default_branch": MAIN,
+            }),
+        ));
+    }
+    items.push(item(
+        format!("{REPO}#{PR_NUMBER}"),
+        "pr",
+        "Report crane telemetry every minute",
+        serde_json::json!({
+            "number": PR_NUMBER,
+            "repository": repository(),
+            "state": "open",
+            "head": TOPIC,
+            "base": MAIN,
+            "head_sha": TOPIC_SHA,
+            "reviewers": [{ "login": "pilot-ana" }],
+            "merged": false,
+        }),
+    ));
+    for (sha, branch, title, _) in COMMITS {
+        items.push(item(
+            format!("{REPO}@{sha}"),
+            "commit",
+            title,
+            serde_json::json!({ "sha": sha, "repository": repository(), "branch": branch }),
+        ));
+    }
+    items
+}
+
+fn section(id: &str, title: &str, blocks: Vec<Block>) -> ViewSection {
+    ViewSection {
+        id: id.into(),
+        title: title.into(),
+        count: None,
+        deferred: false,
+        blocks,
+    }
+}
+
+/// The view of a key of this source: a repository's or a branch's tree, the
+/// pull request's overview and diff, a commit's diff. `None` for any other
+/// key; an error naming a section the entity does not have.
+pub fn view(key: &str, wanted: Option<&str>) -> Option<Result<SourceView, String>> {
+    let missing = || Err(format!("{key} has no section {wanted:?}"));
+    if key == REPO {
+        return Some(tree_view(MAIN, wanted).map_or_else(missing, Ok));
+    }
+    if let Some(name) = key.strip_prefix(&format!("{REPO}@refs/heads/")) {
+        if name != MAIN && name != TOPIC {
+            return None;
+        }
+        return Some(tree_view(name, wanted).map_or_else(missing, Ok));
+    }
+    if key == format!("{REPO}#{PR_NUMBER}") {
+        return Some(match wanted {
+            None => Ok(SourceView::new(vec![
+                section(
+                    "overview",
+                    "Overview",
+                    vec![
+                        Block::Facts {
+                            facts: vec![fact("From", TOPIC), fact("Into", MAIN)],
+                        },
+                        Block::Text {
+                            text: "Crane 4 reports its telemetry every minute.".into(),
+                            markdown: true,
+                        },
+                    ],
+                ),
+                ViewSection {
+                    count: Some(2),
+                    deferred: true,
+                    blocks: Vec::new(),
+                    ..section("diff", "Files", Vec::new())
+                },
+            ])),
+            Some("diff") => Ok(SourceView::new(vec![ViewSection {
+                count: Some(2),
+                ..section("diff", "Files", vec![pr_diff()])
+            }])),
+            Some(_) => missing(),
+        });
+    }
+    let sha = key.strip_prefix(&format!("{REPO}@"))?;
+    let (_, _, title, diff) = COMMITS.iter().find(|(s, ..)| *s == sha)?;
+    Some(match wanted {
+        None => Ok(SourceView::new(vec![section(
+            "commit",
+            title,
+            vec![
+                Block::Facts {
+                    facts: vec![fact("Commit", sha)],
+                },
+                diff_block(knobas_adapter_sdk::spi::diff::parse(diff)),
+            ],
+        )])),
+        Some(_) => missing(),
+    })
+}
+
+fn fact(label: &str, value: &str) -> Fact {
+    Fact {
+        label: label.into(),
+        value: value.into(),
+        tone: None,
+        account: None,
+    }
+}
+
+fn diff_block(files: Vec<DiffFile>) -> Block {
+    Block::Diff {
+        files,
+        truncated: false,
+        commentable: None,
+        gone: Vec::new(),
+        range: None,
+    }
+}
+
+/// The pull request's two files, with one thread on the README's new line.
+fn pr_diff() -> Block {
+    let mut files = knobas_adapter_sdk::spi::diff::parse(TOPIC_DIFF);
+    files[0].threads.push(LineThread {
+        side: ReviewSide::New,
+        line: 8,
+        outdated: false,
+        comments: vec![LineComment {
+            author: "pilot-ana".into(),
+            author_name: Some("Ana Pilot".into()),
+            body: "Every minute is enough for crane 4.".into(),
+            at: Some("2026-10-18T09:10:00Z".into()),
+        }],
+        id: Some("thread-1".into()),
+        resolved_by: None,
+        resolved_by_name: None,
+        replies: false,
+        commit: Some(TOPIC_SHA.into()),
+        hunk: None,
+    });
+    diff_block(files)
+}
+
+/// The tree at `branch` as one section, `files`, under the section asked
+/// for: the top (`None` or `files`), a folder (`files:<dir>`), a file
+/// (`file:<path>`). `None` for a section the tree does not hold.
+fn tree_view(branch: &str, wanted: Option<&str>) -> Option<SourceView> {
+    let files = files(branch);
+    let sha = if branch == TOPIC { TOPIC_SHA } else { MAIN_SHA };
+    let trail_to = |path: &str| -> Vec<Crumb> {
+        let mut trail = vec![Crumb {
+            name: NAME.into(),
+            section: "files".into(),
+        }];
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        for (n, part) in parts.iter().enumerate() {
+            let so_far = parts[..=n].join("/");
+            let is_file = n + 1 == parts.len() && files.iter().any(|(p, ..)| *p == so_far);
+            trail.push(Crumb {
+                name: (*part).into(),
+                section: if is_file {
+                    format!("file:{so_far}")
+                } else {
+                    format!("files:{so_far}")
+                },
+            });
+        }
+        trail
+    };
+    let block = match wanted {
+        None | Some("files") => listing("", &files, trail_to(""), sha)?,
+        Some(other) if other.starts_with("files:") => {
+            let dir = &other["files:".len()..];
+            listing(dir, &files, trail_to(dir), sha)?
+        }
+        Some(other) if other.starts_with("file:") => {
+            let path = &other["file:".len()..];
+            let (_, size, text) = files.iter().find(|(p, ..)| *p == path)?;
+            Block::File {
+                trail: trail_to(path),
+                path: path.into(),
+                text: text.unwrap_or_default().into(),
+                language: path.ends_with(".md").then(|| "markdown".into()),
+                size: *size,
+                truncated: false,
+                binary: text.is_none(),
+                url: None,
+                sha: None,
+                commit: Some(sha.into()),
+            }
+        }
+        Some(_) => return None,
+    };
+    Some(SourceView::new(vec![section(
+        "files",
+        "Files",
+        vec![block],
+    )]))
+}
+
+/// One folder's entries, folders first, each in name order; `None` for a
+/// folder no file sits in.
+fn listing(dir: &str, files: &[File], trail: Vec<Crumb>, sha: &str) -> Option<Block> {
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    let mut dirs: Vec<String> = Vec::new();
+    let mut entries: Vec<TreeEntry> = Vec::new();
+    for (path, size, _) in files {
+        let Some(rest) = path.strip_prefix(&prefix) else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((folder, _)) => {
+                if !dirs.iter().any(|d| d == folder) {
+                    dirs.push(folder.to_owned());
+                }
+            }
+            None => entries.push(TreeEntry {
+                name: rest.into(),
+                kind: EntryKind::File,
+                size: Some(*size),
+                section: Some(format!("file:{path}")),
+            }),
+        }
+    }
+    if dirs.is_empty() && entries.is_empty() {
+        return None;
+    }
+    dirs.sort();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let folders = dirs.into_iter().map(|d| TreeEntry {
+        section: Some(format!("files:{prefix}{d}")),
+        name: d,
+        kind: EntryKind::Dir,
+        size: None,
+    });
+    Some(Block::Tree {
+        trail,
+        entries: folders.chain(entries).collect(),
+        truncated: false,
+        url: None,
+        paths: None,
+        commit: Some(sha.into()),
+        read_alone: None,
+    })
+}

@@ -111,11 +111,31 @@
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
 //!   nor the 1.3.0 build has tickets.
+//! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
+//!   may not edit the rules page, and says so with a reason. With a base URL
+//!   it asks the instance about every other page's edit with an
+//!   empty-bodied `PUT <base_url>/pages/<key>`, which a server refuses
+//!   before it changes anything: a `403` refuses the edit with the
+//!   answer's words. **`"refusal_standing"`** is what the answer says it
+//!   stands at: `"moving"` (the default), `"live"`, `"fixed"`, or
+//!   `"unsaid"` for no standing.
+//! * **The code host** (#2671, [`code`]): with `"code": true` a repository,
+//!   two branches, a pull request and two commits follow the rest, and the
+//!   role's reads are answered through `view`. Only the 1.8.0 build has them
+//!   and claims the role; every older build claims neither.
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
 
 mod builds;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+mod code;
 #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
 mod docs;
 mod family;
@@ -221,9 +241,33 @@ pub struct Fixture {
     /// Whether the corpus holds the berth tickets (ADR-0054).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     tickets: bool,
+    /// Whether the corpus holds the code host's records (#2671).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    code: bool,
     /// The instance's address, where a page write is sent (#2443).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     base_url: String,
+    /// What its refused-writes answer says it stands at (#2652).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    refusal_standing: String,
 }
 
 /// The size of one message of a log flood.
@@ -290,6 +334,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "declares_refresh",
                 "docs_breach",
                 "tickets",
+                "refusal_standing",
+                "code",
                 "mirror",
                 "username",
             ]
@@ -386,6 +432,16 @@ impl Fixture {
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         if self.tickets {
             items.extend(tickets::TICKETS.iter().map(|t| tickets::item(&self.id, t)));
+        }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.code {
+            items.extend(code::items(&self.id));
         }
         items
     }
@@ -548,10 +604,19 @@ impl Adapter for Fixture {
                 .get("tickets")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            code: config
+                .get("code")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             docs_breach: config
                 .get("docs_breach")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            refusal_standing: config
+                .get("refusal_standing")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("moving")
+                .to_owned(),
             received: serde_json::json!({
                 "id": instance.id,
                 "kind": instance.kind,
@@ -607,6 +672,18 @@ impl Adapter for Fixture {
             payload_paths.push(tickets::payload_paths());
             roles.push(tickets::role());
         }
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        {
+            entity_kinds.extend(code::kinds());
+            payload_paths.extend(code::payload_paths());
+            roles.push(code::role());
+        }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
@@ -660,6 +737,8 @@ impl Adapter for Fixture {
                     "declares_refresh": { "type": "boolean" },
                     "docs_breach": { "type": "string" },
                     "tickets": { "type": "boolean" },
+                    "refusal_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
+                    "code": { "type": "boolean" },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
                 },
@@ -668,7 +747,19 @@ impl Adapter for Fixture {
             payload_paths,
             roles,
             source_actions: vec![BOOK_REPAIR.into()],
-            clone_from: Vec::new(),
+            // A repository is cloned from the base URL (the code host's
+            // `clone_urls`), in the build that claims the role.
+            clone_from: if cfg!(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            )) {
+                Vec::new()
+            } else {
+                vec![knobas_adapter_sdk::spi::clone_urls::CloneFrom::BaseUrl]
+            },
             url_forms: Vec::new(),
             // Where its site shows a survey, and its front page (ux30),
             // declared by every build: the host reads them from a 1.7.0
@@ -873,8 +964,9 @@ impl Adapter for Fixture {
     /// A survey's block view, the custom role's whole surface (ADR-0029):
     /// the surveyor as a fact and the body as text, and [`BOOK_REPAIR`] as
     /// its one action (#1407). The run's is
-    /// [`builds::view`]. `None` for the pipeline, and for an entity that is
-    /// not the fixture's.
+    /// [`builds::view`], and the 1.8.0 build's code-host records' is
+    /// `code::view` (#2671). `None` for the pipeline, and for an entity that
+    /// is not the fixture's.
     fn view(
         &self,
         entity: &str,
@@ -888,6 +980,16 @@ impl Adapter for Fixture {
                 });
         }
         let key = self.key(entity);
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(view) = key.and_then(|key| code::view(key, section)) {
+            return view.map(Some).map_err(SourceError::protocol);
+        }
         let Some((_, title, body)) = SURVEYS.iter().find(|(k, _, _)| Some(*k) == key) else {
             return Ok(None);
         };
@@ -1043,6 +1145,21 @@ impl Adapter for Fixture {
 
     // (#2443) A new page's body: the SDK's default, its plain HTML of the
     // text, which is the fixture's markup.
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refused_writes(
+        &self,
+        asks: &[knobas_adapter_sdk::spi::grants::WriteAsk],
+    ) -> Result<view::WithStanding<Vec<knobas_adapter_sdk::spi::grants::RefusedWrite>>, SourceError>
+    {
+        family::refusals::refused_writes(self, asks)
+    }
 
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {

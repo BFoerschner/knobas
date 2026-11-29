@@ -534,4 +534,122 @@ async fn a_component_write_the_quota_stopped_waits_to_be_sent_again() {
         received.lock().unwrap()
     );
     drop(strict);
+/// What the Docs view asks of a page's writes (`TfDocs`: each of the page's
+/// `writes` on the page), through the command's own function.
+async fn refused_on(
+    pool: &PgPool,
+    registry: &std::sync::Arc<dyn AdapterRegistry>,
+    live: &knobas_app::sources::live::LiveSources,
+    entity: &str,
+) -> Vec<knobas_source::grants::RefusedWrite> {
+    let page = docs_page_inner(pool, registry.as_ref(), entity)
+        .await
+        .expect("the page opens");
+    let asks: Vec<knobas_source::grants::WriteAsk> = page
+        .writes
+        .iter()
+        .map(|op| knobas_source::grants::WriteAsk::new(entity, op.clone()))
+        .collect();
+    let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+        std::sync::Arc::new(knobas_secrets::MemoryStore::new());
+    knobas_app::sources::crud::refused_writes(pool, &secrets, registry, live, &asks).await
+}
+
+/// A page the fixture's login may not edit draws its edit refused, with the
+/// component's reason, through what the Docs view asks (#2652); the page it
+/// may edit draws its edit as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_the_component_s_login_may_not_edit_has_its_edit_refused_with_the_reason() {
+    let registry = Registry::with_external(vec![knobas_wasm_host::load_fixture()]);
+    let (pool, id) = synced(&registry).await;
+    let registry: std::sync::Arc<dyn AdapterRegistry> = std::sync::Arc::new(registry);
+    let live = knobas_app::sources::live::LiveSources::default();
+    let rules = format!("{id}:page-rules");
+    let refused = refused_on(&pool, &registry, &live, &rules).await;
+    assert_eq!(
+        refused,
+        [knobas_source::grants::RefusedWrite::of(
+            &knobas_source::grants::WriteAsk::new(&rules, "update_page"),
+            "Only the harbour master may edit Berthing rules; this login is a deckhand's.",
+        )]
+    );
+    let handbook = format!("{id}:page-handbook");
+    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+}
+
+/// The fixture over its instance, its answers standing at `standing`, and
+/// how many probes of the handbook's edit the instance has received.
+async fn probing(
+    standing: &str,
+) -> (
+    PgPool,
+    std::sync::Arc<dyn AdapterRegistry>,
+    String,
+    impl Fn() -> usize,
+) {
+    let (url, received) = instance_server("").await;
+    let registry = reaching_its_instance();
+    let (pool, id) = synced_at(&registry, &url).await;
+    sqlx::query("update knobas.source_config set config = $2 where id = $1")
+        .bind(&id)
+        .bind(serde_json::json!({ "refusal_standing": standing }))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let probes = move || {
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "PUT" && path == "/pages/page-handbook")
+            .count()
+    };
+    (pool, std::sync::Arc::new(registry), id, probes)
+}
+
+/// A `moving` answer is shown from memory on the next ask and asked again
+/// behind it once it is a minute old, as a built-in's moving grants are
+/// (#2652): the standing came with the answer, so nothing ran before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moving_answer_is_shown_from_memory_and_asked_again_behind() {
+    let (pool, registry, id, probes) = probing("moving").await;
+    let live = knobas_app::sources::live::LiveSources::default();
+    let handbook = format!("{id}:page-handbook");
+    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+    assert_eq!(probes(), 1);
+    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+    live.settled().await;
+    assert_eq!(probes(), 1, "from memory, not asked behind within a minute");
+    live.age_reads(knobas_app::sources::live::GRANTS_FRESH);
+    assert_eq!(refused_on(&pool, &registry, &live, &handbook).await, []);
+    live.settled().await;
+    assert_eq!(probes(), 2, "from memory, and asked again behind");
+}
+
+/// A `live` answer, and one that says no standing, is asked every time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_answer_is_asked_every_time() {
+    for standing in ["live", "unsaid"] {
+        let (pool, registry, id, probes) = probing(standing).await;
+        let live = knobas_app::sources::live::LiveSources::default();
+        let handbook = format!("{id}:page-handbook");
+        for _ in 0..3 {
+            refused_on(&pool, &registry, &live, &handbook).await;
+        }
+        live.settled().await;
+        assert_eq!(probes(), 3, "{standing}");
+    }
+}
+
+/// A `fixed` answer is kept and never asked again, however old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fixed_answer_is_never_asked_again() {
+    let (pool, registry, id, probes) = probing("fixed").await;
+    let live = knobas_app::sources::live::LiveSources::default();
+    let handbook = format!("{id}:page-handbook");
+    refused_on(&pool, &registry, &live, &handbook).await;
+    live.age_reads(knobas_app::sources::live::GRANTS_FRESH);
+    refused_on(&pool, &registry, &live, &handbook).await;
+    live.settled().await;
+    assert_eq!(probes(), 1);
 }

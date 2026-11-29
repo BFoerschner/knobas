@@ -246,10 +246,6 @@ struct Inner {
     pub(crate) ticket_fields: Option<ComponentExportIndex>,
     pub(crate) field_options: Option<ComponentExportIndex>,
     /// The optional exports of 1.8.0's families ([`family`], spec #2638).
-    #[expect(
-        dead_code,
-        reason = "read once a family's first function crosses (spec #2638)"
-    )]
     families: family::Families,
     /// Which of the rate's two keys the component's own `config_schema`
     /// declares ([`rate`], #2655): the rest are the host's, and its sources

@@ -189,6 +189,27 @@ impl Source for Fake {
             .map(|ask| knobas_source::grants::RefusedWrite::of(ask, format!("v{version}")))
             .collect())
     }
+    /// Under `said/`, says the standing with the answer, as an external
+    /// adapter does (#2652): moving at version 0, live after. Elsewhere the
+    /// trait's default, which says none.
+    async fn refused_writes_with_standing(
+        &self,
+        asks: &[knobas_source::grants::WriteAsk],
+    ) -> Result<
+        knobas_source::view::WithStanding<Vec<knobas_source::grants::RefusedWrite>>,
+        SourceError,
+    > {
+        let refused = self.refused_writes(asks).await?;
+        if !asks.iter().all(|ask| key(&ask.entity).starts_with("said/")) {
+            return Ok(knobas_source::view::WithStanding::unsaid(refused));
+        }
+        let standing = if self.seen.version.load(Ordering::SeqCst) == 0 {
+            Standing::Moving
+        } else {
+            Standing::Live
+        };
+        Ok(knobas_source::view::WithStanding::at(refused, standing))
+    }
     async fn view(
         &self,
         entity: &str,
@@ -985,6 +1006,27 @@ async fn grants_are_kept_and_read_again_behind() {
     f.refused("ticket/1").await;
     f.refused("ticket/1").await;
     assert_eq!(f.seen.grants.load(Ordering::SeqCst) - before, 2, "live");
+}
+
+/// A standing said with the answer is kept beside it (#2652): a `moving`
+/// answer from a source whose standing method says live is kept and asked
+/// again behind, and once an answer read behind says it is live, it is kept
+/// no more and every ask asks.
+#[tokio::test]
+async fn a_standing_said_with_the_answer_is_kept_beside_it() {
+    let f = fixture().await;
+    assert_eq!(f.refused("said/repo").await, ["v0"]);
+    assert_eq!(f.refused("said/repo").await, ["v0"], "kept");
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 1);
+    f.push();
+    f.live.age_reads(GRANTS_FRESH);
+    assert_eq!(f.refused("said/repo").await, ["v0"], "kept");
+    f.live.settled().await;
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 2, "asked behind");
+    assert_eq!(f.refused("said/repo").await, ["v1"], "now live: asked");
+    assert_eq!(f.refused("said/repo").await, ["v1"]);
+    f.live.settled().await;
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 4, "asked every time");
 }
 
 /// A grants read behind that fails keeps the kept refusal (#2306), as a
