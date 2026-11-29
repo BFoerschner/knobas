@@ -18,7 +18,7 @@ use knobas_source::SourceDescriptor;
 use knobas_source::view::SourceView;
 use wasmtime::component::{Component, ComponentExportIndex};
 
-use crate::source::{WasmSource, docs_call};
+use crate::source::WasmSource;
 use crate::{LoadError, Version};
 
 /// The interface both drawing calls are in.
@@ -89,7 +89,8 @@ pub(crate) fn mirror_listing(
     draw(source, index, "mirror-listing", params, entity, section)
 }
 
-/// One drawing call, its answer decoded as a view.
+/// One drawing call from the mirror, its answer decoded as a view
+/// ([`super::pure`]).
 fn draw<P>(
     source: &WasmSource,
     index: ComponentExportIndex,
@@ -101,26 +102,14 @@ fn draw<P>(
 where
     P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower + Send + Sync,
 {
-    let adapter = source.adapter();
-    let what = format!("drawing {entity} at {section:?} from the mirror ({name})");
-    let so = "the page waits for the source";
-    let text: String = crate::block_on(docs_call::<P, Option<String>>(
-        adapter,
-        Some(&index),
+    super::pure(
+        source,
+        Some(index),
         name,
         params,
-        &what,
-        so,
-    ))
-    .flatten()?;
-    serde_json::from_str(&text)
-        .inspect_err(|error| {
-            tracing::warn!(
-                adapter = adapter.kind(),
-                "{what} answered what is not a view, so {so}: {error}"
-            );
-        })
-        .ok()
+        &format!("drawing {entity} at {section:?} from the mirror ({name})"),
+        "the page waits for the source",
+    )
 }
 
 /// The kind the descriptor's `mirror_listings` names for `section`, where
@@ -140,7 +129,7 @@ pub(crate) fn listing_kind(
 /// Drop `mirror_listings` from a component built against 1.7.0 or earlier,
 /// which could not have declared them.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
         descriptor.mirror_listings = Vec::new();
     }
 }

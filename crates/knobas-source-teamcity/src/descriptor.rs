@@ -62,6 +62,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         web_links: None,
         tree_shape: None,
         tree_sections: None,
+        held_shape: None,
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
@@ -207,6 +208,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: KIND_BUILD_CONFIG.to_owned(),
                 at: PayloadPath::of(["buildType"]),
                 names: vec![PayloadPath::of(["name"]), PayloadPath::of(["id"])],
+                key: Vec::new(),
             }],
             revision: vec![ListPath {
                 at: PayloadPath::of(["revisions", "revision"]),
@@ -237,6 +239,9 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 at: PayloadPath::of(["waitsOn"]),
                 entry: PayloadPath::default(),
             }],
+            // TeamCity's one line on how a build went (#2686), which the
+            // Inbox draws under a failed build's line.
+            status_text: vec![PayloadPath::of(["statusText"])],
             ..KindPaths::default()
         },
         KindPaths {
@@ -359,6 +364,7 @@ mod tests {
                 kind: "build_config".to_owned(),
                 at: PayloadPath::of(["buildType"]),
                 names: vec![PayloadPath::of(["name"]), PayloadPath::of(["id"])],
+                key: Vec::new(),
             }]
         );
         assert!(declared("build_config").is_empty());

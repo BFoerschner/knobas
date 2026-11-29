@@ -230,6 +230,9 @@ export function jiraViewSlug(entityId: string): string {
  */
 const UNKNOWN_RUN_KINDS = ["build"] as const;
 
+/** The pipeline kind while the adapters' claims are not known: the built-in CI adapter's. */
+const UNKNOWN_PIPELINE_KINDS = ["build_config"] as const;
+
 /** What routing a run needs of the adapters' claims: the kind registry's `run` frame (#1256). */
 export type FrameKinds = Pick<KindRegistry, "frameKinds" | "load">;
 
@@ -244,6 +247,17 @@ export type FrameKinds = Pick<KindRegistry, "frameKinds" | "load">;
  */
 export function runKindsOf(registry: Pick<KindRegistry, "frameKinds">): readonly string[] {
   return registry.frameKinds(CI, "run") ?? UNKNOWN_RUN_KINDS;
+}
+
+/**
+ * The kinds a link set's `pipeline` member may be, as the CI adapters' claims
+ * stand: the kinds they frame `pipeline` (#2707), TeamCity's `build_config`
+ * and whatever another CI adapter calls its pipeline. The built-in adapter's
+ * while the claims are not known. *Save as a link set…* offers a linked item
+ * as a pipeline only when its kind is one, so the save does not refuse it.
+ */
+export function pipelineKindsOf(registry: Pick<KindRegistry, "frameKinds">): readonly string[] {
+  return registry.frameKinds(CI, "pipeline") ?? UNKNOWN_PIPELINE_KINDS;
 }
 
 /**

@@ -78,6 +78,8 @@ Two of these need care.
 
 A reader types plain text, and your source stores markup. Escape the text so nothing typed is read as markup: the XWiki adapter's `markup::escape` puts `~` before every character pair that starts XWiki 2.1 markup (`**`, `//`, `[[`, `{{`, …) and before a line-start `*`, `=` or `|`, and a test holds that typed text round-trips through the markup back to the same text. A docs source's section edits and new page bodies come through the docs writes, which [docs-sources.md](docs-sources.md#the-docs-writes) covers.
 
+A ticket system that stores HTML and declares `markdown` (its sync converts with `knobas_adapter_sdk::markdown::from_html`, [reference/descriptor.md](reference/descriptor.md#prose-stored-as-html)) is drawn as Markdown, and the reader edits that Markdown. What reaches your `write` is the Markdown the reader typed, and turning it back into your source's HTML is your adapter's work: the SDK converts one way only.
+
 ## Testing writes
 
 The contract battery never performs a write you declare, because it runs against your real instance. Test them yourself, end to end, against a test instance: the XWiki adapter's `cargo run -p check -- writes` creates a page, edits a section, sends a stale edit and expects `Moved`, adds a comment, and reads all of it back through a refresh. [testing.md](testing.md).

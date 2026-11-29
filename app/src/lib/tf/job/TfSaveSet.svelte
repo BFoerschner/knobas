@@ -19,11 +19,13 @@
   import TfKey from "../TfKey.svelte";
   import { epicAbove, epicOf, offered, projectOf, savedDraft, savedName } from "../sets/apply";
   import { kindOne, onePerKey } from "../sets/sets";
-  import { keyOf } from "./job";
+  import { keyOf, pipelineKindsOf } from "./job";
+  import { kindRegistry } from "../../shell/kind-registry.svelte";
 
   let {
     ticket,
     links,
+    pipelineKinds = pipelineKindsOf(kindRegistry),
     ports,
     layers,
     onsaved,
@@ -32,6 +34,8 @@
     ticket: Pick<EntityRow, "entity_id" | "source_id" | "path" | "title">;
     /** The far ends of the links drawn on the ticket. */
     links: LinkEnd[];
+    /** The kinds a pipeline member may be (#2707); the shared registry's by default. */
+    pipelineKinds?: readonly string[];
     ports: {
       linkSets: () => Promise<LinkSetRow[]>;
       saveLinkSet: (draft: LinkSetDraft) => Promise<LinkSetDetail>;
@@ -49,7 +53,7 @@
     key: keyOf(ticket.entity_id),
     parent: epicOf(ticket),
     project: projectOf(ticket),
-    offers: offered(links),
+    offers: offered(links, pipelineKinds),
   };
   // svelte-ignore state_referenced_locally
   // The path line names only what the ticket's own payload declares, so a

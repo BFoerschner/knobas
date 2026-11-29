@@ -26,6 +26,9 @@ enum Next {
     /// An incremental run that saw only the second entry and did not walk
     /// the entries whole: its key joins the stored ones, nothing is dropped.
     Partial,
+    /// Hands the folder and no entry, and still says it walked the entries
+    /// whole (#2702): the answer a guest gets from a vault it may not open.
+    NoEntries,
 }
 
 struct Vault {
@@ -71,12 +74,19 @@ impl Source for Vault {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             by_hand_by_default: true,
             search_aliases: Vec::new(),
             passwords: Some(Offers {
                 one_time_codes: true,
+                otp_formats: vec![knobas_source::passwords::OtpFormat {
+                    id: "keepass".into(),
+                    keeper: "KeePass 2.47+, built in".into(),
+                    field: "TimeOtp-Secret-Base32".into(),
+                    form: "The key in Base32".into(),
+                }],
                 ..Offers::default()
             }),
         }
@@ -116,6 +126,7 @@ impl Source for Vault {
             ],
             Next::SecondOnly => &[("e2", "wiki admin", "CCCCCCCCCCCCCCCC")],
             Next::Partial => &[("e2", "wiki admin", "DDDDDDDDDDDDDDDD")],
+            Next::NoEntries => &[],
         };
         for (key_id, title, secret) in entries {
             let head = EntryHead {
@@ -299,6 +310,20 @@ async fn a_runs_code_keys_reach_the_keychain_only_when_it_commits() {
             (format!("{id}:e1"), "AAAAAAAAAAAAAAAA".to_owned()),
             (format!("{id}:e2"), "DDDDDDDDDDDDDDDD".to_owned()),
         ]
+    );
+
+    // A run that says it walked the entries whole but handed none proves
+    // nothing about them (#2702): the stored keys stay, as the sweep's
+    // emptiness guard keeps the entries.
+    *registry.0.lock().unwrap() = Next::NoEntries;
+    assert_eq!(run(&deps, &id).await, SyncOutcome::Ok);
+    assert_eq!(
+        stored(),
+        vec![
+            (format!("{id}:e1"), "AAAAAAAAAAAAAAAA".to_owned()),
+            (format!("{id}:e2"), "DDDDDDDDDDDDDDDD".to_owned()),
+        ],
+        "a whole walk that handed no entry dropped the code keys"
     );
 
     // A run that walked every entry replaces the set: e1 is gone.

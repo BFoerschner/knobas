@@ -1191,6 +1191,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // The Builds rail without its strips (spec #2566, #2571), appended
         // at the foot (§10.8).
         commands::entity::rail_pipelines,
+        // Accept a run the tombstone hold held back (#2702), appended at the
+        // foot (§10.8).
+        commands::sources::accept_tombstones,
     ]
 }
 

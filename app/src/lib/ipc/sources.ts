@@ -336,6 +336,17 @@ export function backfillSource(sourceId: string): Promise<number> {
 }
 
 /**
+ * Accept the run the tombstone hold held back (#2702), once, and start the
+ * next run, which removes what the held one would have; the run after that is
+ * guarded again. Resolves with that run's id at once, as {@link syncNow}
+ * does. The source's health, its `hold` now `accepted`, arrives on
+ * `EVENTS.sourceHealth` first. A source with no held run rejects `not_found`.
+ */
+export function acceptTombstones(sourceId: string): Promise<number> {
+  return invoke<number>("accept_tombstones", { sourceId });
+}
+
+/**
  * Start a sync for every enabled source that does not need a human, in id
  * order. Returns one run id per source it started.
  */

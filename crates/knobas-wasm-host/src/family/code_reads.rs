@@ -35,6 +35,8 @@ const TREE_VIEWS_EXPORT: &str = "knobas:adapter/tree-views";
 pub(crate) struct Exports {
     /// `mirrors`' drawing calls (1.8.0, #2677).
     pub(crate) mirrors: mirror::Exports,
+    /// `trees`' byte reads, the blob and the archive (1.8.0, #2680).
+    pub(crate) archives: archive::Exports,
     /// `views.view-with-standing` (1.8.0, #2674).
     view_with_standing: Option<ComponentExportIndex>,
     /// `views.view-at-tip` (1.8.0, #2678).
@@ -44,6 +46,8 @@ pub(crate) struct Exports {
     /// `tree-views.tree-ask` and `tree-views.tree-view` (1.8.0, #2676).
     tree_ask: Option<ComponentExportIndex>,
     tree_view: Option<ComponentExportIndex>,
+    /// `walks.refresh-under` (1.8.0, #2681).
+    pub(crate) walks: walks::Exports,
 }
 
 impl Exports {
@@ -51,6 +55,7 @@ impl Exports {
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
             mirrors: mirror::Exports::lookup(component)?,
+            archives: archive::Exports::lookup(component)?,
             view_with_standing: crate::optional_export(
                 component,
                 VIEWS_EXPORT,
@@ -60,6 +65,7 @@ impl Exports {
             read_tree: crate::optional_export(component, TREES_EXPORT, "read-tree")?,
             tree_ask: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-ask")?,
             tree_view: crate::optional_export(component, TREE_VIEWS_EXPORT, "tree-view")?,
+            walks: walks::Exports::lookup(component)?,
         })
     }
 }
@@ -163,8 +169,10 @@ pub(crate) async fn read_tree(
             ),
         });
     }
-    let read: Option<Option<TreeRead>> =
-        source.decode_named(Some(answer.map_err(convert::error)?), "tree read")?;
+    let read: Option<Option<TreeRead>> = source.decode_named(
+        Some(answer.map_err(convert::error_from(source.needles()))?),
+        "tree read",
+    )?;
     Ok(read.flatten().map(|read| match read {
         TreeRead::Read { root, levels, .. } => TreeRead::Read {
             root,
@@ -213,20 +221,22 @@ pub(crate) async fn view_with_standing(
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(None)))
 }
 
-/// One drawing call from a stored tree (#2676), as the docs projection is
-/// made: the export at `index` of a fresh instance in a store that allows
-/// no host, so a request it sends is refused before a socket opens, within
-/// the adapter's deadline held to [`crate::limits::PROJECTION_DEADLINE`] of
+/// One drawing call (#2676, #2677), as the docs projection is made: the
+/// export at `index` of a fresh instance in a store that allows no host, so
+/// a request it sends is refused before a socket opens, within the
+/// adapter's deadline held to [`crate::limits::PROJECTION_DEADLINE`] of
 /// wall time and its memory cap, on a thread of its own, since the trait's
 /// method is synchronous. Its JSON answer decoded as `T`; `None` where the
 /// component exports no such call, answers none, or fails, which is logged
-/// as `what` failing.
-fn pure<P, T>(
+/// as `what` failing, `so` saying what the page does instead. The tree
+/// views and the mirror views both draw through it.
+pub(crate) fn pure<P, T>(
     source: &WasmSource,
     index: Option<ComponentExportIndex>,
     name: &str,
     params: P,
     what: &str,
+    so: &str,
 ) -> Option<T>
 where
     P: ComponentNamedList + Lower + Send + Sync,
@@ -240,20 +250,20 @@ where
         name,
         params,
         what,
-        "the page waits on the source's view",
+        so,
     ))?;
-    match serde_json::from_str(&text?) {
-        Ok(answer) => Some(answer),
-        Err(error) => {
+    serde_json::from_str(&text?)
+        .inspect_err(|error| {
             tracing::warn!(
                 adapter = adapter.kind(),
-                "{what} answered what knobas cannot read, so the page waits on the source's \
-                 view: {error}"
+                "{what} answered what knobas cannot read, so {so}: {error}"
             );
-            None
-        }
-    }
+        })
+        .ok()
 }
+
+/// What a page does when a drawing call from a stored tree answers nothing.
+const TREE_SO: &str = "the page waits on the source's view";
 
 /// `tree-views.tree-ask` where the component exports it (#2676), and the
 /// trait's default, none, where it does not.
@@ -274,6 +284,7 @@ pub(crate) fn tree_ask(
             convert::to_json(payload),
         ),
         &format!("the tree ask of {entity}"),
+        TREE_SO,
     )
 }
 
@@ -299,6 +310,7 @@ pub(crate) fn tree_view(
             tree,
         ),
         &format!("the tree view of {entity}"),
+        TREE_SO,
     )
 }
 
@@ -345,18 +357,24 @@ pub(crate) async fn view_at_tip(
         )
         .await?;
     source
-        .decode_named::<Option<SourceView>>(Some(answer.map_err(convert::error)?), "view")
+        .decode_named::<Option<SourceView>>(
+            Some(answer.map_err(convert::error_from(source.needles()))?),
+            "view",
+        )
         .map(Option::flatten)
 }
 
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
         descriptor.tree_shape = None;
         descriptor.tree_sections = None;
+        descriptor.held_shape = None;
     }
     mirror::trim(version, descriptor);
 }
 
+pub(crate) mod archive;
 pub(crate) mod mirror;
+pub(crate) mod walks;

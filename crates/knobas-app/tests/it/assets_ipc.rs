@@ -4408,12 +4408,24 @@ async fn the_monitor_host_rule_proposes_nothing_over_the_real_estate() {
                 "url": monitor["url"],
                 "hostname": monitor["hostname"],
                 "port": serde_json::Value::Null,
+                // What Kuma's `map` writes from the two (#2686): the URL
+                // where there is one, else the hostname.
+                "address": if monitor["url"].is_string() { &monitor["url"] } else { &monitor["hostname"] },
                 "state": "up",
             }),
             None,
         )
         .await;
     }
+    // Kuma's declaration as bring-up stores it, which the rule reads the
+    // monitors' address through (#2686).
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ('kuma', $1)",
+    )
+    .bind(serde_json::to_value(knobas_source_kuma::descriptor_template().payload_paths).unwrap())
+    .execute(&pool)
+    .await
+    .expect("the stored declaration");
     assert_eq!(
         pings, 1,
         "one of the six is a ping on the notebook's address, and it is the \
@@ -5024,11 +5036,11 @@ fn row<'a>(roster: &'a [assets::MonitorRow], name: &str) -> &'a assets::MonitorR
 /// every mirrored monitor with its name, type, target, last check, uptime and
 /// certificate days).
 ///
-/// Two monitors and not one, because *target* is one column over three payload
-/// keys: an HTTP check has a URL and no hostname, a ping has a hostname and no
-/// URL, and a check with a port has to read `host:port`. A fixture of one
-/// could not tell a read that always takes `url` from one that reads the
-/// fact.
+/// Two monitors and not one, because *target* is one fact over three of
+/// Kuma's keys: an HTTP check has a URL and no hostname, a ping has a
+/// hostname and no URL, and a check with a port has to read `host:port`.
+/// Kuma's `map` makes them one `address` (#2686), which the roster reads
+/// through Kuma's declaration.
 #[tokio::test]
 async fn the_roster_draws_each_monitors_type_target_reading_uptime_and_certificate() {
     let pool = pool("monitors-roster-reading").await;
@@ -5040,6 +5052,7 @@ async fn the_roster_draws_each_monitors_type_target_reading_uptime_and_certifica
             "id": "7", "name": "gitea", "type": "http",
             "url": "http://gitea:3000/api/healthz",
             "hostname": null, "port": null,
+            "address": "http://gitea:3000/api/healthz",
             "state": "up", "state_code": 1.0, "response_time_ms": 13.0,
             "uptime": { "1d": 1.0, "30d": 0.5 },
             "cert_days_remaining": 9.0,
@@ -5054,6 +5067,7 @@ async fn the_roster_draws_each_monitors_type_target_reading_uptime_and_certifica
         serde_json::json!({
             "id": "1", "name": "knobas-teamcity", "type": "port",
             "url": null, "hostname": "203.0.113.10", "port": "8111",
+            "address": "203.0.113.10:8111",
             "state": "down", "state_code": 0.0, "response_time_ms": null,
             "uptime": {}, "cert_days_remaining": null,
         }),
@@ -5124,7 +5138,7 @@ async fn a_drifted_payload_reads_as_absence_and_never_as_a_guess() {
         "kuma",
         "drifted",
         serde_json::json!({
-            "type": 7, "url": "", "hostname": "   ", "port": "8111",
+            "type": 7, "url": "", "hostname": "   ", "port": "8111", "address": "  ",
             "response_time_ms": "13", "uptime": ["1d", 1.0],
             "cert_days_remaining": "nine",
         }),
@@ -5137,10 +5151,7 @@ async fn a_drifted_payload_reads_as_absence_and_never_as_a_guess() {
         .expect("the roster");
     let drifted = row(&roster, "drifted");
     assert_eq!(drifted.monitor_type, None, "a number is not a type");
-    assert_eq!(
-        drifted.target, None,
-        "a blank URL and a blank hostname are nothing here, port or no port"
-    );
+    assert_eq!(drifted.target, None, "a blank address is nothing here");
     assert_eq!(drifted.response_time_ms, None, "a string is not a reading");
     assert!(drifted.uptime.is_empty(), "an array carries no windows");
     assert_eq!(drifted.cert_days_remaining, None);

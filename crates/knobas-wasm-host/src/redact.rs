@@ -60,6 +60,29 @@ impl Needles {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    /// `error` with every spelling taken out of its words, variant for
+    /// variant ([`Self::redact_text`]); a status and a moved revision carry
+    /// none. Every way a component's error reaches the host's log goes
+    /// through here: [`crate::convert::error_from`] for the source's secret,
+    /// and the passwords family for the values a secret call carried.
+    #[must_use]
+    pub fn redact_error(&self, error: knobas_source::SourceError) -> knobas_source::SourceError {
+        use knobas_source::SourceError;
+        match error {
+            SourceError::Unreachable(detail) => SourceError::Unreachable(self.redact_text(&detail)),
+            SourceError::Unconfirmed { status, message } => SourceError::Unconfirmed {
+                status,
+                message: self.redact_text(&message),
+            },
+            SourceError::Protocol { status, message } => SourceError::Protocol {
+                status,
+                message: self.redact_text(&message),
+            },
+            SourceError::Sink(detail) => SourceError::Sink(self.redact_text(&detail)),
+            other @ (SourceError::Unauthorized { .. } | SourceError::Moved { .. }) => other,
+        }
+    }
+
     /// Redact `buf` into `out`. Unless `last`, stop where fewer bytes are
     /// left than the longest spelling, and answer where: those bytes may be
     /// the start of a spelling that the next chunk completes.

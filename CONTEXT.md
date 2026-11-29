@@ -174,6 +174,10 @@ _Avoid_: sweep, cleanup, delete (entities are tombstoned, never deleted)
 Marking an item deleted-at-source while keeping the row. Tombstoned items leave every reader's view but the ones [Live item](#live-item) names.
 _Avoid_: delete, remove
 
+**Tombstone hold**:
+The engine rolling back a run that would [tombstone](#tombstone) at least ten of a kind's live items and more than half of them, by its [sweep](#sweep) or by the adapter's own tombstones (#2702). Nothing is tombstoned and the cursor stays; the source's health line says what the run would have removed, and the reader re-enters the credential or accepts the removal once, which lets the next run through. It is for a credential the product now answers as an anonymous guest, with a 200 and less in it. A first sync and an empty kind have nothing live and are never held.
+_Avoid_: mass-delete guard, quarantine
+
 **Live item**:
 An item that is not tombstoned and whose source is enabled, which is what a reader reads unless it is one of the four named here. Both halves are enforced by `sync.live_item`, never by a reader. A source with no configuration row is not disabled; its items stay live. The four readers that reach past the view, each reading `sync.item` for a stated reason: the Monitors roster (`assets::monitor_roster`, exempt from the tombstone half only, since a paused monitor is a tombstone and the roster must keep its Paused chip); the detail read (`get_entity`, exempt from both, since links and notes point at an entity whether its source withdrew it or was turned off, and the panel says which); the paste resolver (`resolve_url`, exempt from both, so a stale link opens what the detail can show); and the checkout read (`knobas_app::checkout::repo_of`, exempt from both, since the clone is still on this disk). A fifth needs a reason of its own and a line here.
 

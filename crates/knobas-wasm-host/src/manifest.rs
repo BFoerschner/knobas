@@ -180,25 +180,43 @@ pub enum Rule {
     /// Each of `undeclared_reasons` names a known op `write_ops` leaves out,
     /// with a non-blank reason (battery clause 20, #2663).
     UndeclaredReasons,
+    /// Each of `mirror_listings` names declared kinds, and no section holds
+    /// two kinds (battery clause 21's static half, #2677).
+    MirrorListings,
+    /// A `tree_shape` names declared kinds and its paths are keys (battery
+    /// clause 22's static half, #2675).
+    TreeShape,
+    /// `tree_sections` names declared kinds, each once, with `dir` and
+    /// `file` distinct and not blank (battery clause 23's static half,
+    /// #2676).
+    TreeSections,
     /// An `editor_name` path is declared on the `page` kind alone, never at
     /// the record itself (battery clause 24, #2654).
     EditorName,
     /// Each of `search_aliases` is spelled as an instance id, listed once
     /// (battery clause 25, #2654).
     SearchAliases,
+    /// A `held_shape` names a declared kind, `section` and `open` are not
+    /// blank, and its paths are keys (battery clause 26's static half,
+    /// #2679).
+    HeldShape,
 }
 
 impl Rule {
     /// Every rule, in the order install checks them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
         Self::CodePages,
         Self::CredentialSpelling,
         Self::UndeclaredReasons,
+        Self::MirrorListings,
+        Self::TreeShape,
+        Self::TreeSections,
         Self::EditorName,
         Self::SearchAliases,
+        Self::HeldShape,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -211,8 +229,12 @@ impl Rule {
             Self::CodePages => "code pages",
             Self::CredentialSpelling => "credential spelling",
             Self::UndeclaredReasons => "undeclared reasons",
+            Self::MirrorListings => "mirror listings",
+            Self::TreeShape => "tree shape",
+            Self::TreeSections => "tree sections",
             Self::EditorName => "editor name",
             Self::SearchAliases => "search aliases",
+            Self::HeldShape => "held shape",
         }
     }
 
@@ -226,8 +248,12 @@ impl Rule {
             Self::CodePages => "code_pages",
             Self::CredentialSpelling => "credential_spelling",
             Self::UndeclaredReasons => "undeclared_reasons",
+            Self::MirrorListings => "mirror_listings",
+            Self::TreeShape => "tree_shape",
+            Self::TreeSections => "tree_sections",
             Self::EditorName => "payload_paths",
             Self::SearchAliases => "search_aliases",
+            Self::HeldShape => "held_shape",
         }
     }
 
@@ -249,14 +275,39 @@ impl Rule {
             Self::UndeclaredReasons => {
                 knobas_source::contract::check_undeclared_reasons(descriptor)
             }
+            Self::MirrorListings => {
+                knobas_source::mirror::check(&descriptor.mirror_listings, &kind_ids(descriptor))
+            }
+            Self::TreeShape => descriptor.tree_shape.as_ref().map_or(Ok(()), |shape| {
+                knobas_source::tree::check(shape, &kind_ids(descriptor))
+            }),
+            Self::TreeSections => descriptor
+                .tree_sections
+                .as_ref()
+                .map_or(Ok(()), |sections| {
+                    knobas_source::view::check_tree_sections(sections, &kind_ids(descriptor))
+                }),
             Self::EditorName => {
                 knobas_source::docs::check_editor_name(descriptor).map_err(|e| e.to_string())
             }
             Self::SearchAliases => {
                 knobas_source::search_aliases::check(descriptor).map_err(|e| e.to_string())
             }
+            Self::HeldShape => descriptor.held_shape.as_ref().map_or(Ok(()), |shape| {
+                knobas_source::held::check(shape, &kind_ids(descriptor))
+            }),
         }
     }
+}
+
+/// The ids of `descriptor`'s entity kinds, which the rules on kinds check
+/// names against.
+pub(crate) fn kind_ids(descriptor: &SourceDescriptor) -> Vec<&str> {
+    descriptor
+        .entity_kinds
+        .iter()
+        .map(|kind| kind.id.as_str())
+        .collect()
 }
 
 /// A [`Rule`] a descriptor breaks, and why. Reads "the write ops rule
@@ -321,6 +372,7 @@ impl Manifest {
         manifest.interface()?;
         manifest.host_patterns()?;
         manifest.limits()?;
+        manifest.check_kept()?;
         manifest.check_permissions()?;
         let file = &manifest.artifact.file;
         // One normal component, and no `:`: on Windows `C:x.wasm` is a
@@ -363,16 +415,32 @@ impl Manifest {
         crate::limits::Limits::from_manifest(&self.limits).map_err(Refusal::Limits)
     }
 
+    /// A kept-memory bound comes from a manifest of 1.8.0 or later, whose
+    /// component can import `memory` (#2665): an older one would show the
+    /// reader a bound it can never use.
+    fn check_kept(&self) -> Result<(), Refusal> {
+        let interface = self.interface()?;
+        if self.limits.kept_kib.is_some() && interface.before(crate::FAMILIES_FROM) {
+            return Err(Refusal::Manifest(format!(
+                "limits.kept_kib is asked for from {PACKAGE}@{}, and the manifest names \
+                 {interface}",
+                crate::FAMILIES_FROM
+            )));
+        }
+        Ok(())
+    }
+
     /// The permission list holds no id twice and no blank sentence, and
     /// comes from a manifest of 1.8.0 or later, whose component can ask what
     /// it holds. An unknown id or a missing field never decodes.
     fn check_permissions(&self) -> Result<(), Refusal> {
         if !self.permissions.is_empty() {
             let interface = self.interface()?;
-            if interface.major == 1 && interface.minor < 8 {
+            if interface.before(crate::FAMILIES_FROM) {
                 return Err(Refusal::Manifest(format!(
-                    "permissions are asked for from {PACKAGE}@1.8.0, and the manifest names \
-                     {interface}"
+                    "permissions are asked for from {PACKAGE}@{}, and the manifest names \
+                     {interface}",
+                    crate::FAMILIES_FROM
                 )));
             }
         }
@@ -806,6 +874,28 @@ mod permission_tests {
              knobas:adapter@1.8.0, and the manifest names 1.7.0"
         );
     }
+
+    /// The kept memory's bound is a 1.8.0 key, gated as the permissions are:
+    /// a component built against 1.7.0 or earlier cannot import `memory`, so
+    /// install would show a bound it can never use.
+    #[test]
+    fn a_kept_memory_bound_is_refused_below_1_8() {
+        let kept = |interface: &str| {
+            Manifest::parse(&format!(
+                r#"{{"adapter_kind": "vault", "adapter_version": "1.0.0",
+                    "interface_version": "{interface}",
+                    "artifact": {{"file": "vault.wasm", "sha256": "{}"}},
+                    "limits": {{"kept_kib": 2048}}}}"#,
+                "a".repeat(64)
+            ))
+        };
+        assert_eq!(kept("1.8.0").unwrap().limits.kept_kib, Some(2048));
+        assert_eq!(
+            kept("1.5.0").unwrap_err().to_string(),
+            "the manifest is not well formed: limits.kept_kib is asked for from \
+             knobas:adapter@1.8.0, and the manifest names 1.5.0"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -861,6 +951,25 @@ mod rule_tests {
                 "payload_paths": [{ "kind": "berth", "editor_name": [["by", "name"]] }]
             }),
             Rule::SearchAliases => serde_json::json!({ "search_aliases": ["hb", "Harbour"] }),
+            Rule::MirrorListings => serde_json::json!({
+                "entity_kinds": [{ "id": "berth", "label": "Berth", "plural": "Berths",
+                                   "monogram": "B", "full_sync_exhaustive": true }],
+                "mirror_listings": [{ "kind": "berth", "section": " ", "holds": "berth" }]
+            }),
+            Rule::TreeShape => serde_json::json!({
+                "tree_shape": { "repository": "dock", "default_branch": ["default_branch"],
+                                "branch": "berth", "branch_name": ["name"],
+                                "branch_commit": ["commit", "id"] }
+            }),
+            Rule::TreeSections => serde_json::json!({
+                "entity_kinds": [{ "id": "berth", "label": "Berth", "plural": "Berths",
+                                   "monogram": "B", "full_sync_exhaustive": true }],
+                "tree_sections": { "kinds": ["berth"], "dir": "files", "file": "files" }
+            }),
+            Rule::HeldShape => serde_json::json!({
+                "held_shape": { "kind": "dock", "section": "diff", "state": ["state"],
+                                "open": "open", "base": ["base_sha"], "head": ["head_sha"] }
+            }),
         })
     }
 
@@ -910,6 +1019,24 @@ mod rule_tests {
                 "the adapter's descriptor breaks the search aliases rule (search_aliases): alias \
                  \"Harbour\"",
             ),
+            (
+                Rule::MirrorListings,
+                "the adapter's descriptor breaks the mirror listings rule (mirror_listings): a \
+                 listing of kind \"berth\" names a blank section",
+            ),
+            (
+                Rule::TreeShape,
+                "the adapter's descriptor breaks the tree shape rule (tree_shape): ",
+            ),
+            (
+                Rule::TreeSections,
+                "the adapter's descriptor breaks the tree sections rule (tree_sections): ",
+            ),
+            (
+                Rule::HeldShape,
+                "the adapter's descriptor breaks the held shape rule (held_shape): kind \"dock\" \
+                 is not one of the descriptor's entity_kinds",
+            ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
             assert!(
@@ -957,6 +1084,11 @@ mod rule_tests {
         all.undeclared_reasons = breaking(Rule::UndeclaredReasons).undeclared_reasons;
         all.payload_paths = breaking(Rule::EditorName).payload_paths;
         all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
+        all.entity_kinds = breaking(Rule::MirrorListings).entity_kinds;
+        all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;
+        all.tree_shape = breaking(Rule::TreeShape).tree_shape;
+        all.tree_sections = breaking(Rule::TreeSections).tree_sections;
+        all.held_shape = breaking(Rule::HeldShape).held_shape;
         let broken = broken_rules(&all);
         assert_eq!(broken.iter().map(|b| b.rule).collect::<Vec<_>>(), Rule::ALL);
         assert!(

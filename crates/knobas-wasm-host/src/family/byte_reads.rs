@@ -16,7 +16,10 @@
 //! read is answered as too large whatever the component then says. The
 //! component answers only what the bytes are ([`Wrote`]) and their standing.
 //! A later byte read calls [`read_bytes`] with its own export's index and
-//! arguments, and gets the same [`FileBytes`] answer.
+//! arguments, and gets the same [`FileBytes`] answer. A read too large for
+//! the host's memory takes [`ByteSlot::spooled`] instead, as the archive
+//! read in `family::code_reads::archive` (#2680) does: the writes go to an
+//! anonymous temporary file of the host's, under the same cap.
 
 use knobas_source::view::{FileBytes, WithStanding};
 use knobas_source::{SourceDescriptor, SourceError};
@@ -34,6 +37,10 @@ const BYTES_EXPORT: &str = "knobas:adapter/bytes";
 pub(crate) struct Exports {
     /// `bytes.file-bytes` (1.8.0, #2672).
     file_bytes: Option<ComponentExportIndex>,
+    /// `bytes.artifact-bytes` (1.8.0, #2673).
+    artifact_bytes: Option<ComponentExportIndex>,
+    /// `bytes.attachment-bytes` (1.8.0, #2673).
+    attachment_bytes: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -41,6 +48,8 @@ impl Exports {
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
             file_bytes: crate::optional_export(component, BYTES_EXPORT, "file-bytes")?,
+            artifact_bytes: crate::optional_export(component, BYTES_EXPORT, "artifact-bytes")?,
+            attachment_bytes: crate::optional_export(component, BYTES_EXPORT, "attachment-bytes")?,
         })
     }
 }
@@ -65,6 +74,16 @@ pub(crate) struct ByteSlot {
     /// How many bytes were offered in all, once a write went past the cap;
     /// the read is then too large, whatever the component answers.
     over: Option<u64>,
+    /// Where an archive's bytes go instead of `written` (#2680): an
+    /// anonymous file of the host's, so neither the component nor the
+    /// host's memory holds a repository's archive whole.
+    spool: Option<Spool>,
+}
+
+/// An archive read's spool: the file and how many bytes it holds.
+struct Spool {
+    file: std::fs::File,
+    held: u64,
 }
 
 impl ByteSlot {
@@ -73,7 +92,21 @@ impl ByteSlot {
             cap: None,
             written: Vec::new(),
             over: None,
+            spool: None,
         }
+    }
+
+    /// The slot of an archive read (#2680): what is written goes to an
+    /// anonymous temporary file of the host's, up to `cap`, past which it
+    /// keeps nothing, as [`ByteSlot::to`] does.
+    pub(crate) fn spooled(cap: u64) -> std::io::Result<Self> {
+        Ok(Self {
+            spool: Some(Spool {
+                file: tempfile::tempfile()?,
+                held: 0,
+            }),
+            ..Self::to(cap)
+        })
     }
 
     /// The slot of a byte read that keeps at most `cap` bytes.
@@ -96,14 +129,73 @@ impl ByteSlot {
             *over = over.saturating_add(offered);
             return Err(past(cap));
         }
-        let total = self.written.len() as u64 + offered;
+        let held = self
+            .spool
+            .as_ref()
+            .map_or(self.written.len() as u64, |spool| spool.held);
+        let total = held + offered;
         if total > cap {
             self.over = Some(total);
             self.written = Vec::new();
+            self.spool = None;
             return Err(past(cap));
+        }
+        if let Some(spool) = &mut self.spool {
+            use std::io::Write as _;
+            // A wait on the host's disk, not the component's own time.
+            let _waiting = crate::limits::waiting();
+            spool.file.write_all(bytes).map_err(|error| {
+                wit::SourceError::Sink(format!("knobas could not keep the archive: {error}"))
+            })?;
+            spool.held = total;
+            return Ok(());
         }
         self.written.extend_from_slice(bytes);
         Ok(())
+    }
+
+    /// An archive read's answer (#2680): the spooled file, at its start,
+    /// where the component answers `"read"`; `None` where it answers no
+    /// archive. An archive past the cap, and one the component says is,
+    /// fail the read.
+    pub(crate) fn archive(
+        self,
+        source: &WasmSource,
+        answered: Result<String, wit::SourceError>,
+    ) -> Result<Option<std::fs::File>, SourceError> {
+        let past_cap = |size: u64| {
+            SourceError::protocol(format!(
+                "{} adapter: the archive is past knobas' cap of {} bytes ({size} offered); \
+                 its files are read one at a time",
+                source.adapter().kind(),
+                self.cap.unwrap_or(0)
+            ))
+        };
+        if let Some(size) = self.over {
+            return Err(past_cap(size));
+        }
+        let said: WithStanding<Option<Wrote>> = source
+            .decode_named(
+                Some(answered.map_err(convert::error_from(source.needles()))?),
+                "archive read",
+            )?
+            .unwrap_or_else(|| WithStanding::unsaid(None));
+        match said.answer {
+            None => Ok(None),
+            Some(Wrote::TooLarge { size }) => Err(past_cap(size)),
+            Some(Wrote::Read) => {
+                use std::io::Seek as _;
+                let Some(mut spool) = self.spool else {
+                    return Ok(None);
+                };
+                spool.file.rewind().map_err(|error| {
+                    SourceError::protocol(format!(
+                        "knobas could not read the archive back: {error}"
+                    ))
+                })?;
+                Ok(Some(spool.file))
+            }
+        }
     }
 
     /// The read's answer: too large where a write went past the cap,
@@ -165,6 +257,115 @@ where
         .optional_call::<P, Answer>(index, params, ByteSlot::to(cap))
         .await?;
     slot.answer(source, answered)
+}
+
+/// [`read_bytes`] of a protected value (#2673): the call is a secret call
+/// ([`WasmSource::secret_bytes`]), its log lines dropped and none of its
+/// requests sent twice.
+async fn read_secret_bytes<P>(
+    source: &WasmSource,
+    index: ComponentExportIndex,
+    cap: u64,
+    params: impl FnOnce(wit::Instance) -> P,
+) -> Result<WithStanding<Option<FileBytes>>, SourceError>
+where
+    P: ComponentNamedList + Lower + Send + Sync + 'static,
+{
+    type Answer = (Result<String, wit::SourceError>,);
+    let (answered, slot) = source
+        .secret_bytes::<P, Answer>(index, params, ByteSlot::to(cap))
+        .await?;
+    slot.answer(source, answered)
+}
+
+/// `bytes.artifact-bytes` where the component exports it (#2673), and the
+/// trait's default, no bytes, where it does not: a component built against
+/// 1.7.0 or earlier. The run's artifacts are read live and never kept, so
+/// the standing the component says is not asked for.
+pub(crate) async fn artifact_bytes(
+    source: &WasmSource,
+    entity: &str,
+    path: &str,
+    cap: u64,
+) -> Result<Option<FileBytes>, SourceError> {
+    let Some(index) = source.adapter().inner.families.byte_reads.artifact_bytes else {
+        return Ok(None);
+    };
+    let (entity, path) = (entity.to_owned(), path.to_owned());
+    Ok(read_bytes(source, index, cap, move |instance| {
+        (instance, entity, path, cap)
+    })
+    .await?
+    .answer)
+}
+
+/// The host's refusal of an attachment address the component may not be
+/// handed ([`crate::net::Policy::refuses_address`]): a foreign host's, or
+/// another scheme's.
+fn refused(source: &WasmSource, url: &str) -> Result<(), SourceError> {
+    match source.policy().refuses_address(url) {
+        Some(why) => Err(SourceError::protocol(format!(
+            "{} adapter: {why}",
+            source.adapter().kind()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Whether an attachment of `source` is a protected value (ADR-0056): the
+/// source fills the passwords role under its permission, so the
+/// attachments it reads are its entries'.
+fn protected(source: &WasmSource) -> bool {
+    crate::family::passwords::fills_role(source.adapter(), source.descriptor_ref())
+}
+
+/// `bytes.attachment-bytes` where the component exports it (#2673), and the
+/// trait's default, no bytes, where it does not. An address the component
+/// may not be handed is refused before any call ([`refused`]); a source
+/// that fills the passwords role reads it as a secret call. An attachment
+/// is kept once read by its address, so the standing is not asked for.
+pub(crate) async fn attachment_bytes(
+    source: &WasmSource,
+    entity: &str,
+    url: &str,
+    cap: u64,
+) -> Result<Option<FileBytes>, SourceError> {
+    refused(source, url)?;
+    let Some(index) = source.adapter().inner.families.byte_reads.attachment_bytes else {
+        return Ok(None);
+    };
+    let (entity, url) = (entity.to_owned(), url.to_owned());
+    let params = move |instance| (instance, entity, url, cap);
+    let read = if protected(source) {
+        read_secret_bytes(source, index, cap, params).await?
+    } else {
+        read_bytes(source, index, cap, params).await?
+    };
+    Ok(read.answer)
+}
+
+/// The download target's attachment (#2673): `downloads.download` of
+/// `{"kind": "attachment", "url", "name"}`, sent only to a component built
+/// against 1.8.0 or later, which can say it; one built earlier reads no
+/// attachments (`false`) and keeps its run downloads. Refused before any
+/// call as [`attachment_bytes`] is, and a secret call for a source that
+/// fills the passwords role.
+pub(crate) async fn download_attachment(
+    source: &WasmSource,
+    entity: &str,
+    url: &str,
+    name: &str,
+    sink: &mut dyn knobas_source::run::DownloadSink,
+) -> Result<bool, SourceError> {
+    refused(source, url)?;
+    let version = source.adapter().version();
+    if version.major == 1 && version.minor < 8 {
+        return Ok(false);
+    }
+    let target = serde_json::json!({ "kind": "attachment", "url": url, "name": name }).to_string();
+    source
+        .download_to(entity, &target, sink, protected(source))
+        .await
 }
 
 /// `bytes.file-bytes` where the component exports it (#2672), and the

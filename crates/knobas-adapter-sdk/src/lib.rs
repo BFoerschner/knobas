@@ -91,6 +91,12 @@
 //!   assert_eq!(blocks[1], DocBlock::Placeholder { name: "wiki:poll".into() });
 //!   ```
 //!
+//! * **HTML as Markdown** (#2687) is [`markdown::from_html`], beside the
+//!   shared HTML reader: a ticket system that stores its prose as HTML
+//!   converts it and declares [`spi::Markup::Markdown`], since knobas's
+//!   markups stay `text`, `markdown` and `jira_wiki`. Its docs list what it
+//!   drops. Turning the reader's Markdown back into HTML on a write is the
+//!   adapter's.
 //! * **The docs contract** holds the projection and the writes together
 //!   (`knobas_wasm_host::docs_contract`, held on a component that claims the
 //!   wiki role or exports `docs`): every `page`
@@ -115,6 +121,7 @@ mod convert;
 mod family;
 mod glue;
 pub mod http;
+pub mod markdown;
 
 #[cfg(not(any(
     feature = "v1_0",
@@ -421,8 +428,7 @@ impl DownloadSink {
 /// An external adapter: `knobas_source::Source`, method for method in the
 /// trait's order, as a component implements it. The host refuses an
 /// undeclared write before it crosses; from 1.8.0 it words the refusal with
-/// [`undeclared_reason`](Adapter::undeclared_reason), at the trait's end
-/// with the other family methods.
+/// the reason the descriptor's `undeclared_reasons` gives for the op.
 ///
 /// What each method answers, and what the contract battery holds it to, is
 /// the `Source` method of the same name; only the shape differs. A
@@ -675,31 +681,6 @@ pub trait Adapter: Sized + 'static {
         Ok(knobas_source::view::WithStanding::unsaid(Vec::new()))
     }
 
-    /// Why this instance does not declare `op`, in words a person can act
-    /// on (1.8.0, #2663): `knobas_source::Source::undeclared_reason`. The
-    /// host asks only after it refused `op` as undeclared, and the answer
-    /// words the write queue's refusal; it never decides it. Give the same
-    /// reason in the descriptor's `undeclared_reasons`, keyed by the op's
-    /// identifier, so a surface draws the write disabled with it before
-    /// anyone presses it: the contract battery holds the two to each other.
-    ///
-    /// The default answers what the descriptor's `undeclared_reasons` says
-    /// for `op`, and `None` (the host's generic wording) where it says
-    /// nothing. A component built against 1.7.0 or earlier answers `None`.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
-    fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
-        self.descriptor()
-            .undeclared_reasons
-            .get(op.identifier())
-            .cloned()
-    }
-
     // -- sink notes
     // -- byte reads
 
@@ -738,6 +719,98 @@ pub trait Adapter: Sized + 'static {
     ) -> Result<knobas_source::view::WithStanding<Option<ByteAnswer>>, SourceError> {
         let _ = (entity, path, commit, sink);
         Ok(knobas_source::view::WithStanding::unsaid(None))
+    }
+
+    /// The bytes of one artifact file of run `entity`, at `path` as
+    /// [`run_artifacts`](Adapter::run_artifacts) lists it, written into
+    /// `sink` (1.8.0, #2673): `knobas_source::Source::artifact_bytes`, the
+    /// file viewer's image or PDF. Write and stop as for
+    /// [`file_bytes`](Adapter::file_bytes); a path that is no artifact file
+    /// is [`SourceError::Protocol`]. knobas reads a run's artifacts live and
+    /// keeps none, so the answer says no standing. Claim the CI role's
+    /// optional read `artifact_bytes` when it answers.
+    ///
+    /// The default reads none (`None`), which is what a component built
+    /// against 1.7.0 or earlier answers too: the viewer then says *No
+    /// preview* for the source's images and PDFs.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn artifact_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (entity, path, sink);
+        Ok(None)
+    }
+
+    /// The bytes of one attachment of `entity`, written into `sink` (1.8.0,
+    /// #2673): `knobas_source::Source::attachment_bytes`, a ticket's
+    /// screenshot or a password entry's file. `url` is the attachment's
+    /// address as this adapter emitted it into the mirror: a ticket kind's
+    /// declared attachment `content`, a password entry's attachment id. An
+    /// `http(s)` address on a host the manifest does not declare, or one of
+    /// another scheme, never reaches the adapter: knobas refuses it first.
+    /// An address with no scheme is an id the adapter resolves itself.
+    /// Write and stop as for [`file_bytes`](Adapter::file_bytes). knobas
+    /// keeps an attachment once read, as its address names one file.
+    ///
+    /// For a source that fills the passwords role every attachment read is
+    /// a secret call, as [`read_secret`](Adapter::read_secret) is: its log
+    /// lines are dropped and none of its requests is sent twice.
+    ///
+    /// The default reads none (`None`), which is what a component built
+    /// against 1.7.0 or earlier answers too: the ticket page and the Secrets
+    /// page then preview none of the source's attachments.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn attachment_bytes(
+        &self,
+        entity: &str,
+        url: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (entity, url, sink);
+        Ok(None)
+    }
+
+    /// Stream one attachment of `entity` into `sink` (1.8.0, #2673):
+    /// `knobas_source::Source::download_attachment`, *Save*, the download
+    /// target's attachment. `url` and its refusal as for
+    /// [`attachment_bytes`](Adapter::attachment_bytes); `name` is the name the
+    /// mirror lists it under, which you pass to the sink's `start`. `false`
+    /// is "this adapter reads no attachments". A secret call for a source
+    /// that fills the passwords role, as the read is.
+    ///
+    /// The default reads none (`false`). A component built against 1.7.0 or
+    /// earlier is never asked, and keeps its run downloads.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn download_attachment(
+        &self,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut DownloadSink,
+    ) -> Result<bool, SourceError> {
+        let _ = (entity, url, name, sink);
+        Ok(false)
     }
 
     // -- code reads
@@ -867,6 +940,70 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
+    /// The bytes of the file at `path` of `repository`'s tree at `commit`, a
+    /// full sha, written into `sink` (1.8.0, #2680):
+    /// `knobas_source::Source::read_blob`. knobas stores a default branch's
+    /// README with it, and reads a repository's files for *Everything* with
+    /// it where [`read_archive`](Adapter::read_archive) answers none.
+    ///
+    /// Write the bytes as you read them, never more than
+    /// [`sink.cap()`](ByteSink::cap): past it the sink refuses the write, so
+    /// return its error with `?`. A file the source says is longer is
+    /// [`ByteAnswer::TooLarge`], with nothing written; knobas stores nothing
+    /// for it. A path that is no file is [`SourceError::Protocol`].
+    ///
+    /// The default reads none (`None`), which is what a component built
+    /// against 1.7.0 or earlier answers too: knobas stores no README of its
+    /// repositories, and reads none of their files for *Everything*.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_blob(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (repository, commit, path, sink);
+        Ok(None)
+    }
+
+    /// `repository`'s tree at `commit` as one archive, streamed into `sink`
+    /// as you read it (1.8.0, #2680): `knobas_source::Source::read_archive`.
+    /// Send the archive the source makes of a commit: a tar, gzipped or not,
+    /// each entry under one top folder, as a forge's `.tar.gz` names them.
+    /// The component gets no disk and never holds the archive: knobas keeps
+    /// it, unpacks it and picks the files its files pass wants. One request
+    /// is the point; knobas counts the requests sent.
+    ///
+    /// Answer [`ByteAnswer::Read`] once it is all written. An archive past
+    /// [`sink.cap()`](ByteSink::cap) (1 GiB) is refused by the sink: return
+    /// its error with `?`, and knobas reads the files one at a time through
+    /// [`read_blob`](Adapter::read_blob). So it does for `None`, the
+    /// default: this source has no archive. A component built against 1.7.0
+    /// or earlier answers that too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn read_archive(
+        &self,
+        repository: &str,
+        commit: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (repository, commit, sink);
+        Ok(None)
+    }
+
     /// What `section` of `entity`'s view draws from a stored tree, where it
     /// draws one (1.8.0, #2676): `knobas_source::Source::tree_ask`. The
     /// branch's entity id, the commit the section names (none for one read
@@ -950,6 +1087,39 @@ pub trait Adapter: Sized + 'static {
     ) -> Result<Option<view::SourceView>, SourceError> {
         let _ = (entity, section, payload, tip);
         Ok(None)
+    }
+
+    /// `entity` and what stands under it, walked from `cursor` (1.8.0,
+    /// #2681, ADR-0047): `knobas_source::Source::refresh_under`. After a
+    /// write lands, knobas reads the item the write touched back; where
+    /// [`refresh`](Adapter::refresh) answers `NotOffered` for it, knobas asks
+    /// this, under the source's run lock, so the page shows what the write
+    /// moved before the next run. Answer `Walked` with the items a run would
+    /// have emitted for this one parent from `cursor` (the asked item's
+    /// tombstone among them when the source no longer has it) and the whole
+    /// position with this parent's part moved, or `None` to leave it. From
+    /// the position a run just left on a source nothing changed since, emit
+    /// nothing and leave the position (contract battery clause 13). A kind
+    /// walked here counts as refreshed: declare `Capability::Refresh` and
+    /// the kind's `refreshes`.
+    ///
+    /// The default is `NotOffered`, every parent unwalked, which is what a
+    /// component built against 1.7.0 or earlier answers too: its source
+    /// falls back to a run after a landed write.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refresh_under(
+        &self,
+        entity: &str,
+        cursor: Option<&str>,
+    ) -> Result<knobas_source::UnderAnswer, SourceError> {
+        let _ = (entity, cursor);
+        Ok(knobas_source::UnderAnswer::NotOffered)
     }
 
     // -- passwords

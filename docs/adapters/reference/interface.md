@@ -18,9 +18,13 @@ world hosted {
     export source;
 
     include refusals-imports;
-    include byte-reads-imports; // import byte-sink;
-    include code-reads-imports; // import held-trees;
-    // ... one `<family>-imports` world per family
+    include sink-notes-imports;
+    include byte-reads-imports;  // import byte-sink;
+    include code-reads-imports;  // import held-trees;
+    include passwords-imports;
+    include credentials-imports; // import permissions; import credential;
+    include memory-imports;      // import memory;
+    include follow-up-imports;   // import follow-up-notes;
 }
 
 world adapter {
@@ -32,10 +36,13 @@ world adapter {
     export tickets;
 
     include refusals-exports;   // export refusals;
+    include sink-notes-exports;
     include byte-reads-exports; // export bytes;
-    include code-reads-exports; // export views; export trees; export tree-views; export mirrors;
+    include code-reads-exports; // export mirrors; export views; export trees; export tree-views;
     include passwords-exports;  // export passwords;
-    // ... one `<family>-exports` world per family
+    include credentials-exports;
+    include memory-exports;
+    include follow-up-exports;  // export follow-up;
 }
 ```
 
@@ -43,7 +50,7 @@ From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, wi
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees`, `tree-views`, `mirrors` and `passwords` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink` and `held-trees` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees`, `tree-views`, `mirrors`, `walks`, `passwords` and `follow-up` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -88,6 +95,7 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `tree-views.tree-view` `tree` | to | `knobas_source::tree::StoredTree`: `commit`, `root`, `levels` (sha to entries), `repository_url`, `blobs` (sha to an array of bytes) |
 | `tree-views.tree-view` result | from | an optional `knobas_source::view::SourceView` |
 | `trees.read-tree` result | from | an optional `knobas_source::tree::TreeRead`: `{"read": {"root", "levels"}}` or `{"too_large": {"entries"}}`; `requests` may be left out, the host counts them |
+| `trees.read-blob` and `trees.read-archive` results | from | a byte read's answer, `{"answer": "read" \| {"too_large": {"size": N}} \| null}`; the bytes themselves cross through `byte-sink` |
 | `mirrors.mirror-view` and `mirrors.mirror-listing` parameters `payload` and `under` | to | records' payloads as this adapter emitted them and the mirror holds them |
 | `mirrors.mirror-view` and `mirrors.mirror-listing` results | from | `knobas_source::view::SourceView` |
 
@@ -97,14 +105,14 @@ Source: `crates/knobas-wasm-host/src/convert.rs`, `crates/knobas-wasm-host/src/s
 
 The host instantiates the component afresh for every call, constructs its `adapter` resource from the instance, calls one function and drops the store. Nothing the component holds in its own memory outlives the call. An adapter carries state from one call to the next in its cursor and, from 1.8.0, in the source's kept memory ([`memory`](#interface-memory-imported-since-180)). A component that trapped leaves nothing behind but what it put there.
 
-Every call has a deadline and a memory cap. The deadline counts the component's running time: instantiation, its own work and a timer it waits on. A request in flight (its wait on the quota and on each piece of its body included) and a wait on the sink or the download sink do not count; each request has its own timeouts instead ([http.md](../http.md#pacing-and-time)). A `docs` or `mirrors` call's deadline is wall time. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
+Every call has a deadline and a memory cap. The deadline counts the component's running time: instantiation, its own work and a timer it waits on. A request in flight (its wait on the quota and on each piece of its body included) and a wait on the sink or the download sink do not count; each request has its own timeouts instead ([http.md](../http.md#pacing-and-time)). A `docs`, `mirrors` or `tree-views` call's deadline is wall time. The memory cap bounds the linear memories and tables of one call's store together, and it also bounds an outgoing request body, which the host buffers whole.
 
 | Limit | Default | Most a manifest may ask for |
 |---|---|---|
 | Deadline per call | 600 s | 3600 s |
 | Memory per call | 256 MiB | 1024 MiB |
 | Kept memory per source, every name and value together (`kept_kib`, since 1.8.0) | 1024 KiB | 65536 KiB |
-| Deadline of a `docs` or `mirrors` call | the adapter's deadline, held to at most 5 s | |
+| Deadline of a `docs`, `mirrors` or `tree-views` call | the adapter's deadline, held to at most 5 s | |
 | One log line | cut to 4 KiB | |
 | Log lines per call | 100, then one per second; the rest dropped and counted | |
 
@@ -116,11 +124,12 @@ Source: the module docs of `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-
 
 The host links all of WASI 0.2 and gives it an empty context: no preopened directory, no environment variable, no argument, stdio that goes nowhere, and a socket and name-lookup policy that refuses every address. Anything a component prints to stdout or stderr is lost; write to `log` instead. The wasip2 clocks work, and the fixture component waits on `wasi:clocks/monotonic-clock`.
 
-The only way out is `wasi:http` 0.2's outgoing handler. The host lets a request leave only for a host the adapter's manifest declares, attaches the source's credential itself to requests for the source's own address, redacts the secret out of responses from that address, and paces them on the instance's quota. The component never sees the secret. [http.md](../http.md) covers this in full.
+The only way out is `wasi:http` 0.2's outgoing handler. The host lets a request leave only for a host the adapter's manifest declares, attaches the source's credential itself to requests for the source's own address, redacts the secret out of responses from that address, and paces them on the instance's quota. Without the [`credential`](#interface-credential-imported-since-180) permission, the component never sees the secret. [http.md](../http.md) covers this in full.
 
-Two kinds of call get no way out at all. Their policy allows no host, so every request is refused before a socket opens, whatever the manifest declares:
+Some calls get no way out at all. Their policy allows no host, so every request is refused before a socket opens, whatever the manifest declares:
 
 - every `docs` call;
+- every `mirrors` and `tree-views` call, which draw from what knobas already holds;
 - the two `descriptor` calls at load, before any source exists.
 
 A component that imports anything the host does not provide fails to link and is refused at load with `the component cannot be linked: ...`.
@@ -267,7 +276,15 @@ Since 1.8.0. The one-time-code key of the password entry `entity` (`Sink::otp_ke
 
 `secret` is Base32, upper case, without padding; `algorithm` is `"SHA1"`, `"SHA256"` or `"SHA512"`. The host clears the key's text once decoded and keeps the key in the OS keychain once the run commits: a run that walked every entry replaces the stored keys, any other adds to them. It writes the key to no table, file or log line. A key from a source that does not fill the passwords role under its permission, for an entity of another source, or one that does not decode is dropped, and the host's log says only that one was. It returns nothing and cannot fail the sync. The SDK wraps it as `Sink::otp_key`. A component built against 1.7.0 or earlier does not import it and hands no key.
 
-Source: `sink::Host` and `WasmSource::sync` in `crates/knobas-wasm-host/src/source.rs`, `Sink` in `crates/knobas-source/src/lib.rs`, `otp_key` in `crates/knobas-wasm-host/src/family/passwords.rs`.
+### `walked-whole: func(kind: string)`
+
+Since 1.8.0. This run handed every item of `kind` the source's current scope holds, as a run handed no cursor would (`Sink::walked_whole`). Say it on a run handed a cursor that walked the kind whole anyway, because the scope changed and the position no longer applied. The engine then sweeps that kind as after a run without a cursor, and retires what the run did not hand. The other conditions still hold: the descriptor declares the kind `full_sync_exhaustive`, the run handed at least one item of it, the run is no backfill, and `sync` returns ok. Call it once the walk has ended: said of a walk that stopped early, it retires what the walk never reached. On a source that fills the passwords role, saying it of `password_entry` also has the run's code keys replace the stored ones ([`otp-key`](#otp-key-funcentity-string-key-json)), and that replacement does not wait for the run to have handed an entry. It returns nothing and cannot fail the sync. The host ignores it outside a sync and after the sink has failed. The SDK wraps it as `Sink::walked_whole`. A component built against 1.7.0 or earlier does not import it, and its runs handed a cursor sweep nothing.
+
+### `left-out: func(why: string)`
+
+Since 1.8.0. This run left part of the source out because the source would not serve it, and why, in one line the source's row shows beside its last sync (`Sink::left_out`), such as *boards unavailable: the licence does not cover them (403)*. Use it for an optional read that the source's licence or the account's access does not cover, while the reads the run stands on answered. A credential the source refused is still `unauthorized` and fails the run. The engine keeps the last line a run said. A run that says none clears the line, and a run that fails leaves it as it was. The host takes any spelling of the source's secret out of the line before the engine sees it. It returns nothing and cannot fail the sync, and the host ignores it outside a sync and after the sink has failed. The SDK wraps it as `Sink::left_out`. A component built against 1.7.0 or earlier does not import it and shows no line.
+
+Source: `sink::Host` and `WasmSource::sync` in `crates/knobas-wasm-host/src/source.rs`, `Sink` in `crates/knobas-source/src/lib.rs`, `otp_key` in `crates/knobas-wasm-host/src/family/passwords.rs`, the SDK's `walked_whole` and `left_out` in `crates/knobas-adapter-sdk/src/family/sink_notes.rs`.
 
 ## Interface `download-sink`, imported, since 1.1.0
 
@@ -287,7 +304,7 @@ Source: `DownloadSlot` in `crates/knobas-wasm-host/src/source.rs`.
 
 ## Interface `byte-sink`, imported, since 1.8.0
 
-Where a byte read's bytes go (`bytes.file-bytes`, and every later byte read): owned by the host, which keeps them in its own memory and holds the read's cap. Bytes never cross as JSON. Write each chunk as you read it, so the component never holds the file whole and is not stopped at its memory cap for a large one.
+Where a byte read's bytes go (`bytes.file-bytes`, `trees.read-blob`, `trees.read-archive`, and every later byte read): owned by the host, which keeps them in its own memory (an archive in an anonymous temporary file of its own) and holds the read's cap. Bytes never cross as JSON. Write each chunk as you read it, so the component never holds the file whole and is not stopped at its memory cap for a large one.
 
 ### `write: func(bytes: list<u8>) -> result<_, source-error>`
 
@@ -498,6 +515,14 @@ download: func(instance: instance, entity: string, target: json) -> result<bool,
 
 `false` means the adapter keeps no runs. A free function, not a method of `adapter`: it takes the instance as its first parameter. A component that does not export it is never called, and its source answers `false`. CI role, optional read `download`.
 
+**An attachment** (since 1.8.0, #2673) is one more target, *Save* on a ticket's or a password entry's attachment (`Source::download_attachment`):
+
+```json
+{"kind":"attachment","url":"attachments/BERTH-1/berth-manual.pdf","name":"berth-manual.pdf"}
+```
+
+`entity` is the ticket or the entry, `url` its attachment's address as for [`attachment-bytes`](#attachment-bytes), refused the same way before any call, and `name` the name the mirror lists it under, which you pass to `download-sink.start`. `false` is "this adapter reads no attachments". For a source that fills the passwords role it is a secret call, as the read is. The host sends this target only to a component built against 1.8.0 or later, so one built earlier keeps its run downloads and saves no attachment. The Rust SDK routes it to `Adapter::download_attachment`, whose default answers `false`, and every other target to `Adapter::download`.
+
 Source: `WasmSource::download` in `crates/knobas-wasm-host/src/source.rs`, `DownloadTarget` in `crates/knobas-source/src/run.rs`.
 
 ## Interface `query`, exported, optional, since 1.2.0
@@ -639,7 +664,6 @@ Source: `check_tickets`, `optional_export` and `WasmAdapter::edits_tickets` in `
 
 ```wit
 refused-writes: func(instance: instance, asks: json) -> result<json, source-error>;
-undeclared-reason: func(instance: instance, op: json) -> option<string>;
 ```
 
 `Source::refused_writes`: the writes among `asks` this instance's login cannot make, each with its reason, and what the answer stands at, which a built-in says through `Source::refusal_standing` before the read. A surface that draws a write from `write_ops` asks after drawing it, and draws a refused one disabled with the reason: a Docs page's *Edit section…* and comment box, a ticket's edits, a run's *Run*. A free function that takes the instance, like `tickets`, under the adapter's deadline and memory cap with the HTTP its manifest grants.
@@ -664,17 +688,21 @@ A rebuilt source keeps nothing, and a write the source refuses drops its source'
 
 **A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `refusals`, refuses nothing, and every write it declares is drawn enabled. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::refused_writes` refuses nothing and says no standing, so it is called every time a surface asks.
 
-**`undeclared-reason`** (#2663) is `Source::undeclared_reason`: why the instance does not declare the write `op` (a `WriteOp` as JSON), in words a person can act on, or none for the host's generic wording. The host asks only after it refused `op` as undeclared, on a fresh instance within the deadline and memory cap; the answer words the write queue's refusal and decides nothing, and a call that fails answers none. Answer what the descriptor's [`undeclared_reasons`](descriptor.md#undeclared_reasons) says for `op`: the battery, clause 20, holds the two together, and the SDK's default `Adapter::undeclared_reason` answers from that key. A component that leaves the function out (built against 1.7.0 or earlier) answers none.
+**Why a write is not declared** is no call. `Source::undeclared_reason`, which words the write queue's refusal of an op the instance does not declare, answers from the descriptor's [`undeclared_reasons`](descriptor.md#undeclared_reasons): a constant, so the host reads it from the descriptor it already holds and starts no instance (ADR-0065 *How a pure answer crosses*). The surfaces that draw the write disabled read the same key.
 
-The host does not check the functions' types at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
-Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` and `undeclared_reason` in `crates/knobas-wasm-host/src/family/refusals.rs`; `crates/knobas-source/src/grants.rs` and `WithStanding` in `crates/knobas-source/src/view.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `Adapter::refused_writes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refusals.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+Source: `crates/knobas-wasm-host/wit/refusals.wit`; `refused_writes` and `undeclared_reason` (from the descriptor) in `crates/knobas-wasm-host/src/family/refusals.rs`; `crates/knobas-source/src/grants.rs` and `WithStanding` in `crates/knobas-source/src/view.rs`; `LiveSources::refused` in `crates/knobas-app/src/sources/live.rs`; `Adapter::refused_writes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refusals.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
 ## Interface `bytes`, exported, optional, since 1.8.0
 
 ```wit
 file-bytes: func(instance: instance, entity: string, path: string, commit: option<string>, cap: u64) -> result<json, source-error>;
+artifact-bytes: func(instance: instance, entity: string, path: string, cap: u64) -> result<json, source-error>;
+attachment-bytes: func(instance: instance, entity: string, url: string, cap: u64) -> result<json, source-error>;
 ```
+
+### `file-bytes`
 
 `Source::file_bytes`: the bytes of the file at `path` in `entity`'s tree, written into `byte-sink`, at most `cap` of them, and what the read stands at, which a built-in says through `Source::bytes_standing` before the read. A repository page draws a README's images and a PDF with it. `commit` is a file block's `commit`, handed back; `None` reads at the entity's own reference. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
 
@@ -690,11 +718,27 @@ knobas reads a file at a commit its local clone of the repository holds from the
 
 **A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `bytes`, reads no file bytes: knobas shows no image or PDF from its repositories. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::file_bytes` answers `null` with no standing.
 
-**For a later byte read.** Every byte read of this family writes into the same `byte-sink` and answers in the same shape, so artifact and attachment bytes cross as file bytes do.
+### `artifact-bytes`
+
+`Source::artifact_bytes` (#2673): the bytes of one artifact file of run `entity`, at `path` as `adapter.run-artifacts` listed it, written into `byte-sink`, at most `cap` of them (knobas asks 5 MiB). The file viewer draws an image or a PDF artifact with it. The answer is `file-bytes`' shape. knobas reads a run's artifacts live and keeps none, so a `standing` is ignored. A path that is no artifact file is `protocol`. CI role, optional read `artifact_bytes`: claim it when the function answers.
+
+### `attachment-bytes`
+
+`Source::attachment_bytes` (#2673): the bytes of one attachment of `entity`, written into `byte-sink`, at most `cap` of them (5 MiB). The ticket page previews a screenshot with it, and the Secrets page a password entry's file. `url` is the attachment's address as the component emitted it into the mirror: a ticket kind's declared attachment `content` ([descriptor.md](descriptor.md#payload_paths)), a password entry's `AttachmentMeta.id`. The answer is `file-bytes`' shape. knobas keeps an attachment once read, since its address names one file, so a `standing` is ignored.
+
+**Which addresses reach the component.** An `http(s)` address on a host the manifest does not declare, an address of any other scheme, and one with an account in it are refused by the host before the call, as `protocol` with no status: `<kind> adapter: the attachment address <url> is not on a host the adapter's manifest declares, so knobas does not ask for it`. An address with no scheme (`attachments/BERTH-1/crane-4.png`, `gate-manual`) is an id the component resolves against its own instance, and reaches it, unless it names a host of its own: one that starts with two slashes, either way round (`//elsewhere.example/x`), is refused as well. Whatever reaches it, its requests still go only where the manifest allows.
+
+**A password entry's attachment** is a protected value ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)). For a source that fills the passwords role under its permission, every attachment read and save is a secret call, as [`read-secret`](#interface-passwords-exported-optional-since-180) is: the host drops every log line the call writes, sends none of its requests twice, and makes no follow-up of it. Declare `attachments: true` in [`passwords`](descriptor.md#passwords) and the claim's read `entry_attachments` together, and list each entry's files in its record's `attachments`.
+
+**Saving one** is the [`downloads`](#interface-downloads-exported-optional-since-110) target's attachment, not this function: the bytes stream to the file and are never held whole.
+
+**A component that leaves them out.** A component built against 1.7.0 or earlier, one built against 1.8.0 that does not export the function, or one whose SDK defaults answer, reads no artifact or attachment (`null`): the file viewer says *No preview* for its artifacts, and the ticket page and the Secrets page preview none of its attachments. The SDK's defaults `Adapter::artifact_bytes` and `Adapter::attachment_bytes` answer `None`.
+
+### All three
 
 The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
-Source: `crates/knobas-wasm-host/wit/byte-reads.wit`; `file_bytes` and `read_bytes` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `LiveSources::bytes_with_standing` in `crates/knobas-app/src/sources/live.rs`; `Adapter::file_bytes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/byte_reads.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
+Source: `crates/knobas-wasm-host/wit/byte-reads.wit`; `file_bytes`, `artifact_bytes`, `attachment_bytes`, `download_attachment` and `read_bytes` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `Policy::refuses_address` in `crates/knobas-wasm-host/src/net.rs`; `LiveSources::bytes_with_standing` in `crates/knobas-app/src/sources/live.rs`; `Adapter::file_bytes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/byte_reads.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
 ## Interface `views`, exported, optional, since 1.8.0
 
@@ -724,7 +768,7 @@ The host does not check the function's type at load. A function with the wrong t
 
 ### `view-at-tip: func(instance: instance, entity: string, section: option<string>, payload: json, tip: string) -> result<json, source-error>`
 
-Since 1.8.0 (#2678). `Source::view_at_tip`: `section` of `entity`'s view read at `tip`, the commit the mirror holds at the head of the branch the section reads, without the reads that learn the tip; answer a `SourceView`, or `null` for a section this source does not read so. `payload` is the entity's mirror record. A page opened on a folder or a file of a branch's tree that the store does not draw is drawn from this answer, as of the sync that last saw the head, and `adapter.view` is read behind it (ADR-0042). It reads at the tip the mirror holds now, so after a run sees the branch move, the next such ask is at the new tip. A section knobas holds a read of is drawn from that read first (ADR-0042), and this is not called for it. A tip that is no commit of the repository is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+Since 1.8.0 (#2678). `Source::view_at_tip`: `section` of `entity`'s view read at `tip`, the commit the mirror holds at the head of the branch the section reads, without the reads that learn the tip; answer a `SourceView`, or `null` for a section this source does not read so. `payload` is the entity's mirror record. A page opened on a folder or a file of a branch's tree that the store does not draw is drawn from this answer, as of the sync that last saw the head, and `adapter.view` is read behind it (ADR-0042). It reads at the tip the mirror holds now, so after a run sees the branch move, the next such ask is at the new tip. A section knobas holds a read of is drawn from that read first, unless the read is older than the sync that saw the head the mirror holds now: then this answers it, and the held read stands only where this answers `null` (ADR-0042 as amended 2026-11-29, #2695). A tip that is no commit of the repository is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
 
 **The branch** is the one [`tree-views.tree-ask`](#interface-tree-views-exported-optional-since-180) names for a section that names no commit: knobas' `Source::tip_branch` is that branch, so one export answers both, and there is no separate function to export. A component without `tree-ask` reads no view at a tip.
 
@@ -753,6 +797,26 @@ read-tree: func(instance: instance, repository: string, commit: string, cap: u64
 The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
 
 Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `read_tree` in `crates/knobas-wasm-host/src/family/code_reads.rs`; `Counted` in `crates/knobas-wasm-host/src/net.rs`; `crates/knobas-source/src/tree.rs`; `crates/knobas-sync/src/stored_trees.rs`; `Adapter::read_tree` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/trees.rs`; `crates/knobas-app/tests/it/external_code_host.rs`.
+
+### `read-blob: func(instance: instance, repository: string, commit: string, path: string, cap: u64) -> result<json, source-error>`
+
+Since 1.8.0 (#2680). `Source::read_blob`: the bytes of the file at `path` of `repository`'s tree at `commit`, a full sha, written into [`byte-sink`](#interface-byte-sink-imported-since-180) as you read them, at most `cap` of them. knobas stores a default branch's README with it after the tree pass stores the branch's tree (one request a repository, inside the pass's cap of 300), and reads a repository's files for *Everything* with it where `read-archive` answers no archive. The answer is a byte read's:
+
+```json
+{"answer": "read"}
+```
+
+`"read"`: what you wrote is the whole file. `{"too_large": {"size": N}}` is a file longer than `cap`, with nothing written, and so is one the sink refused past the cap: knobas stores nothing for it. `null` reads none. A path that is no file there is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+### `read-archive: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>`
+
+Since 1.8.0 (#2680). `Source::read_archive`: `repository`'s tree at `commit` as one archive, streamed into [`byte-sink`](#interface-byte-sink-imported-since-180) as you read it. knobas' files pass asks for it when a repository has more than three files it wants and the archive is no larger than reading them one by one would be. Send the archive the source makes of a commit: a tar, gzipped or not, each entry under one top folder, as a forge's `.tar.gz` names them. A component gets no disk and at most its memory cap, so write each chunk as it arrives and never hold the archive. The host keeps it in an anonymous temporary file of its own, up to `cap` (1 GiB), unpacks it once the function has returned, drops each entry's top folder, and hands the files pass every regular file it wants, each path once, skipping one larger than 512 KiB unread. Nothing of the archive is written out as files: an entry's path is only matched against the tree's paths. An archive that unpacks past 4 GiB fails the read. One request is the point; the host counts the requests the read sent and answers that count.
+
+`{"answer": "read"}`: the archive is all written. `{"answer": null}` is "this source has no archive": the pass reads the files one at a time through `read-blob`. An archive past the cap, one that unpacks past 4 GiB, one the function answers `too_large`, and bytes that are no tar fail the read as `protocol`, and the pass reads the files one at a time as well.
+
+**A component that leaves them out.** A component built against 1.7.0 or earlier, or one that does not export the functions, stores no file and has no archive: knobas stores no README of its repositories and reads none of their files for *Everything*. The Rust SDK's `export!` exports both for every component built against 1.8.0; the SDK's default `Adapter::read_blob` reads none and its default `Adapter::read_archive` has no archive, both `null`. A component that answers no archive but reads blobs is read file by file.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `read_blob`, `read_archive` and `unpack` in `crates/knobas-wasm-host/src/family/code_reads/archive.rs`; `ByteSlot::spooled` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `crates/knobas-sync/src/code_files.rs` and `store_readmes` in `crates/knobas-sync/src/stored_trees.rs`; `Adapter::read_blob` and `Adapter::read_archive` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/archives.rs`; `crates/knobas-app/tests/it/external_code_host.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *No disk, no other channel*.
 
 ## Interface `tree-views`, exported, optional, since 1.8.0
 
@@ -798,6 +862,24 @@ Draw only what the records hold. A section they cannot fill says so in a muted l
 
 Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `crates/knobas-wasm-host/src/family/code_reads/mirror.rs`; `LiveSources::shown` and `records_under` in `crates/knobas-app/src/sources/live.rs`; `Adapter::mirror_view` and `Adapter::mirror_listing` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/mirrors.rs`; `crates/knobas-app/tests/it/external_mirror_first.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*.
 
+## Interface `walks`, exported, optional, since 1.8.0
+
+```wit
+record walked { items: list<sync-item>, cursor: option<string> }
+variant under-answer { walked(walked), not-offered }
+refresh-under: func(instance: instance, entity: string, cursor: option<string>) -> result<under-answer, source-error>;
+```
+
+`Source::refresh_under` (ADR-0047): `entity` and what stands under it, walked from `cursor`, the position the source's last run left. After a write lands, knobas reads the item it touched back (ADR-0064). Where `refresh.refresh` answers `not-offered` for it, knobas asks this, inside the source's run lock, as it does a built-in: a repository's branches and pull requests, a build configuration's newest builds, a page and the pages under it. `walked` holds the items a run would have emitted for this one parent, each in the shape `sync` hands to `sink.item` (the asked item's tombstone among them when the source no longer has it), and the whole position with this parent's part moved, or none to leave it. knobas writes them and the position in one transaction, so the page shows what the write moved before the next run. `not-offered` is a kind this adapter does not walk, or a `cursor` that holds no position (none, before the first run): knobas then runs the source.
+
+From the position a run just left on a source nothing changed since, the walk emits nothing and leaves the position: contract battery clause 13 holds it. A kind walked here counts as refreshed, so the descriptor declares `Capability::Refresh` and the kind's `refreshes`. A read and nothing else: a failed read is an error with `sync`'s fault classification. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants and the source's kept memory.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `walks`, walks nothing: every parent is `not-offered`, and after a landed write whose item `refresh` does not read, knobas runs the source. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::refresh_under` answers `NotOffered`.
+
+The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `crates/knobas-wasm-host/src/family/code_reads/walks.rs`; `refresh_locked` in `crates/knobas-sync/src/refresh.rs`; `Adapter::refresh_under` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refresh_under.rs`; `crates/knobas-app/tests/it/external_docs.rs`; [ADR-0047](../../adr/0047-a-refresh-under-a-parent-walks-it-as-a-run-and-moves-its-position.md).
+
 ## Interface `passwords`, exported, optional, since 1.8.0
 
 ```wit
@@ -821,9 +903,11 @@ or `{"CommentRequired": {"scope": ["Harbour", "Harbour office"]}}`, `{"ApprovalR
 
 **Who it is called for.** The host calls it only for a source whose descriptor claims the `passwords` role, from an adapter the reader granted the `passwords` permission. Install refuses a component that claims the role, or carries `passwords`, from a manifest that does not ask for that permission (see [descriptor.md](descriptor.md#passwords)). A source of an adapter that does not hold it fills nothing of the role: the host takes the claim and `passwords` out of its descriptor, drops its `password_entry` and `password_folder` items at the sync, and answers `NotOffered` without a call.
 
-**One read, once.** Send at most one request for the value, and never send it again: on a password manager each read is a line in its audit log. The host sends none of the call's requests a second time, not even a read the server hung up on, which it sends once more for every other call. A sign-in request before the read is yours to make; knobas keeps no session for you yet.
+**One read, once.** Send at most one request for the value, and never send it again: on a password manager each read is a line in its audit log. The host sends none of the call's requests a second time, not even a read the server hung up on, which it sends once more for every other call. A sign-in request before the read is yours to make, and the session it hands you may go in the kept memory for the next read.
 
 **What the host keeps of it.** While the call runs, the host drops every line the component writes to `log`, and writes only how many it dropped. It clears the answer's text once decoded. An answer that does not decode fails the read, naming the adapter, with every string the answer held redacted from the decoder's words. The app then keeps the value as it keeps a built-in's: for at most 30 seconds, written nowhere, copied to the clipboard on the Rust side.
+
+**What you keep of it.** The call keeps its [kept memory](#interface-memory-imported-since-180), so a sign-in's session can live there between reads, and the host drops any follow-up note it leaves. Never put the value itself in the kept memory, nor a code key or a new password from `passwords-write`: knobas holds a protected value for at most 30 seconds and writes it to no cache, and the store would hold it for as long as the source runs.
 
 ### `passwords-write`
 
@@ -849,19 +933,11 @@ Source: `crates/knobas-wasm-host/wit/passwords.wit`; `read_secret`, `passwords_w
 
 ## What the interface does not carry
 
-The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. The parity guard, `crates/knobas-wasm-host/tests/it/parity.rs`, lists every trait method as carried, open or excepted, and fails when a new method stands in none of the lists. The open list is the known gaps, tracked by [#2445](https://github.com/BFoerschner/knobas/issues/2445); it only shrinks, and nothing is excepted. Each open method has no WIT function, so every external adapter gets the trait's default:
+The WIT transcribes the whole `Source` trait and its `Sink`. The parity guard, `crates/knobas-wasm-host/tests/it/parity.rs`, lists every trait method as carried, open or excepted, and fails when a new method stands in none of the lists. The open list was the known gaps, tracked by [#2445](https://github.com/BFoerschner/knobas/issues/2445); it only shrinks, and since 1.8.0 it is empty: every trait method has a WIT function. Nothing is excepted.
 
-| Trait method | What an external adapter therefore answers |
-|---|---|
-| `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
-| `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
-| `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
-| `artifact_bytes` | `None`: reads no artifact bytes |
-| `attachment_bytes`, `download_attachment` | `None`, `false`: reads no attachments |
+Every `Sink` method crosses: since 1.8.0, `walked_whole` and `left_out` are [`sink.walked-whole`](#walked-whole-funckind-string) and [`sink.left-out`](#left-out-funcwhy-string).
 
-The `Sink` trait's `walked_whole` and `left_out` have no import either. An external adapter cannot tell the engine it walked a kind whole on a run that was handed a cursor, and cannot report a part of the source it left out.
-
-**The passwords role.** A component fills it under the `passwords` permission, through [`passwords`](#interface-passwords-exported-optional-since-180) and [`sink.otp-key`](#otp-key-func-entity-string-key-json).
+**The passwords role.** A component fills it under the `passwords` permission, through [`passwords`](#interface-passwords-exported-optional-since-180) and [`sink.otp-key`](#otp-key-funcentity-string-key-json).
 
 **Outside the trait.** Some gaps are not trait methods, so the guard cannot count them. Among them are several requests at once, and a few fixed payload reads the shell makes in a built-in's shape. [#2445's checklist](https://github.com/BFoerschner/knobas/issues/2445#issuecomment-7242604614) lists every one.
 
@@ -879,7 +955,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing`; `mirrors.mirror-view` and `mirrors.mirror-listing`, with the descriptor's `mirror_listings`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key`; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons`; the descriptor's `editor_name` on the `page` kind and `search_aliases` | #2648, #2652, #2654, #2662, #2663, #2664, #2665, #2666, #2672, #2674, #2677, #2668, #2669, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far, **imports**: `byte-sink`, `held-trees`, `permissions` (`held`), `credential` (`facts`, `reveal`), `memory` (`get`, `set`, `remove`), `follow-up-notes` (`leave`), `sink.otp-key`, `sink.walked-whole` and `sink.left-out`. **Exports**, each looked up as optional: `refusals.refused-writes`; `bytes.file-bytes`, `bytes.artifact-bytes` and `bytes.attachment-bytes`; the `downloads` target's attachment; `views.view-with-standing` and `views.view-at-tip`; `trees.read-tree`; `tree-views.tree-ask` and `tree-views.tree-view`; `mirrors.mirror-view` and `mirrors.mirror-listing`; `passwords.read-secret` and `passwords.passwords-write`; `follow-up.follow-up`; `walks.refresh-under`. **Descriptor keys** the host drops from an older component: `credential_spelling`, `undeclared_reasons`, `mirror_listings`, `tree_shape`, `tree_sections`, `editor_name` on the `page` kind, `search_aliases`, `held_shape`, and among a kind's `payload_paths` its `comments`, its `mentions` and its parents' `key`. **Manifest keys** refused below 1.8.0: `permissions`, `limits.kept_kib`. This row is the one list of what 1.8.0 adds; the other pages link here | #2648, #2652, #2654, #2659, #2662, #2663, #2664, #2665, #2666, #2668, #2669, #2672, #2673, #2674, #2675, #2676, #2677, #2678, #2679, #2681, #2682, #2683, #2684, #2653, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
@@ -904,10 +980,10 @@ Only the Rust SDK, `crates/knobas-adapter-sdk`, is maintained. Nothing else in t
 The host does not care how a component was made. To build one without the SDK:
 
 1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.8.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
-2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `permissions` and `byte-sink`.
+2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes`.
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `view-with-standing`, `mirror-view`, `mirror-listing`, `read-secret` and `passwords-write` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `read-secret`, `passwords-write` and `follow-up` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.

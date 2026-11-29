@@ -158,6 +158,26 @@ pub fn file_bytes(branch: &str, path: &str) -> Option<&'static [u8]> {
     }
 }
 
+/// Every file of the tree at `branch` with its bytes (#2680), in path
+/// order, with `wide` more under `wide/` as [`tree_levels`] lists them: what
+/// the archive of its commit holds, and what a blob read finds.
+pub fn tree_files(branch: &str, wide: u64) -> Vec<(String, &'static [u8])> {
+    let mut all: Vec<(String, &'static [u8])> = files(branch)
+        .into_iter()
+        .map(|(path, ..)| {
+            (
+                path.to_owned(),
+                file_bytes(branch, path).unwrap_or_default(),
+            )
+        })
+        .collect();
+    all.extend((0..wide).map(|n| (format!("wide/f{n:06}.txt"), WIDE_LINE)));
+    all
+}
+
+/// The one line every `wide/` file holds.
+const WIDE_LINE: &[u8] = b"wide\n";
+
 /// `wanted` of `key`'s tree read at `tip` (#2678): the tree that commit
 /// holds, as [`view`] draws a branch's at its head. `None` for a key with no
 /// tree or a tip that is no commit of the repository; an error naming a
@@ -216,6 +236,7 @@ pub fn payload_paths() -> [KindPaths; 4] {
             kind: "repo".into(),
             at: PayloadPath::of(["repository"]),
             names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     let at = |key: &str| vec![PayloadPath::of([key])];
@@ -326,21 +347,7 @@ pub fn items(source: &str) -> Vec<SyncItem> {
             }),
         ));
     }
-    items.push(item(
-        format!("{REPO}#{PR_NUMBER}"),
-        "pr",
-        "Report crane telemetry every minute",
-        serde_json::json!({
-            "number": PR_NUMBER,
-            "repository": repository(),
-            "state": "open",
-            "head": TOPIC,
-            "base": MAIN,
-            "head_sha": TOPIC_SHA,
-            "reviewers": [{ "login": "pilot-ana" }],
-            "merged": false,
-        }),
-    ));
+    items.push(pull(source, PR_NUMBER));
     for (sha, branch, title, _) in COMMITS {
         items.push(item(
             format!("{REPO}@{sha}"),
@@ -350,6 +357,42 @@ pub fn items(source: &str) -> Vec<SyncItem> {
         ));
     }
     items
+}
+
+/// Pull request `number` of the repository, open from `crane-telemetry`
+/// into `main`: the merge base and the head are what the descriptor's
+/// `held_shape` plans from (#2679), its `comments` the count.
+pub fn pull(source: &str, number: u64) -> SyncItem {
+    SyncItem {
+        entity: EntityRef::new(source, &format!("{REPO}#{number}")),
+        kind: "pr".into(),
+        title: "Report crane telemetry every minute".into(),
+        body_text: String::new(),
+        author: Some("harbourmaster".into()),
+        updated_at: Utc.with_ymd_and_hms(2026, 10, 18, 9, 8, 0).single(),
+        payload: serde_json::json!({
+            "number": number,
+            "repository": repository(),
+            "state": "open",
+            "head": TOPIC,
+            "base": MAIN,
+            "head_sha": TOPIC_SHA,
+            "base_sha": MAIN_SHA,
+            "comments": 1,
+            "reviewers": [{ "login": "pilot-ana" }],
+            "merged": false,
+        }),
+        web_url: None,
+        deleted: false,
+    }
+}
+
+/// The number of a pull request's key, `harbour/quay-ops#<n>`.
+pub fn pull_number(key: &str) -> Option<u64> {
+    key.strip_prefix(&format!("{REPO}#"))?
+        .parse()
+        .ok()
+        .filter(|n| *n >= 1)
 }
 
 fn section(id: &str, title: &str, blocks: Vec<Block>) -> ViewSection {
@@ -376,7 +419,7 @@ pub fn view(key: &str, wanted: Option<&str>) -> Option<Result<SourceView, String
         }
         return Some(tree_view(name, wanted).map_or_else(missing, Ok));
     }
-    if key == format!("{REPO}#{PR_NUMBER}") {
+    if pull_number(key).is_some() {
         return Some(match wanted {
             None => Ok(SourceView::new(vec![
                 section(
@@ -815,7 +858,7 @@ pub fn tree_levels(branch: &str, wide: u64) -> (String, Vec<TreeLevel>) {
             (path.to_owned(), size, object_id(bytes))
         })
         .collect();
-    let line = object_id(b"wide\n");
+    let line = object_id(WIDE_LINE);
     blobs.extend((0..wide).map(|n| (format!("wide/f{n:06}.txt"), 5, line.clone())));
     let mut levels = Vec::new();
     let root = level("", &blobs, &mut levels);

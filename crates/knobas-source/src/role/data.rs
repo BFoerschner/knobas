@@ -20,6 +20,14 @@
 //!   parent's wrong shape is still a miss, and so is a missing
 //!   [`Field::ParentOf`] (a branch always has its repo).
 //!
+//! The optional paths a claimed kind declares in place of the shell's old
+//! fixed reads -- a thread and its entries (#2682), a parent's key (#2684),
+//! the recorded links and their entries (#2685), a monitor's address and a
+//! run's status text (#2686) -- are held the same way wherever they are
+//! declared, inside the entries and the parent they sit in. The config key
+//! naming a source's projects (#2686) is not in a record, so no record can
+//! hold it.
+//!
 //! A kind the records hold none of is not judged: there is no evidence, and
 //! the verdict says which kinds it saw so the caller can tell "passed" from
 //! "not asked yet".
@@ -103,6 +111,39 @@ impl Shape {
     }
 }
 
+/// Where a need's candidates are read: on the record, or inside each
+/// object a declared container holds (#2682, #2684).
+#[derive(Debug, Clone)]
+enum Within {
+    /// The record itself.
+    Record,
+    /// Each object entry of the array at this path: a thread's comments.
+    Entries(PayloadPath),
+    /// The parent object at this path, or the last element of the array
+    /// there: what a parent's key is read inside.
+    Parent(PayloadPath),
+}
+
+impl Within {
+    /// The values the candidates are read inside, on one record.
+    fn targets<'a>(&self, payload: &'a Value) -> Vec<&'a Value> {
+        match self {
+            Within::Record => vec![payload],
+            Within::Entries(path) => at(payload, path)
+                .and_then(Value::as_array)
+                .map(|entries| entries.iter().filter(|e| e.is_object()).collect())
+                .unwrap_or_default(),
+            Within::Parent(path) => match at(payload, path) {
+                Some(object @ Value::Object(_)) => vec![object],
+                Some(Value::Array(chain)) => {
+                    chain.last().filter(|e| e.is_object()).into_iter().collect()
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+}
+
 /// One required path, and what the records showed of it.
 #[derive(Debug, Clone)]
 struct Need {
@@ -110,6 +151,7 @@ struct Need {
     kind: String,
     field: &'static str,
     shape: Shape,
+    within: Within,
     candidates: Vec<PayloadPath>,
     /// An absent key is the record having none (a ticket with no parent),
     /// never a misnamed path.
@@ -183,6 +225,117 @@ pub(super) fn needs_of(field: Field, paths: &KindPaths) -> (Shape, Vec<PayloadPa
     }
 }
 
+/// The optional paths a claimed kind declares in place of the shell's old
+/// fixed reads (spec #2638, milestone 4), held as a required path is
+/// wherever they are declared (#2682, #2684): a renamed key fails the check
+/// rather than switching a feature off without a word. Each thread
+/// candidate's list, and inside its entries the text, the author, the time
+/// and the mentions list; the record's own mentions list (#2683); each
+/// parent candidate's key, inside the parent; each links candidate's list,
+/// and inside its entries the other end, the relation and the label
+/// (#2685); a monitor's address and a run's status text (#2686). A thread,
+/// a parent or a link list the record does not have is no evidence.
+fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
+    let need =
+        |field: &'static str, shape: Shape, within: Within, candidates: Vec<PayloadPath>| Need {
+            role_at,
+            kind: paths.kind.clone(),
+            field,
+            shape,
+            within,
+            candidates,
+            absent_is_none: false,
+            resolved: false,
+            wrong: None,
+            missing: None,
+        };
+    let mut needs = Vec::new();
+    for thread in &paths.comments {
+        needs.push(need(
+            "comments",
+            Shape::List,
+            Within::Record,
+            vec![thread.at.clone()],
+        ));
+        let entries = || Within::Entries(thread.at.clone());
+        for (field, shape, candidates) in [
+            ("comments.body", Shape::Text, thread.body.clone()),
+            ("comments.author", Shape::Text, thread.author.clone()),
+            (
+                "comments.author_name",
+                Shape::Text,
+                thread.author_name.clone(),
+            ),
+            ("comments.created", Shape::Instant, thread.created.clone()),
+            (
+                "comments.mentions",
+                Shape::List,
+                thread.mentions.iter().map(|l| l.at.clone()).collect(),
+            ),
+        ] {
+            if !candidates.is_empty() {
+                needs.push(need(field, shape, entries(), candidates));
+            }
+        }
+    }
+    if !paths.mentions.is_empty() {
+        needs.push(need(
+            "mentions",
+            Shape::List,
+            Within::Record,
+            paths.mentions.iter().map(|l| l.at.clone()).collect(),
+        ));
+    }
+    for parent in paths.parent.iter().filter(|p| !p.key.is_empty()) {
+        needs.push(need(
+            "parent.key",
+            Shape::Text,
+            Within::Parent(parent.at.clone()),
+            parent.key.clone(),
+        ));
+    }
+    for links in &paths.links {
+        needs.push(need(
+            "links",
+            Shape::List,
+            Within::Record,
+            vec![links.at.clone()],
+        ));
+        let entries = || Within::Entries(links.at.clone());
+        // One need for the other end, `outward` and `inward` together: each
+        // entry carries one of the two, so a corpus whose links all point
+        // one way still resolves it.
+        let target: Vec<PayloadPath> = links.outward.iter().chain(&links.inward).cloned().collect();
+        for (field, candidates) in [
+            ("links.target", target),
+            ("links.relation", links.relation.clone()),
+            ("links.label", links.label.clone()),
+        ] {
+            if !candidates.is_empty() {
+                needs.push(need(field, Shape::Text, entries(), candidates));
+            }
+        }
+    }
+    // A monitor's address and a run's status text (#2686): a record without
+    // the key says nothing (a queued build has no status text yet), as an
+    // absent parent does, so only a wrong shape is a miss. Neither is a
+    // role's minimum, and a renamed key here would otherwise take the whole
+    // role off the source for a line of text; battery clause 6 still holds
+    // the key to the adapter's own corpus.
+    for (field, candidates) in [
+        ("address", &paths.address),
+        ("status_text", &paths.status_text),
+    ] {
+        if !candidates.is_empty() {
+            needs.push(Need {
+                absent_is_none: true,
+                ..need(field, Shape::Text, Within::Record, candidates.clone())
+            });
+        }
+    }
+    needs
+}
+
 /// The kind a minimum's [`KindOf`] names on this descriptor, and its paths:
 /// by id, or the first emitted kind declaring the frame, as
 /// [`check`](super::check) picks it.
@@ -223,6 +376,7 @@ impl DataCheck {
                         kind: paths.kind.clone(),
                         field: field.name(),
                         shape,
+                        within: Within::Record,
                         candidates,
                         absent_is_none: matches!(field, Field::Parent),
                         resolved: false,
@@ -230,6 +384,7 @@ impl DataCheck {
                         missing: None,
                     });
                 }
+                needs.extend(declared_needs(role_at, paths));
             }
             roles.push((claim.role.clone(), kinds));
         }
@@ -256,18 +411,20 @@ impl DataCheck {
         let mut any = false;
         for need in self.needs.iter_mut().filter(|n| n.kind == kind) {
             any = true;
-            for path in &need.candidates {
-                if let Some(value) = at(payload, path) {
-                    if need.shape.fits(value) {
-                        need.resolved = true;
-                    } else if need.wrong.is_none() {
-                        need.wrong = Some(dotted(path));
+            for target in need.within.targets(payload) {
+                for path in &need.candidates {
+                    if let Some(value) = at(target, path) {
+                        if need.shape.fits(value) {
+                            need.resolved = true;
+                        } else if need.wrong.is_none() {
+                            need.wrong = Some(dotted(path));
+                        }
+                    } else if !need.absent_is_none
+                        && need.missing.is_none()
+                        && names_a_missing_key(target, path)
+                    {
+                        need.missing = Some(dotted(path));
                     }
-                } else if !need.absent_is_none
-                    && need.missing.is_none()
-                    && names_a_missing_key(payload, path)
-                {
-                    need.missing = Some(dotted(path));
                 }
             }
         }
@@ -357,6 +514,7 @@ mod tests {
                     kind: "ticket".into(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 }],
                 ..KindPaths::default()
             }],
@@ -369,6 +527,7 @@ mod tests {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -531,5 +690,191 @@ mod tests {
         d.roles = vec![RoleClaim::new("jira:dashboard-host", [])];
         assert!(DataCheck::new(&d).is_empty());
         assert!(verdicts(&d, &[ticket(Value::Null)]).is_empty());
+    }
+
+    /// The tickets of [`tickets`] declaring a thread and a parent key
+    /// (#2682, #2684), the thread's text at `body_at` and the key at `key`.
+    fn threaded(body_at: &str, key: &str) -> SourceDescriptor {
+        let mut d = tickets(&["fields", "priority", "name"]);
+        let paths = &mut d.payload_paths[0];
+        paths.parent[0].key = vec![PayloadPath::of([key])];
+        paths.comments = vec![crate::CommentPath {
+            at: PayloadPath::of(["fields", "comment", "comments"]),
+            author: vec![PayloadPath::of(["author", "name"])],
+            author_name: Vec::new(),
+            created: vec![PayloadPath::of(["created"])],
+            body: vec![PayloadPath::of([body_at])],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["mentions"]),
+                entry: PayloadPath::default(),
+            }],
+        }];
+        d
+    }
+
+    fn with_thread(comments: Value) -> Value {
+        let mut record = ticket(Value::Null);
+        record["fields"]["comment"] = json!({ "comments": comments });
+        record
+    }
+
+    /// The thread and the parent key are held at first sync as a required
+    /// path is (#2682, #2684): where they read, the role is filled.
+    #[test]
+    fn a_declared_thread_and_parent_key_that_read_fill_the_role() {
+        let d = threaded("body", "key");
+        let record = with_thread(json!([
+            { "author": { "name": "priya" }, "created": "2026-08-12T09:40:00.000+0200",
+              "body": "Yes.", "mentions": ["mara"] }
+        ]));
+        let [v] = verdicts(&d, &[record]).try_into().unwrap();
+        assert_eq!(v.miss, None);
+        let [quiet] = verdicts(&d, &[with_thread(json!([]))]).try_into().unwrap();
+        assert_eq!(
+            quiet.miss, None,
+            "a ticket nobody commented on says nothing"
+        );
+    }
+
+    /// A renamed key fails the check rather than switching the conversation
+    /// or the epic's children off without a word (spec #2638, story 67).
+    #[test]
+    fn a_misnamed_thread_entry_or_parent_key_is_a_miss_naming_it() {
+        let record = with_thread(json!([{ "author": { "name": "priya" },
+                                          "created": "2026-08-12T09:40:00.000+0200",
+                                          "body": "Yes.", "mentions": [] }]));
+        let [text] = verdicts(&threaded("bodyy", "key"), std::slice::from_ref(&record))
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            text.miss,
+            Some(RoleMiss {
+                role: TICKET_SYSTEM.into(),
+                kind: "ticket".into(),
+                field: "comments.body".into(),
+                path: "bodyy".into(),
+            })
+        );
+        let [key] = verdicts(&threaded("body", "kee"), &[record])
+            .try_into()
+            .unwrap();
+        let key = key.miss.expect("a miss");
+        assert_eq!(
+            (key.field.as_str(), key.path.as_str()),
+            ("parent.key", "kee")
+        );
+
+        let mut moved = ticket(Value::Null);
+        moved["fields"]["comment"] = json!({ "entries": [] });
+        let [list] = verdicts(&threaded("body", "key"), &[moved])
+            .try_into()
+            .unwrap();
+        let list = list.miss.expect("a miss");
+        assert_eq!(
+            (list.field.as_str(), list.path.as_str()),
+            ("comments", "fields.comment.comments")
+        );
+    }
+
+    /// The accounts a record mentions outside its thread (#2683) are held
+    /// as the thread is: a list where declared fills the role, and a
+    /// misnamed one is a miss naming it rather than mentions that stop.
+    #[test]
+    fn a_declared_record_mentions_list_is_held_at_first_sync() {
+        let declaring = |at: &str| {
+            let mut d = threaded("body", "key");
+            d.payload_paths[0].mentions = vec![ListPath {
+                at: PayloadPath::of([at]),
+                entry: PayloadPath::default(),
+            }];
+            d
+        };
+        let mut record = with_thread(json!([]));
+        record["mentions"] = json!(["mara"]);
+        let [v] = verdicts(&declaring("mentions"), std::slice::from_ref(&record))
+            .try_into()
+            .unwrap();
+        assert_eq!(v.miss, None);
+        let [miss] = verdicts(&declaring("mentionz"), &[record])
+            .try_into()
+            .unwrap();
+        let miss = miss.miss.expect("a miss");
+        assert_eq!(
+            (miss.field.as_str(), miss.path.as_str()),
+            ("mentions", "mentionz")
+        );
+    }
+
+    /// The tickets of [`tickets`] declaring recorded links (#2685), the other
+    /// end at `target` inside an outward entry.
+    fn linked(target: &str) -> SourceDescriptor {
+        let mut d = tickets(&["fields", "priority", "name"]);
+        d.payload_paths[0].links = vec![crate::LinkPath {
+            at: PayloadPath::of(["fields", "issuelinks"]),
+            outward: vec![PayloadPath::of(["outwardIssue", target])],
+            inward: vec![PayloadPath::of(["inwardIssue", "key"])],
+            relation: vec![PayloadPath::of(["type", "outward"])],
+            label: vec![PayloadPath::of(["type", "name"])],
+        }];
+        d
+    }
+
+    fn with_links(links: Value) -> Value {
+        let mut record = ticket(Value::Null);
+        record["fields"]["issuelinks"] = links;
+        record
+    }
+
+    /// The recorded links are held at first sync (#2685): a corpus whose
+    /// links all point one way fills the role, and a renamed key inside the
+    /// entries is a miss naming it.
+    #[test]
+    fn declared_links_that_read_fill_the_role_and_a_misnamed_end_is_a_miss() {
+        let inward_only = with_links(json!([
+            { "type": { "name": "Blocks", "outward": "blocks" },
+              "inwardIssue": { "key": "PAY-2" } }
+        ]));
+        let [v] = verdicts(&linked("key"), std::slice::from_ref(&inward_only))
+            .try_into()
+            .unwrap();
+        assert_eq!(v.miss, None, "an inward link resolves the other end");
+
+        let outward = with_links(json!([
+            { "type": { "name": "Blocks", "outward": "blocks" },
+              "outwardIssue": { "key": "PAY-2" } }
+        ]));
+        let [miss] = verdicts(&linked("kee"), &[outward]).try_into().unwrap();
+        let miss = miss.miss.expect("a miss");
+        assert_eq!(
+            (miss.field.as_str(), miss.path.as_str()),
+            ("links.target", "outwardIssue.kee")
+        );
+
+        let mut moved = ticket(Value::Null);
+        moved["fields"]["links"] = json!([]);
+        let [list] = verdicts(&linked("key"), &[moved]).try_into().unwrap();
+        let list = list.miss.expect("a miss");
+        assert_eq!(
+            (list.field.as_str(), list.path.as_str()),
+            ("links", "fields.issuelinks")
+        );
+    }
+
+    /// A status text (#2686) a record does not carry is the record saying
+    /// nothing, as a queued build does; one that is not a text is a miss.
+    #[test]
+    fn an_absent_status_text_is_no_miss_but_a_wrong_one_is() {
+        let mut d = tickets(&["fields", "priority", "name"]);
+        d.payload_paths[0].status_text = vec![PayloadPath::of(["statusText"])];
+        let [quiet] = verdicts(&d, &[ticket(Value::Null)]).try_into().unwrap();
+        assert_eq!(quiet.miss, None);
+        let mut wrong = ticket(Value::Null);
+        wrong["statusText"] = json!({ "text": "Tests failed" });
+        let [v] = verdicts(&d, &[wrong]).try_into().unwrap();
+        let miss = v.miss.expect("a miss");
+        assert_eq!(
+            (miss.field.as_str(), miss.path.as_str()),
+            ("status_text", "statusText")
+        );
     }
 }

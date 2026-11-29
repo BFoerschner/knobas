@@ -1,4 +1,4 @@
-//! Refusals, a family of `knobas:adapter@1.8.0` (spec #2638): why a write op is refused: the refused-writes read and its standing, and the reason for an undeclared write.
+//! Refusals, a family of `knobas:adapter@1.8.0` (spec #2638): why a write op is refused: the refused-writes read and its standing, and the reason for an undeclared write, which the descriptor carries.
 //!
 //! The host's half of `wit/refusals.wit`. A function of this family puts here:
 //! the index of its optional export in [`Exports`], found by
@@ -23,8 +23,6 @@ const REFUSALS_EXPORT: &str = "knobas:adapter/refusals";
 pub(crate) struct Exports {
     /// `refusals.refused-writes` (1.8.0, #2652).
     refused_writes: Option<ComponentExportIndex>,
-    /// `refusals.undeclared-reason` (1.8.0, #2663).
-    undeclared_reason: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -32,11 +30,6 @@ impl Exports {
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
             refused_writes: crate::optional_export(component, REFUSALS_EXPORT, "refused-writes")?,
-            undeclared_reason: crate::optional_export(
-                component,
-                REFUSALS_EXPORT,
-                "undeclared-reason",
-            )?,
         })
     }
 }
@@ -67,37 +60,22 @@ pub(crate) async fn refused_writes(
         .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(Vec::new())))
 }
 
-/// `refusals.undeclared-reason` where the component exports it (#2663), on
-/// a fresh instance within the adapter's deadline and memory cap; `None`
-/// where it does not (a component built against 1.7.0 or earlier). The
-/// trait's method is synchronous, so the call runs on a thread of its own
-/// ([`crate::block_on`]), as the descriptor's does. It words a refusal and
-/// decides nothing: a call that fails is logged and answers `None`, the
-/// generic wording.
-/// `op` is the op as JSON: this module only words a refusal, and never
-/// holds an op it could send.
-pub(crate) fn undeclared_reason(source: &WasmSource, op: String) -> Option<String> {
-    let index = source.adapter().inner.families.refusals.undeclared_reason?;
-    type Answer = (Option<String>,);
-    crate::block_on(
-        source.optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, op)),
-    )
-    .inspect_err(|error| {
-        tracing::debug!(
-            source = %source.id(),
-            %error,
-            "the external adapter's undeclared-reason failed; the generic wording stands"
-        );
-    })
-    .ok()
-    .flatten()
+/// Why the instance does not declare the op `identifier` names (#2663):
+/// what `descriptor`'s `undeclared_reasons` says for it. A descriptor
+/// constant, as ADR-0065 *How a pure answer crosses* puts it, so it sends
+/// nothing and starts no instance: the write queue's refusal and the
+/// surfaces that draw the write disabled read the one answer. It takes the
+/// op's identifier, not the op, so this file stays off the write path the
+/// choke-point test guards (`knobas-sync`'s `write_choke_point.rs`).
+pub(crate) fn undeclared_reason(descriptor: &SourceDescriptor, identifier: &str) -> Option<String> {
+    descriptor.undeclared_reasons.get(identifier).cloned()
 }
 
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared, as `source::descriptor` drops `web_sign_in`: the
 /// reasons for writes not declared (#2663).
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
-    if version.major == 1 && version.minor < 8 {
+    if version.before(crate::FAMILIES_FROM) {
         descriptor.undeclared_reasons = Default::default();
     }
 }

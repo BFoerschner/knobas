@@ -12,7 +12,7 @@
     feature = "v1_6",
     feature = "v1_7"
 )))]
-pub(crate) use current::{comments, gate, signed_in, undeclared_reason};
+pub(crate) use current::{comments, gate, signed_in};
 use knobas_adapter_sdk::SourceDescriptor;
 
 /// This family's keys in the fixture's descriptor.
@@ -81,9 +81,10 @@ mod current {
         credential::facts().account
     }
 
-    /// Whether it signs in its own way and was denied the permission to.
+    /// Whether it signs in its own way (a password grant, a long-poll
+    /// session) and was denied the permission to.
     fn denied(fixture: &Fixture) -> bool {
-        fixture.sign_in.is_some() && !holds(CREDENTIAL)
+        (fixture.sign_in.is_some() || fixture.long_poll.is_some()) && !holds(CREDENTIAL)
     }
 
     /// Its descriptor's writes as its credential and its permission allow
@@ -110,16 +111,6 @@ mod current {
                 .retain(|capability| *capability != Capability::Write);
             descriptor.source_actions.clear();
         }
-    }
-
-    /// The reason for the op of identifier `id`, said the way [`gate`]
-    /// says it in the descriptor (#2663): denied the permission, it
-    /// declares no write at all.
-    pub(crate) fn undeclared_reason(fixture: &Fixture, id: &str) -> Option<String> {
-        if denied(fixture) {
-            return Some(NO_PERMISSION.into());
-        }
-        (id == "comment" && !comments(fixture)).then(|| NO_ACCOUNT.into())
     }
 
     /// `text` as one field of a form body.

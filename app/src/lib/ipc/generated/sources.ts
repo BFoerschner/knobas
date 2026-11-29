@@ -253,6 +253,59 @@ export type CloneFrom = "base_url" | { "config": string };
 export type CodePages = { repository: string, file: string, commit: string, range: string, pull_request: string, };
 
 /**
+ * Where a record keeps **its thread** (#2682), and what each entry says:
+ * who wrote it, when, the text, and whom it mentions.
+ *
+ * * `at` leads to an **array of objects**, oldest first, in the source's
+ *   order. Anything else is a miss: no thread, never an empty one.
+ * * `author` is where the account that wrote an entry sits inside it, as
+ *   the source spells the account, so it can be matched against the
+ *   configured usernames as [`KindPaths::assignee`] is. Jira's
+ *   `author.name`.
+ * * `author_name` is the name to call that account by, as
+ *   [`KindPaths::assignee_name`] is the assignee's: Jira's
+ *   `author.displayName`. Only ever drawn.
+ * * `created` is when the entry was written, an ISO 8601 instant
+ *   ([`parse_instant`]). Jira's `created`.
+ * * `body` is the text as the source wrote it, drawn by the kind's
+ *   [`KindPaths::markup`]. An entry with no readable text is left out.
+ * * `mentions` (#2683) are the accounts the entry mentions, spelled as
+ *   `author` is, a list the adapter fills from its own spelling of a
+ *   mention (Jira's `[~name]`, Gitea's `@name`): knobas reads no name out
+ *   of the text. The Inbox's *mentioned* rule reads it.
+ *
+ * Every list is candidates read inside one entry, as
+ * [`KindPaths::project_key`] is: the first non-blank string wins
+ * ([`resolve_comments`]).
+ */
+export type CommentPath = { 
+/**
+ * Where the array of entries is.
+ */
+at: PayloadPath, 
+/**
+ * Where an entry's account sits inside it.
+ */
+author: Array<PayloadPath>, 
+/**
+ * Where the name to call the author by sits inside an entry.
+ */
+author_name: Array<PayloadPath>, 
+/**
+ * Where an entry's time sits inside it.
+ */
+created: Array<PayloadPath>, 
+/**
+ * Where an entry's text sits inside it.
+ */
+body: Array<PayloadPath>, 
+/**
+ * Where the accounts an entry mentions sit inside it. Off the wire when
+ * empty.
+ */
+mentions?: Array<ListPath>, };
+
+/**
  * What *Test connection* found.
  */
 export type ConnectionReport = { ok: boolean, account: string | null, server_version: string | null, secret_expires_at: string | null, 
@@ -325,7 +378,13 @@ detail: string | null,
  * When the credential expires, if the source says. Feeds §3's credential
  * expiry countdown.
  */
-secret_expires_at: string | null, };
+secret_expires_at: string | null, 
+/**
+ * The run the engine held back because it would have tombstoned most
+ * of a kind (#2702), until the reader accepts it once or a run commits.
+ * Absent when no run is held.
+ */
+hold?: TombstoneHold, };
 
 /**
  * The diagnostics view's numbers.
@@ -887,7 +946,64 @@ base: Array<PayloadPath>,
  * Attachments section reads it. Empty for every kind with no
  * attachments, and a miss lists none.
  */
-attachments: Array<AttachmentPath>, };
+attachments: Array<AttachmentPath>, 
+/**
+ * A ticket's thread (#2682): Jira's `fields.comment.comments`, each
+ * entry's author, time, text and mentions declared inside it. The job's
+ * conversation reads it, and the Inbox's *mentioned* rule reads each
+ * entry's mentions (#2683). Empty for every kind with no thread, and a
+ * miss is no comments. Off the wire when empty, so a source that
+ * declares none stores the declaration it stored before.
+ */
+comments?: Array<CommentPath>, 
+/**
+ * The accounts the record mentions **outside its declared thread**
+ * (#2683): in its title, a ticket's description, a page's body. Spelled
+ * as [`assignee`](Self::assignee) is, a list the adapter fills from its
+ * own spelling of a mention, as [`CommentPath::mentions`] is for an
+ * entry: knobas reads no name out of the text. The Inbox's *mentioned*
+ * rule reads it, and dates such a mention by the record's
+ * [`created`](Self::created) where that reads, else by the item's own
+ * date. Every candidate is read, as [`reviewers`](Self::reviewers) is.
+ * Off the wire when empty, for [`comments`](Self::comments)' reason.
+ */
+mentions?: Array<ListPath>, 
+/**
+ * The links a ticket's source records to other tickets (#2685): Jira's
+ * `fields.issuelinks`, each link's other end and type declared inside
+ * its entry. Each becomes a link proposal (`knobas_core::suggest`'s
+ * recorded-relation rule). Empty for every kind whose source records
+ * none, and a miss proposes nothing. Off the wire when empty.
+ */
+links?: Array<LinkPath>, 
+/**
+ * What a monitor watches (#2686): the URL it checks, or the host (and
+ * port) it pings, as one string. Uptime Kuma's `address`, which its
+ * `map` writes from Kuma's `url`, else `hostname` and `port`. The asset
+ * proposals join its host to an asset's, and the Monitors roster draws
+ * it as the target. Read as [`resolve_string`] reads. Empty for every
+ * kind that is not a monitor, and a miss proposes nothing and draws an
+ * empty target. Off the wire when empty.
+ */
+address?: Array<PayloadPath>, 
+/**
+ * A run's status text, the source's one line on how it ended (#2686):
+ * TeamCity's `statusText` (`Tests failed: 1 (1 new), passed: 40`). The
+ * Inbox draws it under a failed build's line. Read as
+ * [`resolve_string`] reads. Empty for every kind with none, and a miss
+ * draws the line alone. Off the wire when empty.
+ */
+status_text?: Array<PayloadPath>, 
+/**
+ * The key of the **source's config** that lists the projects it syncs
+ * (#2686): Jira's `projects`, an array of project keys, the config
+ * schema's own property. Not a path into the payload. Declared on a
+ * [`Frame::SavedView`] kind: a saved view's warning counts its tickets
+ * in the projects not listed there, and *Sync WEB too* adds one to it.
+ * `None` for every other kind, and for a source that names no projects:
+ * its views warn of none. Off the wire when `None`.
+ */
+config_projects?: string, };
 
 /**
  * One entity kind that declares a state, and its offered words: declared
@@ -908,6 +1024,55 @@ has_category: boolean, };
  * so a label somebody else added a second ago is never lost.
  */
 export type LabelChange = { add: Array<string>, remove: Array<string>, };
+
+/**
+ * Where a record keeps **the links its source records** to other records
+ * (#2685), and what each says: the other end, which way the link points,
+ * and its type.
+ *
+ * * `at` leads to an **array of objects**, one per link. Anything else is
+ *   a miss: no links, never a guessed one.
+ * * `outward` is where, inside an entry, the other end's **key** sits when
+ *   this record is the link's subject (`A blocks B`, on `A`): Jira's
+ *   `outwardIssue.key`. `inward` is where it sits when this record is the
+ *   link's object (the same link, on `B`): Jira's `inwardIssue.key`. The
+ *   key is what the other end's entity id is made of, `<source>:<key>`, in
+ *   this record's own source, as [`ParentPath::key`] is. An entry whose
+ *   `outward` reads points from this record; otherwise one whose `inward`
+ *   reads points to it; an entry with neither is left out.
+ * * `relation` is the link's type **as read from its subject**, which the
+ *   proposal's relation is, lowercased: Jira's `type.outward`
+ *   (`blocks`), else `type.name`. An entry with none is left out.
+ * * `label` is the type's own name, which the proposal's reason quotes:
+ *   Jira's `type.name` (`Blocks`); `link` where none reads.
+ *
+ * Every list is candidates read inside one entry, as
+ * [`CommentPath::author`] is: the first non-blank string wins.
+ */
+export type LinkPath = { 
+/**
+ * Where the array of links is.
+ */
+at: PayloadPath, 
+/**
+ * Where the other end's key sits inside an entry pointing from this
+ * record.
+ */
+outward: Array<PayloadPath>, 
+/**
+ * Where the other end's key sits inside an entry pointing to this
+ * record.
+ */
+inward: Array<PayloadPath>, 
+/**
+ * Where the relation, read from the link's subject, sits inside an
+ * entry.
+ */
+relation: Array<PayloadPath>, 
+/**
+ * Where the type's name sits inside an entry.
+ */
+label: Array<PayloadPath>, };
 
 /**
  * Where a **list** of strings lives: the array, and where the string sits
@@ -1051,7 +1216,21 @@ at: PayloadPath,
 /**
  * Where each name the parent answers to sits inside a parent object.
  */
-names: Array<PayloadPath>, };
+names: Array<PayloadPath>, 
+/**
+ * Where the parent's **key** sits inside the parent object (#2684):
+ * what its entity id is made of, `<source>:<key>`, in the child's own
+ * source. Not a name: a name is what a parent answers to (a page's
+ * title), and a key is what knobas joins on (#2364). Context membership
+ * seeds an epic's children by it, and the reach walk finds a sub-task's
+ * parent by it ([`resolve_parent_key`]). Jira's `key`. Empty for a
+ * parent that is not an item of the same source, or one the adapter
+ * does not key, and a miss seeds nothing.
+ *
+ * Off the wire when empty, so a declaration stored before the field
+ * is stored unchanged.
+ */
+key?: Array<PayloadPath>, };
 
 /**
  * Where one field lives in a payload: the object keys to walk, in order.
@@ -2042,6 +2221,43 @@ swept: number, error: string | null, cursor_after: string | null, };
  * type's and a field's doc but not a variant's (#1325).
  */
 export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
+
+/**
+ * A run the engine rolled back because it would have tombstoned more than
+ * half of a kind's live items, at least [`crate::HOLD_AT_LEAST`] of them
+ * (#2702, the tombstone hold).
+ *
+ * The case it is for: a credential that stopped working, answered by the
+ * product as an anonymous guest with a `200` and a smaller listing. Nothing
+ * is tombstoned and the cursor does not move; the source's health line says
+ * what the run would have done, and the reader either fixes the credential
+ * or accepts the removal once (`accept_tombstones`), which lets the next
+ * run through. Stored as `knobas.source_config.tombstone_hold` (`0108`).
+ */
+export type TombstoneHold = { 
+/**
+ * The kind most of which the run would have tombstoned: of the kinds
+ * past the threshold, the one with the most.
+ */
+kind: string, 
+/**
+ * The kind's plural as its descriptor spells it, for the health line:
+ * "pages".
+ */
+plural: string, 
+/**
+ * How many of the kind's live items the run would have tombstoned.
+ */
+tombstones: number, 
+/**
+ * How many of the kind's items were live before the run.
+ */
+live: number, 
+/**
+ * The reader accepted it: the next run commits whatever it tombstones,
+ * and the run after that is guarded again.
+ */
+accepted: boolean, };
 
 /**
  * What a reader picks for one state word: one of the five tones, or *No

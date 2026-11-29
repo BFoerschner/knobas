@@ -81,6 +81,13 @@ base64 = "0.22"
 # answer of a secret read, and a log line the call dropped. The release
 # `knobas-source` already pulls.
 zeroize = "1.9"
+# A repository's archive (#2680): what a component streams into the byte
+# sink is spooled to an anonymous temporary file of the host's, then
+# ungzipped and untarred, as the Gitea adapter reads its own. All three
+# already in the tree; MIT or Apache-2.0.
+flate2 = "1"
+tar = "0.4"
+tempfile = "3"
 
 [dev-dependencies]
 # Self-dev-dependency, so this crate's own integration tests see `test-util`

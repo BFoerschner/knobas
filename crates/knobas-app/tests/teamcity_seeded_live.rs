@@ -1415,3 +1415,154 @@ async fn a_new_branch_finds_the_build_ci_queued_for_its_repository_without_a_tea
     state.scheduler.shutdown().await;
     drop(queued);
 }
+
+/// **TeamCity's builds are its runs on the Inbox, the signals and the
+/// proposals** (#2706). Those reads find a source's runs by the kinds its
+/// declaration frames a run, as the CI role does, where they read the kind
+/// name `build` before; over the seeded server's real records:
+///
+/// * TeamCity's run kind is `build` and nothing else, in the declarations the
+///   app binds and in the one it stores;
+/// * the failed builds on the Inbox are exactly the reader's finished
+///   `FAILURE` builds with no newer finished `SUCCESS` of the same
+///   configuration, read here at TeamCity's own keys, and there is one;
+/// * fixture build 1187, on `feature/PAY-231-sepa-retry`, proposes PAY-231
+///   from its parameters; linked to that ticket it lights its failing-build
+///   signal, on the card's read and in the ends `has:` walks from.
+///
+/// Writes only to the scratch database.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs testenv's seeded TeamCity: `just teamcity-live-seeded`"]
+async fn teamcity_s_builds_are_its_runs_on_the_inbox_the_signals_and_the_proposals() {
+    let env = env();
+    let account = env.account().await;
+    let state = app(&env, &account).await;
+    sync(&state, TEAMCITY).await;
+    let pool = &state.pool;
+
+    let declared = knobas_app::sources::paths::declared_paths(pool, state.registry.as_ref())
+        .await
+        .expect("the declarations");
+    let bound: Vec<(String, String)> = sqlx::query_as(concat!(
+        "select r.source_id, r.kind from ",
+        knobas_core::run_kinds!("$1"),
+        " r order by 1, 2"
+    ))
+    .bind(declared.as_param())
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let only_build = vec![(TEAMCITY.to_owned(), "build".to_owned())];
+    assert_eq!(bound, only_build, "the bound declarations' runs");
+    let stored: Vec<(String, String)> = sqlx::query_as(
+        "select distinct sc.id, kp.p->>'kind'
+           from knobas.source_config sc
+           join sync.parent_declaration pd on pd.adapter_kind = sc.kind
+          cross join lateral jsonb_array_elements(pd.payload_paths) as kp(p)
+          where kp.p->>'frame' = 'run'
+          order by 1, 2",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, only_build, "the stored declaration's runs");
+
+    let stream = knobas_app::commands::entity::inbox_items_inner(
+        pool,
+        state.registry.as_ref(),
+        chrono::Utc::now(),
+        knobas_core::inbox::Shelf::Stream,
+    )
+    .await
+    .expect("the inbox reads");
+    let mut failed: Vec<String> = stream
+        .iter()
+        .filter(|e| e.item.category == knobas_core::inbox::Category::FailedBuild)
+        .filter_map(|e| e.item.entity_id.clone())
+        .collect();
+    failed.sort();
+    let expected: Vec<String> = sqlx::query_scalar(
+        "select i.entity_id from sync.live_item i
+          where i.source_id = $1 and i.kind = 'build' and i.author = $2
+            and i.payload->>'state' = 'finished' and i.payload->>'status' = 'FAILURE'
+            and not exists (
+                  select from sync.live_item g
+                   where g.source_id = i.source_id and g.kind = 'build'
+                     and g.payload->>'state' = 'finished' and g.payload->>'status' = 'SUCCESS'
+                     and g.payload->>'buildTypeId' = i.payload->>'buildTypeId'
+                     and coalesce(g.item_updated_at, g.synced_at)
+                         > coalesce(i.item_updated_at, i.synced_at))
+          order by 1",
+    )
+    .bind(TEAMCITY)
+    .bind(&account)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert!(
+        !expected.is_empty(),
+        "the reader has an unresolved red build"
+    );
+    assert_eq!(failed, expected, "the Inbox's failed builds");
+
+    let build = format!("{TEAMCITY}:build:{}", seeded_build_id());
+    let ticket = "jira:PAY-231";
+    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'ticket', 'PAY-231')")
+        .bind(ticket)
+        .execute(pool)
+        .await
+        .unwrap();
+    let rule = knobas_core::suggest::rule("build_parameter_key").expect("the rule");
+    knobas_core::suggest::detect_rule(pool, rule)
+        .await
+        .expect("the pass");
+    let tray = knobas_core::suggest::proposals(pool, &[], None, 200)
+        .await
+        .expect("the tray");
+    let proposal = tray
+        .iter()
+        .find(|e| e.link.from_id == build && e.link.to_id == ticket)
+        .unwrap_or_else(|| {
+            panic!(
+                "fixture build {FIXTURE_BUILD} proposes {ticket}: {:?}",
+                tray.iter()
+                    .map(|e| (&e.link.from_id, &e.link.to_id))
+                    .collect::<Vec<_>>()
+            )
+        });
+
+    // Accepted, the build is confirm-linked to the ticket.
+    knobas_core::suggest::accept(pool, proposal.link.id)
+        .await
+        .expect("the proposal is accepted");
+    let signals: Vec<String> = sqlx::query_scalar(concat!(
+        "select s.kind from ",
+        knobas_core::ticket_signals!("$1", "$2", "(select $3::text as tid)", "null"),
+        " s"
+    ))
+    .bind(declared.as_param())
+    .bind(Vec::<String>::new())
+    .bind(ticket)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(signals, ["failing-build"], "{ticket}'s signals");
+    let ends: Vec<String> = sqlx::query_scalar(concat!(
+        "select e.tid from ",
+        knobas_core::signal_ends!("$1", "$2", "$3"),
+        " e"
+    ))
+    .bind(declared.as_param())
+    .bind(Vec::<String>::new())
+    .bind(vec!["failing-build".to_owned()])
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert!(ends.iter().any(|e| e == ticket), "has:'s ends: {ends:?}");
+    println!(
+        "SEEDED runs: {} failed builds on the Inbox, {build} proposes {ticket} and lights it",
+        failed.len()
+    );
+
+    state.scheduler.shutdown().await;
+}

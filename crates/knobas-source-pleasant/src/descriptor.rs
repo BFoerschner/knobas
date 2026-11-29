@@ -38,6 +38,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         web_links: Some(web_links()),
         tree_shape: None,
         tree_sections: None,
+        held_shape: None,
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
@@ -63,6 +64,7 @@ pub fn descriptor_template() -> SourceDescriptor {
                 WriteKind::EditEntry,
                 WriteKind::SetPassword,
             ],
+            otp_formats: crate::otp::formats(),
         }),
     }
 }

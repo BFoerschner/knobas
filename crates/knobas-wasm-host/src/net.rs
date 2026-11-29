@@ -445,6 +445,19 @@ impl Counted {
     }
 }
 
+/// Whether an address with no scheme names a host of its own: it starts,
+/// past the leading spaces and controls a URL parser skips and with the tabs
+/// and line breaks it drops, with two slashes of either direction, which a
+/// join to the instance's address reads as a new host.
+fn names_a_host(address: &str) -> bool {
+    let mut lead = address
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .skip_while(|c| *c <= ' ');
+    lead.next().is_some_and(|c| matches!(c, '/' | '\\'))
+        && lead.next().is_some_and(|c| matches!(c, '/' | '\\'))
+}
+
 /// Where a request may go, decided before it leaves.
 enum Verdict {
     Refused(String),
@@ -458,6 +471,34 @@ enum Verdict {
 }
 
 impl Policy {
+    /// Why the host will not hand the component `address`, an address a
+    /// source emitted for an attachment's bytes (#2673), or `None` where it
+    /// may: an `http(s)` address on a host the allowlist allows, or one with
+    /// no scheme, an id the component resolves against its own instance (a
+    /// password entry's attachment id). An address of any other scheme, or
+    /// with an account in it, is refused too, and so is one with no scheme
+    /// that names a host of its own (`//elsewhere.example/x`, or its
+    /// backslash spellings), which joined to the instance's address would
+    /// leave it. The component's requests stay under the allowlist whatever
+    /// this says; this keeps a foreign address from reaching the component
+    /// at all.
+    pub(crate) fn refuses_address(&self, address: &str) -> Option<String> {
+        if matches!(
+            url::Url::parse(address),
+            Err(url::ParseError::RelativeUrlWithoutBase)
+        ) && !names_a_host(address)
+        {
+            return None;
+        }
+        match Target::origin_of(address) {
+            Some(target) if self.allowlist.allows(&target) => None,
+            _ => Some(format!(
+                "the attachment address {address} is not on a host the adapter's manifest \
+                 declares, so knobas does not ask for it"
+            )),
+        }
+    }
+
     fn judge(&self, uri: &http::Uri) -> Verdict {
         let scheme = uri.scheme_str().unwrap_or_default();
         let authority = uri.authority().map_or("", http::uri::Authority::as_str);
@@ -566,8 +607,12 @@ impl WasiHttpHooks for Hooks {
         // request the quota stops before it leaves marks it, as a
         // built-in's does, so the queue tells it from a refusal.
         let mark = knobas_http::QuotaMark::current();
+        // And the count of the work the call is part of, where one is kept
+        // (#2679): the held-sections pass holds a component's requests to
+        // its cap as it holds a built-in's.
+        let tally = knobas_http::counted::Tally::current();
         Box::new(knobas_http::on_lane(lane, async move {
-            send(&policy, bounds, request, time, mark, once).await
+            send(&policy, bounds, request, time, mark, tally, once).await
         }))
     }
 }
@@ -613,13 +658,15 @@ impl Bounds {
 }
 
 /// `once`: no attempt after the first, not even a read the server hung up
-/// on ([`Hooks::send_once`]).
+/// on ([`Hooks::send_once`]). `tally` counts each attempt that goes on the
+/// wire, as a built-in's client counts its own.
 async fn send(
     policy: &Policy,
     bounds: Bounds,
     request: http::Request<WasiBody>,
     time: Option<Arc<crate::limits::OwnTime>>,
     mark: Option<knobas_http::QuotaMark>,
+    tally: Option<knobas_http::counted::Tally>,
     once: bool,
 ) -> SendResult {
     let (for_instance, guarded) = match policy.judge(request.uri()) {
@@ -663,11 +710,13 @@ async fn send(
         })?
         .to_bytes();
     // A wait on knobas from here until the head is in, which the call's
-    // deadline does not count (#2656). Not before: the component writes its
-    // body after it hands the request over, and that is its own time. A
-    // body it never finishes while it waits on the answer is a component
-    // that hangs, which the deadline still stops.
-    let _waiting = time.as_ref().map(crate::limits::OwnTime::wait);
+    // deadline does not count while the component waits on it (#2656): it
+    // is beside the component's code, which may run meanwhile and counts
+    // (#2694). Not before: the component writes its body after it hands
+    // the request over, and that is its own time. A body it never finishes
+    // while it waits on the answer is a component that hangs, which the
+    // deadline still stops.
+    let _waiting = time.as_ref().map(|time| time.beside(None));
     let mut request = reqwest::Request::try_from(http::Request::from_parts(parts, body))
         .map_err(|_| HttpError::HttpRequestUriInvalid)?;
     // A read the server closed its connection on before answering is sent
@@ -705,7 +754,11 @@ async fn send(
             }
             _ => None,
         };
-        let sent = tokio::time::timeout(bounds.head, client(guarded, !reads)?.execute(request))
+        let transport = client(guarded, !reads)?;
+        if let Some(tally) = &tally {
+            tally.sent();
+        }
+        let sent = tokio::time::timeout(bounds.head, transport.execute(request))
             .await
             .map_err(|_| HttpError::ConnectionReadTimeout)?;
         drop(sending);
@@ -760,7 +813,11 @@ async fn send(
 /// last frame: time the component spends elsewhere between reads (on the
 /// sink, say) is its own, and a server held back by it has not stalled.
 /// That wait is one on knobas, which the call's deadline does not count
-/// (`time`, #2656).
+/// while the component waits on it (`time`, #2656). It ends at the frame,
+/// or at the gap: a read that never polls again (a non-blocking one, a
+/// poll that returned on another pollable) leaves it open with no timer to
+/// fire, and a component that went on to wait on something else would
+/// otherwise have no deadline (#2694).
 struct BetweenBytes {
     inner: WasiBody,
     gap: Option<(Duration, Pin<Box<tokio::time::Sleep>>)>,
@@ -806,7 +863,11 @@ impl http_body::Body for BetweenBytes {
             }
             Poll::Pending => {
                 if this.open.is_none() {
-                    this.open = this.time.as_ref().map(crate::limits::OwnTime::wait);
+                    let until = this
+                        .gap
+                        .as_ref()
+                        .map(|(gap, _)| tokio::time::Instant::now() + *gap);
+                    this.open = this.time.as_ref().map(|time| time.beside(until));
                 }
                 let Some((gap, timer)) = this.gap.as_mut() else {
                     return Poll::Pending;
@@ -1070,6 +1131,30 @@ pub fn fake_proxy(name: &str, proxy: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An address with no scheme is an id, unless it names a host of its
+    /// own, in any spelling a join to the instance's address reads as one
+    /// (#2673).
+    #[test]
+    fn an_id_that_names_a_host_of_its_own_is_no_id() {
+        for id in [
+            "gate-manual",
+            "attachments/BERTH-1/crane-4.png",
+            "/files/1",
+            "a//b",
+        ] {
+            assert!(!names_a_host(id), "{id}");
+        }
+        for address in [
+            "//elsewhere.example/x",
+            "\\\\elsewhere.example\\x",
+            "/\\elsewhere.example/x",
+            " //elsewhere.example/x",
+            "/\t/elsewhere.example/x",
+        ] {
+            assert!(names_a_host(address), "{address:?}");
+        }
+    }
 
     /// A body whose frames arrive when the test sends them.
     struct Gated(tokio::sync::mpsc::Receiver<Bytes>);

@@ -502,6 +502,11 @@ async fn a_jira_view_counts_its_tickets_in_projects_the_source_does_not_sync() {
         .map(|u| (u.project.as_str(), u.count))
         .collect();
     assert_eq!(unsynced, [("WEB", 2), ("CUS", 1)], "most first");
+    assert_eq!(
+        jira.projects_key.as_deref(),
+        Some("projects"),
+        "the config key Jira's views declare (#2686), which *Sync WEB too* adds to"
+    );
 
     // A source that names no projects syncs everything the credential sees,
     // and a JQL source has no projects to add to: neither has an unsynced

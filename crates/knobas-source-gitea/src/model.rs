@@ -167,6 +167,10 @@ pub(crate) struct Comment {
     /// Who wrote it: what `body_text`'s comment line names (#2455).
     #[serde(default)]
     pub user: Option<UserRef>,
+    /// When it was written, as Gitea stamps it: the thread's entry time
+    /// (#2683), kept as the text Gitea sent.
+    #[serde(default)]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]

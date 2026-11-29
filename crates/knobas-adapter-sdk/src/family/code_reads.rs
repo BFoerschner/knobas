@@ -11,8 +11,10 @@ use crate::Adapter;
 use crate::bindings::exports::knobas::adapter::tree_views::Guest as TreeViewsGuest;
 use crate::bindings::exports::knobas::adapter::trees::Guest as TreesGuest;
 use crate::bindings::exports::knobas::adapter::views::Guest;
+use crate::bindings::exports::knobas::adapter::walks;
 use crate::bindings::knobas::adapter::types as wit;
 use crate::convert::{self, error_to_wit, to_json};
+use knobas_source::view::WithStanding;
 
 /// Which trees knobas already holds (1.8.0, #2675), asked during
 /// [`Adapter::read_tree`] through the `held-trees` import: the
@@ -67,6 +69,42 @@ impl<A: Adapter> TreesGuest for A {
             cap,
         )
         .map(|answer| to_json(&answer))
+        .map_err(error_to_wit)
+    }
+
+    fn read_blob(
+        instance: wit::Instance,
+        repository: String,
+        commit: String,
+        path: String,
+        cap: u64,
+    ) -> Result<String, wit::SourceError> {
+        let mut sink = crate::family::byte_reads::sink(cap);
+        Adapter::read_blob(
+            &A::new(convert::instance(instance)),
+            &repository,
+            &commit,
+            &path,
+            &mut sink,
+        )
+        .map(|answer| to_json(&WithStanding::unsaid(answer)))
+        .map_err(error_to_wit)
+    }
+
+    fn read_archive(
+        instance: wit::Instance,
+        repository: String,
+        commit: String,
+        cap: u64,
+    ) -> Result<String, wit::SourceError> {
+        let mut sink = crate::family::byte_reads::sink(cap);
+        Adapter::read_archive(
+            &A::new(convert::instance(instance)),
+            &repository,
+            &commit,
+            &mut sink,
+        )
+        .map(|answer| to_json(&WithStanding::unsaid(answer)))
         .map_err(error_to_wit)
     }
 }
@@ -145,6 +183,33 @@ impl<A: Adapter> TreeViewsGuest for A {
             &tree,
         )
         .map(|view| to_json(&view))
+    }
+}
+
+/// `walks.refresh-under` (#2681): the adapter's walk, each item crossed as
+/// `sink.item` crosses it.
+impl<A: Adapter> walks::Guest for A {
+    fn refresh_under(
+        instance: wit::Instance,
+        entity: String,
+        cursor: Option<String>,
+    ) -> Result<walks::UnderAnswer, wit::SourceError> {
+        use knobas_source::UnderAnswer;
+        match Adapter::refresh_under(
+            &A::new(convert::instance(instance)),
+            &entity,
+            cursor.as_deref(),
+        )
+        .map_err(error_to_wit)?
+        {
+            UnderAnswer::Walked { items, cursor } => {
+                Ok(walks::UnderAnswer::Walked(walks::Walked {
+                    items: items.into_iter().map(convert::item).collect(),
+                    cursor,
+                }))
+            }
+            UnderAnswer::NotOffered => Ok(walks::UnderAnswer::NotOffered),
+        }
     }
 }
 

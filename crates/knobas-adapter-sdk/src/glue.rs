@@ -146,6 +146,13 @@ impl<A: Adapter> crate::bindings::exports::knobas::adapter::downloads::Guest for
         entity: String,
         target: String,
     ) -> Result<bool, wit::SourceError> {
+        // From 1.8.0 a target may be an attachment (#2673).
+        #[cfg(not(any(feature = "v1_3", feature = "v1_5", feature = "v1_6", feature = "v1_7")))]
+        if let Some((url, name)) = crate::family::byte_reads::attachment_target(&target) {
+            return A::new(convert::instance(instance))
+                .download_attachment(&entity, &url, &name, &mut crate::DownloadSink { _host: () })
+                .map_err(error_to_wit);
+        }
         let target = from_json(&target, "download target").map_err(error_to_wit)?;
         A::new(convert::instance(instance))
             .download(&entity, &target, &mut crate::DownloadSink { _host: () })

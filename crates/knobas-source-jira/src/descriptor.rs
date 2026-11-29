@@ -59,6 +59,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         web_links: None,
         tree_shape: None,
         tree_sections: None,
+        held_shape: None,
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
@@ -269,6 +270,46 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             // them (#2308): wiki markup, which the shell converts to draw.
             description: vec![PayloadPath::of(["fields", "description"])],
             markup: knobas_source::Markup::JiraWiki,
+            // The thread (#2682), as `BASE_FIELDS`' `comment` serves it and
+            // the sync's completion fills it beyond what `/search` inlines:
+            // the author by login, else key, named by display name. Each
+            // comment's `mentions` and the record's are the `[~name]`
+            // accounts `map::with_mentions` writes beside them (#2683), what
+            // the Inbox's *mentioned* rule reads.
+            comments: vec![knobas_source::CommentPath {
+                at: PayloadPath::of(["fields", "comment", "comments"]),
+                author: vec![
+                    PayloadPath::of(["author", "name"]),
+                    PayloadPath::of(["author", "key"]),
+                ],
+                author_name: vec![PayloadPath::of(["author", "displayName"])],
+                created: vec![PayloadPath::of(["created"])],
+                body: vec![PayloadPath::of(["body"])],
+                mentions: vec![ListPath {
+                    at: PayloadPath::of(["mentions"]),
+                    entry: PayloadPath::default(),
+                }],
+            }],
+            mentions: vec![ListPath {
+                at: PayloadPath::of(["mentions"]),
+                entry: PayloadPath::default(),
+            }],
+            // The links Jira records between issues (#2685), as
+            // `BASE_FIELDS`' `issuelinks` serves them: each names its type
+            // and exactly one of `outwardIssue` (this issue is the subject:
+            // it blocks the other) and `inwardIssue` (it is the object). The
+            // relation is the type's outward phrase, whichever side holds
+            // it, so one link is one relation from either end.
+            links: vec![knobas_source::LinkPath {
+                at: PayloadPath::of(["fields", "issuelinks"]),
+                outward: vec![PayloadPath::of(["outwardIssue", "key"])],
+                inward: vec![PayloadPath::of(["inwardIssue", "key"])],
+                relation: vec![
+                    PayloadPath::of(["type", "outward"]),
+                    PayloadPath::of(["type", "name"]),
+                ],
+                label: vec![PayloadPath::of(["type", "name"])],
+            }],
             labels: vec![ListPath {
                 at: PayloadPath::of(["fields", "labels"]),
                 entry: PayloadPath::default(),
@@ -308,11 +349,13 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
                 ParentPath {
                     kind: crate::KIND_TICKET.to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
             ],
             ..KindPaths::default()
@@ -334,6 +377,11 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             board_type: vec![PayloadPath::of(["type"])],
             sub_query: vec![PayloadPath::of(["sub_query"])],
             sprint: vec![PayloadPath::of(["sprint"])],
+            // The config key that lists the projects a source syncs (#2686,
+            // `JiraConfig::projects`): a view's tickets in a project not
+            // listed there are its *not synced* warning, and *Sync WEB too*
+            // adds the project to it.
+            config_projects: Some("projects".to_owned()),
             ..KindPaths::default()
         },
     ]
@@ -559,6 +607,22 @@ mod tests {
         assert_eq!(schema_keys, struct_keys);
     }
 
+    /// The saved views' declared projects key (#2686) is the form's own list
+    /// of project keys, the one `JiraConfig` reads: what the *not synced*
+    /// warning counts against and *Sync WEB too* adds to.
+    #[test]
+    fn the_views_name_the_config_s_project_list_as_their_projects_key() {
+        let d = descriptor_template();
+        let key = d
+            .payload_paths
+            .iter()
+            .find_map(|p| p.config_projects.clone())
+            .expect("a kind declares the projects key");
+        assert_eq!(d.config_schema["properties"][&key]["type"], "array");
+        let parsed = crate::JiraConfig::from_json(&serde_json::json!({ key: ["PAY"] })).unwrap();
+        assert_eq!(parsed.projects, ["PAY"]);
+    }
+
     /// Every default the form would submit has to parse back.
     #[test]
     fn the_schema_defaults_are_a_valid_configuration() {
@@ -609,11 +673,13 @@ mod tests {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
                 ParentPath {
                     kind: "ticket".to_owned(),
                     at: PayloadPath::of(["epic"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: vec![PayloadPath::of(["key"])],
                 },
             ]
         );
@@ -647,6 +713,21 @@ mod tests {
         assert_eq!(
             resolve_parents(&sub_task, declared)[0].names,
             vec!["PAY-219".to_owned()]
+        );
+        // The parent's key (#2684), what contexts and the reach walk join
+        // on: the same two places, the direct parent first.
+        use knobas_core::payload::resolve_parent_key;
+        assert_eq!(
+            resolve_parent_key(&child, declared).as_deref(),
+            Some("PAY-200")
+        );
+        assert_eq!(
+            resolve_parent_key(&classic, declared).as_deref(),
+            Some("PAY-200")
+        );
+        assert_eq!(
+            resolve_parent_key(&sub_task, declared).as_deref(),
+            Some("PAY-219")
         );
 
         let epic: serde_json::Value =

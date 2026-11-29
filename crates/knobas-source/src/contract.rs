@@ -689,16 +689,19 @@ where
     }
     // 17. Passwords (ADR-0056): the records are the role's and nothing else,
     //     no code key reached an item, a secret read answers for an entry and
-    //     only for one, and a write the source does not perform is refused
-    //     before anything is sent.
+    //     only for one, a write the source does not perform is refused
+    //     before anything is sent, and a code key's format is one the
+    //     descriptor declares.
     check_passwords(&*s, &d, &sink.0, &otp_keys).await;
+    // The declared kind ids, which clauses 18, 21 to 23 and 26 check names
+    // against.
+    let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
     // 18. The web links (ux30): each template after the base URL, one per
     //     declared kind with `{key}` once -- see `web_links::check`.
-    if let Some(links) = &d.web_links {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        if let Err(error) = crate::web_links::check(links, &kinds) {
-            panic!("descriptor.web_links: {error}");
-        }
+    if let Some(links) = &d.web_links
+        && let Err(error) = crate::web_links::check(links, &kinds)
+    {
+        panic!("descriptor.web_links: {error}");
     }
     // 19. The credential's spelling (#2662): a scheme word, a Basic
     //     username, a header or a query parameter the host can attach, for
@@ -716,32 +719,27 @@ where
     // 21. The mirror listings (#2677): their kinds declared, no section
     //     holding two kinds, and what `mirror_listing_kind` answers for each
     //     record of a declared kind -- see `check_mirror_listings`.
-    if !d.mirror_listings.is_empty() {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        if let Err(error) =
+    if !d.mirror_listings.is_empty()
+        && let Err(error) =
             check_mirror_listings(&d.mirror_listings, &kinds, &sink.0, &|entity, section| {
                 s.mirror_listing_kind(entity, section)
             })
-        {
-            panic!("descriptor.mirror_listings: {error}");
-        }
+    {
+        panic!("descriptor.mirror_listings: {error}");
     }
     // 22. The tree shape (#2675): its kinds declared and its paths keys,
     //     what `tree_shape` answers, and each path landing on a string or on
     //     nothing on the records above -- see `check_tree_shape`.
-    if let Some(declared) = &d.tree_shape {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        if let Err(error) = crate::tree::check(declared, &kinds)
+    if let Some(declared) = &d.tree_shape
+        && let Err(error) = crate::tree::check(declared, &kinds)
             .and_then(|()| check_tree_shape(declared, s.tree_shape(), &sink.0))
-        {
-            panic!("descriptor.tree_shape: {error}");
-        }
+    {
+        panic!("descriptor.tree_shape: {error}");
     }
     // 23. The tree sections (#2676): their kinds declared, `dir` and `file`
     //     distinct, and a deep link by each spelling opens a file and a
     //     folder of each kind's tree -- see `check_tree_sections`.
     if let Some(declared) = &d.tree_sections {
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
         if let Err(error) = crate::view::check_tree_sections(declared, &kinds) {
             panic!("descriptor.tree_sections: {error}");
         }
@@ -760,6 +758,85 @@ where
     if let Err(error) = crate::search_aliases::check(&d) {
         panic!("descriptor.search_aliases: {error}");
     }
+    // 26. The held shape (#2679): its kind declared and its paths keys,
+    //     what `held_shape` answers, and each path landing where the
+    //     held-sections pass reads it on the records above -- see
+    //     `check_held_shape`.
+    if let Some(declared) = &d.held_shape
+        && let Err(error) = crate::held::check(declared, &kinds)
+            .and_then(|()| check_held_shape(declared, s.held_shape(), &sink.0))
+    {
+        panic!("descriptor.held_shape: {error}");
+    }
+}
+
+/// Clause 26 past [`crate::held::check`]'s rules: `answered`, what the
+/// source's `held_shape` answers, is the declared shape (the WASM host
+/// answers the method with it, so a source that answers another one holds
+/// sections its descriptor never named), and on `items` each declared path
+/// of the kind lands on nothing or on what the held-sections pass reads as
+/// text (`payload #>> path`), and on that on at least one record of the
+/// kind the corpus holds: the state, the two commits and, where declared,
+/// the count. The state and the commits are strings; the count a string or
+/// a number (a pull request's `review_comments`).
+///
+/// # Errors
+///
+/// The first rule broken, in words.
+pub fn check_held_shape(
+    declared: &crate::held::DeclaredHeldShape,
+    answered: Option<crate::held::HeldShape>,
+    items: &[crate::SyncItem],
+) -> Result<(), String> {
+    let answered = answered.map(|shape| shape.declared());
+    if answered.as_ref() != Some(declared) {
+        return Err(format!(
+            "the source's held_shape answers {answered:?}, not the declared {declared:?}"
+        ));
+    }
+    let mut paths: Vec<(&str, &[String], bool)> = vec![
+        ("state", &declared.state, false),
+        ("base", &declared.base, false),
+        ("head", &declared.head, false),
+    ];
+    if let Some(count) = &declared.count {
+        paths.push(("count", count, true));
+    }
+    let records: Vec<&crate::SyncItem> = items
+        .iter()
+        .filter(|item| item.kind == declared.kind && !item.deleted)
+        .collect();
+    for (what, path, numbers) in paths {
+        let mut landed = false;
+        for item in &records {
+            let value = path
+                .iter()
+                .try_fold(&item.payload, |at, key| at.get(key.as_str()));
+            match value {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(_)) => landed = true,
+                Some(serde_json::Value::Number(_)) if numbers => landed = true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what} {path:?} lands on {other} on {}, not on {}",
+                        item.entity,
+                        if numbers {
+                            "a string or a number"
+                        } else {
+                            "a string"
+                        }
+                    ));
+                }
+            }
+        }
+        if !records.is_empty() && !landed {
+            return Err(format!(
+                "{what} {path:?} lands on nothing on any {:?} record the sync emitted",
+                declared.kind
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Clause 23 past [`crate::view::check_tree_sections`]'s rules: for the first
@@ -1079,6 +1156,27 @@ pub async fn check_passwords(
             "clause 17 rule 3: a code key was handed over for {entity}, which the sync emitted \
              no entry for"
         );
+    }
+
+    // Rule 9 (#2670): an entry's code key was found in a format the
+    // descriptor declares, the one Settings' table lists it under, or it is
+    // a key knobas could not read.
+    for (item, record) in &entries {
+        if let Some(otp) = &record.otp {
+            assert!(
+                otp.format == OTP_UNREADABLE
+                    || offers.otp_formats.iter().any(|f| f.id == otp.format),
+                "clause 17 rule 9: {}'s record says its code key is in format {:?}, which \
+                 descriptor.passwords.otp_formats does not declare ({:?})",
+                item.entity,
+                otp.format,
+                offers
+                    .otp_formats
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     // Rule 4: an entry is found by its open text and nothing else: the body
@@ -1855,6 +1953,12 @@ async fn check_reachable_transitions(s: &dyn crate::Source, d: &crate::SourceDes
 /// outside the JQL) is asked nothing, and the names share their slot as a
 /// candidate list does. Ratified by the deputy's ruling of 2026-10-11 on #595.
 ///
+/// **The thread (#2682) and the parent's key (#2684) are held to the same
+/// four.** A thread's `at` leads to an array of objects or to nothing, and
+/// each entry's text, author, name, time and mentions array are weighed in
+/// slots of their own; a parent's key is a text inside the direct parent,
+/// in a slot apart from its names. A kind declaring no thread reads none.
+///
 /// **The state declaration (#666) is held to the same four, and to one
 /// more.** Clause 2 reads "a string or a boolean" for each candidate's `at`,
 /// clause 3 weighs the candidates in one slot, and clause 4 is a kind that
@@ -2075,7 +2179,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             .iter()
             .find(|p| p.kind == item.kind)
             .unwrap_or(&nothing);
-        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 41] = [
+        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 43] = [
             (field::STATUS_NAME, &paths.status_name, Wanted::Text),
             (field::PRIORITY, &paths.priority, Wanted::Text),
             (field::ASSIGNEE, &paths.assignee, Wanted::Text),
@@ -2117,12 +2221,15 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::SUB_QUERY, &paths.sub_query, Wanted::Text),
             (field::SPRINT, &paths.sprint, Wanted::Object),
             (field::EDITOR_NAME, &paths.editor_name, Wanted::Text),
+            (field::ADDRESS, &paths.address, Wanted::Text),
+            (field::STATUS_TEXT, &paths.status_text, Wanted::Text),
         ];
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
         // pipeline's chain of groups (#849), a repository's teams (#966), the
-        // runs a run waits on (#2594). One rule for all seven.
-        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 7] = [
+        // runs a run waits on (#2594), the accounts a record mentions outside
+        // its thread (#2683). One rule for all eight.
+        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 8] = [
             (field::REVIEWERS, &paths.reviewers),
             (field::REVISION, &paths.revision),
             (field::LABELS, &paths.labels),
@@ -2130,6 +2237,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::GROUP_PATH, &paths.group_path),
             (field::TEAMS, &paths.teams),
             (field::WAITS_ON, &paths.waits_on),
+            (field::MENTIONS, &paths.mentions),
         ];
 
         // Clause 2 for one path on one item, and the evidence clause 3 wants
@@ -2289,7 +2397,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                 None => Vec::new(),
             };
             let names = evidence.entry((&item.kind, "parent names")).or_default();
-            for object in objects {
+            for object in &objects {
                 for name in &candidate.names {
                     weigh(
                         names,
@@ -2301,6 +2409,123 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                     );
                 }
             }
+            // The parent's key (#2684), what contexts and the reach walk join
+            // on: a text inside the direct parent, the last of a chain,
+            // weighed in a slot of its own so a resolving name excuses no
+            // misnamed key.
+            let keys = evidence.entry((&item.kind, "parent keys")).or_default();
+            if let Some(direct) = objects.last() {
+                for key in &candidate.key {
+                    weigh(
+                        keys,
+                        "parent keys",
+                        direct,
+                        key,
+                        Wanted::Text,
+                        "in a parent object of",
+                    );
+                }
+            }
+        }
+        // The thread (#2682): `at` leads to an array of objects or to
+        // nothing, and each entry's text, author, name and time, and the
+        // array its mentions are in (#2683), are weighed in slots of their
+        // own, so a resolving `at` excuses none of them. A ticket nobody
+        // commented on carries an empty array, evidence for `at` alone.
+        for candidate in &paths.comments {
+            let seen = evidence.entry((&item.kind, field::COMMENTS)).or_default();
+            let found = at(&item.payload, &candidate.at);
+            if let Some(value) = found {
+                assert!(
+                    value
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object)),
+                    "descriptor.payload_paths declares comments of kind {:?} at {:?}, which does \
+                     not lead to an array of objects on this adapter's own item {} -- a thread \
+                     must be one, or nothing at all. Payload: {}",
+                    item.kind,
+                    candidate.at.segments(),
+                    item.entity,
+                    item.payload
+                );
+                seen.resolved = true;
+            }
+            seen.names_a_missing_key |= names_a_missing_key(&item.payload, &candidate.at);
+            let entries = found
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let mentions: Vec<PayloadPath> =
+                candidate.mentions.iter().map(|l| l.at.clone()).collect();
+            for (slot, paths_in, wanted) in [
+                ("comment bodies", &candidate.body, Wanted::Text),
+                ("comment authors", &candidate.author, Wanted::Text),
+                ("comment author names", &candidate.author_name, Wanted::Text),
+                ("comment times", &candidate.created, Wanted::Instant),
+                ("comment mentions", &mentions, Wanted::List),
+            ] {
+                let seen = evidence.entry((&item.kind, slot)).or_default();
+                for entry in entries {
+                    for path in paths_in {
+                        weigh(seen, slot, entry, path, wanted, "in a comment of");
+                    }
+                }
+            }
+        }
+        // The recorded links (#2685): `at` leads to an array of objects or
+        // to nothing, and inside each entry the other end (`outward` and
+        // `inward` in one slot, since an entry carries one of the two), the
+        // relation and the label are weighed in slots of their own, so a
+        // resolving `at` excuses none of them. A ticket with no links
+        // carries an empty array, evidence for `at` alone.
+        for candidate in &paths.links {
+            let seen = evidence.entry((&item.kind, field::LINKS)).or_default();
+            let found = at(&item.payload, &candidate.at);
+            if let Some(value) = found {
+                assert!(
+                    value
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object)),
+                    "descriptor.payload_paths declares links of kind {:?} at {:?}, which does \
+                     not lead to an array of objects on this adapter's own item {} -- a link \
+                     list must be one, or nothing at all. Payload: {}",
+                    item.kind,
+                    candidate.at.segments(),
+                    item.entity,
+                    item.payload
+                );
+                seen.resolved = true;
+            }
+            seen.names_a_missing_key |= names_a_missing_key(&item.payload, &candidate.at);
+            let entries = found
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let targets: Vec<PayloadPath> = candidate
+                .outward
+                .iter()
+                .chain(&candidate.inward)
+                .cloned()
+                .collect();
+            for (slot, paths_in) in [
+                ("link targets", &targets),
+                ("link relations", &candidate.relation),
+                ("link labels", &candidate.label),
+            ] {
+                let seen = evidence.entry((&item.kind, slot)).or_default();
+                for entry in entries {
+                    for path in paths_in {
+                        weigh(seen, slot, entry, path, Wanted::Text, "in a link of");
+                    }
+                }
+            }
+        }
+        if paths.comments.is_empty() {
+            assert!(
+                knobas_spi_types::payload::resolve_comments(&item.payload, &paths.comments)
+                    .is_empty(),
+                "kind {:?} declares no comments, so every reader must miss on item {}",
+                item.kind,
+                item.entity
+            );
         }
         // The worklog (#2403): `at` leads to an array of objects or to
         // nothing, and each entry's author (text) and seconds (a whole
@@ -2800,6 +3025,18 @@ mod tests {
         SprintThatIsNoObject,
         /// Declares its attachment list at the key, a string (#2404).
         AttachmentsThatAreNoList,
+        /// A thread declared at a string (#2682).
+        CommentsThatAreNoList,
+        /// The record's own mentions declared at a string (#2683).
+        MentionsThatAreNoList,
+        /// A parent's key declared at a key the parent objects lack (#2684).
+        ParentKeyAtAMissingKey,
+        /// Recorded links declared at a string (#2685).
+        LinksThatAreNoList,
+        /// A monitor's address declared at a key its records lack (#2686).
+        AddressAtAMissingKey,
+        /// A run's status text declared at an array (#2686).
+        StatusTextThatIsNoText,
         /// Declares what a run is doing now at a key its records do not
         /// have (`stage`), on records with no `started`: runs not in flight,
         /// so the absent key is the source saying nothing (#1004).
@@ -3087,6 +3324,7 @@ mod tests {
                 web_links: None,
                 tree_shape: None,
                 tree_sections: None,
+                held_shape: None,
                 credential_spelling: match self.behavior {
                     Behavior::SpellsItsTokenInTheQuery => {
                         Some(crate::credential::Spelling::Query("api_key".into()))
@@ -3168,6 +3406,7 @@ mod tests {
                         kind: kind.to_owned(),
                         at: PayloadPath::of(at.iter().copied()),
                         names: vec![PayloadPath::of([name])],
+                        key: Vec::new(),
                     };
                     // The conforming adapter's tickets sit under an epic, a
                     // ticket itself -- so its parent kind is one it emits.
@@ -3378,6 +3617,42 @@ mod tests {
                             attachments: vec![knobas_spi_types::payload::AttachmentPath {
                                 at: PayloadPath::of(["key"]),
                                 ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::CommentsThatAreNoList => vec![KindPaths {
+                            comments: vec![knobas_spi_types::payload::CommentPath {
+                                at: PayloadPath::of(["key"]),
+                                ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::MentionsThatAreNoList => vec![KindPaths {
+                            mentions: vec![knobas_spi_types::payload::ListPath {
+                                at: PayloadPath::of(["key"]),
+                                entry: PayloadPath::default(),
+                            }],
+                            ..good
+                        }],
+                        Behavior::LinksThatAreNoList => vec![KindPaths {
+                            links: vec![knobas_spi_types::payload::LinkPath {
+                                at: PayloadPath::of(["key"]),
+                                ..Default::default()
+                            }],
+                            ..good
+                        }],
+                        Behavior::AddressAtAMissingKey => vec![KindPaths {
+                            address: vec![PayloadPath::of(["adress"])],
+                            ..good
+                        }],
+                        Behavior::StatusTextThatIsNoText => vec![KindPaths {
+                            status_text: vec![PayloadPath::of(["labels"])],
+                            ..good
+                        }],
+                        Behavior::ParentKeyAtAMissingKey => vec![KindPaths {
+                            parent: vec![ParentPath {
+                                key: vec![PayloadPath::of(["kee"])],
+                                ..parent("ticket", &["fields", "epic"], "key")
                             }],
                             ..good
                         }],
@@ -4545,6 +4820,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_a_thread_that_is_no_array_of_objects() {
+        rejects(
+            Behavior::CommentsThatAreNoList,
+            "declares comments of kind \"ticket\" at [\"key\"], which does not lead to an \
+             array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_record_mentions_that_are_no_list() {
+        rejects(
+            Behavior::MentionsThatAreNoList,
+            "declares mentions of kind \"ticket\" at [\"key\"], which leads to a string",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_link_list_that_is_no_array_of_objects() {
+        rejects(
+            Behavior::LinksThatAreNoList,
+            "declares links of kind \"ticket\" at [\"key\"], which does not lead to an \
+             array of objects",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_address_at_a_key_no_record_has() {
+        rejects(
+            Behavior::AddressAtAMissingKey,
+            "declares address of kind \"ticket\" at a path no item of that kind resolves",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_status_text_that_is_no_text() {
+        rejects(
+            Behavior::StatusTextThatIsNoText,
+            "declares status_text of kind \"ticket\" at [\"labels\"], which leads to an array",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_parent_key_no_parent_object_has() {
+        rejects(
+            Behavior::ParentKeyAtAMissingKey,
+            "declares parent keys of kind \"ticket\" at a path no item of that kind resolves",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn rejects_a_started_time_that_is_no_instant() {
         rejects(
             Behavior::StartedThatIsNoInstant,
@@ -5258,6 +5589,9 @@ mod password_tests {
         UnclaimedAnswers,
         /// Rule 8: an undeclared write sent and answered.
         UndeclaredWriteSent,
+        /// Rule 9: a code key found in a format the descriptor does not
+        /// declare.
+        UndeclaredOtpFormat,
     }
 
     const KEY: &str = "JBSWY3DPEHPK3PXP";
@@ -5298,6 +5632,7 @@ mod password_tests {
                 web_links: None,
                 tree_shape: None,
                 tree_sections: None,
+                held_shape: None,
                 credential_spelling: None,
                 undeclared_reasons: Default::default(),
                 by_hand_by_default: true,
@@ -5305,6 +5640,12 @@ mod password_tests {
                 passwords: claimed.then(|| Offers {
                     one_time_codes: true,
                     writes: vec![WriteKind::SetPassword],
+                    otp_formats: vec![passwords::OtpFormat {
+                        id: "keepass".into(),
+                        keeper: "KeePass 2.47+, built in".into(),
+                        field: "TimeOtp-Secret-Base32".into(),
+                        form: "The key in Base32".into(),
+                    }],
                     ..Offers::default()
                 }),
             }
@@ -5348,7 +5689,11 @@ mod password_tests {
                     },
                 ],
                 otp: Some(OtpInfo {
-                    format: "keepass".into(),
+                    format: if self.0 == Pw::UndeclaredOtpFormat {
+                        "tray_totp".into()
+                    } else {
+                        "keepass".into()
+                    },
                     digits: 6,
                     period: 30,
                     algorithm: OtpAlgorithm::Sha1,
@@ -5551,6 +5896,12 @@ mod password_tests {
     }
 
     #[tokio::test]
+    #[should_panic(expected = "clause 17 rule 9")]
+    async fn rule_9_a_code_key_in_a_format_the_descriptor_does_not_declare() {
+        clause(Pw::UndeclaredOtpFormat).await;
+    }
+
+    #[tokio::test]
     #[should_panic(expected = "clause 17 rule 8")]
     async fn rule_8_an_undeclared_write_that_was_sent() {
         clause(Pw::UndeclaredWriteSent).await;
@@ -5655,6 +6006,104 @@ mod tree_shape_tests {
         corpus[3].payload["state"] = serde_json::json!(1);
         let error = check_tree_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
         assert!(error.contains("pull.state"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod held_shape_tests {
+    use super::check_held_shape;
+    use crate::held::HeldShape;
+    use knobas_spi_types::entity::EntityRef;
+
+    fn shape() -> HeldShape {
+        HeldShape {
+            kind: "pr",
+            section: "files",
+            state: &["state"],
+            open: "open",
+            base: &["merge_base"],
+            head: &["head", "sha"],
+            count: Some(&["review_comments"]),
+        }
+    }
+
+    fn item(key: &str, kind: &str, payload: serde_json::Value) -> crate::SyncItem {
+        crate::SyncItem {
+            entity: EntityRef::new("s", key),
+            kind: kind.into(),
+            title: key.into(),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload,
+            web_url: None,
+            deleted: false,
+        }
+    }
+
+    fn corpus() -> Vec<crate::SyncItem> {
+        vec![
+            item("r", "repo", serde_json::json!({"name": "r"})),
+            item(
+                "r#1",
+                "pr",
+                serde_json::json!({"state": "open", "merge_base": "4f1c", "head": {"sha": "9b3e"}, "review_comments": 2}),
+            ),
+            item("r#2", "pr", serde_json::json!({"state": "closed"})),
+        ]
+    }
+
+    #[test]
+    fn a_shape_the_source_answers_and_its_records_hold_passes() {
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &corpus()),
+            Ok(())
+        );
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &[]),
+            Ok(()),
+            "a kind the corpus does not hold is not weighed"
+        );
+    }
+
+    #[test]
+    fn a_shape_the_source_does_not_answer_fails() {
+        let error = check_held_shape(&shape().declared(), None, &corpus()).unwrap_err();
+        assert!(error.contains("held_shape answers None"), "{error}");
+        let mut other = shape();
+        other.section = "diff";
+        let error = check_held_shape(&shape().declared(), Some(other), &corpus()).unwrap_err();
+        assert!(error.contains("not the declared"), "{error}");
+    }
+
+    #[test]
+    fn a_path_onto_what_the_pass_cannot_read_fails_naming_it() {
+        let mut corpus = corpus();
+        corpus[1].payload["head"] = serde_json::json!("9b3e");
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("head") && error.contains("nothing"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[1].payload["merge_base"] = serde_json::json!(7);
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(
+            error.contains("base") && error.contains("s:r#1") && error.contains("not on a string"),
+            "{error}"
+        );
+
+        let mut corpus = self::corpus();
+        corpus[1].payload["review_comments"] = serde_json::json!("2");
+        assert_eq!(
+            check_held_shape(&shape().declared(), Some(shape()), &corpus),
+            Ok(()),
+            "a count may be text"
+        );
+        corpus[1].payload["review_comments"] = serde_json::json!([2]);
+        let error = check_held_shape(&shape().declared(), Some(shape()), &corpus).unwrap_err();
+        assert!(error.contains("count"), "{error}");
     }
 }
 

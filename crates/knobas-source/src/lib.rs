@@ -378,6 +378,21 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
     pub tree_sections: Option<view::DeclaredTreeSections>,
+    /// Which section of which kind the sync holds between sessions for an
+    /// external adapter, and where its records keep what the held-sections
+    /// pass plans from (#2679, spec #2638): [`Source::held_shape`] as a
+    /// constant, which the WASM host answers that method with
+    /// ([`held::DeclaredHeldShape`]). [`held::check`] holds it to its rules,
+    /// and contract battery clause 26 holds it to what `held_shape` answers
+    /// and to the adapter's records. A built-in answers `held_shape` itself
+    /// and declares none. Read on the Rust side; the shell never does, so it
+    /// is not on the IPC wire's types.
+    ///
+    /// `#[serde(default)]`, so a descriptor from a peer that predates this
+    /// decodes as an adapter of which the sync holds nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub held_shape: Option<held::DeclaredHeldShape>,
 }
 
 impl SourceDescriptor {
@@ -454,8 +469,9 @@ impl SourceDescriptor {
 pub use knobas_spi_types::delivery::Delivery;
 pub use knobas_spi_types::entity::EntityRef;
 pub use knobas_spi_types::payload::{
-    AttachmentPath, Frame, KindPaths, ListPath, Markup, ParentPath, PayloadPath, ProjectPath,
-    StateChip, StatePath, StateValue, Trigger, TriggerPath, TriggerValue, WorklogPath,
+    AttachmentPath, CommentPath, Frame, KindPaths, LinkPath, ListPath, Markup, ParentPath,
+    PayloadPath, ProjectPath, StateChip, StatePath, StateValue, Trigger, TriggerPath, TriggerValue,
+    WorklogPath,
 };
 pub use knobas_spi_types::tone::Tone;
 
@@ -2396,7 +2412,8 @@ pub trait Source: Send + Sync {
     /// and its answer never decides whether `op` is refused. The default
     /// answers what [`SourceDescriptor::undeclared_reasons`] says for `op`
     /// (#2663), and `None`, the generic wording, where it says nothing.
-    /// A WASM guest's answer crosses from 1.8.0 (`refusals.undeclared-reason`).
+    /// A WASM guest's source answers from its descriptor too, read by the
+    /// host without a call (1.8.0, ADR-0065 *How a pure answer crosses*).
     fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
         self.descriptor()
             .undeclared_reasons
@@ -3173,6 +3190,7 @@ pub(crate) mod tests {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -3241,6 +3259,7 @@ pub(crate) mod tests {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,

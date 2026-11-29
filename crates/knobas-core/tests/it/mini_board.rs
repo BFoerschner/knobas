@@ -941,6 +941,7 @@ fn ticket_declarations() -> Declarations {
                 kind: "ticket".to_owned(),
                 at: PayloadPath::of(["epic"]),
                 names: vec![PayloadPath::of(["key"])],
+                key: Vec::new(),
             }],
             ..KindPaths::default()
         }],
@@ -1745,4 +1746,79 @@ async fn a_gathered_column_reads_every_card_it_does_not_hold() {
     assert_eq!(read_keys, expected, "every card, once");
     // 26 more cards, five a page: six pages.
     assert_eq!(pages, 6);
+}
+
+/// A kind whose outcome is at `outcome` (`failed` red, `passed` green),
+/// framed as `frame` says.
+fn outcome_kind(kind: &str, frame: Option<knobas_core::payload::Frame>) -> KindPaths {
+    use knobas_core::payload::{StatePath, StateValue};
+    use knobas_core::tone::Tone;
+    KindPaths {
+        kind: kind.to_owned(),
+        frame,
+        state: vec![StatePath {
+            at: PayloadPath::of(["outcome"]),
+            open: false,
+            text_at: None,
+            values: vec![
+                StateValue::of("failed", Tone::Err),
+                StateValue::of("passed", Tone::Ok),
+            ],
+        }],
+        ..KindPaths::default()
+    }
+}
+
+/// The failing-build signal reads a source's runs by their frame, as the CI
+/// role finds them (#2706), not by the kind name `build`: a red run of a CI
+/// that calls its runs `run` (the fixture adapter's name) lights its ticket,
+/// on the card and in the ends `has:failing-build` walks from. A red of a
+/// kind called `build` that frames no run lights nothing.
+#[tokio::test]
+async fn a_failing_build_signal_is_a_red_run_whatever_its_kind_is_called() {
+    use knobas_core::payload::Frame;
+    let pool = scratch().await;
+    let lit = ticket(&pool, "PAY-1", Some("To Do"), None).await;
+    let dark = ticket(&pool, "PAY-2", Some("To Do"), None).await;
+    let red = serde_json::json!({ "outcome": "failed" });
+    let red_run = item(&pool, "quay", "run", "run:7", red.clone()).await;
+    let red_build = item(&pool, "loose", "build", "build:7", red).await;
+    draw(&pool, &red_run, &lit).await;
+    draw(&pool, &red_build, &dark).await;
+    let declared = declarations()
+        .with("quay", vec![outcome_kind("run", Some(Frame::Run))])
+        .with("loose", vec![outcome_kind("build", None)]);
+
+    let board = mini_board::read(&pool, None, &[SOURCE.to_owned()], None, &declared)
+        .await
+        .unwrap();
+    let signals = |key: &str| -> Vec<String> {
+        board
+            .columns
+            .iter()
+            .flat_map(|column| &column.cards)
+            .find(|card| card.key == key)
+            .unwrap()
+            .signals
+            .iter()
+            .map(|s| s.kind.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(signals("PAY-1"), ["failing-build"]);
+    assert!(signals("PAY-2").is_empty(), "{:?}", signals("PAY-2"));
+
+    let ends: Vec<String> = sqlx::query_scalar(concat!(
+        "select e.tid from ",
+        knobas_core::signal_ends!("$1", "$2", "$3"),
+        " e"
+    ))
+    .persistent(false)
+    .bind(declared.as_param())
+    .bind(Vec::<String>::new())
+    .bind(vec!["failing-build".to_owned()])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(ends.contains(&lit), "{ends:?}");
+    assert!(!ends.contains(&dark), "{ends:?}");
 }

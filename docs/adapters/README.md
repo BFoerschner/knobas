@@ -24,17 +24,18 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 
 Two reference pages hold the exact shapes:
 
-- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.7.0, every function and every JSON type, and what an external adapter cannot do yet.
+- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.8.0, every function and every JSON type, and what an external adapter cannot do yet.
 - [reference/descriptor.md](reference/descriptor.md): everything an adapter declares about itself, field by field, with the role minimums.
 
 ## What knobas gives you, and what it does not
 
 | You get | From |
 |---|---|
-| The WIT world `knobas:adapter@1.8.0`: the functions of 1.7.0, and so far the refused writes, file bytes, a view's standing, the stored tree's read and drawing, and a branch's view at its tip | `crates/knobas-wasm-host/wit/` |
+| The WIT world `knobas:adapter@1.8.0`: the functions of 1.7.0, and what 1.8.0 adds, listed once in [the interface's version history](reference/interface.md#version-history) | `crates/knobas-wasm-host/wit/` |
 | A Rust SDK: bindings, the SPI types, one trait to implement, the export macro | `crates/knobas-adapter-sdk` |
 | An HTTP client that reads answers as the built-in adapters' client does: redirects, a body cap, page walks, several requests at once (SDK 1.8.0) | `knobas_adapter_sdk::http`, [http.md](http.md#the-sdks-client) |
 | The shared HTML reader, for docs sources | `knobas_adapter_sdk::html` |
+| An HTML to Markdown converter, for a source that stores its prose as HTML (SDK 1.8.0) | `knobas_adapter_sdk::markdown`, [reference/descriptor.md](reference/descriptor.md#prose-stored-as-html) |
 | The checks: install's static checks, the contract battery, the role data check, the docs contract | `knobas-wasm-host`, `knobas-source` |
 | A reference component the host is tested with | `crates/knobas-wasm-fixture` |
 

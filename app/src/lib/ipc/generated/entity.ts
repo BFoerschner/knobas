@@ -5278,9 +5278,11 @@ markup: Markup,
  */
 mine: boolean, 
 /**
- * The body names the reader (R-5.3), by [`mentions`]'s rule.
- *
- * `@name` or Jira's `[~name]`, for an account `@me` resolves to.
+ * The comment mentions the reader (R-5.3): one of the accounts its
+ * kind declares it mentions (`CommentPath::mentions`, #2683) is one
+ * `@me` resolves to. The adapter reads them out of its own spelling;
+ * knobas reads no name out of the text, as the Inbox's *mentioned*
+ * rule reads none.
  */
 mentions_me: boolean, };
 

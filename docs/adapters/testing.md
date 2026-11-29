@@ -41,7 +41,7 @@ let artifact = std::fs::read(dir.join(&manifest.artifact.file))?;
 let checked = knobas_wasm_host::manifest::check(manifest, artifact)?;
 ```
 
-In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the eight static rules (write ops, source actions, URL forms, code pages, credential spelling, undeclared reasons, editor name, search aliases: the contract battery's clauses 5, 11, 12, 14, 19, 20, 24 and 25, whose descriptor-only halves run here too), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
+In order: the manifest is well formed, its interface version is hosted, the artifact's hash is the manifest's, the artifact is a knobas adapter built against that version, its descriptor is well formed and names the manifest's kind and version, each host template names `base_url` or a `config_schema` key, every role claim is covered, the descriptor keeps the twelve static rules (write ops, source actions, URL forms, code pages, credential spelling, undeclared reasons, mirror listings, tree shape, tree sections, editor name, search aliases, held shape: the contract battery's clauses 5, 11, 12, 14, 19, 20, 21, 22, 23, 24, 25 and 26, whose descriptor-only halves run here too), and a wiki claim comes with the docs projection. `checked.adapter` is the component loaded with the manifest's hosts and limits, exactly as the app loads it. Install refuses one thing this does not check: a kind a built-in or an installed adapter already has.
 
 The same call is a binary in `knobas-wasm-host`, so you can run it without a check crate of your own: `cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json` from a knobas checkout. It exits 0 with a line naming your adapter when install would take it, and 1 with install's reason when install would refuse it.
 
@@ -94,7 +94,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 14 | code page templates are well formed |
 | 15 | `ticket_fields` answers exactly when `edit_ticket` is declared, each answer in the vocabulary's rules; an empty edit and an edit of an unoffered field are refused before anything is sent; every searched field's list answers |
 | 16 | the web sign-in pages are well formed |
-| 17 | the passwords role's rules, and a source with no passwords claim answers `read_secret` and `passwords_write` as one that has none |
+| 17 | the passwords role's rules (an entry's code key in a format `passwords.otp_formats` declares among them), and a source with no passwords claim answers `read_secret` and `passwords_write` as one that has none |
 | 18 | the web links are well formed, each page template for a kind the descriptor declares |
 | 19 | the credential's spelling is one the host can attach: a scheme word, a Basic username, a header or a query parameter, for a token method |
 | 20 | each reason in `undeclared_reasons` is for a known op `write_ops` leaves out, is not blank, and is what `undeclared_reason` answers for it |
@@ -103,6 +103,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 23 | the tree sections name declared kinds, and the first file and folder of each such kind's top open by the declared spellings |
 | 24 | an `editor_name` path is declared on the `page` kind alone, never at the empty path |
 | 25 | each search alias is spelled as an instance id, and listed once |
+| 26 | the held shape names a declared kind, `held_shape` answers it, and its state and commits land on a string (its count on a string or a number) or on nothing, on that for at least one record of the kind |
 
 ## Writes
 

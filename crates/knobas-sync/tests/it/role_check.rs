@@ -70,6 +70,7 @@ impl Source for Tickets {
                     kind: "ticket".into(),
                     at: PayloadPath::of(["fields", "parent"]),
                     names: vec![PayloadPath::of(["key"])],
+                    key: Vec::new(),
                 }],
                 ..KindPaths::default()
             }],
@@ -82,6 +83,7 @@ impl Source for Tickets {
             web_links: None,
             tree_shape: None,
             tree_sections: None,
+            held_shape: None,
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,

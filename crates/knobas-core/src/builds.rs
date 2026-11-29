@@ -308,6 +308,57 @@ macro_rules! frame_kinds_cte {
     };
 }
 
+/// The kinds the declarations `$decl` frame a run, as `(source_id, kind)`, one
+/// row a source and kind: how the shell finds a source's runs wherever it
+/// reads them by kind (#2706), as the CI role does (`KindOf::Frame(Frame::Run)`
+/// in `knobas_source::role`), so an adapter may call its runs anything
+/// (TeamCity `build`, the fixture adapter `run`). A table expression; the
+/// Inbox's failed-build rule, the room signals and their `has:` walk read it
+/// as a materialized CTE, a few rows a statement.
+#[macro_export]
+macro_rules! run_kinds {
+    ($decl:literal) => {
+        concat!(
+            "(select d.source_id, k.kind
+                from jsonb_each(case when jsonb_typeof(",
+            $decl,
+            "::jsonb) = 'object' then ",
+            $decl,
+            "::jsonb else '{}'::jsonb end) as d(source_id, kinds)
+               cross join lateral jsonb_each(case when jsonb_typeof(d.kinds) = 'object'
+                                                  then d.kinds else '{}'::jsonb end) as k(kind, declared)
+               where k.declared->>'frame' = 'run')"
+        )
+    };
+}
+
+/// Whether the row `$row` is a run, inside a statement that holds the run
+/// kinds as the CTE `runs`, `(source_id, kind)` (#2706): [`run_kinds!`] over
+/// bound declarations, or [`crate::stored_frame_kinds!`] of `'run'` where a
+/// statement binds none (`suggest.rs`' build-parameters rule). Its kind is
+/// tested against the run kinds' names first, an array computed once a
+/// statement, so a scan of
+/// `sync.item` stays an index scan of those kinds (`item_kind_updated_idx`)
+/// as it was under `kind = 'build'`; then the pair, since another source may
+/// call a kind that is not its run by the same name. A semi-join alone left
+/// the planner scanning every item and resolving each one's state before the
+/// join (the Inbox's stream 28 to 96 ms and `has:failing-build` 32 to 207 ms
+/// on Björn's scale database).
+#[macro_export]
+macro_rules! is_run {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            ".kind = any(array(select r.kind from runs r)) and (",
+            $row,
+            ".source_id, ",
+            $row,
+            ".kind) in (select r.source_id, r.kind from runs r))"
+        )
+    };
+}
+
 /// A run's columns, the row alias `i` and the declarations `$1`: each from the
 /// run's stored row (`sync.item_run`, migration `0088`, joined as `ru` by
 /// [`crate::run_join!`]) where it has one, and walked out of its payload

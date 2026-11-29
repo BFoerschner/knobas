@@ -144,6 +144,31 @@ interface sink {
     /// that does not decode is dropped. It returns nothing and cannot fail
     /// the sync. A component built against an earlier 1.x does not import it.
     otp-key: func(entity: string, key: json);
+
+    /// This run emitted every item of `kind` the source's current scope
+    /// holds, as a run handed no cursor would (1.8.0, #2653):
+    /// `Sink::walked_whole`. For a run handed a cursor that walked the kind
+    /// whole anyway (its scope changed, so the position no longer applied).
+    /// The engine then retires what the run did not hand of that kind, still
+    /// only for a kind the descriptor declares `full_sync_exhaustive` and
+    /// the run handed something of, and only when `sync` returns ok. Call it
+    /// once the walk has ended: said of a walk that stopped early, it
+    /// retires what the walk never reached. It returns nothing and cannot
+    /// fail the sync. A component built against an earlier 1.x does not
+    /// import it.
+    walked-whole: func(kind: string);
+
+    /// This run left part of the source out because the source would not
+    /// serve it, and why, in one line the source's row shows beside its last
+    /// sync (1.8.0, #2653): `Sink::left_out`. For an optional read the
+    /// source's licence or the account's access does not cover, while the
+    /// reads the run stands on answered; a refused credential is still
+    /// `unauthorized`. The engine keeps the last line a run said, a run that
+    /// says none clears the line, and a run that fails changes nothing. The
+    /// host takes any spelling of the source's secret out of the line. It
+    /// returns nothing and cannot fail the sync. A component built against
+    /// an earlier 1.x does not import it.
+    left-out: func(why: string);
 }
 
 /// Where a download's bytes go: `knobas_source::run::DownloadSink`, owned by
@@ -251,6 +276,14 @@ interface downloads {
 
     /// `target` is a `run::DownloadTarget` as JSON. `false` is "this adapter
     /// keeps no runs", as the trait's default.
+    ///
+    /// From 1.8.0 (#2673) a target may also be one attachment of `entity`,
+    /// `{"kind": "attachment", "url": "<address>", "name": "<file name>"}`:
+    /// `Source::download_attachment`, `url` and its refusal as for
+    /// `bytes.attachment-bytes`, `name` the name the mirror lists it under,
+    /// and `false` "this adapter reads no attachments". The host sends such a
+    /// target only to a component built against 1.8.0 or later, so one
+    /// built earlier keeps its run downloads and reads no attachment.
     download: func(instance: instance, entity: string, target: json) -> result<bool, source-error>;
 }
 

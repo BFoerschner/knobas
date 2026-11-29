@@ -46,7 +46,7 @@ Most adapters need `["{base_url}"]` and nothing else. The reader sees the resolv
 
 ## The credential
 
-The component never sees the secret. The host attaches it to every request whose origin (scheme, host and port) is the source's address, and to no other:
+Without the `credential` permission ([signing-in.md](signing-in.md)), the component never sees the secret. The host attaches it to every request whose origin (scheme, host and port) is the source's address, and to no other:
 
 | `auth_methods` entry the reader picked | What the host sends |
 |---|---|
@@ -54,11 +54,11 @@ The component never sees the secret. The host attaches it to every request whose
 | `UserPassword` | `Authorization: Basic`, from the config's `username` and the secret |
 | `OAuth` | nothing: the source fails to build |
 
-An `Authorization` header the component set on such a request is removed. A `UserPassword` source whose config has no `username` fails to build, so declare `username` in `config_schema` when you offer that method.
+An `Authorization` header the component set on such a request is removed, unless the adapter holds the `credential` permission: then it stays and the host attaches nothing of its own ([signing-in.md](signing-in.md#what-the-host-still-does)). A `UserPassword` source whose config has no `username` fails to build, so declare `username` in `config_schema` when you offer that method.
 
 ### Where the server wants the token
 
-A server that wants a token somewhere other than `Authorization: Bearer` says so in the descriptor's `credential_spelling` (from 1.8.0, [descriptor.md](reference/descriptor.md#credential_spelling)). The host attaches the token that way instead, still only to the source's own origin, and the component still never sees it:
+A server that wants a token somewhere other than `Authorization: Bearer` says so in the descriptor's `credential_spelling` (from 1.8.0, [descriptor.md](reference/descriptor.md#credential_spelling)). The host attaches the token that way instead, still only to the source's own origin, and without the `credential` permission the component still never sees it:
 
 | `credential_spelling` | What the host sends |
 |---|---|
@@ -69,7 +69,7 @@ A server that wants a token somewhere other than `Authorization: Bearer` says so
 | `{"header": "X-Api-Key"}` | `X-Api-Key: <secret>`: a header of the server's own name, in place of one the component set |
 | `{"query": "api_key"}` | `?api_key=<secret>` on the address, form-encoded, in place of a parameter of that name the component set; the component's other parameters stay as it wrote them |
 
-The spelling applies to `Pat` and `ApiToken`. `UserPassword` is always `Basic` with the config's `username`. A component's own `Authorization` is removed whatever the spelling. The redactor covers every spelling: a server that echoes the address it was asked for hands the component `?api_key=[redacted]`, and the host's log lines never print a request's address. Install refuses a spelling that breaks its rules (the *credential spelling* rule), and a component built against 1.7.0 or earlier has its spelling dropped: its token goes as `Bearer`.
+The spelling applies to `Pat` and `ApiToken`. `UserPassword` is always `Basic` with the config's `username`. Without the `credential` permission, a component's own `Authorization` is removed whatever the spelling. The redactor covers every spelling: a server that echoes the address it was asked for hands the component `?api_key=[redacted]`, and the host's log lines never print a request's address. Install refuses a spelling that breaks its rules (the *credential spelling* rule), and a component built against 1.7.0 or earlier has its spelling dropped: its token goes as `Bearer`.
 
 A server with no token to attach, where you sign in with a username and a password and get a pass back, is [signing-in.md](signing-in.md)'s.
 
@@ -92,7 +92,7 @@ The rate comes from the same place as a built-in's, two config keys, `rate_per_s
 
 A key your schema does not declare is the host's: it adds it to the schema the source's page draws, and leaves it out of the `instance.config` your component is handed, so a strict config reader never meets it. A key you declare reaches you as any config key does.
 
-The call's deadline (ten minutes by default) counts the time your component itself runs: its own code, its start, writing a request's body, and a timer it waits on. It does not count a request in flight once its body is finished, a wait on the quota, or a wait on the sink, so a large sync is not stopped for the time it spends on the network or on the mirror. A component that loops is still stopped, and the source's health line says *stopped at its deadline of N s*.
+The call's deadline (ten minutes by default) counts the time your component itself runs: its own code, its start, writing a request's body, and a timer it waits on. It does not count the time it waits on a request once the request's body is finished, a wait on the quota, or a wait on the sink, so a large sync is not stopped for the time it spends on the network or on the mirror. Code that runs while a request is in flight still counts: only the waiting is left out, and a timer you wait on meanwhile is left out with the request until the request ends. A component that loops is still stopped, and the source's health line says *stopped at its deadline of N s*.
 
 Each request has the built-ins' own bounds instead: 30 s from the moment it leaves until its response's head is in (10 s of it to connect), and 30 s between two pieces of its body. A request that has neither by then fails with `ConnectionReadTimeout`. The component's `request-options` timeouts are honoured where they are shorter. A wait on the quota ends after 45 s, less the time it stood aside for a person's requests, with `ConnectionLimitReached`. An outgoing body is buffered whole before it leaves, so it counts against the memory cap.
 
@@ -124,6 +124,6 @@ As the built-in adapters' client does:
 
 ## Checking who you are
 
-A product that serves a failed login as a guest gives no status to classify. Find the response that names the authenticated user and compare it with the configured one. For XWiki it is the `XWiki-User` header, present on every authenticated response and on none other. The cheapest request that carries it is the adapter's who-am-I. A guest answer is `Unauthorized`.
+A product that serves a failed login as a guest gives no status to classify. Find the response that names the authenticated user and compare it with the configured one. For XWiki it is the `XWiki-User` header, present on every authenticated response and on none other. Check it on every answer you act on, every listing above all, not only on a who-am-I at the start: a who-am-I kept between calls outlives a password changed in the product ([memory.md](memory.md)). A guest answer is `Unauthorized`. The XWiki adapter's v0.2.1 holds every listing to that header.
 
 Be careful with wrong passwords in tests. XWiki locks an account behind a captcha after three failed logins in five minutes, and basic auth cannot answer a captcha: every later request is the guest's, the right password included. The XWiki adapter's check runs the battery's unauthorized case as a user that does not exist, so it never locks out the real one.
