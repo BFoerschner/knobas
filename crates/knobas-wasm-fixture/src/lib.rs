@@ -79,7 +79,10 @@
 //!   `"first_byte_ms"` and `"post_mib"` bend that request
 //!   ([`fetch::Options`]); `"fetch_times"` runs the fetch that many times
 //!   in a row, as fast as the host lets it, and answers the last one: a
-//!   naive adapter, for the host's pacing (#1631). `mirror` and `username`
+//!   naive adapter, for the host's pacing (#1631); with
+//!   `"fetch_at_once": true` it sends them all before it waits on any and
+//!   answers every one, for whether the host drives them together (#2650).
+//!   `mirror` and `username`
 //!   are config keys it declares and never reads, for a manifest's host
 //!   template and the host's basic auth.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
@@ -248,6 +251,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
             "first_byte_ms",
             "post_mib",
             "fetch_times",
+            "fetch_at_once",
             "download_mib",
             "log_flood",
             "descriptor_dwell_ms",
@@ -471,6 +475,10 @@ impl Adapter for Fixture {
         let fetch_options = fetch::Options {
             first_byte_ms: read("first_byte_ms"),
             post_mib: read("post_mib"),
+            at_once: config
+                .get("fetch_at_once")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         };
         Self {
             fault: read_fault(&instance.config),
@@ -598,6 +606,7 @@ impl Adapter for Fixture {
                     "first_byte_ms": { "type": "integer" },
                     "post_mib": { "type": "integer" },
                     "fetch_times": { "type": "integer" },
+                    "fetch_at_once": { "type": "boolean" },
                     "download_mib": { "type": "integer" },
                     "log_flood": { "type": "integer" },
                     "descriptor_dwell_ms": { "type": "integer" },
@@ -640,13 +649,18 @@ impl Adapter for Fixture {
         self.healthy()?;
         flood(self.log_flood);
         if let Some(url) = &self.fetch {
-            let mut trace = fetch::get(url, self.fetch_options);
-            for _ in 1..self.fetch_times {
-                if trace.error.is_some() {
-                    break;
+            let trace = if self.fetch_options.at_once {
+                fetch::get_at_once(url, self.fetch_times, self.fetch_options)
+            } else {
+                let mut trace = fetch::get(url, self.fetch_options);
+                for _ in 1..self.fetch_times {
+                    if trace.error.is_some() {
+                        break;
+                    }
+                    trace = fetch::get(url, self.fetch_options);
                 }
-                trace = fetch::get(url, self.fetch_options);
-            }
+                trace
+            };
             let mut answer = trace.to_json();
             answer["instance"] = self.received.clone();
             if trace.error.is_some() {

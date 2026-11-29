@@ -3,6 +3,8 @@
 mod docs;
 mod docs_contract;
 mod docs_writes;
+mod guest_cost;
+mod guest_http;
 mod host;
 mod limits;
 mod network;

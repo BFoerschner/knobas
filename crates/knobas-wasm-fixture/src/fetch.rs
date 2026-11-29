@@ -6,6 +6,9 @@
 //! [`Options`] bend the request for the host's bounds (#1204): a first-byte
 //! timeout in its `request-options`, or a `POST` of a body of some MiB,
 //! written 4 KiB at a time so the component never holds it.
+//!
+//! [`get_at_once`] sends several `GET`s before it waits on any, for whether
+//! the host drives them together (#2650).
 
 use wasip2::http::outgoing_handler;
 use wasip2::http::types::{Fields, Method, OutgoingBody, OutgoingRequest, RequestOptions, Scheme};
@@ -18,6 +21,8 @@ pub struct Options {
     pub first_byte_ms: Option<u64>,
     /// `POST` this many MiB instead of a `GET`.
     pub post_mib: Option<u64>,
+    /// Send the fetch's repeats at once rather than in a row (#2650).
+    pub at_once: bool,
 }
 
 /// Redirects the fixture follows before it gives up.
@@ -96,7 +101,39 @@ pub fn send(method: &Method, url: &str, body: &[u8]) -> Result<Hop, String> {
     one(url, Options::default(), Some((method, body)))
 }
 
+/// `GET url` `times` times, every request sent before the first is waited
+/// on, then each answer read in turn; no redirect followed (#2650).
+pub fn get_at_once(url: &str, times: u64, options: Options) -> Trace {
+    let mut trace = Trace {
+        hops: Vec::new(),
+        error: None,
+    };
+    let pending: Result<Vec<_>, String> = (0..times).map(|_| start(url, options, None)).collect();
+    let answers = pending.and_then(|pending| {
+        pending
+            .into_iter()
+            .map(|pending| finish(url, &pending))
+            .collect::<Result<Vec<_>, String>>()
+    });
+    match answers {
+        Ok(hops) => trace.hops = hops,
+        Err(error) => trace.error = Some(format!("{url}: {error}")),
+    }
+    trace
+}
+
 fn one(url: &str, options: Options, send: Option<(&Method, &[u8])>) -> Result<Hop, String> {
+    let pending = start(url, options, send)?;
+    finish(url, &pending)
+}
+
+/// Send one request, its body written whole, and hand back its response
+/// still to come.
+fn start(
+    url: &str,
+    options: Options,
+    send: Option<(&Method, &[u8])>,
+) -> Result<outgoing_handler::FutureIncomingResponse, String> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| format!("{url:?} is not an absolute URL"))?;
@@ -172,6 +209,12 @@ fn one(url: &str, options: Options, send: Option<(&Method, &[u8])>) -> Result<Ho
     }
     // A body the host stopped reading cannot finish; the response says why.
     let _ = OutgoingBody::finish(body, None);
+    Ok(pending)
+}
+
+/// Wait for the response to the request `start` sent to `url`, and read it
+/// whole.
+fn finish(url: &str, pending: &outgoing_handler::FutureIncomingResponse) -> Result<Hop, String> {
     pending.subscribe().block();
     let response = pending
         .get()

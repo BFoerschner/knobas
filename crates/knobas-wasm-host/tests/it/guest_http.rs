@@ -1,0 +1,367 @@
+//! What the host's HTTP does for a guest (#2650, spec #2638): whether it
+//! drives two of a component's requests at once, what a component sees when
+//! the server answers compressed, and whether a request the server holds for
+//! 25 s is answered. Measured with the fixture through the host, at the SPI;
+//! the findings are recorded in
+//! `docs/decisions/2026-11-29-what-a-guest-call-costs-and-what-the-host-s-http-does.md`.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use knobas_source::instance::SourceInstance;
+use knobas_source::{AuthMethod, Source};
+use knobas_wasm_host::allow::HostPattern;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// `Seven berths free at the north quay.\n`, gzipped (`mtime` 0).
+const GZIPPED: [u8; 56] = [
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x0b, 0x4e, 0x2d, 0x4b, 0xcd, 0x53,
+    0x48, 0x4a, 0x2d, 0x2a, 0xc9, 0x28, 0x56, 0x48, 0x2b, 0x4a, 0x4d, 0x55, 0x48, 0x2c, 0x51, 0x28,
+    0xc9, 0x48, 0x55, 0xc8, 0xcb, 0x07, 0x0a, 0x29, 0x14, 0x96, 0x26, 0x56, 0xea, 0x71, 0x01, 0x00,
+    0x3a, 0xe1, 0x10, 0xba, 0x25, 0x00, 0x00, 0x00,
+];
+const PLAIN: &str = "Seven berths free at the north quay.\n";
+
+/// One request the server saw.
+#[derive(Debug, Clone)]
+struct Seen {
+    headers: Vec<(String, String)>,
+    at: Instant,
+}
+
+impl Seen {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A local HTTP/1.1 server, one answer a connection:
+///
+/// - `/hold/<ms>` answers `200 held` after holding the request `ms` on
+///   tokio's clock;
+/// - `/gzip` answers [`GZIPPED`] with `content-encoding: gzip`, whatever
+///   was asked;
+/// - `/br` answers four bytes with `content-encoding: br`, whatever was
+///   asked.
+struct Server {
+    url: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Server {
+    async fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // Kept bound: the rate limit is process-wide and keyed by origin
+        // (#1630), and a later server handed this port would inherit it.
+        std::mem::forget(listener.try_clone().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(exchange(socket, Arc::clone(&log)));
+            }
+        });
+        Self { url, seen }
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+async fn exchange(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let mut lines = text.split("\r\n");
+    let path = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap_or("/")
+        .to_owned();
+    let headers = lines
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    log.lock().unwrap().push(Seen {
+        headers,
+        at: Instant::now(),
+    });
+    let (coding, body): (Option<&str>, Vec<u8>) = match path.as_str() {
+        "/gzip" => (Some("gzip"), GZIPPED.to_vec()),
+        "/br" => (Some("br"), b"\x0b\x02\x80\x00".to_vec()),
+        held => {
+            let ms = held
+                .strip_prefix("/hold/")
+                .and_then(|ms| ms.parse().ok())
+                .unwrap_or(0);
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            (None, b"held".to_vec())
+        }
+    };
+    let coding = coding.map_or(String::new(), |c| format!("content-encoding: {c}\r\n"));
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n{coding}content-length: {}\r\n\
+         connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = socket.write_all(head.as_bytes()).await;
+    let _ = socket.write_all(&body).await;
+    let _ = socket.shutdown().await;
+    while socket.read(&mut chunk).await.is_ok_and(|read| read > 0) {}
+}
+
+/// The fixture as a source on `base_url`, which may reach `base_url` and
+/// the config's `mirror`, with `config`.
+fn build(base_url: &str, config: serde_json::Value) -> Box<dyn Source> {
+    let instance = SourceInstance {
+        id: "berths".to_owned(),
+        kind: "wasm-fixture".to_owned(),
+        display_name: "Harbour berths".to_owned(),
+        base_url: base_url.to_owned(),
+        auth: Some(AuthMethod::Pat),
+        secret: Some("tok-2650-berth-9b1e".to_owned()),
+        account: None,
+        config,
+    };
+    let hosts = ["{base_url}", "{mirror}"]
+        .iter()
+        .map(|e| HostPattern::parse(e).unwrap())
+        .collect();
+    knobas_wasm_host::load_fixture()
+        .with_hosts(hosts)
+        .build(instance)
+        .unwrap_or_else(|e| panic!("the fixture must build: {e:?}"))
+}
+
+/// Every hop the component was handed, from its `test_connection` answer,
+/// or the error that ended its fetch.
+async fn fetched(source: &dyn Source) -> Result<serde_json::Value, String> {
+    match source.test_connection().await {
+        Ok(info) => Ok(serde_json::from_str(&info.detail.expect("a fetch answers its hops")).unwrap()),
+        Err(error) => Err(format!("{error:?}")),
+    }
+}
+
+fn header<'a>(hop: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+    hop["headers"]
+        .as_array()?
+        .iter()
+        .find(|pair| pair[0].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .and_then(|pair| pair[1].as_str())
+}
+
+/// How long the server holds each request in the tests of requests at once:
+/// long enough that a second request sent only after the first one's answer
+/// arrives at least this much after it, however loaded the machine.
+const HOLD_MS: u64 = 600;
+
+/// `count` requests to `path`, sent by the component at once
+/// (`"fetch_at_once"`), within `lane`, and when each reached `server`, from
+/// the first.
+async fn at_once(
+    server: &Server,
+    url: &str,
+    count: u64,
+    lane: knobas_http::Lane,
+) -> Vec<Duration> {
+    let source = build(
+        &server.url,
+        serde_json::json!({
+            "fetch": url,
+            "fetch_times": count,
+            "fetch_at_once": true,
+            "mirror": url,
+        }),
+    );
+    let hops = knobas_http::on_lane(lane, fetched(&*source))
+        .await
+        .expect("every request is answered");
+    assert_eq!(hops["hops"].as_array().map(Vec::len), Some(count as usize), "{hops}");
+    let arrivals: Vec<Instant> = server.seen().iter().map(|seen| seen.at).collect();
+    assert_eq!(arrivals.len(), count as usize, "{:?}", server.seen());
+    arrivals.iter().map(|at| *at - arrivals[0]).collect()
+}
+
+/// **Finding 2: the host drives two of a component's requests at once.**
+/// Two requests the component sent before waiting on either both reach the
+/// instance before the first is answered. Sent one after the other, the
+/// second would arrive [`HOLD_MS`] after the first at the soonest.
+#[tokio::test]
+async fn two_requests_a_component_sends_at_once_reach_the_instance_together() {
+    let server = Server::start().await;
+    let url = format!("{}/hold/{HOLD_MS}", server.url);
+    let from_first = at_once(&server, &url, 2, knobas_http::Lane::Interactive).await;
+    assert!(
+        from_first[1] < Duration::from_millis(HOLD_MS / 2),
+        "the second request waited on the first's answer: {from_first:?}"
+    );
+}
+
+/// The same for a declared host that is not the instance, which no limiter
+/// paces: four at once all arrive together.
+#[tokio::test]
+async fn requests_at_once_to_another_declared_host_arrive_together() {
+    let instance = Server::start().await;
+    let mirror = Server::start().await;
+    let url = format!("{}/hold/{HOLD_MS}", mirror.url);
+    let source = build(
+        &instance.url,
+        serde_json::json!({
+            "fetch": url,
+            "fetch_times": 4,
+            "fetch_at_once": true,
+            "mirror": mirror.url,
+        }),
+    );
+    let hops = knobas_http::on_lane(knobas_http::Lane::Background, fetched(&*source))
+        .await
+        .expect("every request is answered");
+    assert_eq!(hops["hops"].as_array().map(Vec::len), Some(4), "{hops}");
+    let arrivals: Vec<Instant> = mirror.seen().iter().map(|seen| seen.at).collect();
+    let spread = *arrivals.iter().max().unwrap() - *arrivals.iter().min().unwrap();
+    assert_eq!(arrivals.len(), 4);
+    assert!(spread < Duration::from_millis(HOLD_MS / 2), "{spread:?}");
+    assert!(instance.seen().is_empty());
+}
+
+/// **In a sync's lane, two at a time.** A component's requests to its
+/// instance hold a place among the origin's background requests as a
+/// built-in's do (`knobas_http::BACKGROUND_IN_FLIGHT`, two): of three sent
+/// at once, two arrive together and the third once one of them is answered.
+#[tokio::test]
+async fn in_the_background_lane_a_third_request_waits_for_a_place() {
+    assert_eq!(knobas_http::BACKGROUND_IN_FLIGHT, 2);
+    let server = Server::start().await;
+    let url = format!("{}/hold/{HOLD_MS}", server.url);
+    let mut from_first = at_once(&server, &url, 3, knobas_http::Lane::Background).await;
+    from_first.sort();
+    assert!(
+        from_first[1] < Duration::from_millis(HOLD_MS / 2),
+        "two go out together: {from_first:?}"
+    );
+    assert!(
+        from_first[2] >= Duration::from_millis(HOLD_MS),
+        "the third waits for an answer: {from_first:?}"
+    );
+}
+
+/// **Finding 3, the instance: a gzipped answer reaches the component
+/// decoded.** The host drops the component's `Accept-Encoding` from a request
+/// to the instance, its transport asks for `gzip` and decodes it, and the
+/// component reads the plain body with no `content-encoding`, so the
+/// redactor saw it decoded too.
+#[tokio::test]
+async fn a_gzipped_answer_from_the_instance_reaches_the_component_decoded() {
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/gzip", server.url) }),
+    );
+    let answer = fetched(&*source).await.expect("the fetch is answered");
+    let hop = &answer["hops"][0];
+    assert_eq!(hop["body"], PLAIN, "{answer}");
+    assert_eq!(header(hop, "content-encoding"), None, "{answer}");
+    assert_eq!(server.seen()[0].header("accept-encoding"), Some("gzip"));
+}
+
+/// **Finding 3, the instance: an answer in a coding the transport does not
+/// decode is refused** with `HTTP-response-content-coding`, since the
+/// redactor could not read it. The transport asks only for `gzip`, so only a
+/// server that ignores `Accept-Encoding` sends one.
+#[tokio::test]
+async fn an_unasked_brotli_answer_from_the_instance_is_refused() {
+    let server = Server::start().await;
+    let source = build(
+        &server.url,
+        serde_json::json!({ "fetch": format!("{}/br", server.url) }),
+    );
+    let error = fetched(&*source).await.unwrap_err();
+    assert!(error.contains("HttpResponseContentCoding"), "{error}");
+}
+
+/// **Finding 3, another declared host:** a gzipped answer is decoded as
+/// well, and one in a coding the transport does not decode reaches the
+/// component as it came, its `content-encoding` with it.
+#[tokio::test]
+async fn another_declared_host_s_gzip_is_decoded_and_its_brotli_passed_through() {
+    let instance = Server::start().await;
+    let mirror = Server::start().await;
+    for (path, body, coding) in [("/gzip", PLAIN, None), ("/br", "\u{b}\u{2}\u{fffd}\0", Some("br"))] {
+        let source = build(
+            &instance.url,
+            serde_json::json!({ "fetch": format!("{}{path}", mirror.url), "mirror": mirror.url }),
+        );
+        let answer = fetched(&*source).await.expect("the fetch is answered");
+        let hop = &answer["hops"][0];
+        assert_eq!(hop["body"], body, "{path}: {answer}");
+        assert_eq!(header(hop, "content-encoding"), coding, "{path}: {answer}");
+    }
+}
+
+/// How long a long poll holds a request: socket.io's default
+/// `pingInterval`, which Uptime Kuma's server keeps (spec #2638, *No new
+/// channel*).
+const LONG_POLL: Duration = Duration::from_secs(25);
+
+/// **Finding 4: a request the server holds for 25 s is answered**, with no
+/// per-request timeout of the component's own and with one of 30 s, the
+/// built-ins' (`knobas_http::HttpConfig::default().request_timeout`).
+///
+/// On tokio's paused clock, which the call's deadline and the server's hold
+/// both read. The clock is kept from jumping while the request travels and
+/// while the answer does: a runtime waiting on a socket is idle, and an idle
+/// paused clock jumps to the next timer, which could be the call's deadline.
+/// So the test spins until the server holds the request, lets the clock
+/// jump only to the hold's end (and a millisecond on, its own timer), and
+/// spins again until the call is answered.
+#[tokio::test(start_paused = true)]
+async fn a_request_the_server_holds_for_25_s_is_answered() {
+    let per_request = knobas_http::HttpConfig::default().request_timeout;
+    assert_eq!(per_request, Duration::from_secs(30));
+    for first_byte_ms in [None, Some(per_request.as_millis() as u64)] {
+        let server = Server::start().await;
+        let url = format!("{}/hold/{}", server.url, LONG_POLL.as_millis());
+        let source = build(
+            &server.url,
+            serde_json::json!({ "fetch": url, "first_byte_ms": first_byte_ms }),
+        );
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let started = tokio::time::Instant::now();
+        let call = async {
+            let answer = fetched(&*source).await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            (answer, started.elapsed())
+        };
+        let clock = async {
+            let real = Instant::now();
+            while server.seen().is_empty() {
+                assert!(real.elapsed() < Duration::from_secs(20), "the request never came");
+                tokio::task::yield_now().await;
+            }
+            tokio::time::sleep_until(started + LONG_POLL + Duration::from_millis(1)).await;
+            let real = Instant::now();
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(real.elapsed() < Duration::from_secs(20), "the answer never came");
+                tokio::task::yield_now().await;
+            }
+        };
+        let ((answer, took), ()) = tokio::join!(call, clock);
+        let answer = answer.unwrap_or_else(|e| panic!("{first_byte_ms:?}: {e}"));
+        assert_eq!(answer["hops"][0]["body"], "held", "{answer}");
+        assert!(took >= LONG_POLL, "{first_byte_ms:?}: answered after {took:?}");
+    }
+}
