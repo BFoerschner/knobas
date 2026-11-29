@@ -7,6 +7,7 @@ use knobas_source::{
     Capability, ConnectionInfo, Cursor, RefreshAnswer, Sink, Source, SourceDescriptor, SourceError,
     SyncItem, WriteOp, WriteReceipt, pipeline, run, view,
 };
+use knobas_source::view::{Standing, WithStanding};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::Store;
@@ -266,7 +267,7 @@ macro_rules! call {
 }
 
 /// A typed function's one-element result tuple, taken apart.
-trait OneResult {
+pub(crate) trait OneResult {
     type Ok;
     fn one(self) -> Self::Ok;
 }
@@ -786,6 +787,11 @@ impl WasmSource {
         }
     }
 
+    /// The adapter this source is an instance of.
+    pub(crate) fn adapter(&self) -> &WasmAdapter {
+        &self.adapter
+    }
+
     /// `item` as the mirror stores it (1.5.0, #2442, ADR-0040): a live
     /// `page` of a component that exports the docs projection gets the
     /// search text the host builds from its projection with the shared
@@ -817,7 +823,7 @@ impl WasmSource {
     /// component, within the adapter's deadline and memory cap and with its
     /// HTTP allowance: the reads of `tickets` (1.6.0), typed `P` to `R`,
     /// `params` building the arguments from the instance record.
-    async fn optional_read<P, R>(
+    pub(crate) async fn optional_read<P, R>(
         &self,
         index: ComponentExportIndex,
         params: impl FnOnce(wit::Instance) -> P,
@@ -857,7 +863,7 @@ impl WasmSource {
 
     /// A `tickets` answer decoded as the SPI type `what` names, a failure to
     /// decode naming the adapter (ADR-0054).
-    fn decode_named<T: serde::de::DeserializeOwned>(
+    pub(crate) fn decode_named<T: serde::de::DeserializeOwned>(
         &self,
         answer: Option<String>,
         what: &str,
@@ -1104,6 +1110,35 @@ impl Source for WasmSource {
         })
         .await?;
         Self::decode(answer, "query translation")
+    }
+
+    /// `refusals.refused-writes`' answer without its standing (#2652).
+    async fn refused_writes(
+        &self,
+        asks: &[knobas_source::grants::WriteAsk],
+    ) -> Result<Vec<knobas_source::grants::RefusedWrite>, SourceError> {
+        Ok(crate::family::refusals::refused_writes(self, asks)
+            .await?
+            .answer)
+    }
+
+    /// The live default, on purpose: a component is asked nothing before a
+    /// read (ADR-0065 *How a pure answer crosses*). Its standing comes with
+    /// its answer ([`Self::refused_writes_with_standing`]), and the app keeps
+    /// it beside the answer.
+    fn refusal_standing(&self, ask: &knobas_source::grants::WriteAsk) -> Standing {
+        let _ = ask;
+        Standing::Live
+    }
+
+    /// `refusals.refused-writes` where the component exports it (1.8.0,
+    /// #2652), its standing as it says it; nothing refused and no standing
+    /// where it does not.
+    async fn refused_writes_with_standing(
+        &self,
+        asks: &[knobas_source::grants::WriteAsk],
+    ) -> Result<WithStanding<Vec<knobas_source::grants::RefusedWrite>>, SourceError> {
+        crate::family::refusals::refused_writes(self, asks).await
     }
 
     /// `tickets.ticket-fields` where the component exports it (1.6.0,

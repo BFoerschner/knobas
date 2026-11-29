@@ -6,3 +6,20 @@
 //! `glue.rs` does for `tickets`; and the safe wrapper of an import, as
 //! [`Sink`](crate::Sink) wraps `sink`. The `Adapter` method itself goes
 //! under this family's line in the trait, with a default.
+
+use crate::Adapter;
+use crate::bindings::exports::knobas::adapter::refusals::Guest;
+use crate::bindings::knobas::adapter::types as wit;
+use crate::convert::{self, error_to_wit, from_json, to_json};
+
+/// `refusals.refused-writes` (#2652): the asks decoded, the adapter's
+/// answer and its standing encoded as `WithStanding`'s JSON.
+impl<A: Adapter> Guest for A {
+    fn refused_writes(instance: wit::Instance, asks: String) -> Result<String, wit::SourceError> {
+        let asks: Vec<knobas_source::grants::WriteAsk> =
+            from_json(&asks, "write asks").map_err(error_to_wit)?;
+        Adapter::refused_writes(&A::new(convert::instance(instance)), &asks)
+            .map(|answer| to_json(&answer))
+            .map_err(error_to_wit)
+    }
+}

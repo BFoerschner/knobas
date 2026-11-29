@@ -101,6 +101,14 @@
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
 //!   nor the 1.3.0 build has tickets.
+//! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
+//!   may not edit the rules page, and says so with a reason. With a base URL
+//!   it asks the instance about every other page's edit with an
+//!   empty-bodied `PUT <base_url>/pages/<key>`, which a server refuses
+//!   before it changes anything: a `403` refuses the edit with the
+//!   answer's words. **`"refusal_standing"`** is what the answer says it
+//!   stands at: `"moving"` (the default), `"live"`, `"fixed"`, or
+//!   `"unsaid"` for no standing.
 //! * **`translate-query`** (#1208) reads a payload's `"survey_query"`
 //!   string as one `label` condition and leaves nothing out; a payload
 //!   without one it does not translate (`none`).
@@ -212,6 +220,18 @@ pub struct Fixture {
     /// The instance's address, where a page write is sent (#2443).
     #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
     base_url: String,
+    /// What its refused-writes answer says it stands at (#2652).
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    refusal_standing: String,
 }
 
 /// The size of one message of a log flood.
@@ -262,6 +282,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
             "declares_refresh",
             "docs_breach",
             "tickets",
+            "refusal_standing",
             "mirror",
             "username",
         ]
@@ -510,6 +531,11 @@ impl Adapter for Fixture {
                 .get("docs_breach")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            refusal_standing: config
+                .get("refusal_standing")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("moving")
+                .to_owned(),
             received: serde_json::json!({
                 "id": instance.id,
                 "kind": instance.kind,
@@ -617,6 +643,7 @@ impl Adapter for Fixture {
                     "declares_refresh": { "type": "boolean" },
                     "docs_breach": { "type": "string" },
                     "tickets": { "type": "boolean" },
+                    "refusal_standing": { "type": "string", "enum": ["live", "fixed", "moving", "unsaid"] },
                     "mirror": { "type": "string" },
                     "username": { "type": "string" },
                 },
@@ -976,6 +1003,23 @@ impl Adapter for Fixture {
 
     // (#2443) A new page's body: the SDK's default, its plain HTML of the
     // text, which is the fixture's markup.
+
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn refused_writes(
+        &self,
+        asks: &[knobas_adapter_sdk::spi::grants::WriteAsk],
+    ) -> Result<
+        view::WithStanding<Vec<knobas_adapter_sdk::spi::grants::RefusedWrite>>,
+        SourceError,
+    > {
+        family::refusals::refused_writes(self, asks)
+    }
 
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {

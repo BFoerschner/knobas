@@ -44,9 +44,12 @@ pub fn ago(then: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Ut
 
 /// What a view's answer stands at, as
 /// [`Source::view_standing`](crate::Source::view_standing) says before the
-/// read (ADR-0032, #2239). Never on the wire: it is the app's to act on, and
-/// the shell draws a kept answer as it draws a fresh one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// read (ADR-0032, #2239), or as an external adapter says with the answer
+/// ([`WithStanding`], ADR-0065). Never on the IPC wire: it is the app's to
+/// act on, and the shell draws a kept answer as it draws a fresh one. It
+/// crosses the WASM boundary as JSON, `"live"`, `"fixed"` or `"moving"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Standing {
     /// Read live every time, and kept nowhere: the default.
     Live,
@@ -59,6 +62,45 @@ pub enum Standing {
     /// holds it and reads it again behind the answer; the next ask gets the
     /// fresh one (#2242). A re-read that fails leaves the kept answer.
     Moving,
+}
+
+/// An answer, and what it stands at where the source says so with it
+/// (ADR-0065 *How a pure answer crosses*): how an external adapter, which
+/// cannot be asked anything before a read, says whether knobas may keep the
+/// answer. The app's kept-read layer keeps the standing beside the answer, so
+/// the next ask is answered from memory where it says so, and no call runs
+/// before a read.
+///
+/// `standing` is `None` where the source says nothing with the answer: then
+/// the standing method asked before the read decides, which is how every
+/// built-in adapter says it ([`Source::refusal_standing`](crate::Source::refusal_standing)).
+/// On the WASM boundary it is JSON, `{"answer": ..., "standing": "moving"}`,
+/// with `standing` left out for none.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WithStanding<T> {
+    pub answer: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+}
+
+impl<T> WithStanding<T> {
+    /// `answer`, saying nothing of its standing.
+    #[must_use]
+    pub fn unsaid(answer: T) -> Self {
+        Self {
+            answer,
+            standing: None,
+        }
+    }
+
+    /// `answer`, standing at `standing`.
+    #[must_use]
+    pub fn at(answer: T, standing: Standing) -> Self {
+        Self {
+            answer,
+            standing: Some(standing),
+        }
+    }
 }
 
 /// What [`Source::view`](crate::Source::view) answers for one entity: its

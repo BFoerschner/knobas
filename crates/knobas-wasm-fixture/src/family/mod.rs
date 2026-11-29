@@ -9,7 +9,7 @@ mod credentials;
 mod follow_up;
 mod memory;
 mod passwords;
-mod refusals;
+pub(crate) mod refusals;
 mod sink_notes;
 
 /// Every family's keys in the fixture's descriptor, in every build.

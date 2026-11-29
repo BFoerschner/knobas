@@ -2348,10 +2348,29 @@ pub trait Source: Send + Sync {
     /// #2241): [`Standing::Live`](view::Standing::Live), the default, is
     /// asked every time; [`Standing::Moving`](view::Standing::Moving) is
     /// answered from memory where the app holds it and asked again behind.
-    /// Pure: it reads nothing from the source.
+    /// Pure: it reads nothing from the source. An adapter that says the
+    /// standing with the answer instead
+    /// ([`refused_writes_with_standing`](Source::refused_writes_with_standing))
+    /// leaves it at the default.
     fn refusal_standing(&self, ask: &grants::WriteAsk) -> view::Standing {
         let _ = ask;
         view::Standing::Live
+    }
+    /// [`refused_writes`](Source::refused_writes)' answer, and what it
+    /// stands at where the source says so with the answer (#2652, ADR-0065
+    /// *How a pure answer crosses*): what the app's kept-read layer asks. A
+    /// standing said with the answer holds for every ask in `asks`, and the
+    /// app keeps it beside each ask's answer; `None` leaves each ask's
+    /// standing to [`refusal_standing`](Source::refusal_standing).
+    ///
+    /// The default is `refused_writes`' answer with no standing, which is
+    /// how every built-in adapter answers. An external adapter, which
+    /// cannot be asked before the read, overrides it.
+    async fn refused_writes_with_standing(
+        &self,
+        asks: &[grants::WriteAsk],
+    ) -> Result<view::WithStanding<Vec<grants::RefusedWrite>>, SourceError> {
+        Ok(view::WithStanding::unsaid(self.refused_writes(asks).await?))
     }
     /// The statuses this entity's workflow offers **from where it stands right
     /// now**, in the source's own spelling (`CONTEXT.md`: *reachable
