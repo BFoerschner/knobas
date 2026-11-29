@@ -20,7 +20,8 @@ pub(crate) mod sink_notes;
 #[derive(Debug, Default)]
 #[expect(
     dead_code,
-    reason = "a field is read once its family's first function crosses (spec #2638)"
+    reason = "sink notes, credentials and memory export nothing yet: their fields stay \
+              empty until a family's first export crosses (spec #2638)"
 )]
 pub(crate) struct Families {
     pub(crate) refusals: refusals::Exports,
@@ -60,4 +61,5 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     credentials::trim(version, descriptor);
     memory::trim(version, descriptor);
     follow_up::trim(version, descriptor);
+    crate::declared_paths::trim(version, descriptor);
 }

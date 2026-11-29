@@ -27,13 +27,49 @@ use std::collections::BTreeSet;
 /// The source every mirrored fixture below is synced under.
 const SOURCE: &str = "jira";
 
-/// A migrated, empty database of this test's own.
+/// A migrated, empty database of this test's own, its source `jira`
+/// configured with the Jira adapter's stored ticket declaration (#2684):
+/// the epic seeds read a child's parent key where its kind declares it.
 async fn scratch() -> PgPool {
-    knobas_db::test_util::scratch_database("contexts")
+    let pool = knobas_db::test_util::scratch_database("contexts")
         .await
         .pool(4)
         .await
-        .expect("a pool onto this test's own database")
+        .expect("a pool onto this test's own database");
+    declare(
+        &pool,
+        SOURCE,
+        serde_json::json!([{ "kind": "ticket", "parent": [
+            { "kind": "ticket", "at": ["fields", "parent"], "names": [["key"]], "key": [["key"]] },
+            { "kind": "ticket", "at": ["epic"], "names": [["key"]], "key": [["key"]] }
+        ] }]),
+    )
+    .await;
+    pool
+}
+
+/// The source `source`, configured with an adapter of its own name, and
+/// that adapter's stored declaration, as bring-up writes it
+/// (`sync.parent_declaration`).
+async fn declare(pool: &PgPool, source: &str, payload_paths: serde_json::Value) {
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ($1, $1, $1, 'http://127.0.0.1:1', 'pat')
+         on conflict (id) do nothing",
+    )
+    .bind(source)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ($1, $2)
+         on conflict (adapter_kind) do update set payload_paths = excluded.payload_paths",
+    )
+    .bind(source)
+    .bind(payload_paths)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// An entity that exists but has never been mirrored.
@@ -1372,4 +1408,67 @@ async fn the_one_time_pass_archives_done_jobs_and_is_a_no_op_the_second_time() {
     );
     context::archive_done(&pool, &empty).await.unwrap();
     assert!(archived(&pool, &done_ctx).await, "the pass never revives");
+}
+
+/// A source whose records share no key name with Jira's seeds its epic's
+/// children where its kind declares the parent's key (#2684), in both
+/// seeds; Jira's spelling on the same source seeds nothing, so only the
+/// declaration explains the pass.
+#[tokio::test]
+async fn an_epics_children_are_read_where_their_kind_declares_the_parents_key() {
+    let pool = scratch().await;
+    declare(
+        &pool,
+        "berths",
+        serde_json::json!([{ "kind": "ticket", "parent": [
+            { "kind": "ticket", "at": ["moored_under"], "names": [["ref"]], "key": [["ref"]] }
+        ] }]),
+    )
+    .await;
+    let epic = mirrored(
+        &pool,
+        "berths",
+        "ticket",
+        "BERTH-3",
+        serde_json::json!({ "sort": "Epic" }),
+    )
+    .await;
+    let child = mirrored(
+        &pool,
+        "berths",
+        "ticket",
+        "BERTH-1",
+        serde_json::json!({ "moored_under": { "ref": "BERTH-3" } }),
+    )
+    .await;
+    let jira_shaped = mirrored(
+        &pool,
+        "berths",
+        "ticket",
+        "BERTH-2",
+        serde_json::json!({ "fields": { "parent": { "key": "BERTH-3" } }, "epic": { "key": "BERTH-3" } }),
+    )
+    .await;
+    let berths = knobas_core::payload::Declarations::empty().with(
+        "berths",
+        vec![knobas_core::payload::KindPaths {
+            kind: "ticket".to_owned(),
+            issue_type: vec![knobas_core::payload::PayloadPath::of(["sort"])],
+            ..knobas_core::payload::KindPaths::default()
+        }],
+    );
+    let ctx = context::promote(&pool, &EntityRef::parse(&epic).unwrap(), &berths)
+        .await
+        .unwrap()
+        .unwrap()
+        .context;
+    assert_eq!(ctx.kind, ContextKind::Epic);
+    assert_eq!(members(&pool, &ctx.id).await, set(&[&epic, &child]));
+    let merged: BTreeSet<String> = context::held_by_any_context(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert!(merged.contains(&child), "{merged:?}");
+    assert!(!merged.contains(&jira_shaped), "{merged:?}");
 }

@@ -42,12 +42,13 @@ pub use error::CoreError;
 // payload SQL macros moved with the module (`#[macro_export]` puts them at
 // that crate's root), so they are re-exported here by name.
 pub use knobas_spi_types::{
-    body_text_shown, declared_array, declared_candidates, declared_flag, declared_integer,
-    declared_list, declared_list_candidates, declared_names_as_parent, declared_parent_names,
+    body_text_shown, declared_array, declared_candidates, declared_comments, declared_flag,
+    declared_integer, declared_list, declared_list_candidates, declared_names_as_parent,
+    declared_parent_key, declared_parent_key_candidates, declared_parent_names,
     declared_parent_path, declared_parents, declared_project_path, declared_segments,
     declared_state, declared_state_candidates, declared_string, declared_ticket_paths,
-    declared_tickets, declared_trigger, declares_field, first_string_of, list_values_of,
-    path_line_read, project_path_part, state_of,
+    declared_tickets, declared_trigger, declares_a_thread, declares_field, first_string_of,
+    list_values_of, parent_key_at, path_line_read, project_path_part, state_of,
 };
 pub use knobas_spi_types::{delivery, entity, payload, tone};
 

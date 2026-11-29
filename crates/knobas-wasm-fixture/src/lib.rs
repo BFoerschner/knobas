@@ -1990,19 +1990,6 @@ impl Adapter for Fixture {
         family::code_reads::mirror::mirror_listing(self, entity, section, payload, under)
     }
 
-    /// Why it does not declare `op` (#2663): no account for its comment, or
-    /// no permission for its sign-in (#2664).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
-    fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
-        family::credentials::undeclared_reason(self, op.identifier())
-    }
-
     /// (#1208) A payload's `"survey_query"` string as one `label`
     /// condition, leaving nothing out; a payload without one is not
     /// translated.

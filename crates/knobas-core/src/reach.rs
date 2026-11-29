@@ -45,9 +45,8 @@
 //!
 //! Behind one global switch, on by default ([`PARENT_LINKS_SETTING`], R-7.3),
 //! a sub-task also reaches its parent ticket's **own** links, one layer and no
-//! further. The parent is the declared `fields.parent.key`, in the ticket's own
-//! source -- the first arm of `recorded_parent_key!`; the classic `epic.key`
-//! arm names an epic, which is not "the parent" here. The parent counts only
+//! further. The parent is the one the ticket's declared parent key names, in
+//! the ticket's own source (see below). The parent counts only
 //! when it is mirrored and its declared `issue_type` reads as something other
 //! than an epic, the test the promote path's anchor check makes: an epic's
 //! links reach its tickets through link sets (TF5), not through this switch.
@@ -57,17 +56,16 @@
 //! the parent's source's adapter's `sync.parent_declaration` row (ADR-0019).
 //! `a_parents_type_is_read_where_its_kind_declares_it` pins the path.
 //!
-//! The parent **key** stays a payload read outside an adapter (ADR-0007),
-//! confined to [`reach_walk!`]: a kind's declared parent names are what a
-//! parent *answers to* (a title, a configuration's name), not the entity id
-//! this join needs, and the declaration cannot say which candidate is the
-//! parent and which the epic. Both reads miss toward absence: a parent key or
-//! an issue type the walk does not find contributes no parent, so the failure
-//! is an absent row, never a wrong one.
-//! `a_parent_whose_type_cannot_be_read_brings_nothing` pins the second. The
-//! key's path is spelled here rather than through `recorded_parent_key!`
-//! because that macro's second arm (`epic.key`) names an epic, which this read
-//! must not take.
+//! The parent **key** is read where the child's kind declares it (#2684,
+//! `ParentPath::key`), through the same [`crate::recorded_parent_key!`]
+//! membership reads and the child's stored declaration: the first declared
+//! parent that carries a key. For Jira that is `fields.parent.key`, else the
+//! classic `epic.key`; an epic found that way is no parent here, because its
+//! declared `issue_type` reads as an epic and the walk takes none, so the
+//! walk is the one it was when it read `fields.parent.key` alone. Both reads
+//! miss toward absence: a parent key or an issue type the walk does not find
+//! contributes no parent, so the failure is an absent row, never a wrong one.
+//! `a_parent_whose_type_cannot_be_read_brings_nothing` pins the second.
 //!
 //! ## The link sets
 //!
@@ -144,7 +142,10 @@ pub const DOWNWARD_ONLY: [&str; 5] = ["vm", "reverse_proxy", "hypervisor", "site
 macro_rules! reach_walk {
     () => {
         concat!(
-            "anchored(t, c, epic) as (
+            "parent_keys as materialized (select * from ",
+            $crate::stored_parent_keys!(),
+            " k),
+    anchored(t, c, epic) as (
         select s.t, c.id, c.kind = 'epic'
           from start s
           join knobas.context c on c.anchor_id = s.t
@@ -159,14 +160,16 @@ macro_rules! reach_walk {
             on o.id = case when l.from_id = a.c then l.to_id else l.from_id end
          where o.kind <> 'ctx' and o.id <> a.t
         union
-        select a.t, i.entity_id, i.entity_id
+        select a.t, ik.entity_id, ik.entity_id
           from anchored a
-          join sync.live_item i
+          join (select i.entity_id, i.source_id, ",
+            $crate::recorded_parent_key!("pk"),
+            " as parent_key
+                  from sync.live_item i
+                  join parent_keys pk on pk.source_id = i.source_id and pk.kind = i.kind) ik
             on a.epic
-           and i.source_id = split_part(a.t, ':', 1)
-           and ",
-            $crate::recorded_parent_key!(),
-            " = substr(a.t, strpos(a.t, ':') + 1)
+           and ik.source_id = split_part(a.t, ':', 1)
+           and ik.parent_key = substr(a.t, strpos(a.t, ':') + 1)
     ),
     l1(t, id, step, d) as (
         select t, id, step, 0 from l0
@@ -230,9 +233,15 @@ macro_rules! reach_walk {
     parent(t, p) as (
         select s.t, pe.id
           from start s
-          join sync.live_item ci on ci.entity_id = s.t
-          join knobas.entity pe
-            on pe.id = ci.source_id || ':' || (ci.payload->'fields'->'parent'->>'key')
+          join lateral (select i.source_id || ':' || ",
+            $crate::declared_parent_key!("cd.decl"),
+            " as id
+                          from sync.live_item i
+                         cross join lateral ",
+            $crate::stored_declaration!("i"),
+            " cd
+                         where i.entity_id = s.t) ck on true
+          join knobas.entity pe on pe.id = ck.id
           join sync.live_item i on i.entity_id = pe.id
          cross join lateral ",
             $crate::stored_declaration!("i"),

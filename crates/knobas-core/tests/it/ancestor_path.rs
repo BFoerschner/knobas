@@ -53,6 +53,7 @@ fn confluence() -> Declarations {
                 kind: "page".to_owned(),
                 at: PayloadPath::of(["ancestors"]),
                 names: vec![PayloadPath::of(["title"])],
+                key: Vec::new(),
             }],
             ..KindPaths::default()
         }],

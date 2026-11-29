@@ -1141,6 +1141,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             kind: "repo".to_owned(),
             at: PayloadPath::of(["repository"]),
             names: vec![PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     vec![
@@ -1161,6 +1162,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: "ticket".to_owned(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["key"])],
+                key: vec![PayloadPath::of(["key"])],
             }],
             project_key: vec![PayloadPath::of(["fields", "project", "key"])],
             project_name: vec![PayloadPath::of(["fields", "project", "name"])],
@@ -1173,6 +1175,16 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             // assignee is.
             reporter: vec![PayloadPath::of(["reporter"])],
             created: vec![PayloadPath::of(["created"])],
+            // The thread (#2682), as the dataset writes each comment: who,
+            // when, and the text.
+            comments: vec![knobas_source::CommentPath {
+                at: PayloadPath::of(["comments"]),
+                author: vec![PayloadPath::of(["who"])],
+                author_name: Vec::new(),
+                created: vec![PayloadPath::of(["when"])],
+                body: vec![PayloadPath::of(["text"])],
+                mentions: Vec::new(),
+            }],
             time_spent: vec![PayloadPath::of(["time_spent_seconds"])],
             worklog: vec![knobas_source::WorklogPath {
                 at: PayloadPath::of(["worklogs"]),
@@ -1260,6 +1272,7 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
                 kind: "page".to_owned(),
                 at: PayloadPath::of(["parent"]),
                 names: vec![PayloadPath::of(["title"])],
+                key: Vec::new(),
             }],
             ..KindPaths::default()
         },

@@ -55,6 +55,7 @@ mod external_docs;
 mod external_kept;
 mod external_mirror_first;
 mod external_passwords;
+mod external_tickets;
 mod external_views;
 mod favourites_ipc;
 mod file_pipelines;

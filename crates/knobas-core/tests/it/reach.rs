@@ -14,6 +14,13 @@ use std::collections::BTreeMap;
 
 const SOURCE: &str = "jira";
 
+/// The Jira adapter's declared ticket parents, each keyed by `key` (#2684):
+/// the direct parent first, then the Epic Link a classic project keeps.
+const JIRA_PARENT: &str = r#"[
+    { "kind": "ticket", "at": ["fields", "parent"], "names": [["key"]], "key": [["key"]] },
+    { "kind": "ticket", "at": ["epic"], "names": [["key"]], "key": [["key"]] }
+]"#;
+
 async fn scratch() -> PgPool {
     let pool = knobas_db::test_util::scratch_database("reach")
         .await
@@ -43,7 +50,7 @@ async fn declare(pool: &PgPool, path: &[&str]) {
          on conflict (adapter_kind) do update set payload_paths = excluded.payload_paths",
     )
     .bind(SOURCE)
-    .bind(serde_json::json!([{ "kind": "ticket", "issue_type": [path] }]))
+    .bind(serde_json::json!([{ "kind": "ticket", "issue_type": [path], "parent": serde_json::from_str::<serde_json::Value>(JIRA_PARENT).unwrap() }]))
     .execute(pool)
     .await
     .unwrap();
@@ -494,6 +501,34 @@ async fn an_epic_parent_brings_nothing() {
     assert!(reached(&pool, &story).await.is_empty());
 }
 
+/// A classic project's story names its epic only through the Epic Link
+/// (`epic.key`, #641). Since #2684 the walk reads the first declared parent
+/// that carries a key, which for that story is the epic, and the epic is
+/// still no parent here: the story reaches none of its links, as when the
+/// walk read `fields.parent.key` alone.
+#[tokio::test]
+async fn a_classic_epic_link_brings_nothing_through_the_parent_switch() {
+    let pool = scratch().await;
+    let epic = mirrored(
+        &pool,
+        "ticket",
+        "PAY-200",
+        serde_json::json!({ "key": "PAY-200", "fields": { "issuetype": { "name": "Epic" } } }),
+    )
+    .await;
+    let story = mirrored(
+        &pool,
+        "ticket",
+        "PAY-231",
+        serde_json::json!({ "key": "PAY-231", "fields": {}, "epic": { "key": "PAY-200" } }),
+    )
+    .await;
+    let page = entity(&pool, "confluence", "page", "Payouts-overview").await;
+    draw(&pool, &epic, &page, "documents").await;
+
+    assert!(reached(&pool, &story).await.is_empty());
+}
+
 /// The parent's issue type is read where its kind **declares** it (#2364),
 /// not at Jira's `fields.issuetype.name`: under a declaration that keeps it
 /// at `type`, the parent whose `type` is a story brings its links and the one
@@ -604,4 +639,50 @@ async fn an_archived_contexts_adds_are_still_reached() {
         reached(&pool, &pay).await.contains_key(&vm),
         "an archived job still shows what it held"
     );
+}
+
+/// The parent is found where the sub-task's kind declares the parent's key
+/// (#2684): under a declaration whose records share no key name with
+/// Jira's, the sub-task naming its parent at `moored_under.ref` reaches the
+/// parent's links, and one naming it Jira's way reaches nothing.
+#[tokio::test]
+async fn a_parent_is_found_where_the_kind_declares_its_key() {
+    let pool = scratch().await;
+    sqlx::query("update sync.parent_declaration set payload_paths = $1 where adapter_kind = $2")
+        .bind(
+            serde_json::json!([{ "kind": "ticket", "issue_type": [["sort"]], "parent": [
+            { "kind": "ticket", "at": ["moored_under"], "names": [["ref"]], "key": [["ref"]] }
+        ] }]),
+        )
+        .bind(SOURCE)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let parent = mirrored(
+        &pool,
+        "ticket",
+        "BERTH-3",
+        serde_json::json!({ "sort": "Task" }),
+    )
+    .await;
+    let sub = mirrored(
+        &pool,
+        "ticket",
+        "BERTH-1",
+        serde_json::json!({ "moored_under": { "ref": "BERTH-3" } }),
+    )
+    .await;
+    let jira_shaped = mirrored(
+        &pool,
+        "ticket",
+        "BERTH-2",
+        serde_json::json!({ "fields": { "parent": { "key": "BERTH-3" } } }),
+    )
+    .await;
+    let repo = entity(&pool, "gitea", "repo", "harbour/quay-ops").await;
+    draw(&pool, &parent, &repo, "works-in").await;
+
+    let got = reached(&pool, &sub).await;
+    assert_eq!(got[&repo].origin, Origin::Parent { ticket: parent });
+    assert!(reached(&pool, &jira_shaped).await.is_empty());
 }

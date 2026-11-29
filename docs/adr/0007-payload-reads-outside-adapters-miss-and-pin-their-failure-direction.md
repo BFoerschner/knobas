@@ -28,3 +28,7 @@ The destination is descriptor-declared paths: the adapter tells knobas where its
 - A new read arrives with all three requirements or it does not land. "Which way does this fail" is a review question with a required answer.
 - The sites this governs reference this ADR; `write_queue::project`'s comment states the write-direction rule.
 - `CONTEXT.md` carries the vocabulary: payload, payload read, miss.
+
+## Amended 2026-11-29: the thread and the parent's key are declared paths
+
+Two reads this ADR governed expired into declared fields (spec #2638, milestone 4). The job's conversation read a ticket's comments at Jira's `fields.comment.comments` and the mock adapter's `comments`, each entry's author, time and text at keys of their own (#2682). Context membership and the reach walk read a ticket's parent key at Jira's `fields.parent.key` and `epic.key` (#2684). Each kind now declares both: `KindPaths::comments` with its entries' author, name, time, text and mentioned accounts, and `ParentPath::key` inside the parent it already declares. The built-in adapters declare theirs, the fixed reads are gone, and an external ticket system gets a conversation and epic contexts in its own shape. Both reads still miss rather than guess, and the first sync's data check and battery clause 6 hold the new paths, so a renamed key fails a check instead of switching a feature off.

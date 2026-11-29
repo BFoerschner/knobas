@@ -469,8 +469,8 @@ impl SourceDescriptor {
 pub use knobas_spi_types::delivery::Delivery;
 pub use knobas_spi_types::entity::EntityRef;
 pub use knobas_spi_types::payload::{
-    AttachmentPath, Frame, KindPaths, ListPath, Markup, ParentPath, PayloadPath, ProjectPath,
-    StateChip, StatePath, StateValue, Trigger, TriggerPath, TriggerValue, WorklogPath,
+    AttachmentPath, CommentPath, Frame, KindPaths, ListPath, Markup, ParentPath, PayloadPath,
+    ProjectPath, StateChip, StatePath, StateValue, Trigger, TriggerPath, TriggerValue, WorklogPath,
 };
 pub use knobas_spi_types::tone::Tone;
 
@@ -2411,7 +2411,8 @@ pub trait Source: Send + Sync {
     /// and its answer never decides whether `op` is refused. The default
     /// answers what [`SourceDescriptor::undeclared_reasons`] says for `op`
     /// (#2663), and `None`, the generic wording, where it says nothing.
-    /// A WASM guest's answer crosses from 1.8.0 (`refusals.undeclared-reason`).
+    /// A WASM guest's source answers from its descriptor too, read by the
+    /// host without a call (1.8.0, ADR-0065 *How a pure answer crosses*).
     fn undeclared_reason(&self, op: &WriteOp) -> Option<String> {
         self.descriptor()
             .undeclared_reasons

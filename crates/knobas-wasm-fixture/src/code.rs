@@ -236,6 +236,7 @@ pub fn payload_paths() -> [KindPaths; 4] {
             kind: "repo".into(),
             at: PayloadPath::of(["repository"]),
             names: vec![PayloadPath::of(["full_name"]), PayloadPath::of(["name"])],
+            key: Vec::new(),
         }]
     };
     let at = |key: &str| vec![PayloadPath::of([key])];
