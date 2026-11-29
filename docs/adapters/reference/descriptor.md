@@ -10,8 +10,8 @@ Source: `SourceDescriptor` and its neighbours in `crates/knobas-source/src/lib.r
 
 | When | What is read | What refuses it |
 |---|---|---|
-| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. |
-| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`. |
+| Load | The component is asked twice with no network: as instance `wasm-probe`, then as an instance whose id and kind are the `adapter_kind` the first answer named. The second answer is the adapter's template. | A call that traps or passes a limit, or JSON that does not decode as a `SourceDescriptor`. From a component built against 1.7.0 or later, a `web_sign_in` or `web_links` that breaks its rules. A template that declares `edit_ticket` from a component that does not export `tickets`. |
+| Install and update | The template, against the release manifest. | `adapter_kind` or `adapter_version` unlike the manifest's; a manifest host template `{key}` whose key is neither `base_url` nor a `config_schema` property; a role claim that fails `role::check`; a `wiki` claim from a component that does not export `docs`; a `passwords` claim or a `passwords` field. |
 | Each time a source is built | The descriptor for the configured instance. | An `id` that is not the instance's id or an `adapter_kind` that is not the instance's kind; `OAuth` as the source's auth method; `UserPassword` with no `username` in the config. |
 | Each write | The descriptor the source was built with. | An op whose identifier is not in `write_ops`, or a source action whose id is not in `source_actions`. |
 | A source's first sync | The declared paths of each claimed role, against the records the sync emitted. | Nothing stops the sync; the shell does not draw that role's surface for the source, and its health line names the path that missed. |
@@ -136,6 +136,10 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `clone_from` | array of `CloneFrom` | no | `[]` |
 | `url_forms` | array of `UrlForm` | no | `[]` |
 | `code_pages` | `CodePages` object | no | absent |
+| `by_hand_by_default` | boolean | no | `false` |
+| `passwords` | `passwords::Offers` object | no | absent; install refuses it |
+| `web_sign_in` | `WebSignInPages` object | no | absent; read since 1.7.0 |
+| `web_links` | `WebLinks` object | no | absent; read since 1.7.0 |
 
 ### `id`
 
@@ -220,6 +224,7 @@ A `WriteOp` crosses as JSON with the variant name as its one key, for example `{
 | `SubmitReview` | `submit_review` | `entity`, `verdict`: `approve`, `request_changes` or `comment`, `body`, `comments?`: review comments | `entity` | no |
 | `DeleteBranch` | `delete_branch` | `entity`: the branch | `entity` | no |
 | `EditPullRequest` | `edit_pull_request` | `entity`, `title?`, `body?`, `state?`: `open` or `closed`; only the fields set are written | `entity` | no |
+| `EditTicket` | `edit_ticket` | `entity`: the ticket, `title?`, `assignee?`: `"nobody"` or `{"account": "<account>"}`, `priority?`: a name `ticket-fields` offered, `labels?`: `{"add": [names], "remove": [names]}`, `fields?`: the adapter's own field ids to values, `null` clearing one; only the fields set are written, and an edit with nothing set is refused before a request leaves | `entity` | no |
 | `UpdatePullRequestBranch` | `update_pull_request_branch` | `entity`, `style`: `merge` or `rebase` | `entity` | no |
 | `CommitFile` | `commit_file` | `repo`: the repository, `branch`, `new_branch?`, `path`, `content`: the whole new text, `message`, `base_sha` | `repo` | yes |
 | `SourceAction` | `source_action` | `entity`, `id`: the adapter's own action id, `fields?`: string to string | `entity` | no |
@@ -406,12 +411,16 @@ The roles the adapter claims: which of the shell's surfaces it fills. A `RoleCla
 | Role | Kinds and the paths each must declare | Required reads | Optional reads | Writes it may offer |
 |---|---|---|---|---|
 | `code-host` | `repo`: none. `branch`: `parent` of kind `repo`, `commit`, `default_branch`. `pr`: `parent` of kind `repo`, `state`, `head`, `base`, `commit`, `reviewers`, `merged`. `commit`: `parent` of kind `repo`, `commit`. | `pull_request_diff`, `commit_diff`, `repository_tree`, `file_contents`, `line_threads`, `clone_urls` | none | `create_branch`, `create_pull_request`, `comment`, `approve`, `submit_review`, `merge_pull_request`, `edit_pull_request`, `update_pull_request_branch`, `delete_branch`, `commit_file`, `reply_to_thread`, `resolve_thread`, `request_reviewers` |
-| `ticket-system` | `ticket`: `status_name`, `priority`, `assignee`, `issue_type`, `labels`, `parent`, `project_key`; `description` optional. Optional kind: the first emitted kind with `frame` `saved_view`, which must declare `source_query` and may declare `board_type`, `sub_query`, `sprint`. | `reachable_transitions` | `translate_query` | `transition`, `comment`, `create_ticket`, `log_work` |
+| `ticket-system` | `ticket`: `status_name`, `priority`, `assignee`, `issue_type`, `labels`, `parent`, `project_key`; `description` optional. Optional kind: the first emitted kind with `frame` `saved_view`, which must declare `source_query` and may declare `board_type`, `sub_query`, `sprint`. | `reachable_transitions` | `translate_query`, `ticket_fields` | `transition`, `comment`, `create_ticket`, `log_work`, `edit_ticket` |
 | `ci` | The first emitted kind with `frame` `pipeline`: `name`, `pipeline`. The first emitted kind with `frame` `run`: `pipeline`, `state`, `number`, `branch`, `started`, `finished`. | `run_log` | `pipeline_settings`, `older_runs`, `run_tests`, `test_history`, `run_artifacts`, `artifact_preview`, `artifact_bytes`, `download`, `run_chain` | `run_build`, `rerun_build`, `trigger_build`, `set_parameter` |
 | `wiki` | `page`: `project_key`, `parent`. | `doc_content` | none | `create_page`, `update_page`, `comment` |
 | `monitoring` | `monitor`: `status_name`, `response_time`. | none | none | `create_monitor`, `pause_monitor`, `resume_monitor` |
 
-A path counts as declared when its list has at least one candidate; for `parent` of kind `repo`, at least one `ParentPath` whose `kind` is `repo`. A read is named by an identifier. Where the SPI has a method, the identifier is its name: `run_log`, `reachable_transitions`. The code-host reads are answered by the blocks of `view`, `doc_content` by the `docs` export, and `clone_urls` by `clone_from`.
+A path counts as declared when its list has at least one candidate; for `parent` of kind `repo`, at least one `ParentPath` whose `kind` is `repo`. A read is named by an identifier. Where the SPI has a method, the identifier is its name: `run_log`, `reachable_transitions`. The code-host reads are answered by the blocks of `view`, `doc_content` by the `docs` export, `ticket_fields` by the `tickets` export, and `clone_urls` by `clone_from`.
+
+A `ticket-system` claim reads `ticket_fields` exactly when `write_ops` declares `edit_ticket`, and the component then exports `tickets` ([interface.md](interface.md#interface-tickets-exported-optional-since-160)).
+
+`passwords` is a built-in role too ([ADR-0056](../../adr/0056-passwords-are-a-role-and-a-secret-never-rests.md)), but no external adapter can fill it: install refuses a descriptor that claims it, or that carries the `passwords` field, with `This knobas hosts no external password adapters.` A claim and a field that disagree fail the role checks first.
 
 An external adapter has no way to answer `artifact_bytes`: the interface carries no function for it, as [interface.md](interface.md#what-the-interface-does-not-carry) says. The claim passes the check and the read answers nothing.
 
@@ -425,7 +434,7 @@ A source whose items fit no built-in role claims a custom role named `<adapter_k
 
 | Message | Cause |
 |---|---|
-| `role "<role>" is neither a built-in role (code-host, ticket-system, ci, wiki, monitoring) nor a custom role named "<adapter_kind>:<name>"` | An unknown role, or a custom role in another adapter's namespace or with a bad name. |
+| `role "<role>" is neither a built-in role (code-host, ticket-system, ci, wiki, monitoring, passwords) nor a custom role named "<adapter_kind>:<name>"` | An unknown role, or a custom role in another adapter's namespace or with a bad name. |
 | `role "<role>" is claimed twice` | The same role twice in `roles`. |
 | `role "<role>" needs kind "<kind>", which descriptor.entity_kinds does not declare` | A required kind is missing. For a frame-named kind the message names the frame. |
 | `role "<role>" needs kind "<kind>" to declare the path <path>` | A required path has no candidate. |
@@ -434,10 +443,12 @@ A source whose items fit no built-in role claims a custom role named `<adapter_k
 | `role "<role>" reads "clone_urls", and descriptor.clone_from names no address to clone from` | `clone_urls` claimed with an empty `clone_from`. |
 | `descriptor.clone_from names config key "<key>", which config_schema does not declare as a string` | A `{"config": key}` entry whose property is not `"type": "string"`. |
 | `descriptor.clone_from names an address to clone from, and no "code-host" claim reads "clone_urls"` | `clone_from` without the claim. |
+| `descriptor.write_ops declares "edit_ticket", and no "ticket-system" claim reads "ticket_fields": ...` | The write without the read. |
+| `the "ticket-system" claim reads "ticket_fields", and descriptor.write_ops does not declare "edit_ticket": ...` | The read without the write. |
 
-The first refusal found wins, in claim order. At install each is prefixed `the adapter's role claims are refused: `. A `wiki` claim from a component without `docs` is refused separately: `the adapter claims the wiki role, and its component exports no docs projection (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages`.
+The first refusal found wins, in claim order. At install each is prefixed `the adapter's role claims are refused: `. A `wiki` claim from a component without `docs` is refused separately: `the adapter claims the wiki role, and its component exports no docs projection (knobas:adapter/docs, 1.5.0), so knobas could draw none of its pages`. A `passwords` claim is refused after the role checks, as [the built-in roles](#the-built-in-roles) say.
 
-Source: `MINIMUMS`, `check`, `check_kind`, `is_custom` and `ClaimError` in `crates/knobas-source/src/role.rs`; `crates/knobas-source/src/role/data.rs`; `Refusal` in `crates/knobas-wasm-host/src/manifest.rs`; ADR-0029.
+Source: `MINIMUMS`, `check`, `check_kind`, `is_custom` and `ClaimError` in `crates/knobas-source/src/role.rs`; `crates/knobas-source/src/role/data.rs`; `Refusal` and `check_no_passwords` in `crates/knobas-wasm-host/src/manifest.rs`; ADR-0029.
 
 ### `source_actions`
 
@@ -483,6 +494,62 @@ For a code host: where it serves the page of a repository, a file, a commit, a r
 The battery, clause 14, holds each template to `code_pages::check`: it starts with `/`, closes every `{`, and carries only its page's placeholders.
 
 Source: `crates/knobas-source/src/code_pages.rs`.
+
+### `by_hand_by_default`
+
+`true` makes a new source of this adapter sync only by hand until its settings say otherwise: the Add-source form starts it so. A password manager sets it, because each read may be a line in its audit log. Absent is `false`, a source that starts on a schedule.
+
+### `passwords`
+
+What a password source offers beyond the `passwords` role's minimum. It is present exactly when the descriptor claims that role, and install refuses both from an external adapter, as [the built-in roles](#the-built-in-roles) say. Leave it out.
+
+### `web_sign_in`
+
+Read since 1.7.0. Where the source's own website shows its sign-in form. A source's site opens inside knobas, and a username and password the reader saved for it in Settings is typed into the site's form: on a press of *Fill sign-in*, and by itself once a page declared here has loaded on the source's own origin. The component never sees the saved sign-in; knobas types it in its own web view.
+
+| Field | JSON | Default | Meaning |
+|---|---|---|---|
+| `paths` | array of string | `[]` | The sign-in page's path after the base URL: Gitea's is `"/user/login"`, Jira Data Center's `"/login.jsp"`. |
+| `any_page` | boolean | `false` | The form can stand on any page of the site, as a single-page application's sign-in dialog does. knobas then looks for a sign-in form on each page of the source's origin that loads. |
+| `uses_credential` | boolean | `false` | The site signs in with the source's own username and password, so knobas fills the form with them unless the reader saved another sign-in for the site or turned the fill off. It takes effect only for a source whose auth method is `UserPassword` and whose config has a non-blank `username`. |
+
+```json
+{"paths": ["/login"], "any_page": false}
+```
+
+`web_sign_in::check` holds it to these rules at load and in the battery, clause 16, and names the first one broken:
+
+- it declares at least one path, or `any_page`: ``declares no sign-in path and not `any_page` ``;
+- `uses_credential` needs declared paths and not `any_page`, so a form in other people's text never collects the credential;
+- each path starts with `/`, holds no `?`, `#`, backslash, space or control character, has no `.` or `..` segment, and is declared once.
+
+A component built against 1.6.0 or earlier has the key dropped, and its site offers *Fill sign-in* alone. Absent, the site offers the same.
+
+Source: `crates/knobas-source/src/web_sign_in.rs`; `own_user` and `fill_from` in `crates/knobas-app/src/site.rs`; `WasmAdapter::declares_web_sign_in` in `crates/knobas-wasm-host/src/lib.rs`; [ADR-0050](../../adr/0050-a-sources-site-is-a-web-view-of-its-own-with-no-way-into-knobas.md).
+
+### `web_links`
+
+Read since 1.7.0. Where the source's own website shows one item of a kind, and its front page. knobas builds the address from the instance's typed base URL and a template declared here, never from a mirrored value, so a template cannot name another host.
+
+| Field | JSON | Default | Meaning |
+|---|---|---|---|
+| `home` | string | absent | The front page after the base URL, when the base URL alone is not it. |
+| `pages` | object, kind id to template | `{}` | The page of an item of that kind after the base URL, holding `{key}` once: the entity's key, percent-encoded so it cannot leave its place in the path or the query. |
+
+```json
+{"home": "/vault", "pages": {"entry": "/#/vault?itemId={key}"}}
+```
+
+`web_links::check` holds it to these rules at load and in the battery, clause 18, and names the first one broken:
+
+- it declares a page or a home: `declares no page and no home`;
+- each `pages` key is a kind `entity_kinds` declares;
+- each template starts with a single `/`, holds no backslash, space or control character, and has no `.` or `..` segment before its query or fragment. A query and a fragment are allowed;
+- each page template holds `{key}` exactly once and no other brace, and `home` holds no brace.
+
+Today the only surface that reads it is the Passwords page's *Open web interface*, which no external adapter can fill. A component built against 1.6.0 or earlier has the key dropped, and its site opens at its base URL.
+
+Source: `crates/knobas-source/src/web_links.rs`; `crates/knobas-app/src/passwords/web.rs`; `WasmAdapter::declares_web_links` in `crates/knobas-wasm-host/src/lib.rs`.
 
 ## `SourceError`
 

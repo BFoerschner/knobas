@@ -84,6 +84,10 @@ The battery is safe against a live instance: it never performs a write you decla
 | 12 | URL forms read as the paste resolver needs |
 | 13 | `Capability::Refresh` agrees with what `refresh` answers, kind by kind, and a refresh hands back what the sync did |
 | 14 | code page templates are well formed |
+| 15 | `ticket_fields` answers exactly when `edit_ticket` is declared, each answer in the vocabulary's rules; an empty edit and an edit of an unoffered field are refused before anything is sent; every searched field's list answers |
+| 16 | the web sign-in pages are well formed |
+| 17 | the passwords role's rules, and a source with no passwords claim answers `read_secret` and `passwords_write` as one that has none |
+| 18 | the web links are well formed, one template per declared kind |
 
 ## Writes
 

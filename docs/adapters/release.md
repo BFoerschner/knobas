@@ -33,7 +33,7 @@ Every field is required but `hosts` and `limits`, and a field the manifest does 
 
 A knobas release hosts one major version of `knobas:adapter`, up to its own minor. It hosts a component of the same major and the same minor or an older one; a minor only adds, and a component built against an older minor still links, with the newer reads answering their defaults. Install refuses a component built against a newer minor than the reader's knobas hosts.
 
-The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_3` and `v1_0` features build against the frozen 1.3.0 and 1.0.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0).
+The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_0`, `v1_3`, `v1_5` and `v1_6` features build against the frozen 1.0.0, 1.3.0, 1.5.0 and 1.6.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0, no ticket edits before 1.6.0, no web sign-in pages before 1.7.0).
 
 | Version | Added |
 |---|---|
@@ -43,6 +43,8 @@ The SDK's version is the interface version it binds, and you choose it by the kn
 | 1.3.0 | `sink.walked`, run progress |
 | 1.4.0 | `refresh` |
 | 1.5.0 | `docs`, the projection and the docs writes |
+| 1.6.0 | `tickets`, a ticket's fields and a field's choices, for the `edit_ticket` write |
+| 1.7.0 | the descriptor's `web_sign_in` and `web_links`, read by the host |
 
 ## Where a release lives
 

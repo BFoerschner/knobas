@@ -22,14 +22,14 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 
 Two reference pages hold the exact shapes:
 
-- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.5.0, every function and every JSON type.
+- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.7.0, every function and every JSON type, and what an external adapter cannot do yet.
 - [reference/descriptor.md](reference/descriptor.md): everything an adapter declares about itself, field by field, with the role minimums.
 
 ## What knobas gives you, and what it does not
 
 | You get | From |
 |---|---|
-| The WIT world `knobas:adapter@1.5.0` | `crates/knobas-wasm-host/wit/adapter.wit` |
+| The WIT world `knobas:adapter@1.7.0` | `crates/knobas-wasm-host/wit/adapter.wit` |
 | A Rust SDK: bindings, the SPI types, one trait to implement, the export macro | `crates/knobas-adapter-sdk` |
 | The shared HTML reader, for docs sources | `knobas_adapter_sdk::html` |
 | The checks: install's static checks, the contract battery, the role data check, the docs contract | `knobas-wasm-host`, `knobas-source` |
