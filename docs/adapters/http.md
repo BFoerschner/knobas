@@ -38,7 +38,15 @@ An `Authorization` header the component set on such a request is replaced. A `Us
 
 ## Pacing and time
 
-Requests to the source's address wait on the instance's own rate limit, shared with every built-in client for the same origin: five a second, a burst of ten. A naive adapter that pages as fast as it can sends no more than a built-in one would. Requests to other declared hosts are not paced. A `Retry-After` is yours to read and honour.
+Requests to the source's address wait on the instance's own rate limit, shared with every built-in client and every other source for the same origin; where they ask for different rates, the stricter governs. A naive adapter that pages as fast as it can sends no more than a built-in one would. Requests to other declared hosts are not paced. A `Retry-After` is yours to read and honour.
+
+The rate comes from the same place as a built-in's, two config keys, `rate_per_sec` and `rate_burst`:
+
+1. **The reader's setting** for the source, which its page in Settings offers as *Requests per second* and *Request burst*, as it does for a Jira source.
+2. **Your descriptor's default**: the `default` of `rate_per_sec` and `rate_burst` in your `config_schema`. Declare them for a server that takes more, or less, than the default; the XWiki adapter's four requests a page go faster at a higher one.
+3. **Five a second with a burst of ten** where your schema declares neither.
+
+A key your schema does not declare is the host's: it adds it to the schema the source's page draws, and leaves it out of the `instance.config` your component is handed, so a strict config reader never meets it. A key you declare reaches you as any config key does.
 
 The call's deadline (ten minutes by default) counts the time your component itself runs: its own code, its start, and a timer it waits on. It does not count a request in flight, a wait on the rate limit, or a wait on the sink, so a large sync is not stopped for the time it spends on the network or on the mirror. A component that loops is still stopped, and the source's health line says *stopped at its deadline of N s*.
 

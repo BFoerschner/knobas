@@ -90,6 +90,10 @@
 //!   it hands each item, as an adapter that reads a record per item does:
 //!   a sync whose time goes on requests and pacing, for the host's
 //!   deadline (#2656).
+//! * **The rate** (#2655): the 1.8.0 build's descriptor declares
+//!   `rate_per_sec` and `rate_burst` with defaults of eight and four, so
+//!   the host paces its sources at those unless the config sets them; an
+//!   older build declares neither and refuses either as an unknown key.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -254,8 +258,23 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("config must be an object, got {value}"))?;
+    // The rate's two keys are this build's own only where its descriptor
+    // declares them (#2655): an older build refuses them as any unknown key,
+    // which is how a test sees the host leave them out.
+    let rate_keys: &[&str] = if cfg!(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )) {
+        &[]
+    } else {
+        &["rate_per_sec", "rate_burst"]
+    };
     if let Some(key) = object.keys().find(|k| {
-        ![
+        !rate_keys.contains(&k.as_str())
+            && ![
             "fault",
             "fetch",
             "first_byte_ms",
@@ -632,6 +651,7 @@ impl Adapter for Fixture {
                     "post_mib": { "type": "integer" },
                     "fetch_times": { "type": "integer" },
                     "fetch_at_once": { "type": "boolean" },
+                    "sync_fetch": { "type": "string" },
                     "download_mib": { "type": "integer" },
                     "log_flood": { "type": "integer" },
                     "descriptor_dwell_ms": { "type": "integer" },
@@ -669,6 +689,24 @@ impl Adapter for Fixture {
             passwords: None,
         };
         family::describe(&mut descriptor);
+        // Its default rate (#2655): the host paces its sources at it unless
+        // the reader sets one under the same keys.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        {
+            let properties = &mut descriptor.config_schema["properties"];
+            properties["rate_per_sec"] = serde_json::json!({
+                "type": "integer", "minimum": 1, "default": 8, "title": "Requests per second"
+            });
+            properties["rate_burst"] = serde_json::json!({
+                "type": "integer", "minimum": 1, "default": 4, "title": "Request burst"
+            });
+        }
         descriptor
     }
 

@@ -263,6 +263,8 @@ Source: `KindInfo` in `crates/knobas-source/src/lib.rs`; `check_refresh` in `cra
 
 A JSON Schema for the source's non-secret configuration. The Add-source form is generated from it, and what the person enters is stored as `source_config.config` and handed to the component as `instance.config`. It never holds a secret: the secret lives in the OS keychain, keyed by the chosen auth method.
 
+Two keys are read by the host: `rate_per_sec` and `rate_burst`, the rate the source's requests to its instance are paced at. Their `default` is the source's default rate; the reader's value overrides it. A key the schema does not declare is added by the host, at five a second and a burst of ten, and left out of `instance.config` ([http.md](../http.md#pacing-and-time)).
+
 The form reads a subset of JSON Schema. The schema must be `"type": "object"` with `properties`, or the form has no fields. Each property, in declaration order, is drawn by its `type`:
 
 | Property | Drawn as |

@@ -711,12 +711,55 @@ fn built_in(server: &Server, per_second: u32, burst: u32) -> Arc<knobas_http::Ht
     )
 }
 
-/// **A naive adapter is paced at its instance's quota** (SPI-5, #1631).
+/// A source of `adapter` at `server`, running its fetch of `path` `times`
+/// times in a row, with `extra` laid over its config: the reader's setting
+/// for the source's rate, say.
+fn paced(
+    adapter: knobas_wasm_host::WasmAdapter,
+    server: &Server,
+    path: &str,
+    times: u32,
+    extra: serde_json::Value,
+) -> Box<dyn Source> {
+    let mut config = serde_json::json!({
+        "fetch": format!("{}{path}", server.url),
+        "fetch_times": times,
+    });
+    for (key, value) in extra.as_object().expect("an object") {
+        config[key] = value.clone();
+    }
+    match adapter.with_hosts(hosts(&["{base_url}"])).build(instance(
+        &server.url,
+        AuthMethod::Pat,
+        config,
+    )) {
+        Ok(source) => source,
+        Err(e) => panic!("the fixture must build: {e:?}"),
+    }
+}
+
+/// The fixture built against 1.7.0, which declares no rate of its own.
+fn fixture_v1_7() -> knobas_wasm_host::WasmAdapter {
+    knobas_wasm_host::WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7())
+        .expect("the 1.7.0 fixture loads")
+}
+
+/// When each request for `path` reached `server`, from `started`.
+fn since(server: &Server, path: &str, started: std::time::Instant) -> Vec<Duration> {
+    server
+        .arrivals(path)
+        .iter()
+        .map(|at| *at - started)
+        .collect()
+}
+
+/// **A naive adapter that declares no rate is paced at the http crate's
+/// defaults** (SPI-5, #1631, #2655).
 ///
-/// Thirty requests as fast as the component can send them: at the http
-/// crate's defaults (a burst of ten, five a second) ten reach the instance
-/// at once and the other twenty one every 200 ms. Unpaced, all thirty
-/// arrive within milliseconds.
+/// Thirty requests as fast as the component can send them, from the 1.7.0
+/// fixture, whose descriptor declares no rate: at five a second with a
+/// burst of ten, ten reach the instance at once and the other twenty one
+/// every 200 ms. Unpaced, all thirty arrive within milliseconds.
 ///
 /// Measured from before the call, never from the first arrival (#1925): no
 /// request can be let through before the call starts, so the eleventh
@@ -725,26 +768,183 @@ fn built_in(server: &Server, per_second: u32, burst: u32) -> Arc<knobas_http::Ht
 /// arrival instead, a burst that reached the server late left the eleventh
 /// inside a window shorter than a refill, and a correct limiter went red.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_adapter_firing_thirty_requests_reaches_its_instance_at_the_burst() {
+async fn an_adapter_that_declares_no_rate_reaches_its_instance_at_five_a_second() {
     let server = Server::start(None).await;
-    let source = hammering(&server, "/page", 30, Limits::default());
+    let source = paced(fixture_v1_7(), &server, "/page", 30, serde_json::json!({}));
 
     let started = std::time::Instant::now();
     let (ok, text) = answer(&*source).await;
     assert!(ok, "{text}");
 
-    let arrivals = server.arrivals("/page");
+    let arrivals = since(&server, "/page", started);
     assert_eq!(arrivals.len(), 30, "every request went, in time");
-    let eleventh = arrivals[10] - started;
     assert!(
-        eleventh >= REFILL,
-        "the eleventh request reached the instance {eleventh:?} in: more than the burst of \
-         10 went at once"
+        arrivals[10] >= REFILL,
+        "the eleventh request reached the instance {:?} in: more than the burst of 10 went \
+         at once",
+        arrivals[10]
     );
-    let thirtieth = arrivals[29] - started;
     assert!(
-        thirtieth >= REFILL * 20,
-        "twenty past the burst at five a second take four seconds, not {thirtieth:?}"
+        arrivals[29] >= REFILL * 20,
+        "twenty past the burst at five a second take four seconds, not {:?}",
+        arrivals[29]
+    );
+}
+
+/// The fixture's own default rate: what its descriptor declares as the
+/// `default` of `rate_per_sec` and `rate_burst` (#2655).
+const FIXTURE_RATE: (u32, u32) = (8, 4);
+
+/// **With no setting, a source is paced at its descriptor's default**
+/// (#2655): the current fixture declares eight a second with a burst of
+/// four, so of twelve requests four arrive at once and the fifth one
+/// refill (125 ms) after the call began, the twelfth eight refills after.
+/// At the http crate's defaults all twelve would have gone at once but two.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_with_no_setting_is_paced_at_its_descriptor_s_default() {
+    let (per_second, burst) = FIXTURE_RATE;
+    let refill = Duration::from_secs(1) / per_second;
+    let server = Server::start(None).await;
+    let source = paced(
+        knobas_wasm_host::load_fixture(),
+        &server,
+        "/page",
+        12,
+        serde_json::json!({}),
+    );
+
+    let started = std::time::Instant::now();
+    let (ok, text) = answer(&*source).await;
+    assert!(ok, "{text}");
+
+    let arrivals = since(&server, "/page", started);
+    assert_eq!(arrivals.len(), 12);
+    let burst = burst as usize;
+    assert!(
+        arrivals[burst] >= refill,
+        "more than the burst of {burst} went at once: {arrivals:?}"
+    );
+    assert!(
+        arrivals[11] >= refill * (12 - burst as u32),
+        "the rest went faster than {per_second} a second: {arrivals:?}"
+    );
+}
+
+/// **A source set to a higher rate sends at that rate** (#2655): the
+/// reader's setting overrides the descriptor's default, as a built-in's
+/// does. Set to twenty a second with a burst of five, the 1.7.0 fixture's
+/// first five requests go inside one refill interval (50 ms) of the call
+/// starting and the sixth no sooner, and the rest arrive at about one a
+/// refill: on average under 150 ms apart, where the default of five a
+/// second puts them 200 ms apart. The component never sees the two keys:
+/// it declares neither, and refuses a config key it does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_set_to_a_higher_rate_sends_at_that_rate() {
+    let refill = Duration::from_millis(50);
+    let server = Server::start(None).await;
+    let source = paced(
+        fixture_v1_7(),
+        &server,
+        "/page",
+        16,
+        serde_json::json!({ "rate_per_sec": 20, "rate_burst": 5 }),
+    );
+
+    let started = std::time::Instant::now();
+    let (ok, text) = answer(&*source).await;
+    assert!(ok, "the component was handed only its own keys: {text}");
+
+    let arrivals = since(&server, "/page", started);
+    assert_eq!(arrivals.len(), 16);
+    let in_one_refill = arrivals.iter().filter(|at| **at < refill).count();
+    assert!(in_one_refill <= 5, "the burst is five: {arrivals:?}");
+    assert!(
+        arrivals[5] >= refill,
+        "the sixth waited a refill: {arrivals:?}"
+    );
+    assert!(
+        arrivals[15] >= refill * 11,
+        "eleven past the burst take eleven refills: {arrivals:?}"
+    );
+    let rest = (arrivals[15] - arrivals[5]) / 10;
+    assert!(
+        rest < Duration::from_millis(150),
+        "the rest went at {rest:?} apart, not at twenty a second: {arrivals:?}"
+    );
+}
+
+/// **Two sources on one origin share the limiter, and the stricter quota
+/// governs** (#1630, #2655): one set to one a second with a burst of one,
+/// alive beside another with no setting, holds the other's requests one a
+/// second apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_sources_on_one_origin_share_the_stricter_quota() {
+    let server = Server::start(None).await;
+    let _strict = paced(
+        knobas_wasm_host::load_fixture(),
+        &server,
+        "/strict",
+        1,
+        serde_json::json!({ "rate_per_sec": 1, "rate_burst": 1 }),
+    );
+    let loose = paced(
+        knobas_wasm_host::load_fixture(),
+        &server,
+        "/loose",
+        3,
+        serde_json::json!({}),
+    );
+
+    let (ok, text) = answer(&*loose).await;
+    assert!(ok, "{text}");
+
+    let arrivals = server.arrivals("/loose");
+    assert_eq!(arrivals.len(), 3);
+    let gaps: Vec<Duration> = arrivals.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(
+        gaps.iter().all(|gap| *gap >= Duration::from_millis(900)),
+        "the stricter source's one a second governs: {gaps:?}"
+    );
+}
+
+/// **Settings offers the rate for an external source as it does for a
+/// built-in** (#2655): the descriptor's `config_schema` carries
+/// `rate_per_sec` and `rate_burst`, the fields Jira's and Confluence's
+/// carry, so the source's page draws them from it. A component that
+/// declares neither has them at the http crate's defaults; one that
+/// declares them keeps its own.
+#[test]
+fn the_descriptor_offers_the_rate_as_a_built_in_s_does() {
+    let offered = |adapter: knobas_wasm_host::WasmAdapter| {
+        let schema = adapter.template().config_schema;
+        let field = |key: &str| {
+            let property = &schema["properties"][key];
+            (
+                property["type"].as_str().map(str::to_owned),
+                property["default"].as_u64(),
+                property["title"].as_str().map(str::to_owned),
+            )
+        };
+        (field("rate_per_sec"), field("rate_burst"))
+    };
+    let field = |default: u64, title: &str| {
+        (
+            Some("integer".to_owned()),
+            Some(default),
+            Some(title.to_owned()),
+        )
+    };
+    assert_eq!(
+        offered(fixture_v1_7()),
+        (field(5, "Requests per second"), field(10, "Request burst"))
+    );
+    let (per_second, burst) = FIXTURE_RATE;
+    assert_eq!(
+        offered(knobas_wasm_host::load_fixture()),
+        (
+            field(per_second.into(), "Requests per second"),
+            field(burst.into(), "Request burst")
+        )
     );
 }
 

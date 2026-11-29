@@ -273,3 +273,30 @@ async fn saving_a_credential_builds_off_the_runtime() {
     })
     .await;
 }
+
+/// **Settings offers an external source's rate as it does a built-in's**
+/// (#2655): the adapters' listing, which a source's page and *Add a source*
+/// draw their fields from, holds `rate_per_sec` and `rate_burst` for a
+/// component that declares neither (the 1.7.0 fixture), under the titles
+/// Jira's schema gives them, at the http crate's defaults.
+#[test]
+fn the_adapters_listing_offers_an_external_source_s_rate_as_jira_s() {
+    let older = knobas_wasm_host::WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7())
+        .expect("the 1.7.0 fixture loads");
+    let templates = Registry::with_external(vec![older]).templates();
+    let schema_of = |kind: &str| {
+        templates
+            .iter()
+            .find(|t| t.adapter_kind == kind)
+            .unwrap_or_else(|| panic!("{kind} is listed"))
+            .config_schema
+            .clone()
+    };
+    let (external, jira) = (schema_of("wasm-fixture"), schema_of("jira"));
+    for (key, default) in [("rate_per_sec", 5), ("rate_burst", 10)] {
+        let field = &external["properties"][key];
+        assert_eq!(field["title"], jira["properties"][key]["title"], "{key}");
+        assert_eq!(field["type"], "integer", "{key}");
+        assert_eq!(field["default"], default, "{key}");
+    }
+}

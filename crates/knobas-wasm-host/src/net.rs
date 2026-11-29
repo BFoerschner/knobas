@@ -45,8 +45,9 @@
 //!
 //! **Pacing** (#1631). A request for the instance waits, before it
 //! leaves, on the instance's own rate limit: `knobas-http`'s
-//! [`InstanceLimiter`] for the instance's origin, asked for at the http
-//! crate's defaults (five a second, a burst of ten). The quota is the
+//! [`InstanceLimiter`] for the instance's origin, asked for at the source's
+//! rate (#2655, [`crate::rate`]): the reader's setting, or the descriptor's
+//! default, or the http crate's (five a second, a burst of ten). The quota is the
 //! instance's, not the adapter's: every built-in client for the same origin
 //! waits on the same one, and where they ask for different quotas the
 //! stricter of those still held governs. So a naive adapter that pages as
@@ -180,19 +181,16 @@ impl Policy {
             &declared_keys(&template.config_schema),
         );
         let (credential, spellings) = credential(instance)?;
-        let defaults = HttpConfig::default();
+        // The reader's setting, the descriptor's default, or the http
+        // crate's (#2655).
+        let (per_second, burst) = crate::rate::of(&template.config_schema, &instance.config);
         Ok(Self {
             source_id: instance.id.clone(),
             allowlist,
             instance: Target::origin_of(&instance.base_url),
             // `None` exactly when `instance` is: an address that is not an
             // http(s) URL is no request's destination.
-            limiter: InstanceLimiter::for_url(
-                &instance.base_url,
-                defaults.requests_per_second,
-                defaults.burst,
-            )
-            .ok(),
+            limiter: InstanceLimiter::for_url(&instance.base_url, per_second, burst).ok(),
             credential,
             needles: Needles::new(spellings),
             agent: http::HeaderValue::from_str(&knobas_http::user_agent(
