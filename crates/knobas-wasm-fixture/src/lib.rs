@@ -82,9 +82,8 @@
 //!   naive adapter, for the host's pacing (#1631); with
 //!   `"fetch_at_once": true` it sends them all before it waits on any and
 //!   answers every one, for whether the host drives them together (#2650).
-//!   `mirror` and `username`
-//!   are config keys it declares and never reads, for a manifest's host
-//!   template and the host's basic auth.
+//!   `mirror` and `username` are config keys it declares and never reads,
+//!   for a manifest's host template and the host's basic auth.
 //! * **`"log_flood": <n>`** makes `test_connection` log one 256 KiB
 //!   message `n` times before it answers: an adapter that floods the
 //!   reader's log, for the host's bound on its lines (#1641).
@@ -186,6 +185,8 @@ pub struct Fixture {
     fetch_options: fetch::Options,
     /// How many times in a row `test_connection` runs the fetch.
     fetch_times: u64,
+    /// Whether those fetches are all sent before any is waited on (#2650).
+    fetch_at_once: bool,
     /// The instance record as the host handed it over, for the fetch answer.
     received: serde_json::Value,
     /// The MiB a download of every artifact streams.
@@ -475,16 +476,16 @@ impl Adapter for Fixture {
         let fetch_options = fetch::Options {
             first_byte_ms: read("first_byte_ms"),
             post_mib: read("post_mib"),
-            at_once: config
-                .get("fetch_at_once")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
         };
         Self {
             fault: read_fault(&instance.config),
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),
+            fetch_at_once: config
+                .get("fetch_at_once")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             download_mib: read("download_mib").unwrap_or(1),
             log_flood: read("log_flood").unwrap_or(0),
             descriptor_dwell_ms: read("descriptor_dwell_ms").unwrap_or(0),
@@ -649,7 +650,7 @@ impl Adapter for Fixture {
         self.healthy()?;
         flood(self.log_flood);
         if let Some(url) = &self.fetch {
-            let trace = if self.fetch_options.at_once {
+            let trace = if self.fetch_at_once {
                 fetch::get_at_once(url, self.fetch_times, self.fetch_options)
             } else {
                 let mut trace = fetch::get(url, self.fetch_options);

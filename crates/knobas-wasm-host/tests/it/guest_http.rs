@@ -170,12 +170,13 @@ fn header<'a>(hop: &'a serde_json::Value, name: &str) -> Option<&'a str> {
         .and_then(|pair| pair[1].as_str())
 }
 
-/// How long the server holds each request in the tests of requests at once:
-/// long enough that a second request sent only after the first one's answer
-/// arrives at least this much after it, however loaded the machine.
+/// How long the server holds each request in the tests of requests at once.
+/// A request sent only after an earlier one's answer arrives at least this
+/// much after it, however loaded the machine, so arriving sooner than this
+/// after the first means it went out before the first was answered.
 const HOLD_MS: u64 = 600;
 
-/// `count` requests to `path`, sent by the component at once
+/// `count` requests to `url`, sent by the component at once
 /// (`"fetch_at_once"`), within `lane`, and when each reached `server`, from
 /// the first.
 async fn at_once(server: &Server, url: &str, count: u64, lane: knobas_http::Lane) -> Vec<Duration> {
@@ -211,7 +212,7 @@ async fn two_requests_a_component_sends_at_once_reach_the_instance_together() {
     let url = format!("{}/hold/{HOLD_MS}", server.url);
     let from_first = at_once(&server, &url, 2, knobas_http::Lane::Interactive).await;
     assert!(
-        from_first[1] < Duration::from_millis(HOLD_MS / 2),
+        from_first[1] < Duration::from_millis(HOLD_MS),
         "the second request waited on the first's answer: {from_first:?}"
     );
 }
@@ -239,7 +240,7 @@ async fn requests_at_once_to_another_declared_host_arrive_together() {
     let arrivals: Vec<Instant> = mirror.seen().iter().map(|seen| seen.at).collect();
     let spread = *arrivals.iter().max().unwrap() - *arrivals.iter().min().unwrap();
     assert_eq!(arrivals.len(), 4);
-    assert!(spread < Duration::from_millis(HOLD_MS / 2), "{spread:?}");
+    assert!(spread < Duration::from_millis(HOLD_MS), "{spread:?}");
     assert!(instance.seen().is_empty());
 }
 
@@ -255,7 +256,7 @@ async fn in_the_background_lane_a_third_request_waits_for_a_place() {
     let mut from_first = at_once(&server, &url, 3, knobas_http::Lane::Background).await;
     from_first.sort();
     assert!(
-        from_first[1] < Duration::from_millis(HOLD_MS / 2),
+        from_first[1] < Duration::from_millis(HOLD_MS),
         "two go out together: {from_first:?}"
     );
     assert!(
@@ -326,8 +327,10 @@ async fn another_declared_host_s_gzip_is_decoded_and_its_brotli_passed_through()
 const LONG_POLL: Duration = Duration::from_secs(25);
 
 /// **Finding 4: a request the server holds for 25 s is answered**, with no
-/// per-request timeout of the component's own and with one of 30 s, the
-/// built-ins' (`knobas_http::HttpConfig::default().request_timeout`).
+/// timeout of the component's own and with a first-byte timeout as long as
+/// the built-ins' per-request one (`knobas_http::HttpConfig::default()
+/// .request_timeout`, 30 s, which times the whole request; for a four-byte
+/// answer the two come to the same).
 ///
 /// On tokio's paused clock, which the call's deadline and the server's hold
 /// both read. The clock is kept from jumping while the request travels and

@@ -64,7 +64,8 @@ Run 4 (before: `load1 9.27 load5 11.76 -- settled`; after: `load1 9.19 load5 11.
 Run 3 started over the load line (`load1 11.10 load5 12.50 -- over`) and is not counted. Its medians matched the others
 within 0.03 ms, and its warm source call had one 24.5 ms outlier.
 
-**Against the open budget.** A page must be usable within 100 ms at CPU 1x, 200 at 4x and 300 at 6x. Chrome's throttle
+**Against the open budget.** A page must be usable within 100 ms at CPU 1x, 200 at 4x and 300 at 6x (`just open-budget`,
+`docs/specs/2026-10-15-ticket-first-design-system.md`). Chrome's throttle
 slows the page, not the backend, so a guest call costs the same at every throttle. A page that makes five pure calls in a
 row before its view pays, at the worst p95 of the counted runs:
 
@@ -117,8 +118,9 @@ No compressed answer is refused that a well-behaved server sends, so #2657 has n
 ## 4. A request held 25 s is answered
 
 A request the server holds for 25 s before it answers (socket.io's `pingInterval`, which Uptime Kuma keeps) is answered,
-both with no per-request timeout of the component's own and with a first-byte timeout of 30 s, the built-ins'
-`request_timeout`.
+both with no timeout of the component's own and with a first-byte timeout of 30 s, as long as the built-ins'
+`request_timeout`. That one times the whole request rather than its head; for the test's four-byte answer the two come to
+the same.
 
 What a component's request is held to today:
 

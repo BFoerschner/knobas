@@ -67,7 +67,7 @@ fn page() -> serde_json::Value {
     })
 }
 
-/// One kind of call, made on what `make` builds.
+/// One kind of call, timed on a loaded adapter and the source it built.
 enum Call {
     NothingSource,
     NothingDocs,

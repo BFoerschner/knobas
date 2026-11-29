@@ -21,8 +21,6 @@ pub struct Options {
     pub first_byte_ms: Option<u64>,
     /// `POST` this many MiB instead of a `GET`.
     pub post_mib: Option<u64>,
-    /// Send the fetch's repeats at once rather than in a row (#2650).
-    pub at_once: bool,
 }
 
 /// Redirects the fixture follows before it gives up.
