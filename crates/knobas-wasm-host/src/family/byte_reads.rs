@@ -16,7 +16,10 @@
 //! read is answered as too large whatever the component then says. The
 //! component answers only what the bytes are ([`Wrote`]) and their standing.
 //! A later byte read calls [`read_bytes`] with its own export's index and
-//! arguments, and gets the same [`FileBytes`] answer.
+//! arguments, and gets the same [`FileBytes`] answer. A read too large for
+//! the host's memory takes [`ByteSlot::spooled`] instead, as the archive
+//! read in `family::code_reads::archive` (#2680) does: the writes go to an
+//! anonymous temporary file of the host's, under the same cap.
 
 use knobas_source::view::{FileBytes, WithStanding};
 use knobas_source::{SourceDescriptor, SourceError};
