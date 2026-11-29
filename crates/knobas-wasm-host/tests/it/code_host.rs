@@ -232,5 +232,9 @@ fn the_fixture_built_in_an_older_world_claims_no_code_host() {
             !descriptor.entity_kinds.iter().any(|k| k.id == "repo"),
             "{version} declares no repository"
         );
+        assert!(
+            descriptor.clone_from.is_empty(),
+            "{version} names nothing to clone from"
+        );
     }
 }

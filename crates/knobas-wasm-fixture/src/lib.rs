@@ -870,8 +870,9 @@ impl Adapter for Fixture {
     /// A survey's block view, the custom role's whole surface (ADR-0029):
     /// the surveyor as a fact and the body as text, and [`BOOK_REPAIR`] as
     /// its one action (#1407). The run's is
-    /// [`builds::view`]. `None` for the pipeline, and for an entity that is
-    /// not the fixture's.
+    /// [`builds::view`], and the 1.8.0 build's code-host records' is
+    /// `code::view` (#2671). `None` for the pipeline, and for an entity that
+    /// is not the fixture's.
     fn view(
         &self,
         entity: &str,
