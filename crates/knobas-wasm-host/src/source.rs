@@ -6,7 +6,7 @@ use knobas_source::docs::{
 use knobas_source::view::{Standing, WithStanding};
 use knobas_source::{
     Capability, ConnectionInfo, Cursor, RefreshAnswer, Sink, Source, SourceDescriptor, SourceError,
-    SyncItem, WriteOp, WriteReceipt, pipeline, run, view,
+    SyncItem, UnderAnswer, WriteOp, WriteReceipt, pipeline, run, view,
 };
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -921,7 +921,7 @@ impl WasmSource {
     /// space is its declared `project_key`. A page the projection does not
     /// draw is found by its title alone. Every other item, and every item
     /// of a component built against 1.4.0 or earlier, is kept as sent.
-    async fn indexed(&self, mut item: SyncItem) -> SyncItem {
+    pub(crate) async fn indexed(&self, mut item: SyncItem) -> SyncItem {
         if item.kind != PAGE_KIND || item.deleted || !self.adapter.projects() {
             return item;
         }
@@ -1192,6 +1192,16 @@ impl Source for WasmSource {
             WitRefreshAnswer::Gone => RefreshAnswer::Gone,
             WitRefreshAnswer::NotOffered => RefreshAnswer::NotOffered,
         })
+    }
+
+    /// `walks.refresh-under` where the component exports it (1.8.0, #2681,
+    /// ADR-0047), and *not offered* where it does not.
+    async fn refresh_under(
+        &self,
+        entity: &str,
+        cursor: Option<&str>,
+    ) -> Result<UnderAnswer, SourceError> {
+        crate::family::code_reads::walks::refresh_under(self, entity, cursor).await
     }
 
     async fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {

@@ -287,3 +287,11 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
 }
 
 pub(crate) mod mirror;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
+pub(crate) mod walks;

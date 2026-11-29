@@ -724,7 +724,7 @@ The host does not check the function's type at load. A function with the wrong t
 
 ### `view-at-tip: func(instance: instance, entity: string, section: option<string>, payload: json, tip: string) -> result<json, source-error>`
 
-Since 1.8.0 (#2678). `Source::view_at_tip`: `section` of `entity`'s view read at `tip`, the commit the mirror holds at the head of the branch the section reads, without the reads that learn the tip; answer a `SourceView`, or `null` for a section this source does not read so. `payload` is the entity's mirror record. A page opened on a folder or a file of a branch's tree that the store does not draw is drawn from this answer, as of the sync that last saw the head, and `adapter.view` is read behind it (ADR-0042). It reads at the tip the mirror holds now, so after a run sees the branch move, the next such ask is at the new tip. A section knobas holds a read of is drawn from that read first (ADR-0042), and this is not called for it. A tip that is no commit of the repository is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+Since 1.8.0 (#2678). `Source::view_at_tip`: `section` of `entity`'s view read at `tip`, the commit the mirror holds at the head of the branch the section reads, without the reads that learn the tip; answer a `SourceView`, or `null` for a section this source does not read so. `payload` is the entity's mirror record. A page opened on a folder or a file of a branch's tree that the store does not draw is drawn from this answer, as of the sync that last saw the head, and `adapter.view` is read behind it (ADR-0042). It reads at the tip the mirror holds now, so after a run sees the branch move, the next such ask is at the new tip. A section knobas holds a read of is drawn from that read first, unless the read is older than the sync that saw the head the mirror holds now: then this answers it, and the held read stands only where this answers `null` (ADR-0042 as amended 2026-11-29, #2695). A tip that is no commit of the repository is `protocol` with status 404. A function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
 
 **The branch** is the one [`tree-views.tree-ask`](#interface-tree-views-exported-optional-since-180) names for a section that names no commit: knobas' `Source::tip_branch` is that branch, so one export answers both, and there is no separate function to export. A component without `tree-ask` reads no view at a tip.
 
@@ -798,6 +798,24 @@ Draw only what the records hold. A section they cannot fill says so in a muted l
 
 Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `crates/knobas-wasm-host/src/family/code_reads/mirror.rs`; `LiveSources::shown` and `records_under` in `crates/knobas-app/src/sources/live.rs`; `Adapter::mirror_view` and `Adapter::mirror_listing` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/mirrors.rs`; `crates/knobas-app/tests/it/external_mirror_first.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*.
 
+## Interface `walks`, exported, optional, since 1.8.0
+
+```wit
+record walked { items: list<sync-item>, cursor: option<string> }
+variant under-answer { walked(walked), not-offered }
+refresh-under: func(instance: instance, entity: string, cursor: option<string>) -> result<under-answer, source-error>;
+```
+
+`Source::refresh_under` (ADR-0047): `entity` and what stands under it, walked from `cursor`, the position the source's last run left. After a write lands, knobas reads the item it touched back (ADR-0064). Where `refresh.refresh` answers `not-offered` for it, knobas asks this, inside the source's run lock, as it does a built-in: a repository's branches and pull requests, a build configuration's newest builds, a page and the pages under it. `walked` holds the items a run would have emitted for this one parent, each in the shape `sync` hands to `sink.item` (the asked item's tombstone among them when the source no longer has it), and the whole position with this parent's part moved, or none to leave it. knobas writes them and the position in one transaction, so the page shows what the write moved before the next run. `not-offered` is a kind this adapter does not walk, or a `cursor` that holds no position (none, before the first run): knobas then runs the source.
+
+From the position a run just left on a source nothing changed since, the walk emits nothing and leaves the position: contract battery clause 13 holds it. A kind walked here counts as refreshed, so the descriptor declares `Capability::Refresh` and the kind's `refreshes`. A read and nothing else: a failed read is an error with `sync`'s fault classification. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants and the source's kept memory.
+
+**A component that leaves it out.** A component built against 1.7.0 or earlier, or one that does not export `walks`, walks nothing: every parent is `not-offered`, and after a landed write whose item `refresh` does not read, knobas runs the source. The Rust SDK's `export!` exports the interface for every component built against 1.8.0, and the SDK's default `Adapter::refresh_under` answers `NotOffered`.
+
+The host does not check the function's type at load. A function with the wrong type fails when it is called, with `the external adapter "<kind>" failed: <why>`.
+
+Source: `crates/knobas-wasm-host/wit/code-reads.wit`; `crates/knobas-wasm-host/src/family/code_reads/walks.rs`; `refresh_locked` in `crates/knobas-sync/src/refresh.rs`; `Adapter::refresh_under` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/refresh_under.rs`; `crates/knobas-app/tests/it/external_docs.rs`; [ADR-0047](../../adr/0047-a-refresh-under-a-parent-walks-it-as-a-run-and-moves-its-position.md).
+
 ## Interface `passwords`, exported, optional, since 1.8.0
 
 ```wit
@@ -853,7 +871,6 @@ The WIT transcribes most of the `Source` trait and its `Sink`, not all of it. Th
 
 | Trait method | What an external adapter therefore answers |
 |---|---|
-| `refresh_under` | `NotOffered`: no refresh under a parent; knobas runs the source instead |
 | `held_shape` | `None`: the sync's held-sections pass plans nothing for the source |
 | `read_blob`, `read_archive` | `None`: no file is stored, and no repository's files are read for *Everything* |
 | `artifact_bytes` | `None`: reads no artifact bytes |
@@ -879,7 +896,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.5.0 | the `docs` export: `project`, then `edit-section` and `body-from-text` | #2442, #2443 |
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
-| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing`; `mirrors.mirror-view` and `mirrors.mirror-listing`, with the descriptor's `mirror_listings`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key`; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons`; the descriptor's `editor_name` on the `page` kind and `search_aliases` | #2648, #2652, #2654, #2662, #2663, #2664, #2665, #2666, #2672, #2674, #2677, #2668, #2669, ADR-0065 |
+| 1.8.0 | open: one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), whose functions land through spec #2638. So far: `refusals.refused-writes`, the refused writes with their standing; `refusals.undeclared-reason`; the `memory` import; the `follow-up-notes` import and the `follow-up` export; the `byte-sink` import and `bytes.file-bytes`; `views.view-with-standing`; `mirrors.mirror-view` and `mirrors.mirror-listing`, with the descriptor's `mirror_listings`; `passwords.read-secret` and `passwords.passwords-write`, the secret read and the direct write, and `sink.otp-key`; the `credential` import (`facts`, `reveal`); the descriptor's `credential_spelling` and `undeclared_reasons`; the descriptor's `editor_name` on the `page` kind and `search_aliases`; `walks.refresh-under` | #2648, #2652, #2654, #2662, #2663, #2664, #2665, #2666, #2672, #2674, #2677, #2668, #2669, #2681, ADR-0065 |
 
 A minor version only adds, and every change is a §10.8 entry in `docs/contract.md`, like any frozen surface. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 

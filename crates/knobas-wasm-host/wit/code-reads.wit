@@ -37,6 +37,7 @@ world code-reads-exports {
     export views;
     export trees;
     export tree-views;
+    export walks;
 }
 
 /// Drawing from a stored tree (#2676): `knobas_source::Source::tree_ask` and
@@ -134,4 +135,43 @@ interface mirrors {
     /// entity whose kind lists no such section, since the host tells a
     /// listing by its section alone.
     mirror-listing: func(instance: instance, entity: string, section: option<string>, payload: json, under: list<json>) -> option<json>;
+}
+
+/// What sits under a parent, walked (#2681, ADR-0047):
+/// `knobas_source::Source::refresh_under`. After a write lands, knobas reads
+/// the item the write touched back; where `refresh.refresh` answers
+/// `not-offered` for it, knobas asks this, under the source's run lock, so
+/// the page shows what the write moved before the next run.
+interface walks {
+    use types.{instance, sync-item, source-error};
+
+    /// The items a run would have emitted for one parent, and its position.
+    record walked {
+        /// What the walk emitted, in the order it emitted them, each in the
+        /// shape `sync` hands it to `sink.item`: the asked item's tombstone
+        /// among them when the source no longer has it.
+        items: list<sync-item>,
+        /// The whole stored position with this parent's part moved where
+        /// the run would have left it, or none to leave it as it is (a walk
+        /// that emitted nothing leaves it).
+        cursor: option<string>,
+    }
+
+    /// `knobas_source::UnderAnswer`, variant for variant.
+    variant under-answer {
+        walked(walked),
+        /// This adapter does not walk this item's kind, or `cursor` holds
+        /// no position to walk from: knobas runs the source.
+        not-offered,
+    }
+
+    /// `entity` (an `EntityRef` in string form) and what stands under it,
+    /// walked from `cursor`, the position the source's last run left. A
+    /// read and nothing else: a failed read is an error with `sync`'s fault
+    /// classification. Walked from the position a run just left on a source
+    /// nothing changed since, it emits nothing and leaves the position
+    /// (contract battery clause 13). A kind answered here counts as
+    /// refreshed: the descriptor declares `Capability::Refresh` and the
+    /// kind's `refreshes`. Left out, every parent is `not-offered`.
+    refresh-under: func(instance: instance, entity: string, cursor: option<string>) -> result<under-answer, source-error>;
 }
