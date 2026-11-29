@@ -348,7 +348,9 @@ impl Registry {
     }
 
     /// One descriptor **template** per compiled-in kind, then one per
-    /// loaded external adapter.
+    /// loaded external adapter, as its sources are built: without the
+    /// passwords role where the reader did not grant its permission
+    /// ([`WasmAdapter::held_template`], #2670).
     ///
     /// Also reachable as [`descriptors`](knobas_sync::scheduler::AdapterRegistry::descriptors), which is what a
     /// read takes.
@@ -357,7 +359,7 @@ impl Registry {
         ADAPTERS
             .iter()
             .map(|a| (a.template)())
-            .chain(self.read().loaded.iter().map(WasmAdapter::template))
+            .chain(self.read().loaded.iter().map(WasmAdapter::held_template))
             .collect()
     }
 

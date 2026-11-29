@@ -69,7 +69,7 @@ fn the_vault_claims_the_passwords_role_and_passes_install_s_role_check() {
         .iter()
         .find(|c| c.role == knobas_source::role::PASSWORDS)
         .expect("the vault claims the role");
-    assert_eq!(claim.reads, ["read_secret"]);
+    assert_eq!(claim.reads, ["read_secret", "entry_attachments"]);
     assert!(descriptor.passwords.is_some(), "it says what it offers");
     knobas_source::role::check(&descriptor).expect("install's role check passes");
 }
@@ -611,4 +611,142 @@ async fn a_reveal_leaves_no_follow_up() {
                     .contains("a call that reads or writes a protected value leaves no follow-up")),
         "the drop is said"
     );
+}
+
+// -- an entry's attachment (#2673) ---------------------------------------------
+
+/// The gate's entry lists one attachment, the berth manual, by an id the
+/// vault resolves itself.
+const MANUAL: &str = "gate-manual";
+const BERTH_PDF: &[u8] = include_bytes!("../../../knobas-wasm-fixture/assets/berth-manual.pdf");
+
+/// A download sink that keeps what it is given.
+#[derive(Default)]
+struct Kept {
+    name: Option<String>,
+    bytes: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl knobas_source::run::DownloadSink for Kept {
+    async fn start(&mut self, file_name: &str) -> Result<(), SourceError> {
+        self.name = Some(file_name.to_owned());
+        Ok(())
+    }
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), SourceError> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// The vault offers attachments, its claim reads them, and the gate's
+/// entry lists the manual, which previews and saves through the source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_s_attachment_previews_and_saves() {
+    let source = granted();
+    let descriptor = source.descriptor();
+    assert!(descriptor.passwords.as_ref().is_some_and(|o| o.attachments));
+    knobas_source::role::check(&descriptor).expect("the offer and the claim's read agree");
+    let mut sink = KeySink::default();
+    source.sync(None, &mut sink).await.expect("the sync runs");
+    let gate = sink
+        .items
+        .iter()
+        .find(|i| i.entity.to_string() == GATE)
+        .expect("the gate syncs");
+    assert_eq!(
+        gate.payload["attachments"],
+        json!({ "state": "listed", "files": [{ "id": MANUAL, "name": "berth-manual.pdf", "size": BERTH_PDF.len() }] })
+    );
+    assert_eq!(
+        source
+            .attachment_bytes(GATE, MANUAL, knobas_source::view::ATTACHMENT_CAP)
+            .await
+            .expect("the read crosses"),
+        Some(knobas_source::view::FileBytes::Read(BERTH_PDF.to_vec()))
+    );
+    let mut kept = Kept::default();
+    assert!(
+        source
+            .download_attachment(GATE, MANUAL, "berth-manual.pdf", &mut kept)
+            .await
+            .expect("the download crosses")
+    );
+    assert_eq!(kept.name.as_deref(), Some("berth-manual.pdf"));
+    assert_eq!(kept.bytes, BERTH_PDF);
+}
+
+/// An entry's attachment is a protected value (ADR-0056): the vault logs
+/// what it read, and while the preview or the save runs the host drops the
+/// line and says only how many it dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_log_lines_of_an_attachment_read_are_dropped() {
+    const ID: &str = "vault-quiet-2673";
+    let lines = crate::limits::logged();
+    let source = vault(vec![Permission::Passwords])
+        .build(instance(ID, "", json!({})))
+        .expect("the vault builds");
+    let entity = format!("{ID}:pw-gate");
+    source
+        .attachment_bytes(&entity, MANUAL, knobas_source::view::ATTACHMENT_CAP)
+        .await
+        .expect("the read crosses");
+    source
+        .download_attachment(&entity, MANUAL, "berth-manual.pdf", &mut Kept::default())
+        .await
+        .expect("the download crosses");
+    let ours: Vec<String> = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(source, _)| source == ID)
+        .map(|(_, message)| message.clone())
+        .collect();
+    assert!(
+        ours.iter().all(|line| !line.contains("read attachment")),
+        "the vault's line reached the log: {ours:?}"
+    );
+    assert_eq!(
+        ours.iter()
+            .filter(|line| line.contains(
+                "wrote 1 log lines while it read or wrote a protected value; they were dropped"
+            ))
+            .count(),
+        2,
+        "{ours:?}"
+    );
+}
+
+/// A vault that hangs up on an attachment read or save is not asked again:
+/// one request on one connection each, read as the vault not answering, as
+/// for a reveal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attachment_read_the_vault_hung_up_on_is_never_sent_again() {
+    let (address, received, connections) = stand_in(Answers::HangUp).await;
+    let source = reaching(&address, "vault");
+    let read = source
+        .attachment_bytes(GATE, MANUAL, knobas_source::view::ATTACHMENT_CAP)
+        .await;
+    assert!(
+        matches!(&read, Err(SourceError::Unconfirmed { status: None, message }) if message.contains("HttpProtocolError")),
+        "{read:?}"
+    );
+    assert_eq!(received.lock().unwrap().len(), 1, "one request");
+    assert_eq!(connections.load(Ordering::SeqCst), 1, "on one connection");
+    let saved = source
+        .download_attachment(GATE, MANUAL, "berth-manual.pdf", &mut Kept::default())
+        .await;
+    assert!(
+        matches!(saved, Err(SourceError::Unconfirmed { status: None, .. })),
+        "{saved:?}"
+    );
+    assert_eq!(
+        *received.lock().unwrap(),
+        [
+            format!("GET /vault/pw-gate/attachments/{MANUAL}"),
+            format!("GET /vault/pw-gate/attachments/{MANUAL}")
+        ],
+        "one request each"
+    );
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
 }

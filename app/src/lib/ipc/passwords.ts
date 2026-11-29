@@ -25,6 +25,7 @@ export type {
   HistoryKind,
   Offers,
   OtpAlgorithm,
+  OtpFormat,
   OtpInfo,
   PathStep,
   PwEntry,

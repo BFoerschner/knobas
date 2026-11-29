@@ -2,7 +2,7 @@
 
 Every call into your component runs in a fresh instance, so a value your code computes is gone when the call returns. From interface 1.8.0 the host keeps a small store of named values for each source, the **kept memory**. Use it for what you would otherwise ask the server on every call: a session's cookie or token, the server's version, a lookup table that changes once a day.
 
-Who the login is may be kept too, but only as the name you compare answers with, never as proof of who answered. Knobas' credential is not the only thing that changes who the server serves: a password changed in the product, a disabled account or a captcha lockout leave the credential, and so the store, as they were. Some servers then answer as the guest, with `200` and less in it. So every answer you act on, and every listing you diff for deletions above all, must itself show it was served as the configured login ([sync.md](sync.md#deletions)). An answer served as anyone else is a failed call: forget the kept login and raise `SourceError::Unauthorized`.
+Who the login is may be kept too, but only as the name you compare answers with, never as proof of who answered. Knobas' credential is not the only thing that changes who the server serves: a password changed in the product, a disabled account or a captcha lockout leave the credential, and so the store, as they were. Some servers then answer as the guest, with `200` and less in it. So every answer you act on, and every listing you diff for deletions above all, must itself show it was served as the configured login ([sync.md](sync.md#deletions-on-an-incremental-run)). An answer served as anyone else is a failed call: forget the kept login and raise `SourceError::Unauthorized`.
 
 ```rust
 use knobas_adapter_sdk::memory;

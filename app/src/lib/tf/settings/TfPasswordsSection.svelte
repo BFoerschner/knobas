@@ -1,8 +1,8 @@
 <!--
   A password source's *Secrets* section on its Settings page (ADR-0056): the eight abilities the role allows beyond
   its minimum, each *Yes* with a line of detail or *Not offered*, from the adapter's `passwords` declaration and counts
-  over the mirror; and, for a source whose entries name a code-key format, where the keys were found: the four KeePass
-  plugins' fields, each with how many entries had it, and the keys it could not read.
+  over the mirror; and, for a source that offers one-time codes, where the keys were found: each place its adapter
+  declares (`Offers.otp_formats`, #2670), with how many entries had it, and the keys it could not read.
 -->
 <script lang="ts">
   import type { Offers, SourceFacts } from "../../ipc/passwords";
@@ -63,15 +63,6 @@
     ["An audit log of who read which password", offers.audit_log, `Every password read is recorded there${account ? ` under ${account}` : ""}. A sync reads no passwords.`],
     ["Access requests", offers.access_requests, "Asked for on the entry; knobas checks one only when you press Check now."],
   ]);
-
-  /** Where a code's key is kept: the server's own field, then the four places a KeePass plugin keeps it, in the adapter's format ids. */
-  const FORMATS: [string, string, string, string][] = [
-    ["pleasant", "The server's own", "TOTPSecret", "The key in Base32, on the entry"],
-    ["keepass", "KeePass 2.47+, built in", "TimeOtp-Secret-Base32", "The key in Base32"],
-    ["tray_totp", "KeeTrayTOTP", "TOTP Seed, TOTP Settings", "Key and settings in two fields"],
-    ["keeotp", "KeeOtp", "otp", "key=…&step=30&size=6"],
-    ["otpauth", "KeePassXC style", "otp", "An otpauth:// link"],
-  ];
 </script>
 
 <section class="tf-stg-sec">
@@ -105,19 +96,19 @@
   <section class="tf-stg-sec">
     <h2>Where the one-time code keys are</h2>
     <p class="tf-stg-p">
-      The server keeps a code's key on the entry itself, or a KeePass plugin keeps it in the entry's custom fields. The adapter reads every format below, the server's own
-      first, moves the key to {keychainName} and takes those fields out of the entry before it reaches the mirror.{#if !synced}{" "}It says which one it found after the first sync.{/if}
+      Where {name} keeps a code's key, as its adapter declares it, in the order it looks. The adapter moves each key to {keychainName} and takes it out of the entry before
+      it reaches the mirror.{#if !synced}{" "}It says which one it found after the first sync.{/if}
     </p>
     <div class="tf-pw-tblwrap">
       <table class="tf-tbl tf-pw-formats">
-        <thead><tr><th>Plugin</th><th>Field</th><th>Format</th><th>Found</th></tr></thead>
+        <thead><tr><th>Kept by</th><th>Field</th><th>Format</th><th>Found</th></tr></thead>
         <tbody>
-          {#each FORMATS as [id, plugin, field, format] (id)}
-            {@const n = countOf(id)}
+          {#each offers.otp_formats as format (format.id)}
+            {@const n = countOf(format.id)}
             <tr class:tf-pw-found={n > 0}>
-              <td>{plugin}</td>
-              <td><span class="tf-mono">{field}</span></td>
-              <td>{format}</td>
+              <td>{format.keeper}</td>
+              <td><span class="tf-mono">{format.field}</span></td>
+              <td>{format.form}</td>
               <td>{#if n > 0}<span class="tf-chip tf-ok">{plural(n, "entry", "entries")}</span>{:else if synced}<span class="tf-dim">none</span>{/if}</td>
             </tr>
           {/each}

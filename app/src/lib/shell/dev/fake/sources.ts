@@ -9,6 +9,7 @@ import { keepSeed, onFakeReset } from "../fake-seed";
 import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
+import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -359,7 +360,7 @@ const FIXTURE_ADAPTERS: SourceDescriptor[] = [
       properties: { username: { type: "string", title: "Username", description: "The account knobas signs in as, with the password below. Test connection says whom it signed in as." } },
       required: ["username"],
     },
-    passwords: { one_time_codes: true, expiry: true, usage_comments: true, audit_log: true, history: null, attachments: true, access_requests: false, marks_protected_fields: false, writes: ["create_entry", "edit_entry", "set_password"] },
+    passwords: PLEASANT_OFFERS,
   }),
   // The fixture-only second ticket system (#2032): one saved-view kind, named Kestrel.
 
@@ -777,12 +778,32 @@ function syncAll(): number[] {
   return runs.map((run) => run.run_id);
 }
 
+/** `?pw-second`'s source and its adapter (#2670): an external vault that fills the passwords role beside Pleasant. */
+const VAULT_ADAPTER: SourceDescriptor = descriptor({
+  id: "harbour-vault",
+  adapter_kind: "harbour-vault",
+  name: "Harbour vault (external)",
+  capabilities: [],
+  adapter_version: "0.1.0",
+  auth_methods: ["Pat"],
+  min_sync_interval_secs: 60,
+  by_hand_by_default: false,
+  roles: [{ role: "passwords", reads: ["read_secret"] }],
+  write_ops: [],
+  entity_kinds: [
+    { id: "password_entry", label: "Secret entry", plural: "Secret entries", monogram: "SE", full_sync_exhaustive: true },
+    { id: "password_folder", label: "Secret folder", plural: "Secret folders", monogram: "SF", full_sync_exhaustive: true },
+  ],
+  config_schema: { type: "object", properties: {} },
+  passwords: VAULT_OFFERS,
+});
+
 /**
  * Reads `?fake-sources-healthy` before the bridge is installed: no source needs
  * the reader. The README's screenshots (`docs/screenshots/shots.txt`) ask for it,
  * because the refusing TeamCity and the missing Kuma token draw in err tone at
  * the foot of every page, which a shot of the credential flow wants and a picture
- * of Builds does not.
+ * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670).
  */
 export function seed(params: URLSearchParams): void {
   // `?fake-held-run`: Confluence's last run was held back for removing most
@@ -798,6 +819,13 @@ export function seed(params: URLSearchParams): void {
       hold,
     };
     if (wiki.last_run) wiki.last_run = { ...wiki.last_run, outcome: "unauthorized", error: wiki.health.detail };
+  }
+  if (params.has("pw-second") && !FIXTURE_SOURCES.some((source) => source.id === VAULT_SOURCE)) {
+    FIXTURE_SOURCES.push({
+      ...fixtureSource(VAULT_SOURCE, "harbour-vault", "Harbour vault", "https://vault.harbour.example", "ok", 2, 99, "Pat"),
+      roles: [{ role: "passwords", reads: ["read_secret"] }],
+    });
+    FIXTURE_ADAPTERS.push(VAULT_ADAPTER);
   }
   if (!params.has("fake-sources-healthy")) return;
   for (const source of FIXTURE_SOURCES) {

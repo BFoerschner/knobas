@@ -9,9 +9,11 @@
  * - `?pw-slow=<ms>`: a secret read takes that long.
  * - `?pw-scale=<n>`: about `n` entries (the mock Pleasant's 2,000: eight levels, folders of 610, 530 and 515).
  * - `?fake-long-paths`: the payout database's entry holds two attachments with long names (`long-paths.mjs`, #2531).
+ * - `?pw-second`: a second source fills the role (#2670): an external vault, `Harbour vault`, with two entries and a code
+ *   key kept in a place of its own, as the wasm fixture's vault is (`fake/sources.ts` adds its source and adapter).
  */
 import TIDEWATER from "./passwords-tidewater.json";
-import type { ClipState, CodeAnswer, Held, PwEntry, PwFolder, PwRow, ReadAnswer } from "../../../ipc/passwords";
+import type { ClipState, CodeAnswer, Held, Offers, OtpFormat, PwEntry, PwFolder, PwRow, ReadAnswer } from "../../../ipc/passwords";
 import type { Handlers } from "../fake-tauri";
 
 interface Raw {
@@ -46,6 +48,42 @@ function fakeText(name: string): string {
 }
 
 const SOURCE = "team";
+
+/** Where Pleasant's adapter finds a code's key, as it declares it (`knobas_source_pleasant::otp::formats`). */
+export const PLEASANT_OTP_FORMATS: OtpFormat[] = [
+  { id: "pleasant", keeper: "The server's own", field: "TOTPSecret", form: "The key in Base32, on the entry" },
+  { id: "keepass", keeper: "KeePass 2.47+, built in", field: "TimeOtp-Secret-Base32", form: "The key in Base32" },
+  { id: "tray_totp", keeper: "KeeTrayTOTP", field: "TOTP Seed, TOTP Settings", form: "Key and settings in two fields" },
+  { id: "keeotp", keeper: "KeeOtp", field: "otp", form: "key=…&step=30&size=6" },
+  { id: "otpauth", keeper: "KeePassXC style", field: "otp", form: "An otpauth:// link" },
+];
+
+/** What Pleasant offers, as its adapter declares it. */
+export const PLEASANT_OFFERS: Offers = {
+  one_time_codes: true, expiry: true, usage_comments: true, audit_log: true, history: null, attachments: true, access_requests: false,
+  marks_protected_fields: false, writes: ["create_entry", "edit_entry", "set_password"], otp_formats: PLEASANT_OTP_FORMATS,
+};
+
+/** `?pw-second`'s source (#2670): an external vault, as the wasm fixture's is, its code keys in a place of its own. */
+export const VAULT_SOURCE = "harbour";
+export const VAULT_OFFERS: Offers = {
+  one_time_codes: true, expiry: false, usage_comments: false, audit_log: true, history: null, attachments: false, access_requests: false,
+  marks_protected_fields: false, writes: ["edit_entry", "set_password"],
+  otp_formats: [{ id: "harbour_totp", keeper: "The vault's own", field: "totp", form: "The key in Base32, beside the entry" }],
+};
+/** Its folders as the page reads them: its one top folder, Harbour, is its shared root and left out, as Tidewater is. */
+const VAULT_FOLDERS: PwFolder[] = [{ id: `${VAULT_SOURCE}:pw-office`, source: 1, parent: null, name: "Harbour office", comment_read: false, can_add: true }];
+/** The vault's two entries, in the fixture's words: the gate's has a code. */
+const VAULT_ENTRIES: Raw[] = [
+  {
+    id: "pw-gate", title: "Harbour office gate", user: "harbourmaster", url: "https://gate.harbour.example", notes: "", fields: [], totp: true,
+    expires: null, approver: null, readonly: false, by: "", path: ["Harbour", "Harbour office"], pw: "made-up-gate-password", changed: "2026-11-21",
+  },
+  {
+    id: "pw-radio", title: "VHF radio console", user: "deckhand", url: "https://radio.harbour.example", notes: "", fields: [], totp: false,
+    expires: null, approver: null, readonly: false, by: "", path: ["Harbour", "Harbour office"], pw: "made-up-radio-password", changed: "2026-11-21",
+  },
+];
 const SYNCED_AT = "2026-11-22T10:22:00Z";
 const COMMENT_FOLDERS = ["Tidewater/Payments/Prod"];
 
@@ -111,16 +149,28 @@ function held(entries: Raw[], params: URLSearchParams): Held {
   ]);
   if (params.has("pw-none")) return { sources: [], folders: [], entries: [], recent: [] };
   const unsynced = params.has("pw-unsynced");
+  const second = params.has("pw-second");
+  const vaultRows: PwRow[] = VAULT_ENTRIES.map((e) => [
+    `${VAULT_SOURCE}:${e.id}`, 1, VAULT_FOLDERS[0]!.id, e.title, e.user, e.url, `${e.changed}T09:00:00Z`, e.totp ? 1 : 0, null, [],
+  ]);
   return {
-    sources: [{
-      id: SOURCE, name: "Team passwords", account: "mara.lindqvist", by_hand: true,
-      synced_at: unsynced ? null : SYNCED_AT, down_at: params.has("pw-offline") ? "2026-11-22T10:40:00Z" : null, never_synced: unsynced,
-      offers: { one_time_codes: true, expiry: true, usage_comments: true, audit_log: true, history: null, attachments: true, access_requests: false, marks_protected_fields: false, writes: ["create_entry", "edit_entry", "set_password"] },
-      skipped_root: `${SOURCE}:f/Tidewater`, adapter_name: "Pleasant Password Server",
-      web: { entry: false, folder: true },
-    }],
-    folders: unsynced ? [] : [...folders.values()],
-    entries: unsynced ? [] : rows,
+    sources: [
+      {
+        id: SOURCE, name: "Team passwords", account: "mara.lindqvist", by_hand: true,
+        synced_at: unsynced ? null : SYNCED_AT, down_at: params.has("pw-offline") ? "2026-11-22T10:40:00Z" : null, never_synced: unsynced,
+        offers: PLEASANT_OFFERS,
+        skipped_root: `${SOURCE}:f/Tidewater`, adapter_name: "Pleasant Password Server",
+        web: { entry: false, folder: true },
+      },
+      ...(second
+        ? [{
+            id: VAULT_SOURCE, name: "Harbour vault", account: null, by_hand: false, synced_at: SYNCED_AT, down_at: null, never_synced: false,
+            offers: VAULT_OFFERS, skipped_root: `${VAULT_SOURCE}:pw-harbour`, adapter_name: "Harbour vault (external)", web: { entry: false, folder: false },
+          }]
+        : []),
+    ],
+    folders: [...(unsynced ? [] : folders.values()), ...(second ? VAULT_FOLDERS : [])],
+    entries: [...(unsynced ? [] : rows), ...(second ? vaultRows : [])],
     recent: unsynced ? [] : [`${SOURCE}:pl-payout-db`, `${SOURCE}:pl-ci-deploy`].filter((id) => rows.some((r) => r[0] === id)),
   };
 }
@@ -135,6 +185,8 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
   const scale = Number(params.get("pw-scale") ?? 0);
   const entries = params.has("fake-long-paths") ? corpus(scale).map((e) => (e.id === "pl-payout-db" ? { ...e, files: LONG_FILES } : e)) : corpus(scale);
   const byId = new Map(entries.map((e) => [`${SOURCE}:${e.id}`, e]));
+  if (params.has("pw-second")) for (const e of VAULT_ENTRIES) byId.set(`${VAULT_SOURCE}:${e.id}`, e);
+  const sourceOf = (id: string) => (id.startsWith(`${VAULT_SOURCE}:`) ? VAULT_SOURCE : SOURCE);
   const view = held(entries, params);
   const slow = Number(params.get("pw-slow") ?? 400);
   const offline = params.has("pw-offline");
@@ -185,9 +237,9 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
       if (!e) return null;
       const row = view.entries.find((r) => r[0] === id)!;
       const entry: PwEntry = {
-        id, source: SOURCE, title: e.title, username: e.user || null, address: e.url || null, folder: row[2], notes: e.notes || null,
+        id, source: sourceOf(id), title: e.title, username: e.user || null, address: e.url || null, folder: row[2], notes: e.notes || null,
         fields: e.fields.map((f) => ({ name: String(f[0]), value: f[2] ? null : String(f[1]) })),
-        otp: e.totp ? { format: "keepass", digits: 6, period: 30, algorithm: "SHA1" } : null,
+        otp: e.totp ? { format: sourceOf(id) === VAULT_SOURCE ? "harbour_totp" : "keepass", digits: 6, period: 30, algorithm: "SHA1" } : null,
         expires: e.expires, changed: `${e.changed}T09:00:00Z`, changed_by: e.by || null,
         comment: { read: (row[7] & 4) !== 0, modify: false },
         approval: e.approver ? { state: "required", approver: e.approver } : { state: "none" },
@@ -241,9 +293,15 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
       const path_unread = typeof write.folder === "string";
       return { kind: "written", entity_id: write.entity ?? `${SOURCE}:pl-payout-db`, path_unread };
     },
-    password_source_facts: () => {
+    password_source_facts: (args) => {
+      if (String(args["sourceId"]) === VAULT_SOURCE) {
+        const codes = VAULT_ENTRIES.filter((e) => e.totp).length;
+        return { entries: VAULT_ENTRIES.length, folders: VAULT_FOLDERS.length, formats: [["harbour_totp", codes] as [string, number]] };
+      }
       const codes = entries.filter((e) => e.totp).length;
-      return { entries: view.entries.length, folders: view.folders.length, formats: codes > 0 ? [["keepass", codes] as [string, number]] : [] };
+      const own = view.entries.filter((r) => r[1] === 0).length;
+      const folders = view.folders.filter((f) => f.source === 0).length;
+      return { entries: own, folders, formats: codes > 0 ? [["keepass", codes] as [string, number]] : [] };
     },
   };
 }

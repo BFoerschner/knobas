@@ -6,7 +6,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 
 - [ ] Read [concepts.md](concepts.md) and pick the role you fill, or a custom role `<kind>:<name>` if none fits.
 - [ ] Stand up a real instance of the product with test data ([testing.md](testing.md#a-test-instance)), and record real responses for each endpoint you will read. Check what a bad credential really gets: a `401`, or a guest's `200`.
-- [ ] Find how the product reports changes since a point, and **deletions**. If it reports none, decide how the cursor finds them ([sync.md](sync.md#deletions)).
+- [ ] Find how the product reports changes since a point, and **deletions**. If it reports none, decide how the cursor finds them ([sync.md](sync.md#deletions-on-an-incremental-run)).
 
 ## The descriptor
 
@@ -24,7 +24,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] `sink.item(item)?`, never ignored.
 - [ ] An idle run returns the cursor it was given, byte for byte. Changes out of scope do not move it. The position comes from the same clock the next run filters on.
 - [ ] Deletions reach the mirror from incremental runs: knobas sweeps only after a source's first run.
-- [ ] Every listing you diff for deletions is checked, on that answer, to have been served as the configured login; a listing served as anyone else fails the run as `Unauthorized` and tombstones nothing. A kept who-am-I is never the check ([sync.md](sync.md#deletions); the XWiki adapter's v0.2.1 `XWiki-User` check).
+- [ ] Every listing you diff for deletions is checked, on that answer, to have been served as the configured login; a listing served as anyone else fails the run as `Unauthorized` and tombstones nothing. A kept who-am-I is never the check ([sync.md](sync.md#deletions-on-an-incremental-run); the XWiki adapter's v0.2.1 `XWiki-User` check).
 - [ ] The cursor has a version; a cursor of another version is a walk from the top.
 - [ ] Faults: 401/403 is `Unauthorized`, no answer is `Unreachable`, the rest `Protocol` with a message that says what to do. The same in `test_connection` and `sync`.
 - [ ] `refresh`, if offered, builds its item with the same code as `sync`.

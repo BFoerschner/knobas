@@ -714,6 +714,98 @@ pub trait Adapter: Sized + 'static {
         Ok(knobas_source::view::WithStanding::unsaid(None))
     }
 
+    /// The bytes of one artifact file of run `entity`, at `path` as
+    /// [`run_artifacts`](Adapter::run_artifacts) lists it, written into
+    /// `sink` (1.8.0, #2673): `knobas_source::Source::artifact_bytes`, the
+    /// file viewer's image or PDF. Write and stop as for
+    /// [`file_bytes`](Adapter::file_bytes); a path that is no artifact file
+    /// is [`SourceError::Protocol`]. knobas reads a run's artifacts live and
+    /// keeps none, so the answer says no standing. Claim the CI role's
+    /// optional read `artifact_bytes` when it answers.
+    ///
+    /// The default reads none (`None`), which is what a component built
+    /// against 1.7.0 or earlier answers too: the viewer then says *No
+    /// preview* for the source's images and PDFs.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn artifact_bytes(
+        &self,
+        entity: &str,
+        path: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (entity, path, sink);
+        Ok(None)
+    }
+
+    /// The bytes of one attachment of `entity`, written into `sink` (1.8.0,
+    /// #2673): `knobas_source::Source::attachment_bytes`, a ticket's
+    /// screenshot or a password entry's file. `url` is the attachment's
+    /// address as this adapter emitted it into the mirror: a ticket kind's
+    /// declared attachment `content`, a password entry's attachment id. An
+    /// `http(s)` address on a host the manifest does not declare, or one of
+    /// another scheme, never reaches the adapter: knobas refuses it first.
+    /// An address with no scheme is an id the adapter resolves itself.
+    /// Write and stop as for [`file_bytes`](Adapter::file_bytes). knobas
+    /// keeps an attachment once read, as its address names one file.
+    ///
+    /// For a source that fills the passwords role every attachment read is
+    /// a secret call, as [`read_secret`](Adapter::read_secret) is: its log
+    /// lines are dropped and none of its requests is sent twice.
+    ///
+    /// The default reads none (`None`), which is what a component built
+    /// against 1.7.0 or earlier answers too: the ticket page and the Secrets
+    /// page then preview none of the source's attachments.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn attachment_bytes(
+        &self,
+        entity: &str,
+        url: &str,
+        sink: &mut ByteSink,
+    ) -> Result<Option<ByteAnswer>, SourceError> {
+        let _ = (entity, url, sink);
+        Ok(None)
+    }
+
+    /// Stream one attachment of `entity` into `sink` (1.8.0, #2673):
+    /// `knobas_source::Source::download_attachment`, *Save*, the download
+    /// target's attachment. `url` and its refusal as for
+    /// [`attachment_bytes`](Adapter::attachment_bytes); `name` is the name the
+    /// mirror lists it under, which you pass to the sink's `start`. `false`
+    /// is "this adapter reads no attachments". A secret call for a source
+    /// that fills the passwords role, as the read is.
+    ///
+    /// The default reads none (`false`). A component built against 1.7.0 or
+    /// earlier is never asked, and keeps its run downloads.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    fn download_attachment(
+        &self,
+        entity: &str,
+        url: &str,
+        name: &str,
+        sink: &mut DownloadSink,
+    ) -> Result<bool, SourceError> {
+        let _ = (entity, url, name, sink);
+        Ok(false)
+    }
+
     // -- code reads
 
     /// The view of `entity` at `section` as far as `payload`, the record

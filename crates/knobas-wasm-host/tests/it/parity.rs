@@ -56,20 +56,17 @@ const SOURCE: Lists<'static> = Lists {
         "tree_view",
         "tip_branch",
         "view_at_tip",
-    ],
-    open: &[
-        "refresh_under",
-        "held_shape",
         "artifact_bytes",
         "attachment_bytes",
         "download_attachment",
     ],
+    open: &["refresh_under", "held_shape"],
     excepted: &[],
 };
 
 const SINK: Lists<'static> = Lists {
-    carried: &["item", "walked", "otp_key"],
-    open: &["walked_whole", "left_out"],
+    carried: &["item", "walked", "otp_key", "walked_whole", "left_out"],
+    open: &[],
     excepted: &[],
 };
 
