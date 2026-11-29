@@ -820,9 +820,11 @@ or `{"CommentRequired": {"scope": ["Harbour", "Harbour office"]}}`, `{"ApprovalR
 
 **Who it is called for.** The host calls it only for a source whose descriptor claims the `passwords` role, from an adapter the reader granted the `passwords` permission. Install refuses a component that claims the role, or carries `passwords`, from a manifest that does not ask for that permission (see [descriptor.md](descriptor.md#passwords)). A source of an adapter that does not hold it fills nothing of the role: the host takes the claim and `passwords` out of its descriptor, drops its `password_entry` and `password_folder` items at the sync, and answers `NotOffered` without a call.
 
-**One read, once.** Send at most one request for the value, and never send it again: on a password manager each read is a line in its audit log. The host sends none of the call's requests a second time, not even a read the server hung up on, which it sends once more for every other call. A sign-in request before the read is yours to make; knobas keeps no session for you yet.
+**One read, once.** Send at most one request for the value, and never send it again: on a password manager each read is a line in its audit log. The host sends none of the call's requests a second time, not even a read the server hung up on, which it sends once more for every other call. A sign-in request before the read is yours to make, and the session it hands you may go in the kept memory for the next read.
 
 **What the host keeps of it.** While the call runs, the host drops every line the component writes to `log`, and writes only how many it dropped. It clears the answer's text once decoded. An answer that does not decode fails the read, naming the adapter, with every string the answer held redacted from the decoder's words. The app then keeps the value as it keeps a built-in's: for at most 30 seconds, written nowhere, copied to the clipboard on the Rust side.
+
+**What you keep of it.** The call keeps its [kept memory](#interface-memory-imported-since-180), so a sign-in's session can live there between reads, and the host drops any follow-up note it leaves. Never put the value itself in the kept memory, nor a code key or a new password from `passwords-write`: knobas holds a protected value for at most 30 seconds and writes it to no cache, and the store would hold it for as long as the source runs.
 
 ### `passwords-write`
 
