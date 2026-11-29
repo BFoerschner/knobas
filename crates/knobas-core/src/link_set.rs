@@ -119,34 +119,53 @@ macro_rules! link_set_rule_tickets {
     };
 }
 
-/// The entity kinds a `pipeline` member may not be: every other member kind,
-/// and what is never a pipeline. A pipeline's kind is its source's own word
-/// (`build_config` for TeamCity), so the rest is open. Spelled again in
-/// [`link_set_member_fits!`], which `the_pipeline_exclusions_are_spelled_once`
-/// holds to this list.
-pub const NOT_PIPELINE_KINDS: &[&str] = &[
-    "repo", "page", "asset", "monitor", "ticket", "pr", "branch", "commit", "build", "ctx", "note",
-    "route",
-];
+/// The kinds each configured source frames `pipeline`, as the CTE
+/// `pipeline_kinds (source_id, kind)` (#2707): what a link set's `pipeline`
+/// member may be. A pipeline's kind is its source's own word (`build_config`
+/// for TeamCity, `pipeline` for the fixture adapter), so it is read from the
+/// source's stored declarations ([`crate::stored_frame_kinds!`], ADR-0019),
+/// as the Builds frame reads its pipelines by their frame and not by a list
+/// of kind names. Materialized: a few rows a statement, read once, and a
+/// statement that reads it in a join would otherwise have it inlined into
+/// every row. Every statement that expands [`link_set_member_fits!`] holds
+/// it; [`link_set_pattern_hits!`] holds its own.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! link_set_pipeline_kinds {
+    () => {
+        concat!(
+            "pipeline_kinds as materialized (select pf.source_id, pf.kind from ",
+            $crate::stored_frame_kinds!("'pipeline'"),
+            " pf)"
+        )
+    };
+}
 
-/// SQL for "an entity of kind `$entity` can be a member of kind `$member`":
-/// the same kind, except a `pipeline`, which is any kind
-/// [`NOT_PIPELINE_KINDS`] does not name.
+/// SQL for "the row `$row` can be a member of kind `$member`", inside a
+/// statement that holds [`link_set_pipeline_kinds!`]: the same kind, except
+/// a `pipeline`, which is a kind the row's source frames `pipeline`. `$row`
+/// has the columns `kind` and `source_id`. The kind is tested against an
+/// array first, computed once a statement, so a scan of the mirror stays on
+/// its kind index; then the pair, since another source may call a kind that
+/// is not its pipeline by the same name (the shape of `is_run!`, #2706).
 #[doc(hidden)]
 #[macro_export]
 macro_rules! link_set_member_fits {
-    ($member:literal, $entity:literal) => {
+    ($member:literal, $row:literal) => {
         concat!(
-            "(case when ",
+            "(",
+            $row,
+            ".kind = any(case when ",
             $member,
-            " = 'pipeline' then ",
-            $entity,
-            " <> all(array['repo', 'page', 'asset', 'monitor', 'ticket', 'pr', 'branch', \
-             'commit', 'build', 'ctx', 'note', 'route']) else ",
-            $entity,
-            " = ",
+            " = 'pipeline' then array(select pk.kind from pipeline_kinds pk) else array[",
             $member,
-            " end)"
+            "::text] end) and (",
+            $member,
+            " <> 'pipeline' or (",
+            $row,
+            ".source_id, ",
+            $row,
+            ".kind) in (select pk.source_id, pk.kind from pipeline_kinds pk)))"
         )
     };
 }
@@ -192,17 +211,29 @@ macro_rules! name_glob_matches {
 /// item's source is configured with the adapter that wrote it, as `under:`
 /// does. The job's read ([`crate::reach_walk!`]), the editor's read and the
 /// pattern dialog's preview all expand this, so they cannot disagree.
+///
+/// A member's kind is [`link_set_member_fits!`] over the statement's own
+/// [`link_set_pipeline_kinds!`] (#2707). The planner cannot count a kind
+/// array computed in the statement and guesses thousands of pipelines where
+/// a source has tens, and with that guess it read the `project:` and
+/// `under:` probes as one hashed pass over every item's projects: the
+/// pattern dialog's `project:Scale` 23 to 32 ms on Björn's scale database.
+/// `offset 0` keeps each probe a per-row index read, as it was planned
+/// when the kind test was a constant list.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! link_set_pattern_hits {
     ($pat:literal) => {
         concat!(
-            "select p.set_id, p.position, i.entity_id as id
+            "with ",
+            $crate::link_set_pipeline_kinds!(),
+            "
+        select p.set_id, p.position, i.entity_id as id
           from ",
             $pat,
             " p
           join sync.live_item i on ",
-            $crate::link_set_member_fits!("p.kind", "i.kind"),
+            $crate::link_set_member_fits!("p.kind", "i"),
             "
          where p.pattern is not null
            and (jsonb_array_length(coalesce(p.pattern->'sources', '[]')) = 0
@@ -219,13 +250,14 @@ macro_rules! link_set_pattern_hits {
                 "ip.path",
                 "array(select lower(pv) from jsonb_array_elements_text(p.pattern->'projects') pv)"
             ),
-            ")))
+            ") offset 0))
            and (jsonb_array_length(coalesce(p.pattern->'under', '[]')) = 0
                 or exists (select 1 from sync.item_parent ip
                              join knobas.source_config sc
                                on sc.id = i.source_id and sc.kind = ip.adapter_kind
                             where ip.entity_id = i.entity_id
-                              and lower(ip.name) in (select lower(uv) from jsonb_array_elements_text(p.pattern->'under') uv)))
+                              and lower(ip.name) in (select lower(uv) from jsonb_array_elements_text(p.pattern->'under') uv)
+                            offset 0))
            and (jsonb_array_length(coalesce(p.pattern->'names', '[]')) = 0
                 or exists (select 1 from jsonb_array_elements_text(p.pattern->'names') ng(g)
                             where ",
@@ -238,21 +270,6 @@ macro_rules! link_set_pattern_hits {
 #[cfg(test)]
 mod tests {
     use super::DEPTH;
-
-    #[test]
-    fn the_pipeline_exclusions_are_spelled_once() {
-        let fits = crate::link_set_member_fits!("m", "e");
-        let listed = fits
-            .split_once("all(array[")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(list, _)| list)
-            .expect("the exclusions are an array literal");
-        let spelled: Vec<&str> = listed
-            .split(',')
-            .map(|kind| kind.trim().trim_matches('\''))
-            .collect();
-        assert_eq!(spelled, super::NOT_PIPELINE_KINDS);
-    }
 
     #[test]
     fn the_depth_is_spelled_once() {
