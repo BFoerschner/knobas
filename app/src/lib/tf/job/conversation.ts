@@ -72,8 +72,10 @@ export interface Run {
 
 /**
  * `body` cut into runs, each `@name` or `[~name]` of an account in `me` marked
- * (R-5.3's `@name` in blue), by the backend's rule: not followed by another
- * name character (the inbox's ASCII `[A-Za-z0-9_]`), `.` or `-`.
+ * (R-5.3's `@name` in blue): not followed by another name character (ASCII
+ * `[A-Za-z0-9_]`), `.` or `-`. Drawing only: whether a comment mentions the
+ * reader is the backend's `mentions_me`, from the accounts the adapter
+ * declares the comment mentions (#2683), never from this text.
  */
 export function mentionRuns(body: string, me: readonly string[]): Run[] {
   const names = me.filter((name) => name !== "").map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
