@@ -563,7 +563,7 @@ pub(crate) async fn add_and_sync(
 
 /// Add a source of the fixture with `config` as the Add-source dialog does,
 /// and build it as the scheduler does.
-async fn add_source(
+pub(crate) async fn add_source(
     pool: &PgPool,
     registry: &Registry,
     id: &str,
@@ -942,8 +942,14 @@ async fn a_preview_shows_name_version_roles_hosts_and_limits_and_writes_nothing(
             .iter()
             .map(|r| r.role.as_str())
             .collect::<Vec<_>>(),
-        ["wasm-fixture:survey-desk", "ci", "wiki", "ticket-system"],
-        "the fixture's custom role, CI and the wiki"
+        [
+            "wasm-fixture:survey-desk",
+            "ci",
+            "wiki",
+            "ticket-system",
+            "code-host"
+        ],
+        "the fixture's custom role, CI, the wiki, the ticket system and the code host"
     );
     assert_eq!(
         preview.limits,

@@ -238,7 +238,8 @@ fn the_fixture_claims_its_custom_role_and_ci_with_every_optional_read() {
             "wasm-fixture:survey-desk",
             knobas_source::role::CI,
             knobas_source::role::WIKI,
-            knobas_source::role::TICKET_SYSTEM
+            knobas_source::role::TICKET_SYSTEM,
+            knobas_source::role::CODE_HOST
         ]
     );
     let ci = roles
