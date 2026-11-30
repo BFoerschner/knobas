@@ -753,11 +753,11 @@ test("only open-web.ts decides that a web address opens the browser", () => {
  * filters, the pages opened ahead, ...), and a section added at run time, an adapter's page, is in none of them. A
  * module reads the list instead: `navSections()`, `sectionName()`, `sectionOfHead()`, an entry's `filter` or `ahead`.
  *
- * An enumeration is one literal, array, object, call or block, that names five or more of the built-in sections'
- * ids directly in it (as a string or an object key, `case "tickets":` included), or a union of five or more of them as
- * string types. A special case names one section, or a few: Code, Time, Monitors and Inbox are the tabbed ones
- * (`route.ts`), four sections that take *This job* (`job/scoped.svelte.ts`). Tests are out: a test spells the list out
- * by hand on purpose, so a dropped section fails it.
+ * An enumeration is one literal, array (with what its elements name), object, call or block, that names five or more
+ * of the built-in sections' ids directly in it (as a string or an object key, `case "tickets":` included), or a union
+ * of five or more of them as string types. A special case names one section, or a few: Code, Time, Monitors and Inbox
+ * are the tabbed ones (`route.ts`), four sections that take *This job* (`job/scoped.svelte.ts`). Tests are out: a test
+ * spells the list out by hand on purpose, so a dropped section fails it.
  */
 const SECTIONS_LIST = join(ROOT, "lib", "tf", "sections.svelte.ts");
 const ENUMERATES = 5;
@@ -767,21 +767,30 @@ async function builtInSectionIds(): Promise<Set<string>> {
   return new Set(sections().map((one) => one.id));
 }
 
-/** The largest number of distinct section ids one literal, call, block or string union in `code` names directly. */
+/**
+ * The largest number of distinct section ids one literal, call, block or string union in `code` names directly. An
+ * array also counts what its elements name, so a list of entries (`[{ id: "tickets" }, { id: "inbox" }, …]`, the
+ * list's own shape) is an enumeration too.
+ */
 function sectionsNamedTogether(code: string, ids: ReadonlySet<string>): number {
   const token = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`(?:[^`\\]|\\.)*`|([A-Za-z_$][\w$]*)\s*:(?!:)|[[\]{}()]/g;
-  const frames: Set<string>[] = [new Set()];
+  const frames: { open: string; names: Set<string> }[] = [{ open: "", names: new Set() }];
   let most = 0;
   for (let match = token.exec(code); match !== null; match = token.exec(code)) {
     const [text, double, single, key] = match;
-    if (text === "[" || text === "{" || text === "(") frames.push(new Set());
-    else if (text === "]" || text === "}" || text === ")") most = Math.max(most, frames.length > 1 ? frames.pop()!.size : 0);
-    else {
+    if (text === "[" || text === "{" || text === "(") frames.push({ open: text, names: new Set() });
+    else if (text === "]" || text === "}" || text === ")") {
+      if (frames.length === 1) continue;
+      const done = frames.pop()!;
+      most = Math.max(most, done.names.size);
+      const into = frames[frames.length - 1]!;
+      if (into.open === "[") for (const name of done.names) into.names.add(name);
+    } else {
       const named = double ?? single ?? key;
-      if (named !== undefined && ids.has(named)) frames[frames.length - 1]!.add(named);
+      if (named !== undefined && ids.has(named)) frames[frames.length - 1]!.names.add(named);
     }
   }
-  most = Math.max(most, ...frames.map((frame) => frame.size));
+  most = Math.max(most, ...frames.map((frame) => frame.names.size));
   const union = new RegExp(`(?:"(?:${[...ids].join("|")})"\\s*\\|\\s*)+"(?:${[...ids].join("|")})"`, "g");
   for (const found of code.match(union) ?? []) most = Math.max(most, new Set(found.match(/"\w+"/g)).size);
   return most;
@@ -795,7 +804,9 @@ test("the enumeration rule finds a list of sections, not a special case", async 
   expect(named("const OF = { repo: 'code', pr: 'code', build: 'builds', page: 'docs', asset: 'assets', route: 'assets', time: 'time', inbox: 'inbox' };")).toBe(6);
   expect(named('switch (s) { case "tickets": return 1; case "inbox": case "code": case "builds": break; default: return s === "docs"; }')).toBe(5);
   expect(named('type Nav = "tickets" | "inbox" | "code" | "builds" | "docs";')).toBe(5);
-  expect(named('const AHEAD = [{ id: "tickets" }, { id: "inbox" }, { id: "code" }, { id: "builds" }];')).toBe(1);
+  expect(named('const AHEAD = [{ id: "tickets" }, { id: "inbox" }, { id: "code" }, { id: "builds" }, { id: "docs" }];')).toBe(5);
+  expect(named('const ROWS = [{ id: "tickets", name: "Tickets" }, { id: "inbox" }, { id: "code" }, { id: "builds" }];')).toBe(4);
+  expect(named('items.map((one) => { if (one === "code") return 1; }); items.map((one) => { if (one === "time") return 2; });')).toBe(1);
   expect(named('const TABBED = new Set(["code", "time", "monitors", "inbox"]);')).toBe(4);
   expect(named('function up(s) { if (s === "code" || s === "time") return "builds"; return s === "docs" ? "inbox" : null; }')).toBe(3);
   expect(named('const label = `${"tickets"} ${"inbox"} ${"code"} ${"builds"} ${"docs"}`;')).toBe(0);
