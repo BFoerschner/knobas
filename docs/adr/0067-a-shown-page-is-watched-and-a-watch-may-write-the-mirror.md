@@ -34,7 +34,7 @@ knobas reads a source in two ways: the sync, every few minutes, and a page's one
 - **The shell runs it**, for the one page in front, while the window is visible. Nothing is read while the window is hidden or another page is in front, and one read is made on the reader's return.
 - **The pace is the reader's choice per source**: 2 s, 5 s, 15 s, a minute, or only on a press. The source's default is a constant in its descriptor. A view's answer may name a pace of its own, which overrides both while that view is shown.
 - **`L` pauses. `R` and `⌘R` read now.** Either reads the address in front and nothing else.
-- **After a write from the page, 2 s for 20 s.**
+- **After a write from the page, the pace is 2 s for 20 s.**
 - **A source that does not answer is asked half as often each time, up to a minute.** The page keeps its last answer under ADR-0042's held line, and the status bar names the source.
 - **A page's reads are held to four in flight per source**, where the watch issues them. A tick rides the background lane. The first read of an address and a pressed read are a person's.
 - **No read replaces a form field that holds unsaved input.**
@@ -49,13 +49,13 @@ knobas reads a source in two ways: the sync, every few minutes, and a page's one
 ### A watch may write the mirror
 
 - **After a watch's read, each row that names an item is compared with the mirror.** An item the mirror lacks, or holds in another state than the row shows, is [refreshed](../../CONTEXT.md#refresh) (ADR-0031), so the launcher and the nav's counts are current while the reader looks.
-- **Only rows on screen, in the background lane, and not while a run of the source is in flight.** A refresh a watch asks for skips a busy source; it never waits behind the run as a landed write's does.
+- **Only rows on screen, in the background lane, and not while a run of the source is in flight.** A refresh a watch asks for takes the source's lock only if it is free, as the reader's *Refresh* does (ADR-0031, amended 2026-11-12), and otherwise skips. It never waits for a run and never makes one stand aside, as a landed write's read-back does (ADR-0031, amended 2026-11-24), so it never competes with the sync.
 - **Only for a kind the adapter can read one item of.** Otherwise the next run brings it.
 - **The watch writes nothing itself.** The refresh is the one path that puts a single item into the mirror outside a run.
 
 ### No Inbox entry and no notification
 
-- **An adapter page raises no Inbox entry and no desktop notification**, from a watch, a refresh or a run. The nav's counts (ADR-0066) are the signal.
+- **An adapter page raises no Inbox entry and no desktop notification** for its items, whether a watch saw them or a refresh or a run wrote them. The nav's counts (ADR-0066) are the signal. A source's failed sign-in is raised as for any source.
 
 ## Rejected
 
@@ -74,4 +74,5 @@ knobas reads a source in two ways: the sync, every few minutes, and a page's one
 - ADR-0020's rule 1 (a view is read when the detail opens) is amended in place, with a dated note, by the ticket that builds the watch: a view on an adapter page is read again at the watch's pace. ADR-0031 is amended on who refreshes, and ADR-0042 on a page address being held and drawn from the mirror.
 - The cap of four is kept in the app, where the watch issues its reads. The HTTP crate does not change.
 - The IPC schema gains reads for a view and for older rows, and the per-source default pace setting, carried in a backup and dropped with its source (contract §10.8).
+- A migration is owed for the held read of a page address only if the held read's key cannot take an address as it is, which is not yet verified (contract §10.8).
 - Open until a real server is read, and the adapter's spec to settle: the right default pace.
