@@ -87,6 +87,8 @@ pub(super) enum Shape {
     Parent,
     /// One JSON object (#2050): a saved view's sprint.
     Object,
+    /// A string or a JSON number (#2709): a saved view's id.
+    TextOrNumber,
 }
 
 impl Shape {
@@ -107,6 +109,7 @@ impl Shape {
                         .is_some_and(|chain| chain.iter().all(Value::is_object))
             }
             Shape::Object => value.is_object(),
+            Shape::TextOrNumber => value.is_string() || value.is_number(),
         }
     }
 }
@@ -336,6 +339,43 @@ fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
     needs
 }
 
+/// A saved-view kind's declared paths (#2709): its kind, id, query, columns
+/// and keys, held for their shape only, as `address` is: a filter may omit
+/// its columns, and a record without the key says nothing. Battery clause 6
+/// holds each to the adapter's own corpus. Only these are held on a role's
+/// optional kind: what else such a kind declares stays unchecked here, as it
+/// was before #2709.
+fn saved_view_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
+    let mut needs = Vec::new();
+    for (field, shape, candidates) in [
+        ("view_kind", Shape::Text, paths.view_kind.clone()),
+        ("view_id", Shape::TextOrNumber, paths.view_id.clone()),
+        ("view_query", Shape::Text, paths.view_query.clone()),
+        ("view_columns", Shape::List, paths.view_columns.clone()),
+        (
+            "view_keys",
+            Shape::List,
+            paths.view_keys.iter().map(|l| l.at.clone()).collect(),
+        ),
+    ] {
+        if !candidates.is_empty() {
+            needs.push(Need {
+                role_at,
+                kind: paths.kind.clone(),
+                field,
+                shape,
+                within: Within::Record,
+                candidates,
+                absent_is_none: true,
+                resolved: false,
+                wrong: None,
+                missing: None,
+            });
+        }
+    }
+    needs
+}
+
 /// The kind a minimum's [`KindOf`] names on this descriptor, and its paths:
 /// by id, or the first emitted kind declaring the frame, as
 /// [`check`](super::check) picks it.
@@ -385,6 +425,12 @@ impl DataCheck {
                     });
                 }
                 needs.extend(declared_needs(role_at, paths));
+            }
+            for opt in min.optional_kinds {
+                let Some(paths) = kind_paths(descriptor, opt.kind) else {
+                    continue;
+                };
+                needs.extend(saved_view_needs(role_at, paths));
             }
             roles.push((claim.role.clone(), kinds));
         }
@@ -875,6 +921,62 @@ mod tests {
         assert_eq!(
             (miss.field.as_str(), miss.path.as_str()),
             ("status_text", "statusText")
+        );
+    }
+
+    /// A saved-view kind's declared paths (#2709) are held for their shape on
+    /// observed views: `view_id` accepts a number or a string, an omitted
+    /// field is no miss, and a wrong shape fails the role. Nothing else the
+    /// optional kind declares is held: its thread, at a key no view has, is
+    /// no miss.
+    #[test]
+    fn saved_view_paths_accept_string_or_number_id_and_catch_a_wrong_shape() {
+        let mut d = tickets(&["fields", "priority", "name"]);
+        d.entity_kinds.push(crate::KindInfo {
+            id: "board".into(),
+            label: "Board".into(),
+            plural: "Boards".into(),
+            monogram: "BD".into(),
+            full_sync_exhaustive: true,
+            refreshes: true,
+            title_stays_in_mirror: false,
+        });
+        d.payload_paths.push(KindPaths {
+            kind: "board".into(),
+            frame: Some(knobas_spi_types::payload::Frame::SavedView),
+            source_query: vec![PayloadPath::of(["jql"])],
+            view_kind: vec![PayloadPath::of(["shape"])],
+            view_id: vec![PayloadPath::of(["code"])],
+            view_query: vec![PayloadPath::of(["effective"])],
+            view_columns: vec![PayloadPath::of(["lanes"])],
+            view_keys: vec![knobas_spi_types::payload::ListPath {
+                at: PayloadPath::of(["items"]),
+                entry: PayloadPath::default(),
+            }],
+            comments: vec![knobas_spi_types::payload::CommentPath {
+                at: PayloadPath::of(["thread"]),
+                ..Default::default()
+            }],
+            ..KindPaths::default()
+        });
+        let mut ok = DataCheck::new(&d);
+        ok.observe("ticket", &ticket(Value::Null));
+        ok.observe(
+            "board",
+            &json!({ "shape": "board", "code": 42, "effective": "p = 1", "lanes": [], "items": ["A-1"] }),
+        );
+        ok.observe("board", &json!({ "shape": "filter", "code": "f-9" }));
+        let [v] = ok.finish().try_into().unwrap();
+        assert_eq!(v.miss, None);
+
+        let mut bad = DataCheck::new(&d);
+        bad.observe("ticket", &ticket(Value::Null));
+        bad.observe("board", &json!({ "lanes": "not-an-array" }));
+        let [v] = bad.finish().try_into().unwrap();
+        let miss = v.miss.expect("wrong shape on view_columns");
+        assert_eq!(
+            (miss.kind.as_str(), miss.field.as_str(), miss.path.as_str()),
+            ("board", "view_columns", "lanes")
         );
     }
 }

@@ -455,7 +455,8 @@ fn forge_paths() -> Vec<KindPaths> {
 }
 
 /// The tracker's declarations as Jira's template states them: a ticket
-/// names its project, and a view is a saved view.
+/// names its project, and a view is a saved view whose kind and keys sit at
+/// Jira's `kind` and `keys` (#2709).
 fn tracker_paths() -> Vec<KindPaths> {
     vec![
         KindPaths {
@@ -466,6 +467,11 @@ fn tracker_paths() -> Vec<KindPaths> {
         KindPaths {
             kind: "view".to_owned(),
             frame: Some(knobas_core::payload::Frame::SavedView),
+            view_kind: vec![PayloadPath::of(["kind"])],
+            view_keys: vec![knobas_core::payload::ListPath {
+                at: PayloadPath::of(["keys"]),
+                entry: PayloadPath::default(),
+            }],
             ..KindPaths::default()
         },
     ]

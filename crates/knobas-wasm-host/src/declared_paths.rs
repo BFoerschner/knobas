@@ -30,6 +30,11 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
             paths.address.clear();
             paths.status_text.clear();
             paths.config_projects = None;
+            paths.view_kind.clear();
+            paths.view_id.clear();
+            paths.view_query.clear();
+            paths.view_columns.clear();
+            paths.view_keys.clear();
             for parent in &mut paths.parent {
                 parent.key.clear();
             }
@@ -67,6 +72,14 @@ mod tests {
             address: vec![PayloadPath::of(["watches"])],
             status_text: vec![PayloadPath::of(["verdict"])],
             config_projects: Some("harbours".into()),
+            view_kind: vec![PayloadPath::of(["shape"])],
+            view_id: vec![PayloadPath::of(["code"])],
+            view_query: vec![PayloadPath::of(["effective"])],
+            view_columns: vec![PayloadPath::of(["lanes"])],
+            view_keys: vec![ListPath {
+                at: PayloadPath::of(["items"]),
+                entry: PayloadPath::of(["ref"]),
+            }],
             editor_name: vec![PayloadPath::of(["signed_by"])],
             ..KindPaths::default()
         }];
@@ -94,6 +107,11 @@ mod tests {
         assert!(paths.address.is_empty());
         assert!(paths.status_text.is_empty());
         assert_eq!(paths.config_projects, None);
+        assert!(paths.view_kind.is_empty());
+        assert!(paths.view_id.is_empty());
+        assert!(paths.view_query.is_empty());
+        assert!(paths.view_columns.is_empty());
+        assert!(paths.view_keys.is_empty());
         assert!(paths.editor_name.is_empty());
         assert!(descriptor.search_aliases.is_empty());
         assert_eq!(paths.parent[0].at, PayloadPath::of(["moored_under"]));

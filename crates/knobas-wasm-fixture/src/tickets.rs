@@ -166,8 +166,8 @@ pub fn board_kind() -> KindInfo {
     }
 }
 
-/// Where the board keeps its query, and the config key naming the
-/// harbours the source syncs (#2686): `harbours`, no key name of Jira's.
+/// Where the board keeps its values, and the config key naming the harbours
+/// the source syncs (#2686, #2709): no key name of Jira's.
 pub fn board_paths() -> KindPaths {
     KindPaths {
         kind: BOARD_KIND.into(),
@@ -175,6 +175,14 @@ pub fn board_paths() -> KindPaths {
         system_name: Some("Quaywright".into()),
         source_query: vec![PayloadPath::of(["says"])],
         config_projects: Some("harbours".into()),
+        view_kind: vec![PayloadPath::of(["shape"])],
+        view_id: vec![PayloadPath::of(["code"])],
+        view_query: vec![PayloadPath::of(["effective"])],
+        view_columns: vec![PayloadPath::of(["lanes"])],
+        view_keys: vec![ListPath {
+            at: PayloadPath::of(["berths"]),
+            entry: PayloadPath::of(["ref"]),
+        }],
         ..KindPaths::default()
     }
 }
@@ -191,15 +199,21 @@ pub fn board(source: &str) -> SyncItem {
         author: None,
         updated_at: Utc.with_ymd_and_hms(2026, 11, 21, 9, 0, 0).single(),
         payload: serde_json::json!({
-            "kind": "board",
-            "id": "7",
+            "shape": "board",
+            "code": "7",
             "says": "harbour in (BERTH, DOCK)",
-            "query": "harbour in (BERTH, DOCK)",
-            "columns": [
+            "effective": "harbour in (BERTH, DOCK)",
+            "lanes": [
                 { "name": "To Do", "statuses": ["To Do"], "limit": null },
                 { "name": "Doing", "statuses": ["In Progress"], "limit": null },
             ],
-            "keys": ["BERTH-1", "DOCK-4", "BERTH-2", "BERTH-9", "DOCK-5"],
+            "berths": [
+                { "ref": "BERTH-1" },
+                { "ref": "DOCK-4" },
+                { "ref": "BERTH-2" },
+                { "ref": "BERTH-9" },
+                { "ref": "DOCK-5" },
+            ],
         }),
         web_url: None,
         deleted: false,

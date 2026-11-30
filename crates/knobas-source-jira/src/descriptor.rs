@@ -369,14 +369,23 @@ fn payload_paths() -> Vec<knobas_source::KindPaths> {
             // Jira's, not the source's name: a source named *Jira EU* still
             // lists its views under *Jira boards* and *Jira filters*.
             system_name: Some("Jira".to_owned()),
-            // Where `views` writes them (#2050): the saved filter's JQL (a
-            // filter's own), the board's type, a Kanban board's sub-query and
-            // a Scrum board's active sprint. The projection reads these and
-            // no key of its own.
+            // Where `views` writes them (#2050, #2709): the saved filter's
+            // JQL (a filter's own), the board's type, a Kanban board's
+            // sub-query, a Scrum board's active sprint, and the view's kind,
+            // id, effective query, columns and ticket keys. The projection
+            // reads these and no key of its own.
             source_query: vec![PayloadPath::of(["jql"])],
             board_type: vec![PayloadPath::of(["type"])],
             sub_query: vec![PayloadPath::of(["sub_query"])],
             sprint: vec![PayloadPath::of(["sprint"])],
+            view_kind: vec![PayloadPath::of(["kind"])],
+            view_id: vec![PayloadPath::of(["id"])],
+            view_query: vec![PayloadPath::of(["query"])],
+            view_columns: vec![PayloadPath::of(["columns"])],
+            view_keys: vec![knobas_core::payload::ListPath {
+                at: PayloadPath::of(["keys"]),
+                entry: PayloadPath::default(),
+            }],
             // The config key that lists the projects a source syncs (#2686,
             // `JiraConfig::projects`): a view's tickets in a project not
             // listed there are its *not synced* warning, and *Sync WEB too*
