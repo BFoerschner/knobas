@@ -33,7 +33,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 # The SDK by git, at a knobas release tag. The tag decides the interface
-# version you build against (the SDK's own version). This page needs 1.8.0,
+# version you build against (the SDK's own version). This page needs 1.8.0 or later,
 # the first with the HTTP client: put the tag of a knobas release that
 # ships it in place of <release>. Keep the name: the export macro refers to
 # `knobas_adapter_sdk`.
@@ -276,7 +276,7 @@ shasum -a 256 dist/knobas_adapter_memos.wasm
 {
   "adapter_kind": "memos",
   "adapter_version": "0.1.0",
-  "interface_version": "1.8.0",
+  "interface_version": "1.9.0",
   "artifact": { "file": "knobas_adapter_memos.wasm", "sha256": "<the 64 hex digits>" },
   "hosts": ["{base_url}"]
 }

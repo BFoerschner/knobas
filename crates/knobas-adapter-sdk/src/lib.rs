@@ -166,9 +166,23 @@ use knobas_source::{pipeline, run, view};
     feature = "v1_3",
     feature = "v1_5",
     feature = "v1_6",
-    feature = "v1_7"
+    feature = "v1_7",
+    feature = "v1_8"
 )))]
 pub const INTERFACE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The `knobas:adapter` version this SDK builds against: the frozen 1.8.0
+/// world, under the `v1_8` feature.
+#[cfg(all(
+    feature = "v1_8",
+    not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ))
+))]
+pub const INTERFACE_VERSION: &str = "1.8.0";
 /// The `knobas:adapter` version this SDK builds against: the frozen 1.7.0
 /// world, under the `v1_7` feature.
 #[cfg(all(
@@ -205,11 +219,31 @@ pub mod bindings {
         feature = "v1_3",
         feature = "v1_5",
         feature = "v1_6",
-        feature = "v1_7"
+        feature = "v1_7",
+        feature = "v1_8"
     )))]
     wit_bindgen::generate!({
         world: "adapter",
         path: "../knobas-wasm-host/wit",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
+    #[cfg(all(
+        feature = "v1_8",
+        not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ))
+    ))]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.8.0",
         pub_export_macro: true,
         export_macro_name: "export_world",
         default_bindings_module: "knobas_adapter_sdk::bindings",
@@ -1301,9 +1335,24 @@ mod tests {
             feature = "v1_3",
             feature = "v1_5",
             feature = "v1_6",
-            feature = "v1_7"
+            feature = "v1_7",
+            feature = "v1_8"
         )))]
         assert_eq!(super::INTERFACE_VERSION, wit_version(wit));
+        #[cfg(all(
+            feature = "v1_8",
+            not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            ))
+        ))]
+        assert_eq!(
+            super::INTERFACE_VERSION,
+            wit_version(include_str!("../wit-1.8.0/adapter.wit"))
+        );
         #[cfg(all(
             feature = "v1_7",
             not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5", feature = "v1_6"))

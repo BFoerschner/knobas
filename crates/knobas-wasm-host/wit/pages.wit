@@ -1,0 +1,24 @@
+package knobas:adapter@1.9.0;
+
+/// Pages, a family of `knobas:adapter@1.9.0` (spec #2719): a custom role's
+/// page, which the adapter composes from blocks and knobas draws.
+///
+/// A page crosses in the three ways ADR-0065 names. Its declaration is a
+/// constant in the descriptor's JSON (a custom role's claim names its page),
+/// so it needs no function here. The reads of the source (a source's rail,
+/// the view of one address with its view state, rows older than what the
+/// mirror keeps) and the draws with no network (the rail and the view as far
+/// as the mirror's records draw them) join this file's interfaces, each in
+/// the change that adds it.
+
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it. Empty: nothing crosses yet.
+world pages-imports {
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.8 still loads. Empty: nothing crosses yet.
+world pages-exports {
+}

@@ -19,15 +19,17 @@
 /// **One file per family** (1.8.0, spec #2638). This file holds what 1.7.0
 /// had. Each family of functions 1.8.0 adds has a file of its own beside it:
 /// `refusals.wit`, `sink-notes.wit`, `byte-reads.wit`, `code-reads.wit`,
-/// `passwords.wit`, `credentials.wit`, `memory.wit` and `follow-up.wit`. Each
+/// `passwords.wit`, `credentials.wit`, `memory.wit` and `follow-up.wit`; 1.9.0
+/// adds `pages.wit` (spec #2719). Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the
 /// next minor starts, this whole folder is copied to
-/// `crates/knobas-adapter-sdk/wit-1.8.0/` and frozen. A family file starts
+/// `crates/knobas-adapter-sdk/wit-1.9.0/` and frozen, as 1.8.0's was to
+/// `wit-1.8.0/`. A family file starts
 /// with its `package` line and nothing above it: wit-parser reads every
 /// comment as a doc comment, and only this file may document the package.
-package knobas:adapter@1.8.0;
+package knobas:adapter@1.9.0;
 
 interface types {
     /// The serde JSON of the `knobas-source` type its use names.
@@ -460,6 +462,7 @@ world hosted {
     include credentials-imports;
     include memory-imports;
     include follow-up-imports;
+    include pages-imports;
 }
 
 /// What an external adapter is: it exports `source`, `downloads`, `query`,
@@ -474,7 +477,8 @@ world hosted {
 /// (#1208); 1.3.0 added `sink.walked` (#1380); 1.4.0 added `refresh`
 /// (#2101); 1.5.0 added `docs` (#2442); 1.6.0 added `tickets` (ADR-0054).
 /// 1.8.0 adds each family's exports through its `<family>-exports` world,
-/// in the family's own file (spec #2638).
+/// in the family's own file (spec #2638); 1.9.0 adds the pages family's
+/// (spec #2719).
 world adapter {
     include hosted;
     export downloads;
@@ -491,4 +495,5 @@ world adapter {
     include credentials-exports;
     include memory-exports;
     include follow-up-exports;
+    include pages-exports;
 }
