@@ -59,6 +59,7 @@ mod external_passwords;
 mod external_sink_notes;
 mod external_tickets;
 mod external_views;
+mod external_yard;
 mod favourites_ipc;
 mod file_pipelines;
 mod files_on_sync;
