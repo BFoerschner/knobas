@@ -133,7 +133,12 @@ async fn the_yard_s_transfers_are_found_in_five_tones_and_come_to_rest_without_a
         .find(|h| h.row.entity_id == running.entity_id)
         .unwrap_or_else(|| panic!("{} is found again: {found:?}", running.entity_id));
     let chip = now.row.state.as_ref().unwrap();
-    assert_ne!(chip.tone, Some(Tone::Info), "{} came to rest", running.entity_id);
+    assert_ne!(
+        chip.tone,
+        Some(Tone::Info),
+        "{} came to rest",
+        running.entity_id
+    );
 
     // One transfer is read by its id.
     let read = later.refresh(&running.entity_id).await.unwrap();

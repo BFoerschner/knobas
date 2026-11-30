@@ -377,7 +377,7 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
     let longest = FLOWS.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
     let longest = i64::try_from(longest).unwrap_or(0) * STEP_SECS;
     let mut items = Vec::new();
-    for lane in 0..LANES.len() {
+    for (lane, (_, _, every)) in LANES.iter().enumerate() {
         for was in started_between(lane, since - longest - STEP_SECS, since) {
             if !was.held(since) || was.standing(since).state != "running" {
                 continue;
@@ -391,7 +391,7 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
             }
         }
         let fresh: Vec<Transfer> = started_between(lane, since.max(now - HELD_SECS), now).collect();
-        let newest_number = now.div_euclid(LANES[lane].2);
+        let newest_number = now.div_euclid(*every);
         items.extend(
             fresh
                 .iter()

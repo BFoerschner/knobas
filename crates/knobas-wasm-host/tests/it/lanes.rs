@@ -49,7 +49,10 @@ fn noon() -> DateTime<Utc> {
 
 async fn synced(source: &dyn Source, cursor: Option<String>) -> (Vec<SyncItem>, String) {
     let mut sink = VecSink(Vec::new());
-    let cursor = source.sync(cursor, &mut sink).await.expect("the yard syncs");
+    let cursor = source
+        .sync(cursor, &mut sink)
+        .await
+        .expect("the yard syncs");
     (sink.0, cursor)
 }
 
@@ -195,7 +198,10 @@ async fn a_full_sync_keeps_what_asks_for_a_person_and_the_newest_of_each_lane() 
             let started: DateTime<Utc> = t.payload["started"].as_str().unwrap().parse().unwrap();
             started < noon() - Duration::minutes(15)
         });
-    assert!(old.is_some(), "a transfer from a quarter of an hour ago is kept");
+    assert!(
+        old.is_some(),
+        "a transfer from a quarter of an hour ago is kept"
+    );
 }
 
 /// A second run later, from the first run's cursor, hands each transfer

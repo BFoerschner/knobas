@@ -232,7 +232,7 @@ mod fetch;
     feature = "v1_6",
     feature = "v1_7"
 )))]
-mod long_poll;
+mod lanes;
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -240,7 +240,7 @@ mod long_poll;
     feature = "v1_6",
     feature = "v1_7"
 )))]
-mod lanes;
+mod long_poll;
 #[cfg(not(any(
     feature = "v1_0",
     feature = "v1_3",
@@ -2281,10 +2281,7 @@ impl Adapter for Fixture {
             feature = "v1_6",
             feature = "v1_7"
         )))]
-        if let Some(found) = self
-            .lanes
-            .and_then(|now| lanes::read(&self.id, key, now))
-        {
+        if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
             return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
         }
         // A vault's kinds are not refreshed (`passwords::kind_infos`).
