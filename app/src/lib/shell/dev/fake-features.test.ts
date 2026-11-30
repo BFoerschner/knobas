@@ -1031,3 +1031,16 @@ test("passwords: ?pw-second adds a second filler, an external vault whose Settin
   // Without the switch the page has Pleasant alone.
   expect(((demoHandlers() as Calls)["passwords_held"]!({}) as { sources: unknown[] }).sources).toHaveLength(1);
 });
+
+test("an adapter page: ?fake-page installs the fixture with a source whose page_view answers the yard (#2726)", async () => {
+  const sources = await import("./fake/sources");
+  sources.seed(new URLSearchParams("fake-page"));
+  const h = demoHandlers(new URLSearchParams("fake-page")) as Calls;
+  expect(h["installed_pages"]!({})).toEqual([
+    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", sources: [{ id: "yard", display_name: "Harbour yard" }] },
+  ]);
+  const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } }) as SourceView;
+  expect(view.sections[0]!.blocks[0]).toMatchObject({ type: "page_head", title: "Yard", chip: "failed", tone: "err" });
+  expect(h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:other", path: "", state: {} } })).toBeNull();
+  expect(() => h["page_view"]!({ sourceId: "nobody", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } })).toThrow();
+});

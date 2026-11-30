@@ -837,7 +837,8 @@ const VAULT_ADAPTER: SourceDescriptor = descriptor({
  * the reader. The README's screenshots (`docs/screenshots/shots.txt`) ask for it,
  * because the refusing TeamCity and the missing Kuma token draw in err tone at
  * the foot of every page, which a shot of the credential flow wants and a picture
- * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670).
+ * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670). `?fake-page` installs the fixture
+ * adapter with one source of it, whose page then has its nav entry (#2726).
  */
 export function seed(params: URLSearchParams): void {
   // `?fake-held-run`: Confluence's last run was held back for removing most
@@ -860,6 +861,15 @@ export function seed(params: URLSearchParams): void {
       roles: [{ role: "passwords", reads: ["read_secret"] }],
     });
     FIXTURE_ADAPTERS.push(VAULT_ADAPTER);
+  }
+  // `?fake-page`: the fixture adapter installed, with one source of it whose yard is on (#2726), so its page has a nav
+  // entry and `#/wasm-fixture.survey-desk` draws the yard: what a shot of the adapter page starts from.
+  if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
+    const manifest = "/releases/harbour/knobas-adapter.json";
+    installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
+    handlers()["add_source"]!({
+      input: { id: "yard", display_name: "Harbour yard", adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", config: { lanes: true }, sync_interval_secs: 900, enabled: true },
+    });
   }
   if (!params.has("fake-sources-healthy")) return;
   for (const source of FIXTURE_SOURCES) {
