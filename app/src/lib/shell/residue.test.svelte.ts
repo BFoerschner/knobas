@@ -312,6 +312,9 @@ vi.mock("../ipc/sources", () => ({
   testSource: () => deferred({ ok: true, account: null, server_version: null, secret_expires_at: null, error: null, code: null, elapsed_ms: 1, detail: null, discovered: {} }),
   reindexFts: () => deferred(undefined),
   pendingWrites: () => deferred([]),
+  // The installed adapter pages and a page's view (#2726): none installed.
+  installedPages: () => deferred([]),
+  pageView: () => deferred(null),
 }));
 
 /**
@@ -665,6 +668,8 @@ const TfDiffView = (await import("../tf/diff/TfDiffView.svelte")).default;
 const TfFindBar = (await import("../tf/TfFindBar.svelte")).default;
 const TfDiffRendered = (await import("../tf/diff/TfDiffRendered.svelte")).default;
 const TfItem = (await import("../tf/item/TfItem.svelte")).default;
+const TfAdapterPage = (await import("../tf/adapter-page/TfAdapterPage.svelte")).default;
+const { holdPages } = await import("../tf/adapter-page/pages.svelte");
 const TfDetailRefresh = (await import("../tf/TfDetailRefresh.svelte")).default;
 const { createDetailRefresh } = await import("../tf/refresh.svelte");
 const { refreshProbe } = await import("../tf/refresh.fixture");
@@ -3011,6 +3016,31 @@ const CASES: Case[] = [
         },
       }),
     }),
+  },
+  // An adapter page (#2726): the installed page held, and its source's view of the address, answering late.
+  {
+    name: "TfAdapterPage",
+    source: "lib/tf/adapter-page/TfAdapterPage.svelte",
+    open: (target) => {
+      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", sources: [{ id: "yard", display_name: "Harbour yard" }] }]);
+      return {
+        app: mount(TfAdapterPage, {
+          target,
+          props: {
+            section: "wasm-fixture.survey-desk",
+            rest: [],
+            ready: true,
+            ports: {
+              pageView: () =>
+                deferred({
+                  sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [{ type: "page_head", crumbs: [], title: "Yard", chip: null, tone: null, sub: null, facts: [], actions: [] }] }],
+                  actions: [],
+                } as never),
+            },
+          },
+        }),
+      };
+    },
   },
   // A detail's *Sync now* (#2107): its source's run, listened for on `sync:state`, which never ends here.
   {
