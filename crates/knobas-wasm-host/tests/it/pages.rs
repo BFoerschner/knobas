@@ -175,6 +175,7 @@ async fn the_view_state_crosses_with_the_address() {
         .page_view(&PageAddress::new(PAGE, ""))
         .await
         .expect("the read crosses");
+    assert!(with.is_some(), "the read with a state answers the page");
     assert_eq!(with, without);
 }
 
