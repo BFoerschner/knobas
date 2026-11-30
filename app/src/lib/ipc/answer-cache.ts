@@ -166,6 +166,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "list_installed_adapters",
   // The installed adapter pages (#2725): the registry's templates and the sources' rows, changing nothing.
   "installed_pages",
+  // The view of an adapter page's address (#2726): the source's own read, never kept.
+  "page_view",
   "standup_publish_target",
   "list_contexts",
   "entity_view",

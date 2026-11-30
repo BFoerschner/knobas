@@ -190,6 +190,9 @@
   /** What the view's blocks may ask of the page: an entity row opens the item's address (#2723). */
   const blockHost: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
+    // A detail stands on no adapter page: a page head's places draw unlinked, under the detail's own breadcrumb.
+    hrefOfPath: () => null,
+    place: null,
     act: press,
   };
 </script>

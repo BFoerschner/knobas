@@ -31,8 +31,31 @@ let started: ViewAction[] = [];
 
 const HOST: BlockHost = {
   hrefOf: (entityId) => `#/somewhere/${entityId}`,
+  hrefOfPath: () => null,
+  place: null,
   act: (action) => started.push(action),
 };
+
+/** A host on an adapter page (#2726): the page's and the source's names lead, and a path links on the page. */
+const ON_PAGE: BlockHost = {
+  ...HOST,
+  hrefOfPath: (path) => `#/page/yard/${path}`,
+  place: { lead: [{ name: "Survey desk" }, { name: "Harbour yard", href: "#/page/yard" }], back: null },
+};
+
+const HEAD = {
+  type: "page_head",
+  crumbs: [
+    { name: "Reefer lane", path: "lane/reefer" },
+    { name: "reefer-4", path: "lane/reefer/4" },
+  ],
+  title: "Discharge QWRU 1234567",
+  chip: "running",
+  tone: "info",
+  sub: "Step 3 of 4",
+  facts: [{ label: "Lane", value: "Reefer", tone: null }],
+  actions: [RESTOCK],
+} as const satisfies ViewBlock;
 
 beforeEach(() => {
   target = document.createElement("div");
@@ -45,6 +68,9 @@ afterEach(() => {
   drawn = null;
   target.remove();
 });
+
+/** The breadcrumb's places, in order. */
+const trail = () => (target.querySelector("nav.tf-crumbs")?.textContent ?? "").split("›").map((part) => part.trim());
 
 function draw(blocks: ViewBlock[], host: BlockHost = HOST) {
   drawn = mount(TfBlocks, { target, props: { blocks, host } });
@@ -92,6 +118,26 @@ test("pressing an action asks the host to start it, and a disabled one asks noth
   expect(scrap!.title).toBe("Not while in use.");
 });
 
+test("a page head's crumbs follow its host's place, each linked by its path but the last", () => {
+  draw([HEAD], ON_PAGE);
+
+  const crumbs = target.querySelector("nav.tf-crumbs")!;
+  expect(trail()).toEqual(["Survey desk", "Harbour yard", "Reefer lane", "reefer-4"]);
+  expect([...crumbs.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["#/page/yard", "#/page/yard/lane/reefer"]);
+  expect(target.querySelector("h1")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Discharge QWRU 1234567 Running");
+  expect(target.querySelector("h1 .tf-chip")?.classList.contains("tf-info")).toBe(true);
+  expect(target.querySelector(".tf-sub")?.textContent).toBe("Step 3 of 4");
+  target.querySelector<HTMLButtonElement>(".tf-acts button")!.click();
+  expect(started).toEqual([RESTOCK]);
+});
+
+test("on a detail, a page head's places draw unlinked and lead with nothing", () => {
+  draw([HEAD]);
+
+  expect(trail()).toEqual(["Reefer lane", "reefer-4"]);
+  expect(target.querySelector("nav.tf-crumbs a")).toBeNull();
+});
+
 test("a block type it has no drawing for draws the line naming it", () => {
   draw([{ type: "log", text: "x", truncated: false }, { type: "settings", title: null, entity: "e", write_op: "w", values: [] }]);
 
@@ -106,6 +152,7 @@ test("every string of a block is text, never markup", () => {
     { type: "entities", title: evil, rows: [{ entity_id: evil, title: evil, chip: evil, tone: null, meta: evil, url: null }] },
     { type: "log", text: evil, truncated: false },
     { type: "actions", actions: [{ ...RESTOCK, label: evil, disabled: evil }] },
+    { ...HEAD, crumbs: [{ name: evil, path: null }], title: evil, chip: evil, sub: evil, facts: [{ label: evil, value: evil, tone: null }] },
   ]);
 
   expect(target.querySelector("b, img")).toBeNull();

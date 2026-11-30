@@ -56,6 +56,9 @@ export const RESETS: Record<string, () => Promise<void>> = {
   "shell/windowed.svelte.ts#viewReads": async () => (await import("./windowed.svelte")).forgetViewReads(),
   // The sections added at run time (#2722): a test's added section would give the next one's nav an entry it never added.
   "tf/sections.svelte.ts#added": async () => (await import("../tf/sections.svelte")).forgetAddedSections(),
+  // The installed adapter pages and their entries (#2726): a test's page would give the next one's nav its entry.
+  "tf/adapter-page/pages.svelte.ts#held": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/pages.svelte.ts#entries": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   // How many dialogs are open (PR #2479): a test that left one drawn would keep the toasts lowered for the next.
   "tf/modals.svelte.ts#modals": async () => {
     (await import("../tf/modals.svelte")).modals.open = 0;

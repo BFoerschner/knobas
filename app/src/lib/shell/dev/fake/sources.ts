@@ -10,6 +10,8 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
+import type { PageAddress } from "../../../ipc/entity";
+import { fakePageView } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -879,6 +881,11 @@ export function handlers(): Handlers {
     install_adapter: (args) => installAdapter(args),
     list_installed_adapters: () => INSTALLED,
     installed_pages: () => installedPages(),
+    // The view of an address on the fixture's page (#2726), as the fixture answers it.
+    page_view: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      return fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
+    },
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),

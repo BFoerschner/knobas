@@ -45,6 +45,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
+import type { PageAddress, SourceView } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -206,6 +207,15 @@ export function listInstalledAdapters(): Promise<AdapterStatus[]> {
  */
 export function installedPages(): Promise<InstalledPage[]> {
   return invoke<InstalledPage[]>("installed_pages");
+}
+
+/**
+ * The view of `address` on source `sourceId`'s adapter page (spec #2719,
+ * #2726): that one source's answer, read live and kept nowhere. `null` is no
+ * page; a path the adapter does not know is its own view of it.
+ */
+export function pageView(sourceId: string, address: PageAddress): Promise<SourceView | null> {
+  return invoke<SourceView | null>("page_view", { sourceId, address });
 }
 
 /** Check every installed adapter for a newer release; changes no install. */

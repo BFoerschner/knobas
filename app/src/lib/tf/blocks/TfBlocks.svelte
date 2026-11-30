@@ -1,23 +1,36 @@
 <!--
   The one renderer of a source view's blocks (#2723, spec #2719): an item's
-  detail draws its sections' blocks with it, and an adapter page will too. It
+  detail draws its sections' blocks with it, and an adapter page does too. It
   is handed the blocks and what a block may ask of where it stands, and knows
   nothing of the page it stands on.
 
   It draws the vocabulary and never learns which adapter drew it: facts, text
-  and entity lists, a log as text, and an `actions` block as small buttons. A
+  and entity lists, a log as text, an `actions` block as small buttons, and an
+  adapter page's head with its crumbs, title, state chip, facts and toolbar. A
   block of a type it has no drawing for is named, not drawn. Every string of a
   block is interpolated, never markup; a text block the source marks Markdown
   goes through the Markdown component, which builds no markup from a string.
 -->
 <script module lang="ts">
   import type { ViewAction } from "../../ipc/entity";
+  import type { EscTarget } from "../escape";
+  import type { Crumb } from "../TfCrumbs.svelte";
 
   /** What a block may ask of where it stands. */
   export interface BlockHost {
     /** The address an entity row opens, as its link's `href`. */
     hrefOf: (entityId: string) => string;
-    /** Start one of the source's actions, pressed in an `actions` block. Never called for a disabled one. */
+    /**
+     * The address of a path on the adapter page the view stands on (spec #2719, #2726), as its link's `href`: a page
+     * head's crumb. `null` where the view stands on no page, an item's detail, which draws the place unlinked.
+     */
+    hrefOfPath: (path: string) => string | null;
+    /**
+     * Where the view stands, which a page head's crumbs follow: the page's name and the source's on an adapter page,
+     * and where `Esc` goes, which the breadcrumb's hint names. `null` on a detail, which draws its own breadcrumb.
+     */
+    place: { lead: readonly Crumb[]; back: EscTarget | null } | null;
+    /** Start one of the source's actions, pressed in an `actions` block or a page head's toolbar. Never called for a disabled one. */
     act: (action: ViewAction) => void;
   }
 </script>
@@ -27,8 +40,13 @@
   import TfStateChip from "../TfStateChip.svelte";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
+  import TfCrumbs from "../TfCrumbs.svelte";
+  import { pageCrumbs } from "./page-head";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
+
+  /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
+  const inHeaderOrder = (actions: ViewAction[]) => [...actions.filter((action) => action.primary), ...actions.filter((action) => !action.primary)];
 </script>
 
 {#each blocks as block, n (n)}
@@ -61,6 +79,28 @@
     </ul>
   {:else if block.type === "log"}
     <pre class="tf-item-log">{block.text}</pre>
+  {:else if block.type === "page_head"}
+    <!-- An adapter page's head (#2726): its crumbs after the page's and the source's, then the header a page draws. -->
+    {@const parts = pageCrumbs(host.place?.lead ?? [], block.crumbs, host.hrefOfPath)}
+    {#if parts.length > 0}<TfCrumbs {parts} back={host.place?.back ?? null} />{/if}
+    <!-- Builds' run header, as the mockup's page head is: the title and its chip, the toolbar right, the sub line under. -->
+    <header class="tf-fhead tf-bhead">
+      <div>
+        <h1>{block.title}{#if block.chip !== null}{" "}<TfStateChip text={block.chip} tone={block.tone} class="tf-run-chip" />{/if}</h1>
+        {#if block.sub !== null}<div class="tf-sub">{block.sub}</div>{/if}
+      </div>
+      {#if block.actions.length > 0}
+        <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={host.act} /></div>
+      {/if}
+    </header>
+    {#if block.facts.length > 0}
+      <dl class="tf-item-facts">
+        {#each block.facts as fact, f (f)}
+          <dt>{fact.label}</dt>
+          <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
+        {/each}
+      </dl>
+    {/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
   {:else}

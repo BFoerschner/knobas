@@ -45,6 +45,8 @@
     diffPipelines?: () => Promise<boolean>;
     /** Where Docs opens and the spaces it hides (PR #2479, 2026-11-17), held once the database answers; Docs' own page and none hidden without it. */
     docsChoices?: () => Promise<import("../ipc/entity").DocsChoices>;
+    /** The installed adapter pages (#2726), each a nav entry while an enabled source fills its role; none without it. */
+    installedPages?: () => Promise<import("../ipc/sources").InstalledPage[]>;
   }
 </script>
 
@@ -62,7 +64,8 @@
   import { defaultPipeline } from "../render/defaults";
   import { installPipelines, type DiffPipeline } from "./diff/piped";
   import { installCommands } from "../render/command";
-  import { listSources, syncStatus, type SourceSummary, type SourceSyncStatus } from "../ipc/sources";
+  import { installedPages, listSources, syncStatus, type SourceSummary, type SourceSyncStatus } from "../ipc/sources";
+  import { holdPages } from "./adapter-page/pages.svelte";
   import { inbox as sharedInbox, type Inbox } from "../inbox/inbox.svelte";
   import { health as sharedHealth, type Health } from "../shell/health.svelte";
   import { historyStep, inTextField } from "../shell/keys";
@@ -176,6 +179,7 @@
       diffPipelines,
       // Named only when called, as `docs-choices.svelte.ts`' own reads are.
       docsChoices: async () => readDocsChoices(),
+      installedPages,
     },
     prefersDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches,
     onstarttimer = () => {},
@@ -677,6 +681,8 @@
   onReady(ready, () => ports.diffPipelines, (on) => heldDiffPipelines.hold(on));
   // Where Docs opens and the spaces it hides (PR #2479, 2026-11-17): until they answer, Docs' own page and every space.
   onReady(ready, () => ports.docsChoices, (choices) => heldDocsChoices.hold(choices));
+  // The adapter pages (#2726): each a section with a nav entry while an enabled source fills its role.
+  onReady(ready, () => ports.installedPages, (pages) => holdPages(pages));
   // The runs marked read (ux18): until they answer, every failed run asks, as before there were marks.
   onReady(ready, () => () => runsRead.load(), () => {});
   // Opening a run reads it and writes no activity line (ADR-0063): the counts that follow marks are read again here.

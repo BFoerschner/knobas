@@ -337,6 +337,8 @@ export type {
   RepoBuilds,
   RepoPipelineRow,
   Republication,
+  PageAddress,
+  PageCrumb,
   RuleTicket,
   RunLog,
   RunPreset,
