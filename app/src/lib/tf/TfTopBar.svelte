@@ -19,7 +19,8 @@
   import { keyHint } from "../shell/platform";
   import { buildsBubble, type Badges } from "./badges.svelte";
   import { BUBBLE_TONE } from "./builds/builds";
-  import { NAV, SECTION_NAME, sectionHash, type Section } from "./route";
+  import { sectionHash, type Section } from "./route";
+  import { navSections, sectionName } from "./sections.svelte";
   import { updates as sharedUpdates, type Updates } from "./update.svelte";
   import { cogTitle, marked } from "./settings/updates";
 
@@ -103,11 +104,11 @@
 <header class="tf-top">
   <span class="tf-brand">knobas</span>
   <nav class="tf-nav" aria-label="Main" {@attach keepCurrentInView}>
-    {#each NAV as section (section)}
+    {#each navSections() as section (section)}
       {@const count = badge(section)}
       <!-- `data-section` names the entry whatever place its link holds: what the speed checks press. -->
       <a href={navHref(section)} data-section={section} aria-current={section === current ? "page" : undefined} onclick={(event) => press(event, section)}>
-        {SECTION_NAME[section]}
+        {sectionName(section)}
         {#if count}
           <span class="tf-count {count.err ? 'tf-err' : ''}">{count.n}</span>
         {:else if section === "builds" && bubble !== null}

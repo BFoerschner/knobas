@@ -49,7 +49,8 @@ import type { Attachment } from "svelte/attachments";
 import { pageHeading } from "./focus-keep";
 import { segmentKey } from "./job/job";
 import { samePage } from "./opener";
-import { HEAD_NAME, isTopPage, parentOf, parseTfHash, SECTION_NAME, sectionOf, type TfRoute } from "./route";
+import { HEAD_NAME, isTopPage, parentOf, parseTfHash, sectionOf, type TfRoute } from "./route";
+import { sectionName } from "./sections.svelte";
 import { settingsName, settingsPlace } from "./settings/settings";
 
 /** What `Esc` can see when it is pressed. */
@@ -224,7 +225,7 @@ export function openerName(route: TfRoute, own: string | null): string {
   // A ticket page (spec #2227) is named by its ticket's key, as its breadcrumb names it.
   if (route.view === "ticket") return own || segmentKey(route.id);
   // Home draws the chosen job's page (spec #2396), which names itself by its key.
-  if (route.view === "job") return own || SECTION_NAME.job;
+  if (route.view === "job") return own || sectionName("job");
   return placeName(route) || "the last page";
 }
 
@@ -241,10 +242,10 @@ export function windowTitle(route: TfRoute, own: string | null): string {
  * `TfRepo` names it once it has), else its section's name.
  */
 function placeName(route: TfRoute): string {
-  if (route.view === "tickets") return SECTION_NAME.tickets;
-  if (route.view === "job") return SECTION_NAME.job;
+  if (route.view === "tickets") return sectionName("tickets");
+  if (route.view === "job") return sectionName("job");
   if (route.view !== "full") return "";
   // A section of Settings a page sits under is called by its name: *Back to Checkouts*, *Back to Appearance*.
   if (route.head === "settings" && route.rest[0] !== undefined) return settingsName(settingsPlace(route.rest).section);
-  return (route.head !== route.section ? HEAD_NAME[route.head] : undefined) ?? SECTION_NAME[route.section];
+  return (route.head !== route.section ? HEAD_NAME[route.head] : undefined) ?? sectionName(route.section);
 }
