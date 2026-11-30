@@ -886,6 +886,12 @@ where
     if let Err(error) = check_saved_view_paths(&d) {
         panic!("descriptor.payload_paths: {error}");
     }
+    // 29. A custom role's page (#2725, ADR-0066): each page is a custom
+    //     role's of this adapter, one per role, named in at most 32
+    //     characters, none blank -- see `role::check_pages`.
+    if let Err(error) = crate::role::check_pages(&d) {
+        panic!("descriptor.roles: {error}");
+    }
 }
 
 /// Clause 26 past [`crate::held::check`]'s rules: `answered`, what the
@@ -3267,6 +3273,11 @@ mod tests {
         MalformedSearchAlias,
         /// Lists a well-spelled search alias: conforming.
         DeclaresASearchAlias,
+        /// Claims its custom role `test:thing` with the page "Things":
+        /// conforming (clause 29, #2725).
+        DeclaresAPage,
+        /// Claims `test:thing` with a page whose name is blank (clause 29).
+        DeclaresAPageWithABlankName,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3407,6 +3418,12 @@ mod tests {
                             vec![RoleClaim::new(MONITORING, [])]
                         }
                         Behavior::ClaimsItsCustomRole => vec![RoleClaim::new("test:thing", [])],
+                        Behavior::DeclaresAPage => {
+                            vec![RoleClaim::new("test:thing", []).with_page("Things")]
+                        }
+                        Behavior::DeclaresAPageWithABlankName => {
+                            vec![RoleClaim::new("test:thing", []).with_page(" ")]
+                        }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
                             vec![RoleClaim::new("other-adapter:thing", [])]
                         }
@@ -4487,6 +4504,26 @@ mod tests {
         rejects(
             Behavior::MalformedSearchAlias,
             "descriptor.search_aliases: alias \"In:Tickets\"",
+        )
+        .await;
+    }
+
+    // -- clause 29: a custom role's page (#2725) -----------------------------
+
+    #[tokio::test]
+    async fn accepts_a_page_on_the_adapter_s_custom_role() {
+        run(Behavior::DeclaresAPage)
+            .await
+            .expect("a named page on a custom role of the adapter's own kind");
+    }
+
+    /// Clause 10 has nothing to say of a page: clause 29 refuses one its
+    /// nav entry could not name.
+    #[tokio::test]
+    async fn rejects_a_page_with_a_blank_name() {
+        rejects(
+            Behavior::DeclaresAPageWithABlankName,
+            r#"descriptor.roles: role "test:thing" declares a page with a blank name"#,
         )
         .await;
     }

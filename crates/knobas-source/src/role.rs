@@ -51,7 +51,8 @@ pub const PASSWORDS: &str = crate::passwords::PASSWORDS;
 /// kind that declares it (`grafana:dashboard-host`). `reads` names the live
 /// reads the source answers for the role: every read the role requires, and
 /// whichever of its optional reads the source has. A custom role has no
-/// reads of its own; its view is the `view` read.
+/// reads of its own; its view is the `view` read. A custom role may declare
+/// its [`page`](Self::page) (spec #2719, ADR-0066).
 ///
 /// Plain serde data, like everything crossing the SPI (spec §3a).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -62,6 +63,16 @@ pub struct RoleClaim {
     /// (`run_log`).
     #[serde(default)]
     pub reads: Vec<String>,
+    /// The custom role's [adapter page](RolePage) (spec #2719, #2725,
+    /// ADR-0066): a section of the nav, shared by every source that fills
+    /// the role. Only a custom role of the adapter has one, at most one
+    /// ([`check_pages`]). `#[serde(default)]` and left out when `None`, so a
+    /// descriptor that predates it -- an external adapter's built against
+    /// `knobas:adapter` before 1.9.0 among them, whose page the host drops --
+    /// decodes and encodes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub page: Option<RolePage>,
 }
 
 impl RoleClaim {
@@ -70,8 +81,79 @@ impl RoleClaim {
         Self {
             role: role.to_owned(),
             reads: reads.into_iter().map(str::to_owned).collect(),
+            page: None,
         }
     }
+
+    /// The claim with its role's page, named `name` (#2725).
+    #[must_use]
+    pub fn with_page(mut self, name: &str) -> Self {
+        self.page = Some(RolePage {
+            name: name.to_owned(),
+        });
+        self
+    }
+}
+
+/// A custom role's page (spec #2719, #2725, ADR-0066): what its adapter
+/// declares of it as a constant. The page's addresses and their views are
+/// reads of the source; this is what knobas knows without asking.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct RolePage {
+    /// The name the page's nav entry carries, and the install preview
+    /// shows: not blank, at most [`PAGE_NAME_MAX`] characters.
+    pub name: String,
+}
+
+/// The most characters a page's name has: what the nav entry has room for.
+pub const PAGE_NAME_MAX: usize = 32;
+
+/// A descriptor's pages are each a custom role's of its own adapter, one per
+/// role, with a name that is not blank and at most [`PAGE_NAME_MAX`]
+/// characters (#2725, ADR-0066). Static, like [`check`]: install holds it
+/// as its *pages* rule, and the battery as clause 29. It runs before
+/// [`check`] at install, so a page on another adapter's role or on a role
+/// claimed twice is refused for its page.
+///
+/// # Errors
+///
+/// A sentence naming the role, the page and the fault.
+pub fn check_pages(descriptor: &SourceDescriptor) -> Result<(), String> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for claim in &descriptor.roles {
+        let Some(page) = &claim.page else { continue };
+        let (role, name) = (claim.role.as_str(), page.name.as_str());
+        if minimum(role).is_some() {
+            return Err(format!(
+                "role {role:?} declares the page {name:?}, and only a custom role has a page"
+            ));
+        }
+        if !is_custom(role, &descriptor.adapter_kind) {
+            return Err(format!(
+                "role {role:?} declares the page {name:?}, and it is no custom role of adapter \
+                 {kind:?} ({kind}:<name>)",
+                kind = descriptor.adapter_kind
+            ));
+        }
+        if let Some((_, first)) = seen.iter().find(|(other, _)| *other == role) {
+            return Err(format!(
+                "role {role:?} declares two pages, {first:?} and {name:?}; a role has one"
+            ));
+        }
+        if name.trim().is_empty() {
+            return Err(format!("role {role:?} declares a page with a blank name"));
+        }
+        let length = name.chars().count();
+        if length > PAGE_NAME_MAX {
+            return Err(format!(
+                "role {role:?} declares the page {name:?}, whose name is {length} characters; a \
+                 page's name is at most {PAGE_NAME_MAX}"
+            ));
+        }
+        seen.push((role, name));
+    }
+    Ok(())
 }
 
 /// How a minimum names a kind: by its id, or by the [`Frame`] a kind declares
@@ -1337,5 +1419,67 @@ mod tests {
         let mut nothing = unclaimed;
         nothing.clone_from.clear();
         assert_eq!(check(&nothing), Ok(()));
+    }
+
+    /// A page (spec #2719, #2725) belongs to a custom role of the adapter,
+    /// one per role, with a name its nav entry can carry: each fault is
+    /// refused naming the role, the page and what is wrong.
+    #[test]
+    fn a_page_is_a_custom_role_s_one_and_named() {
+        let pages = |claims: Vec<RoleClaim>| {
+            let mut d = code_host(claims, "repo");
+            d.clone_from.clear();
+            check_pages(&d)
+        };
+        let desk = || RoleClaim::new("forge:desk", []);
+        assert_eq!(pages(vec![desk().with_page("Desk")]), Ok(()));
+        assert_eq!(pages(vec![desk()]), Ok(()), "a custom role needs no page");
+        assert_eq!(
+            pages(vec![desk().with_page(&"x".repeat(PAGE_NAME_MAX))]),
+            Ok(())
+        );
+        let refused = |claims: Vec<RoleClaim>| pages(claims).unwrap_err();
+        assert_eq!(
+            refused(vec![code_host_claim().with_page("Repos")]),
+            r#"role "code-host" declares the page "Repos", and only a custom role has a page"#
+        );
+        assert_eq!(
+            refused(vec![RoleClaim::new("grafana:desk", []).with_page("Desk")]),
+            r#"role "grafana:desk" declares the page "Desk", and it is no custom role of adapter "forge" (forge:<name>)"#
+        );
+        assert_eq!(
+            refused(vec![desk().with_page("Desk"), desk().with_page("Counter")]),
+            r#"role "forge:desk" declares two pages, "Desk" and "Counter"; a role has one"#
+        );
+        assert_eq!(
+            refused(vec![desk().with_page("  ")]),
+            r#"role "forge:desk" declares a page with a blank name"#
+        );
+        assert_eq!(
+            refused(vec![desk().with_page(&"x".repeat(PAGE_NAME_MAX + 1))]),
+            format!(
+                "role \"forge:desk\" declares the page \"{}\", whose name is 33 characters; \
+                 a page's name is at most 32",
+                "x".repeat(PAGE_NAME_MAX + 1)
+            )
+        );
+    }
+
+    /// A claim's page crosses as its serde form and is left out when there
+    /// is none, so a descriptor without one reads as before.
+    #[test]
+    fn a_claim_s_page_serializes_only_when_declared() {
+        let bare = serde_json::to_value(RoleClaim::new("forge:desk", [])).unwrap();
+        assert_eq!(bare, serde_json::json!({"role": "forge:desk", "reads": []}));
+        let paged = RoleClaim::new("forge:desk", []).with_page("Desk");
+        let json = serde_json::to_value(&paged).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"role": "forge:desk", "reads": [], "page": {"name": "Desk"}})
+        );
+        assert_eq!(serde_json::from_value::<RoleClaim>(json).unwrap(), paged);
+        let older: RoleClaim =
+            serde_json::from_value(serde_json::json!({"role": "forge:desk"})).unwrap();
+        assert_eq!(older.page, None);
     }
 }

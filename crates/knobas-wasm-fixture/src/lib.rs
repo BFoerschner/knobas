@@ -258,6 +258,11 @@ pub const KIND: &str = "wasm-fixture";
 /// namespaced to the adapter).
 pub const ROLE: &str = "wasm-fixture:survey-desk";
 
+/// The name of [`ROLE`]'s adapter page (spec #2719, #2725): its nav entry's.
+/// Declared by every build; the host reads it from a 1.9.0 component and
+/// drops it from the older ones, which have no page.
+pub const PAGE: &str = "Survey desk";
+
 /// The fixture's one source action (#1407), declared in the descriptor's
 /// `source_actions` and offered on every survey's view.
 pub const BOOK_REPAIR: &str = "book_repair";
@@ -1179,10 +1184,7 @@ impl Adapter for Fixture {
         let mut payload_paths: Vec<_> = builds::payload_paths().into();
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
         let mut roles = vec![
-            RoleClaim {
-                role: ROLE.into(),
-                reads: Vec::new(),
-            },
+            RoleClaim::new(ROLE, []).with_page(PAGE),
             builds::role(),
         ];
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]

@@ -18,6 +18,7 @@ mod long_poll;
 mod memory;
 mod mirrors;
 mod network;
+mod pages;
 mod parity;
 mod passwords;
 mod permissions;

@@ -49,7 +49,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to fourteen rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to fifteen rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
   - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
@@ -63,7 +63,8 @@ For a person before a tag, and for an agent building an adapter end to end: work
   - [ ] **search aliases**: each of `search_aliases` is a lowercase letter then lowercase letters, digits and `-`, at most 32 characters, listed once;
   - [ ] **held shape**: a `held_shape` names a declared kind, `section` and `open` are not blank, and each path names at least one key and no blank one ([reference/descriptor.md](reference/descriptor.md#held_shape));
   - [ ] **config projects**: a kind's `config_projects` names a `config_schema` property typed as an array, and only a saved-view kind declares one ([reference/descriptor.md](reference/descriptor.md));
-  - [ ] **saved view paths**: `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` sit only on a saved-view kind, and each path names non-blank keys ([reference/descriptor.md](reference/descriptor.md)).
+  - [ ] **saved view paths**: `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` sit only on a saved-view kind, and each path names non-blank keys ([reference/descriptor.md](reference/descriptor.md));
+  - [ ] **pages**: a `page` sits only on a claim of the adapter's own custom role, one per role, with a name that is not blank and at most 32 characters ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
 - [ ] Installed once into a real knobas from the local manifest, a source added, *Test connection* run, a sync looked at.
@@ -107,5 +108,6 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor breaks the held shape rule (held_shape): …` | a kind the descriptor does not declare, a blank `section` or `open`, or an empty path or a blank key |
 | `the adapter's descriptor breaks the config projects rule (payload_paths): …` | name a `config_schema` property typed `array`, and declare `config_projects` on the saved-view kind only |
 | `the adapter's descriptor breaks the saved view paths rule (payload_paths): …` | declare `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` on a saved-view kind only, with non-blank keys |
+| `the adapter's descriptor breaks the pages rule (roles): …` | a page on a built-in role or on a role that is not your adapter's own custom role, two pages on one role, or a name that is blank or over 32 characters |
 
 A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.

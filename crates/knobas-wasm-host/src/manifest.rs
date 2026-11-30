@@ -207,11 +207,14 @@ pub enum Rule {
     /// sit only on a saved-view kind, with non-blank keys (battery clause 28,
     /// #2709).
     SavedViewPaths,
+    /// Each page is a custom role's of the adapter, one per role, named in
+    /// at most 32 characters, none blank (battery clause 29, #2725).
+    Pages,
 }
 
 impl Rule {
     /// Every rule, in the order install checks them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -226,6 +229,7 @@ impl Rule {
         Self::HeldShape,
         Self::ConfigProjects,
         Self::SavedViewPaths,
+        Self::Pages,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -246,6 +250,7 @@ impl Rule {
             Self::HeldShape => "held shape",
             Self::ConfigProjects => "config projects",
             Self::SavedViewPaths => "saved view paths",
+            Self::Pages => "pages",
         }
     }
 
@@ -267,6 +272,7 @@ impl Rule {
             Self::HeldShape => "held_shape",
             Self::ConfigProjects => "payload_paths",
             Self::SavedViewPaths => "payload_paths",
+            Self::Pages => "roles",
         }
     }
 
@@ -311,6 +317,7 @@ impl Rule {
             }),
             Self::ConfigProjects => knobas_source::contract::check_config_projects(descriptor),
             Self::SavedViewPaths => knobas_source::contract::check_saved_view_paths(descriptor),
+            Self::Pages => knobas_source::role::check_pages(descriptor),
         }
     }
 }
@@ -580,6 +587,14 @@ pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> R
                 key: key.to_owned(),
             });
         }
+    }
+    // A page's own fault first (#2725): the role check would refuse a page
+    // on another adapter's role, or on a role claimed twice, for the claim.
+    if let Err(reason) = Rule::Pages.check(descriptor) {
+        return Err(Refusal::Rule(Broken {
+            rule: Rule::Pages,
+            reason,
+        }));
     }
     knobas_source::role::check(descriptor)?;
     check_passwords_permission(manifest, descriptor)?;
@@ -995,7 +1010,57 @@ mod rule_tests {
             Rule::SavedViewPaths => serde_json::json!({
                 "payload_paths": [{ "kind": "berth", "view_kind": [["shape"]] }]
             }),
+            Rule::Pages => serde_json::json!({
+                "roles": [{ "role": "harbour:desk", "page": { "name": " " } }]
+            }),
         })
+    }
+
+    /// Install refuses each fault of a page's declaration (#2725) naming
+    /// it, before the role check could name the claim instead: a page on a
+    /// built-in role, on a role that is no custom role of the adapter, two
+    /// on one role, and a name that is blank or too long. A custom role's
+    /// page with a good name installs.
+    #[test]
+    fn install_refuses_each_fault_of_a_page_naming_it() {
+        let roles = |roles: serde_json::Value| descriptor(serde_json::json!({ "roles": roles }));
+        let desk = |name: &str| serde_json::json!({ "role": "harbour:desk", "page": { "name": name } });
+        assert!(check_descriptor(&manifest(), &roles(serde_json::json!([desk("Desk")]))).is_ok());
+        let long = "x".repeat(33);
+        for (claims, says) in [
+            (
+                serde_json::json!([{ "role": "monitoring", "page": { "name": "Lamps" } }]),
+                r#"role "monitoring" declares the page "Lamps", and only a custom role has a page"#,
+            ),
+            (
+                serde_json::json!([{ "role": "quay:desk", "page": { "name": "Desk" } }]),
+                r#"role "quay:desk" declares the page "Desk", and it is no custom role of adapter "harbour""#,
+            ),
+            (
+                serde_json::json!([desk("Desk"), desk("Counter")]),
+                r#"role "harbour:desk" declares two pages, "Desk" and "Counter""#,
+            ),
+            (
+                serde_json::json!([desk("")]),
+                r#"role "harbour:desk" declares a page with a blank name"#,
+            ),
+            (
+                serde_json::json!([desk(&long)]),
+                "whose name is 33 characters; a page's name is at most 32",
+            ),
+        ] {
+            let refused = check_descriptor(&manifest(), &roles(claims)).unwrap_err();
+            assert!(
+                matches!(&refused, Refusal::Rule(broken) if broken.rule == Rule::Pages),
+                "{says}: {refused:?}"
+            );
+            let message = refused.to_string();
+            assert!(
+                message.starts_with("the adapter's descriptor breaks the pages rule (roles): ")
+                    && message.contains(says),
+                "{message:?}"
+            );
+        }
     }
 
     /// Install refuses a descriptor that breaks any of the rules, and
@@ -1072,6 +1137,11 @@ mod rule_tests {
                 Rule::SavedViewPaths,
                 "the adapter's descriptor breaks the saved view paths rule (payload_paths): kind \
                  \"berth\" declares view_kind, which only a saved_view kind declares",
+            ),
+            (
+                Rule::Pages,
+                "the adapter's descriptor breaks the pages rule (roles): role \"harbour:desk\" \
+                 declares a page with a blank name",
             ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
@@ -1213,6 +1283,7 @@ mod rule_tests {
         all.tree_shape = breaking(Rule::TreeShape).tree_shape;
         all.tree_sections = breaking(Rule::TreeSections).tree_sections;
         all.held_shape = breaking(Rule::HeldShape).held_shape;
+        all.roles = breaking(Rule::Pages).roles;
         let broken = broken_rules(&all);
         assert_eq!(broken.iter().map(|b| b.rule).collect::<Vec<_>>(), Rule::ALL);
         assert!(
