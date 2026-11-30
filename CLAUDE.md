@@ -14,6 +14,10 @@ mattpocock-skills only: grilling → to-spec → to-tickets → `/implement-spec
 
 **Standing rules live in the skill, the briefs and `docs/`, never in memory** (Björn, 2026-10-19: memories get skipped). A new rule is a docs-only PR to the file whose reader needs it.
 
+## Writing
+
+Load the `unslop` skill before you write prose a person reads: chat replies, PR bodies, issue text, commit messages, docs, code comments. Load it again after the context gets summarized. It is a user-level skill (`~/.claude/skills/unslop/`), so a run on another machine may not have it (Björn, 2026-11-30).
+
 ## Machine
 
 - **Unattended in bypass mode: no permission prompts.** A `PreToolUse` hook (`scripts/bash-guard.py`, wired in `.claude/settings.json`) refuses the Bash shapes that stop a run for a prompt: `cd` chained into a compound command, `rm` with a glob, writes under `~/.claude/` or any `.git/`, shell-config edits, a `$(` inside single quotes (put such text in a `<<'EOF'` heredoc or a file), a `$$(`, `$${` or `$$[` anywhere, heredoc bodies included (put such a script in a file written with Write, then run it). Its message names the allowed form. Memory files change through Write/Edit. If a step needs a refused shape, skip it and say so.
