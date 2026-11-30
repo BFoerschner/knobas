@@ -292,6 +292,22 @@ async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
         "the pages rule (roles): role \"wasm-fixturz:survey-desk\" declares the page \"Survey \
          desk\", and it is no custom role of adapter \"wasm-fixture\"",
     );
+
+    // A claim with no page is refused by the role check as before: the
+    // 1.8.0 build's page is dropped at load, so its claim carries none.
+    let older = std::fs::read(knobas_wasm_host::fixture_component_v1_8()).unwrap();
+    let older = patched(
+        &older,
+        "wasm-fixture:survey-desk",
+        "wasm-fixturz:survey-desk",
+    );
+    let mut manifest = manifest_for(&older);
+    manifest["interface_version"] = "1.8.0".into();
+    let message = refusal(&older, &manifest.to_string()).await;
+    says(
+        &message,
+        "the adapter's role claims are refused: role \"wasm-fixturz:survey-desk\"",
+    );
 }
 
 // -- the static rules: write ops, source actions, URL forms, code pages --------

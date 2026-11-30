@@ -478,7 +478,7 @@ Source: `crates/knobas-spi-types/src/payload.rs`; `needs_of` and `Shape` in `cra
 
 ### `roles`
 
-The roles the adapter claims: which of the shell's surfaces it fills. A `RoleClaim` is `{"role": string, "reads": [string], "page": {"name": string}}`; `reads` defaults to `[]`, `page` is optional and only a custom role's ([below](#a-custom-roles-page)), and names every read the role requires and whichever of its optional reads the adapter answers. A surface reads the claim, never the adapter kind.
+The roles the adapter claims: which of the shell's surfaces it fills. A `RoleClaim` is `{"role": string, "reads": [string], "page": {"name": string}}`; `reads` defaults to `[]` and names every read the role requires and whichever of its optional reads the adapter answers; `page` is optional and only a custom role's ([below](#a-custom-roles-page)). A surface reads the claim, never the adapter kind.
 
 `role::check` holds each claim to its role's minimum at install and in the battery, clause 10. It checks kinds, paths and reads. It does not check writes; each write is declared on its own in `write_ops`.
 

@@ -213,7 +213,9 @@ pub enum Rule {
 }
 
 impl Rule {
-    /// Every rule, in the order install checks them.
+    /// Every rule, in the order [`broken_rules`] checks them. Install checks
+    /// [`Rule::Pages`] first, before the role claims, so a page's own fault
+    /// is named (#2725); the others after the role claims, in this order.
     pub const ALL: [Self; 15] = [
         Self::WriteOps,
         Self::SourceActions,

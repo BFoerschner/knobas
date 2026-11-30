@@ -356,9 +356,9 @@ pub async fn preview_install(
 
 /// The hash a confirm is held to (#2031): over the artifact's hash and the
 /// hosts, limits and permissions (#2659) the manifest asks for, which the
-/// artifact's hash does not cover. The kind, the versions and the roles are
-/// the artifact's own: the static checks hold the manifest's to its
-/// descriptor.
+/// artifact's hash does not cover. The kind, the versions and the roles (a
+/// custom role's page with them, #2725) are the artifact's own: the static
+/// checks hold the manifest's to its descriptor.
 #[must_use]
 pub fn confirm_sha256(
     artifact_sha256: &str,
