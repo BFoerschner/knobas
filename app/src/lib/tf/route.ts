@@ -49,7 +49,7 @@ export const HEAD_NAME: Readonly<Record<string, string>> = {
  * The built-in nav, left to right (R-1.1), read from the list as the shell starts. Settings is the cog, not a tab, and
  * Job has no entry (spec #2396). The top bar draws `navSections()`, which holds the sections added at run time too.
  */
-export const NAV: readonly Exclude<Section, "job">[] = navSections();
+export const NAV = navSections() as readonly Exclude<BuiltInSection, "job" | "settings">[];
 
 /**
  * Where the reader is.

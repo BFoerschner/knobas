@@ -85,7 +85,7 @@ const AFTER_ADDED = BUILT_IN.findIndex((one) => one.id === "sets");
  * The first segments `route.ts` reads before it asks this list, which belong to no section or to one by a rule of
  * their own: an item's page, a note's, a source's website. An added section can't take one.
  */
-const SHELL_HEADS: ReadonlySet<string> = new Set(["item", "note", "site"]);
+const SHELL_HEADS: readonly string[] = ["item", "note", "site"];
 
 /** The sections added at run time, in the order they came. */
 let added = $state.raw<readonly SectionEntry[]>([]);
@@ -160,7 +160,7 @@ export function addSection(section: AddedSection): () => void {
   const heads = [section.id, ...(section.heads ?? [])];
   for (const head of heads) {
     if (head === "" || /[/#]/.test(head)) throw new Error(`a section's address needs a plain first segment, not ${JSON.stringify(head)}`);
-    if (SHELL_HEADS.has(head) || sectionOfHead(head) !== undefined) throw new Error(`#/${head} is already an address of the shell's`);
+    if (SHELL_HEADS.includes(head) || sectionOfHead(head) !== undefined) throw new Error(`#/${head} is already an address of the shell's`);
   }
   const entry: SectionEntry = {
     id: section.id,

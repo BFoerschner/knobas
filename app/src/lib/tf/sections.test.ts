@@ -7,13 +7,18 @@ import { afterEach, expect, test } from "vitest";
 
 import { navigationActions } from "../launcher/actions";
 import { sectionFilter, seedName } from "../launcher/section";
-import { AHEAD } from "./ahead";
+import { AHEAD, forgetAhead, openAhead } from "./ahead";
+import { takeAhead } from "./kept-pages.svelte";
 import { shellCrumbs } from "./TfCrumbs.svelte";
 import { escTarget, openerName } from "./escape";
 import { parseTfHash, sectionOf } from "./route";
 import { addSection, aheadSections, forgetAddedSections, navSections, sectionName } from "./sections.svelte";
 
-afterEach(() => forgetAddedSections());
+afterEach(() => {
+  forgetAddedSections();
+  forgetAhead();
+  takeAhead();
+});
 
 const ORCHESTRA = { id: "orchestra", name: "Orchestra", detail: "Processes and their runs on your integration servers" };
 
@@ -57,6 +62,20 @@ test("an added section has a row in the launcher's list of sections, before Link
 test("an added section opened ahead goes after the built-in ones", () => {
   addSection({ ...ORCHESTRA, ahead: true });
   expect(aheadSections()).toEqual(["tickets", "builds", "code", "monitors", "inbox", "docs", "orchestra"]);
+});
+
+test("a section added while the others are opened ahead is held too, after them", async () => {
+  const waiting: (() => void)[] = [];
+  const pass = async () => {
+    waiting.shift()?.();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  };
+  openAhead(() => true, () => null, undefined, () => new Promise<void>((resolve) => waiting.push(resolve)));
+  await pass();
+  expect(takeAhead()).toEqual(["#/tickets"]);
+  addSection({ ...ORCHESTRA, ahead: true });
+  for (let i = 0; i < 6; i += 1) await pass();
+  expect(takeAhead()).toEqual(["#/builds", "#/code", "#/monitors", "#/inbox", "#/docs", "#/orchestra"]);
 });
 
 test("a section taken away leaves the nav, the launcher and the addresses", () => {
