@@ -6,10 +6,10 @@
 
   The page draws its sections' blocks with the one renderer of a source view
   (`../blocks/TfBlocks.svelte`, #2723), and the mirror's text as a text block
-  through it. A deferred section is read
-  when the reader opens it (ADR-0020 rule 3). A source with no view for the
-  kind draws the mirror's text with no line; a failed read draws it under a
-  line naming the failure (rule 2). The payload is never read (ADR-0007).
+  through it. A deferred section is read when the reader opens it (ADR-0020
+  rule 3). A source with no view for the kind draws the mirror's text with no
+  line; a failed read draws it under a line naming the failure (rule 2). The
+  payload is never read (ADR-0007).
 
   Its writes are source actions (#1194, #1407): every write a custom role has
   is one. The view's actions are the header's toolbar, an `actions` block is

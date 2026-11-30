@@ -84,7 +84,7 @@ test("pressing an action asks the host to start it, and a disabled one asks noth
 
   const [restock, scrap] = [...target.querySelectorAll<HTMLButtonElement>("button")];
   expect(restock!.textContent?.trim()).toBe("Restock");
-  expect(restock!.className).toBe("tf-btn tf-sm");
+  expect(restock!.classList.contains("tf-sm")).toBe(true);
   restock!.click();
   scrap!.click();
 

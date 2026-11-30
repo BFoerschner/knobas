@@ -3,6 +3,10 @@
   `actions` block draw the same ones. A press of one the source draws disabled
   asks nothing; its title says why (ADR-0007: the source decides, the shell
   never does).
+
+  It draws its list whole: callers pass one view's or one block's actions, a
+  handful by what they are (`SMALL` in `shell/each-cost.test.ts`). A longer
+  list belongs in a windowed list, not here.
 -->
 <script lang="ts">
   import type { ViewAction } from "../../ipc/entity";
