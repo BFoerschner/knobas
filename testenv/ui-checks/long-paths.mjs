@@ -80,7 +80,8 @@ const RUN = "build/teamcity%3AbuildType%3APayout_Docker/teamcity%3Abuild%3APayou
 // `press`: the control to press first, by its words, `~` and words it holds, or a selector; `then`: more to press after it, in
 // order (a menu's item); `focus`: the control to focus (the sign's bubble opens on it); `context`: what to right-click, by a
 // selector and the words it holds; `item`: then a menu's row to press, by a selector; `wait`: ms to wait before reading (a
-// clone's toast comes when it ends, a folder renderer's run takes 1.5 s in the fixture); `toast`: a toast's button to press.
+// clone's toast comes when it ends, a folder renderer's run takes 1.5 s in the fixture); `toast`: a toast's button to press;
+// `key`: a letter to type on the page once it is open, before any press (Zen's `z`).
 const SCREENS = [
   { id: "repo-files", route: REPO },
   { id: "repo-sign-focus", route: REPO, focus: ".tf-signbtn" },
@@ -177,8 +178,8 @@ const SCREENS = [
   { id: "xsd-example", route: `${REPO}/files/orders/order-4711.xml`, fake: "&fake-xml&fake-xsd", press: "opentrans_2_1.xsd", then: ["~ORDER", ".tf-xsd .tf-oas-pageseg button:last-child"], wait: 3000, whole: ".tf-xsd-ex", sizes: SMALLEST },
   // The example opened in the XML view (E1): the header's name after the schema's path, its meta and its buttons whole.
   { id: "xsd-example-open", route: `${REPO}/files/orders/order-4711.xml`, fake: "&fake-xml&fake-xsd", press: "opentrans_2_1.xsd", then: ["~ORDER", ".tf-xsd .tf-oas-pageseg button:last-child", "~Open in XML view"], wait: 3000, whole: ".tf-fileview header .tf-trail, .tf-xsd-opened .tf-xv-head", sizes: SMALLEST },
-  // Zen mode everywhere in Code (Z1): its button in the top bar whole, and a file in Zen, its header's path whole.
-  { id: "zen-code-file", route: `${REPO}/files/src/sepa/retry.rs`, press: ".tf-top > .tf-zenbtn", wait: 500, whole: ".tf-top, .tf-fileview header", sizes: SMALLEST },
+  // Zen mode everywhere in Code (Z1), entered by its key (it has no button since 2026-11-30): a file in Zen, its header's path whole.
+  { id: "zen-code-file", route: `${REPO}/files/src/sepa/retry.rs`, key: "z", wait: 500, whole: ".tf-top, .tf-fileview header", sizes: SMALLEST },
   { id: "json-jq", route: `${REPO}/files/exports/orders-2026-11.json`, fake: "&fake-xml", wait: 1500, whole: ".tf-xv-bar, .tf-xv-qbar, .tf-xv-rail > .tf-oas-modes", sizes: SMALLEST },
   // Commands (ADR-0060): Settings › Commands with a command whose program is deep under folders with spaces, its page, and
   // a run's dialog in a long Windows checkout, its run line naming the program, the checkout and the file by their whole paths.
@@ -471,6 +472,12 @@ for (const [at, screen] of SCREENS.entries()) {
       // `fake`: more of the fixture's switches the screen needs (a generated folder's `&fake-rerender`).
       await opener.openScreen({ route: screen.route, query: query + (screen.fake ?? "") });
       let stepped = true;
+      if (screen.key) {
+        const code = `Key${screen.key.toUpperCase()}`;
+        const vk = screen.key.toUpperCase().charCodeAt(0);
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: screen.key, code, text: screen.key, windowsVirtualKeyCode: vk });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: screen.key, code, windowsVirtualKeyCode: vk });
+      }
       if (screen.press) stepped = await press(screen.press);
       for (const next of screen.then ?? []) {
         if (!stepped) break;

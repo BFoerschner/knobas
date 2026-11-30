@@ -5,8 +5,9 @@
  * page reads and works with stays: a file's own header, a diff's toolbar, the compare form, filters, *Levels*. The top
  * bar and the status bar stay: they are the way out of Code and what says a sync failed.
  *
- * - `Z` (outside a field, with no dialog open) or the top bar's *Zen* turns it on and off, on any Code page; `Esc` leaves
- *   it first (an inline panel's rung). The shell owns all three ({@link flipZen}).
+ * - `Z` (outside a field, with no dialog open) turns it on and off, on any Code page; `Esc` leaves it first (an inline
+ *   panel's rung). The shell owns both ({@link flipZen}). It has no button: the top bar's was taken out (Björn,
+ *   2026-11-30).
  * - It holds while the reader moves between Code pages, and ends on leaving Code. It is a way of reading, not a setting:
  *   never kept.
  * - Nothing moves but what it hides and shows: the topmost row the reader sees keeps its place on the screen, and the

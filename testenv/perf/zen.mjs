@@ -3,14 +3,13 @@
 // Each flip is held to what the ruling asks:
 //   - the topmost row the reader sees keeps its place (scrolled: to the pixel; at the top it rises by what Zen hid, which
 //     is Zen's own move, and is reported, not failed);
-//   - the top bar's Zen button never moves;
 //   - nothing moves in the second after the flip's first frame (a refit a frame late, a sticky band settling);
 //   - the key's frame: Z to the frame that draws the flip, five times, the median against the key line (100 ms at 1x,
 //     150 ms at 6x on the PC; half on the Mac).
 //
 //   testenv/ui-checks/with-built.sh <built> <port> node testenv/perf/zen.mjs --port <port> [--size WxH@s] [--throttle 1,6] [--only a,b] [--machine pc]
 //
-// Prints one line a case and throttle, and exits 1 when a row or the button moved, or a median is over its line.
+// Prints one line a case and throttle, and exits 1 when a row moved, or a median is over its line.
 import { attach, failedLine, launch, runCase, sizeFrom, sleep, viewport } from "./cdp.mjs";
 
 const args = process.argv.slice(2);
@@ -70,7 +69,7 @@ const key = async () => {
 };
 
 // In the page: the pinned row (the topmost thing in the content's view a third in from the right, outside what Zen
-// hides), the Zen button, and 24 points' elements across the content, each by its rect.
+// hides) and 24 points' elements across the content, each by its rect.
 const SNAP = `(() => {
   const main = document.querySelector("main.tf-main");
   const box = main.getBoundingClientRect();
@@ -84,8 +83,7 @@ const SNAP = `(() => {
     }
     return null;
   };
-  const btn = document.querySelector(".tf-top > .tf-zenbtn")?.getBoundingClientRect();
-  return { hash: location.hash, scroll: main.scrollTop, zen: main.classList.contains("tf-zen"), btn: btn ? [btn.left, btn.top, btn.width] : null, pick };
+  return { hash: location.hash, scroll: main.scrollTop, zen: main.classList.contains("tf-zen"), pick };
 })()`;
 const pin = () => js(`(() => { const s = ${SNAP}; window.__zenPin = s.pick(); const r = window.__zenPin?.getBoundingClientRect(); return { ...s, pick: undefined, top: r ? r.top : null, what: window.__zenPin ? window.__zenPin.tagName + "." + window.__zenPin.className : null }; })()`);
 const pinNow = () => js(`(() => { const s = ${SNAP}; const r = window.__zenPin?.isConnected ? window.__zenPin.getBoundingClientRect() : null; return { ...s, pick: undefined, top: r ? r.top : null }; })()`);
@@ -133,11 +131,10 @@ for (const t of throttles) {
           await js(GRID);
           await sleep(1000);
           const late = await js(MOVED);
-          const btnMoved = before.btn === null || on.btn === null || on.btn.some((v, i) => Math.abs(v - before.btn[i]) > 0.5);
           const pinMoved = before.top !== null && on.top !== null && Math.abs(on.top - before.top) > 1;
           // Scrolled with room to take the hidden height back: the row holds; at the top it may rise (Zen's own move).
           const held = before.scroll === 0 ? on.top <= before.top + 1 : !pinMoved;
-          if (on.zen === before.zen || !held || btnMoved || late.length > 0) worst ??= `${on.zen === before.zen ? "no flip " : ""}${held ? "" : `pinned ${before.what} ${before.top}->${on.top} `}${btnMoved ? "button moved " : ""}${late.length > 0 ? `moved after: ${late.join(", ")}` : ""}`;
+          if (on.zen === before.zen || !held || late.length > 0) worst ??= `${on.zen === before.zen ? "no flip " : ""}${held ? "" : `pinned ${before.what} ${before.top}->${on.top} `}${late.length > 0 ? `moved after: ${late.join(", ")}` : ""}`;
           // Back again: the row where it first stood.
           const ms2 = await timedKey();
           times.push(ms2);

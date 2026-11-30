@@ -817,7 +817,7 @@
     return layers.open.some((layer) => layer.kind === "dialog");
   }
 
-  // ---- Zen mode, everywhere in Code (Z1, `zen.svelte.ts`): the shell owns its key, its button and its `Esc` rung ----
+  // ---- Zen mode, everywhere in Code (Z1, `zen.svelte.ts`): the shell owns its key and its `Esc` rung ----
   // It holds while the reader moves between Code's pages, and ends on leaving Code.
   $effect(() => {
     const inCode = sectionOf(route) === "code";
@@ -1213,7 +1213,6 @@
     ontheme={() => theme.toggle(prefersDark())}
     {navHref}
     {onnav}
-    zen={zen.here ? { on: zen.on, toggle: toggleZen } : null}
   />
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions: not a control, it notes what a press on a page was on -->
   <main class="tf-main" class:tf-zen={zen.shown} tabindex="-1" bind:this={mainEl} onclickcapture={(event) => (pressed = event.target instanceof Element ? event.target : null)}>
