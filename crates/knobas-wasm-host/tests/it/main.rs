@@ -13,6 +13,7 @@ mod guest_cost;
 mod guest_http;
 mod held;
 mod host;
+mod lanes;
 mod limits;
 mod long_poll;
 mod memory;

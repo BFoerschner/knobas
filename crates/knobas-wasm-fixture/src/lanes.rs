@@ -1,0 +1,424 @@
+//! The fixture's yard (#2724, spec #2719): what its adapter page is about,
+//! modelled on the frame of `mockups/orchestra/` with invented names. A
+//! **lane** is the parent, as a scenario is there, and a **transfer** is an
+//! item under it, as a process is: it starts, walks its steps and ends.
+//!
+//! Synced when the config says `"lanes": true`, in the 1.8.0 build and
+//! later. Nothing is stored: every transfer is a function of the clock, so
+//! the yard moves with no server. The clock is the one the component reads
+//! (`wasi:clocks/wall-clock`), or the instant the config's `"now"` pins,
+//! which is how a test runs it forward.
+//!
+//! * **The lanes** are [`LANES`]. Each starts a transfer every so many
+//!   seconds, numbered by its start: transfer `reefer-<n>` started at
+//!   `n × 20` s after the epoch. The yard holds the transfers that started
+//!   within the last [`HELD_SECS`]; an older one is gone, and a refresh of
+//!   it says so.
+//! * **A transfer** runs one of [`FLOWS`] (its group), a step every
+//!   [`STEP_SECS`], and rests in one of five states: `running` (`info`),
+//!   `done` (`ok`), `waiting` (`warn`), `failed` (`err`) and `paused`
+//!   (`muted`). Which it comes to is fixed by its number ([`FATES`]), so
+//!   every lane holds each of them within a few minutes. `done` and
+//!   `failed` have ended and carry a finished instant; `waiting` and
+//!   `paused` stay where they stopped until the yard lets them go.
+//! * **A full sync** keeps every transfer that is running or asks for a
+//!   person (waiting, failed, paused) and the newest [`KEEP_NEWEST`] of each
+//!   lane, so the transfer kind is not exhaustive.
+//! * **A run from a cursor** reads its running transfers again until they
+//!   have ended: it hands each that was running at the cursor's instant and
+//!   has moved since, and each that started since and is kept. The cursor
+//!   is `<items>@<unix seconds>`, the static corpus's count and the instant
+//!   the run read; a run that hands nothing hands its cursor back.
+
+use chrono::{DateTime, TimeZone, Utc};
+use knobas_adapter_sdk::SyncItem;
+use knobas_adapter_sdk::spi::{
+    EntityRef, KindInfo, KindPaths, ParentPath, PayloadPath, StatePath, StateValue, Tone,
+};
+use serde_json::{Value, json};
+
+/// The parent kind.
+pub const LANE: &str = "lane";
+/// The item kind.
+pub const TRANSFER: &str = "transfer";
+
+/// `(key, name, seconds between starts)` per lane. The reefer lane starts
+/// one more often than any transfer can rest, so something always runs.
+pub const LANES: [(&str, &str, i64); 3] = [
+    ("reefer", "Reefer lane", 20),
+    ("feeder", "Feeder lane", 45),
+    ("rail", "Rail lane", 90),
+];
+
+/// `(group, steps)` per flow a transfer runs.
+pub const FLOWS: [(&str, &[&str]); 3] = [
+    ("Discharge", &["Berth", "Unlash", "Lift", "Stack"]),
+    ("Load", &["Pick", "Lift", "Lash", "Seal", "Sail"]),
+    ("Restow", &["Unlash", "Lift", "Lash"]),
+];
+
+/// How long one step takes.
+pub const STEP_SECS: i64 = 10;
+
+/// How far back the yard holds transfers: half an hour.
+pub const HELD_SECS: i64 = 1800;
+
+/// How many of each lane's newest transfers a full sync keeps, whatever
+/// their state.
+pub const KEEP_NEWEST: usize = 5;
+
+/// What a transfer comes to, by its place in a cycle of twelve.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fate {
+    Done,
+    Failed,
+    Waiting,
+    Paused,
+}
+
+const FATES: [Fate; 12] = [
+    Fate::Done,
+    Fate::Done,
+    Fate::Failed,
+    Fate::Done,
+    Fate::Done,
+    Fate::Waiting,
+    Fate::Done,
+    Fate::Done,
+    Fate::Paused,
+    Fate::Done,
+    Fate::Done,
+    Fate::Done,
+];
+
+/// The two kinds, for the descriptor.
+pub fn kinds() -> [KindInfo; 2] {
+    [
+        KindInfo {
+            id: LANE.into(),
+            label: "Lane".into(),
+            plural: "Lanes".into(),
+            monogram: "LN".into(),
+            full_sync_exhaustive: true,
+            refreshes: true,
+            title_stays_in_mirror: false,
+        },
+        KindInfo {
+            id: TRANSFER.into(),
+            label: "Transfer".into(),
+            plural: "Transfers".into(),
+            monogram: "TF".into(),
+            // A window: the done ones past the newest few are left out.
+            full_sync_exhaustive: false,
+            refreshes: true,
+            title_stays_in_mirror: false,
+        },
+    ]
+}
+
+/// Where a transfer keeps its lane, its state, its start and finish, and
+/// its group.
+pub fn payload_paths() -> KindPaths {
+    let at = |key: &str| vec![PayloadPath::of([key])];
+    KindPaths {
+        kind: TRANSFER.into(),
+        parent: vec![ParentPath {
+            kind: LANE.into(),
+            at: PayloadPath::of(["lane"]),
+            names: vec![PayloadPath::of(["name"])],
+            key: vec![PayloadPath::of(["key"])],
+        }],
+        state: vec![StatePath {
+            at: PayloadPath::of(["state"]),
+            open: false,
+            text_at: None,
+            values: vec![
+                StateValue::of("running", Tone::Info),
+                StateValue::of("done", Tone::Ok),
+                StateValue::of("waiting", Tone::Warn),
+                StateValue::of("failed", Tone::Err),
+                StateValue::of("paused", Tone::Muted),
+            ],
+        }],
+        started: at("started"),
+        finished: at("finished"),
+        group: at("flow"),
+        ..KindPaths::default()
+    }
+}
+
+/// The instant the yard stands at: the config's `"now"`, or the wall clock.
+///
+/// # Errors
+///
+/// A `"now"` that is not an RFC 3339 instant, named.
+pub fn now(config: &Value) -> Result<i64, String> {
+    match config.get("now") {
+        None => {
+            let wall = wasip2::clocks::wall_clock::now();
+            Ok(i64::try_from(wall.seconds).unwrap_or(i64::MAX))
+        }
+        Some(Value::String(text)) => DateTime::parse_from_rfc3339(text)
+            .map(|t| t.timestamp())
+            .map_err(|e| format!("config now {text:?} is not an RFC 3339 instant: {e}")),
+        Some(other) => Err(format!("config now must be an instant, got {other}")),
+    }
+}
+
+fn instant(secs: i64) -> DateTime<Utc> {
+    Utc.timestamp_opt(secs, 0).single().unwrap_or_default()
+}
+
+fn spelled(secs: i64) -> String {
+    instant(secs).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// A number's bits stirred, so neighbours differ (splitmix64's finish).
+fn stir(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// One lane's item.
+pub fn lane(source: &str, (key, name, _): (&str, &str, i64)) -> SyncItem {
+    SyncItem {
+        entity: EntityRef::new(source, &format!("lane-{key}")),
+        kind: LANE.into(),
+        title: name.into(),
+        body_text: format!("{name}: a transfer every few seconds"),
+        author: None,
+        updated_at: Utc.with_ymd_and_hms(2026, 11, 30, 8, 0, 0).single(),
+        payload: json!({ "key": format!("lane-{key}"), "name": name }),
+        web_url: None,
+        deleted: false,
+    }
+}
+
+/// Every lane's item.
+pub fn lanes(source: &str) -> Vec<SyncItem> {
+    LANES.iter().map(|l| lane(source, *l)).collect()
+}
+
+/// One transfer: its lane, by its place in [`LANES`], and its number.
+#[derive(Clone, Debug)]
+struct Transfer {
+    lane: usize,
+    number: i64,
+}
+
+/// Where a transfer stands at an instant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Standing {
+    state: &'static str,
+    /// From 1.
+    step: usize,
+    /// When it came to this state and step.
+    since: i64,
+    finished: Option<i64>,
+}
+
+impl Transfer {
+    fn started(&self) -> i64 {
+        self.number * LANES[self.lane].2
+    }
+
+    fn seed(&self) -> u64 {
+        stir(((self.lane as u64) << 48) ^ self.number.unsigned_abs())
+    }
+
+    fn flow(&self) -> (&'static str, &'static [&'static str]) {
+        FLOWS[usize::try_from(self.seed() % 3).unwrap_or(0)]
+    }
+
+    fn fate(&self) -> Fate {
+        let place = self.number.rem_euclid(12) + 5 * self.lane as i64;
+        FATES[usize::try_from(place.rem_euclid(12)).unwrap_or(0)]
+    }
+
+    /// The step it fails or stops at: one of its last two, never before
+    /// the third, so the newest of the reefer lane is always running.
+    fn stops_at(&self) -> usize {
+        let steps = self.flow().1.len();
+        (steps - usize::try_from((self.seed() >> 8) % 2).unwrap_or(0)).max(3)
+    }
+
+    /// Whether the yard holds it at `now`: started, and not too long ago.
+    fn held(&self, now: i64) -> bool {
+        self.started() <= now && self.started() > now - HELD_SECS
+    }
+
+    fn standing(&self, now: i64) -> Standing {
+        let start = self.started();
+        let elapsed = (now - start).max(0);
+        let steps = self.flow().1.len();
+        let stop = self.stops_at();
+        let step_secs = |step: usize| i64::try_from(step).unwrap_or(0) * STEP_SECS;
+        let rested = |state, step, at, finished: bool| Standing {
+            state,
+            step,
+            since: start + at,
+            finished: finished.then_some(start + at),
+        };
+        match self.fate() {
+            Fate::Done if elapsed >= step_secs(steps) => {
+                return rested("done", steps, step_secs(steps), true);
+            }
+            Fate::Failed if elapsed >= step_secs(stop) => {
+                return rested("failed", stop, step_secs(stop), true);
+            }
+            Fate::Waiting | Fate::Paused if elapsed >= step_secs(stop - 1) + STEP_SECS / 2 => {
+                let state = if self.fate() == Fate::Waiting {
+                    "waiting"
+                } else {
+                    "paused"
+                };
+                return rested(state, stop, step_secs(stop - 1) + STEP_SECS / 2, false);
+            }
+            _ => {}
+        }
+        let step = usize::try_from(elapsed / STEP_SECS).unwrap_or(0) + 1;
+        Standing {
+            state: "running",
+            step,
+            since: start + step_secs(step - 1),
+            finished: None,
+        }
+    }
+
+    fn key(&self) -> String {
+        format!("{}-{}", LANES[self.lane].0, self.number)
+    }
+
+    fn container(&self) -> String {
+        const OWNERS: [&str; 4] = ["QWRU", "HBRU", "BRTU", "LNDU"];
+        let seed = self.seed();
+        format!(
+            "{} {:07}",
+            OWNERS[usize::try_from((seed >> 16) % 4).unwrap_or(0)],
+            (seed >> 20) % 10_000_000
+        )
+    }
+
+    fn item(&self, source: &str, now: i64) -> SyncItem {
+        let (key, name, _) = LANES[self.lane];
+        let (flow, steps) = self.flow();
+        let standing = self.standing(now);
+        let container = self.container();
+        let step_name = steps[standing.step - 1];
+        SyncItem {
+            entity: EntityRef::new(source, &self.key()),
+            kind: TRANSFER.into(),
+            title: format!("{flow} {container}"),
+            body_text: format!(
+                "{flow} of {container} on the {name}: {} at {step_name}, step {} of {}",
+                standing.state,
+                standing.step,
+                steps.len()
+            ),
+            author: None,
+            updated_at: Some(instant(standing.since)),
+            payload: json!({
+                "key": self.key(),
+                "lane": { "key": format!("lane-{key}"), "name": name },
+                "flow": flow,
+                "container": container,
+                "state": standing.state,
+                "steps": steps.len(),
+                "step": standing.step,
+                "step_name": step_name,
+                "started": spelled(self.started()),
+                "finished": standing.finished.map(spelled),
+            }),
+            web_url: None,
+            deleted: false,
+        }
+    }
+}
+
+/// A lane's transfers that started in `(after, until]`, oldest first.
+fn started_between(lane: usize, after: i64, until: i64) -> impl Iterator<Item = Transfer> {
+    let every = LANES[lane].2;
+    let first = after.div_euclid(every) + 1;
+    let last = until.div_euclid(every);
+    (first..=last).map(move |number| Transfer { lane, number })
+}
+
+/// Whether a full sync at `now` keeps `transfer`, the `newest`-th from the
+/// lane's newest (from 0).
+fn kept(transfer: &Transfer, now: i64, newest: usize) -> bool {
+    newest < KEEP_NEWEST || transfer.standing(now).state != "done"
+}
+
+/// A full sync's transfers at `now`: per lane, every one that is running
+/// or asks for a person, and the newest few.
+pub fn full(source: &str, now: i64) -> Vec<SyncItem> {
+    let mut items = Vec::new();
+    for lane in 0..LANES.len() {
+        let held: Vec<Transfer> = started_between(lane, now - HELD_SECS, now).collect();
+        let count = held.len();
+        items.extend(
+            held.iter()
+                .enumerate()
+                .filter(|(at, t)| kept(t, now, count - 1 - at))
+                .map(|(_, t)| t.item(source, now)),
+        );
+    }
+    items
+}
+
+/// A run's transfers from a cursor read at `since`: each that was running
+/// then and has moved by `now` (handed as gone when the yard no longer
+/// holds it), and each that started since and is kept.
+pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
+    if now <= since {
+        return Vec::new();
+    }
+    let longest = FLOWS.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
+    let longest = i64::try_from(longest).unwrap_or(0) * STEP_SECS;
+    let mut items = Vec::new();
+    for (lane, (_, _, every)) in LANES.iter().enumerate() {
+        for was in started_between(lane, since - longest - STEP_SECS, since) {
+            if !was.held(since) || was.standing(since).state != "running" {
+                continue;
+            }
+            if !was.held(now) {
+                let mut gone = was.item(source, since);
+                gone.deleted = true;
+                items.push(gone);
+            } else if was.standing(now) != was.standing(since) {
+                items.push(was.item(source, now));
+            }
+        }
+        let fresh: Vec<Transfer> = started_between(lane, since.max(now - HELD_SECS), now).collect();
+        let newest_number = now.div_euclid(*every);
+        items.extend(
+            fresh
+                .iter()
+                .filter(|t| {
+                    let newest = usize::try_from(newest_number - t.number).unwrap_or(usize::MAX);
+                    kept(t, now, newest)
+                })
+                .map(|t| t.item(source, now)),
+        );
+    }
+    items
+}
+
+/// One transfer or lane by its key, as the yard holds it at `now`: `None`
+/// for a key of neither, `Some(None)` for a transfer it no longer holds.
+pub fn read(source: &str, key: &str, now: i64) -> Option<Option<SyncItem>> {
+    if let Some(lane) = key.strip_prefix("lane-") {
+        return LANES
+            .iter()
+            .find(|l| l.0 == lane)
+            .map(|l| Some(self::lane(source, *l)));
+    }
+    let (lane, number) = key.rsplit_once('-')?;
+    let lane = LANES.iter().position(|l| l.0 == lane)?;
+    let transfer = Transfer {
+        lane,
+        number: number.parse().ok()?,
+    };
+    Some(transfer.held(now).then(|| transfer.item(source, now)))
+}
