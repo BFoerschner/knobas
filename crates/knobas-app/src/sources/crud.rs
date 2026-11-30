@@ -1655,6 +1655,40 @@ pub async fn installed_pages(
     Ok(pages)
 }
 
+/// The view of `address` on source `source_id`'s adapter page (spec #2719,
+/// #2726, ADR-0066): that source asked live, as [`view`] asks an entity's,
+/// and nothing stored. The answer is per source: the page draws one
+/// source's answer, and the shell filters nothing by source. An
+/// entity-list row keeps its address only where the mirror holds it (rule
+/// 7), as in [`view`].
+///
+/// `Ok(None)` is no page: the source's adapter brings none for
+/// `address.page`. An address the adapter does not know is its own view.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures, and whatever the adapter's read maps to, which the
+/// page draws as a line under its crumbs.
+pub async fn page_view(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+) -> Result<Option<knobas_source::view::SourceView>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let Some(view) = lent.source.page_view(address).await? else {
+        return Ok(None);
+    };
+    finish(pool, registry, view)
+        .await
+        .map(|(view, _)| Some(view))
+}
+
 /// A role view's *Sync now* (#2106): one incremental run of each **enabled**
 /// source that fills `role`, as [`fillers`] answers it, in id order.
 ///

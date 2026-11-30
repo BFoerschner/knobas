@@ -3708,6 +3708,35 @@ item?: string | null, };
 export type OpenObjectKind = "repository" | "file" | "commit" | "range" | "pull_request" | "api_spec";
 
 /**
+ * One address on a page, less its source (spec #2719, ADR-0066).
+ */
+export type PageAddress = { 
+/**
+ * The custom role whose page this is, as its claim names it
+ * (`wasm-fixture:survey-desk`).
+ */
+page: string, 
+/**
+ * The path the adapter owns: its own words, which knobas never takes
+ * apart, keeps in the address as written, and hands back. Empty is the
+ * page's first address, which its nav entry opens.
+ */
+path: string, 
+/**
+ * The view state, empty when nothing is set. Absent on the wire reads
+ * as empty.
+ */
+state: Record<string, string[]>, };
+
+/**
+ * One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
+ * below the source, by its name and the path of its address on the same
+ * page and source. `None` links nowhere: the address itself, or a place
+ * with no address of its own.
+ */
+export type PageCrumb = { name: string, path: string | null, };
+
+/**
  * Which panel a [`DocBlock::Panel`] is.
  */
 export type PanelKind = "info" | "note" | "warning" | "tip";
@@ -5637,6 +5666,16 @@ line_comments: LineComments, };
  *   hint: it highlights every file's text (#2254), and may draw a Markdown
  *   file rendered, with the raw text a toggle away.
  *
+ * - `page_head`: The head of an address on an adapter page (spec #2719,
+ *   ADR-0066): its crumbs, a title with a state chip, a sub line, facts and
+ *   a toolbar of actions, drawn as a page's header is. The shell draws the
+ *   page's name and the source's before `crumbs`, so an adapter names
+ *   neither: each crumb is a place below the source, a [`PageCrumb`], the
+ *   last the address itself. `chip` is the state word drawn beside the
+ *   title, coloured by `tone`, as a row's is. An action queues as a
+ *   toolbar action does, against the item or address the view is of.
+ *   Every string is source text, interpolated.
+ *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
  */
@@ -5726,7 +5765,33 @@ sha: string | null,
  * then reads at the entity's moving reference. Absent on the wire
  * reads as `None`.
  */
-commit: string | null, };
+commit: string | null, } | { "type": "page_head", 
+/**
+ * The places from the source down to this address, top first; the
+ * shell draws the page's and the source's name before them. Empty
+ * draws those two alone.
+ */
+crumbs: Array<PageCrumb>, title: string, 
+/**
+ * The state word drawn as a chip beside the title. `None` draws none.
+ */
+chip: string | null, 
+/**
+ * The chip's colour; `None` draws the neutral chip.
+ */
+tone: Tone | null, 
+/**
+ * The quiet line under the title. `None` draws none.
+ */
+sub: string | null, 
+/**
+ * Label and value pairs, drawn as a facts block draws them.
+ */
+facts: Array<Fact>, 
+/**
+ * The toolbar, as [`SourceView::actions`] is a detail's.
+ */
+actions: Array<ViewAction>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

@@ -1197,6 +1197,7 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // The installed adapter pages (spec #2719, #2725), appended at the
         // foot (§10.8).
         commands::sources::installed_pages,
+        commands::sources::page_view,
     ]
 }
 

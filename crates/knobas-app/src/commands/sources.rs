@@ -244,6 +244,35 @@ pub async fn installed_pages<R: tauri::Runtime>(
 
 /// Check every installed adapter for a newer release (#1209), on demand.
 /// Changes no install; answers the list with each check.
+/// The view of `address` on source `source_id`'s adapter page (spec #2719,
+/// #2726, [`crud::page_view`]): one source's answer, read live. `None` is no
+/// page.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the page draws under its crumbs;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn page_view<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+) -> Result<Option<knobas_source::view::SourceView>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_view(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 #[tauri::command]
 pub async fn check_adapter_updates<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

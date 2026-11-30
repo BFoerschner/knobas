@@ -337,7 +337,25 @@ impl LiveSources {
     ) -> Result<Lent, SourcesError> {
         let parsed = knobas_core::entity::EntityRef::parse(entity_id)
             .map_err(|error| SourcesError::Invalid(error.to_string()))?;
-        let id = parsed.namespace;
+        self.source_of(pool, secrets, registry, parsed.namespace)
+            .await
+    }
+
+    /// Source `id`'s built instance, as [`source`](Self::source) lends an
+    /// entity's: what a read that names a source and no entity asks, the
+    /// view of an address on an adapter page (#2726).
+    ///
+    /// # Errors
+    ///
+    /// [`SourcesError::NotFound`] for an id no source is configured under,
+    /// the keychain's and the build's failures.
+    pub(crate) async fn source_of(
+        &self,
+        pool: &PgPool,
+        secrets: &Arc<dyn SecretStore>,
+        registry: &Arc<dyn AdapterRegistry>,
+        id: String,
+    ) -> Result<Lent, SourcesError> {
         // Read before the row: a *Remove* that lands between the row read and
         // the slot below would otherwise let this read put an instance built
         // from the removed source (its row, and its credential or none) into
