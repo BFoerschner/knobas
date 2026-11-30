@@ -1,0 +1,25 @@
+//! Pages, a family of `knobas:adapter@1.9.0` (spec #2719): a custom role's page, which the adapter composes from blocks and knobas draws.
+//!
+//! The SDK's glue for `wit/pages.wit`, compiled only against the current
+//! world (not 1.8.0 or earlier). The page's declaration is a constant in the
+//! descriptor (`RoleClaim::with_page`), so only its reads have glue here.
+
+use crate::Adapter;
+use crate::bindings::exports::knobas::adapter::page_views::Guest;
+use crate::bindings::knobas::adapter::types as wit;
+use crate::convert::{self, error_to_wit, from_json, to_json};
+
+/// `page-views.page-view` (#2726): the address decoded, the adapter's view
+/// encoded as `SourceView`'s JSON, none for no page.
+impl<A: Adapter> Guest for A {
+    fn page_view(
+        instance: wit::Instance,
+        address: String,
+    ) -> Result<Option<String>, wit::SourceError> {
+        let address: knobas_source::page::PageAddress =
+            from_json(&address, "page address").map_err(error_to_wit)?;
+        Adapter::page_view(&A::new(convert::instance(instance)), &address)
+            .map(|view| view.map(|view| to_json(&view)))
+            .map_err(error_to_wit)
+    }
+}

@@ -13,12 +13,27 @@ package knobas:adapter@1.9.0;
 
 /// What a component of this family calls, which `world hosted` includes, so
 /// the host binds it statically; a component that does not call it never
-/// imports it. Empty: nothing crosses yet.
+/// imports it. Empty: the page's reads call nothing of their own.
 world pages-imports {
+}
+
+/// The view of one address on the page (#2726):
+/// `knobas_source::Source::page_view`, a read of the source.
+interface page-views {
+    use types.{json, instance, source-error};
+
+    /// The view of `address` (`knobas_source::page::PageAddress`'s JSON:
+    /// `{"page": role, "path": string, "state": {key: [value]}}`), read from
+    /// the source, as a `SourceView`'s JSON; none for no page, which is what
+    /// a component built against 1.0 to 1.8 answers too. A path the
+    /// component does not know is its own view, not none. It has the
+    /// adapter's HTTP allowance; a failed read is an error.
+    page-view: func(instance: instance, address: json) -> result<option<json>, source-error>;
 }
 
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
-/// 1.0 to 1.8 still loads. Empty: nothing crosses yet.
+/// 1.0 to 1.8 still loads.
 world pages-exports {
+    export page-views;
 }

@@ -1233,6 +1233,37 @@ pub trait Adapter: Sized + 'static {
         let _ = note;
         Ok(())
     }
+
+    // The families of 1.9.0 (spec #2719), gated on the current world (none
+    // of `v1_0` to `v1_8`).
+    //
+    // -- pages
+
+    /// The view of one address on the page your custom role's claim declares
+    /// (1.9.0, #2726): `knobas_source::Source::page_view`. `address.path` is
+    /// yours, `address.state` the view state knobas keeps in the address.
+    /// Answer it from the source, as a view of blocks with a
+    /// [`Block::PageHead`](spi::view::Block::PageHead) first. A path you do
+    /// not know is your own view of it, saying so, never `None`; a failed
+    /// read is an error.
+    ///
+    /// The default is `None`, no page, which is what a component built
+    /// against 1.8.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_view(
+        &self,
+        address: &knobas_source::page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = address;
+        Ok(None)
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

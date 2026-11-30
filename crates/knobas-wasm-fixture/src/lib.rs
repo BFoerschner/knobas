@@ -2307,6 +2307,22 @@ impl Adapter for Fixture {
         }
     }
 
+    /// The page *Survey desk*'s view of an address (#2726): the yard.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_view(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        family::pages::page_view(self, address)
+    }
+
     /// The notes a view left under `"behind"` (#2666).
     #[cfg(not(any(
         feature = "v1_0",

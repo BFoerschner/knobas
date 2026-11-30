@@ -36,6 +36,7 @@ pub mod grants;
 pub mod held;
 pub mod instance;
 pub mod mirror;
+pub mod page;
 pub mod passwords;
 pub mod pipeline;
 pub mod query;
@@ -3083,6 +3084,25 @@ pub trait Source: Send + Sync {
     ) -> Result<bool, SourceError> {
         let _ = (entity, url, name, sink);
         Ok(false)
+    }
+    /// The view of one address on this adapter's page (spec #2719,
+    /// ADR-0066): `address`'s path, which this adapter owns, on the page its
+    /// custom role's claim declares, with the view state knobas keeps in the
+    /// address. Read live from the source, as [`view`](Source::view) is, and
+    /// answered as a source view: sections of blocks from [`view`]'s one
+    /// vocabulary, a [`Block::PageHead`](view::Block::PageHead) first.
+    ///
+    /// `Ok(None)`, the default, is **no page**: this adapter brings none, or
+    /// none for `address.page`. A path this adapter does not know is not
+    /// `None`: it answers its own view of it, which the page draws as it
+    /// draws any (a head saying so, a line why). A failed read is an error,
+    /// and the page draws a line naming it under the page's crumbs.
+    async fn page_view(
+        &self,
+        address: &page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = address;
+        Ok(None)
     }
 }
 

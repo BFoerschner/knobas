@@ -1,9 +1,17 @@
 //! A custom role's page across the WIT boundary (spec #2719, #2725): a
 //! constant in the descriptor, read from a component built against 1.9.0 and
-//! dropped from an older one, which has no page.
+//! dropped from an older one, which has no page; and the view of an
+//! address (#2726), a read the 1.9.0 component answers and an older one
+//! answers as the default, no page.
 
+use knobas_source::Tone;
+use knobas_source::instance::SourceInstance;
+use knobas_source::page::PageAddress;
 use knobas_source::role::RolePage;
+use knobas_source::view::{Block, SourceView};
+use knobas_source::{Source, SourceError};
 use knobas_wasm_host::WasmAdapter;
+use serde_json::json;
 
 /// The page each claim of `adapter`'s template carries, by role.
 fn pages(adapter: &WasmAdapter) -> Vec<(String, RolePage)> {
@@ -48,6 +56,150 @@ fn an_older_component_has_its_page_dropped() {
                 .iter()
                 .any(|claim| claim.role == "wasm-fixture:survey-desk"),
             "{version} still claims its custom role"
+        );
+    }
+}
+
+// -- The view of an address (#2726): `page-views.page-view`.
+
+const PAGE: &str = "wasm-fixture:survey-desk";
+
+fn yard(adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn Source> {
+    adapter
+        .build(SourceInstance {
+            id: "yard".to_owned(),
+            kind: "wasm-fixture".to_owned(),
+            display_name: "Harbour yard".to_owned(),
+            base_url: "https://yard.example".to_owned(),
+            auth: None,
+            secret: None,
+            account: None,
+            config,
+        })
+        .expect("the fixture builds")
+}
+
+fn at_noon() -> serde_json::Value {
+    json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" })
+}
+
+/// The first block of the view's first section.
+fn head(view: &SourceView) -> &Block {
+    &view.sections[0].blocks[0]
+}
+
+/// The page's first address crosses as the fixture draws it: a page head
+/// whose facts count the yard's transfers by state, a toolbar, and a line
+/// of text. At noon the yard holds a failed transfer, so the chip says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_1_9_component_answers_the_view_of_its_page_s_first_address() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let Block::PageHead {
+        crumbs,
+        title,
+        chip,
+        tone,
+        sub,
+        facts,
+        actions,
+    } = head(&view)
+    else {
+        panic!("the view opens on a page head: {view:?}");
+    };
+    assert_eq!((crumbs.as_slice(), title.as_str()), (&[][..], "Yard"));
+    assert_eq!((chip.as_deref(), *tone), (Some("failed"), Some(Tone::Err)));
+    assert!(
+        sub.as_deref().is_some_and(|s| s.contains("3 lanes")),
+        "{sub:?}"
+    );
+    assert_eq!(
+        facts.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(),
+        ["running", "waiting", "failed", "paused", "done"]
+    );
+    assert!(
+        facts.iter().all(|f| f.value.parse::<u32>().is_ok()),
+        "{facts:?}"
+    );
+    assert_eq!(actions[0].label, "Book repair…");
+    assert!(
+        actions[0].disabled.is_some(),
+        "drawn disabled with its reason"
+    );
+    assert!(matches!(&view.sections[0].blocks[1], Block::Text { .. }));
+}
+
+/// A path the fixture does not know is answered with its own view, naming
+/// it; another page is none, and a read that fails is an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_path_is_the_adapter_s_own_answer_and_another_page_is_none() {
+    let adapter = knobas_wasm_host::load_fixture();
+    let source = yard(&adapter, at_noon());
+    let lost = source
+        .page_view(&PageAddress::new(PAGE, "lane/nowhere"))
+        .await
+        .expect("the read crosses")
+        .expect("an unknown path is still answered");
+    let Block::PageHead { crumbs, title, .. } = head(&lost) else {
+        panic!("a page head: {lost:?}");
+    };
+    assert_eq!(title, "No such place");
+    assert_eq!(crumbs[0].name, "lane/nowhere");
+    assert_eq!(
+        source
+            .page_view(&PageAddress::new("wasm-fixture:elsewhere", ""))
+            .await
+            .expect("the read crosses"),
+        None
+    );
+    let down = yard(&adapter, json!({ "fault": "unreachable" }));
+    assert!(matches!(
+        down.page_view(&PageAddress::new(PAGE, "")).await,
+        Err(SourceError::Unreachable(_))
+    ));
+}
+
+/// The view state crosses with the address: a key the fixture does not
+/// read changes nothing, and the read still answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_view_state_crosses_with_the_address() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("tab".into(), vec!["lanes".into()]);
+    let with = source.page_view(&address).await.expect("the read crosses");
+    let without = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses");
+    assert_eq!(with, without);
+}
+
+/// A component built against 1.8.0 or earlier has no `page-views` export,
+/// still loads, and answers the default: no page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_component_answers_no_page() {
+    for (path, version) in [
+        (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
+        (knobas_wasm_host::fixture_component_v1_0(), "1.0.0"),
+    ] {
+        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version} loads: {e}"));
+        let config = if version == "1.8.0" {
+            at_noon()
+        } else {
+            json!({})
+        };
+        let source = yard(&adapter, config);
+        assert_eq!(
+            source
+                .page_view(&PageAddress::new(PAGE, ""))
+                .await
+                .unwrap_or_else(|e| panic!("{version}: {e}")),
+            None,
+            "{version}"
         );
     }
 }

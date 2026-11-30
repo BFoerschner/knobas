@@ -1726,6 +1726,14 @@ impl Source for WasmSource {
     ) -> Result<Option<view::FileBytes>, SourceError> {
         crate::family::byte_reads::attachment_bytes(self, entity, url, cap).await
     }
+
+    /// `page-views.page-view` (1.9.0, #2726): `family::pages`.
+    async fn page_view(
+        &self,
+        address: &knobas_source::page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        crate::family::pages::page_view(self, address).await
+    }
 }
 
 impl WasmSource {

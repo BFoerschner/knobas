@@ -160,7 +160,9 @@ impl SourceView {
             // No wildcard arm: a block that comes to carry a write is a
             // decision here, not one this walk misses.
             match block {
-                Block::Actions { actions } => disable(actions, &mut refused),
+                Block::Actions { actions } | Block::PageHead { actions, .. } => {
+                    disable(actions, &mut refused);
+                }
                 Block::Settings {
                     write_op, values, ..
                 } => {
@@ -365,6 +367,16 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   hint: it highlights every file's text (#2254), and may draw a Markdown
 ///   file rendered, with the raw text a toggle away.
 ///
+/// - `page_head`: The head of an address on an adapter page (spec #2719,
+///   ADR-0066): its crumbs, a title with a state chip, a sub line, facts and
+///   a toolbar of actions, drawn as a page's header is. The shell draws the
+///   page's name and the source's before `crumbs`, so an adapter names
+///   neither: each crumb is a place below the source, a [`PageCrumb`], the
+///   last the address itself. `chip` is the state word drawn beside the
+///   title, coloured by `tone`, as a row's is. An action queues as a
+///   toolbar action does, against the item or address the view is of.
+///   Every string is source text, interpolated.
+///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -479,6 +491,36 @@ pub enum Block {
         #[serde(default)]
         commit: Option<String>,
     },
+    PageHead {
+        /// The places from the source down to this address, top first; the
+        /// shell draws the page's and the source's name before them. Empty
+        /// draws those two alone.
+        crumbs: Vec<PageCrumb>,
+        title: String,
+        /// The state word drawn as a chip beside the title. `None` draws none.
+        chip: Option<String>,
+        /// The chip's colour; `None` draws the neutral chip.
+        tone: Option<Tone>,
+        /// The quiet line under the title. `None` draws none.
+        sub: Option<String>,
+        /// Label and value pairs, drawn as a facts block draws them.
+        #[serde(default)]
+        facts: Vec<Fact>,
+        /// The toolbar, as [`SourceView::actions`] is a detail's.
+        #[serde(default)]
+        actions: Vec<ViewAction>,
+    },
+}
+
+/// One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
+/// below the source, by its name and the path of its address on the same
+/// page and source. `None` links nowhere: the address itself, or a place
+/// with no address of its own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct PageCrumb {
+    pub name: String,
+    pub path: Option<String>,
 }
 
 /// The most bytes one [`Source::file_bytes`](crate::Source::file_bytes)
@@ -1204,10 +1246,34 @@ mod tests {
                 sha: Some("8c2ac7f1e6c4a3b2d1e0f9a8b7c6d5e4f3a2b1c0".into()),
                 commit: Some("1f0e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c".into()),
             },
+            Block::PageHead {
+                crumbs: vec![
+                    PageCrumb {
+                        name: "Reefer lane".into(),
+                        path: Some("lane/reefer".into()),
+                    },
+                    PageCrumb {
+                        name: "reefer-89806319".into(),
+                        path: None,
+                    },
+                ],
+                title: "Discharge QWRU 1234567".into(),
+                chip: Some("running".into()),
+                tone: Some(Tone::Info),
+                sub: Some("Step 3 of 4: Lift".into()),
+                facts: vec![Fact {
+                    label: "Lane".into(),
+                    value: "Reefer lane".into(),
+                    tone: Some(Tone::Warn),
+                    account: None,
+                }],
+                actions: every_action(),
+            },
         ];
         for block in &probes {
             match block {
-                Block::Facts { .. }
+                Block::PageHead { .. }
+                | Block::Facts { .. }
                 | Block::Text { .. }
                 | Block::Entities { .. }
                 | Block::Diff { .. }
@@ -1247,7 +1313,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 9, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 10, "a block lost its probe");
     }
 
     /// Issue #2030: a write the credential cannot make is drawn disabled with

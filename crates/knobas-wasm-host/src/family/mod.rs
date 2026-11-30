@@ -22,8 +22,8 @@ pub(crate) mod sink_notes;
 #[derive(Debug, Default)]
 #[expect(
     dead_code,
-    reason = "sink notes, credentials, memory and pages export nothing yet: their fields \
-              stay empty until a family's first export crosses (spec #2638, spec #2719)"
+    reason = "sink notes, credentials and memory export nothing yet: their fields \
+              stay empty until a family's first export crosses (spec #2638)"
 )]
 pub(crate) struct Families {
     pub(crate) refusals: refusals::Exports,
