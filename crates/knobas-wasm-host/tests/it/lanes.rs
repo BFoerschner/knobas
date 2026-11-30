@@ -7,7 +7,7 @@
 //! full sync, a later run that shows a running transfer as ended, a refresh
 //! by id, and the wall clock the component reads when nothing pins it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
 use knobas_source::contract::{Fault, VecSink, battery};
@@ -238,6 +238,42 @@ async fn a_later_run_from_the_cursor_shows_a_running_transfer_ended() {
     let (idle, kept) = synced(idle_yard.as_ref(), Some(next.clone())).await;
     assert!(idle.is_empty(), "{idle:?}");
     assert_eq!(kept, next);
+}
+
+/// A chain of runs from the cursor leaves the mirror agreeing with a full
+/// sync at each instant: every transfer a full sync would hand is there as
+/// it stands, the ones that started after the cursor's instant included.
+/// The steps cover a quiet run (+30 to +31) and a gap longer than the yard
+/// holds (+400 to +2600), whose running transfers come back as gone.
+#[tokio::test]
+async fn runs_from_the_cursor_keep_the_mirror_as_a_full_sync_would() {
+    let mut mirror: BTreeMap<String, SyncItem> = BTreeMap::new();
+    let (first, mut cursor) = synced(yard(Some(noon())).as_ref(), None).await;
+    for item in first {
+        mirror.insert(item.entity.to_string(), item);
+    }
+    let mut gone = 0;
+    for offset in [7, 30, 31, 95, 400, 2600] {
+        let at = noon() + Duration::seconds(offset);
+        let (handed, next) = synced(yard(Some(at)).as_ref(), Some(cursor)).await;
+        cursor = next;
+        for item in handed {
+            if item.deleted {
+                gone += 1;
+                mirror.remove(&item.entity.to_string());
+            } else {
+                mirror.insert(item.entity.to_string(), item);
+            }
+        }
+        let (full, _) = synced(yard(Some(at)).as_ref(), None).await;
+        for t in transfers(&full) {
+            let held = mirror
+                .get(&t.entity.to_string())
+                .unwrap_or_else(|| panic!("+{offset}s: the runs handed {}", t.entity));
+            assert_eq!(held.payload, t.payload, "+{offset}s: {}", t.entity);
+        }
+    }
+    assert!(gone > 0, "a gap past what the yard holds hands tombstones");
 }
 
 #[tokio::test]
