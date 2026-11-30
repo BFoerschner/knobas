@@ -188,7 +188,7 @@ const SMALL: Record<string, string> = {
   "tf/inbox/TfInbox.svelte  rowActions(entry).filter((action) => action === \"done\" || action === \"snooze\")": "inside one drawn row: one inbox row's actions",
   "tf/inbox/TfInbox.svelte  shelfDrawn": "capped where it is read or drawn: the shelf's few the read answers",
   "tf/inbox/TfInbox.svelte  snoozePresets(now, expiryOf(item))": "a set the code fixes: the snooze presets",
-  "tf/blocks/TfBlocks.svelte  block.facts": "a handful by what it is: one block's facts",
+  "tf/blocks/TfBlocks.svelte  facts": "a handful by what it is: one block's facts, a facts block's or a page head's",
   "tf/blocks/TfBlocks.svelte  block.rows": "capped where it is read or drawn: a view's entity rows, which every source cuts at a page (the Gitea branches view at 1,000, with a note)",
   "tf/blocks/TfBlocks.svelte  blocks": "a handful by what it is: one view section's blocks",
   "tf/adapter-page/TfAdapterPage.svelte  view.sections.filter((one) => !one.deferred)": "a handful by what it is: one view's sections, as an item's detail draws them",

@@ -59,7 +59,7 @@
   import TfDetailRefresh from "../TfDetailRefresh.svelte";
   import { createDetailRefresh } from "../refresh.svelte";
   import { untrack } from "svelte";
-  import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { inHeaderOrder, type BlockHost } from "../blocks/TfBlocks.svelte";
   import TfActionButtons from "../blocks/TfActionButtons.svelte";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
@@ -177,7 +177,7 @@
   const kindLabel = $derived(detail === null ? "" : (detail.kind_info?.label ?? detail.row.kind));
   const actions = $derived(view?.actions ?? []);
   /** The header runs the primary first, then the others in the source's order (Controls: header order, #2288). */
-  const headerActions = $derived([...actions.filter((action) => action.primary), ...actions.filter((action) => !action.primary)]);
+  const headerActions = $derived(inHeaderOrder(actions));
 
   /** The action whose dialog is open. */
   let shown = $state<ViewAction | null>(null);

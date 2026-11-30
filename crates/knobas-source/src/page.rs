@@ -14,8 +14,12 @@ use std::collections::BTreeMap;
 
 /// The view state of an address (spec #2719, *The page is a custom role's
 /// surface*): what knobas keeps in the address and hands to every read of
-/// it, by key, each key holding one or more values in the order the reader
-/// set them (`{"state": ["failed", "waiting"], "q": ["4711"]}`). The pills,
+/// it, by key, each key holding one or more values
+/// (`{"state": ["failed", "waiting"], "q": ["4711"]}`). One screen has one
+/// address: knobas hands a key's values in one order for the same set of
+/// values, whatever order the reader set them in, so a copied address and
+/// the answer held for it (#2730) are the screen's and not the presses'
+/// that made it. An adapter reads a key's values as a set. The pills,
 /// the search, the range, the open tab and what is picked are each a key the
 /// adapter names. knobas owns it: the adapter keeps nothing of the reader's
 /// between two reads, so Back, a reload and a copied address restore the

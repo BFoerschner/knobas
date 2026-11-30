@@ -35,7 +35,8 @@ export function holdPages(pages: readonly InstalledPage[]): void {
       shown.delete(id);
     }
   }
-  held = shown;
+  // No page before and none now (most windows): nothing a route's match reads has changed, so nothing is told.
+  if (shown.size > 0 || held.size > 0) held = shown;
 }
 
 /** The page drawn at section `id`, while it has an entry. */

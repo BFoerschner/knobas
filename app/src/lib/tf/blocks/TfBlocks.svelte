@@ -33,10 +33,15 @@
     /** Start one of the source's actions, pressed in an `actions` block or a page head's toolbar. Never called for a disabled one. */
     act: (action: ViewAction) => void;
   }
+
+  /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
+  export function inHeaderOrder(actions: readonly ViewAction[]): ViewAction[] {
+    return [...actions.filter((action) => action.primary), ...actions.filter((action) => !action.primary)];
+  }
 </script>
 
 <script lang="ts">
-  import type { ViewBlock } from "../../ipc/entity";
+  import type { Fact, ViewBlock } from "../../ipc/entity";
   import TfStateChip from "../TfStateChip.svelte";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
@@ -44,19 +49,21 @@
   import { pageCrumbs } from "./page-head";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
-
-  /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
-  const inHeaderOrder = (actions: ViewAction[]) => [...actions.filter((action) => action.primary), ...actions.filter((action) => !action.primary)];
 </script>
+
+<!-- Label and value pairs, as a facts block and a page head draw them; a state's tone colours its value. -->
+{#snippet factList(facts: Fact[])}
+  <dl class="tf-item-facts">
+    {#each facts as fact, f (f)}
+      <dt>{fact.label}</dt>
+      <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
+    {/each}
+  </dl>
+{/snippet}
 
 {#each blocks as block, n (n)}
   {#if block.type === "facts"}
-    <dl class="tf-item-facts">
-      {#each block.facts as fact, f (f)}
-        <dt>{fact.label}</dt>
-        <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
-      {/each}
-    </dl>
+    {@render factList(block.facts)}
   {:else if block.type === "text"}
     <!-- A text block the source marks Markdown is drawn by the Markdown component (#2261); any other text as written. -->
     <div class="tf-panel tf-item-textp">
@@ -93,14 +100,7 @@
         <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={host.act} /></div>
       {/if}
     </header>
-    {#if block.facts.length > 0}
-      <dl class="tf-item-facts">
-        {#each block.facts as fact, f (f)}
-          <dt>{fact.label}</dt>
-          <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
-        {/each}
-      </dl>
-    {/if}
+    {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
   {:else}
