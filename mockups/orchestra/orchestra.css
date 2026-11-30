@@ -1,0 +1,389 @@
+/* Orchestra in knobas. Everything else on the page is the app's own stylesheet (tf.css, xml.css).
+
+   ================================================================================
+   Proposed additions, `tf-or-`. The app's tokens and steps only, no colour of its
+   own (ADR-0055). What is reused, not restyled: the Builds frame (`.tf-bv`, the
+   rail's tree rows and glyphs), the filter bar, tables, the run page's steps bar,
+   problem block and panels, the file view, the pipeline bar, the XML view's lines.
+   ================================================================================ */
+
+/* ---------- the rail ---------- */
+.tf-or .tf-pl-list { scrollbar-gutter: stable; }
+/* A source's row leads its tree: its name in ink, its state before it, a little room above the next source. */
+.tf-or .tf-pl-fold > summary .tf-or-srcnm { color: var(--ink); }
+.tf-or :is(.tf-pi, .tf-tfold)[aria-current="true"] .tf-or-srcnm { color: inherit; }
+.tf-or-src + .tf-or-src { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--rule-2); }
+.tf-or-srvrow .tf-pi-nm { color: var(--ink-2); }
+.tf-pi[aria-current="true"].tf-or-srvrow .tf-pi-nm { color: inherit; }
+.tf-or-rg { flex: none; display: inline-flex; width: 12px; height: 12px; }
+.tf-or-inactive .tf-pi-nm { color: var(--ink-2); }
+.tf-pi[aria-current="true"].tf-or-inactive .tf-pi-nm { color: inherit; }
+.tf-or .tf-pl-fold > summary .tf-fold-nm, .tf-or .tf-pl-fold > summary .tf-fold-n { cursor: pointer; }
+.tf-or .tf-pl-fold > summary .tf-fold-nm:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+/* Three columns at every row's end, as Builds' rail has them (mockups/builds-recent `.tf-ub`): running, needs
+   recovery, aborted, each in its own place on every row, so a number that comes or goes moves nothing. A bubble is
+   pressed for the scope with only that state. */
+.tf-or-bubs { flex: none; display: inline-grid; grid-template-columns: repeat(3, 24px); column-gap: 2px; margin-left: auto; padding-left: 6px; }
+.tf-pi-why + .tf-or-bubs { margin-left: 0; }
+.tf-or-bubs > .tf-count { height: 16px; padding: 0; border-radius: 8px; line-height: 16px; text-align: center; cursor: pointer; }
+.tf-or-bubs > .tf-or-nobub { visibility: hidden; }
+.tf-or-bubs > .tf-count:hover { box-shadow: 0 0 0 1px currentColor; }
+:is(.tf-pi, .tf-tfold)[aria-current="true"] .tf-or-bubs > .tf-count { background: color-mix(in srgb, currentColor 20%, transparent); }
+.tf-or-railfoot { display: flex; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--rule-2); font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-or-railfoot kbd { margin-right: 3px; }
+
+/* ---------- the watch: how often a shown page is read ---------- */
+.tf-or-live { display: inline-flex; }
+.tf-or-live .tf-btn { gap: 6px; font-variant-numeric: tabular-nums; }
+.tf-or-live-w { color: var(--ink-2); }
+.tf-or-live-w b { color: var(--ink); font-weight: 600; }
+.tf-or-ring { width: 14px; height: 14px; flex: none; fill: none; stroke-width: 2.4; }
+.tf-or-ring-t { stroke: var(--rule); }
+.tf-or-ring-v { stroke: var(--info); transition: stroke-dashoffset 200ms linear; }
+.tf-or-live-off .tf-or-ring-v { stroke: none; }
+.tf-or-live-bad .tf-or-ring-v { stroke: var(--warn); }
+.tf-or-live-bad .tf-or-live-w { color: var(--warn); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .tf-or-ring-v { transition: none; } }
+.tf-menu.tf-or-livemenu { width: 360px; }
+.tf-or-syncnote { padding: 6px 10px 4px; display: grid; gap: 6px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-or-syncnote b { color: var(--ink); font-weight: 600; }
+/* What knobas last read, said over it while the server is silent (ADR-0042's held line), in room of its own. */
+.tf-or-heldline { margin: 0; padding: 7px 22px; border-bottom: 1px solid var(--rule); background: var(--warn-bg); color: var(--ink); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-heldline b { color: var(--warn); font-weight: 600; }
+
+/* ---------- the process table ---------- */
+.tf-or-listpad { padding: 14px 22px 28px; }
+.tf-or-padtop { padding-top: 18px; }
+/* A header's subline starts its own line whatever the actions take (Builds' `.tf-bhead` relies on a long title for that). */
+.tf-or .tf-fhead.tf-bhead::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
+.tf-or .tf-bhead .tf-run-chip { font-family: var(--sans); letter-spacing: var(--ls-ui, normal); }
+.tf-or .tf-fbar .tf-or-keyf { flex: 1 1 240px; min-width: 220px; max-width: 380px; }
+.tf-or .tf-fbar .tf-ftail { flex: 1 1 auto; }
+.tf-or-pn { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
+.tf-or-pn:empty { display: none; }
+.tf-or-procs { table-layout: fixed; }
+.tf-or-procs th.tf-num, .tf-or-procs td.tf-num { text-align: right; }
+.tf-or-ck { width: 34px; padding-right: 0 !important; }
+.tf-or-ck input { display: block; }
+.tf-or-st { width: 26px; padding-left: 6px !important; padding-right: 0 !important; }
+.tf-or-st svg { display: block; }
+.tf-or-procs th:nth-child(3) { width: 178px; } .tf-or-procs th:nth-child(4) { width: 20%; }
+.tf-or-procs th:nth-child(6) { width: 88px; } .tf-or-procs th:nth-child(7) { width: 100px; } .tf-or-procs th:nth-child(8) { width: 116px; }
+.tf-or-procs.tf-or-one th:nth-child(4) { width: 150px; }
+/* At the narrowest window the app is drawn for, the columns close up, so what a process is doing keeps its room. */
+@media (max-width: 1240px) {
+  .tf-or-procs th:nth-child(3) { width: 160px; } .tf-or-procs th:nth-child(4), .tf-or-procs.tf-or-one th:nth-child(4) { width: 124px; }
+  .tf-or-procs th:nth-child(6) { width: 80px; } .tf-or-procs th:nth-child(7) { width: 92px; } .tf-or-procs th:nth-child(8) { width: 104px; }
+  .tf-or-bubs { grid-template-columns: repeat(3, 20px); padding-left: 2px; }
+}
+.tf-or .tf-pfilter { min-width: 200px; }
+.tf-or-right { text-align: right !important; } .tf-or-nowrap { white-space: nowrap; }
+/* The pipeline bar on a message: its steps take a line, and what acts on the bar ends the next. */
+.tf-pipe.tf-or-pipe2 > .tf-psteps { flex-basis: 100%; }
+.tf-pipe.tf-or-pipe2 > .tf-acts { margin-left: auto; }
+/* Every row is one height, with a button or without: a row that starts to wait does not grow. */
+.tf-or-procs tbody td { height: 38px; padding-top: 0; padding-bottom: 0; }
+.tf-or-key a { text-decoration: none; }
+.tf-or-r:hover .tf-or-key a { text-decoration: underline; text-underline-offset: 2px; }
+.tf-or-whatrow { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tf-or-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-or-what b { font-weight: 600; }
+.tf-or-why { color: var(--ink); }
+.tf-or-procs td { white-space: nowrap; overflow: hidden; }
+.tf-or-procs td.tf-or-end { overflow: visible; text-align: right; }
+.tf-or-end { text-align: right; white-space: nowrap; }
+.tf-or-r.tf-or-s10 > td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.tf-or-r.tf-or-s9 > td:first-child { box-shadow: inset 3px 0 0 var(--err); }
+.tf-or-r.tf-or-s3 .tf-or-key a { font-weight: var(--wt-ui, 400); }
+.tf-or-r.tf-or-cur > td { background: var(--sheet-2); }
+.tf-or-r.tf-or-cur > td:first-child { box-shadow: inset 2px 0 0 var(--ink); }
+.tf-or-r.tf-or-sel > td { background: var(--info-bg); }
+/* The steps of a process, one mark each (the old Builds rail's run strip): passed, the one it is at, not reached. */
+.tf-or-pips { flex: none; display: inline-flex; gap: 2px; }
+.tf-or-pips i { width: 7px; height: 7px; border-radius: 1.5px; background: var(--rule); }
+.tf-or-pips .tf-or-pip-ok { background: var(--ok); opacity: .55; }
+.tf-or-pips .tf-or-pip-run { background: var(--info); animation: tf-pulse 1.4s ease-in-out infinite; }
+.tf-or-pips .tf-or-pip-bad { background: var(--err); }
+.tf-or-pips .tf-or-pip-held { background: var(--ink-2); }
+.tf-or-s10 .tf-or-pips .tf-or-pip-bad { background: var(--warn); }
+@media (prefers-reduced-motion: reduce) { .tf-or-pips .tf-or-pip-run { animation: none; } }
+/* A row a read changed, and a row a read brought: a tint that fades, once. Nothing moves for either. */
+@keyframes tf-or-fade { from { background: var(--mark); } }
+.tf-or-moved > td, .tf-or-new > td { animation: tf-or-fade 1.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { .tf-or-moved > td, .tf-or-new > td { animation: none; } }
+.tf-or-echo { font-size: calc(var(--t-xs) * var(--fs)); font-weight: var(--wt-ui, 400); color: var(--info); white-space: nowrap; font-family: var(--sans); letter-spacing: var(--ls-ui, normal); }
+h1 .tf-or-echo { margin-left: 8px; vertical-align: 4px; }
+.tf-or-more { display: flex; align-items: center; gap: 12px; padding: 12px 2px 0; }
+.tf-or-keys { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 16px 2px 0; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-or-keys kbd, .tf-or-mfoot kbd { margin-right: 3px; }
+/* Why they wait, and the two presses that fix it. */
+.tf-or-cause { margin: 14px 22px 0; border: 1px solid; border-radius: 6px; flex-wrap: wrap; color: var(--ink); }
+.tf-or-cause.tf-warn { border-color: var(--warn); color: var(--ink); }
+.tf-or-cause.tf-info { border-color: var(--info); color: var(--ink); }
+.tf-or-cause > span:first-child { flex: 1 1 420px; min-width: 0; }
+.tf-or-cause b { font-weight: 600; }
+/* The selection's actions: a band under the filter bar, sticky with it. */
+.tf-or-bulk { position: sticky; top: 47px; z-index: 4; display: flex; align-items: center; gap: var(--control-gap); flex-wrap: wrap; padding: 8px 22px; background: var(--info-bg); border-bottom: 1px solid var(--rule); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-bulk b { margin-right: 8px; font-weight: 600; }
+.tf-or-bulk .tf-btn.tf-ghost { margin-left: auto; }
+.tf-or-bulk kbd { margin-left: 4px; }
+.tf-or-lnk { text-decoration: underline; text-underline-offset: 2px; }
+.tf-or-dangeritem { color: var(--err) !important; }
+.tf-menu.tf-or-keymenu { width: 420px; }
+.tf-menu.tf-or-keymenu .tf-or-st { width: auto; padding: 0 !important; }
+
+/* ---------- channels, events, timers ---------- */
+.tf-or-chans .tf-or-cname { font-weight: 600; }
+.tf-or-lasterr { max-width: 0; width: 30%; }
+.tf-or-open > td { background: var(--sheet-2); }
+.tf-or-ctx > td { background: var(--sheet-2); padding: 12px 16px 14px 40px !important; }
+.tf-or-ctx .tf-acts { display: flex; gap: var(--control-gap); margin-top: 10px; }
+.tf-or-facts { grid-template-columns: max-content 1fr; }
+.tf-or-stack, .tf-or-out { margin-top: 10px; border: 1px solid var(--rule); border-radius: 4px; padding: 6px 0; max-height: 300px; --under: var(--sheet); }
+.tf-or-stack .tf-l > span:last-child, .tf-or-out .tf-l > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tf-or-sol { margin-top: 2px; max-width: 70ch; white-space: normal; }
+.tf-or-events td:nth-child(4) { white-space: normal; }
+
+/* ---------- a process ---------- */
+.tf-or-stepper { display: inline-flex; align-items: center; gap: 2px; margin-left: 12px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-or-stepper .tf-iconbtn[aria-disabled="true"] { opacity: .35; pointer-events: none; }
+/* In the crumbs' own line height, so the bar is as tall with the stepper as without. */
+.tf-or-stepper .tf-iconbtn.tf-sm { width: 20px; height: 20px; }
+.tf-or-stepper .tf-iconbtn svg { width: 12px; height: 12px; }
+.tf-or-msgs { display: flex; flex-direction: column; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+.tf-or-mlist .tf-or-msgs { border: 0; border-radius: 0; padding: 4px 6px; gap: 1px; }
+.tf-or-msg { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--rule-2); text-decoration: none; min-width: 0; }
+.tf-or-msg:last-child { border-bottom: 0; }
+.tf-or-msg:hover { background: var(--sheet-2); }
+.tf-or-msg .tf-ficon { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }
+.tf-or-msgn { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-msgn .tf-dim { font-size: calc(var(--t-xs) * var(--fs)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-or-msgm { flex: none; font-size: calc(var(--t-xs) * var(--fs)); font-variant-numeric: tabular-nums; }
+.tf-or-mlist .tf-or-msg { border: 0; border-radius: 4px; padding: 6px 8px; }
+.tf-or-mlist .tf-or-msg[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); }
+.tf-or-mlist .tf-or-msg[aria-current="true"] .tf-dim { color: inherit; opacity: .8; }
+.tf-or-mlist .tf-or-msg[aria-current="true"] .tf-ficon { stroke: currentColor; }
+.tf-or-mgrid { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 18px; align-items: start; }
+.tf-or-mlist { position: sticky; top: 16px; }
+.tf-or-mfoot { display: flex; gap: 12px; padding: 8px 10px; border-top: 1px solid var(--rule-2); font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+@media (max-width: 1180px) { .tf-or-mgrid { grid-template-columns: minmax(0, 1fr); } .tf-or-mlist { position: static; } }
+.tf-or-pad { padding: 12px; }
+.tf-or .tf-problem .tf-acts + .tf-dim { margin-top: 2px; }
+.tf-or .tf-callout { font-size: calc(var(--t-sm) * var(--fs)); }
+/* The trace: when, how bad, who said it, what. A step's first line leads its group. */
+.tf-or-tbar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.tf-or-trace { padding: 4px 0; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-te { display: grid; grid-template-columns: 104px 8px 150px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 4px 14px; }
+.tf-or-te:hover { background: var(--sheet-2); }
+.tf-or-te .tf-dot { align-self: start; margin-top: 7px; width: 7px; height: 7px; background: var(--rule); }
+.tf-or-te .tf-dot.tf-ok { background: var(--ok); } .tf-or-te .tf-dot.tf-warn { background: var(--warn); } .tf-or-te .tf-dot.tf-err { background: var(--err); } .tf-or-te .tf-dot.tf-info { background: var(--info); }
+.tf-or-tt { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink); }
+.tf-or-ts { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-or-ti { min-width: 0; overflow-wrap: anywhere; }
+.tf-or-te-step { margin-top: 6px; border-top: 1px solid var(--rule-2); padding-top: 8px; }
+.tf-or-te-step:first-child { margin-top: 0; border-top: 0; }
+.tf-or-te-step .tf-or-ti { font-weight: 600; }
+.tf-or-te-err { background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); }
+.tf-or-te-err:hover { background: var(--err-bg); }
+.tf-or-te-warn { box-shadow: inset 3px 0 0 var(--warn); }
+.tf-or-te-info .tf-or-ti { color: var(--info); font-weight: 600; }
+.tf-or-twocol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+@media (max-width: 1100px) { .tf-or-twocol { grid-template-columns: minmax(0, 1fr); } }
+.tf-or-h3 { font-size: calc(var(--t-lg) * var(--fs)); font-weight: 600; --fs: var(--size-head); font-family: var(--head); font-variation-settings: "wdth" 88; font-stretch: 88%; margin-bottom: 8px; }
+.tf-or-note { margin-top: 8px; }
+/* What a trace entry changed, under what it says. */
+.tf-or-chgs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 3px; }
+.tf-or-chg { display: inline-flex; align-items: baseline; gap: 4px; padding: 0 6px; border: 1px solid var(--rule-2); border-radius: 3px; background: var(--sheet-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: var(--wt-ui, 400); white-space: nowrap; max-width: 100%; overflow: hidden; }
+.tf-or-chg b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.tf-or-chg-l { border-style: dashed; }
+.tf-or-te-step .tf-or-chg, .tf-or-te-step .tf-or-chgs .tf-chip { font-weight: var(--wt-ui, 400); }
+/* The variables by step: a row is a variable's life, a column is what one step did. */
+.tf-or-vwrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); }
+.tf-or-vgrid { border: 0; border-radius: 0; table-layout: fixed; min-width: 900px; }
+.tf-or-vgrid th.tf-or-vn { width: 210px; position: sticky; left: 0; z-index: 1; background: var(--sheet); text-align: left; font-weight: var(--wt-ui, 400); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--rule-2); }
+.tf-or-vgrid thead th.tf-or-vn { background: var(--sheet-2); font-weight: 600; }
+.tf-or-vgrid tbody th { padding: 5px 10px; border-bottom: 1px solid var(--rule-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-vgrid tbody tr:last-child > * { border-bottom: 0; }
+.tf-or-vgrid th.tf-or-vh { box-shadow: inset 0 3px 0 var(--ok); color: var(--ink); }
+.tf-or-vgrid th.tf-or-vh-err { box-shadow: inset 0 3px 0 var(--err); color: var(--err); }
+.tf-or-vgrid th.tf-or-vh-run { box-shadow: inset 0 3px 0 var(--info); }
+.tf-or-vgrid th.tf-or-vh-todo { box-shadow: inset 0 3px 0 var(--rule); color: var(--ink-2); }
+.tf-or-vname { border: 0; background: none; padding: 0; font-weight: 600; cursor: pointer; }
+.tf-or-vname:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-or-vg > th { background: var(--sheet-2); font-weight: 600 !important; font-size: calc(var(--t-xs) * var(--fs)) !important; color: var(--ink); padding: 5px 10px !important; }
+.tf-or-vg > th .tf-dim { font-weight: var(--wt-ui, 400); }
+.tf-or-vc { padding: 4px 8px !important; height: 32px; white-space: nowrap; overflow: hidden; }
+.tf-or-vgrid tbody tr:hover > .tf-or-vc, .tf-or-vgrid tbody tr:not(.tf-or-vg):hover > th { background: var(--sheet-2); }
+.tf-or-vcell { max-width: 100%; border: 0; background: none; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink); vertical-align: middle; }
+.tf-or-vcell.tf-chip { padding: 1px 7px; background: var(--info-bg); color: var(--info); }
+.tf-or-vcell:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* A change of a value that was there before: the mark of a diff's changed line. */
+.tf-or-vc-chg { box-shadow: inset 2px 0 0 var(--ink); }
+.tf-or-vx { margin-left: 5px; font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
+/* It still holds: a line through the steps that left it alone. */
+.tf-or-vc-same > i { display: block; height: 1px; background: var(--rule); }
+.tf-or-vc-same > span { font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-or-vc-todo { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--rule-2) 5px 6px); }
+.tf-menu.tf-or-vpop { width: 400px; }
+.tf-or-hist { display: grid; gap: 1px; padding: 2px 4px 4px; max-height: 280px; overflow: auto; }
+.tf-or-hrow { display: grid; grid-template-columns: 62px 120px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 4px 6px; border-radius: 4px; font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-or-hrow.tf-or-hon { background: var(--sheet-2); box-shadow: inset 2px 0 0 var(--ink); }
+.tf-or-hrow .tf-chip { justify-self: start; }
+.tf-or-hval { overflow-wrap: anywhere; font-weight: 600; }
+/* Two versions of a message, in the app's diff. */
+.tf-dialog.tf-or-diffdlg .tf-body { background: var(--sheet); }
+.tf-or-diff { border: 0; border-radius: 0; font: var(--wt-code, 400) calc(var(--t-xs) * var(--fs))/1.6 var(--mono); max-height: 66vh; overflow: auto; }
+.tf-or-diff .tf-ln > span:nth-child(3) { padding-left: 6px; }
+.tf-or-hunk { padding: 2px 12px; font-family: var(--sans); }
+/* The model's picture, with the way taken in ink. */
+.tf-or-diagram { padding: 16px 18px 14px; gap: 6px; }
+.tf-or-diagram svg { max-width: 1280px; }
+.tf-or-node rect { fill: var(--sheet); stroke: var(--rule); stroke-width: 1.5; }
+.tf-or-node text { fill: var(--ink-2); font-size: 12.5px; text-anchor: middle; font-family: var(--sans); }
+.tf-or-node .tf-or-nch { font-family: var(--mono); font-size: 10px; fill: var(--muted); }
+.tf-or-n-ok rect { stroke: var(--ink); } .tf-or-n-ok text { fill: var(--ink); }
+.tf-or-n-run rect { stroke: var(--info); fill: var(--info-bg); stroke-width: 2; } .tf-or-n-run text { fill: var(--ink); font-weight: 600; }
+.tf-or-n-bad rect { stroke: var(--err); fill: var(--err-bg); stroke-width: 2; } .tf-or-n-bad text { fill: var(--ink); font-weight: 600; }
+.tf-or-n-todo rect { stroke-dasharray: 4 3; }
+.tf-or-edge { fill: none; stroke: var(--rule); stroke-width: 1.5; }
+.tf-or-edge.tf-or-e-done { stroke: var(--ink); }
+.tf-or-edge.tf-or-e-bad { stroke: var(--err); }
+.tf-or-diagram marker path { fill: var(--rule); } .tf-or-diagram marker.tf-or-m-done path { fill: var(--ink); } .tf-or-diagram marker.tf-or-m-bad path { fill: var(--err); }
+.tf-or-start { fill: var(--ink); } .tf-or-stop { fill: none; stroke: var(--rule); stroke-width: 3; } .tf-or-stop.tf-or-e-done { stroke: var(--ink); }
+
+/* ---------- a message in the file viewer ---------- */
+.tf-or-fmeta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or .tf-fileview > header .tf-acts { display: flex; align-items: center; gap: var(--control-gap); }
+.tf-or .tf-fileview > header .tf-btn[aria-pressed="true"] { border-color: var(--ink); background: var(--sheet); }
+.tf-fileview .tf-fmore .tf-iconbtn svg { fill: currentColor; }
+.tf-or-src { max-height: min(66vh, 760px); padding: 8px 0 12px; }
+.tf-or-doc { height: min(66vh, 760px); }
+.tf-or-bad { color: var(--err); background: var(--err-bg); border-radius: 2px; }
+.tf-or .tf-suggest b, .tf-modal .tf-suggest b { font-weight: 600; }
+.tf-or .tf-suggest > span { color: var(--ink); flex: 1 1 280px; }
+.tf-xv-step .tf-xv-stepn:disabled { opacity: 1; cursor: default; }
+/* The page pdf.js would draw: a sheet on the stage. */
+.tf-or-pdf { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 0 20px; background: var(--sheet-2); max-height: 66vh; overflow: auto; }
+.tf-or-pdfbar { align-self: stretch; display: flex; gap: 14px; padding: 6px 12px; background: var(--sheet); border-bottom: 1px solid var(--rule); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-or-page { width: min(560px, 92%); min-height: 420px; padding: 44px 48px; background: #fff; color: #17212b; box-shadow: var(--shadow); font: 12px/1.5 var(--sans); }
+.tf-or-page h3 { font-size: 17px; margin: 22px 0 10px; }
+.tf-or-page table { width: 100%; border-collapse: collapse; margin: 14px 0; }
+.tf-or-page th, .tf-or-page td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #cbd2d9; }
+.tf-or-page td:last-child, .tf-or-page th:last-child { text-align: right; }
+.tf-or-pg-co { font-size: 10px; color: #5f6975; }
+.tf-or-pg-foot { margin-top: 26px; color: #5f6975; }
+.tf-or-standin { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-or-valhost { display: flex; flex-direction: column; min-height: 0; }
+.tf-or-valhost .tf-or-src, .tf-or-valhost .tf-or-doc { background: var(--sheet); }
+.tf-or-exit { margin-top: 10px; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
+.tf-or-exit.tf-or-exbad { color: var(--err); font-weight: 600; }
+.tf-or-edit { font-size: calc(var(--t-xs) * var(--fs)) !important; line-height: 1.5; white-space: pre; }
+
+/* ---------- landscape: an entry's values as a form ---------- */
+.tf-or-land { display: grid; grid-template-columns: 250px minmax(0, 760px); gap: 22px; padding: 18px 22px 28px; align-items: start; }
+.tf-or-entries { display: flex; flex-direction: column; gap: 2px; }
+.tf-or-entry { display: flex; flex-direction: column; padding: 7px 10px; border-radius: 4px; text-decoration: none; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-entry b { font-weight: 600; }
+.tf-or-entry .tf-dim { font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-or-entry:hover { background: var(--sheet-2); }
+.tf-or-entry[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); }
+.tf-or-entry[aria-current="true"] .tf-dim { color: inherit; opacity: .8; }
+.tf-or-form > header { padding: 12px 16px 10px; border-bottom: 1px solid var(--rule-2); min-height: 0; }
+.tf-or-form fieldset { border: 0; padding: 0 16px 4px; margin: 14px 0 0; min-width: 0; }
+.tf-or-form legend { float: left; width: 100%; padding: 0; margin-bottom: 8px; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
+.tf-or-form legend + * { clear: both; }
+.tf-or-fld :disabled { background: none; color: var(--ink-2); cursor: not-allowed; }
+.tf-or-fld { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.tf-or-fld :is(input, select) { flex: 1 1 220px; max-width: 420px; }
+.tf-or-fld input.tf-or-numf { flex: 0 0 110px; font-variant-numeric: tabular-nums; }
+.tf-or-fld small { flex: 1 1 100%; }
+.tf-or-fld .tf-chg { font-size: calc(var(--t-2xs) * var(--fs)); color: var(--info); font-weight: 600; }
+.tf-or-formfoot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding: 10px 16px; border-top: 1px solid var(--rule); background: var(--sheet-2); border-radius: 0 0 6px 6px; }
+.tf-or-okline { color: var(--ok); font-weight: 600; }
+.tf-or-hist { margin-top: 14px; background: var(--sheet); }
+.tf-or-ver { padding: 8px 14px 10px 30px; border-top: 1px solid var(--rule-2); font-size: calc(var(--t-sm) * var(--fs)); display: grid; gap: 4px; justify-items: start; }
+.tf-or-ver ul, .tf-or-changes { margin: 0; padding-left: 18px; }
+.tf-or-changes { font-size: calc(var(--t-sm) * var(--fs)); display: grid; gap: 4px; }
+.tf-or-was { color: var(--ink-2); text-decoration: line-through; }
+@media (max-width: 1100px) { .tf-or-land { grid-template-columns: minmax(0, 1fr); } .tf-or-entries { flex-direction: row; flex-wrap: wrap; } }
+
+/* ---------- the server ---------- */
+.tf-or-needs { display: flex; flex-direction: column; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+.tf-or-need { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--rule-2); text-decoration: none; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-need:last-child { border-bottom: 0; }
+.tf-or-need:hover { background: var(--sheet-2); }
+.tf-or-need > span:nth-child(2) { flex: 1; min-width: 0; }
+.tf-or-need b { font-weight: 600; }
+.tf-or-go { color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+.tf-or-meter { display: inline-block; width: 120px; height: 6px; border-radius: 3px; overflow: hidden; vertical-align: 1px; margin-right: 6px; }
+.tf-or-meter-t { fill: var(--rule); } .tf-or-meter-ok { fill: var(--ink-2); } .tf-or-meter-warn { fill: var(--warn); }
+.tf-or-how { margin-top: 22px; }
+.tf-or-howgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-or-howgrid > div { padding: 12px 14px; border-right: 1px solid var(--rule-2); }
+.tf-or-howgrid > div:last-child { border-right: 0; }
+.tf-or-howgrid b { font-weight: 600; }
+.tf-or-howgrid p { margin-top: 4px; color: var(--ink-2); }
+@media (max-width: 1100px) { .tf-or-howgrid { grid-template-columns: minmax(0, 1fr); } .tf-or-howgrid > div { border-right: 0; border-bottom: 1px solid var(--rule-2); } }
+
+/* ---------- a process of many steps ---------- */
+/* The pass of a loop a step belongs to, after its name. */
+.tf-or-pass { display: inline-block; padding: 0 5px; border: 1px solid var(--rule); border-radius: 3px; font: 600 calc(var(--t-2xs) * var(--fs)) var(--mono); color: var(--ink-2); vertical-align: 1px; }
+/* Past ten steps a row draws one bar that fills, as wide as six marks, so the column after it stays in line. */
+.tf-or-prog { flex: none; display: inline-flex; width: 52px; height: 7px; border-radius: 2px; overflow: hidden; }
+.tf-or-prog svg { width: 100%; height: 100%; display: block; }
+.tf-or-prog-t { fill: var(--rule); }
+.tf-or-prog-v { fill: var(--ok); opacity: .55; }
+.tf-or-prog-at { fill: var(--info); }
+.tf-or-prog-run .tf-or-prog-at { animation: tf-pulse 1.4s ease-in-out infinite; }
+.tf-or-prog-warn .tf-or-prog-at { fill: var(--warn); } .tf-or-prog-bad .tf-or-prog-at { fill: var(--err); } .tf-or-prog-held .tf-or-prog-at { fill: var(--ink-2); }
+@media (prefers-reduced-motion: reduce) { .tf-or-prog-run .tf-or-prog-at { animation: none; } }
+/* The steps bar's loop segment: its words lie over ticks of several tones, so they carry a halo of the sheet. */
+.tf-stepsbar text.tf-or-sblab { fill: var(--ink) !important; paint-order: stroke; stroke: var(--sheet); stroke-width: 3px; stroke-linejoin: round; font-weight: 600; }
+/* The grid of a long process: every column its own width, the table as wide as they add up to, the names staying. */
+.tf-or-vgrid.tf-or-vwide { width: max-content; min-width: 100%; }
+.tf-or-c-name { width: 210px; }
+.tf-or-vwide .tf-or-c-step { width: 136px; } .tf-or-vwide .tf-or-c-pass { width: 84px; }
+.tf-or-vgrid th.tf-or-vh-pass { font-family: var(--mono); font-size: calc(var(--t-2xs) * var(--fs)); }
+.tf-or-vg > th > span { position: sticky; left: 10px; }
+.tf-or-vfilter { flex: 0 1 220px; }
+/* At a step: the steps down the side, the variables as the picked one left them. */
+.tf-or-vsplit { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; align-items: start; }
+.tf-or-slist { display: flex; flex-direction: column; gap: 1px; max-height: min(64vh, 720px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.tf-or-srow { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 8px; border: 0; border-radius: 4px; background: none; text-align: left; font-size: calc(var(--t-sm) * var(--fs)); cursor: pointer; flex: none; }
+.tf-or-srow.tf-or-sin { padding-left: 22px; }
+.tf-or-srow:hover:not(:disabled) { background: var(--sheet-2); }
+.tf-or-srow:disabled { color: var(--muted); cursor: default; }
+.tf-or-srow[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); }
+.tf-or-srow[aria-current="true"] .tf-rg { --rg-x: var(--sel-row); }
+.tf-or-srow > .tf-cut { flex: 1; }
+.tf-or-sn { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--rule); color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.tf-or-srow[aria-current="true"] .tf-or-sn { background: color-mix(in srgb, currentColor 22%, transparent); color: inherit; }
+.tf-or-spass { margin-top: 6px; padding: 2px 8px; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink-2); flex: none; }
+.tf-or-atpane { min-width: 0; }
+.tf-or-athead { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 8px; min-height: var(--control-h-sm); }
+.tf-or-athead .tf-or-stepper { margin-left: 0; }
+.tf-or-athead .tf-iconbtn:disabled { opacity: .35; cursor: default; }
+.tf-or-attbl td:first-child { width: 34%; } .tf-or-attbl td:last-child { width: 30%; }
+.tf-or-attbl td { overflow-wrap: anywhere; }
+.tf-or-achg > td:first-child { box-shadow: inset 2px 0 0 var(--ink); }
+.tf-or-aval { font-weight: 600; }
+.tf-or-achg .tf-or-aval { font-weight: 700; }
+.tf-or-logtbl td:first-child { width: 110px; white-space: nowrap; }
+.tf-or-logtbl td { overflow-wrap: anywhere; }
+@media (max-width: 1180px) { .tf-or-vsplit { grid-template-columns: minmax(0, 1fr); } .tf-or-slist { max-height: 220px; } }
+/* A loop in the model's picture: its body once, in a frame that says how often it ran. */
+.tf-or-loop { fill: none; stroke: var(--rule); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.tf-or-looplab { fill: var(--ink-2); font: 600 11.5px var(--sans); }
+
+/* ================================================================================
+   Mockup only: the yellow bar.
+   ================================================================================ */
+.mk {
+  position: fixed; right: 12px; bottom: 40px; z-index: 50; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; max-width: min(900px, 86vw);
+  background: var(--card); color: var(--card-ink); border: 1px solid var(--card-2); border-radius: 6px; padding: 6px 8px; font: 12px var(--sans); box-shadow: var(--shadow);
+}
+.mk b { font-weight: 700; margin-right: 4px; }
+.mk :is(button, a) { border: 1px solid color-mix(in srgb, var(--card-ink) 30%, transparent); border-radius: 4px; padding: 2px 8px; background: color-mix(in srgb, var(--card-lift) 30%, transparent); color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
+.mk button[aria-pressed="true"] { background: var(--card-ink); color: var(--card); border-color: var(--card-ink); }
+.mk-sep { width: 1px; height: 16px; background: color-mix(in srgb, var(--card-ink) 30%, transparent); margin: 0 4px; }
+.mk[hidden] { display: none; }
