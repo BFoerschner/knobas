@@ -199,8 +199,10 @@ pub(crate) async fn read_blob(
 /// one archive (the everything-search decisions, 2026-11-20, D3): spooled to
 /// an anonymous temporary file, then read entry by entry. An entry's path
 /// loses its first component, the archive's folder; one larger than
-/// `code_text::SIZE_CAP`, or not a regular file, is skipped unread. Answers
-/// the requests sent: one.
+/// `code_text::SIZE_CAP`, not a regular file, or whose path was already
+/// handed, is skipped unread, and an archive that unpacks past
+/// [`knobas_core::code_archive::UNPACKED_CAP`] fails (#2700). Answers the
+/// requests sent: one.
 ///
 /// # Errors
 ///
@@ -230,7 +232,8 @@ pub(crate) async fn read_archive(
         .client
         .archive_to(&owner, &repo, commit, &mut spool)
         .await?;
-    let unpack = move || unpack_archive(spool, wanted, each);
+    let unpack =
+        move || unpack_archive(spool, knobas_core::code_archive::UNPACKED_CAP, wanted, each);
     match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
         Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(unpack)?,
         _ => unpack()?,
@@ -238,45 +241,17 @@ pub(crate) async fn read_archive(
     Ok(1)
 }
 
-/// [`read_archive`]'s reading of the spooled `.tar.gz`.
+/// [`read_archive`]'s reading of the spooled `.tar.gz`: the code hosts'
+/// one unpack ([`knobas_core::code_archive::unpack`]), held to `cap`
+/// unpacked bytes.
 pub(crate) fn unpack_archive(
-    mut spool: std::fs::File,
+    spool: std::fs::File,
+    cap: u64,
     wanted: &(dyn for<'p> Fn(&'p str) -> bool + Sync),
     each: &mut (dyn FnMut(String, Vec<u8>) + Send),
 ) -> Result<(), SourceError> {
-    use std::io::{Read as _, Seek as _};
-    let unreadable = |error: std::io::Error| {
-        SourceError::protocol(format!("gitea: an unreadable archive: {error}"))
-    };
-    spool
-        .seek(std::io::SeekFrom::Start(0))
-        .map_err(unreadable)?;
-    let mut archive =
-        tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(spool)));
-    for entry in archive.entries().map_err(unreadable)? {
-        let mut entry = entry.map_err(unreadable)?;
-        if entry.header().entry_type() != tar::EntryType::Regular {
-            continue;
-        }
-        let path = entry
-            .path()
-            .map_err(unreadable)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let Some((_, path)) = path.split_once('/') else {
-            continue;
-        };
-        if path.is_empty() || !wanted(path) {
-            continue;
-        }
-        if entry.header().size().map_err(unreadable)? > knobas_core::code_text::SIZE_CAP {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(unreadable)?;
-        each(path.to_owned(), bytes);
-    }
-    Ok(())
+    knobas_core::code_archive::unpack(spool, cap, wanted, each)
+        .map_err(|error| SourceError::protocol(format!("gitea: an unreadable archive: {error}")))
 }
 
 /// The branch whose head a branch's or repository's tree section that names
@@ -857,7 +832,10 @@ mod tests {
         }
         let mut got: Vec<(String, Vec<u8>)> = Vec::new();
         let wanted = |path: &str| path != "README.md";
-        unpack_archive(spool, &wanted, &mut |path, bytes| got.push((path, bytes))).unwrap();
+        unpack_archive(spool, 1 << 30, &wanted, &mut |path, bytes| {
+            got.push((path, bytes))
+        })
+        .unwrap();
         assert_eq!(
             got,
             [(
@@ -865,5 +843,76 @@ mod tests {
                 b"class SettleBridgeServer {}".to_vec()
             )]
         );
+    }
+
+    /// A `.tar.gz` of `entries` (path, bytes), as Gitea answers an archive.
+    fn gzipped_tar(entries: &[(&str, &[u8])]) -> std::fs::File {
+        use std::io::Write as _;
+        let mut spool = tempfile::tempfile().unwrap();
+        {
+            let gz = flate2::write::GzEncoder::new(&mut spool, flate2::Compression::best());
+            let mut builder = tar::Builder::new(gz);
+            for (path, bytes) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, path, *bytes).unwrap();
+            }
+            builder
+                .into_inner()
+                .unwrap()
+                .finish()
+                .unwrap()
+                .flush()
+                .unwrap();
+        }
+        spool
+    }
+
+    /// #2700: a path the archive holds twice is handed once, the first
+    /// time, so repeating one wanted file cannot fill the host's memory.
+    #[test]
+    fn a_path_the_archive_holds_twice_is_handed_once() {
+        let spool = gzipped_tar(&[
+            ("top/README.md", b"first\n"),
+            ("top/README.md", b"second\n"),
+            ("top/docs/a.txt", b"a\n"),
+        ]);
+        let mut got: Vec<(String, Vec<u8>)> = Vec::new();
+        unpack_archive(spool, 1 << 20, &|_| true, &mut |path, bytes| {
+            got.push((path, bytes))
+        })
+        .unwrap();
+        assert_eq!(
+            got,
+            [
+                ("README.md".to_owned(), b"first\n".to_vec()),
+                ("docs/a.txt".to_owned(), b"a\n".to_vec()),
+            ]
+        );
+    }
+
+    /// #2700: a small `.tar.gz` that inflates past the cap fails the read,
+    /// even where the large entry is one nobody wants.
+    #[test]
+    fn an_archive_that_inflates_past_the_cap_fails() {
+        let zeros = vec![0_u8; 4 << 20];
+        let entries: [(&str, &[u8]); 2] = [("top/zeros.bin", &zeros), ("top/README.md", b"r\n")];
+        let spool = gzipped_tar(&entries);
+        assert!(spool.metadata().unwrap().len() < 64 << 10, "it compresses");
+        let error =
+            unpack_archive(spool, 1 << 20, &|_| true, &mut |_, _| {}).expect_err("past the cap");
+        assert!(
+            error.to_string().contains("unpacks past knobas' cap"),
+            "{error}"
+        );
+
+        let mut got: Vec<String> = Vec::new();
+        unpack_archive(gzipped_tar(&entries), 8 << 20, &|_| true, &mut |path, _| {
+            got.push(path);
+        })
+        .expect("under the cap");
+        assert_eq!(got, ["README.md"]);
     }
 }
