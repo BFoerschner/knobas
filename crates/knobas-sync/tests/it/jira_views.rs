@@ -34,8 +34,9 @@ struct Adapter {
     paths: fn() -> knobas_source::KindPaths,
 }
 
-/// What the Jira adapter declares of its views since #2050: the saved
-/// filter's `jql`, the board's `type`, `sub_query` and `sprint`.
+/// What the Jira adapter declares of its views since #2050 and #2709: the
+/// saved filter's `jql`, the board's `type`, `sub_query`, `sprint`, and its
+/// `kind`, `id`, `query`, `columns` and `keys`.
 fn jira_paths() -> knobas_source::KindPaths {
     let at = |key: &str| vec![knobas_core::payload::PayloadPath::of([key])];
     knobas_source::KindPaths {
@@ -43,6 +44,14 @@ fn jira_paths() -> knobas_source::KindPaths {
         board_type: at("type"),
         sub_query: at("sub_query"),
         sprint: at("sprint"),
+        view_kind: at("kind"),
+        view_id: at("id"),
+        view_query: at("query"),
+        view_columns: at("columns"),
+        view_keys: vec![knobas_core::payload::ListPath {
+            at: knobas_core::payload::PayloadPath::of(["keys"]),
+            entry: knobas_core::payload::PayloadPath::default(),
+        }],
         ..knobas_source::KindPaths::default()
     }
 }
@@ -686,13 +695,20 @@ async fn a_saved_view_of_a_ticket_system_that_is_not_jira_shows_as_a_ticket_view
             (
                 "view-7".into(),
                 "Release train".into(),
-                json!({ "kind": "project", "columns": three_columns(), "keys": ["REL-2", "REL-1"] }),
+                json!({
+                    "view": { "shape": "project" },
+                    "lanes": three_columns(),
+                    "items": [{ "ref": "REL-2" }, { "ref": "REL-1" }],
+                }),
                 false,
             ),
             (
                 "query-3".into(),
                 "Mine".into(),
-                json!({ "kind": "filter", "keys": ["REL-1"] }),
+                json!({
+                    "view": { "shape": "filter" },
+                    "items": [{ "ref": "REL-1" }],
+                }),
                 false,
             ),
         ],
@@ -726,15 +742,22 @@ async fn a_saved_view_of_a_ticket_system_that_is_not_jira_shows_as_a_ticket_view
     assert_eq!(group, "Forge filters");
 }
 
-/// A ticket system knobas has no adapter for, whose views keep their query
-/// at `search.text`, their layout at `layout` and their current iteration at
-/// `iteration` (#2050).
+/// A ticket system knobas has no adapter for, whose views keep every value at
+/// keys sharing no name with Jira's (#2050, #2709).
 fn forge_paths() -> knobas_source::KindPaths {
     let at = |path: &[&str]| vec![knobas_core::payload::PayloadPath::of(path.iter().copied())];
     knobas_source::KindPaths {
         source_query: at(&["search", "text"]),
         board_type: at(&["layout"]),
         sprint: at(&["iteration"]),
+        view_kind: at(&["view", "shape"]),
+        view_id: at(&["code"]),
+        view_query: at(&["effective", "expr"]),
+        view_columns: at(&["lanes"]),
+        view_keys: vec![knobas_core::payload::ListPath {
+            at: knobas_core::payload::PayloadPath::of(["items"]),
+            entry: knobas_core::payload::PayloadPath::of(["ref"]),
+        }],
         ..knobas_source::KindPaths::default()
     }
 }
@@ -881,4 +904,196 @@ async fn a_renamed_jira_source_still_lists_its_views_under_jira_boards_and_filte
             ("jira-filter-9".to_owned(), "Jira filters".to_owned())
         ]
     );
+}
+
+/// #2709 (two-shape rule): `view_kind`, `view_id`, `view_query`, `view_columns`
+/// and `view_keys` each follow the declared path on both Jira's payload shape
+/// and a second shape sharing no key name with Jira's (with Jira's own keys
+/// sitting beside it as decoys that must be ignored), and an adapter declaring
+/// none of the five misses cleanly.
+#[tokio::test]
+async fn each_saved_view_read_follows_its_declared_path_on_two_payload_shapes() {
+    let pool = pool("saved_views_two_shapes").await;
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, config)
+         values ('forge', 'forge', 'Forge', 'https://forge.example', 'Pat', '{}'),
+                ('legacy', 'legacy', 'Legacy', 'https://legacy.example', 'Pat', '{}')",
+    )
+    .execute(&pool)
+    .await
+    .expect("the source rows");
+
+    // 1. Jira's shape: numeric board id, string filter id, plain string keys.
+    let (jira_src, _) = source(vec![
+        (
+            "board-22".into(),
+            "PAY flow".into(),
+            board(22, &["PAY-2", "PAY-1"], three_columns()),
+            false,
+        ),
+        (
+            "filter-10300".into(),
+            "My open".into(),
+            filter("10300", &["PAY-3"]),
+            false,
+        ),
+    ]);
+    knobas_sync::run_once(&pool, &jira_src, None).await.unwrap();
+
+    // 2. Forge's shape: shares NO key name with Jira; Jira's keys sit beside
+    //    it as decoys with opposite values and must be ignored.
+    let forge_cols = json!([
+        { "name": "Queued", "statuses": ["New"], "limit": 5 },
+    ]);
+    let (forge_src, _) = source_of(
+        FORGE,
+        vec![
+            (
+                "board-7".into(),
+                "Release train".into(),
+                json!({
+                    "view": { "shape": "board" },
+                    "code": 7,
+                    "effective": { "expr": "milestone = train" },
+                    "lanes": forge_cols,
+                    "items": [{ "ref": "REL-9" }, { "ref": "REL-4" }],
+                    // Jira decoy keys that must NOT be read:
+                    "kind": "filter",
+                    "id": 999,
+                    "query": "project = WRONG",
+                    "columns": three_columns(),
+                    "keys": ["WRONG-1"],
+                }),
+                false,
+            ),
+            (
+                "filter-f3".into(),
+                "Mine".into(),
+                json!({
+                    "view": { "shape": "filter" },
+                    "code": "f-3",
+                    "effective": { "expr": "owner = me" },
+                    "lanes": [],
+                    "items": [{ "ref": "REL-1" }],
+                    "kind": "board",
+                    "id": "wrong",
+                    "query": "project = WRONG",
+                    "columns": three_columns(),
+                    "keys": ["WRONG-2"],
+                }),
+                false,
+            ),
+        ],
+    );
+    knobas_sync::run_once(&pool, &forge_src, None)
+        .await
+        .unwrap();
+
+    // 3. An older component declaring none of the five paths: misses cleanly
+    //    even when Jira's keys sit in the payload.
+    fn legacy_paths() -> knobas_source::KindPaths {
+        knobas_source::KindPaths {
+            source_query: vec![knobas_core::payload::PayloadPath::of(["jql"])],
+            ..knobas_source::KindPaths::default()
+        }
+    }
+    let legacy = Adapter {
+        id: "legacy",
+        name: "Legacy",
+        kind: "legacy_view",
+        saved_view: true,
+        system: None,
+        paths: legacy_paths,
+    };
+    let (legacy_src, _) = source_of(
+        legacy,
+        vec![(
+            "v-1".into(),
+            "Old view".into(),
+            filter("99", &["OLD-1"]),
+            false,
+        )],
+    );
+    knobas_sync::run_once(&pool, &legacy_src, None)
+        .await
+        .unwrap();
+
+    let read = |id: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let row = sqlx::query(
+                "select ref_kind, ref_id, query, columns from sync.saved_view where entity_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("the view is kept");
+            (
+                row.get::<String, _>("ref_kind"),
+                row.get::<String, _>("ref_id"),
+                row.get::<String, _>("query"),
+                row.get::<Value, _>("columns"),
+            )
+        }
+    };
+
+    assert_eq!(
+        read("jira:board-22").await,
+        (
+            "board".to_owned(),
+            "22".to_owned(),
+            "(project = PAY) AND (fixVersion is EMPTY) ORDER BY Rank ASC".to_owned(),
+            three_columns(),
+        )
+    );
+    assert_eq!(
+        members(&pool, "jira:board-22").await,
+        [("jira:PAY-2".to_owned(), 1), ("jira:PAY-1".to_owned(), 2)]
+    );
+    assert_eq!(
+        read("jira:filter-10300").await,
+        (
+            "filter".to_owned(),
+            "10300".to_owned(),
+            "project = PAY AND fixVersion is EMPTY ORDER BY updated DESC".to_owned(),
+            json!([]),
+        )
+    );
+    assert_eq!(
+        members(&pool, "jira:filter-10300").await,
+        [("jira:PAY-3".to_owned(), 1)]
+    );
+
+    assert_eq!(
+        read("forge:board-7").await,
+        (
+            "board".to_owned(),
+            "7".to_owned(),
+            "milestone = train".to_owned(),
+            forge_cols,
+        )
+    );
+    assert_eq!(
+        members(&pool, "forge:board-7").await,
+        [("forge:REL-9".to_owned(), 1), ("forge:REL-4".to_owned(), 2)]
+    );
+    assert_eq!(
+        read("forge:filter-f3").await,
+        (
+            "filter".to_owned(),
+            "f-3".to_owned(),
+            "owner = me".to_owned(),
+            json!([]),
+        )
+    );
+    assert_eq!(
+        members(&pool, "forge:filter-f3").await,
+        [("forge:REL-1".to_owned(), 1)]
+    );
+
+    assert_eq!(
+        read("legacy:v-1").await,
+        ("board".to_owned(), String::new(), String::new(), json!([]))
+    );
+    assert_eq!(members(&pool, "legacy:v-1").await, []);
 }

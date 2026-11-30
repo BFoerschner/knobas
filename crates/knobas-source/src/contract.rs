@@ -484,6 +484,72 @@ pub fn check_config_projects(d: &crate::SourceDescriptor) -> Result<(), String> 
     Ok(())
 }
 
+/// Clause 28 (#2709): each kind's saved-view paths (`view_kind`, `view_id`,
+/// `view_query`, `view_columns`, `view_keys`) are declared only on a
+/// saved-view kind (`frame: Some(Frame::SavedView)`), and every path names at
+/// least one key with none blank (except `view_keys`'s `entry`, which may be
+/// empty when the array holds strings directly, and must still carry no blank
+/// segment when non-empty).
+///
+/// # Errors
+///
+/// A sentence naming the kind, the field and what is wrong with it.
+pub fn check_saved_view_paths(d: &crate::SourceDescriptor) -> Result<(), String> {
+    use knobas_spi_types::payload::{Frame, PayloadPath, field};
+    for paths in &d.payload_paths {
+        let scalar_fields: [(&str, &[PayloadPath]); 4] = [
+            (field::VIEW_KIND, &paths.view_kind),
+            (field::VIEW_ID, &paths.view_id),
+            (field::VIEW_QUERY, &paths.view_query),
+            (field::VIEW_COLUMNS, &paths.view_columns),
+        ];
+        let any_declared =
+            scalar_fields.iter().any(|(_, c)| !c.is_empty()) || !paths.view_keys.is_empty();
+        if !any_declared {
+            continue;
+        }
+        let kind = &paths.kind;
+        if paths.frame != Some(Frame::SavedView) {
+            let field = scalar_fields
+                .iter()
+                .find(|(_, c)| !c.is_empty())
+                .map_or(field::VIEW_KEYS, |(name, _)| *name);
+            return Err(format!(
+                "kind {kind:?} declares {field}, which only a saved_view kind declares"
+            ));
+        }
+        for (field, candidates) in scalar_fields {
+            for path in candidates {
+                let segs = path.segments();
+                if segs.is_empty() || segs.iter().any(|s| s.trim().is_empty()) {
+                    return Err(format!(
+                        "kind {kind:?} declares {field} {segs:?}, which must name at least one \
+                         key, none of them blank"
+                    ));
+                }
+            }
+        }
+        for list in &paths.view_keys {
+            let at = list.at.segments();
+            if at.is_empty() || at.iter().any(|s| s.trim().is_empty()) {
+                return Err(format!(
+                    "kind {kind:?} declares {} at {at:?}, which must name at least one key, none \
+                     of them blank",
+                    field::VIEW_KEYS
+                ));
+            }
+            let entry = list.entry.segments();
+            if entry.iter().any(|s| s.trim().is_empty()) {
+                return Err(format!(
+                    "kind {kind:?} declares {} entry {entry:?}, which must not contain a blank key",
+                    field::VIEW_KEYS
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Clause 20's other half: for each op the descriptor gives a reason for,
 /// [`crate::Source::undeclared_reason`] answers that reason, so the drawn
 /// write and the write queue's refusal say the same.
@@ -812,6 +878,12 @@ where
     //     property of `config_schema`, on a saved-view kind -- see
     //     `check_config_projects`.
     if let Err(error) = check_config_projects(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    // 28. Saved-view paths (#2709): `view_kind`, `view_id`, `view_query`,
+    //     `view_columns` and `view_keys` sit only on a saved-view kind, and
+    //     every path names non-blank keys -- see `check_saved_view_paths`.
+    if let Err(error) = check_saved_view_paths(&d) {
         panic!("descriptor.payload_paths: {error}");
     }
 }
@@ -2151,6 +2223,9 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
         Instant,
         /// A JSON object: a saved view's sprint (#2050).
         Object,
+        /// A string or a JSON number: a saved view's id (#2709, Jira boards
+        /// emit a number and filters a string).
+        TextOrNumber,
     }
 
     impl Wanted {
@@ -2169,6 +2244,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                 Wanted::Instant => value
                     .as_str()
                     .is_some_and(|t| knobas_spi_types::payload::parse_instant(t).is_some()),
+                Wanted::TextOrNumber => value.is_string() || value.is_number(),
             }
         }
 
@@ -2181,6 +2257,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
                 Wanted::Number => "number",
                 Wanted::Instant => "ISO 8601 instant",
                 Wanted::Object => "object",
+                Wanted::TextOrNumber => "string or number",
             }
         }
     }
@@ -2225,7 +2302,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             .iter()
             .find(|p| p.kind == item.kind)
             .unwrap_or(&nothing);
-        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 43] = [
+        let scalars: [(&str, &Vec<PayloadPath>, Wanted); 47] = [
             (field::STATUS_NAME, &paths.status_name, Wanted::Text),
             (field::PRIORITY, &paths.priority, Wanted::Text),
             (field::ASSIGNEE, &paths.assignee, Wanted::Text),
@@ -2269,13 +2346,18 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::EDITOR_NAME, &paths.editor_name, Wanted::Text),
             (field::ADDRESS, &paths.address, Wanted::Text),
             (field::STATUS_TEXT, &paths.status_text, Wanted::Text),
+            (field::VIEW_KIND, &paths.view_kind, Wanted::Text),
+            (field::VIEW_ID, &paths.view_id, Wanted::TextOrNumber),
+            (field::VIEW_QUERY, &paths.view_query, Wanted::Text),
+            (field::VIEW_COLUMNS, &paths.view_columns, Wanted::List),
         ];
         // The list fields: who a review is asked of, the commits a build ran
         // on (#710), a ticket's labels and its sprints' states (#811), a
         // pipeline's chain of groups (#849), a repository's teams (#966), the
         // runs a run waits on (#2594), the accounts a record mentions outside
-        // its thread (#2683). One rule for all eight.
-        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 8] = [
+        // its thread (#2683), a saved view's ticket keys (#2709). One rule for
+        // all nine.
+        let lists: [(&str, &Vec<knobas_spi_types::payload::ListPath>); 9] = [
             (field::REVIEWERS, &paths.reviewers),
             (field::REVISION, &paths.revision),
             (field::LABELS, &paths.labels),
@@ -2284,6 +2366,7 @@ fn check_payload_paths(d: &crate::SourceDescriptor, items: &[crate::SyncItem]) {
             (field::TEAMS, &paths.teams),
             (field::WAITS_ON, &paths.waits_on),
             (field::MENTIONS, &paths.mentions),
+            (field::VIEW_KEYS, &paths.view_keys),
         ];
 
         // Clause 2 for one path on one item, and the evidence clause 3 wants
@@ -3067,6 +3150,10 @@ mod tests {
         /// sub-query and a sprint, the sprint at an object: conforming.
         SavedViewWithItsPaths,
         SavedViewNamingNoProjectsKey,
+        /// Declares a saved-view path on a kind that is not a saved view (#2709).
+        SavedViewPathOnNonSavedView,
+        /// Declares `view_columns` at a string (#2709).
+        SavedViewColumnsNotAList,
         /// Declares a saved view's sprint at the ticket's `key`, a string: a
         /// sprint is an object.
         SprintThatIsNoObject,
@@ -3654,12 +3741,30 @@ mod tests {
                             board_type: vec![PayloadPath::of(["fields", "issuetype", "name"])],
                             sub_query: vec![PayloadPath::of(["fields", "project", "key"])],
                             sprint: vec![PayloadPath::of(["fields", "epic"])],
+                            view_kind: vec![PayloadPath::of(["fields", "issuetype", "name"])],
+                            view_id: vec![PayloadPath::of(["key"])],
+                            view_query: vec![PayloadPath::of(["key"])],
+                            view_columns: vec![PayloadPath::of(["labels"])],
+                            view_keys: vec![knobas_spi_types::payload::ListPath {
+                                at: PayloadPath::of(["labels"]),
+                                entry: PayloadPath::default(),
+                            }],
                             ..good
                         }],
                         Behavior::SavedViewNamingNoProjectsKey => vec![KindPaths {
                             frame: Some(knobas_spi_types::payload::Frame::SavedView),
                             source_query: vec![PayloadPath::of(["key"])],
                             config_projects: Some("projets".into()),
+                            ..good
+                        }],
+                        Behavior::SavedViewPathOnNonSavedView => vec![KindPaths {
+                            view_kind: vec![PayloadPath::of(["key"])],
+                            ..good
+                        }],
+                        Behavior::SavedViewColumnsNotAList => vec![KindPaths {
+                            frame: Some(knobas_spi_types::payload::Frame::SavedView),
+                            source_query: vec![PayloadPath::of(["key"])],
+                            view_columns: vec![PayloadPath::of(["key"])],
                             ..good
                         }],
                         Behavior::SprintThatIsNoObject => vec![KindPaths {
@@ -4858,6 +4963,69 @@ mod tests {
         rejects(
             Behavior::SavedViewNamingNoProjectsKey,
             "declares config_projects \"projets\", which is not a property of config_schema",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_saved_view_path_on_a_kind_that_is_not_a_saved_view() {
+        rejects(
+            Behavior::SavedViewPathOnNonSavedView,
+            "declares view_kind, which only a saved_view kind declares",
+        )
+        .await;
+    }
+
+    #[test]
+    fn check_saved_view_paths_rejects_empty_and_blank_paths() {
+        use knobas_spi_types::payload::{Frame, KindPaths, ListPath, PayloadPath};
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        d.payload_paths = vec![KindPaths {
+            kind: "board".into(),
+            frame: Some(Frame::SavedView),
+            view_query: vec![PayloadPath::default()],
+            ..KindPaths::default()
+        }];
+        assert_eq!(
+            super::check_saved_view_paths(&d).unwrap_err(),
+            "kind \"board\" declares view_query [], which must name at least one key, none of them blank"
+        );
+
+        d.payload_paths[0].view_query = vec![PayloadPath::of(["query"])];
+        d.payload_paths[0].view_keys = vec![ListPath {
+            at: PayloadPath::of([" "]),
+            entry: PayloadPath::default(),
+        }];
+        assert_eq!(
+            super::check_saved_view_paths(&d).unwrap_err(),
+            "kind \"board\" declares view_keys at [\" \"], which must name at least one key, none of them blank"
+        );
+
+        d.payload_paths[0].view_keys = vec![ListPath {
+            at: PayloadPath::of(["keys"]),
+            entry: PayloadPath::of([" "]),
+        }];
+        assert_eq!(
+            super::check_saved_view_paths(&d).unwrap_err(),
+            "kind \"board\" declares view_keys entry [\" \"], which must not contain a blank key"
+        );
+
+        d.payload_paths[0].view_keys = vec![ListPath {
+            at: PayloadPath::of(["keys"]),
+            entry: PayloadPath::default(),
+        }];
+        assert_eq!(super::check_saved_view_paths(&d), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn rejects_saved_view_columns_that_are_no_array() {
+        rejects(
+            Behavior::SavedViewColumnsNotAList,
+            "declares view_columns of kind \"ticket\" at [\"key\"], which leads to a string",
         )
         .await;
     }

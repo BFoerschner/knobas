@@ -1003,7 +1003,43 @@ status_text?: Array<PayloadPath>,
  * `None` for every other kind, and for a source that names no projects:
  * its views warn of none. Off the wire when `None`.
  */
-config_projects?: string, };
+config_projects?: string, 
+/**
+ * Whether a [`Frame::SavedView`] is a `board` or a `filter` (#2709):
+ * Jira's `kind`. Read as [`resolve_string`] reads; `'filter'` makes it a
+ * filter, and anything else (or a miss) makes it a board. Declared on a
+ * saved-view kind alone. Off the wire when empty.
+ */
+view_kind?: Array<PayloadPath>, 
+/**
+ * A [`Frame::SavedView`]'s id at its source (#2709): Jira's `id` (a
+ * number on a board, a string on a filter). Accepts a JSON string or a
+ * JSON number; a miss is `""`. Declared on a saved-view kind alone. Off
+ * the wire when empty.
+ */
+view_id?: Array<PayloadPath>, 
+/**
+ * The effective query a [`Frame::SavedView`]'s keys were read with
+ * (#2709): Jira's `query` (the filter plus any Kanban sub-query and
+ * active-sprint clause). Read as [`resolve_string`] reads; a miss is
+ * `""`. Declared on a saved-view kind alone. Off the wire when empty.
+ */
+view_query?: Array<PayloadPath>, 
+/**
+ * A [`Frame::SavedView`]'s board columns (#2709): Jira's `columns`, a
+ * JSON array of `{"name", "statuses", "limit"}` objects. The first
+ * candidate that leads to a JSON array wins; a miss is `[]`. Declared on
+ * a saved-view kind alone. Off the wire when empty.
+ */
+view_columns?: Array<PayloadPath>, 
+/**
+ * The ticket keys a [`Frame::SavedView`] holds, in the source's order
+ * (#2709): Jira's `keys`. The first candidate whose `at` leads to a JSON
+ * array wins, each entry's string taken at `entry` (or the element
+ * itself when `entry` is empty); a miss holds no tickets. Declared on a
+ * saved-view kind alone. Off the wire when empty.
+ */
+view_keys?: Array<ListPath>, };
 
 /**
  * One entity kind that declares a state, and its offered words: declared

@@ -39,25 +39,24 @@
 //! somebody made that already holds that id is left alone, and the Jira view
 //! does not show: a name collision costs a view, never somebody's own.
 //!
-//! **Payload reads outside the adapter (ADR-0007).** A view's query, board
-//! type, sub-query and sprint are read at the paths its kind declares
-//! (`source_query`, `board_type`, `sub_query`, `sprint` on
-//! [`KindPaths`](knobas_core::payload::KindPaths), #2050), the ticket-system
-//! minimum's saved-view paths (`knobas_source::role`), and at no key named
-//! after any source: Jira declares its `jql`, `type`, `sub_query` and
-//! `sprint`, which `crate::views` in `knobas-source-jira` writes. The rest is
-//! the frame's own shape, which every saved-view kind writes: `kind` (`board`
-//! or `filter`), `id`, `columns` (`[{"name", "statuses", "limit"}]`), `keys`
-//! (the tickets' keys in the source's order) and `query` (the query the keys
-//! were read with). Read in these statements and nowhere else. **A miss is an
-//! empty answer, never a guess**: no query at the declared path is the empty
-//! query, a payload whose `columns` is not an array has no columns (one per
-//! status on the board), one whose `keys` is not an array holds no tickets, a
-//! sprint that is no object is none, and a `kind` that is missing or not
-//! `filter` is a board. Pinned by `tests/it/jira_views.rs`'s
+//! **Payload reads outside the adapter (ADR-0007).** Every saved-view value
+//! is read at the paths its kind declares (`source_query`, `board_type`,
+//! `sub_query`, `sprint` from #2050; `view_kind`, `view_id`, `view_query`,
+//! `view_columns`, `view_keys` from #2709) on
+//! [`KindPaths`](knobas_core::payload::KindPaths), and at no key named after
+//! any source: Jira declares its `jql`, `type`, `sub_query`, `sprint`, `kind`,
+//! `id`, `query`, `columns` and `keys`, which `crate::views` in
+//! `knobas-source-jira` writes. Read in these statements and nowhere else.
+//! **A miss is an empty answer, never a guess**: no query at the declared path
+//! is the empty query, a payload whose `view_columns` is not an array has no
+//! columns (one per status on the board), one whose `view_keys` is not an
+//! array holds no tickets, a sprint that is no object is none, a `view_id`
+//! that is neither string nor number is empty, and a `view_kind` that is
+//! missing or not `filter` is a board. Pinned by `tests/it/jira_views.rs`'s
 //! `a_view_whose_payload_says_nothing_holds_nothing`,
-//! `a_saved_view_of_a_ticket_system_that_is_not_jira_shows_as_a_ticket_view`
-//! and `a_saved_view_keeps_the_query_its_kind_declares_and_no_key_named_after_jira`.
+//! `a_saved_view_of_a_ticket_system_that_is_not_jira_shows_as_a_ticket_view`,
+//! `a_saved_view_keeps_the_query_its_kind_declares_and_no_key_named_after_jira`
+//! and `each_saved_view_read_follows_its_declared_path_on_two_payload_shapes`.
 
 use knobas_core::payload::Frame;
 use knobas_source::SourceDescriptor;
@@ -133,8 +132,14 @@ insert into sync.saved_view
        (entity_id, source_id, ref_kind, ref_id, board_type, name, source_query, sub_query, query,
         columns, sprint, last_read)
 select i.entity_id, i.source_id,
-       case i.payload->>'kind' when 'filter' then 'filter' else 'board' end,
-       coalesce(i.payload->>'id', ''),
+       case ",
+    knobas_core::declared_string!("$3", "view_kind"),
+    " when 'filter' then 'filter' else 'board' end,
+       coalesce((select nullif(btrim(i.payload #>> c.segs), '') from ",
+    knobas_core::declared_candidates!("$3", "view_id"),
+    " c where jsonb_typeof(i.payload #> c.segs) in ('string', 'number')
+         and nullif(btrim(i.payload #>> c.segs), '') is not null
+       order by c.ord limit 1), ''),
        ",
     knobas_core::declared_string!("$3", "board_type"),
     ", i.title, coalesce(",
@@ -142,9 +147,12 @@ select i.entity_id, i.source_id,
     ", ''),
        ",
     knobas_core::declared_string!("$3", "sub_query"),
-    ", coalesce(i.payload->>'query', ''),
-       case when jsonb_typeof(i.payload->'columns') = 'array'
-            then i.payload->'columns' else '[]'::jsonb end,
+    ", coalesce(",
+    knobas_core::declared_string!("$3", "view_query"),
+    ", ''),
+       coalesce((select i.payload #> c.segs from ",
+    knobas_core::declared_candidates!("$3", "view_columns"),
+    " c where jsonb_typeof(i.payload #> c.segs) = 'array' order by c.ord limit 1), '[]'::jsonb),
        (select i.payload #> c.segs from ",
     knobas_core::declared_candidates!("$3", "sprint"),
     " c where jsonb_typeof(i.payload #> c.segs) = 'object' order by c.ord limit 1),
@@ -166,16 +174,34 @@ delete from sync.saved_view v
                     where i.entity_id = v.entity_id and i.kind = any($2))";
 
 /// The members a source's views hold now, read off their items: each key of
-/// a view's `keys`, in the source's order. `$1` is the source.
+/// a view's declared `view_keys`, in the source's order. `$1` is the source,
+/// `$2` is the source's declared paths.
 macro_rules! wanted_members {
     () => {
-        "select v.entity_id as view_id, $1 || ':' || k.key as entity_id, k.n::integer as rank
-           from sync.saved_view v
-           join sync.item i on i.entity_id = v.entity_id
-          cross join lateral jsonb_array_elements_text(
-                  case when jsonb_typeof(i.payload->'keys') = 'array'
-                       then i.payload->'keys' else '[]'::jsonb end) with ordinality as k(key, n)
-          where v.source_id = $1"
+        concat!(
+            "select v.entity_id as view_id, \
+                    $1 || ':' || btrim(e.elem #>> c.entry_segs) as entity_id, \
+                    row_number() over (partition by v.entity_id order by e.n)::integer as rank \
+               from sync.saved_view v \
+               join sync.item i on i.entity_id = v.entity_id \
+              cross join lateral ( \
+                      select lc.at_segs, lc.entry_segs \
+                        from (select ",
+            knobas_core::declared_segments!("cand->'at'"),
+            " as at_segs, ",
+            knobas_core::declared_segments!("cand->'entry'"),
+            " as entry_segs, ord from jsonb_array_elements(",
+            knobas_core::declared_array!("$2", "view_keys"),
+            ") with ordinality as cands(cand, ord)) lc \
+                       where jsonb_typeof(i.payload #> lc.at_segs) = 'array' \
+                       order by lc.ord limit 1 \
+                    ) c \
+              cross join lateral jsonb_array_elements(i.payload #> c.at_segs) \
+                    with ordinality as e(elem, n) \
+              where v.source_id = $1 \
+                and jsonb_typeof(e.elem #> c.entry_segs) = 'string' \
+                and nullif(btrim(e.elem #>> c.entry_segs), '') is not null"
+        )
     };
 }
 
@@ -264,7 +290,7 @@ pub async fn project(
     sqlx::query(UPSERT_VIEWS)
         .bind(source_id)
         .bind(&kinds)
-        .bind(paths)
+        .bind(&paths)
         .execute(&mut **tx)
         .await?;
     sqlx::query(DROP_GONE_VIEWS)
@@ -275,6 +301,7 @@ pub async fn project(
     for statement in [DROP_STALE_MEMBERS, INSERT_MISSING_MEMBERS] {
         sqlx::query(statement)
             .bind(source_id)
+            .bind(&paths)
             .execute(&mut **tx)
             .await?;
     }

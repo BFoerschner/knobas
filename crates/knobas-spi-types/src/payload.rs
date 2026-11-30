@@ -827,6 +827,42 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub config_projects: Option<String>,
+    /// Whether a [`Frame::SavedView`] is a `board` or a `filter` (#2709):
+    /// Jira's `kind`. Read as [`resolve_string`] reads; `'filter'` makes it a
+    /// filter, and anything else (or a miss) makes it a board. Declared on a
+    /// saved-view kind alone. Off the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PayloadPath>>", optional)]
+    pub view_kind: Vec<PayloadPath>,
+    /// A [`Frame::SavedView`]'s id at its source (#2709): Jira's `id` (a
+    /// number on a board, a string on a filter). Accepts a JSON string or a
+    /// JSON number; a miss is `""`. Declared on a saved-view kind alone. Off
+    /// the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PayloadPath>>", optional)]
+    pub view_id: Vec<PayloadPath>,
+    /// The effective query a [`Frame::SavedView`]'s keys were read with
+    /// (#2709): Jira's `query` (the filter plus any Kanban sub-query and
+    /// active-sprint clause). Read as [`resolve_string`] reads; a miss is
+    /// `""`. Declared on a saved-view kind alone. Off the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PayloadPath>>", optional)]
+    pub view_query: Vec<PayloadPath>,
+    /// A [`Frame::SavedView`]'s board columns (#2709): Jira's `columns`, a
+    /// JSON array of `{"name", "statuses", "limit"}` objects. The first
+    /// candidate that leads to a JSON array wins; a miss is `[]`. Declared on
+    /// a saved-view kind alone. Off the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PayloadPath>>", optional)]
+    pub view_columns: Vec<PayloadPath>,
+    /// The ticket keys a [`Frame::SavedView`] holds, in the source's order
+    /// (#2709): Jira's `keys`. The first candidate whose `at` leads to a JSON
+    /// array wins, each entry's string taken at `entry` (or the element
+    /// itself when `entry` is empty); a miss holds no tickets. Declared on a
+    /// saved-view kind alone. Off the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ListPath>>", optional)]
+    pub view_keys: Vec<ListPath>,
 }
 
 /// Where a record keeps **the links its source records** to other records
@@ -1161,6 +1197,16 @@ pub mod field {
     /// Off the wire when `None`, so not in [`ALL`] (#2686); a config key,
     /// not somewhere in the payload.
     pub const CONFIG_PROJECTS: &str = "config_projects";
+    /// Off the wire when empty, so not in [`ALL`] (#2709).
+    pub const VIEW_KIND: &str = "view_kind";
+    /// Off the wire when empty, so not in [`ALL`] (#2709).
+    pub const VIEW_ID: &str = "view_id";
+    /// Off the wire when empty, so not in [`ALL`] (#2709).
+    pub const VIEW_QUERY: &str = "view_query";
+    /// Off the wire when empty, so not in [`ALL`] (#2709).
+    pub const VIEW_COLUMNS: &str = "view_columns";
+    /// Off the wire when empty, so not in [`ALL`] (#2709).
+    pub const VIEW_KEYS: &str = "view_keys";
     /// Off the wire when empty, as `assignee_name` is, so it is not in
     /// [`ALL`], which holds a default declaration's keys.
     pub const EDITOR_NAME: &str = "editor_name";

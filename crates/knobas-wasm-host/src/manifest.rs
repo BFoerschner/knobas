@@ -203,11 +203,15 @@ pub enum Rule {
     /// `config_projects` names an array property of `config_schema`, on a
     /// saved-view kind (battery clause 27, #2686).
     ConfigProjects,
+    /// `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys`
+    /// sit only on a saved-view kind, with non-blank keys (battery clause 28,
+    /// #2709).
+    SavedViewPaths,
 }
 
 impl Rule {
     /// Every rule, in the order install checks them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -221,6 +225,7 @@ impl Rule {
         Self::SearchAliases,
         Self::HeldShape,
         Self::ConfigProjects,
+        Self::SavedViewPaths,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -240,6 +245,7 @@ impl Rule {
             Self::SearchAliases => "search aliases",
             Self::HeldShape => "held shape",
             Self::ConfigProjects => "config projects",
+            Self::SavedViewPaths => "saved view paths",
         }
     }
 
@@ -260,6 +266,7 @@ impl Rule {
             Self::SearchAliases => "search_aliases",
             Self::HeldShape => "held_shape",
             Self::ConfigProjects => "payload_paths",
+            Self::SavedViewPaths => "payload_paths",
         }
     }
 
@@ -303,6 +310,7 @@ impl Rule {
                 knobas_source::held::check(shape, &kind_ids(descriptor))
             }),
             Self::ConfigProjects => knobas_source::contract::check_config_projects(descriptor),
+            Self::SavedViewPaths => knobas_source::contract::check_saved_view_paths(descriptor),
         }
     }
 }
@@ -982,6 +990,9 @@ mod rule_tests {
                 "payload_paths": [{ "kind": "board", "frame": "saved_view",
                                     "config_projects": "harbors" }]
             }),
+            Rule::SavedViewPaths => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "view_kind": [["shape"]] }]
+            }),
         })
     }
 
@@ -1054,6 +1065,11 @@ mod rule_tests {
                 "the adapter's descriptor breaks the config projects rule (payload_paths): kind \
                  \"board\" declares config_projects \"harbors\", which is not a property of \
                  config_schema",
+            ),
+            (
+                Rule::SavedViewPaths,
+                "the adapter's descriptor breaks the saved view paths rule (payload_paths): kind \
+                 \"berth\" declares view_kind, which only a saved_view kind declares",
             ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
@@ -1187,6 +1203,8 @@ mod rule_tests {
         all.payload_paths = breaking(Rule::EditorName).payload_paths;
         all.payload_paths
             .extend(breaking(Rule::ConfigProjects).payload_paths);
+        all.payload_paths
+            .extend(breaking(Rule::SavedViewPaths).payload_paths);
         all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
         all.entity_kinds = breaking(Rule::MirrorListings).entity_kinds;
         all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;
