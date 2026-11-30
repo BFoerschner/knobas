@@ -229,6 +229,19 @@ pub async fn list_installed_adapters<R: tauri::Runtime>(
         .map_err(IpcError::internal)
 }
 
+/// Every installed adapter page (spec #2719, #2725), each with the enabled
+/// sources that fill its custom role ([`crud::installed_pages`]): what the
+/// nav draws an entry for, and Settings lists. A read; changes nothing.
+#[tauri::command]
+pub async fn installed_pages<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Vec<crate::sources::InstalledPage>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::installed_pages(&state.pool, state.registry.as_ref())
+        .await
+        .map_err(IpcError::internal)
+}
+
 /// Check every installed adapter for a newer release (#1209), on demand.
 /// Changes no install; answers the list with each check.
 #[tauri::command]

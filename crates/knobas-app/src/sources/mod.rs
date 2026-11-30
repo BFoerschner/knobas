@@ -374,6 +374,32 @@ pub struct RoleRun {
     pub run_id: i64,
 }
 
+/// One installed adapter page (spec #2719, #2725, ADR-0066): a custom
+/// role's page as its adapter declares it, and the enabled sources that fill
+/// the role, which the page is drawn for. What the nav and Settings list the
+/// pages from ([`crud::installed_pages`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct InstalledPage {
+    /// The custom role the page belongs to (`wasm-fixture:survey-desk`).
+    pub role: String,
+    /// The name its nav entry carries.
+    pub name: String,
+    /// The adapter that declares it.
+    pub adapter_kind: String,
+    /// The enabled sources that fill the role, in id order; empty when none
+    /// does, and the nav then draws no entry for it.
+    pub sources: Vec<PageSource>,
+}
+
+/// A source an adapter page is drawn for: an enabled filler of its role.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct PageSource {
+    pub id: String,
+    pub display_name: String,
+}
+
 /// One row of the sources view.
 #[derive(Debug, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]

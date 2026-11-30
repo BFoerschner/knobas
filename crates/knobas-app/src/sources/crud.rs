@@ -1601,6 +1601,60 @@ pub async fn fillers(
     Ok(role_scope(pool, registry, role).await?.sources)
 }
 
+/// Every installed adapter page (spec #2719, #2725, ADR-0066), by name then
+/// role: each page a template of the registry declares on a custom role's
+/// claim, with the **enabled** sources that fill that role, as [`fillers`]
+/// answers them, in id order. A page no enabled source fills is answered
+/// with none: the nav draws no entry for it, and Settings still lists it.
+/// Read per call, as [`fillers`] is.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn installed_pages(
+    pool: &PgPool,
+    registry: &dyn AdapterRegistry,
+) -> Result<Vec<super::InstalledPage>, sqlx::Error> {
+    let declared: Vec<(String, String, String)> = registry
+        .descriptors()
+        .into_iter()
+        .flat_map(|template| {
+            let kind = template.adapter_kind;
+            template
+                .roles
+                .into_iter()
+                .filter_map(move |claim| Some((claim.role, claim.page?.name, kind.clone())))
+        })
+        .collect();
+    if declared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roles: Vec<&str> = declared.iter().map(|(role, _, _)| role.as_str()).collect();
+    let (scopes, rows) = tokio::try_join!(role_scopes(pool, registry, &roles), config::list(pool))?;
+    let mut pages: Vec<super::InstalledPage> = declared
+        .iter()
+        .zip(scopes)
+        .map(|((role, name, adapter_kind), scope)| super::InstalledPage {
+            role: role.clone(),
+            name: name.clone(),
+            adapter_kind: adapter_kind.clone(),
+            sources: rows
+                .iter()
+                .filter(|row| row.enabled && scope.sources.contains(&row.id))
+                .map(|row| super::PageSource {
+                    id: row.id.clone(),
+                    display_name: row.display_name.clone(),
+                })
+                .collect(),
+        })
+        .collect();
+    for page in &mut pages {
+        page.sources.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    pages.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.role.cmp(&b.role)));
+    Ok(pages)
+}
+
 /// A role view's *Sync now* (#2106): one incremental run of each **enabled**
 /// source that fills `role`, as [`fillers`] answers it, in id order.
 ///

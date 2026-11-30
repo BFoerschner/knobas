@@ -1,8 +1,9 @@
 /**
  * What an external adapter's install and update say before the reader
- * confirms (#2031, spec #1192 story 21): the roles it claims, every host it
- * may reach, the limits and the permissions (#2659, ADR-0065) it asks for,
- * and what an update changes in them.
+ * confirms (#2031, spec #1192 story 21): the roles it claims, the pages its
+ * custom roles add to the nav (#2725, ADR-0066), every host it may reach,
+ * the limits and the permissions (#2659, ADR-0065) it asks for, and what an
+ * update changes in them. A page is no permission.
  *
  * Pure: the dialogs hand in what `preview_install_adapter` and
  * `preview_update_adapter` answered, and draw the strings that come back.
@@ -32,6 +33,27 @@ export function reach(hosts: string[]): string {
 /** The roles a descriptor claims, in the shell's words; a custom role by its name. */
 export function rolesLine(roles: RoleClaim[]): string {
   return roles.length === 0 ? "None" : roles.map((claim) => roleWord(claim.role)).join(", ");
+}
+
+/** Each page `roles` declare, by its role, in claim order. */
+function pagesOf(roles: RoleClaim[]): { role: string; name: string }[] {
+  return roles.flatMap((claim) => (claim.page ? [{ role: claim.role, name: claim.page.name }] : []));
+}
+
+/** A page's name as the adapter wrote it, quoted as theirs. */
+function quoted(name: string): string {
+  return `\u201c${name}\u201d`;
+}
+
+/** The pages a descriptor's custom roles add to the nav (#2725), by name; "None" when it adds none. */
+export function pagesLine(roles: RoleClaim[]): string {
+  return pageNamesLine(pagesOf(roles).map((page) => page.name));
+}
+
+/** The same from the pages' names, as Settings' row of an installed adapter has them. */
+export function pageNamesLine(names: string[]): string {
+  if (names.length === 0) return "None";
+  return `It adds the ${names.length === 1 ? "page" : "pages"} ${listed(names.map(quoted))} to the nav.`;
 }
 
 /**
@@ -98,9 +120,10 @@ export const PERMISSIONS_NOTE = "The quoted sentences are the author's. knobas e
 
 /**
  * What an update changes in what the adapter may do: the hosts it newly
- * reaches or no longer reaches, the roles it newly claims or drops, a
- * limit that moves, and a permission it newly asks for or drops. Empty when
- * the release asks for what is installed.
+ * reaches or no longer reaches, the roles it newly claims or drops, a page
+ * it newly adds, renames or drops (#2725), a limit that moves, and a
+ * permission it newly asks for or drops. Empty when the release asks for
+ * what is installed, and otherwise the dialog asks before the update.
  */
 export function updateChanges(installed: AdapterPreview, release: AdapterPreview): string[] {
   const lines: string[] = [];
@@ -114,6 +137,16 @@ export function updateChanges(installed: AdapterPreview, release: AdapterPreview
   const rolesOut = gained(roles(release.roles), roles(installed.roles));
   if (rolesIn.length > 0) lines.push(`It newly claims ${listed(rolesIn.map(roleWord))}.`);
   if (rolesOut.length > 0) lines.push(`It no longer claims ${listed(rolesOut.map(roleWord))}.`);
+  const pagesNow = pagesOf(installed.roles);
+  const pagesNext = pagesOf(release.roles);
+  for (const page of pagesNext) {
+    const was = pagesNow.find((old) => old.role === page.role);
+    if (was === undefined) lines.push(`It newly adds the page ${quoted(page.name)}.`);
+    else if (was.name !== page.name) lines.push(`Its page ${quoted(was.name)} is now called ${quoted(page.name)}.`);
+  }
+  for (const page of pagesNow) {
+    if (!pagesNext.some((next) => next.role === page.role)) lines.push(`It no longer adds the page ${quoted(page.name)}.`);
+  }
   const was = installed.limits;
   const next = release.limits;
   if (was.deadline_secs !== next.deadline_secs) {

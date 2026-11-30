@@ -1183,10 +1183,7 @@ impl Adapter for Fixture {
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
         let mut payload_paths: Vec<_> = builds::payload_paths().into();
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
-        let mut roles = vec![
-            RoleClaim::new(ROLE, []).with_page(PAGE),
-            builds::role(),
-        ];
+        let mut roles = vec![RoleClaim::new(ROLE, []).with_page(PAGE), builds::role()];
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         {
             entity_kinds.push(docs::kind());

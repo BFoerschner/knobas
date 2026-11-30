@@ -285,9 +285,12 @@ async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
         "wasm-fixturz:survey-desk",
     );
     let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    // The role carries the fixture's page (#2725), and a page's fault is
+    // named before the claim's: the page is on no custom role of the adapter.
     says(
         &message,
-        "the adapter's role claims are refused: role \"wasm-fixturz:survey-desk\"",
+        "the pages rule (roles): role \"wasm-fixturz:survey-desk\" declares the page \"Survey \
+         desk\", and it is no custom role of adapter \"wasm-fixture\"",
     );
 }
 
@@ -1082,6 +1085,114 @@ async fn a_preview_of_a_kind_already_installed_is_refused() {
         &ipc.message,
         "an adapter of kind \"wasm-fixture\" is already installed",
     );
+}
+
+// -- a custom role's page (spec #2719, #2725) -----------------------------
+
+/// The preview says the adapter adds a page and what it is called: the
+/// custom role's claim carries it, no other claim does, and it asks for no
+/// permission. The confirm covers it: a release whose page was renamed after
+/// the preview is another artifact, refused at the confirm as any is.
+#[tokio::test]
+async fn a_preview_names_the_page_the_adapter_adds_and_the_confirm_covers_it() {
+    let (pool, _connector) = scratch("install-page").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let artifact = fixture_bytes();
+    let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
+    let shown = preview(&registry, &path).await.unwrap();
+    let pages: Vec<(&str, &str)> = shown
+        .roles
+        .iter()
+        .filter_map(|claim| Some((claim.role.as_str(), claim.page.as_ref()?.name.as_str())))
+        .collect();
+    assert_eq!(pages, [("wasm-fixture:survey-desk", "Survey desk")]);
+    assert_eq!(shown.permissions, [], "a page asks for no permission");
+
+    let renamed = patched(&artifact, "Survey desk", "Survey dusk");
+    let (_renamed_dir, renamed_path) = release(&renamed, &manifest_for(&renamed).to_string());
+    let Err(error) = install::install_from(
+        &pool,
+        &registry,
+        store.path(),
+        &knobas_app::sources::remote::Endpoints::default(),
+        renamed_path.to_str().unwrap(),
+        Some(&shown.confirm_sha256),
+        &[],
+    )
+    .await
+    else {
+        panic!("a page renamed after the preview must not install");
+    };
+    says(
+        &error.to_ipc().message,
+        "the release changed after it was checked",
+    );
+    assert_eq!(installed_rows(&pool).await, 0, "no row");
+    let renamed_preview = preview(&registry, &renamed_path).await.unwrap();
+    assert_ne!(renamed_preview.confirm_sha256, shown.confirm_sha256);
+    assert!(
+        renamed_preview.roles.iter().any(|claim| claim
+            .page
+            .as_ref()
+            .is_some_and(|page| page.name == "Survey dusk")),
+        "the renamed release's preview names its page as it is now"
+    );
+}
+
+/// The installed pages, each with the enabled sources that fill its role
+/// (#2725): the fixture's page is answered once it is installed, with no
+/// source yet; then with the source that fills its custom role, and not the
+/// one switched off. Settings' row of the adapter names its page.
+#[tokio::test]
+async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() {
+    use knobas_app::sources::{InstalledPage, PageSource};
+    let (pool, _connector) = scratch("install-pages-read").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let read = || knobas_app::sources::crud::installed_pages(&pool, &registry);
+    assert_eq!(read().await.unwrap(), [], "no adapter, no page");
+
+    install_fixture(&pool, &registry, store.path()).await;
+    let page = |sources: Vec<PageSource>| InstalledPage {
+        role: "wasm-fixture:survey-desk".into(),
+        name: "Survey desk".into(),
+        adapter_kind: "wasm-fixture".into(),
+        sources,
+    };
+    assert_eq!(read().await.unwrap(), [page(Vec::new())]);
+
+    add_source(
+        &pool,
+        &registry,
+        "harbour-b",
+        serde_json::json!({ "fault": "none" }),
+    )
+    .await;
+    add_source(
+        &pool,
+        &registry,
+        "harbour-a",
+        serde_json::json!({ "fault": "none" }),
+    )
+    .await;
+    let off: knobas_app::sources::SourcePatch =
+        serde_json::from_value(serde_json::json!({ "enabled": false })).unwrap();
+    knobas_app::sources::crud::update(&pool, &registry, "harbour-b", off)
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await.unwrap(),
+        [page(vec![PageSource {
+            id: "harbour-a".into(),
+            display_name: "Harbour surveys".into(),
+        }])]
+    );
+
+    let listed = knobas_app::sources::installed::list(&pool, &registry)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].pages, ["Survey desk"]);
 }
 
 /// An external source's site signs itself in as a built-in's does (ADR-0050,

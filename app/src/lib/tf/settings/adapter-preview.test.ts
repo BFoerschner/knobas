@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { AdapterPreview } from "../../ipc/sources";
-import { limitsLine, PERMISSIONS_NOTE, permissionLine, permissionSwitchName, reach, rolesLine, updateChanges } from "./adapter-preview";
+import { limitsLine, pagesLine, PERMISSIONS_NOTE, permissionLine, permissionSwitchName, reach, rolesLine, updateChanges } from "./adapter-preview";
 
 function release(over: Partial<AdapterPreview> = {}): AdapterPreview {
   return {
@@ -103,4 +103,27 @@ test("an optional permission says whether the adapter holds it once the reader c
   expect(permissionLine(CREDENTIAL, true)).toBe(permissionLine(CREDENTIAL));
   expect(permissionSwitchName("passwords")).toBe("Let it read passwords from the hosts it names");
   expect(permissionSwitchName("credential", "Harbour surveys")).toBe("Let Harbour surveys see the password or token you give each of its sources, and the account beside it, so it can sign in by itself");
+});
+
+const DESK = { role: "wasm-fixture:survey-desk", reads: [] };
+
+test("the preview names the page a custom role adds to the nav, and none when there is none (#2725)", () => {
+  expect(pagesLine([DESK, { role: "ci", reads: ["run_log"] }])).toBe("None");
+  expect(pagesLine([{ ...DESK, page: { name: "Survey desk" } }, { role: "ci", reads: ["run_log"] }])).toBe(
+    "It adds the page \u201cSurvey desk\u201d to the nav.",
+  );
+  expect(pagesLine([{ ...DESK, page: { name: "Desk" } }, { role: "wasm-fixture:quay", reads: [], page: { name: "Quay" } }])).toBe(
+    "It adds the pages \u201cDesk\u201d and \u201cQuay\u201d to the nav.",
+  );
+});
+
+test("an update that adds, renames or drops a page says so, so the dialog asks first (#2725)", () => {
+  const without = release({ roles: [DESK] });
+  const named = (name: string) => release({ roles: [{ ...DESK, page: { name } }] });
+  expect(updateChanges(without, named("Survey desk"))).toEqual(["It newly adds the page \u201cSurvey desk\u201d."]);
+  expect(updateChanges(named("Survey desk"), named("Harbour desk"))).toEqual([
+    "Its page \u201cSurvey desk\u201d is now called \u201cHarbour desk\u201d.",
+  ]);
+  expect(updateChanges(named("Survey desk"), without)).toEqual(["It no longer adds the page \u201cSurvey desk\u201d."]);
+  expect(updateChanges(named("Survey desk"), named("Survey desk"))).toEqual([]);
 });

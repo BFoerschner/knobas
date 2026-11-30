@@ -3,7 +3,7 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { fills } from "../../../tf/roles.svelte";
@@ -489,7 +489,8 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
   auth_methods: ["Pat"],
   min_sync_interval_secs: 60,
   by_hand_by_default: false,
-  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[] }],
+  // Its custom role brings the page *Survey desk* (#2725), as the real fixture's does.
+  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[], page: { name: "Survey desk" } }],
   // Its one write is its source action, *Book repair…* (#1407).
   write_ops: ["source_action"],
   entity_kinds: [{ id: "survey", label: "Survey", plural: "Surveys", monogram: "SV", full_sync_exhaustive: true }],
@@ -597,8 +598,39 @@ function installAdapter(args: Record<string, unknown>) {
   (FIXTURE_ADAPTERS as unknown[]).push(FIXTURE_EXTERNAL);
   const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, permissions: asks, ...pin } = preview;
   const permissions = asks.map((ask) => ({ ...ask, held: !declined.includes(ask.id) }));
-  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), permissions, update: null });
+  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), permissions, update: null, pages: pagesOf(FIXTURE_EXTERNAL) });
   return { ...pin, template: FIXTURE_EXTERNAL };
+}
+
+/** The names of the pages a template's custom roles bring (#2725), in claim order. */
+function pagesOf(template: SourceDescriptor): string[] {
+  return template.roles.flatMap((claim) => (claim.page ? [claim.page.name] : []));
+}
+
+/**
+ * The installed adapter pages (#2725), as `installed_pages` answers them:
+ * each page an adapter on offer declares, with the enabled sources that
+ * claim its role, by name, then role; each page's sources in id order.
+ */
+function installedPages(): InstalledPage[] {
+  const pages = FIXTURE_ADAPTERS.flatMap((template: SourceDescriptor) =>
+    template.roles.flatMap((claim) =>
+      claim.page
+        ? [
+            {
+              role: claim.role,
+              name: claim.page.name,
+              adapter_kind: template.adapter_kind,
+              sources: answeredSources()
+                .filter((source) => source.enabled && source.roles.some((own) => own.role === claim.role))
+                .map((source) => ({ id: source.id, display_name: source.display_name }))
+                .sort((a, b) => a.id.localeCompare(b.id)),
+            },
+          ]
+        : [],
+    ),
+  );
+  return pages.sort((a, b) => a.name.localeCompare(b.name) || a.role.localeCompare(b.role));
 }
 
 /**
@@ -645,7 +677,7 @@ function checkUpdates(): AdapterStatus[] {
 function previewUpdate(args: Record<string, unknown>) {
   const row = installed(args["kind"]);
   const permissions = permissionsOf(row.source_url);
-  const { permissions: held, ...facts } = row;
+  const { permissions: held, pages: _pages, ...facts } = row;
   const now: AdapterPreview = {
     ...facts,
     confirm_sha256: confirmOf(row.artifact_sha256, row.hosts, permissions),
@@ -846,6 +878,7 @@ export function handlers(): Handlers {
     preview_install_adapter: (args) => previewFor(String(args["manifest"] ?? "")),
     install_adapter: (args) => installAdapter(args),
     list_installed_adapters: () => INSTALLED,
+    installed_pages: () => installedPages(),
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
@@ -954,6 +987,7 @@ export function handlers(): Handlers {
         config: (input["config"] ?? {}) as Record<string, unknown>,
         sync_interval_secs: Number(input["sync_interval_secs"] ?? 900),
         sync_by_hand: input["sync_by_hand"] === true,
+        enabled: input["enabled"] !== false,
 
         health: { source_id: id, state: "ok", checked_at: SYNCED_AT, detail: null, secret_expires_at: null },
         // The adapter's claims and kinds, as `list_sources` takes them from its template.

@@ -1194,6 +1194,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // Accept a run the tombstone hold held back (#2702), appended at the
         // foot (§10.8).
         commands::sources::accept_tombstones,
+        // The installed adapter pages (spec #2719, #2725), appended at the
+        // foot (§10.8).
+        commands::sources::installed_pages,
     ]
 }
 

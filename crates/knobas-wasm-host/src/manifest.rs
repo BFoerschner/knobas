@@ -1024,7 +1024,8 @@ mod rule_tests {
     #[test]
     fn install_refuses_each_fault_of_a_page_naming_it() {
         let roles = |roles: serde_json::Value| descriptor(serde_json::json!({ "roles": roles }));
-        let desk = |name: &str| serde_json::json!({ "role": "harbour:desk", "page": { "name": name } });
+        let desk =
+            |name: &str| serde_json::json!({ "role": "harbour:desk", "page": { "name": name } });
         assert!(check_descriptor(&manifest(), &roles(serde_json::json!([desk("Desk")]))).is_ok());
         let long = "x".repeat(33);
         for (claims, says) in [

@@ -25,6 +25,7 @@ import type {
   DbStats,
   EntityRefresh,
   InstalledAdapter,
+  InstalledPage,
   KindStateColours,
   NewSource,
   QueueCounts,
@@ -61,6 +62,8 @@ export type {
   DbStats,
   Frame,
   InstalledAdapter,
+  InstalledPage,
+  PageSource,
   IpcErrorCode,
   KindPaths,
   ListPath,
@@ -89,6 +92,7 @@ export type {
   ReviewVerdict,
   RoleClaim,
   RoleMiss,
+  RolePage,
   RoleRun,
   SecretAccount,
   SecretInput,
@@ -193,6 +197,15 @@ export function installAdapter(manifest: string, sha256: string, declined: strin
 
 export function listInstalledAdapters(): Promise<AdapterStatus[]> {
   return invoke<AdapterStatus[]>("list_installed_adapters");
+}
+
+/**
+ * Every installed adapter page (spec #2719, #2725), each with the enabled
+ * sources that fill its custom role, by name: what the nav draws an entry
+ * for (one with no source gets none) and Settings lists. Changes nothing.
+ */
+export function installedPages(): Promise<InstalledPage[]> {
+  return invoke<InstalledPage[]>("installed_pages");
 }
 
 /** Check every installed adapter for a newer release; changes no install. */

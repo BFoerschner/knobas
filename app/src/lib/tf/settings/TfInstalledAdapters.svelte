@@ -17,7 +17,8 @@
   that dialog, on until switched off; a permission the installed release
   asked for keeps the reader's choice and is said, not asked again (#2660).
 
-  Each row lists the permissions the adapter asks for, in knobas' words with
+  Each row names the pages the adapter adds to the nav (#2725), and lists
+  the permissions the adapter asks for, in knobas' words with
   the author's sentence, and whether it holds each (#2661). An optional one
   has a switch: a press stores the choice and the backend builds the
   adapter's sources again, so the component sees it on its next call. A
@@ -43,7 +44,7 @@
   import type { AdapterStatus, HeldPermission, UpdatePreview } from "../../ipc/sources";
   import { push } from "../../shell/toasts.svelte";
   import type { Layers } from "../layers.svelte";
-  import { permissionLine, permissionSwitchName, updateChanges } from "./adapter-preview";
+  import { pageNamesLine, permissionLine, permissionSwitchName, updateChanges } from "./adapter-preview";
   import TfAdapterFacts from "./TfAdapterFacts.svelte";
   import TfDialog from "./TfDialog.svelte";
   import type { SettingsPorts } from "./ports";
@@ -239,6 +240,10 @@
             {#if said !== null}
               <!-- Text: a reason quotes what the release and the checks wrote. -->
               <span class="tf-stg-si {said.err ? 'tf-stg-errt' : ''}">{said.text}</span>
+            {/if}
+            {#if row.pages.length > 0}
+              <!-- Text: a page's name is the adapter author's, quoted. -->
+              <span class="tf-stg-si tf-ext-pages">{pageNamesLine(row.pages)}</span>
             {/if}
             {#each row.fails as fail (fail)}
               <!-- Text: the check's own sentence, naming the rule and the declaration (#2658). -->

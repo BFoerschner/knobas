@@ -137,6 +137,10 @@ pub struct AdapterStatus {
     pub permissions: Vec<HeldPermission>,
     /// The last update check; `None` before one ran.
     pub update: Option<UpdateCheck>,
+    /// The name of each page its descriptor declares on a custom role's
+    /// claim (spec #2719, #2725), in claim order; empty for an adapter
+    /// refused at load, whose descriptor was never read.
+    pub pages: Vec<String>,
 }
 
 /// One permission an installed adapter asks for, as Settings lists it
@@ -262,9 +266,16 @@ async fn status(
             .map(ToString::to_string)
             .collect()
     });
+    let pages = template.as_ref().map_or_else(Vec::new, |t| {
+        t.roles
+            .iter()
+            .filter_map(|claim| Some(claim.page.as_ref()?.name.clone()))
+            .collect()
+    });
     let name = template.map_or_else(|| row.adapter_kind.clone(), |t| t.name);
     Ok(AdapterStatus {
         fails,
+        pages,
         permissions: HeldPermission::of(&row.permissions, &row.permissions_held),
         sources: sources_of(pool, &row.adapter_kind).await?,
         refused: registry.refusal(&row.adapter_kind),

@@ -122,7 +122,13 @@ permissions: Array<HeldPermission>,
 /**
  * The last update check; `None` before one ran.
  */
-update: UpdateCheck | null, };
+update: UpdateCheck | null, 
+/**
+ * The name of each page its descriptor declares on a custom role's
+ * claim (spec #2719, #2725), in claim order; empty for an adapter
+ * refused at load, whose descriptor was never read.
+ */
+pages: Array<string>, };
 
 /**
  * Whom an [`EditTicket`](WriteOp::EditTicket) assigns: `"nobody"`, or
@@ -451,6 +457,31 @@ export type InstalledAdapter = { adapter_kind: string, adapter_version: string, 
  * The release's tag; `None` for a local manifest, which is no release.
  */
 tag: string | null, artifact_sha256: string, hosts: Array<string>, template: SourceDescriptor, };
+
+/**
+ * One installed adapter page (spec #2719, #2725, ADR-0066): a custom
+ * role's page as its adapter declares it, and the enabled sources that fill
+ * the role, which the page is drawn for. What the nav and Settings list the
+ * pages from ([`crud::installed_pages`]).
+ */
+export type InstalledPage = { 
+/**
+ * The custom role the page belongs to (`wasm-fixture:survey-desk`).
+ */
+role: string, 
+/**
+ * The name its nav entry carries.
+ */
+name: string, 
+/**
+ * The adapter that declares it.
+ */
+adapter_kind: string, 
+/**
+ * The enabled sources that fill the role, in id order; empty when none
+ * does, and the nav then draws no entry for it.
+ */
+sources: Array<PageSource>, };
 
 /**
  * The failure classes the frontend branches on.
@@ -1214,6 +1245,11 @@ export type NewSource = { id: string, adapter_kind: string, display_name: string
 sync_by_hand?: boolean, enabled: boolean, };
 
 /**
+ * A source an adapter page is drawn for: an enabled filler of its role.
+ */
+export type PageSource = { id: string, display_name: string, };
+
+/**
  * Where an item's **parent** sits in its payload, and the names that parent
  * answers to (ADR-0018, `CONTEXT.md`'s **Parent**).
  *
@@ -1475,7 +1511,8 @@ export type ReviewVerdict = "approve" | "request_changes" | "comment";
  * kind that declares it (`grafana:dashboard-host`). `reads` names the live
  * reads the source answers for the role: every read the role requires, and
  * whichever of its optional reads the source has. A custom role has no
- * reads of its own; its view is the `view` read.
+ * reads of its own; its view is the `view` read. A custom role may declare
+ * its [`page`](Self::page) (spec #2719, ADR-0066).
  *
  * Plain serde data, like everything crossing the SPI (spec §3a).
  */
@@ -1484,7 +1521,17 @@ export type RoleClaim = { role: string,
  * The live reads the source answers for the role, by identifier
  * (`run_log`).
  */
-reads: Array<string>, };
+reads: Array<string>, 
+/**
+ * The custom role's [adapter page](RolePage) (spec #2719, #2725,
+ * ADR-0066): a section of the nav, shared by every source that fills
+ * the role. Only a custom role of the adapter has one, at most one
+ * ([`check_pages`]). `#[serde(default)]` and left out when `None`, so a
+ * descriptor that predates it -- an external adapter's built against
+ * `knobas:adapter` before 1.9.0 among them, whose page the host drops --
+ * decodes and encodes as before.
+ */
+page?: RolePage, };
 
 /**
  * One declared path of a claimed role that missed on the records the
@@ -1509,6 +1556,18 @@ field: string,
  * (`fields.priorityy.name`).
  */
 path: string, };
+
+/**
+ * A custom role's page (spec #2719, #2725, ADR-0066): what its adapter
+ * declares of it as a constant. The page's addresses and their views are
+ * reads of the source; this is what knobas knows without asking.
+ */
+export type RolePage = { 
+/**
+ * The name the page's nav entry carries, and the install preview
+ * shows: not blank, at most [`PAGE_NAME_MAX`] characters.
+ */
+name: string, };
 
 /**
  * One run a role view's *Sync now* started or joined (#2106): the source it
