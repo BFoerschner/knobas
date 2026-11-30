@@ -35,10 +35,8 @@ tracing = "0.1"
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 # A repository's archive for the files pass (the everything-search decisions,
-# D3): spooled to an anonymous temporary file, then ungzipped and untarred.
-# All three already in the tree; MIT or Apache-2.0.
-flate2 = "1"
-tar = "0.4"
+# D3): spooled to an anonymous temporary file, then unpacked by
+# `knobas_core::code_archive` (#2700). Already in the tree; MIT or Apache-2.0.
 tempfile = "3"
 
 [dev-dependencies]
@@ -55,9 +53,12 @@ knobas-live-cleanup = { path = "../knobas-live-cleanup" }
 # against the real pinned container -- if the two disagree, this one is wrong.
 # It brings no `reqwest` of its own; `cargo tree -i reqwest` must stay at one.
 wiremock = "0.6"
-# Only `view_files`, to answer a compressed raw file as a proxy would (#711).
-# Already in the tree through `reqwest`'s `gzip`.
+# `view_files`, to answer a compressed raw file as a proxy would (#711), and
+# `view`'s unit tests, which build the `.tar.gz` Gitea answers an archive
+# with (#2700). Already in the tree through `reqwest`'s `gzip` and
+# `knobas-core`.
 flate2 = "1.1.9"
+tar = "0.4"
 # Only `tests/live_gitea.rs` uses this, to create a branch and open a pull
 # request through Gitea's own API -- the adapter is read-only and its own
 # transport is `knobas-http`'s. Inherited from the workspace so `cargo tree -i

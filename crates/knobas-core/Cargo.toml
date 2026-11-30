@@ -14,9 +14,9 @@ chrono.workspace = true
 # A file that is not UTF-8 read as Windows-1252 (`code_text::decode`, the
 # everything-search decisions, D4); already in the tree through gix.
 encoding_rs = "0.8"
-# A forge's archive of a tree, unpacked once for every code host
-# (`code_archive`, #2700). Both already in the tree through `knobas-db`,
-# `knobas-wasm-host` and the Gitea adapter.
+# A forge's archive of a tree, ungzipped (with `tar` below) and unpacked
+# once for every code host (`code_archive`, #2700). Already in the tree
+# through `knobas-db` and `knobas-update`.
 flate2 = "1"
 # `read_scoped` reads the cards and the sources' statuses side by side
 # (`future::try_join`, the scale pass of 2026-11-10).
@@ -32,6 +32,7 @@ serde_json.workspace = true
 # types are declared here.
 ts-rs.workspace = true
 sqlx.workspace = true
+# Untars a forge's archive (`code_archive`, #2700; see `flate2` above).
 tar = "0.4"
 thiserror.workspace = true
 # The fills' pause before passing again over what a running sync held
