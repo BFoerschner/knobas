@@ -995,7 +995,7 @@ pin_label $tf/settings/TfDialog.svelte 'reachable(`.tf-body :is(${FIELD})`)\[0\]
     "a dialog still puts the caret in its first field, where the capture driver types"
 # The way to a job the capture driver takes, from Tickets (the demo profile's
 # launcher found no ticket on 2026-10-18).
-pin_label $tf/route.ts 'tickets: "Tickets"' "the top bar's Tickets link keeps its name"
+pin_label $tf/sections.svelte.ts 'name: "Tickets"' "the top bar's Tickets link keeps its name"
 pin_label $tf/tickets/TicketsPage.svelte 'placeholder: "Filter tickets"' \
     "the Tickets filter keeps the name the capture driver fills"
 pin_label $tf/tickets/TicketsPage.svelte 'onselect={() => openTicket(card)}' \

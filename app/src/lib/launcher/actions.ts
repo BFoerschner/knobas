@@ -7,7 +7,8 @@
  * #1416): the timer is ⌘T's, and commenting and status are the job page's. The
  * second is a list of addresses: every place the shell has one for (#1417).
  */
-import { NAV, SECTION_NAME, type Section, sectionHash } from "../tf/route";
+import { sectionHash } from "../tf/route";
+import { placeSections, sectionEntry, sectionName } from "../tf/sections.svelte";
 import { SETTINGS_SECTIONS, type SettingsSection, settingsHash, settingsName, settingsParent } from "../tf/settings/settings";
 import { docsChoices } from "../tf/docs/docs-choices.svelte";
 import { putKnobasBack } from "../tf/theme-reset";
@@ -29,22 +30,6 @@ export interface LauncherAction {
 
 /** *All pipelines*' row id (*Recent runs* before #2570): the place `#b` offers first. */
 export const RECENT_PLACE = "builds-recent";
-
-/** What each section holds, in one line: the row's second line. */
-const SECTION_DETAIL: Record<Exclude<Section, "job">, string> = {
-  tickets: "Every ticket from every configured source",
-  inbox: "What asks for you: mentions, reviews, failed builds",
-  code: "Repositories, branches and pull requests",
-  builds: "Pipelines and their runs",
-  docs: "The wiki's spaces and pages",
-  secrets: "Your secret entries and their one-time codes",
-
-  monitors: "Uptime checks and their current state",
-  assets: "The asset tree: your machines, VMs, containers and services, and what watches them",
-  sets: "Groups of repos, pipelines and pages shown on tickets by rule",
-  time: "Your day, your worklogs and your standup",
-  settings: "Sources, checkouts, time, notifications and the rest",
-};
 
 /** What each section of Settings holds. *Sources* keeps the line it had since #1085. */
 const SETTINGS_DETAIL: Record<SettingsSection, string> = {
@@ -72,11 +57,11 @@ const SETTINGS_DETAIL: Record<SettingsSection, string> = {
 };
 
 /**
- * Spec §4's navigation menu (#1417): the top bar's sections in `NAV` order,
+ * Spec §4's navigation menu (#1417): the top bar's sections in the nav's order,
  * then Settings and its sections in the order its own navigation draws them.
- * Every address and name comes from the module that owns it; each row's
- * detail line is a `Record` keyed by the section, so a section the shell
- * gains does not compile until it has one here.
+ * Every address and name comes from the module that owns it: a section's name
+ * and detail line from the shell's list of sections (`sections.svelte.ts`,
+ * #2722), so a section added at run time has its row here too.
  *
  * *Job* has no nav entry (spec #2396), so no row either. *Diagnostics* has no address at all (interfaces §2.3 puts the sync
  * log under Settings › Logs and database, which is a row). *Reload demo data*
@@ -90,24 +75,24 @@ const SETTINGS_DETAIL: Record<SettingsSection, string> = {
  */
 export function navigationActions(): LauncherAction[] {
   return [
-    ...[...NAV, "settings" as const].flatMap((section) => [
+    ...placeSections().flatMap((section) => [
       {
         id: section,
-        label: SECTION_NAME[section],
-        detail: SECTION_DETAIL[section],
+        label: sectionName(section),
+        detail: sectionEntry(section)?.detail ?? "",
         // Docs opens where its home is, when one is chosen (PR #2479, 2026-11-17).
         hash: section === "docs" ? docsChoices.start : sectionHash(section),
       },
       // Builds' *All pipelines* (#2570, Recent before it, 2026-11-25): the newest runs of every pipeline, a place of its
       // own, which `#b` offers first. Its detail keeps the word *Recent*, so `>recent` still finds it.
       ...(section === "builds"
-        ? [{ id: RECENT_PLACE, label: `${SECTION_NAME.builds} › All pipelines`, detail: "Recent runs: the newest of every pipeline", hash: RECENT_HASH }]
+        ? [{ id: RECENT_PLACE, label: `${sectionName("builds")} › All pipelines`, detail: "Recent runs: the newest of every pipeline", hash: RECENT_HASH }]
         : []),
     ]),
     ...SETTINGS_SECTIONS.map(([section, name]) => ({
       id: `settings-${section}`,
       // A child carries its path: *Settings › Appearance › Fonts* (the subtrees ruling, 2026-11-21).
-      label: [SECTION_NAME.settings, ...(settingsParent(section) === null ? [] : [settingsName(settingsParent(section)!)]), name].join(" › "),
+      label: [sectionName("settings"), ...(settingsParent(section) === null ? [] : [settingsName(settingsParent(section)!)]), name].join(" › "),
       detail: SETTINGS_DETAIL[section],
       hash: settingsHash(section),
     })),

@@ -1,5 +1,5 @@
 ---
-status: accepted, narrowed by ADR-0022
+status: accepted, narrowed by ADR-0022, widened by ADR-0066
 ---
 
 # A source draws the views of its own kinds
