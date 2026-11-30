@@ -1,0 +1,113 @@
+/**
+ * The one renderer of a source view's blocks (#2723): given a list of blocks
+ * and what a block may ask of where it stands (the address an entity row
+ * opens, an action to start), it draws them, and knows nothing of the page it
+ * stands on. The item detail is its first user; an adapter page is the next.
+ */
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
+import type { ViewAction, ViewBlock } from "../../ipc/entity";
+import TfBlocks, { type BlockHost } from "./TfBlocks.svelte";
+
+const RESTOCK: ViewAction = {
+  write_op: "source_action",
+  label: "Restock…",
+  fields: [],
+  confirm: null,
+  primary: false,
+  danger: false,
+  entity: null,
+  values: { id: "restock" },
+  disabled: null,
+  with_settings: false,
+  line_comments: "none",
+};
+
+let target: HTMLElement;
+let drawn: ReturnType<typeof mount> | null = null;
+/** The actions the blocks asked their host to start. */
+let started: ViewAction[] = [];
+
+const HOST: BlockHost = {
+  hrefOf: (entityId) => `#/somewhere/${entityId}`,
+  act: (action) => started.push(action),
+};
+
+beforeEach(() => {
+  target = document.createElement("div");
+  document.body.appendChild(target);
+  started = [];
+});
+
+afterEach(() => {
+  if (drawn !== null) unmount(drawn);
+  drawn = null;
+  target.remove();
+});
+
+function draw(blocks: ViewBlock[], host: BlockHost = HOST) {
+  drawn = mount(TfBlocks, { target, props: { blocks, host } });
+  flushSync();
+}
+
+test("facts, text, entity rows and a log are drawn in the order given", () => {
+  draw([
+    { type: "facts", facts: [{ label: "Berth", value: "4", tone: "warn" }] },
+    { type: "text", text: "Hoist brake worn.", markdown: false },
+    { type: "entities", title: "Cranes", rows: [{ entity_id: null, title: "Crane 4", chip: "Down", tone: "err", meta: "since Monday", url: null }] },
+    { type: "log", text: "line 1\nline 2", truncated: false },
+  ]);
+
+  expect(target.querySelector("dl dt")?.textContent).toBe("Berth");
+  expect(target.querySelector("dl dd")?.textContent).toBe("4");
+  expect(target.querySelector("dl dd")?.classList.contains("tf-warn")).toBe(true);
+  expect(target.querySelector(".tf-item-text")?.textContent).toBe("Hoist brake worn.");
+  expect(target.querySelector("h3")?.textContent).toBe("Cranes");
+  expect(target.querySelector("li")?.textContent).toContain("Crane 4");
+  expect(target.querySelector("li")?.textContent).toContain("Down");
+  expect(target.querySelector("li")?.textContent).toContain("since Monday");
+  expect(target.querySelector("pre")?.textContent).toBe("line 1\nline 2");
+  const order = [...target.children].map((child) => child.tagName);
+  expect(order).toEqual(["DL", "DIV", "H3", "UL", "PRE"]);
+});
+
+test("an entity row links to the address its host names for it", () => {
+  draw([{ type: "entities", title: null, rows: [{ entity_id: "cranes:4", title: "Crane 4", chip: null, tone: null, meta: null, url: null }] }]);
+
+  expect(target.querySelector("a")?.getAttribute("href")).toBe("#/somewhere/cranes:4");
+});
+
+test("pressing an action asks the host to start it, and a disabled one asks nothing", () => {
+  const refused = { ...RESTOCK, label: "Scrap", disabled: "Not while in use." };
+  draw([{ type: "actions", actions: [RESTOCK, refused] }]);
+
+  const [restock, scrap] = [...target.querySelectorAll<HTMLButtonElement>("button")];
+  expect(restock!.textContent?.trim()).toBe("Restock");
+  expect(restock!.classList.contains("tf-sm")).toBe(true);
+  restock!.click();
+  scrap!.click();
+
+  expect(started).toEqual([RESTOCK]);
+  expect(scrap!.title).toBe("Not while in use.");
+});
+
+test("a block type it has no drawing for draws the line naming it", () => {
+  draw([{ type: "log", text: "x", truncated: false }, { type: "settings", title: null, entity: "e", write_op: "w", values: [] }]);
+
+  expect(target.textContent).toContain("A settings block is drawn on its role's page, not here.");
+});
+
+test("every string of a block is text, never markup", () => {
+  const evil = "<b>bold</b><img src=x>";
+  draw([
+    { type: "facts", facts: [{ label: evil, value: evil, tone: null }] },
+    { type: "text", text: evil, markdown: false },
+    { type: "entities", title: evil, rows: [{ entity_id: evil, title: evil, chip: evil, tone: null, meta: evil, url: null }] },
+    { type: "log", text: evil, truncated: false },
+    { type: "actions", actions: [{ ...RESTOCK, label: evil, disabled: evil }] },
+  ]);
+
+  expect(target.querySelector("b, img")).toBeNull();
+  expect(target.textContent).toContain(evil);
+});

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, widened by ADR-0066
 ---
 
 # The shell draws a role, never a source
