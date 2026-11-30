@@ -45,8 +45,9 @@ certificate). Port 8297 is a host socket outside the README's port table, like t
 
 ## The real server
 
-The VM lives on the WSL box under `~/scratch-pleasant/`. It loads the whole PC, so **start it only while you hold
-the pc ticket**, and stop it when you release:
+The VM lives on the WSL box under `~/scratch-pleasant/`. Agents start and stop it, and the live products beside it,
+as they need, with no ticket to hold (Björn, 2026-11-30). It takes 3 GB of the box's ~11, so if it has no room, stop
+a JVM product first (`just live-down <product>`) and bring it back afterwards; **stop the VM when you're done**:
 
 ```sh
 ssh knobas-wsl '~/scratch-pleasant/vm.sh start'    # boots in about a minute; Pleasant answers on WSL's 127.0.0.1:24801

@@ -1975,7 +1975,7 @@ start-work-live:
 # is Gitea's, and a Kuma suite has no business starting and seeding Gitea
 # (testenv/README.md, "One environment, one owner at a time"). `--env-kuma` is
 # that half.
-pleasant_live_env := "the Pleasant VM on the WSL box (testenv/pleasant/README.md), started under a pc ticket:
+pleasant_live_env := "the Pleasant VM on the WSL box (testenv/pleasant/README.md); start it as you need it and stop it when done (Björn, 2026-11-30):
   ssh knobas-wsl '~/scratch-pleasant/vm.sh start'
   set -a; . <(ssh knobas-wsl cat scratch-pleasant/credentials.env); set +a
   ssh -fN -L 24801:127.0.0.1:24801 -L 24822:127.0.0.1:24822 knobas-wsl   # from the Mac"
