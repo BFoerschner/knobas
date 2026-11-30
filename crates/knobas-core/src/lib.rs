@@ -3,6 +3,7 @@ pub mod asset;
 pub mod briefs;
 pub mod builds;
 pub mod checkout;
+pub mod code_archive;
 pub mod code_facts;
 pub mod code_text;
 pub mod context;

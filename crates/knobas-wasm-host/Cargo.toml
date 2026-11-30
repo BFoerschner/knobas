@@ -83,10 +83,8 @@ base64 = "0.22"
 zeroize = "1.9"
 # A repository's archive (#2680): what a component streams into the byte
 # sink is spooled to an anonymous temporary file of the host's, then
-# ungzipped and untarred, as the Gitea adapter reads its own. All three
-# already in the tree; MIT or Apache-2.0.
-flate2 = "1"
-tar = "0.4"
+# unpacked by `knobas_core::code_archive` (#2700), as the Gitea adapter's
+# is. Already in the tree; MIT or Apache-2.0.
 tempfile = "3"
 
 [dev-dependencies]
