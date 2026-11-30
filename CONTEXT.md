@@ -171,7 +171,7 @@ Dropping a deleted source's items from the [mirror](#mirror) and tombstoning the
 _Avoid_: sweep, cleanup, delete (entities are tombstoned, never deleted)
 
 **Expiry**:
-An item leaving the [mirror](#mirror) because it has rested in a state longer than the reader keeps that state for, though its source still has it. Only for a [kind](#kind) whose adapter declares that its items expire, such as a short-lived process. The reader says how long each state is kept, for the source, for a parent under it and for a group inside that parent, and the nearest setting wins. An item that is [linked](#link) or sits in a [job](#job) does not expire. Not a [sweep](#sweep), which follows what the source no longer has, and never held by the [tombstone hold](#tombstone-hold). Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) and not built yet (#2635).
+An item leaving the [mirror](#mirror) because it has rested in a state longer than the reader keeps that state for, though its source still has it. Only for a [kind](#kind) whose adapter declares that its items expire, such as a short-lived process. The reader says how long each state is kept, for the source, for a parent under it and for a group inside that parent, and the nearest setting wins. An item that is [linked](#link) or sits in a [job](#job) does not expire. Not a [sweep](#sweep), which follows what the source no longer has, and never held by the [tombstone hold](#tombstone-hold). Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) (ADR-0068) and not built yet (#2635).
 _Avoid_: retention, TTL, cleanup, purge (a removed source's items), sweep
 
 **Tombstone**:
@@ -197,7 +197,7 @@ Reading one item from its source and writing what the source holds into the [mir
 _Avoid_: single-item sync, resync, refetch
 
 **Watch**:
-A shown page's own repeated read of its [source](#source): what is on screen and nothing else, read again at a pace the reader sets (the source gives the default, and a view may have one of its own), only while the page is in front and the window is visible. Not the sync, which fills the [mirror](#mirror) in the background whether anyone looks or not. A watch that sees an item the mirror lacks, or holds in another state, [refreshes](#refresh) that item. Nothing moves under the reader when a read lands: a changed row is redrawn in place, a row that stopped matching the filter stays until the reader filters again, and new rows wait while the reader is on the list. Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) and not built yet (#2635).
+A shown page's own repeated read of its [source](#source): what is on screen and nothing else, read again at a pace the reader sets (the source gives the default, and a view may have one of its own), only while the page is in front and the window is visible. Not the sync, which fills the [mirror](#mirror) in the background whether anyone looks or not. A watch that sees an item the mirror lacks, or holds in another state, [refreshes](#refresh) that item. Nothing moves under the reader when a read lands: a changed row is redrawn in place, a row that stopped matching the filter stays until the reader filters again, and new rows wait while the reader is on the list. Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) (ADR-0067) and not built yet (#2635).
 _Avoid_: poll, auto-refresh, live reload, sync (the background run that fills the mirror), refresh (one item read into the mirror)
 
 **Credential health**:
@@ -569,7 +569,7 @@ A curated export in the backup's own format restricted to tables, named `knobas-
 ## Surfaces
 
 **Adapter page**:
-The surface of a custom [role](#role), which its [adapter](#adapter) composes and knobas draws: a section of the nav with addresses of its own, one page per custom role, shared by every [source](#source) that fills the role. Each address on it is answered as a [source view](#source-view), so it is made of the same blocks as an item's detail, and the theme, the keys, the dialogs and the write queue are knobas's on every one. A [kind](#kind) may declare the address its items open at, and such an item opens there from anywhere in knobas. While it is shown it is [watched](#watch). Its nav entry may carry a count of the items in a state that asks for attention, which the reader switches off per source. Decided in the grilling of 2026-11-30 and not built yet (#2635).
+The surface of a custom [role](#role), which its [adapter](#adapter) composes and knobas draws: a section of the nav with addresses of its own, one page per custom role, shared by every [source](#source) that fills the role. Each address on it is answered as a [source view](#source-view), so it is made of the same blocks as an item's detail, and the theme, the keys, the dialogs and the write queue are knobas's on every one. A [kind](#kind) may declare the address its items open at, and such an item opens there from anywhere in knobas. While it is shown it is [watched](#watch). Its nav entry may carry a count of the items in a state that asks for attention, which the reader switches off per source. Decided in the grilling of 2026-11-30 (ADR-0066) and not built yet (#2635).
 _Avoid_: plugin page, custom page, dashboard, component (a block), layout tree, frame (a sandboxed one, which ADR-0029 rejects)
 
 **Site**:
