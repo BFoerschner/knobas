@@ -30,7 +30,7 @@ A pull request's *Review* and *Merge* hide with its header; `Z` brings them back
 ## Keys, the button, and how long it holds
 
 - **`Z` on any Code page**, outside a field, with no dialog, menu or launcher open. The shell owns it.
-- **One button** in the top bar, after the section nav, drawn only in Code, pressed while on. The file header's button is gone: a button in a header Zen hides would move under the pointer.
+- **One button** in the top bar, after the section nav, drawn only in Code, pressed while on. The file header's button is gone: a button in a header Zen hides would move under the pointer. *Taken out on 2026-11-30 ([Zen has no button](2026-11-30-zen-has-no-button.md)).*
 - **`Esc` leaves Zen first** (an inline panel's rung), before it leaves the page.
 - **It holds while the reader moves between Code's pages** and ends on leaving Code. It is never kept across restarts.
 - **Source and generated files too**: `Z` on a file no renderer draws no longer does nothing.

@@ -2837,21 +2837,19 @@ test("the named pipelines are held once the database answers, and every diff rea
   expect(defaultPipelines.of("x.json.b64")?.steps).toHaveLength(2);
 });
 
-// ---- Zen mode, everywhere in Code (Z1): the shell owns its key, its one button and its Esc rung ----
+// ---- Zen mode, everywhere in Code (Z1): the shell owns its key and its Esc rung ----
 
 import { zen } from "./zen.svelte";
 
-test("Zen mode: Z and the top bar's button on any Code page, held from page to page, Esc leaves it, and leaving Code ends it", async () => {
+test("Zen mode: Z on any Code page, no button in the top bar, held from page to page, Esc leaves it, and leaving Code ends it", async () => {
   start();
   await at("#/code");
   const main = seen("main.tf-main")[0]!;
-  const button = () => seen<HTMLButtonElement>(".tf-top > .tf-zenbtn")[0];
-  expect(button()).toBeDefined();
+  expect(seen(".tf-top > .tf-zenbtn")).toHaveLength(0);
   expect(main.classList.contains("tf-zen")).toBe(false);
   press("z");
   expect(zen.shown).toBe(true);
   expect(main.classList.contains("tf-zen")).toBe(true);
-  expect(button()!.getAttribute("aria-pressed")).toBe("true");
   // It holds while the reader moves inside Code.
   await at("#/code/prs");
   expect(main.classList.contains("tf-zen")).toBe(true);
@@ -2860,13 +2858,11 @@ test("Zen mode: Z and the top bar's button on any Code page, held from page to p
   await settle();
   expect(zen.on).toBe(false);
   expect(location.hash).toBe("#/code/prs");
-  button()!.click();
-  flushSync();
+  press("z");
   expect(zen.shown).toBe(true);
-  // Another section ends it, and draws no button there; Z does nothing outside Code.
+  // Another section ends it; Z does nothing outside Code.
   await at("#/tickets");
   expect(zen.on).toBe(false);
-  expect(button()).toBeUndefined();
   const z = press("z");
   expect(z.defaultPrevented).toBe(false);
   expect(main.classList.contains("tf-zen")).toBe(false);
