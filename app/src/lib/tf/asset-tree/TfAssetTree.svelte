@@ -31,7 +31,8 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { goAcross, replaceAddress } from "../opener";
   import { parentPage } from "../page-name.svelte";
-  import { HEAD_NAME, SECTION_NAME } from "../route";
+  import { HEAD_NAME } from "../route";
+  import { sectionName } from "../sections.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import TfKey from "../TfKey.svelte";
 
@@ -50,7 +51,7 @@
   let named = $state<string | null>(null);
   /** The asset holding it, where `Esc` steps up to; `null` at the estate's top, whose parent the address says. */
   let holder = $state<{ id: string; name: string } | null>(null);
-  parentPage(() => (head === "asset" ? (holder === null ? { hash: "#/assets", name: SECTION_NAME.assets } : { hash: `#/asset/${encodeURIComponent(holder.id)}`, name: holder.name }) : null));
+  parentPage(() => (head === "asset" ? (holder === null ? { hash: "#/assets", name: sectionName("assets") } : { hash: `#/asset/${encodeURIComponent(holder.id)}`, name: holder.name }) : null));
 
   const address = $derived(`#/${[head, ...rest].map(encodeURIComponent).join("/")}`);
 
@@ -86,9 +87,9 @@
 <div class="tf-full">
   <!-- Always drawn, so the first click in a column does not move the tree under the pointer. -->
   {#if head === "assets"}
-    <TfCrumbs parts={[{ name: SECTION_NAME.assets }]} {back} />
+    <TfCrumbs parts={[{ name: sectionName("assets") }]} {back} />
   {:else}
-    <TfCrumbs parts={[{ name: SECTION_NAME.assets, href: "#/assets" }, { name: named ?? HEAD_NAME[head] ?? "Asset" }]} {back} />
+    <TfCrumbs parts={[{ name: sectionName("assets"), href: "#/assets" }, { name: named ?? HEAD_NAME[head] ?? "Asset" }]} {back} />
   {/if}
   {#if reached.marks !== undefined && reached.list.length > 0}
     <p class="tf-at-reach">

@@ -54,6 +54,8 @@ export const RESETS: Record<string, () => Promise<void>> = {
   // Each attached list's read of the view, for a landing (the compare-jump pass, 2026-11-17): a list leaves it as it is
   // torn down; one a test left attached is let go, so the next test's landing reads none of it.
   "shell/windowed.svelte.ts#viewReads": async () => (await import("./windowed.svelte")).forgetViewReads(),
+  // The sections added at run time (#2722): a test's added section would give the next one's nav an entry it never added.
+  "tf/sections.svelte.ts#added": async () => (await import("../tf/sections.svelte")).forgetAddedSections(),
   // How many dialogs are open (PR #2479): a test that left one drawn would keep the toasts lowered for the next.
   "tf/modals.svelte.ts#modals": async () => {
     (await import("../tf/modals.svelte")).modals.open = 0;

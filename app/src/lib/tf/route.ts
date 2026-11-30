@@ -2,48 +2,29 @@
  * The ticket-first shell's addresses (#809): prototype-6's hash routes, read
  * into the place the reader is standing.
  *
- * Pure. The shell reads `location.hash` and hands it here; nothing in this
- * module touches the window, so every rung of the `Esc` ladder and every nav
- * highlight can be tested as a string.
+ * Pure but for the list of sections, which can grow at run time. The shell
+ * reads `location.hash` and hands it here; nothing in this module touches the
+ * window, so every rung of the `Esc` ladder and every nav highlight can be
+ * tested as a string.
  *
  * Prototype-6 has more first segments than nav entries: a pull request lives
- * under Code, a run under Builds, a page under Docs. {@link SECTION_OF} is that
+ * under Code, a run under Builds, a page under Docs. Each section's `heads` in
+ * the shell's one list of sections (`sections.svelte.ts`, #2722) are that
  * mapping, copied from the prototype's `renderNav`, so the nav lights the place
- * a deep address belongs to. The asset tree is *Assets*, a section with its own entry after Monitors
- * (Björn, 2026-11-19: `docs/decisions/2026-11-19-assets-has-a-nav-entry-again.md`).
+ * a deep address belongs to.
  */
 import { fileHash, readRepoRoute, repoHash } from "./repo/repo";
+import { navSections, sectionOfHead, sections, type BuiltInSection, type Section } from "./sections.svelte";
 
-/** A place in the main navigation, or Settings, which has its cog instead. */
-export type Section =
-  | "tickets"
-  | "job"
-  | "inbox"
-  | "code"
-  | "builds"
-  | "docs"
-  | "secrets"
-  | "monitors"
-  | "assets"
-  | "sets"
-  | "time"
-  | "settings";
+export type { Section } from "./sections.svelte";
 
-/** What each section is called, in prototype-6's words. */
-export const SECTION_NAME: Record<Section, string> = {
-  tickets: "Tickets",
-  job: "Job",
-  inbox: "Inbox",
-  code: "Code",
-  builds: "Builds",
-  docs: "Docs",
-  secrets: "Secrets",
-  monitors: "Monitors",
-  assets: "Assets",
-  sets: "Link sets",
-  time: "Time",
-  settings: "Settings",
-};
+/**
+ * What each built-in section is called, in prototype-6's words, read from the list. A section added at run time has
+ * its name from `sectionName`, which every place that draws one reads.
+ */
+export const SECTION_NAME: Readonly<Record<BuiltInSection, string>> = Object.fromEntries(
+  sections().map((one) => [one.id, one.name]),
+) as Record<BuiltInSection, string>;
 
 /**
  * What a deeper address under a section is called (spec #2227): the one map
@@ -65,55 +46,10 @@ export const HEAD_NAME: Readonly<Record<string, string>> = {
 };
 
 /**
- * The main navigation, left to right (R-1.1). Settings is the cog, not a tab.
- * Job has no entry (spec #2396): the job is a ticket's page, under Tickets.
- * Assets, the asset tree, follows Monitors, whose monitors watch what it holds (2026-11-19).
+ * The built-in nav, left to right (R-1.1), read from the list as the shell starts. Settings is the cog, not a tab, and
+ * Job has no entry (spec #2396). The top bar draws `navSections()`, which holds the sections added at run time too.
  */
-export const NAV: readonly Exclude<Section, "job">[] = [
-  "tickets",
-  "inbox",
-  "code",
-  "builds",
-  "docs",
-  "secrets",
-  "monitors",
-  "assets",
-  "sets",
-  "time",
-];
-
-/** Which section a first path segment belongs to. */
-const SECTION_OF: Record<string, Section> = {
-  tickets: "tickets",
-  job: "job",
-  inbox: "inbox",
-  code: "code",
-  repo: "code",
-  pr: "code",
-  // A branch's and a commit's addresses (#816's rows open them), which send
-  // the reader to the repository page that draws them (#1440).
-  branch: "code",
-  commit: "code",
-  // The diff between any two commits of a repository (#2271).
-  diff: "code",
-  builds: "builds",
-  build: "builds",
-  docs: "docs",
-  page: "docs",
-  // A secrets source's entries (ADR-0056, #2515): `#/secrets[/in/<folder>|/source/<id>|/entry/<entry>]`.
-  // Legacy `#/passwords/...` addresses parse as `unknown` and redirect via `address.ts`' `legacyAddress`.
-  secrets: "secrets",
-  monitors: "monitors",
-  // The asset tree (#871). A route's address (#432) opens it at the asset
-
-  // exposing the route.
-  assets: "assets",
-  asset: "assets",
-  route: "assets",
-  sets: "sets",
-  time: "time",
-  settings: "settings",
-};
+export const NAV: readonly Exclude<Section, "job">[] = navSections();
 
 /**
  * Where the reader is.
@@ -180,7 +116,7 @@ export function parseTfHash(hash: string): TfRoute {
   if (head === "assets" && segments[1] === "monitors") return { view: "unknown", hash };
   // The tree with nothing selected, under any old tab name (`#/assets/tree`): `shell/router.ts` reads them as one.
   if (head === "assets") return { view: "full", section: "assets", head, rest: [] };
-  const section = SECTION_OF[head];
+  const section = sectionOfHead(head);
   if (section === undefined) return { view: "unknown", hash };
   if (section === "tickets") return { view: "tickets", rest: segments.slice(1) };
   if (section === "job") {
