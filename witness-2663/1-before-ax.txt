@@ -1,0 +1,18 @@
+# knobas pid 27531, Mon Nov 30 07:37:26 CET 2026, the Docs page Harbour handbook of source wasm-fixture (no account set)
+# AX attributes of the button titled Comment:
+AXTitle = Comment
+AXStartTextMarker = <AXTextMarker 0x100f38110 [0x207f3af70]>{length = 28, bytes = 0x26000000ae0100000000000000000000 ... 0000000000010000}
+AXDOMIdentifier = 
+AXHelp = Comments go in under an account: add one to this source's credential in Settings.
+AXVisited = 0
+AXChildren = (
+)
+AXDOMClassList = (
+    "tf-btn",
+    "tf-sm",
+    "tf-primary"
+--
+AXEnabled = 0
+AXTopLevelUIElement = <AXUIElement 0x772f040a80> {pid=27531}
+AXSize = <AXValue 0x772f040a80> {value = w:80.000000 h:27.000000 type = kAXValueCGSizeType}
+AXWindow = <AXUIElement 0x772f040a80> {pid=27531}
