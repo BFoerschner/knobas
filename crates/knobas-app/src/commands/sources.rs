@@ -242,8 +242,6 @@ pub async fn installed_pages<R: tauri::Runtime>(
         .map_err(IpcError::internal)
 }
 
-/// Check every installed adapter for a newer release (#1209), on demand.
-/// Changes no install; answers the list with each check.
 /// The view of `address` on source `source_id`'s adapter page (spec #2719,
 /// #2726, [`crud::page_view`]): one source's answer, read live. `None` is no
 /// page.
@@ -273,6 +271,8 @@ pub async fn page_view<R: tauri::Runtime>(
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// Check every installed adapter for a newer release (#1209), on demand.
+/// Changes no install; answers the list with each check.
 #[tauri::command]
 pub async fn check_adapter_updates<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
