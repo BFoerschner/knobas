@@ -225,8 +225,11 @@ async fn a_later_run_from_the_cursor_shows_a_running_transfer_ended() {
         assert!(now.updated_at > was.updated_at, "{} moved", was.entity);
     }
 
-    // And the same instant again hands nothing and keeps the cursor.
-    let (idle, kept) = synced(later.as_ref(), Some(next.clone())).await;
+    // A second on nothing moves (a transfer starts, steps or rests only on
+    // a multiple of five seconds): the run hands nothing and keeps the
+    // cursor, though the clock it read moved.
+    let idle_yard = yard(Some(noon() + Duration::seconds(91)));
+    let (idle, kept) = synced(idle_yard.as_ref(), Some(next.clone())).await;
     assert!(idle.is_empty(), "{idle:?}");
     assert_eq!(kept, next);
 }
