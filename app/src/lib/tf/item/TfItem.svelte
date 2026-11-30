@@ -4,9 +4,9 @@
   a custom role's item (ADR-0029): a custom role has no surface of its own, and
   its view opens when one of its items is opened.
 
-  The page draws the vocabulary and never learns which adapter drew it: facts,
-  text and entity lists, and a log as text. A block of another type belongs to
-  a built-in role's page and is named, not drawn. A deferred section is read
+  The page draws its sections' blocks with the one renderer of a source view
+  (`../blocks/TfBlocks.svelte`, #2723), and the mirror's text as a text block
+  through it. A deferred section is read
   when the reader opens it (ADR-0020 rule 3). A source with no view for the
   kind draws the mirror's text with no line; a failed read draws it under a
   line naming the failure (rule 2). The payload is never read (ADR-0007).
@@ -25,7 +25,6 @@
     type ShownView,
     type SourceView,
     type ViewAction,
-    type ViewBlock,
     type ViewSection,
   } from "../../ipc/entity";
   import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
@@ -50,7 +49,6 @@
 </script>
 
 <script lang="ts">
-  import TfStateChip from "../TfStateChip.svelte";
   import { ipcErrorMessage, isIpcError } from "../../ipc";
   import TfNothingHere from "../TfNothingHere.svelte";
   import { actionName } from "../../detail/view/actions";
@@ -61,7 +59,8 @@
   import TfDetailRefresh from "../TfDetailRefresh.svelte";
   import { createDetailRefresh } from "../refresh.svelte";
   import { untrack } from "svelte";
-  import TfMarkdown from "../markdown/TfMarkdown.svelte";
+  import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfActionButtons from "../blocks/TfActionButtons.svelte";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
 
@@ -183,68 +182,17 @@
   /** The action whose dialog is open. */
   let shown = $state<ViewAction | null>(null);
 
+  /** A press of an action the source draws enabled: the buttons ask nothing for a disabled one. */
   function press(action: ViewAction) {
-    if (action.disabled === null) shown = action;
+    shown = action;
   }
+
+  /** What the view's blocks may ask of the page: an entity row opens the item's address (#2723). */
+  const blockHost: BlockHost = {
+    hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
+    act: press,
+  };
 </script>
-
-<!-- The header's at the default size; an actions block in the page body small (Controls). -->
-{#snippet buttonsOf(list: ViewAction[], small: boolean)}
-  {#each list as action, n (n)}
-    <button
-      type="button"
-      class="tf-btn"
-      class:tf-sm={small}
-      class:tf-primary={action.primary}
-      aria-disabled={action.disabled !== null ? "true" : undefined}
-      title={action.disabled ?? undefined}
-      onclick={() => press(action)}>{actionName(action.label)}</button
-    >
-  {/each}
-{/snippet}
-
-{#snippet textOf(text: string, markdown = false)}
-  <!-- A text block the source marks Markdown is drawn by the Markdown component (#2261); any other text as written. -->
-  <div class="tf-panel tf-item-textp">
-    {#if markdown}<TfMarkdown {text} />{:else}<p class="tf-item-text">{text}</p>{/if}
-  </div>
-{/snippet}
-
-{#snippet blocksOf(blocks: ViewBlock[])}
-  {#each blocks as block, n (n)}
-    {#if block.type === "facts"}
-      <dl class="tf-item-facts">
-        {#each block.facts as fact, f (f)}
-          <dt>{fact.label}</dt>
-          <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
-        {/each}
-      </dl>
-    {:else if block.type === "text"}
-      {@render textOf(block.text, block.markdown)}
-    {:else if block.type === "entities"}
-      {#if block.title !== null}<h3 class="tf-cgroup-h">{block.title}</h3>{/if}
-      <ul class="tf-item-rows">
-        {#each block.rows as row, r (r)}
-          <li>
-            {#if row.entity_id !== null}
-              <a href="#/entity/{encodeURIComponent(row.entity_id)}">{row.title}</a>
-            {:else}
-              {row.title}
-            {/if}
-            {#if row.chip !== null}<TfStateChip text={row.chip} tone={row.tone ?? 'muted'} />{/if}
-            {#if row.meta !== null}<span class="tf-item-meta">{row.meta}</span>{/if}
-          </li>
-        {/each}
-      </ul>
-    {:else if block.type === "log"}
-      <pre class="tf-item-log">{block.text}</pre>
-    {:else if block.type === "actions"}
-      <div class="tf-item-acts">{@render buttonsOf(block.actions, true)}</div>
-    {:else}
-      <p class="tf-item-meta">A {block.type} block is drawn on its role's page, not here.</p>
-    {/if}
-  {/each}
-{/snippet}
 
 <div class="tf-full">
   <!-- The breadcrumb names the kind (#1408): the title is the header's. -->
@@ -264,7 +212,7 @@
       </div>
       {#if detail.web_url !== null || actions.length > 0 || refresh.offer(detail) !== null}
         <div class="tf-acts">
-          {@render buttonsOf(headerActions, false)}
+          <TfActionButtons actions={headerActions} small={false} onpress={press} />
           {#if detail.web_url !== null}
             <a class="tf-btn tf-ghost" href={detail.web_url} title="Open in {detail.source.display_name} (O)" onclick={openLink} {@attach openKey(() => ({ url: detail?.web_url ?? null, source: detail?.source.id ?? null }))}><span class="tf-cut">Open in {detail.source.display_name}</span></a>
           {/if}
@@ -280,7 +228,7 @@
       {:else if view === null}
         {#if viewFailed !== null}<p class="tf-cfail">Showing the mirror: {viewFailed}</p>{/if}
         {#if detail.body_text !== ""}
-          {@render textOf(detail.body_text)}
+          <TfBlocks blocks={[{ type: "text", text: detail.body_text, markdown: false }]} host={blockHost} />
         {:else}
           <div class="tf-empty">The mirror holds no text for this {kindLabel.toLowerCase()}.</div>
         {/if}
@@ -290,11 +238,11 @@
             <!-- One section is the item itself: its title is the page's. -->
             {#if view.sections.length > 1}<h2 class="tf-cgroup-h">{section.title}</h2>{/if}
             {#if !section.deferred}
-              {@render blocksOf(section.blocks)}
+              <TfBlocks blocks={section.blocks} host={blockHost} />
             {:else if opened[section.id] !== undefined}
               {@const read = opened[section.id]!}
               {#if "section" in read}
-                {@render blocksOf(read.section.blocks)}
+                <TfBlocks blocks={read.section.blocks} host={blockHost} />
               {:else}
                 <p class="tf-cfail">Could not read {section.title}: {read.failed}</p>
               {/if}
