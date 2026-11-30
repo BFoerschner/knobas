@@ -88,6 +88,8 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `docs.edit-section` parameter `payload` | to | a record's payload as this adapter emitted it |
 | `tickets.ticket-fields` result | from | `knobas_source::ticket::TicketFields` |
 | `tickets.field-options` result | from | `knobas_source::ticket::FieldOptions` |
+| `page-views.page-view` parameter `address` | to | `knobas_source::page::PageAddress`: `{"page", "path", "state"}`, `state` a map from a key to a list of values |
+| `page-views.page-view` result | from | an optional `knobas_source::view::SourceView` |
 | `refusals.refused-writes` parameter `asks` | to | a list of `knobas_source::grants::WriteAsk` |
 | `refusals.refused-writes` result | from | `knobas_source::view::WithStanding` of a list of `knobas_source::grants::RefusedWrite` |
 | `bytes.file-bytes` result | from | `knobas_source::view::WithStanding` of `"read"`, `{"too_large": {"size": N}}` or `null`; the bytes themselves cross through `byte-sink` |
@@ -251,6 +253,22 @@ The work a note names. It runs under the adapter's deadline and memory cap like 
 The SDK exports it for every component and calls `Adapter::follow_up(&self, note)`, which does nothing by default; `knobas_adapter_sdk::follow_up::leave` wraps the import. A component built against 1.7.0 or earlier neither imports `follow-up-notes` nor exports `follow-up`, and runs nothing after a call.
 
 Source: `crates/knobas-wasm-host/src/family/follow_up.rs`, `crates/knobas-wasm-host/wit/follow-up.wit`.
+
+## Interface `page-views`, exported, optional, since 1.9.0
+
+### `page-view: func(instance: instance, address: json) -> result<option<json>, source-error>`
+
+`Source::page_view`: the view of one address on the page a custom role's claim declares ([descriptor.md](descriptor.md#a-custom-roles-page)), read from the source. An address is the page (the custom role), a path the adapter owns and the view state knobas keeps in the address; the source is the instance. The answer is a source view, a page head block first:
+
+```json
+{"page": "wasm-fixture:survey-desk", "path": "", "state": {}}
+```
+
+The empty path is the page's first address, which its nav entry opens. A path the component does not know is its own view of it, a head saying so, never none. None is no page: another role's, or a component that brings none. A failed read is an error, and the page draws a line naming it under the page's crumbs. It has the adapter's HTTP allowance, under its deadline and memory cap. The page's name and the source's lead the crumbs, so a page head names neither.
+
+The SDK exports it for every component and calls `Adapter::page_view(&self, address)`, which answers none by default. A component built against 1.8.0 or earlier has no such export, and its sources have no page.
+
+Source: `crates/knobas-wasm-host/src/family/pages.rs`, `crates/knobas-wasm-host/wit/pages.wit`, `crates/knobas-source/src/page.rs`, `page_view` in `crates/knobas-app/src/sources/crud.rs`; `crates/knobas-wasm-host/tests/it/pages.rs`.
 
 ## Interface `sink`, imported
 
@@ -954,7 +972,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
 | 1.8.0 | one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), spec #2638. **Imports**: `byte-sink`, `held-trees`, `permissions` (`held`), `credential` (`facts`, `reveal`), `memory` (`get`, `set`, `remove`), `follow-up-notes` (`leave`), `sink.otp-key`, `sink.walked-whole` and `sink.left-out`. **Exports**, each looked up as optional: `refusals.refused-writes`; `bytes.file-bytes`, `bytes.artifact-bytes` and `bytes.attachment-bytes`; the `downloads` target's attachment; `views.view-with-standing` and `views.view-at-tip`; `trees.read-tree`, `trees.read-blob` and `trees.read-archive`; `tree-views.tree-ask` and `tree-views.tree-view`; `mirrors.mirror-view` and `mirrors.mirror-listing`; `walks.refresh-under`; `passwords.read-secret` and `passwords.passwords-write`; `follow-up.follow-up`. **Descriptor keys** the host drops from an older component: `credential_spelling`, `undeclared_reasons`, `mirror_listings`, `tree_shape`, `tree_sections`, `editor_name` on the `page` kind, `search_aliases`, `held_shape`, and among a kind's `payload_paths` its `comments`, its `mentions`, its parents' `key`, its `links`, its `address`, its `status_text`, its `config_projects`, and its `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` (`declared_paths::trim`). **Manifest keys** refused below 1.8.0: `permissions`, `limits.kept_kib`. This row is the one list of what 1.8.0 adds; the other pages link here | #2648, #2652, #2653, #2654, #2659, #2662, #2663, #2664, #2665, #2666, #2668, #2669, #2672, #2673, #2674, #2675, #2676, #2677, #2678, #2679, #2680, #2681, #2682, #2683, #2684, #2685, #2686, #2709, ADR-0065 |
-| 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds, both empty so far. **Descriptor keys** the host drops from an older component: a custom role's claim's `page` ([descriptor.md](descriptor.md#a-custom-roles-page), `family::pages::trim`) | #2721, #2725 |
+| 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds. **Exports**, each looked up as optional: `page-views.page-view`. **Descriptor keys** the host drops from an older component: a custom role's claim's `page` ([descriptor.md](descriptor.md#a-custom-roles-page), `family::pages::trim`) | #2721, #2725, #2726 |
 
 A minor version only adds. The WIT is versioned rather than one of §10.8's frozen surfaces, but a change to it is announced the same way: in its PR's body, and in a paragraph of `docs/contract.md`'s ledger after §10.8. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
@@ -983,6 +1001,6 @@ The host does not care how a component was made. To build one without the SDK:
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write` and `follow-up` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write`, `follow-up` and `page-view` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.
