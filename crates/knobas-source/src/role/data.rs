@@ -336,8 +336,17 @@ fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
             });
         }
     }
-    // Saved-view paths (#2709): held for their shape only (e.g. a filter may
-    // omit columns); battery clause 6 holds each to the adapter's own corpus.
+    needs
+}
+
+/// A saved-view kind's declared paths (#2709): its kind, id, query, columns
+/// and keys, held for their shape only, as `address` is: a filter may omit
+/// its columns, and a record without the key says nothing. Battery clause 6
+/// holds each to the adapter's own corpus. Only these are held on a role's
+/// optional kind: what else such a kind declares stays unchecked here, as it
+/// was before #2709.
+fn saved_view_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
+    let mut needs = Vec::new();
     for (field, shape, candidates) in [
         ("view_kind", Shape::Text, paths.view_kind.clone()),
         ("view_id", Shape::TextOrNumber, paths.view_id.clone()),
@@ -351,8 +360,16 @@ fn declared_needs(role_at: usize, paths: &KindPaths) -> Vec<Need> {
     ] {
         if !candidates.is_empty() {
             needs.push(Need {
+                role_at,
+                kind: paths.kind.clone(),
+                field,
+                shape,
+                within: Within::Record,
+                candidates,
                 absent_is_none: true,
-                ..need(field, shape, Within::Record, candidates)
+                resolved: false,
+                wrong: None,
+                missing: None,
             });
         }
     }
@@ -413,7 +430,7 @@ impl DataCheck {
                 let Some(paths) = kind_paths(descriptor, opt.kind) else {
                     continue;
                 };
-                needs.extend(declared_needs(role_at, paths));
+                needs.extend(saved_view_needs(role_at, paths));
             }
             roles.push((claim.role.clone(), kinds));
         }
@@ -909,7 +926,9 @@ mod tests {
 
     /// A saved-view kind's declared paths (#2709) are held for their shape on
     /// observed views: `view_id` accepts a number or a string, an omitted
-    /// field is no miss, and a wrong shape fails the role.
+    /// field is no miss, and a wrong shape fails the role. Nothing else the
+    /// optional kind declares is held: its thread, at a key no view has, is
+    /// no miss.
     #[test]
     fn saved_view_paths_accept_string_or_number_id_and_catch_a_wrong_shape() {
         let mut d = tickets(&["fields", "priority", "name"]);
@@ -933,6 +952,10 @@ mod tests {
             view_keys: vec![knobas_spi_types::payload::ListPath {
                 at: PayloadPath::of(["items"]),
                 entry: PayloadPath::default(),
+            }],
+            comments: vec![knobas_spi_types::payload::CommentPath {
+                at: PayloadPath::of(["thread"]),
+                ..Default::default()
             }],
             ..KindPaths::default()
         });

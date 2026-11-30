@@ -305,9 +305,11 @@ pub const MINIMUMS: &[Minimum] = &[
         // is named by its frame, as CI's are, so the projection
         // (`knobas_sync::saved_views`) keys on the frame and not on an
         // adapter's kind id. It reads the view's query, board type, sub-query
-        // and sprint at these declared paths and at no key of its own
-        // choosing (#2050): the query is what the Tickets screen says decides
-        // the view, so a saved-view kind must say where it is.
+        // and sprint at these declared paths (#2050), and its kind, id,
+        // effective query, columns and keys at the optional `view_*` paths
+        // (#2709), at no key of its own choosing: the query is what the
+        // Tickets screen says decides the view, so a saved-view kind must say
+        // where it is.
         optional_kinds: &[KindMinimum {
             optional_paths: &[Field::BoardType, Field::SubQuery, Field::Sprint],
             ..frame(Frame::SavedView, &[Field::SourceQuery])

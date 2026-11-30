@@ -3147,7 +3147,8 @@ mod tests {
         /// the projection reads a view's query there and nowhere else.
         SavedViewWithoutQuery,
         /// Declares its tickets saved views with a query, a board type, a
-        /// sub-query and a sprint, the sprint at an object: conforming.
+        /// sub-query and a sprint, the sprint at an object, and a kind, an
+        /// id, an effective query, columns and keys (#2709): conforming.
         SavedViewWithItsPaths,
         SavedViewNamingNoProjectsKey,
         /// Declares a saved-view path on a kind that is not a saved view (#2709).
@@ -4977,7 +4978,7 @@ mod tests {
     }
 
     #[test]
-    fn check_saved_view_paths_rejects_empty_and_blank_paths() {
+    fn rejects_a_saved_view_path_that_names_no_key_or_a_blank_one() {
         use knobas_spi_types::payload::{Frame, KindPaths, ListPath, PayloadPath};
         let mut d = TestSource {
             fault: Fault::None,
