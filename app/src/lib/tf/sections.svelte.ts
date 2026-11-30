@@ -82,10 +82,11 @@ export type Section = BuiltInSection | (string & {});
 const AFTER_ADDED = BUILT_IN.findIndex((one) => one.id === "sets");
 
 /**
- * The first segments `route.ts` reads before it asks this list, which belong to no section or to one by a rule of
- * their own: an item's page, a note's, a source's website. An added section can't take one.
+ * The first segments that are the shell's already, which an added section can't take: those `route.ts` reads before it
+ * asks this list (an item's page, a note's, a source's website), and the rooms UI's that `address.ts`' `legacyAddress`
+ * still sends on once `route.ts` finds no place at them (`#/sources`, `#/monitor/<id>`, ...), so old bookmarks land.
  */
-const SHELL_HEADS: readonly string[] = ["item", "note", "site"];
+const SHELL_HEADS: readonly string[] = ["item", "note", "site", "ctx", "sources", "standup", "passwords", "entity", "start-work", "monitor"];
 
 /** The sections added at run time, in the order they came. */
 let added = $state.raw<readonly SectionEntry[]>([]);

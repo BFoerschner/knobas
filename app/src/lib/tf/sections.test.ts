@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "vitest";
 
 import { navigationActions } from "../launcher/actions";
 import { sectionFilter, seedName } from "../launcher/section";
+import { legacyAddress } from "./address";
 import { AHEAD, forgetAhead, openAhead } from "./ahead";
 import { takeAhead } from "./kept-pages.svelte";
 import { shellCrumbs } from "./TfCrumbs.svelte";
@@ -93,6 +94,15 @@ test("a section cannot take an address the shell already has", () => {
   addSection(ORCHESTRA);
   expect(() => addSection(ORCHESTRA), "twice").toThrow();
   expect(navSections().filter((one) => one === "orchestra")).toHaveLength(1);
+});
+
+test("a section cannot take an address the rooms UI handed out, which still redirects", () => {
+  // `legacyAddress` reads these only once `parseTfHash` finds no place: a section on one would swallow old bookmarks.
+  for (const head of ["ctx", "sources", "standup", "passwords", "entity", "start-work", "monitor"]) {
+    expect(legacyAddress(`#/${head}/x`), head).not.toBeNull();
+    expect(() => addSection({ ...ORCHESTRA, id: head }), head).toThrow();
+    expect(() => addSection({ ...ORCHESTRA, heads: [head] }), `${head} as a head`).toThrow();
+  }
 });
 
 test("the launcher's section filters keep their grammar and their chip's names", () => {
