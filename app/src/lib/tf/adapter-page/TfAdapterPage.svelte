@@ -221,7 +221,11 @@
       // Once drawn, the rows answered by key go to the catch-up too (#2773), in a task of their own as the answer's do.
       void leftOutOf(table)
         .ask(at, [...new Set([...joined].flatMap((keys) => keys()))])
-        .then((brought) => brought && tick().then(() => setTimeout(() => catchUpAfter(id, address, false), 0)));
+        .then(async (brought) => {
+          if (!brought) return;
+          await tick();
+          setTimeout(() => catchUpAfter(id, address, false), 0);
+        });
     }
   }
   /** The source's default pace, which the descriptor names (#2742). */
