@@ -118,7 +118,18 @@ async fn a_survey_s_view_offers_its_declared_source_action_and_the_fixture_perfo
     use knobas_source::{SOURCE_ACTION, WriteOp};
     let source = build(&load_fixture(), serde_json::json!({}));
     let declared = source.descriptor();
-    assert_eq!(declared.source_actions, ["book_repair"]);
+    // Beside it, the yard's row actions (#2748) and its gate (#2749).
+    assert_eq!(
+        declared.source_actions,
+        [
+            "book_repair",
+            "pause_transfer",
+            "resume_transfer",
+            "retry_transfer",
+            "close_gate",
+            "open_gate"
+        ]
+    );
     // Beside its pages' writes (#2443), which are no source action.
     assert_eq!(
         declared.write_ops,

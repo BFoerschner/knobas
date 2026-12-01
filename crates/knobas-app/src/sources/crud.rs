@@ -556,6 +556,8 @@ pub async fn delete(
     super::pace::forget(pool, id).await?;
     // Its keep times (#2752, ADR-0068).
     knobas_sync::expiry::forget(pool, id).await?;
+    // Its *Ask before every write* (#2750).
+    super::asks::forget(pool, id).await?;
     Ok(())
 }
 
@@ -1079,6 +1081,7 @@ pub async fn shown(
         held_at,
         unsynced,
         tree_unkept,
+        drawn: false,
     }))
 }
 
@@ -1779,15 +1782,88 @@ pub async fn page_rail(
     Ok(lent.source.page_rail(page).await?)
 }
 
-/// The last answer [`page_view`] read for `address` on source `source_id`,
-/// held between sessions (#2730, ADR-0042), with when it was read; `None`
-/// where none is held. It is a read of its own beside [`page_view`], as
-/// [`shown`] stands beside [`view`]: the page draws it at once and reads the
-/// source behind it. Held by the address's path and view state as the
-/// adapter is handed them, so the same screen asked any way is one answer;
-/// and by what the source was built from short of its credential, so an
-/// edited source answers none of its old reads, and a new credential
-/// deletes them ([`super::held::forget`]). Nothing is asked of the source.
+/// The rows of `address`'s table on source `source_id` before the row
+/// keyed `before`, read from the source (spec #2719, #2747,
+/// [`knobas_source::Source::page_older`]): the items past what the mirror
+/// keeps, as the sync would have emitted them, drawn as the table's own rows
+/// by the page's draw ([`super::page_draw::older_rows`]) and stored nowhere,
+/// so such an item is in the launcher only once a refresh or a run brings
+/// it. At most `count` (held to [`super::page_draw::OLDER_ROWS_MAX`]); fewer
+/// is the start of the history (`end`). `None` is no older rows.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure, which the table says under
+/// its rows.
+// The app's four handles, then the source and the three parts of its ask.
+#[allow(clippy::too_many_arguments)]
+pub async fn page_older(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    before: &str,
+    count: u32,
+) -> Result<Option<super::PageOlder>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let count = count.clamp(1, super::page_draw::OLDER_ROWS_MAX);
+    let Some(items) = lent.source.page_older(&address, before, count).await? else {
+        return Ok(None);
+    };
+    let end = items.len() < usize::try_from(count).unwrap_or(usize::MAX);
+    let rows = super::page_draw::older_rows(&lent.source, &address, items).await;
+    Ok(Some(super::PageOlder { rows, end }))
+}
+
+/// The rail of source `source_id`'s page `page` drawn from the mirror (spec
+/// #2719, #2739, [`knobas_source::Source::rail_draw`]): the rows and counts
+/// of its last sync, asking the source nothing. What the rail draws for
+/// every source before any answers, and for a source the reader shut.
+/// `None` where nothing is drawn: a source that never synced, or an adapter
+/// that draws nothing from the mirror. Its row then stands alone.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures.
+pub async fn page_rail_drawn(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    page: &str,
+) -> Result<Option<knobas_source::page::PageRail>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    Ok(super::page_draw::rail(pool, &lent.source, source_id, page).await)
+}
+
+/// What the page draws of `address` on source `source_id` before the
+/// source answers (#2730, #2738, ADR-0042), with the instant it stands at;
+/// `None` where there is nothing to draw, and the page waits for the
+/// source. Nothing is asked of the source.
+///
+/// - The last answer [`page_view`] read for the address, held between
+///   sessions, where it was read since the source's items last changed in
+///   the mirror: drawn under the held line, `held_at` when it was read. Held
+///   by the address's path and view state as the adapter is handed them, so
+///   the same screen asked any way is one answer; and by what the source
+///   was built from short of its credential, so an edited source answers
+///   none of its old reads, and a new credential deletes them
+///   ([`super::held::forget`]).
+/// - Otherwise the address drawn from the mirror's records of the kinds the
+///   page names (`RolePage::draws`, [`super::page_draw`]), where the
+///   adapter draws it: `drawn`, `held_at` the source's last sync.
+/// - Otherwise the held answer however old, as before the draw.
+///
 /// Rule 7 is applied to it as it is to a read.
 ///
 /// # Errors
@@ -1806,21 +1882,41 @@ pub async fn page_held(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
-    let Some((held_at, answer)) = live
+    let held = live
         .held_answer(&lent, &address.page, &super::held::page_ask(&address))
         .await
-    else {
-        return Ok(None);
+        .and_then(|(held_at, answer)| {
+            serde_json::from_value::<knobas_source::view::SourceView>(answer)
+                .ok()
+                .map(|view| (held_at, view))
+        });
+    let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
+    let changed = if draws {
+        super::page_draw::changed_at(pool, source_id).await
+    } else {
+        None
     };
-    let Ok(view) = serde_json::from_value::<knobas_source::view::SourceView>(answer) else {
-        return Ok(None);
+    let overtaken = draws
+        && held
+            .as_ref()
+            .is_none_or(|(held_at, _)| changed.is_some_and(|changed| changed > *held_at));
+    let drawn = if overtaken {
+        super::page_draw::draw(pool, &lent.source, source_id, &address, changed).await
+    } else {
+        None
+    };
+    let (view, at, drawn) = match (drawn, held) {
+        (Some((view, at)), _) => (view, at, true),
+        (None, Some((held_at, view))) => (view, held_at, false),
+        (None, None) => return Ok(None),
     };
     let (view, unsynced) = finish(pool, registry, view).await?;
     Ok(Some(super::live::ShownView {
         view,
-        held_at: Some(held_at),
+        held_at: Some(at),
         unsynced,
         tree_unkept: None,
+        drawn,
     }))
 }
 

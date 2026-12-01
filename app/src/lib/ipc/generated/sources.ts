@@ -1,5 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
-import type { KindInfo, Pace, Tone } from "./entity";
+import type { KindInfo, Pace, TableRow, Tone } from "./entity";
 import type { Offers } from "./passwords";
 
 /**
@@ -1299,6 +1299,21 @@ export type NewSource = { id: string, adapter_kind: string, display_name: string
 sync_by_hand?: boolean, enabled: boolean, };
 
 /**
+ * The rows of an adapter page's table past what the mirror keeps (spec
+ * #2719, #2747): the source's items before the table's last row, drawn as
+ * the table draws its own, and whether the source has no older one.
+ */
+export type PageOlder = { 
+/**
+ * Newest first, to join under the table's rows.
+ */
+rows: Array<TableRow>, 
+/**
+ * The source answered fewer than were asked: the start of the history.
+ */
+end: boolean, };
+
+/**
  * A source an adapter page is drawn for: an enabled filler of its role.
  */
 export type PageSource = { id: string, display_name: string, };
@@ -1659,7 +1674,19 @@ state_keys?: Array<string>,
  * and the reader may change per source. `None` is
  * [`Pace::FALLBACK`](crate::page::Pace::FALLBACK). Left out when unset.
  */
-pace?: Pace, };
+pace?: Pace, 
+/**
+ * The kinds whose mirror records the page's draws with no network are
+ * handed (#2738, ADR-0042): how an address names the records it draws
+ * from. Every address of the page is drawn from the live records of
+ * these kinds of its source, newest first, at most
+ * [`PAGE_DRAW_RECORDS`](crate::page::PAGE_DRAW_RECORDS) of them, as the
+ * sync wrote them ([`Source::page_draw`](crate::Source::page_draw)).
+ * Each a kind the descriptor declares, named once. Empty, the default,
+ * is a page knobas draws nothing of from the mirror: it waits for the
+ * source, as before. Left out when empty.
+ */
+draws?: Array<string>, };
 
 /**
  * One run a role view's *Sync now* started or joined (#2106): the source it
@@ -3037,7 +3064,15 @@ base_sha: string, } } | { "SourceAction": { entity: string,
 id: string, 
 /**
  * The answers of the dialog the adapter declared, by field name. The
- * shell copies `id` and these from the action and never reads them.
+ * shell copies `id` and these from the action and never reads them,
+ * but for [`ADDRESS_FIELD`], which is knobas's own.
+ *
+ * An action pressed on a page's address, where it targets no item
+ * (#2749, ADR-0066 *Writes from a page*), also carries that address
+ * here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
+ * [`WriteOp::source_action_at`] builds such a write. In a field and
+ * not a field of the variant's own, so that Rust code built against
+ * an earlier SDK that names this variant's fields still builds.
  */
 fields: { [key in string]: string }, } } | { "ReplyToThread": { 
 /**

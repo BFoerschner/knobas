@@ -1214,6 +1214,16 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // #2719, #2753), appended at the foot (§10.8).
         commands::sources::parent_keeps,
         commands::sources::set_parent_keep,
+        // The rail of a source's page drawn from the mirror (spec #2719,
+        // #2739), appended at the foot (§10.8).
+        commands::sources::page_rail_drawn,
+        // The rows of a page's table past the mirror (spec #2719, #2747),
+        // appended at the foot (§10.8).
+        commands::sources::page_older,
+        // *Ask before every write*, per source (spec #2719, #2750),
+        // appended at the foot (§10.8).
+        commands::sources::page_asks_first,
+        commands::sources::set_page_asks_first,
     ]
 }
 

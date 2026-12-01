@@ -1742,6 +1742,34 @@ impl Source for WasmSource {
     ) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
         crate::family::pages::page_rail(self, page).await
     }
+
+    /// `page-views.page-older` (1.9.0, #2747): `family::pages`.
+    async fn page_older(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        crate::family::pages::page_older(self, address, before, count).await
+    }
+
+    /// `page-draws.page-draw` (1.9.0, #2738): `family::pages`.
+    fn page_draw(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        crate::family::pages::page_draw(self, address, records)
+    }
+
+    /// `page-draws.rail-draw` (1.9.0, #2739): `family::pages`.
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<knobas_source::page::PageRail> {
+        crate::family::pages::rail_draw(self, page, records)
+    }
 }
 
 impl WasmSource {

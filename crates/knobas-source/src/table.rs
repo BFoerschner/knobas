@@ -113,6 +113,23 @@ pub struct TableColumn {
     pub width: Option<Size>,
 }
 
+/// That a [`Block::Table`](crate::view::Block::Table) reads its rows past
+/// what the mirror keeps from the source (spec #2719, #2747): as the reader
+/// scrolls to its end, or its end is in view, knobas asks
+/// [`Source::page_older`](crate::Source::page_older) for the items before
+/// its last row and draws them under it, until the source says there are
+/// no more. The adapter's words for the two things the shell says of it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct TableOlder {
+    /// The press that reads the next rows where the end is not reached by
+    /// scrolling (`"Older transfers"`).
+    pub more: String,
+    /// The line said once the source has no older row (`"The start of the
+    /// yard's history."`).
+    pub start: String,
+}
+
 /// One row of a [`Block::Table`](crate::view::Block::Table). Every row is
 /// one height, whatever its cells hold.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -131,4 +148,22 @@ pub struct TableRow {
     /// a plain row. Absent on the wire reads as `None`.
     #[serde(default)]
     pub path: Option<String>,
+    /// The item the row is (#2748), as an entity id: what the row's actions
+    /// target unless one names another (a [`ViewAction::entity`]), and what
+    /// the shell finds the row's echo by. `None` is a row that is no item;
+    /// its actions target the item they name, or else the page address the
+    /// row stands on (#2749). Left out when unset.
+    ///
+    /// [`ViewAction::entity`]: crate::view::ViewAction::entity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entity: Option<String>,
+    /// The row's actions (#2748): source actions drawn at the row's end, in
+    /// the room of one row, each queued through the write queue as a
+    /// toolbar's is. One the row cannot take now is drawn disabled with its
+    /// `disabled` reason; one that can never apply to it is left out. Left
+    /// out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::view::ViewAction>>", optional)]
+    pub actions: Vec<crate::view::ViewAction>,
 }

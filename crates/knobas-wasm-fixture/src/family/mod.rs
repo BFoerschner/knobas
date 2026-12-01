@@ -28,6 +28,15 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     sink_notes::describe(descriptor);
     byte_reads::describe(descriptor);
     code_reads::describe(descriptor);
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    pages::describe(descriptor);
     code_reads::mirror::describe(descriptor);
     passwords::describe(descriptor);
     credentials::describe(descriptor);

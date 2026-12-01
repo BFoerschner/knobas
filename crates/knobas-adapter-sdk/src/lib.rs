@@ -1286,6 +1286,93 @@ pub trait Adapter: Sized + 'static {
         let _ = page;
         Ok(None)
     }
+
+    /// The items of `address`'s list older than `before`, the key of its
+    /// table's last row, or empty for a table with no row: then the items
+    /// past what your table's answer lists (1.9.0, #2747): `knobas_source::Source::page_older`.
+    /// Read them from the source, newest first, at most `count`, narrowed by
+    /// the view state as your table is, each the item your sync would have
+    /// emitted: knobas draws them with your [`page_draw`](Adapter::page_draw)
+    /// under the table's rows and stores nothing. Give the table an `older`
+    /// so knobas asks. Fewer than `count` is the start of the history; a
+    /// failed read is an error.
+    ///
+    /// The default is `None`, no older rows, which is what a component built
+    /// against 1.8.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_older(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        let _ = (address, before, count);
+        Ok(None)
+    }
+
+    /// The view of `address` as far as the mirror's `records` can draw it,
+    /// reading nothing (1.9.0, #2738): `knobas_source::Source::page_draw`.
+    /// `records` are the live items of the kinds your page names in `draws`
+    /// (`RoleClaim::with_page_draws`), newest first, as your sync emitted
+    /// them. Draw them with the blocks your [`page_view`](Adapter::page_view)
+    /// draws, so the source's answer lands on the same view where nothing
+    /// moved since the sync; knobas says it is as of the last sync and
+    /// offers none of its actions until the source has answered.
+    ///
+    /// A pure call, as [`mirror_view`](Adapter::mirror_view) is: no network,
+    /// a short deadline. The default draws nothing, and the page waits for
+    /// the source; so does a component built against 1.8.0 or earlier.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_draw(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        let _ = (address, records);
+        None
+    }
+
+    /// The rail of this source's page `page` as far as the mirror's
+    /// `records` can draw it, reading nothing (1.9.0, #2739):
+    /// `knobas_source::Source::rail_draw`. `records` are those
+    /// [`page_draw`](Adapter::page_draw) is handed. Draw the rows and counts
+    /// your [`page_rail`](Adapter::page_rail) answers: knobas draws it after
+    /// a restart for every source before any answers, and for a source the
+    /// reader shut, whose counts are then its last sync's.
+    ///
+    /// A pure call, as [`page_draw`](Adapter::page_draw) is. The default
+    /// draws nothing, and the source's row stands alone until it answers;
+    /// so does a component built against 1.8.0 or earlier.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<knobas_source::page::PageRail> {
+        let _ = (page, records);
+        None
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

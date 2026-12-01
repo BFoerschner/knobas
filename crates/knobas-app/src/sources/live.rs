@@ -210,6 +210,13 @@ pub struct ShownView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tree_unkept: Option<u64>,
+    /// Drawn from the mirror's records, not read (#2738, ADR-0042): the
+    /// view an adapter's page draws with no network, as of the sync at
+    /// `held_at`, which the page says, and whose actions it offers none of
+    /// until the source has answered. Absent on the wire when not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub drawn: bool,
 }
 
 /// What [`LiveSources::shown`] answers: the view, when knobas read what it

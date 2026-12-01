@@ -4,8 +4,9 @@
  */
 import { expect, test, vi } from "vitest";
 
-import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
+import type { PageAddress, ShownView, SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
 import { heldBlock, landOver, PageReads } from "./reads.svelte";
+import { FROM_SYNC } from "./from-sync";
 
 const text = (words: string): ViewBlock => ({ type: "text", text: words, markdown: false });
 const view = (...sections: [string, ViewBlock[]][]): SourceView => ({
@@ -135,4 +136,55 @@ test("a read says how it ended: answered, failed, or gone when another read came
   reads.stop();
   answers[2]!(view(["head", [text("b")]]));
   await expect(overtaken).resolves.toBe("gone");
+});
+
+test("a view drawn from the mirror says it is as of the last sync and offers no write until the source's answer lands (#2738)", async () => {
+  const address: PageAddress = { page: "x:desk", path: "", state: {} };
+  const book: ViewAction = {
+    write_op: "source_action",
+    label: "Book",
+    fields: [],
+    confirm: null,
+    primary: false,
+    danger: false,
+    entity: null,
+    values: {},
+    disabled: null,
+    with_settings: false,
+    line_comments: "none",
+  };
+  const head: ViewBlock = { type: "page_head", crumbs: [], title: "Yard", chip: null, tone: null, sub: null, facts: [], actions: [book] };
+  const drawn: ShownView = { ...view(["page", [head]]), held_at: "2026-12-01T11:59:00Z", drawn: true };
+  let answer: (view: SourceView | null) => void = () => {};
+  const reads = new PageReads({
+    pageView: () => new Promise<SourceView | null>((resolve) => (answer = resolve)),
+    pageHeld: () => Promise.resolve(drawn),
+  });
+  void reads.read("a", address);
+  await vi.waitFor(() => expect(reads.view).not.toBeNull());
+  expect(reads.synced).toBe(true);
+  expect(reads.heldAt).toBe("2026-12-01T11:59:00Z");
+  const offered = (reads.view!.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "page_head" }>).actions[0]!;
+  expect(offered.disabled).toBe(FROM_SYNC);
+
+  answer(view(["page", [head]]));
+  await vi.waitFor(() => expect(reads.synced).toBe(false));
+  expect(reads.heldAt).toBeNull();
+  const now = (reads.view!.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "page_head" }>).actions[0]!;
+  expect(now.disabled, "the source's answer offers its writes (#2748)").toBeNull();
+});
+
+test("a page drawn while hidden asks for its first answer and nothing of the source; shown, it reads the source behind it (#2738)", async () => {
+  const address: PageAddress = { page: "x:desk", path: "", state: {} };
+  const pageView = vi.fn(() => new Promise<SourceView | null>(() => {}));
+  const pageHeld = vi.fn(() => Promise.resolve<ShownView | null>({ ...view(["page", [text("drawn")]]), held_at: "2026-12-01T11:59:00Z", drawn: true }));
+  const reads = new PageReads({ pageView, pageHeld });
+  reads.draw("a", address);
+  await vi.waitFor(() => expect(reads.view).not.toBeNull());
+  expect(pageView).not.toHaveBeenCalled();
+  expect(reads.drawn).toBe(JSON.stringify(["a", address]));
+  void reads.read("a", address);
+  expect(pageView).toHaveBeenCalledTimes(1);
+  expect(pageHeld, "what is drawn is not asked for again").toHaveBeenCalledTimes(1);
+  expect(reads.synced).toBe(true);
 });

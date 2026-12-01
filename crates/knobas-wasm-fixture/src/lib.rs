@@ -1305,6 +1305,8 @@ impl Adapter for Fixture {
             // The yard (#2724).
             entity_kinds.extend(lanes::kinds());
             payload_paths.push(lanes::payload_paths());
+            // The page is drawn from the mirror's transfers (#2738).
+            roles[0] = roles[0].clone().with_page_draws(&[lanes::TRANSFER]);
         }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
@@ -1597,10 +1599,22 @@ impl Adapter for Fixture {
             feature = "v1_7"
         )))]
         if let Some(now) = self.lanes {
-            walk.extend(match read_at {
+            #[allow(unused_mut)]
+            let mut yard = match read_at {
                 Some(at) => lanes::since(&self.id, at, now),
                 None => lanes::full(&self.id, now),
-            });
+            };
+            // With the state a landed row action set (#2748).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7",
+                feature = "v1_8"
+            )))]
+            yard.iter_mut().for_each(family::pages::hold_item);
+            walk.extend(yard);
         }
         let of = walk.len() as u64;
         #[cfg_attr(
@@ -1705,6 +1719,20 @@ impl Adapter for Fixture {
             return Ok(WriteReceipt {
                 remote_id: Some(format!("performed {}", op.identifier())),
             });
+        }
+        // A transfer's row actions and the yard's gate on the page (#2748, #2749).
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7",
+            feature = "v1_8"
+        )))]
+        if let WriteOp::SourceAction { entity, id, .. } = &op
+            && let Some(written) = family::pages::write(self, entity, id, op.address().as_ref())
+        {
+            return written;
         }
         match op {
             WriteOp::SourceAction { entity, id, .. }
@@ -2300,6 +2328,19 @@ impl Adapter for Fixture {
             feature = "v1_7"
         )))]
         if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
+            // With the state a landed row action set (#2748).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7",
+                feature = "v1_8"
+            )))]
+            let found = found.map(|mut item| {
+                family::pages::hold_item(&mut item);
+                item
+            });
             return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
         }
         // A vault's kinds are not refreshed (`passwords::kind_infos`).
@@ -2356,6 +2397,58 @@ impl Adapter for Fixture {
         page: &str,
     ) -> Result<Option<knobas_adapter_sdk::spi::page::PageRail>, SourceError> {
         family::pages::page_rail(self, page)
+    }
+
+    /// The yard's table past what the mirror keeps, from its log (#2747).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_older(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        family::pages::page_older(self, address, before, count)
+    }
+
+    /// The page drawn from the mirror's transfers (#2738).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_draw(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        family::pages::page_draw(self, address, records)
+    }
+
+    /// The yard's rail drawn from the mirror's transfers (#2739).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+    ) -> Option<knobas_adapter_sdk::spi::page::PageRail> {
+        family::pages::rail_draw(self, page, records)
     }
 
     /// The notes a view left under `"behind"` (#2666).

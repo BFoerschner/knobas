@@ -36,6 +36,18 @@ export function heldLine(heldAt: string | null | undefined, source: string, fail
 }
 
 /**
+ * The line over a view an adapter page drew from the mirror (#2738, ADR-0042): that it is as of the last sync, at
+ * `syncedAt`, then that `source` is read behind it, or why it did not answer. Said however recent the sync: a draw is
+ * never the source's answer.
+ */
+export function syncedLine(syncedAt: string | null | undefined, source: string, failed: string | null, now: Date = new Date()): string | null {
+  if (syncedAt === null || syncedAt === undefined || Number.isNaN(new Date(syncedAt).getTime())) return null;
+  const when = ago(syncedAt, now);
+  const read = `As of the last sync, ${when === "just now" ? "a moment ago" : when}.`;
+  return failed === null ? `${read} Checking ${source}…` : `${read} ${source} did not answer: ${failed}`;
+}
+
+/**
  * Call `again` each time `section` (`null`: the whole view) of the entity
  * `at()` names was read again behind and moved or was confirmed, and `failed`
  * with the source's reason when that read failed. Called while a component

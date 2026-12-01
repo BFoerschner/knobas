@@ -4,7 +4,8 @@
  */
 // The monitors the seeded Uptime Kuma holds -- the roster's rows. See
 // `fakeMonitorRoster`.
-import { fakeCreatePr, fakeMove } from "./moves";
+import { fakeCreatePr, fakeMove, fakeSourceAction } from "./moves";
+import { fakeYardAction } from "./views/adapter-page";
 import { fakeEdit, keepRefused } from "./ticket-fields";
 import SEEDED_MONITORS from "../../../../../../testenv/monitors.json";
 import type { OpenAlert } from "../../../ipc/assets";
@@ -120,6 +121,9 @@ function fakeQueuedWrite(args: Record<string, unknown>): QueuedWrite {
   // A ticket's move is `moves.ts`'s: a queued row that settles a moment later (ADR-0054).
   if (queued.op === "transition") return fakeMove(queued);
   if (queued.op === "create_pull_request") return fakeCreatePr(queued);
+  // A row action on the yard's page (#2748) is `moves.ts`'s: open, then sent with the state it sets kept.
+  const yard = queued.op === "source_action" ? fakeYardAction(queued.payload) : null;
+  if (yard !== null) return fakeSourceAction(queued, yard);
   // A ticket's edit (ADR-0054) changes the fixture's ticket, or is refused under `?fake-refuse-edits`.
   const row = { ...queued, ...fakeEdit(queued.payload) };
   keepRefused(row);

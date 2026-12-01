@@ -550,16 +550,18 @@ A source whose items fit no built-in role claims a custom role named `<adapter_k
 Read since 1.9.0 (spec #2719, #2725, [ADR-0066](../../adr/0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)). A custom role's claim may carry `page`, whose `name` is what the page's nav entry is called:
 
 ```json
-{"role": "harbour:desk", "reads": [], "page": {"name": "Desk", "state_keys": ["tab", "state", "q"], "pace": "5s"}}
+{"role": "harbour:desk", "reads": [], "page": {"name": "Desk", "state_keys": ["tab", "state", "q"], "pace": "5s", "draws": ["transfer"]}}
 ```
 
 `state_keys` (optional, since spec #2719's #2729) names the keys of the page's view state: the open tab, the pills, the search, what is picked. knobas keeps the view state in the address and hands every read of the page only these keys ([`page-view`](interface.md#interface-page-views-exported-optional-since-190)), so a key the page does not name here never reaches the component. The values are the reader's; the component keeps nothing of them between two reads.
 
 `pace` (optional, since spec #2719's #2742) is how often knobas reads the page again by itself while it is shown, by default for every source of the adapter: `"2s"`, `"5s"`, `"15s"`, `"1m"`, or `"press"` for only when the reader presses `R`. Name what the server can bear; knobas reads every 15 s where it is left out. The reader may choose another pace per source in the page's *Live* control. This is not the sync: a read of the page asks `page-view` for the address in front and nothing else.
 
+`draws` (optional, since spec #2719's #2738) names the kinds whose records the page is drawn from before the source answers: every address of the page is handed the live records of these kinds of its source, newest first, at most 1,000, as your sync emitted them ([`page-draw`](interface.md#interface-page-draws-exported-optional-since-190)). Left out, knobas draws nothing of the page from the mirror and an address never read waits for the source.
+
 The page is a section of the nav, shared by every source of the adapter that fills the role. The install and update dialogs say that the adapter adds a page and name it, and the confirm covers it, as it covers the artifact the descriptor is read from. A page asks for no permission.
 
-`role::check_pages` holds it at install (the *pages* rule, checked before the role claims, so a page's own fault is named) and in the battery, clause 29: a page sits on a claim of the adapter's own custom role, never on a built-in role or another adapter's; a role has one page, so a role claimed twice with a page each is refused for its pages; the name is not blank and at most 32 characters; and each of `state_keys` is 1 to 32 lowercase letters, digits, `-` and `_`, named once, at most 16 of them. A component built against 1.8.0 or earlier has every claim's `page` dropped, and has no page.
+`role::check_pages` holds it at install (the *pages* rule, checked before the role claims, so a page's own fault is named) and in the battery, clause 29: a page sits on a claim of the adapter's own custom role, never on a built-in role or another adapter's; a role has one page, so a role claimed twice with a page each is refused for its pages; the name is not blank and at most 32 characters; each of `state_keys` is 1 to 32 lowercase letters, digits, `-` and `_`, named once, at most 16 of them; and each of `draws` is a kind of `entity_kinds`, named once. A component built against 1.8.0 or earlier has every claim's `page` dropped, and has no page.
 
 #### Why a claim is refused
 

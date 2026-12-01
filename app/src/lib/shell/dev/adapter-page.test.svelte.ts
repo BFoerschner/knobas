@@ -10,7 +10,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import App from "../../../App.svelte";
-import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
+import type { PageAddress, PageRail, ShownView, SourceView } from "../../ipc/entity";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { holdAhead } from "../../tf/kept-pages.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
@@ -107,7 +107,7 @@ test("the page's nav entry stands after the built-in sections and before Link se
   expect(read).toEqual(["a-yard "]);
   expect(trail()).toEqual(["Survey desk", "Harbour yard"]);
   expect(text(shown()?.querySelector(".tf-sub"))).toBe("39 transfers in 3 lanes over the last 30 minutes");
-  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text)).toEqual(["running", "waiting", "failed", "paused", "done"]);
+  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text)).toEqual(["running", "waiting", "failed", "paused", "done", "gate"]);
   const book = shown()!.querySelector<HTMLButtonElement>(".tf-acts button")!;
   expect(text(book)).toBe("Book repair");
   expect(book.title, "the adapter's reason for a write it draws disabled").toBe("Pick a transfer to book its repair.");
@@ -154,7 +154,7 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
   await until(() => title() === "Yard Failed", "the yard never drew");
   const chip = () => shown()!.querySelector("h1 .tf-chip")!;
   expect(chip().classList.contains("tf-err")).toBe(true);
-  expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], []]);
+  expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], [], []]);
   // The only styles on the page are the lengths the shell sets through the CSSOM: the table's typed widths
   // (`blocks/size.ts`) and its window's room. No colour, and nothing an adapter wrote.
   const styled = new Set([...shown()!.querySelectorAll<HTMLElement>("[style]")].flatMap((el) => [...el.style]));
@@ -231,11 +231,13 @@ test("the nav entry comes back to the address last stood on, and pressed on the 
   expect(read.at(-1)).toBe("a-yard ");
 });
 
-test("opened ahead of its first press, the page sends no request until it is shown (#2729)", async () => {
+test("opened ahead of its first press, the page reads only the mirror and sends no request until it is shown (#2729, #2738)", async () => {
   await start("#/inbox");
   holdAhead(PAGE);
   await until(() => target.querySelectorAll(".tf-kept[hidden]").length > 0, "the page was never opened ahead");
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  const ahead = () => text(target.querySelector(".tf-kept[hidden] h1"));
+  await until(() => ahead() === "Yard Failed", "hidden, the page never drew its address from the mirror");
+  expect(text(target.querySelector(".tf-kept[hidden] .tf-heldnote"))).toMatch(/^As of the last sync, /);
   expect(read, "hidden, it asks the source nothing").toEqual([]);
 
   navEntry("Survey desk")!.click();
@@ -253,7 +255,7 @@ interface Held {
  * The fake with `page_view` held back until the test lets it land (or fail), and `page_held` answering what an earlier
  * session read `hoursAgo` hours ago.
  */
-function withHeldBack(hoursAgo: number, change: (view: SourceView) => SourceView = (view) => view) {
+function withHeldBack(hoursAgo: number, change: (view: SourceView) => SourceView = (view) => view, mirror = true) {
   const handlers = installed;
   const pageView = handlers["page_view"]!;
   const pageHeld = handlers["page_held"]!;
@@ -269,7 +271,9 @@ function withHeldBack(hoursAgo: number, change: (view: SourceView) => SourceView
       ),
     page_held: (args) => {
       const held = pageHeld(args) as ShownView | null;
-      return held === null ? null : { ...held, held_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() };
+      // `mirror` off: an adapter that draws nothing from the mirror (#2738), so only a read made before is drawn.
+      if (held === null || (!mirror && held.drawn === true)) return null;
+      return { ...held, held_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() };
     },
   });
   // The earlier session's read, which the fake holds.
@@ -314,14 +318,42 @@ test("a read that fails behind a held answer keeps the answer and says the failu
   expect(shown()?.querySelector(".tf-cfail")).toBeNull();
 });
 
-test("an address never read waits for the source, as before (#2730)", async () => {
-  const waiting = withHeldBack(2);
+test("an address never read whose adapter draws nothing from the mirror waits for the source, as before (#2730, #2738)", async () => {
+  const waiting = withHeldBack(2, undefined, false);
   await start(PAGE);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(title(), "nothing is held for the first tab").toBe("");
+  expect(title(), "nothing is held or drawn for the first tab").toBe("");
   waiting.shift()!.release();
   await until(() => title() === "Yard Failed", "the yard never drew");
   expect(heldNote()).toBe("");
+});
+
+test("an address never read opens from the mirror at once, as of the last sync, and the source's answer lands over it (#2738)", async () => {
+  const waiting = withHeldBack(2);
+  await start(PAGE);
+  await until(() => title() === "Yard Failed", "the mirror's draw never drew while the source was out");
+  expect(heldNote()).toBe("As of the last sync, 2 h ago. Checking Harbour yard…");
+  // The fake's mirror keeps every transfer not done and the newest five: fewer rows than the yard holds.
+  expect(drawnRows().length).toBeGreaterThan(0);
+  expect(drawnRows().length).toBeLessThan(39);
+  expect(waiting, "the source is read behind it").toHaveLength(1);
+
+  waiting.shift()!.release();
+  await until(() => drawnRows().length === 39, "the source's answer never landed over the draw");
+  expect(heldNote(), "the line's words go").toBe("");
+});
+
+test("a filter is drawn from the mirror first, then asked of the source (#2738)", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  const waiting = withHeldBack(1);
+  pill("Waiting").click();
+  await until(() => location.hash === `${YARD}?state=waiting` && waiting.length === 1, "the pill never asked the source");
+  await until(() => heldNote().startsWith("As of the last sync"), "the mirror's draw of the pill never drew");
+  const words = () => drawnRows().map((row) => row.querySelector("[role=gridcell] svg")?.getAttribute("aria-label"));
+  expect(words(), "the mirror's waiting transfers, before the source answers").toEqual(["Waiting", "Waiting"]);
+  waiting.shift()!.release();
+  await until(() => heldNote() === "", "the source's answer never landed");
 });
 
 // -- The table (#2732).
@@ -339,10 +371,11 @@ test("the yard lists its transfers in a table, each column said in the shell's w
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"], now: NOON });
   await start(PAGE);
   await until(() => shown()?.querySelector(".tf-vt-body [role=row]") != null, "the table never drew");
-  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took"]);
+  // The rows' actions (#2748) take a column of their own at the end, of a fixed width, named for a screen reader only.
+  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took", "Actions"]);
   expect(drawnRows()).toHaveLength(39);
-  expect(table().style.getPropertyValue("--tf-tracks"), "the widths are the adapter's typed sizes").toBe(
-    "26px minmax(150px, 210px) 128px minmax(0, 1fr) 84px minmax(0, 1fr) 56px 84px 84px 84px",
+  expect(table().style.getPropertyValue("--tf-tracks"), "the widths are the adapter's typed sizes, then the actions'").toBe(
+    "26px minmax(150px, 210px) 128px minmax(0, 1fr) 84px minmax(0, 1fr) 56px 84px 84px 84px 156px",
   );
 
   const [state, key, container, flow, steps, at, bay, manifest, started, took] = cells(drawnRows()[0]!);
@@ -363,7 +396,7 @@ test("the yard lists its transfers in a table, each column said in the shell's w
 
   const right = (cell: HTMLElement | undefined) => cell!.classList.contains("tf-vt-right");
   expect([state, key, container, flow, steps, at, bay, manifest, started, took].map(right), "figures align right").toEqual([false, false, false, false, false, false, true, true, true, true]);
-  expect([...table().querySelectorAll("[role=columnheader]")].map((h) => h.classList.contains("tf-vt-right"))).toEqual([false, false, false, false, false, false, true, true, true, true]);
+  expect([...table().querySelectorAll("[role=columnheader]")].map((h) => h.classList.contains("tf-vt-right"))).toEqual([false, false, false, false, false, false, true, true, true, true, false]);
 
   const done = drawnRows()[3]!;
   expect([...cells(done)[4]!.querySelectorAll("i")].map((i) => i.className), "a finished run's marks all passed").toEqual(["tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok"]);
@@ -632,7 +665,7 @@ test("a pill, the search and the range each change the address and read, the fix
   await until(() => drawnRows().length === 39, "the table never drew");
   expect(pills()).toEqual(["Running 3", "Waiting 2", "Failed 1", "Paused 1", "Done 32"]);
   expect(searchBox().placeholder).toBe("Find a transfer by its key");
-  expect([...rangeBox().options].map((o) => o.text)).toEqual(["Last 30 minutes", "Last 10 minutes", "Last 5 minutes"]);
+  expect([...rangeBox().options].map((o) => o.text)).toEqual(["Last 30 minutes", "Last 10 minutes", "Last 5 minutes", "Last 2 hours"]);
   expect(text(fbar().querySelector(".tf-vf-note"))).toBe("The search matches a part of a transfer's key.");
 
   pill("Failed").click();
@@ -718,7 +751,8 @@ test("/ outside a field goes to the search; Enter with one match opens it, and w
 test("an Enter whose answer never drew before another address was read acts on no later visit of its address", async () => {
   await start(YARD);
   await until(() => drawnRows().length === 39, "the table never drew");
-  const waiting = withHeldBack(1);
+  // An adapter that draws nothing from the mirror: Enter's address has nothing drawn until the source answers.
+  const waiting = withHeldBack(1, undefined, false);
   searchBox().focus();
   typeInto(searchBox(), "reefer");
   searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -736,6 +770,97 @@ test("an Enter whose answer never drew before another address was read acts on n
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(drawnRows().some((row) => row.getAttribute("aria-selected") === "true"), "no row picked for an Enter left behind").toBe(false);
   expect(location.hash).toBe(`${YARD}?q=reefer`);
+});
+
+// -- Rows past what the mirror keeps (#2747).
+
+/** How many rows the shown table holds, drawn or not: its grid's row count less the header's. */
+const tableRows = () => Number(table().querySelector("[role=grid]")!.getAttribute("aria-rowcount")) - 1;
+const olderLine = () => text(table().querySelector(".tf-older"));
+
+test("rows past the table are read from the source a page at a time as the reader reaches its end, until the start of its history (#2747)", async () => {
+  const asked: string[] = [];
+  const pageOlder = installed["page_older"]!;
+  installFakeTauri({
+    ...installed,
+    page_older: (args) => {
+      asked.push(String(args["before"]));
+      return pageOlder(args);
+    },
+  });
+  await start(`${YARD}?range=2h`);
+  await until(() => tableRows() === 39 && olderLine() === "Older transfers", "the table never offered its older rows");
+  const last = rowKeys().at(-1);
+  table().querySelector<HTMLButtonElement>(".tf-older button")!.click();
+  await until(() => tableRows() === 89, "the next rows never joined");
+  expect(asked, "read before the table's last row").toEqual([last]);
+  table().querySelector<HTMLButtonElement>(".tf-older button")!.click();
+  await until(() => tableRows() === 139, "the rows after them never joined");
+  table().querySelector<HTMLButtonElement>(".tf-older button")!.click();
+  await until(() => olderLine() === "The start of the yard's log.", "the start of the history was never said");
+  expect(tableRows(), "the yard's 39 and the log's 121 older").toBe(160);
+  expect(asked).toHaveLength(3);
+});
+
+/** A browser's observer, whose every mark is in view as soon as it is watched; the real one back when called. */
+function inView(): () => void {
+  const real = globalThis.IntersectionObserver;
+  class InView {
+    constructor(private readonly seen: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      this.seen([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  Object.defineProperty(globalThis, "IntersectionObserver", { value: InView, configurable: true, writable: true });
+  return () => Object.defineProperty(globalThis, "IntersectionObserver", { value: real, configurable: true, writable: true });
+}
+
+test("a table drawn from the mirror reads nothing past it until the source's answer has landed (#2738, #2747)", async () => {
+  const asked: string[] = [];
+  const pageOlder = installed["page_older"]!;
+  installed = {
+    ...installed,
+    page_older: (args) => {
+      asked.push(String(args["before"]));
+      return pageOlder(args);
+    },
+  };
+  const waiting = withHeldBack(2);
+  const restore = inView();
+  try {
+    await start(`${YARD}?range=2h`);
+    await until(() => heldNote().startsWith("As of the last sync"), "the mirror's draw never drew");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(asked, "nothing read past the mirror's few rows").toEqual([]);
+    expect(olderLine(), "no press offered under a draw").toBe("");
+    waiting.shift()!.release();
+    await until(() => asked.length === 1, "the source's table never read past its end");
+  } finally {
+    restore();
+  }
+});
+
+test("a search reaching past the yard asks the source as its end comes into view, and its rows join under the table's and open their address (#2747)", async () => {
+  const restore = inView();
+  try {
+    await start(`${YARD}?q=rail&range=2h&state=failed`);
+    await until(() => olderLine() === "The start of the yard's log.", "the search was never asked of the source");
+    const keys = rowKeys();
+    expect(keys.length, "the yard's failed rail transfer and the log's").toBeGreaterThan(1);
+    expect(keys.every((key) => key?.startsWith("rail-")), "narrowed as the table is").toBe(true);
+    const fromLog = drawnRows().at(-1)!;
+    fromLog.click();
+    await until(() => location.hash === `${YARD}/transfer/${fromLog.dataset["key"]}`, "the row never opened its address");
+    await until(() => title() !== "", "the transfer never drew");
+    expect(title()).not.toMatch(/^No such transfer/);
+  } finally {
+    restore();
+  }
 });
 
 // -- The rail (#2735).
@@ -813,6 +938,55 @@ test("a source shuts and opens, folds are kept, and both come back after a reloa
   flushSync();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(railed, "a source shut reads nothing, and neither do the others").toEqual([]);
+});
+
+// -- The rail drawn from the mirror (#2739).
+
+/** The fixture's handlers with no source's rail ever answering, and `drawn` answering `page_rail_drawn` where it says. */
+function railsHeldBack(drawn: (sourceId: string) => PageRail | null | undefined = () => undefined) {
+  const drawRail = installed["page_rail_drawn"]!;
+  installFakeTauri({
+    ...installed,
+    page_rail: (args) => {
+      railed.push(String(args["sourceId"]));
+      return new Promise(() => {});
+    },
+    page_rail_drawn: (args) => drawn(String(args["sourceId"])) ?? drawRail(args),
+  });
+}
+
+test("after a restart the rail is drawn for every source before any of them has answered, and one never synced is its top row alone (#2739)", async () => {
+  railsHeldBack();
+  await start(YARD);
+  await until(() => railText().includes("    Rail lane"), "the rail was never drawn from the mirror");
+  expect(railText()).toEqual(["Harbour yard*", "  Lanes", "    Reefer lane", "    Feeder lane", "    Rail lane", "Quay", "Harbour down"]);
+  expect(railed.sort(), "every open source is read behind the draw").toEqual(["a-yard", "b-quay", "c-down"]);
+  expect(countsOf("Harbour yard"), "the counts of the last sync").toEqual(["3", "2", "1"]);
+});
+
+test("a shut source sends no request and shows the counts of its last sync on its top row; opened, it is read (#2739)", async () => {
+  const held = new Map<string, string>([["knobas.page-rail.wasm-fixture.survey-desk", JSON.stringify({ shut: ["a-yard"], folds: {} })]]);
+  const storage = { getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
+  Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+  const synced: PageRail = {
+    rows: [],
+    counts: [
+      { tone: "info", count: 4, title: "4 running", path: "", state: { state: ["running"] } },
+      { tone: "warn", count: 0, title: "0 waiting", path: "", state: { state: ["waiting"] } },
+      { tone: "err", count: 9, title: "9 failed", path: "", state: { state: ["failed"] } },
+    ],
+  };
+  railsHeldBack((id) => (id === "a-yard" ? synced : undefined));
+  await start(`${PAGE}/b-quay`);
+  await until(() => countsOf("Harbour yard").join() === "4,,9", "the shut source's last sync was never drawn");
+  expect(railText().slice(0, 2), "shut, its rows are not drawn").toEqual(["Harbour yard", "Quay*"]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(railed.sort(), "the shut source is read nothing of").toEqual(["b-quay", "c-down"]);
+
+  railed = [];
+  railRow("Harbour yard").querySelector<HTMLButtonElement>("button")!.click();
+  await until(() => railed.length > 0, "the source opened was never read");
+  expect(railed, "opened, it is read once").toEqual(["a-yard"]);
 });
 
 // -- The rail's counts (#2736).

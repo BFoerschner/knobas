@@ -5,6 +5,7 @@
 //! lives here, with tests, because a `#[tauri::command]` cannot be called from
 //! one.
 
+pub mod asks;
 pub mod crud;
 pub mod demo;
 pub mod effects;
@@ -17,6 +18,7 @@ pub mod keeps;
 pub mod live;
 pub mod look_again;
 pub mod pace;
+pub(crate) mod page_draw;
 pub mod paths;
 pub mod pick_on_sync;
 pub mod progress;
@@ -412,6 +414,19 @@ pub struct InstalledPage {
 pub struct PageSource {
     pub id: String,
     pub display_name: String,
+}
+
+/// The rows of an adapter page's table past what the mirror keeps (spec
+/// #2719, #2747): the source's items before the table's last row, drawn as
+/// the table draws its own, and whether the source has no older one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[cfg_attr(feature = "test-util", derive(serde::Deserialize))]
+#[ts(export_to = "sources.ts")]
+pub struct PageOlder {
+    /// Newest first, to join under the table's rows.
+    pub rows: Vec<knobas_source::view::TableRow>,
+    /// The source answered fewer than were asked: the start of the history.
+    pub end: bool,
 }
 
 /// One row of the sources view.

@@ -841,6 +841,9 @@ async fn snapshot(
     payload: &serde_json::Value,
     amended: Option<i64>,
 ) -> Result<serde_json::Value, FlushError> {
+    if let Some(address) = op.address() {
+        return Ok(address_snapshot(deps, op, entity, &address).await);
+    }
     let (mut snapshot, _) = project_now(deps, op, entity, payload).await?;
     if op.delivery().projection.reads_declared_status() {
         let after = store::statuses_on_their_way(&deps.pool, entity, amended).await?;
@@ -857,6 +860,42 @@ async fn snapshot(
         }
     }
     Ok(snapshot)
+}
+
+/// The snapshot of a write pressed on a page's address (#2749): nothing the
+/// mirror holds, since an address is no item, so nothing a flush compares
+/// ([`attempt`] holds such a write for no changed target). What it carries
+/// is how the queue's list names the target: the page, by the name its
+/// descriptor gives it, and the address, by the title of the page head
+/// knobas last read there (`None` where it holds no read of it).
+async fn address_snapshot(
+    deps: &SchedulerDeps,
+    op: &WriteOp,
+    entity: &EntityRef,
+    address: &knobas_source::page::PageAddress,
+) -> serde_json::Value {
+    let kind = config::get(&deps.pool, &entity.namespace)
+        .await
+        .ok()
+        .flatten()
+        .map(|source| source.adapter_kind);
+    let page = deps
+        .registry
+        .descriptors()
+        .into_iter()
+        .filter(|d| Some(&d.adapter_kind) == kind.as_ref())
+        .flat_map(|d| d.roles)
+        .find(|claim| claim.role == address.page)
+        .and_then(|claim| claim.page)
+        .map(|page| page.name);
+    let title = crate::held_read::page_title(&deps.pool, &entity.namespace, address).await;
+    serde_json::json!({
+        "op": op.identifier(),
+        "live": false,
+        "address": { "page": address.page, "path": address.path },
+        "page": page,
+        "title": title,
+    })
 }
 
 /// Attempt one write. `Ok(true)` if it was delivered, so the caller knows the
@@ -933,13 +972,17 @@ async fn attempt(
     };
 
     // Hold detection: the target as it stands *now*, against the snapshot
-    // taken when the write was queued.
-    let (current, paths) = project_now(deps, &op, &entity, &write.payload).await?;
-    if !store::same_target(&write.target_snapshot, &current, paths.as_ref()) {
-        if let Some(held) = store::hold(&deps.pool, write.id, current).await? {
-            announce(deps, "held", &held).await;
+    // taken when the write was queued. Not for a write to a page's address
+    // (#2749, ADR-0066): the mirror holds no record of an address, so there
+    // is nothing to compare, and it is never held for a changed target.
+    if op.address().is_none() {
+        let (current, paths) = project_now(deps, &op, &entity, &write.payload).await?;
+        if !store::same_target(&write.target_snapshot, &current, paths.as_ref()) {
+            if let Some(held) = store::hold(&deps.pool, write.id, current).await? {
+                announce(deps, "held", &held).await;
+            }
+            return Ok(false);
         }
-        return Ok(false);
     }
 
     // ---------------------------------------------------------------------

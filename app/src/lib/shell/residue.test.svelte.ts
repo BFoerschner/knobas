@@ -317,12 +317,16 @@ vi.mock("../ipc/sources", () => ({
   pageView: () => deferred(null),
   pageHeld: () => deferred(null),
   pageRail: () => deferred(null),
+  pageRailDrawn: () => deferred(null),
+  pageOlder: () => deferred(null),
   pagePace: () => deferred(null),
   setPagePace: (_id: string, pace: unknown) => deferred(pace),
   sourceKeeps: () => deferred([]),
   setSourceKeep: () => deferred([]),
   parentKeeps: () => deferred([]),
   setParentKeep: () => deferred([]),
+  pageAsksFirst: () => deferred(false),
+  setPageAsksFirst: (_id: string, on: unknown) => deferred(on),
 }));
 
 /**
@@ -3054,6 +3058,10 @@ const CASES: Case[] = [
               pageHeld: () => deferred(null as never),
               // Its source's rail (#2735), answering late too.
               pageRail: () => deferred(null as never),
+              pageRailDrawn: () => deferred(null as never),
+              pageOlder: () => deferred(null as never),
+              // Its write queue (#2748), asked nothing here.
+              submitWrite: () => deferred(null as never),
             },
           },
         }),

@@ -14,8 +14,9 @@
 -->
 <script module lang="ts">
   import type { Snippet } from "svelte";
-  import type { ViewAction } from "../../ipc/entity";
+  import type { TableRow, ViewAction } from "../../ipc/entity";
   import type { EscTarget } from "../escape";
+  import type { OlderState } from "../adapter-page/older.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
 
@@ -30,6 +31,18 @@
     href: (key: string, values: readonly string[]) => string;
     go: (key: string, values: readonly string[], replace?: boolean) => void;
     enter: (key: string, values: readonly string[], replace?: boolean) => void;
+  }
+
+  /**
+   * Where an action was pressed (#2748): the item the place is, if it is one (a table row's `entity`; `null` for a page
+   * head or an actions block, whose target is the item the action names, else the address it stands on, #2749), what the
+   * dialog and the toast call it, and the place on the view the echo stands in: `head` for a page head and an actions
+   * block, `row:<key>` for a table row.
+   */
+  export interface ActOn {
+    entity: string | null;
+    title: string;
+    place: string;
   }
 
   /** What a block may ask of where it stands. */
@@ -52,8 +65,16 @@
      * a detail, which has no view state: its head's tabs are not drawn.
      */
     viewState: ViewStateHost | null;
-    /** Start one of the source's actions, pressed in an `actions` block or a page head's toolbar. Never called for a disabled one. */
-    act: (action: ViewAction) => void;
+    /**
+     * Start one of the source's actions, pressed in an `actions` block, a page head's toolbar or a table's row (#2748),
+     * and where it was pressed. Never called for a disabled one.
+     */
+    act: (action: ViewAction, on: ActOn) => void;
+    /**
+     * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): its words, *Pause queued* then *Pause
+     * sent*, until a read shows the state itself; `null` for none. Absent on a detail, which draws no echo of an action.
+     */
+    echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
     /**
      * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
      * them, and which of them was pressed. The page goes to that row's address, where `J` and `K` step through the
@@ -72,6 +93,19 @@
      * stands. Absent on a detail, which is not watched.
      */
     live?: Snippet | undefined;
+    /**
+     * A table's rows past what the mirror keeps (#2747), read from the source as the reader reaches its end: the rows
+     * read so far for the address drawn, where the reading stands, and the read of the next before the row keyed
+     * `before` (empty: a table with no row). Absent on a detail, whose tables read nothing more.
+     */
+    older?: OlderHost | undefined;
+  }
+
+  /** What a table that reads its older rows asks of its page (#2747). */
+  export interface OlderHost {
+    rows: () => readonly TableRow[];
+    state: () => OlderState;
+    more: (before: string) => void;
   }
 
   /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
@@ -131,15 +165,17 @@
   {:else if block.type === "page_head"}
     <!-- An adapter page's head (#2726): its crumbs after the page's and the source's, then the header a page draws. -->
     {@const parts = pageCrumbs(host.place?.lead ?? [], block.crumbs, host.hrefOfPath)}
+    {@const echo = host.echo?.(block.actions, { entity: null, title: block.title, place: "head" }) ?? null}
     {#if parts.length > 0}<TfCrumbs {parts} back={host.place?.back ?? null} />{/if}
     <!-- Builds' run header, as the mockup's page head is: the title and its chip, the toolbar right, the sub line under. -->
     <header class="tf-fhead tf-bhead">
       <div>
-        <h1>{block.title}{#if block.chip !== null}{" "}<TfStateChip text={block.chip} tone={block.tone} class="tf-run-chip" />{/if}</h1>
+        <!-- The echo of a write pressed here stands after the chip (#2748), as the mockup's does: no line of its own, so nothing moves. -->
+        <h1>{block.title}{#if block.chip !== null}{" "}<TfStateChip text={block.chip} tone={block.tone} class="tf-run-chip" />{/if}{#if echo !== null}{" "}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}</h1>
         {#if block.sub !== null}<div class="tf-sub">{block.sub}</div>{/if}
       </div>
       {#if block.actions.length > 0 || host.live !== undefined}
-        <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={host.act} />{@render host.live?.()}</div>
+        <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={(action) => host.act(action, { entity: null, title: block.title, place: "head" })} />{@render host.live?.()}</div>
       {/if}
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
@@ -160,7 +196,7 @@
     <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, draws none. -->
     {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{/if}
   {:else if block.type === "actions"}
-    <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
+    <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}
     <p class="tf-item-meta">A {block.type} block is drawn on its role's page, not here.</p>
   {/if}

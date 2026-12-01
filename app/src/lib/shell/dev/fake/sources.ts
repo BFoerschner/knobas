@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageRail, fakePageView, fakeParentKeeps } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -896,9 +896,13 @@ function heldPageKey(sourceId: string, address: PageAddress): string {
 export function handlers(): Handlers {
   // The page answers held (#2730), per window: by source, path and the view state as the adapter is handed it.
   const heldPages = new Map<string, ShownView>();
+  // When the fake's page sources last synced (#2738): a minute before the window opened.
+  const pageSyncedAt = new Date(Date.now() - 60_000).toISOString();
   // The reader's pace per source (#2743), per window as the held answers are.
   const pagePaces = new Map<string, Pace>();
   const keeps = new Map<string, Map<string, Keep>>();
+  // *Ask before every write* per source (#2750), per window: the sources it is on for.
+  const asksFirst = new Set<string>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -948,8 +952,23 @@ export function handlers(): Handlers {
       keeps.set(id, kept);
       return fakeParentKeeps(answeredSources(), keeps, id, parent);
     },
-    // The last answer `page_view` read for the address (#2730), or `null`.
-    page_held: (args) => heldPages.get(heldPageKey(String(args["sourceId"] ?? ""), args["address"] as PageAddress)) ?? null,
+    // The rows of a page's table past the mirror (#2747), read from the fixture's log.
+    page_older: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      return fakePageOlder(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["before"] ?? ""), Number(args["count"] ?? 50));
+    },
+    // The rail drawn from the fake mirror (#2739), asking the source nothing.
+    page_rail_drawn: (args) => fakeRailDraw(answeredSources().find((source) => source.id === String(args["sourceId"] ?? "")), String(args["page"] ?? "")),
+    // The last answer `page_view` read for the address (#2730); else the address drawn from the mirror, as of the last
+    // sync (#2738); else `null`. Every answer held here was read after the fake's one sync, so a held one comes first.
+    page_held: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const address = args["address"] as PageAddress;
+      const held = heldPages.get(heldPageKey(id, address));
+      if (held !== undefined) return held;
+      const drawn = fakePageDraw(answeredSources().find((source) => source.id === id), address);
+      return drawn === null ? null : { ...drawn, held_at: pageSyncedAt, drawn: true };
+    },
     // The reader's pace for a source's page (#2743): a setting row per source, none until chosen.
     page_pace: (args) => pagePaces.get(String(args["id"] ?? "")) ?? null,
     set_page_pace: (args) => {
@@ -958,6 +977,14 @@ export function handlers(): Handlers {
       if (pace === null) pagePaces.delete(id);
       else pagePaces.set(id, pace);
       return pace;
+    },
+    // *Ask before every write* (#2750): a setting row per source, off until turned on.
+    page_asks_first: (args) => asksFirst.has(String(args["id"] ?? "")),
+    set_page_asks_first: (args) => {
+      const id = String(args["id"] ?? "");
+      if (args["on"] === true) asksFirst.add(id);
+      else asksFirst.delete(id);
+      return asksFirst.has(id);
     },
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),

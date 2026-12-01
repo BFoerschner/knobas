@@ -11,7 +11,7 @@
  * unreachable server is said in plain words and nothing more: the scheduler
  * retries it on its own (P7), and there is nothing to re-enter.
  */
-import type { AuthState, CredentialHealth, SourceSummary, SourceSyncStatus } from "../ipc/sources";
+import type { AuthState, CredentialHealth, QueuedWrite, SourceSummary, SourceSyncStatus } from "../ipc/sources";
 import { ago } from "../shell/time";
 import { clockLabel } from "../time/format";
 
@@ -136,6 +136,19 @@ export function healthyRollup(healthy: readonly SourceReading[], now: Date = new
   const lines = first.length > 0 ? [first.join(", "), ...second] : second;
   const tone: ReadingTone = having("warn").length > 0 ? "warn" : having("info").length > 0 ? "info" : synced.length > 0 ? "ok" : "muted";
   return { text: lines[0]!, rest: lines.length > 1 ? lines.slice(1).join(", ") : null, tone };
+}
+
+/**
+ * The queue control's words while writes wait for a source that does not answer (#2748, the mockup's *1 write waits
+ * for prod-01*): how many, and for which sources by name. `null` when none waits so: a write waits for its source, not
+ * for the reader, until the source answers again, so the reader learns why nothing lands.
+ */
+export function waitingWords(rows: readonly Pick<QueuedWrite, "source_id" | "state" | "wait_reason">[], nameOf: (sourceId: string) => string): string | null {
+  const waiting = rows.filter((row) => row.state === "pending" && row.wait_reason === "unreachable");
+  if (waiting.length === 0) return null;
+  const sources = [...new Set(waiting.map((row) => row.source_id))].map(nameOf);
+  const named = sources.length === 1 ? sources[0]! : `${sources.slice(0, -1).join(", ")} and ${sources.at(-1)!}`;
+  return `${waiting.length} ${waiting.length === 1 ? "write waits" : "writes wait"} for ${named}`;
 }
 
 /** *3 queued writes*, *1 queued write*, *No queued writes*. */
