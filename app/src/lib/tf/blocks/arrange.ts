@@ -50,10 +50,18 @@ export function rearranged(block: ViewBlock, inner: readonly ViewBlock[]): ViewB
       return { ...block, blocks: block.blocks.map((one, n) => inner[n] ?? one) };
     case "side_panel":
       return { ...block, panel: inner[0] ?? block.panel, main: inner[1] ?? block.main };
-    // A block that arranges none is as it is; `arrangedIn` names each, so a new arrangement is caught there.
+    // A block that arranges none is as it is, each by name (#2773): a new arrangement fails the type check here too.
     default:
-      return block;
+      return asItIs(block);
   }
+}
+
+/** The blocks that arrange none, as {@link arrangedIn} names them. */
+type ArrangesNone = "facts" | "text" | "entities" | "diff" | "log" | "settings" | "actions" | "tree" | "file" | "page_head" | "table" | "filters" | "note";
+
+/** A block that arranges none, as it is; any other is a type error at the caller. */
+function asItIs(block: Extract<ViewBlock, { type: ArrangesNone }>): ViewBlock {
+  return block;
 }
 
 /** `block` with `f` applied to it and to every block it arranges, at any depth, innermost first. */
