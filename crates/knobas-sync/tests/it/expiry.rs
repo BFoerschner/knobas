@@ -349,6 +349,23 @@ impl Fixture {
         .await
         .unwrap();
     }
+
+    /// A proposal between `from` and `to` that nobody has confirmed: a
+    /// detector's guess, not a link (#2769).
+    async fn propose(&self, from: &str, to: &str) {
+        sqlx::query(
+            "insert into knobas.link
+                    (from_id, to_id, origin, created_by,
+                     confirmed_at, rule, rule_class, reason)
+             values ($1, $2, 'suggested', 'system',
+                     null, 'same_key', 'exact_key', 'both name the same key')",
+        )
+        .bind(self.id(from))
+        .bind(self.id(to))
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
 }
 
 /// A finished run is kept for its state's time and then leaves the mirror,
@@ -475,6 +492,36 @@ async fn a_linked_item_does_not_expire() {
 
     f.run_at(noon() + Duration::days(2)).await.unwrap();
     assert_eq!(f.live().await, ["a", "b"], "both ends of the link stay");
+}
+
+/// A proposal is not a link until it is confirmed (#2769): an item whose
+/// only link is an unconfirmed proposal expires, on arrival and after a run,
+/// while the ends of a confirmed link stay.
+#[tokio::test]
+async fn an_item_with_only_a_proposed_link_expires() {
+    for handed_again in [true, false] {
+        let f = Fixture::new().await;
+        let all = || {
+            vec![
+                run("a", "done", Some(noon())),
+                run("b", "done", Some(noon())),
+                run("c", "done", Some(noon())),
+                run("d", "done", Some(noon())),
+            ]
+        };
+        f.hands(all());
+        f.run_at(noon()).await.unwrap();
+        f.link("a", "b").await;
+        f.propose("c", "d").await;
+
+        f.hands(if handed_again { all() } else { Vec::new() });
+        f.run_at(noon() + Duration::days(2)).await.unwrap();
+        assert_eq!(
+            f.live().await,
+            ["a", "b"],
+            "only the confirmed link's ends stay (handed again: {handed_again})"
+        );
+    }
 }
 
 /// A run that expires most of a kind is not held and raises no health
