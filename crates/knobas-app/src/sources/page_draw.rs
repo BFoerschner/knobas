@@ -222,8 +222,8 @@ mod tests {
                 &crate::sources::Registry::for_process(),
             )
             .into_iter()
-                .find(|d| d.adapter_kind == "mock")
-                .expect("the mock is compiled in")
+            .find(|d| d.adapter_kind == "mock")
+            .expect("the mock is compiled in")
         }
         async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
             Ok(ConnectionInfo::default())
@@ -292,6 +292,10 @@ mod tests {
             keys(older_rows(&source, &address, "steps", vec![item.clone()]).await),
             ["step-mock:t1"]
         );
-        assert!(older_rows(&source, &address, "none", vec![item]).await.is_empty());
+        assert!(
+            older_rows(&source, &address, "none", vec![item])
+                .await
+                .is_empty()
+        );
     }
 }
