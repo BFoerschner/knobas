@@ -6,13 +6,12 @@
 import { expect, test, vi } from "vitest";
 
 import type { TableRow } from "../../ipc/entity";
-import { LeftOut } from "./left-out.svelte";
+import { LEFT_OUT_MOST, LeftOut } from "./left-out.svelte";
 import { forgetWatch, heldToFour } from "./watch.svelte";
 
 const row = (key: string, word = "done"): TableRow => ({ key, cells: [{ type: "text", text: word }], path: null });
 const ADDRESS = { page: "x:desk", path: "", state: { state: ["running"] } };
 const AT = JSON.stringify(["a", ADDRESS]);
-
 
 function asking() {
   const asked: string[][] = [];
@@ -95,4 +94,46 @@ test("a read by key is one of the source's four page reads in flight (#2744)", a
   await vi.waitFor(() => expect(asked).toEqual([["k1"]]));
   for (const done of out) done();
   forgetWatch();
+});
+
+test("past the most a read asks, the keys asked least lately go first, so every row left out is read in turn", async () => {
+  const { asked, answers, left } = asking();
+  const keys = Array.from({ length: LEFT_OUT_MOST + 50 }, (_, n) => `k${n}`);
+  left.ask(AT, keys);
+  expect(asked[0], "the first in the table's order").toEqual(keys.slice(0, LEFT_OUT_MOST));
+  answers.shift()!.resolve([]);
+  await vi.waitFor(() => expect(left.of(AT, "k0")).toEqual({ row: null, muted: true }));
+  left.ask(AT, keys);
+  expect(asked[1]!.slice(0, 50), "the ones never asked first").toEqual(keys.slice(LEFT_OUT_MOST));
+  expect(asked[1]).toHaveLength(LEFT_OUT_MOST);
+});
+
+test("one read by key out at a time: a read that lands while it is out asks nothing, and another address asks at once", async () => {
+  const { asked, answers, left } = asking();
+  left.ask(AT, ["k1"]);
+  left.ask(AT, ["k1", "k2"]);
+  expect(asked, "the first is still out").toEqual([["k1"]]);
+  expect(left.of(AT, "k2"), "not asked: drawn as it was").toBeUndefined();
+  answers.shift()!.resolve([row("k1")]);
+  await vi.waitFor(() => expect(left.of(AT, "k1")).toEqual({ row: row("k1"), muted: false }));
+  left.ask(AT, ["k1", "k2"]);
+  expect(asked, "asked again once it landed, the key never asked first").toEqual([["k1"], ["k2", "k1"]]);
+  const other = JSON.stringify(["a", { ...ADDRESS, state: { state: ["failed"] } }]);
+  const both = new LeftOut({ pageRows: (_source, _address, keys) => (asked.push([...keys]), new Promise(() => {})) });
+  both.ask(AT, ["k3"]);
+  both.ask(other, ["k4"]);
+  expect(asked.slice(2), "a new address does not wait on the last one's").toEqual([["k3"], ["k4"]]);
+});
+
+test("no rows by key is remembered for the page and path that answered it, not the source's other places", async () => {
+  const asked: string[][] = [];
+  const left = new LeftOut({
+    pageRows: (_source, address, keys) => (asked.push([...keys]), Promise.resolve(address.path === "" ? [row(keys[0]!)] : null)),
+  });
+  const detail = JSON.stringify(["a", { ...ADDRESS, path: "transfer/k1", state: {} }]);
+  left.ask(detail, ["s1"]);
+  await vi.waitFor(() => expect(left.of(detail, "s1")).toEqual({ row: null, muted: true }));
+  left.ask(AT, ["k1"]);
+  expect(asked, "the yard is still asked").toEqual([["s1"], ["k1"]]);
+  await vi.waitFor(() => expect(left.of(AT, "k1")).toEqual({ row: row("k1"), muted: false }));
 });
