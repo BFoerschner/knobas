@@ -279,8 +279,11 @@ pub const ROLE: &str = "wasm-fixture:survey-desk";
 pub const PAGE: &str = "Survey desk";
 
 /// The fixture's one source action (#1407), declared in the descriptor's
-/// `source_actions` and offered on every survey's view.
-pub const BOOK_REPAIR: &str = "book_repair";
+/// `source_actions` and offered on every survey's view and on the page's
+/// head. A `static`, not a `const`: a const is copied into each place that
+/// uses it, and the install tests patch its one occurrence in the component
+/// (`external_adapter_install::patched`).
+pub static BOOK_REPAIR: &str = "book_repair";
 
 /// Its website's front page, after the base URL (ux30, the descriptor's
 /// `web_links`).
