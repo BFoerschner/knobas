@@ -879,3 +879,85 @@ async fn a_restore_replaces_the_seeded_layers_with_the_archives_and_keeps_them_o
         "an archive that carries no layers must not clear this machine's"
     );
 }
+
+/// **A source's keep times and the expiry mark survive the machine move**
+/// (#2752, #2753, ADR-0068: "all three are carried in a backup"). The keep
+/// times at all three levels are one `knobas.setting` row per source, and
+/// an expired item's mark sits beside its tombstone in `knobas.entity`, so
+/// both are in the archive by construction -- which, as for the time
+/// settings above, is the claim that stops being true silently. The archive
+/// names the settings table, and the row and the mark read back after a
+/// restore through the engine's own reader.
+#[tokio::test]
+async fn a_restored_backup_brings_back_the_keep_times_and_the_expiry_mark() {
+    use knobas_source::expiry::Keep;
+    use knobas_sync::expiry::{KeepScope, set_keep, settings};
+
+    let source = knobas_db::test_util::scratch_database("keepsource").await;
+    let from = source.pool(2).await.unwrap();
+
+    let lane = "yard:lane-reefer";
+    for (scope, state, keep) in [
+        (KeepScope::Source, "done", Keep::Week),
+        (KeepScope::Parent(lane.to_owned()), "failed", Keep::Quarter),
+        (
+            KeepScope::Group {
+                parent: lane.to_owned(),
+                group: "Load".to_owned(),
+            },
+            "done",
+            Keep::DoNotKeep,
+        ),
+    ] {
+        set_keep(&from, "yard", "transfer", &scope, state, Some(keep))
+            .await
+            .expect("a keep time is set");
+    }
+    let kept = settings(&from, "yard").await.unwrap();
+
+    let expired = format!("yard:{}", token("transfer"));
+    sqlx::query(
+        "insert into knobas.entity (id, kind, title, deleted_at, expired)
+         values ($1, 'transfer', 'Reefer discharge', now(), true)",
+    )
+    .bind(&expired)
+    .execute(&from)
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("keep-times.knobas");
+    backup::dump(&source, &archive).await.expect("a backup");
+    let contents = backup::archive_contents(&archive)
+        .await
+        .expect("the archive lists");
+    assert!(
+        contents.iter().any(|entry| {
+            entry.kind == "TABLE DATA" && entry.schema == "knobas" && entry.name == "setting"
+        }),
+        "knobas.setting is not in the archive: {contents:?}"
+    );
+
+    let target = knobas_db::test_util::scratch_database("keeprestore").await;
+    backup::restore(&target, &archive)
+        .await
+        .expect("restore into an empty database");
+    let into = target.pool(2).await.unwrap();
+
+    assert_eq!(
+        settings(&into, "yard").await.unwrap(),
+        kept,
+        "the source's, the lane's and its flow's keep times came back"
+    );
+    let mark: Option<(bool, bool)> =
+        sqlx::query_as("select deleted_at is not null, expired from knobas.entity where id = $1")
+            .bind(&expired)
+            .fetch_optional(&into)
+            .await
+            .unwrap();
+    assert_eq!(
+        mark,
+        Some((true, true)),
+        "the tombstone came back marked as expired"
+    );
+}
