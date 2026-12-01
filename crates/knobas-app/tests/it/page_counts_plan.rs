@@ -10,8 +10,9 @@
 //! kind's), with a page source
 //! whose switch is on and one whose switch is off, no node of `explain
 //! analyze` handles, over all its loops and with what it filtered away,
-//! more than the counted kind's items. Planned before and after an
-//! `analyze`. A wall-clock budget would measure the machine.
+//! more than the counted source's items of the kind: not the mirror, and
+//! not the switched-off source's. Planned before and after an `analyze`. A
+//! wall-clock budget would measure the machine.
 
 use knobas_app::sources::Registry;
 use sqlx::PgPool;
@@ -129,7 +130,8 @@ async fn the_nav_counts_read_the_counted_kind_and_not_the_mirror() {
         .expect("a pool on the scratch database");
     knobas_db::plan_shape::never_analyzed(&pool).await;
     seed(&pool).await;
-    let bound = f64::from(2 * TRANSFERS);
+    // The yard's transfers: the quay's, switched off, are not bound.
+    let bound = f64::from(TRANSFERS);
     let mirror = OTHERS + 2 * TRANSFERS;
 
     for analyzed in [false, true] {
@@ -144,7 +146,7 @@ async fn the_nav_counts_read_the_counted_kind_and_not_the_mirror() {
         assert!(
             most <= bound,
             "analyzed {analyzed}: {node} handles {most} rows of a {mirror}-item mirror, \
-             more than the {bound} transfers: the counts read the mirror, not the kind\n{json:#}"
+             more than the yard's {bound} transfers: the counts read past the counted source's kind\n{json:#}"
         );
     }
 
