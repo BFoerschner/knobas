@@ -73,6 +73,7 @@
   import TfActionButtons from "./TfActionButtons.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
   import { tracks } from "./size";
+  import { tableWindow } from "./table-window";
   import { nearEnd } from "../tickets/near-end";
   import { HeldOrder } from "../held-order.svelte";
   import { pageVisible } from "../kept-pages.svelte";
@@ -123,7 +124,7 @@
   const twoLines = $derived(columns.some((column) => column.kind === "key"));
 
   // svelte-ignore state_referenced_locally
-  const win = new Windowed({ count: () => rows.length, key: (i) => rows[i]!.key, estimate: twoLines ? 46 : 36, from: 40 });
+  const win = new Windowed({ count: () => rows.length, key: (i) => rows[i]!.key, ...tableWindow(twoLines) });
 
   /** The address a row opens, where it has one and the table stands on a page; else the row is plain. */
   const opens = (row: TableRow) => (row.path !== null && host.openRow !== null && host.hrefOfPath(row.path) !== null ? row.path : null);

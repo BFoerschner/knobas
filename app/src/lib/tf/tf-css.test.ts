@@ -918,6 +918,21 @@ test("a scroller that keeps its bar's gutter keeps its painted clip unpositioned
   }
 });
 
+// #2768: an adapter page's table of 3,000 transfers scrolled at 50 fps at 6x. Its scroller is Builds' (`.tf-bmain`), whose
+// clip stays unpositioned (above), so its rows shared one paint layer with the page: every frame's scrollbar repaint and
+// every row swap walked all ~45 drawn rows of ten cells. Each row a paint layer of its own, a swap paints the rows it adds,
+// and a frame that moves the thumb replays the rest as they were. No z-index on a row, so none is a stacking context and
+// nothing changes what draws over what; but a focused row's ring reaches past its box, and a later row (a paint layer,
+// painted after it) would draw a hovered or tinted background over it, so the focused row alone is lifted.
+test("an adapter table's rows are paint layers of their own, and a focused row's ring stays over its neighbours (#2768)", () => {
+  const rules = [...code.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selectors: selector!.split(",").map((s) => s.trim()), body: body! }));
+  const rows = rules.filter((rule) => rule.selectors.includes(".tf-vt-body > .tf-vt-row"));
+  expect(rows.some((rule) => /(^|;)\s*position:\s*relative\s*(;|$)/.test(rule.body)), ".tf-vt-body > .tf-vt-row is positioned").toBe(true);
+  expect(rows.some((rule) => /z-index/.test(rule.body)), "no row is a stacking context").toBe(false);
+  const focused = rules.filter((rule) => rule.selectors.includes(".tf-vt-body > .tf-vt-row:focus-visible"));
+  expect(focused.some((rule) => /(^|;)\s*z-index:\s*1\s*(;|$)/.test(rule.body)), "the focused row stands over the rows after it").toBe(true);
+});
+
 /** A selector list split at its top-level commas, not those inside `:not(…)`. */
 function topLevel(list: string): string[] {
   const out: string[] = [];
