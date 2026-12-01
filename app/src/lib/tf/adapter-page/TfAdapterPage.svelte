@@ -40,9 +40,6 @@
   export type AdapterPagePorts = PageReadPorts & RailPorts & { submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite> };
 
   const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, submitWrite: (payload) => submitWrite(payload) };
-
-  /** The kind of a page's echo on an item (#2748): one per item, wherever on the page it was pressed. */
-  const ON_ITEM = "action";
 </script>
 
 <script lang="ts">
@@ -60,7 +57,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { addressTarget, pageHash, readPagePlace, withAddress, withState, type ViewState } from "./address";
+  import { addressTarget, ON_ITEM, pageHash, readPagePlace, readShows, withAddress, withState, type ViewState } from "./address";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { inTextField } from "../../shell/keys";
@@ -150,7 +147,7 @@
     read: (how) => {
       if (reading === null) return Promise.resolve("gone");
       // The page's echoes whose write was sent before this read was asked: its answer shows what they wrote (#2748).
-      const sent = sentEchoes();
+      const sent = sentEchoes(addressTarget(reading[0], reading[1]));
       return reads.read(reading[0], reading[1], how).then((landed) => {
         if (landed === "answered") settle(sent);
         return landed;
@@ -389,11 +386,16 @@
     return null;
   }
 
-  /** The writes of this page's echoes already sent: a read asked now shows what they wrote. */
-  function sentEchoes(): Set<number> {
+  /**
+   * The writes of this page's echoes already sent that a read of the address targeted `here` shows: every one on an
+   * item, and one on an address only where it is this address, since a read of another place shows nothing of it.
+   */
+  function sentEchoes(here: string): Set<number> {
     const sent = new Set<number>();
     for (const entity of untrack(echoedEntities)) {
-      for (const one of untrack(() => echoesOn(entity))) if (one.surface === surface && one.state === "sent" && one.write !== null) sent.add(one.write);
+      for (const one of untrack(() => echoesOn(entity))) {
+        if (readShows(one.kind, entity, here) && one.surface === surface && one.state === "sent" && one.write !== null) sent.add(one.write);
+      }
     }
     return sent;
   }

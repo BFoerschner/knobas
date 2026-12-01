@@ -138,7 +138,6 @@ export function healthyRollup(healthy: readonly SourceReading[], now: Date = new
   return { text: lines[0]!, rest: lines.length > 1 ? lines.slice(1).join(", ") : null, tone };
 }
 
-/** *3 queued writes*, *1 queued write*, *No queued writes*. */
 /**
  * The queue control's words while writes wait for a source that does not answer (#2748, the mockup's *1 write waits
  * for prod-01*): how many, and for which sources by name. `null` when none waits so: a write waits for its source, not
@@ -152,6 +151,7 @@ export function waitingWords(rows: readonly Pick<QueuedWrite, "source_id" | "sta
   return `${waiting.length} ${waiting.length === 1 ? "write waits" : "writes wait"} for ${named}`;
 }
 
+/** *3 queued writes*, *1 queued write*, *No queued writes*. */
 export function queuedWords(pending: number): string {
   if (pending === 0) return "No queued writes";
   return `${pending} queued write${pending === 1 ? "" : "s"}`;

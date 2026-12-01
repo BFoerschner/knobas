@@ -9,7 +9,8 @@
  * - **Only while shown.** Nothing is read while the page is hidden (another page in front, the window hidden). On the
  *   return one read is made, if the last is older than the pace; else the count goes on where it was.
  * - **`R` reads now, `L` pauses** ({@link PageWatch.press}, {@link PageWatch.toggle}). A press reads even while paused.
- * - **After a write, 2 s for 20 s** ({@link PageWatch.follow}): a landed write from the page calls it (#2748). Those
+ * - **After a write, 2 s for 20 s** ({@link PageWatch.follow}): a landed write from the page calls it (#2748), paused
+ *   or not, as a press reads paused or not; then back to the pace, or to the pause. Those
  *   reads are a person's, not the watch's: they show the write took, which ADR-0042 (amended 2026-11-17) sends in front
  *   for 30 s after a person's write lands.
  * - **A silent source costs less each time.** A read that fails doubles the wait before the next, up to a minute;
@@ -90,8 +91,10 @@ export class PageWatch {
 
   /** The milliseconds to the next read by itself, from the last one; `null` while none goes by itself. */
   wait(now: number = Date.now()): number | null {
-    if (this.paused) return null;
-    const base = now < this.followUntil ? FOLLOW_EVERY_MS : PACE_MS[this.pace];
+    const following = now < this.followUntil;
+    // A follow is the reader's own write showing it took, as a press is: it reads while paused too.
+    if (this.paused && !following) return null;
+    const base = following ? FOLLOW_EVERY_MS : PACE_MS[this.pace];
     if (base === null) return null;
     return this.fails === 0 ? base : Math.min(LONGEST_WAIT_MS, base * 2 ** this.fails);
   }

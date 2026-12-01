@@ -79,6 +79,18 @@ export function addressOfWrite(fields: unknown): PageAddress | null {
   }
 }
 
+/** The kind of a page's echo on an item (#2748): one per item, wherever on the page it was pressed. */
+export const ON_ITEM = "action";
+
+/**
+ * Whether a read of the address targeted `here` shows what the write of an echo of `kind` on `entity` did (#2748,
+ * #2749): every write to an item, as far as the page can tell, and a write to an address only where it is this one,
+ * since a read of another place shows nothing of it.
+ */
+export function readShows(kind: string, entity: string, here: string): boolean {
+  return kind === ON_ITEM || entity === here;
+}
+
 /** The address of `path` on `source`'s page `section` with `state`: the source's first address for an empty path. */
 export function pageHash(section: string, source: string, path: string, state: ViewState = {}): string {
   const head = `#/${section}/${encodeURIComponent(source)}`;

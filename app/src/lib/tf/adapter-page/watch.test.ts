@@ -66,6 +66,21 @@ test("after a write the page is read every 2 s for 20 s, as a person's, then at 
   expect(asked.filter((how) => how === "follow")).toHaveLength(9);
 });
 
+test("a follow reads while paused, as a press does, then the page stays paused (#2748)", async () => {
+  watch.show(true);
+  watch.start();
+  await land();
+  watch.toggle();
+  watch.follow();
+  for (let n = 0; n < 9; n++) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    await land();
+  }
+  expect(asked.filter((how) => how === "follow"), "the reader's own write shows it took").toHaveLength(9);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(asked.filter((how) => how === "tick"), "then paused, as the reader left it").toHaveLength(0);
+});
+
 test("a tick is skipped while the read before it is still out; its landing sets the next (#2744)", async () => {
   watch.show(true);
   watch.start();

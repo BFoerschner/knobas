@@ -32,7 +32,8 @@ export function asksFirst(sourceId: string, ports: AskPorts = BRIDGE): boolean |
         (on) => {
           if (!switched.has(sourceId)) switched.set(sourceId, on);
         },
-        () => {},
+        // Not answered: asked again the next time it is wanted, rather than asking before every write for good.
+        () => void asking.delete(sourceId),
       ),
     );
   }
@@ -51,12 +52,12 @@ export async function chooseAsks(sourceId: string, on: boolean, ports: AskPorts 
 
 /**
  * The sentence the shell asks in for a write whose action declares no dialog, with the switch on: built from the
- * action's name and its target's title, naming the source it goes to. *Pause on reefer-89806319? knobas sends it
- * to Harbour yard.*
+ * action's name and its target's title, naming the source it goes to: *Pause on reefer-89806319 goes to Harbour
+ * yard.* The dialog's title already asks, so the body says what follows without asking again (Controls, *Dialogs*).
  */
 export function askSentence(name: string, title: string, source: string): string {
   const what = title === "" ? name : `${name} on ${title}`;
-  return `${what}? knobas sends it to ${source}.`;
+  return `${what} goes to ${source}.`;
 }
 
 /** Tests only: forget every switch. */

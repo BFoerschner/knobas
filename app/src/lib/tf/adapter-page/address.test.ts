@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 
 import { parseTfHash } from "../route";
 import { addSection, forgetAddedSections } from "../sections.svelte";
-import { ADDRESS_FIELD, addressOfWrite, addressTarget, pageHash, pageSectionId, readPagePlace, readViewState, withAddress, withState, type ViewState } from "./address";
+import { ADDRESS_FIELD, addressOfWrite, addressTarget, ON_ITEM, pageHash, pageSectionId, readPagePlace, readShows, readViewState, withAddress, withState, type ViewState } from "./address";
 
 afterEach(() => forgetAddedSections());
 
@@ -91,4 +91,12 @@ test("#2749: a source action carries its address in its fields, beside the dialo
   expect(withAddress({ Comment: { entity: "yard:reefer-1", body: "hi" } }, at)).toEqual({ Comment: { entity: "yard:reefer-1", body: "hi" } });
   expect(addressOfWrite({})).toBeNull();
   expect(addressOfWrite({ [ADDRESS_FIELD]: "the yard" }), "a field that holds no address").toBeNull();
+});
+
+test("#2749: a read of one address settles the echoes of writes to it and to items, never one pressed at another address", () => {
+  const yard = addressTarget("yard", { page: "wasm-fixture:survey-desk", path: "" });
+  const transfer = addressTarget("yard", { page: "wasm-fixture:survey-desk", path: "transfer/reefer-1" });
+  expect(readShows("head", yard, yard)).toBe(true);
+  expect(readShows("head", yard, transfer), "the gate's echo waits for a read of the yard").toBe(false);
+  expect(readShows(ON_ITEM, "yard:reefer-1", transfer)).toBe(true);
 });

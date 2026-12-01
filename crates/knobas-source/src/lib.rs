@@ -1494,7 +1494,8 @@ pub enum WriteOp {
         /// The adapter's own name for the action (#1194, ADR-0029).
         id: String,
         /// The answers of the dialog the adapter declared, by field name. The
-        /// shell copies `id` and these from the action and never reads them.
+        /// shell copies `id` and these from the action and never reads them,
+        /// but for [`ADDRESS_FIELD`], which is knobas's own.
         ///
         /// An action pressed on a page's address, where it targets no item
         /// (#2749, ADR-0066 *Writes from a page*), also carries that address

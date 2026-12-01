@@ -244,7 +244,7 @@ test("#2750: the switch is on the source's page in Settings, off by default, and
   const key = row.dataset["key"]!;
   button(row, "Pause")!.click();
   flushSync();
-  expect(text(dialogOf()), "the action's name, its target's title and the source").toContain(`Pause on ${key}? knobas sends it to Harbour yard.`);
+  expect(text(dialogOf()), "the action's name, its target's title and the source").toContain(`Pause on ${key} goes to Harbour yard.`);
   expect(writes, "nothing goes before the reader says so").toEqual([]);
   dialogButton("Pause")!.click();
   await pass(0);
@@ -260,7 +260,7 @@ test("#2750: an action that declares a dialog asks in the adapter's sentence onc
   flushSync();
   expect(target.ownerDocument.querySelectorAll(".tf-pr-dialog"), "one dialog").toHaveLength(1);
   expect(text(dialogOf())).toContain(`Retry ${row.dataset["key"]!} from`);
-  expect(text(dialogOf()), "not the shell's sentence").not.toContain("knobas sends it to");
+  expect(text(dialogOf()), "not the shell's sentence").not.toContain("goes to Harbour yard");
   dialogButton("Retry")!.click();
   await pass(0);
   expect(writes).toHaveLength(1);
@@ -280,6 +280,6 @@ test("#2750: a source whose switch is on asks for the head's write to its addres
   writes = [];
   headButton("Open the gate")!.click();
   flushSync();
-  expect(text(dialogOf())).toContain("Open the gate on Yard? knobas sends it to Harbour yard.");
+  expect(text(dialogOf())).toContain("Open the gate on Yard goes to Harbour yard.");
   expect(writes).toEqual([]);
 });

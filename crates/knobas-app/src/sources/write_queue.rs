@@ -825,6 +825,7 @@ pub(crate) async fn submittable(
     // the source's adapter brings, the address goes to the adapter as a read
     // of it is handed (only the keys its page names), and the target is the
     // address's own under the source, so the queue orders it by the place.
+    let pressed_on = op.address();
     if let WriteOp::SourceAction {
         entity: target,
         fields,
@@ -832,15 +833,12 @@ pub(crate) async fn submittable(
     } = &mut op
         && fields.contains_key(knobas_source::ADDRESS_FIELD)
     {
-        let address: knobas_source::page::PageAddress = fields
-            .get(knobas_source::ADDRESS_FIELD)
-            .and_then(|text| serde_json::from_str(text).ok())
-            .ok_or_else(|| {
-                IpcError::invalid(format!(
-                    "the field {:?} of a write to {target:?} holds no page address",
-                    knobas_source::ADDRESS_FIELD
-                ))
-            })?;
+        let address = pressed_on.ok_or_else(|| {
+            IpcError::invalid(format!(
+                "the field {:?} of a write to {target:?} holds no page address",
+                knobas_source::ADDRESS_FIELD
+            ))
+        })?;
         let page = template
             .roles
             .iter()
