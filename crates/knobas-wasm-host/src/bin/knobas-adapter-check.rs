@@ -12,8 +12,8 @@
 //! line for each page a custom role declares, which install's page rules held
 //! (#2754); exit 1 naming the adapter (or the manifest's path, before the
 //! manifest is read) and install's reason when it would refuse, then, when the
-//! descriptor breaks static rules, every one of them in install's words, so a
-//! page's declaration is fixed from one run; exit 2 on a wrong call.
+//! descriptor breaks a static rule install did not name, every rule it breaks
+//! in install's words; exit 2 on a wrong call.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -60,13 +60,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(refusal) => {
-            eprintln!("knobas-adapter-check: {name} is refused: {refusal}");
-            // Every static rule the descriptor breaks, as install would name each.
-            if matches!(refusal, Refusal::Rule(_))
-                && let Ok(adapter) = WasmAdapter::from_bytes(&artifact)
-            {
+            let said = refusal.to_string();
+            eprintln!("knobas-adapter-check: {name} is refused: {said}");
+            // Every static rule the descriptor breaks, as install would name
+            // each, whatever install refused first: a role claim or the hash
+            // refused before the rules would otherwise hide them.
+            if let Ok(adapter) = WasmAdapter::from_bytes(&artifact) {
                 let faults = manifest::descriptor_faults(&adapter.template());
-                if faults.len() > 1 {
+                if faults.iter().any(|fault| *fault != said) {
                     eprintln!("knobas-adapter-check: every rule it breaks:");
                     for fault in faults {
                         eprintln!("  {fault}");

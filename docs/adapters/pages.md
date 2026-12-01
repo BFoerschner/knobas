@@ -8,7 +8,7 @@ The worked example is knobas' own fixture component, `crates/knobas-wasm-fixture
 
 ## What you cannot do
 
-- **Ship markup, style or script.** Every string you write is text, which knobas interpolates and never renders. A size is a typed number, never a CSS length. There is no frame to load a page of your own into.
+- **Ship markup, style or script.** Every string you write is text, which knobas interpolates and never renders as markup; a text block you mark `markdown` is drawn by knobas' Markdown component, which builds no markup from it. A size is a typed number, never a CSS length. There is no frame to load a page of your own into.
 - **Name a key.** The keys are knobas': `↑` `↓` and `Enter` in a table, `J` and `K` between rows' addresses, `/` to the search, `R` and `⌘R` to read now, `L` to pause, `Esc` back. No block carries a shortcut.
 - **Read the reader's settings.** Whether the page's nav entry is hidden, the pace a reader chose, whether a source counts on the nav, *Ask before every write*, how long finished items are kept: knobas keeps each and your adapter never sees it.
 - **Keep the view state.** The pills, the search, the range, the open tab and the scope are knobas', held in the address and handed to each read. Keep nothing of them between two calls.
@@ -221,7 +221,7 @@ Run the local check over your release before you publish it ([testing.md](testin
 cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json
 ```
 
-It runs install's own checks. On success it names each page it held to the page rules. On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, so you fix a page's declaration from one run.
+It runs install's own checks. On success it names each page it held to the page rules. On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. A rule names its first fault, so fix and run it again until it passes.
 
 ## Checklist for a page
 
