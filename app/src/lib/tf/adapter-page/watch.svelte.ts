@@ -170,7 +170,12 @@ export class PageWatch {
   #landed(turn: number, landed: Landed): void {
     if (turn !== this.#turn) return;
     this.#out = Math.max(0, this.#out - 1);
-    if (landed === "gone") return;
+    // A read a later one overtook (a tick behind a press that answered first) lands nowhere, but when it is the last
+    // out, the next read is set from the one that did land, or the watch would stop.
+    if (landed === "gone") {
+      if (this.#out === 0) this.#schedule();
+      return;
+    }
     this.last = Date.now();
     this.fails = landed === "answered" ? 0 : this.fails + 1;
     this.#schedule();

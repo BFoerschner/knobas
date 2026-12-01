@@ -83,6 +83,21 @@ test("a tick is skipped while the read before it is still out; its landing sets 
   expect(asked, "one pace after the press landed").toEqual(["first", "press", "tick"]);
 });
 
+test("a press that lands before the tick it overtook still sets the next read, when the tick lands gone", async () => {
+  watch.show(true);
+  watch.start();
+  await land();
+  await vi.advanceTimersByTimeAsync(5_000);
+  watch.press();
+  expect(asked).toEqual(["first", "tick", "press"]);
+  // The press, a person's, answers first; the tick, behind it in the background lane, then lands nowhere.
+  landing.splice(1, 1)[0]!("answered");
+  await vi.advanceTimersByTimeAsync(0);
+  await land("gone");
+  await vi.advanceTimersByTimeAsync(5_100);
+  expect(asked, "the watch goes on one pace after the press").toEqual(["first", "tick", "press", "tick"]);
+});
+
 test("a failed read doubles the wait up to a minute, and the first answer restores the pace (#2744)", async () => {
   watch.show(true);
   watch.start();
