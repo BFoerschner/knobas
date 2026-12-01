@@ -158,8 +158,8 @@ fn at(path: &str, state: &[(&str, &[&str])]) -> PageAddress {
     address
 }
 
-/// The texts of a view's text blocks, in order.
-/// Every text block's words, those an arrangement holds too (#2731).
+/// The texts of a view's text blocks, in order, those an arrangement holds
+/// too (#2731).
 fn texts(view: &SourceView) -> Vec<&str> {
     view.every_block()
         .into_iter()

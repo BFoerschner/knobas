@@ -209,7 +209,7 @@ A kind of many short-lived items may leave the mirror once they have rested in a
   "group": {"label": "Flow", "at": [["flow"]]}}}
 ```
 
-knobas expires them; you keep handing every item as you do and tombstone nothing yourself. An expired item is gone from the mirror, so the page's draws do not have it: a search or a range that reaches it is answered by `page-view` and `page-older`.
+knobas expires them; you keep handing every item as you do and tombstone nothing yourself. How long each resting state is kept is the reader's, starting from your `keep`, and you never see it. An item the reader linked or put in a job never expires; a link knobas only proposes does not keep it. The first sync checks `finished` and `group` on real records: where no resting record resolves one, expiry is off for the kind and the source's health line names the path. An expired item is gone from the mirror, so the page's draws do not have it: a search or a range that reaches it is answered by `page-view` and `page-older`.
 
 ## What knobas checks
 
