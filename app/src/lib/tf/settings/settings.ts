@@ -249,12 +249,12 @@ export function sourceState(
   if (failure) return { tone: "err", text: failure(secretNoun(source.auth_kind)), failed: true };
   if (status?.running) return { tone: "run", text: "Syncing…", failed: false };
   if (!source.enabled) return { tone: "muted", text: "Paused", failed: false };
-  if (unanswered !== null) {
-    const limit = stoppedAt(unanswered);
-    return { tone: "warn", text: limit ? `Did not answer, stopped at ${limit}` : `Did not answer: ${unanswered}`, failed: false };
-  }
+  // Its page's rail did not answer (#2737): below what a run found wrong, above a run that went right.
+  const stopped = stoppedAt(unanswered);
+  const silent: SourceState | null =
+    unanswered === null ? null : { tone: "warn", text: stopped ? `Did not answer, stopped at ${stopped}` : `Did not answer: ${unanswered}`, failed: false };
   const finished = status?.last_finished_at ?? source.last_run?.finished_at ?? null;
-  if (!finished) return { tone: "muted", text: "Not synced yet", failed: false };
+  if (!finished) return silent ?? { tone: "muted", text: "Not synced yet", failed: false };
   if (health?.state === "unreachable") {
     return { tone: "warn", text: `Unreachable, synced ${ago(finished, now)}`, failed: false };
   }
@@ -264,6 +264,7 @@ export function sourceState(
     const text = `Failed ${ago(finished, now)}`;
     return { tone: "warn", text: limit ? `${text}, stopped at ${limit}` : text, failed: false };
   }
+  if (silent !== null) return silent;
   // A sync on a good credential that left part of the source out says what
   // (#2374): Jira Software refusing the boards is not a sign-in failure.
   if (health?.state === "ok" && health.detail) {
