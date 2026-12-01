@@ -53,8 +53,8 @@ Six exports, each optional, each answering none by default in the SDK's `Adapter
 |---|---|---|---|
 | `page-views.page-view` | `page_view(&self, &PageAddress)` | yes | the view of one address |
 | `page-views.page-rail` | `page_rail(&self, page)` | yes | the source's rows of the rail |
-| `page-views.page-older` | `page_older(&self, &PageAddress, before, count)` | yes | a table's rows past what the mirror keeps, as `SyncItem`s |
-| `page-views.page-rows` | `page_rows(&self, &PageAddress, &[String])` | yes | a table's rows by key, whatever the view state narrows |
+| `page-views.page-older` | `page_older(&self, &PageAddress, table, before, count)` | yes | a table's rows past what the mirror keeps, as `SyncItem`s |
+| `page-views.page-rows` | `page_rows(&self, &PageAddress, table, &[String])` | yes | a table's rows by key, whatever the view state narrows |
 | `page-draws.page-draw` | `page_draw(&self, &PageAddress, &[PageRecord])` | no | the view of an address from mirrored records |
 | `page-draws.rail-draw` | `rail_draw(&self, page, &[PageRecord])` | no | the rail from mirrored records |
 
@@ -124,10 +124,11 @@ knobas draws the page's name and the source's before your `crumbs`; each crumb's
 
 - A value is typed and knobas says it in its own words, as Builds says it: `state` (`word`, `tone`), `text`, `mono`, `key` (with a quiet `second` line), `number`, `instant` (RFC 3339), `duration` (`seconds`; with `since`, it counts on from that instant), `size` (`bytes`), `steps` (marks up to ten, a bar that fills past that). Write no formatted time, length or size into a text cell.
 - A column's `kind` is one of those types; numbers, instants, durations and sizes align right. `width` is a typed size ([below](#sizes)). knobas draws at most 24 columns.
-- A row's `key` is its identity: knobas keeps a row that stays where the reader has it and lands new ones by its own rule. `path` is the address the row opens, where `J` and `K` walk the table's rows. `entity` is the item it is, the id your sync emits. `actions` are its writes ([Writes](#writes)).
+- A view may hold several tables, one in a side panel and one in the main block, say. Give every table but one an `id`, each its own: `"id": "steps"`. `page-rows` and `page-older` name the table they read by its `id`, empty for the table that names none, and knobas lands the rows in that table alone. A view whose tables share an `id`, or where two name none, fails its read, and the battery's clause 33 fails. The table that names none is the list the filters narrow: `Enter` in their search opens or picks in it.
+- A row's `key` is its identity, and is unique within its table: of two rows with one key knobas draws the first and drops the other, and `page-rows` answers by key. knobas keeps a row that stays where the reader has it and lands new ones by its own rule. `path` is the address the row opens, where `J` and `K` walk the table's rows. `entity` is the item it is, the id your sync emits. `actions` are its writes ([Writes](#writes)).
 - `empty` is drawn when the scope holds nothing; `no_match` while a filter the reader set matches nothing, so answer it only then, saying what you searched.
-- A row an answer leaves out stays where the reader had it until they filter again. knobas asks `page-rows` for those keys, in the background after the read, and draws each row as you answer it, in its new state: answer each as your table draws it, whatever the address's view state narrows, and leave out a key you no longer know, whose row then stays muted as last answered. Without `page-rows`, every such row stays muted.
-- `older` asks for `page-older` as the reader nears the end: the items before the row keyed `before`, newest first, at most 200, narrowed as the table is. knobas draws them with `page-draw`. Fewer than asked is the start, and the table says `start`.
+- A row an answer leaves out stays where the reader had it until they filter again. knobas asks `page-rows` for those keys, in the background after the read, and draws each row as you answer it, in its new state: answer each as the table `table` names draws it, whatever the address's view state narrows, and leave out a key you no longer know, whose row then stays muted as last answered. Without `page-rows`, every such row stays muted.
+- `older` asks for `page-older` as the reader nears the end: the items of the table `table` names before the row keyed `before`, newest first, at most 200, narrowed as that table is. knobas draws them with `page-draw` and takes the rows of the drawn table with the same `id`. Fewer than asked is the start, and the table says `start`.
 
 ### Filters
 
@@ -166,7 +167,7 @@ Three blocks arrange others and draw nothing of their own. Each holds whole bloc
      {"width": {"type": "wrap", "px": 160}, "block": {"type": "text", "text": "Rail lane: a transfer starts every 90 seconds.", "markdown": false}}]}]}}
 ```
 
-The side panel's block stays in view while the main one scrolls beside it; a panel with no `width` takes knobas' own. On a window under 900 px knobas stacks every arrangement in reading order: columns left to right, the panel before the main block. You cannot choose that width.
+The side panel's block stays in view while the main one scrolls beside it; a panel with no `width` takes knobas' own. On a window 900 px wide or less knobas stacks every arrangement in reading order: columns left to right, the panel before the main block. You cannot choose that width.
 
 ### Sizes
 
@@ -179,6 +180,7 @@ While a page is in front and the window visible, knobas reads the address in fro
 - `page-view` runs again and again for the same address. Answer from the source each time; it is not the sync, and it never starts one.
 - Reads never overlap for one address, and at most four of a source's page reads are out at once. A read the watch makes goes behind a person's reads. A source that does not answer is asked less often, up to once a minute, and the status bar names it.
 - An answer lands over what is drawn and replaces only what changed, block by block, so an unchanged block keeps its place. A block holding a field the reader is typing in stays as drawn until the field is left. Keep a row's `key` stable, and answer the same blocks in the same order for the same state.
+- knobas knows a block by its place among its siblings. A block that comes and goes with the source's state, such as a note shown only while a gate is closed, moves every block after it, and a table after it is drawn afresh: its rows sort again, the rows the reader kept go and the pick is lost. Put such a block after the table, or answer it always and change only its words and tone, as the fixture's gate note does.
 - The pace is the view's own `pace`, else the reader's choice for the source, else your `RolePage.pace`. Name a pace the server can bear.
 - After a write from the page lands, knobas reads the page every 2 s for 20 s.
 - The rail is read with the page, for every source the reader has open in it.
@@ -215,7 +217,7 @@ knobas expires them; you keep handing every item as you do and tombstone nothing
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart.
 
 Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
 
@@ -231,9 +233,10 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] Every key a tab, pill, search, range, rail row or count sets is in `state_keys`.
 - [ ] `page-view` answers the empty path, each path you hand out, and an unknown path with a head of its own; a page head is the first block.
 - [ ] `page-draw` and `rail-draw` draw from records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
-- [ ] A row's `key` is stable across reads; `no_match` is set only while a filter is.
-- [ ] `page-older` narrows by the view state as the table does, and answers fewer than asked at the start.
-- [ ] `page-rows` answers each key it knows as the table draws the row, whatever the view state narrows, and leaves out the rest.
+- [ ] A row's `key` is stable across reads and unique within its table; `no_match` is set only while a filter is.
+- [ ] A view with several tables gives every table but one an `id`, each its own.
+- [ ] `page-older` reads the table it names, narrows by the view state as that table does, and answers fewer than asked at the start.
+- [ ] `page-rows` answers each key it knows as the table it names draws the row, whatever the view state narrows, and leaves out the rest.
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
-- [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 32 pass.
+- [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 33 pass.
 - [ ] The local check passes and names your page.

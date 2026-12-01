@@ -2,7 +2,7 @@
 
 knobas checks an adapter at two moments: install runs the **static checks**, and a source's first sync runs the **data checks**. A refused install tells the reader why. A failed data check does not stop the sync; by [ADR-0028](../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md) the shell then draws no surface of that role for the source, and its health line names the path that missed. Neither tells you about a wrong cursor, a swallowed sink error or a misclassified fault. Those are the **contract battery**'s, which knobas holds every built-in adapter to and which you run yourself. Run all of them before every release, the same way knobas would.
 
-There is no `knobas adapter check` command. The checks are library functions in two knobas crates, and a host-side crate of your own calls them over your built component. The XWiki adapter's [`check/`](https://github.com/BFoerschner/knobas-adapter-xwiki/tree/main/check) is about 350 lines; copy it and change `instance()`.
+knobas has no `knobas adapter` subcommand. Install's static checks also run as the `knobas-adapter-check` binary (below); the battery and the data checks are library functions in two knobas crates, and a host-side crate of your own calls them over your built component. The XWiki adapter's [`check/`](https://github.com/BFoerschner/knobas-adapter-xwiki/tree/main/check) is about 350 lines; copy it and change `instance()`.
 
 ## The layers
 
@@ -110,6 +110,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 30 | a kind that expires declares its finished instant, resting states of its own state map and a well-formed group, and the finished instant and the group resolve on a resting record |
 | 31 | a kind that opens on a page names a page a role it claims declares and a path holding `{key}` once, and `page-view` answers a view at the address of its first record |
 | 32 | each tone a kind counts on the nav is one its own state map draws, named once |
+| 33 | the tables of each view `page-view` answers at a page's first address and at clause 31's addresses name themselves apart: at most one names no `id`, and no two share one ([pages.md](pages.md#table)) |
 
 ## Writes
 
