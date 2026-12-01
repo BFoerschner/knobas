@@ -159,3 +159,109 @@ async fn removing_takes_the_source_and_its_credential_and_tolerates_absence() {
         "a second remove finds nothing and says so"
     );
 }
+
+// -- the fixture demo's install (#2728) ----------------------------------------
+
+/// The rows the install left (one, or it installed twice): each artifact's hash and where it came from.
+async fn installed_rows(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT artifact_sha256, source_url FROM knobas.external_adapter
+          WHERE adapter_kind = 'wasm-fixture'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_fixture_installs_from_its_manifest_once() {
+    use crate::external_adapter_install::{fixture_bytes, manifest_for, release, scratch};
+    let (pool, _connector) = scratch("live_sources_install_once").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let live = LiveSources::default();
+    let artifact = fixture_bytes();
+    let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
+
+    let first = live_sources::install_local(&pool, &registry, &live, store.path(), &path)
+        .await
+        .unwrap();
+    assert_eq!(first, live_sources::Installed::Added);
+    assert!(
+        registry.loaded("wasm-fixture").is_some(),
+        "the registry the sources are added through holds it"
+    );
+    let second = live_sources::install_local(&pool, &registry, &live, store.path(), &path)
+        .await
+        .unwrap();
+    assert_eq!(second, live_sources::Installed::Unchanged);
+    let rows = installed_rows(&pool).await;
+    assert_eq!(rows.len(), 1, "one install: {rows:?}");
+    assert_eq!(rows[0].0, knobas_wasm_host::manifest::sha256(&artifact));
+}
+
+#[tokio::test]
+async fn a_rebuilt_fixture_from_another_checkout_updates_the_install_and_keeps_its_sources() {
+    use crate::external_adapter_install::{
+        add_source, fixture_bytes, manifest_for, patched, release, scratch,
+    };
+    let (pool, _connector) = scratch("live_sources_install_rebuilt").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let live = LiveSources::default();
+    let artifact = fixture_bytes();
+    let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
+    live_sources::install_local(&pool, &registry, &live, store.path(), &path)
+        .await
+        .unwrap();
+    add_source(
+        &pool,
+        &registry,
+        "fixture-yard",
+        serde_json::json!({ "lanes": true }),
+    )
+    .await;
+
+    // Another worktree's build: another artifact, under another path.
+    let rebuilt = patched(&artifact, "Reefer plug audit", "Reefer plug check");
+    let (_other, moved) = release(&rebuilt, &manifest_for(&rebuilt).to_string());
+    let outcome = live_sources::install_local(&pool, &registry, &live, store.path(), &moved)
+        .await
+        .unwrap();
+    assert_eq!(outcome, live_sources::Installed::Updated);
+    let rows = installed_rows(&pool).await;
+    assert_eq!(rows.len(), 1, "still one install: {rows:?}");
+    assert_eq!(rows[0].0, knobas_wasm_host::manifest::sha256(&rebuilt));
+    assert_eq!(
+        rows[0].1,
+        std::path::absolute(&moved).unwrap().display().to_string()
+    );
+    assert_eq!(ids_like(&pool, "fixture-yard").await, 1, "the source stays");
+}
+
+#[tokio::test]
+async fn a_refused_rebuild_from_another_checkout_leaves_the_install_where_it_came_from() {
+    use crate::external_adapter_install::{fixture_bytes, manifest_for, patched, release, scratch};
+    let (pool, _connector) = scratch("live_sources_install_refused").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let live = LiveSources::default();
+    let artifact = fixture_bytes();
+    let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
+    live_sources::install_local(&pool, &registry, &live, store.path(), &path)
+        .await
+        .unwrap();
+    let before = installed_rows(&pool).await;
+
+    // Another worktree's manifest names a hash its artifact does not have.
+    let rebuilt = patched(&artifact, "Reefer plug audit", "Reefer plug check");
+    let named = patched(&artifact, "Reefer plug audit", "Reefer plug watch");
+    let (_other, moved) = release(&rebuilt, &manifest_for(&named).to_string());
+    let refused = live_sources::install_local(&pool, &registry, &live, store.path(), &moved).await;
+    assert!(refused.is_err(), "the hash check refuses it: {refused:?}");
+    assert_eq!(
+        installed_rows(&pool).await,
+        before,
+        "the install keeps its artifact and its origin"
+    );
+}
