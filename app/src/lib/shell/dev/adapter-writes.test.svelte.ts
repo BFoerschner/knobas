@@ -251,6 +251,32 @@ test("#2750: the switch is on the source's page in Settings, off by default, and
   expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${key}`, id: "pause_transfer", fields: {} } }]);
 });
 
+test("#2770: a page switch in Settings that could not be saved says so and shows what is stored, never that it took", async () => {
+  const handlers = withFixture(demoHandlers());
+  const refused = () => Promise.reject({ code: "internal", message: "the database is read-only", source_id: null });
+  handlers["set_page_asks_first"] = refused;
+  handlers["set_page_pace"] = refused;
+  await start(handlers);
+  location.hash = "#/settings/source/a-yard";
+  await until(() => target.querySelector("[role=switch][aria-label='Ask before every write']") !== null, "Settings never showed the switch");
+  const toggle = target.querySelector<HTMLButtonElement>("[role=switch][aria-label='Ask before every write']")!;
+  await until(() => !toggle.disabled, "the switch never read its row");
+  const toasts = () => text(target.querySelector(".tf-toasts"));
+
+  toggle.click();
+  await pass(0);
+  expect(toggle.getAttribute("aria-checked"), "back to what is stored").toBe("false");
+  expect(toasts()).toContain("Could not save Harbour yard: the database is read-only");
+  expect(toasts(), "never that it took").not.toContain("asks first");
+
+  const pace = target.querySelector<HTMLSelectElement>("#tf-src-pace")!;
+  pace.value = "1m";
+  pace.dispatchEvent(new Event("change", { bubbles: true }));
+  await pass(0);
+  expect(pace.value, "back to what is stored").toBe("5s");
+  expect(toasts(), "never that it took").not.toContain("every 1m");
+});
+
 test("#2750: an action that declares a dialog asks in the adapter's sentence once, switch on or off", async () => {
   const handlers = withFixture(demoHandlers());
   handlers["set_page_asks_first"]!({ id: "a-yard", on: true });

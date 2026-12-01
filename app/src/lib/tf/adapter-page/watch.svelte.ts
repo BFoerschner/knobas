@@ -45,6 +45,9 @@ export const PACES: readonly Pace[] = ["2s", "5s", "15s", "1m", "press"];
 /** Each pace as the *Live* menu and Settings name it (#2743). */
 export const PACE_LABEL: Readonly<Record<Pace, string>> = { "2s": "Every 2 seconds", "5s": "Every 5 seconds", "15s": "Every 15 seconds", "1m": "Every minute", press: "Only when I press R" };
 
+/** Each pace inside a sentence, as Settings says what it saved: *Harbour reads yard every 5 seconds while it is shown.* */
+export const PACE_SAID: Readonly<Record<Pace, string>> = { "2s": "every 2 seconds", "5s": "every 5 seconds", "15s": "every 15 seconds", "1m": "every minute", press: "only when you press R" };
+
 /** After a write from the page: read every 2 s, for 20 s (ADR-0067). */
 export const FOLLOW_EVERY_MS = 2_000;
 export const FOLLOW_FOR_MS = 20_000;
