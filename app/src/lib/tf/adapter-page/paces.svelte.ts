@@ -32,7 +32,8 @@ export function chosenPace(sourceId: string, ports: PacePorts = BRIDGE): Pace | 
         (pace) => {
           if (!chosen.has(sourceId)) chosen.set(sourceId, pace);
         },
-        () => {},
+        // Not answered: asked again the next time it is wanted, rather than drawn as unknown for good.
+        () => void asking.delete(sourceId),
       ),
     );
   }

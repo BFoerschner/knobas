@@ -556,6 +556,8 @@ pub async fn delete(
     super::pace::forget(pool, id).await?;
     // Its keep times (#2752, ADR-0068).
     knobas_sync::expiry::forget(pool, id).await?;
+    // Its *Ask before every write* (#2750).
+    super::asks::forget(pool, id).await?;
     Ok(())
 }
 

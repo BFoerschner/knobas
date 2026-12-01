@@ -116,7 +116,7 @@
   import { chordOf, refusalOf } from "../launcher/keys";
   import { launcherKeys, type KeyStore } from "../launcher/keys.svelte";
   import { theme as sharedTheme, type Theme } from "./theme.svelte";
-  import { sourceReadings } from "./status";
+  import { sourceReadings, waitingWords } from "./status";
   import { sourceRoles } from "./roles.svelte";
   import { entityAddress, legacyAddress } from "./address";
   import { ticketRef } from "./job/job";
@@ -1261,7 +1261,7 @@
       }}
     />
   </main>
-  <TfStatusBar {readings} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} silent={[...silentSources.values()]} />
+  <TfStatusBar {readings} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} silent={[...silentSources.values()]} waits={waitingWords(queue.rows, (id) => sources?.find((one) => one.id === id)?.display_name ?? id)} />
   {@render dialogs?.(sync)}
   {#if writeQueuePanel.open}
     <WriteQueue {queue} {now} {layers} onclose={() => (writeQueuePanel.open = false)} />

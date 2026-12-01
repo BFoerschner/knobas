@@ -325,6 +325,8 @@ vi.mock("../ipc/sources", () => ({
   setSourceKeep: () => deferred([]),
   parentKeeps: () => deferred([]),
   setParentKeep: () => deferred([]),
+  pageAsksFirst: () => deferred(false),
+  setPageAsksFirst: (_id: string, on: unknown) => deferred(on),
 }));
 
 /**
@@ -3058,6 +3060,8 @@ const CASES: Case[] = [
               pageRail: () => deferred(null as never),
               pageRailDrawn: () => deferred(null as never),
               pageOlder: () => deferred(null as never),
+              // Its write queue (#2748), asked nothing here.
+              submitWrite: () => deferred(null as never),
             },
           },
         }),

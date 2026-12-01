@@ -6,7 +6,7 @@ import { expect, test, vi } from "vitest";
 
 import type { PageAddress, ShownView, SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
 import { heldBlock, landOver, PageReads } from "./reads.svelte";
-import { FROM_SYNC, NOT_SENT } from "./unsent";
+import { FROM_SYNC } from "./from-sync";
 
 const text = (words: string): ViewBlock => ({ type: "text", text: words, markdown: false });
 const view = (...sections: [string, ViewBlock[]][]): SourceView => ({
@@ -171,7 +171,7 @@ test("a view drawn from the mirror says it is as of the last sync and offers no 
   await vi.waitFor(() => expect(reads.synced).toBe(false));
   expect(reads.heldAt).toBeNull();
   const now = (reads.view!.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "page_head" }>).actions[0]!;
-  expect(now.disabled, "the source's answer is held only as every page write is").toBe(NOT_SENT);
+  expect(now.disabled, "the source's answer offers its writes (#2748)").toBeNull();
 });
 
 test("a page drawn while hidden asks for its first answer and nothing of the source; shown, it reads the source behind it (#2738)", async () => {

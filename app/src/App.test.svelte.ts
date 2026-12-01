@@ -143,6 +143,8 @@ vi.mock("./lib/ipc/sources", () => ({
   setSourceKeep: () => Promise.resolve([]),
   parentKeeps: () => Promise.resolve([]),
   setParentKeep: () => Promise.resolve([]),
+  pageAsksFirst: () => Promise.resolve(false),
+  setPageAsksFirst: (_id: string, on: unknown) => Promise.resolve(on),
 }));
 
 vi.mock("./lib/ipc/entity", () => ({

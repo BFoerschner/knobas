@@ -1220,6 +1220,10 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // The rows of a page's table past the mirror (spec #2719, #2747),
         // appended at the foot (§10.8).
         commands::sources::page_older,
+        // *Ask before every write*, per source (spec #2719, #2750),
+        // appended at the foot (§10.8).
+        commands::sources::page_asks_first,
+        commands::sources::set_page_asks_first,
     ]
 }
 

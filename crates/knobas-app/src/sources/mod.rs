@@ -5,6 +5,7 @@
 //! lives here, with tests, because a `#[tauri::command]` cannot be called from
 //! one.
 
+pub mod asks;
 pub mod crud;
 pub mod demo;
 pub mod effects;

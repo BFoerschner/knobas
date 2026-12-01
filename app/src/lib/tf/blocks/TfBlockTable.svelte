@@ -17,6 +17,11 @@
   A table that says so (`older`, #2747) on a page that reads them has its rows past what the mirror keeps read from the
   source as the reader nears its end (`../tickets/near-end.ts`), or presses the adapter's *more*: they join under its own
   rows, a page at a time, until the adapter's *start* line says its history begins there.
+
+  A row's actions (#2748) stand at its end, in a column of their own of a fixed width, so a row that gains or loses one
+  neither grows nor moves the columns. A write pressed there is drawn as its echo in the same place, *Pause queued* then
+  *Pause sent*, until a read shows the state itself (`host.echo`). A press or `Enter` on an action is the action's, never
+  the row's.
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
@@ -33,6 +38,12 @@
   /** A state's tone as the Builds glyph draws it: in motion is the running dot. */
   export const glyphOf = (tone: Tone): GlyphTone => (tone === "info" ? "run" : tone);
 
+  /**
+   * The width of a table's column of row actions (#2748): fixed, so the column stands where it stood whatever a row's
+   * actions or echo are, and two small buttons or an echo's words fit.
+   */
+  export const ACTIONS_PX = 156;
+
   /** What mark `i` (from 0) of a run of steps at `step` is: passed, the one it is at in its tone, or to come. */
   export function stepMark(i: number, step: number, tone: Tone): string {
     return i < step - 1 ? "ok" : i === step - 1 ? tone : "todo";
@@ -42,7 +53,7 @@
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
 
-  import type { TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
+  import type { Size, TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
   import { Windowed } from "../../shell/windowed.svelte";
   import { elapsedSeconds, runClock } from "../builds/run-clock.svelte";
   import { sizeText } from "../builds/run-reads";
@@ -50,7 +61,9 @@
   import { thousands } from "../counted";
   import { stateWord } from "../state-word";
   import { clockLabel, runLengthLabel } from "../../time/format";
-  import type { BlockHost } from "./TfBlocks.svelte";
+  import TfStateChip from "../TfStateChip.svelte";
+  import TfActionButtons from "./TfActionButtons.svelte";
+  import type { ActOn, BlockHost } from "./TfBlocks.svelte";
   import { tracks } from "./size";
   import { nearEnd } from "../tickets/near-end";
 
@@ -73,6 +86,12 @@
     if (older === null || olderState !== "more") return;
     older.more(rows.at(-1)?.key ?? "");
   }
+  /** Whether the table draws its rows' actions: a column of its own at the end, when any row has one. */
+  const acting = $derived(rows.some((row) => (row.actions ?? []).length > 0));
+  const tracksOf = $derived<(Size | null)[]>([...columns.map((column) => column.width ?? null), ...(acting ? [{ type: "pixels" as const, px: ACTIONS_PX }] : [])]);
+  /** Where a row's action is pressed: its item, what it is called (its key), and its place, which its echo stands in. */
+  const onRow = (row: TableRow): ActOn => ({ entity: row.entity ?? null, title: row.key, place: `row:${row.key}` });
+
   /** One height for every row: two lines where a column holds a key and its second line. */
   const twoLines = $derived(columns.some((column) => column.kind === "key"));
 
@@ -114,6 +133,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    // A key on one of the row's actions is the action's.
+    if (event.target !== event.currentTarget) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
     const at = rows.findIndex((row) => row.key === focusKey);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -202,22 +223,35 @@
     tabindex={row.key === focusKey ? 0 : -1}
     aria-selected={row.key === picked}
     data-key={row.key}
-    onclick={() => ((picked = row.key), open(row))}
+    onclick={(event) => {
+      if (event.target instanceof Element && event.target.closest(".tf-vt-acts") !== null) return;
+      picked = row.key;
+      open(row);
+    }}
     {onkeydown}
     {@attach attach}
   >
     {#each columns as column, c (c)}
       <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c])}</div>
     {/each}
+    {#if acting}
+      {@const on = onRow(row)}
+      {@const echo = host.echo?.(row.actions ?? [], on) ?? null}
+      <!-- A press on an action is the action's: it neither picks nor opens the row. -->
+      <div class="tf-vt-cell tf-vt-acts" role="gridcell">
+        {#if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{:else}<TfActionButtons actions={row.actions ?? []} small onpress={(action) => host.act(action, on)} />{/if}
+      </div>
+    {/if}
   </div>
 {/snippet}
 
-<div class="tf-vt" class:tf-vt-two={twoLines} {@attach tracks(columns.map((column) => column.width))}>
+<div class="tf-vt" class:tf-vt-two={twoLines} {@attach tracks(tracksOf)}>
   <div role="grid" aria-rowcount={rows.length + 1}>
     <div class="tf-vt-row tf-vt-head" role="row" aria-rowindex={1}>
       {#each columns as column, c (c)}
         <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
       {/each}
+      {#if acting}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Actions</span></div>{/if}
     </div>
     {#if rows.length > 0}
       <div class="tf-vt-body" role="rowgroup" bind:this={body} {@attach win.list}>

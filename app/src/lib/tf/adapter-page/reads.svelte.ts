@@ -20,7 +20,7 @@ import { untrack } from "svelte";
 
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
-import { fromSync, unsent } from "./unsent";
+import { fromSync } from "./from-sync";
 import { heldToFour, type Landed, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
@@ -81,7 +81,7 @@ export class PageReads {
         this.synced = false;
         this.#drawnAt = new Date().toISOString();
         this.none = view === null;
-        this.view = view === null ? null : landOver(this.view, unsent(view), this.#unsaved());
+        this.view = view === null ? null : landOver(this.view, view, this.#unsaved());
         this.drawn = view === null ? null : at;
         return "answered";
       },
@@ -141,7 +141,7 @@ export class PageReads {
           if (turn !== this.#turn || source.landed || held === null || (this.view !== null && this.drawn === at)) return;
           const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
           this.#drawnAt = heldAt ?? null;
-          this.view = unsent(drawn === true ? fromSync(view) : view);
+          this.view = drawn === true ? fromSync(view) : view;
           this.heldAt = heldAt ?? null;
           this.synced = drawn === true;
           this.drawn = at;

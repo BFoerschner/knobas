@@ -107,7 +107,7 @@ test("the page's nav entry stands after the built-in sections and before Link se
   expect(read).toEqual(["a-yard "]);
   expect(trail()).toEqual(["Survey desk", "Harbour yard"]);
   expect(text(shown()?.querySelector(".tf-sub"))).toBe("39 transfers in 3 lanes over the last 30 minutes");
-  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text)).toEqual(["running", "waiting", "failed", "paused", "done"]);
+  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text)).toEqual(["running", "waiting", "failed", "paused", "done", "gate"]);
   const book = shown()!.querySelector<HTMLButtonElement>(".tf-acts button")!;
   expect(text(book)).toBe("Book repair");
   expect(book.title, "the adapter's reason for a write it draws disabled").toBe("Pick a transfer to book its repair.");
@@ -154,7 +154,7 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
   await until(() => title() === "Yard Failed", "the yard never drew");
   const chip = () => shown()!.querySelector("h1 .tf-chip")!;
   expect(chip().classList.contains("tf-err")).toBe(true);
-  expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], []]);
+  expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], [], []]);
   // The only styles on the page are the lengths the shell sets through the CSSOM: the table's typed widths
   // (`blocks/size.ts`) and its window's room. No colour, and nothing an adapter wrote.
   const styled = new Set([...shown()!.querySelectorAll<HTMLElement>("[style]")].flatMap((el) => [...el.style]));
@@ -371,10 +371,11 @@ test("the yard lists its transfers in a table, each column said in the shell's w
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"], now: NOON });
   await start(PAGE);
   await until(() => shown()?.querySelector(".tf-vt-body [role=row]") != null, "the table never drew");
-  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took"]);
+  // The rows' actions (#2748) take a column of their own at the end, of a fixed width, named for a screen reader only.
+  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took", "Actions"]);
   expect(drawnRows()).toHaveLength(39);
-  expect(table().style.getPropertyValue("--tf-tracks"), "the widths are the adapter's typed sizes").toBe(
-    "26px minmax(150px, 210px) 128px minmax(0, 1fr) 84px minmax(0, 1fr) 56px 84px 84px 84px",
+  expect(table().style.getPropertyValue("--tf-tracks"), "the widths are the adapter's typed sizes, then the actions'").toBe(
+    "26px minmax(150px, 210px) 128px minmax(0, 1fr) 84px minmax(0, 1fr) 56px 84px 84px 84px 156px",
   );
 
   const [state, key, container, flow, steps, at, bay, manifest, started, took] = cells(drawnRows()[0]!);
@@ -395,7 +396,7 @@ test("the yard lists its transfers in a table, each column said in the shell's w
 
   const right = (cell: HTMLElement | undefined) => cell!.classList.contains("tf-vt-right");
   expect([state, key, container, flow, steps, at, bay, manifest, started, took].map(right), "figures align right").toEqual([false, false, false, false, false, false, true, true, true, true]);
-  expect([...table().querySelectorAll("[role=columnheader]")].map((h) => h.classList.contains("tf-vt-right"))).toEqual([false, false, false, false, false, false, true, true, true, true]);
+  expect([...table().querySelectorAll("[role=columnheader]")].map((h) => h.classList.contains("tf-vt-right"))).toEqual([false, false, false, false, false, false, true, true, true, true, false]);
 
   const done = drawnRows()[3]!;
   expect([...cells(done)[4]!.querySelectorAll("i")].map((i) => i.className), "a finished run's marks all passed").toEqual(["tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok"]);

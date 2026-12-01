@@ -6,7 +6,7 @@ import { expect, test, vi } from "vitest";
 
 import type { PageRail } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
-import { countText, PageRails, pickedLine, RAIL_ROWS, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
+import { countText, PageRails, pickedLine, RAIL_ROWS, railBehind, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
 import { forgetWatch, heldToFour } from "./watch.svelte";
 
 const SECTION = "wasm-fixture.survey-desk";
@@ -172,4 +172,13 @@ test("a rail drawn from the mirror stands until the source answers, never over a
   rails.draw("a", "x:desk", true);
   await vi.waitFor(() => expect(count(), "shut, the source shows its last sync's counts").toBe(2));
   expect(rails.answers.get("a")?.drawn).toBe(true);
+});
+
+test("a follow after a write reads the written source's rail in front and every other behind; a tick reads all behind (#2748)", () => {
+  // ADR-0042, condition 2: the reads that show a person's write took go as a person's; the others stay the watch's own.
+  expect(railBehind("follow", "yard", "yard")).toBe(false);
+  expect(railBehind("follow", "harbour", "yard")).toBe(true);
+  expect(railBehind("follow", "harbour", null)).toBe(true);
+  expect(railBehind("tick", "yard", "yard")).toBe(true);
+  expect(railBehind("press", "harbour", "yard")).toBe(false);
 });

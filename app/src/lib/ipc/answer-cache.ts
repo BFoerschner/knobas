@@ -183,6 +183,9 @@ export const QUIET: ReadonlySet<string> = new Set([
   "source_keeps",
   // A parent's keep times (#2753): the same row, and the mirror's groups, read for a dialog.
   "parent_keeps",
+  // *Ask before every write* per source (#2750): a setting row, as the pace's.
+  "page_asks_first",
+  "set_page_asks_first",
   "standup_publish_target",
   "list_contexts",
   "entity_view",
