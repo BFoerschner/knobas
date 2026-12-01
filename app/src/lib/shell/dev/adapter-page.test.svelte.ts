@@ -354,6 +354,21 @@ test("an address opened another way has no list: J and K do nothing, and Esc goe
   expect(escHint()).toBe("Back to Survey desk Esc");
 });
 
+test("an address left a walk for, reached another way, has no list either", async () => {
+  await start(`${PAGE}/a-yard`);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  drawnRows()[0]!.click();
+  await until(() => title() === "Discharge QWRU 1234567 Running", "the row's address never opened");
+  // As the launcher or a link opens it: the address of a row on the list, but not by the list.
+  location.hash = rowAddress(KEYS[2]!);
+  await until(() => title().startsWith("Restow "), "the other address never drew");
+  key("k");
+  await Promise.resolve();
+  expect(location.hash, "K does nothing off the walk").toBe(rowAddress(KEYS[2]!));
+  key("Escape");
+  await until(() => location.hash === PAGE, "Esc never went to the page's first address, which an address off a walk goes to");
+});
+
 test("a row with no address is plain", async () => {
   answering(() => yardOf(tableOf([{ key: "plain", path: null, cells: [{ type: "mono", text: "plain" }, null] }])));
   await start(PAGE);
