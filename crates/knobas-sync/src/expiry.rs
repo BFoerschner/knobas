@@ -49,12 +49,13 @@ pub fn now() -> DateTime<Utc> {
 }
 
 /// Whether the entity `e` is linked or anchors a job's context: such an
-/// item never expires.
+/// item never expires. Linked means a confirmed link: a proposal nobody
+/// confirmed is not one (#2769), and `knobas.confirmed_link` holds only
+/// live, confirmed rows.
 macro_rules! exempt {
     () => {
-        "(exists (select 1 from knobas.link l
-                   where l.deleted_at is null
-                     and (l.from_id = e.id or l.to_id = e.id))
+        "(exists (select 1 from knobas.confirmed_link l
+                   where l.from_id = e.id or l.to_id = e.id)
           or exists (select 1 from knobas.context c where c.anchor_id = e.id))"
     };
 }
