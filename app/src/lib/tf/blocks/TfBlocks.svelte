@@ -202,12 +202,15 @@
           >
         {/each}
       </nav>
+    {:else if block.tabs !== undefined && block.tabs.length > 0}
+      <!-- A detail has no view state to keep a tab in: it says so, as a filters block there does (#2770). -->
+      <p class="tf-item-meta">Its tabs are drawn on an adapter's page, not here.</p>
     {/if}
   {:else if block.type === "table"}
     <TfBlockTable {block} {host} />
   {:else if block.type === "filters"}
-    <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, draws none. -->
-    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{/if}
+    <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, says so (#2770). -->
+    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
   {:else if block.type === "note"}
     <!-- A line with a tone and the writes that answer it (#2731), as the app's banners are; its actions press as an actions block's do. -->
     <div class="tf-banner tf-bnote" class:tf-ok={block.tone === "ok"} class:tf-info={block.tone === "info"} class:tf-warn={block.tone === "warn"} class:tf-err={block.tone === "err"} class:tf-muted={block.tone === "muted"}>

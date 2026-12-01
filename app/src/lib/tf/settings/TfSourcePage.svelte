@@ -81,7 +81,7 @@
   import { choosePace, chosenPace } from "../adapter-page/paces.svelte";
   import { askCounts } from "../adapter-page/counts.svelte";
   import { asksFirst, chooseAsks } from "../adapter-page/asks.svelte";
-  import { PACE_LABEL, PACES } from "../adapter-page/watch.svelte";
+  import { PACE_LABEL, PACE_SAID, PACES } from "../adapter-page/watch.svelte";
   import type { SettingsPorts } from "./ports";
   import { expiryNote } from "../../shell/health.svelte";
   import { storedWhere } from "../../shell/secret-store";
@@ -223,6 +223,26 @@
       push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
     } finally {
       saving = false;
+    }
+  }
+
+  // The page's pace and *Ask before every write* are saved, then said, as *Count on the navigation* is: a failed save
+  // says so and the control shows what is stored (#2770).
+  async function savePace(page: { name: string; pace: (typeof PACES)[number] }, select: HTMLSelectElement, picked: (typeof PACES)[number]): Promise<void> {
+    try {
+      const stored = (await choosePace(source.id, picked === page.pace ? null : picked)) ?? page.pace;
+      push({ text: `${page.name} reads ${name} ${PACE_SAID[stored]} while it is shown.`, subject: `pace:${source.id}` });
+    } catch (cause) {
+      select.value = livePace ?? page.pace;
+      push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
+  }
+  async function saveAsks(page: { name: string }, on: boolean): Promise<void> {
+    try {
+      const stored = await chooseAsks(source.id, on);
+      push({ text: stored ? `Every write from ${page.name} to ${name} asks first.` : `Writes from ${page.name} to ${name} ask only where their action does.`, subject: `asks:${source.id}` });
+    } catch (cause) {
+      push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
     }
   }
 
@@ -829,10 +849,9 @@
           value={livePace ?? page.pace}
           disabled={saving || livePace === undefined}
           onchange={(event) => {
-            const picked = event.currentTarget.value as (typeof PACES)[number];
-            void choosePace(source.id, picked === page.pace ? null : picked);
-            const how = picked === "press" ? "only when you press R" : PACE_LABEL[picked].replace("Every", "every");
-            push({ text: `${page.name} reads ${name} ${how} while it is shown.`, subject: `pace:${source.id}` });
+            const select = event.currentTarget;
+            const picked = select.value as (typeof PACES)[number];
+            void savePace(page, select, picked);
           }}
         >
           {#each PACES as pace (pace)}
@@ -864,11 +883,7 @@
           aria-checked={askOn ?? false}
           aria-label="Ask before every write"
           disabled={saving || askOn === undefined}
-          onclick={() => {
-            const on = !askOn;
-            void chooseAsks(source.id, on);
-            push({ text: on ? `Every write from ${page.name} to ${name} asks first.` : `Writes from ${page.name} to ${name} ask only where their action does.`, subject: `asks:${source.id}` });
-          }}><i></i></button
+          onclick={() => void saveAsks(page, !askOn)}><i></i></button
         >
       </div>
     </div>

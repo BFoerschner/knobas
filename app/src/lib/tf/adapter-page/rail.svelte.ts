@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldToFour, unanswered, type ReadHow } from "./watch.svelte";
+import { backedOff, heldInFlight, silentLine, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -37,13 +37,6 @@ export interface RailSource {
   id: string;
   name: string;
 }
-
-/**
- * The line under a silent source's top row (#2737): that it did not answer, and why, in the backend's words. A read
- * that passed its deadline and a component that stopped are both a read that failed, drawn the same way; the why tells
- * them apart.
- */
-export const silentLine = (why: string) => `Did not answer: ${why}`;
 
 /**
  * What one source's rail read came to: its rows (`null`: it brings no rail), and why its latest read failed. A failed
@@ -288,6 +281,8 @@ export class PageRails {
   #turn = new Map<string, number>();
   /** The sources whose latest read is still out, by that read's turn. */
   #out = new Map<string, number>();
+  /** Each silent source: how many of its rail reads failed in a row, and when the latest of them was asked (#2770). */
+  #silence = new Map<string, { fails: number; asked: number }>();
 
   constructor(ports: RailPorts) {
     this.#ports = ports;
@@ -295,10 +290,11 @@ export class PageRails {
 
   /**
    * Read source `sourceId`'s rail of page `page` (its role), and draw it when it lands. It counts toward the four of the
-   * source's page reads in flight (`heldToFour`, #2744), and `behind` sends it in the background lane, as a tick.
+   * source's page reads in flight (`heldInFlight`, #2744), and `behind` sends it in the background lane, as a tick.
    */
   read(sourceId: string, page: string, behind = false): void {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
+    const asked = Date.now();
     this.#turn.set(sourceId, turn);
     this.#out.set(sourceId, turn);
     /** Land the answer of this turn's read; `false` for one a later read overtook. */
@@ -308,17 +304,32 @@ export class PageRails {
       this.answers = new Map(this.answers).set(sourceId, answer(this.answers.get(sourceId)));
       return true;
     };
-    heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
+    heldInFlight(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
       (rail) => {
-        if (land(() => ({ rail, failed: null }))) unanswered.delete(sourceId);
+        if (!land(() => ({ rail, failed: null }))) return;
+        unanswered.delete(sourceId);
+        this.#silence.delete(sourceId);
       },
       // The rows last drawn stay, read or drawn from the mirror, and no later draw lands over the failure (#2737). The
       // source's health line says why too.
       (error: unknown) => {
         const why = ipcErrorMessage(error);
-        if (land((was) => ({ rail: was?.rail ?? null, failed: why }))) unanswered.set(sourceId, why);
+        if (!land((was) => ({ rail: was?.rail ?? null, failed: why }))) return;
+        unanswered.set(sourceId, why);
+        this.#silence.set(sourceId, { fails: (this.#silence.get(sourceId)?.fails ?? 0) + 1, asked });
       },
     );
+  }
+
+  /**
+   * Whether the watch's own read (a tick, a follow) asks source `sourceId`'s rail now, with `every` the watch's
+   * milliseconds between reads (user story 48, ADR-0067): a source that answers, each time; a silent one half as often
+   * for each read that failed in a row, counted from when the last was asked, up to a minute. A press asks it whatever
+   * this says.
+   */
+  due(sourceId: string, every: number, now: number = Date.now()): boolean {
+    const silence = this.#silence.get(sourceId);
+    return silence === undefined || now - silence.asked >= backedOff(every, silence.fails);
   }
 
   /**
@@ -339,6 +350,19 @@ export class PageRails {
       },
       () => {},
     );
+  }
+
+  /**
+   * The reader shut source `sourceId` (user story 17): it is asked nothing from now, so nothing says it does not answer
+   * (#2770). Its rows stay as last drawn, a read of it still out lands nowhere, and opened, it is asked afresh.
+   */
+  shut(sourceId: string): void {
+    this.#turn.set(sourceId, (this.#turn.get(sourceId) ?? 0) + 1);
+    this.#out.delete(sourceId);
+    this.#silence.delete(sourceId);
+    unanswered.delete(sourceId);
+    const was = this.answers.get(sourceId);
+    if (was !== undefined && was.failed !== null) this.answers = new Map(this.answers).set(sourceId, { ...was, failed: null });
   }
 
   /** The sources whose latest rail read failed (#2737): silent, until one answers again. */

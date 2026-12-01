@@ -14,17 +14,9 @@
  * a deep address belongs to.
  */
 import { fileHash, readRepoRoute, repoHash } from "./repo/repo";
-import { isAddedSection, navSections, sectionOfHead, sections, type BuiltInSection, type Section } from "./sections.svelte";
+import { isAddedSection, sectionOfHead, type Section } from "./sections.svelte";
 
 export type { Section } from "./sections.svelte";
-
-/**
- * What each built-in section is called, in prototype-6's words, read from the list. A section added at run time has
- * its name from `sectionName`, which every place that draws one reads.
- */
-export const SECTION_NAME: Readonly<Record<BuiltInSection, string>> = Object.fromEntries(
-  sections().map((one) => [one.id, one.name]),
-) as Record<BuiltInSection, string>;
 
 /**
  * What a deeper address under a section is called (spec #2227): the one map
@@ -44,12 +36,6 @@ export const HEAD_NAME: Readonly<Record<string, string>> = {
   commit: "Commit",
   diff: "Diff",
 };
-
-/**
- * The built-in nav, left to right (R-1.1), read from the list as the shell starts. Settings is the cog, not a tab, and
- * Job has no entry (spec #2396). The top bar draws `navSections()`, which holds the sections added at run time too.
- */
-export const NAV = navSections() as readonly Exclude<BuiltInSection, "job" | "settings">[];
 
 /**
  * Where the reader is.

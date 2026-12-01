@@ -1005,3 +1005,41 @@ async fn a_restored_backup_brings_back_a_page_s_hidden_nav_entry_and_a_source_s_
         "the yard still does not count"
     );
 }
+
+/// **A source's page pace and its *Ask before every write* survive the
+/// machine move** (user story 90; #2743, #2750, #2770). Each is a
+/// `knobas.setting` row keyed by the source, read back after a restore
+/// through the page's own readers.
+#[tokio::test]
+async fn a_restored_backup_brings_back_a_source_s_page_pace_and_its_ask_switch() {
+    use knobas_app::sources::{asks, pace};
+    use knobas_source::page::Pace;
+
+    let source = knobas_db::test_util::scratch_database("pagesource").await;
+    let from = source.pool(2).await.unwrap();
+    knobas_app::settings::write_value(&from, &pace::key("yard"), &serde_json::json!("1m"))
+        .await
+        .unwrap();
+    knobas_app::settings::write_value(&from, &asks::key("yard"), &serde_json::Value::Bool(true))
+        .await
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("page.knobas");
+    backup::dump(&source, &archive).await.expect("a backup");
+
+    let target = knobas_db::test_util::scratch_database("pagerestore").await;
+    backup::restore(&target, &archive)
+        .await
+        .expect("restore into an empty database");
+    let into = target.pool(2).await.unwrap();
+    assert_eq!(
+        pace::page_pace(&into, "yard").await.unwrap(),
+        Some(Pace::Minute),
+        "the yard is still read every minute"
+    );
+    assert!(
+        asks::asks_first(&into, "yard").await.unwrap(),
+        "the yard's writes still ask first"
+    );
+}

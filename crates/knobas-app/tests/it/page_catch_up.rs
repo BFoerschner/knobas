@@ -392,3 +392,74 @@ async fn an_item_a_refresh_could_not_bring_is_not_asked_again_until_its_row_move
     );
     state.scheduler.shutdown().await;
 }
+
+/// What `page_held` answers of the yard's first address: whether it is the
+/// mirror's draw, and from when.
+async fn held(state: &SourcesState) -> (bool, chrono::DateTime<chrono::Utc>) {
+    let shown = knobas_app::sources::crud::page_held(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        "yard",
+        &PageAddress::new(PAGE, ""),
+    )
+    .await
+    .expect("the held answer answers")
+    .expect("a read of it is held");
+    (shown.drawn, shown.held_at.expect("it says from when"))
+}
+
+/// **A catch-up does not overtake the read that caused it** (#2770): the
+/// refresh brings into the mirror what that read already showed, so the
+/// read stays the answer drawn first, labelled with its own instant, not
+/// the mirror's "as of the last sync". Another refresh of the item does
+/// overtake it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_read_a_catch_up_followed_is_still_drawn_first_until_the_item_changes_again() {
+    let state = yard("catch_up_held").await;
+    state.live.hold_in(state.pool.clone());
+    let view = read(&state).await;
+    let (drawn, read_at) = held(&state).await;
+    assert!(!drawn, "the read is held and drawn first");
+
+    let running = rows(&view)
+        .into_iter()
+        .find(|row| state_of(row) == "running")
+        .expect("a running transfer at noon");
+    let entity = running.entity.clone().unwrap();
+    sqlx::query(
+        "update sync.item set payload = jsonb_set(payload, '{state}', '\"waiting\"')
+          where entity_id = $1",
+    )
+    .bind(&entity)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let answer = caught(&state, &[seen(&running)]).await;
+    assert_eq!(answer.asked, std::slice::from_ref(&entity));
+    assert_eq!(
+        held(&state).await,
+        (false, read_at),
+        "the read the catch-up followed is still the answer, from its own instant"
+    );
+
+    // The same item refreshed again, not by a catch-up (a detail's refresh,
+    // a write's): the source's items changed after the read.
+    knobas_sync::expiry::at(
+        noon(),
+        knobas_app::sources::refresh::refresh(
+            &state.scheduler,
+            &entity,
+            None,
+            knobas_sync::refresh::Lock::Wait,
+        ),
+    )
+    .await
+    .expect("the refresh answers");
+    assert!(
+        held(&state).await.0,
+        "a refresh after the read overtakes it: the mirror is drawn"
+    );
+    state.scheduler.shutdown().await;
+}

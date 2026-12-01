@@ -555,7 +555,7 @@ pub async fn delete(
     // The pace the reader chose for its page (#2743).
     super::pace::forget(pool, id).await?;
     // Its *Count on the navigation* switch (#2741).
-    super::nav::forget_source(pool, id).await?;
+    super::nav::forget(pool, id).await?;
     // Its keep times (#2752, ADR-0068).
     knobas_sync::expiry::forget(pool, id).await?;
     // Its *Ask before every write* (#2750).
@@ -1920,7 +1920,8 @@ pub async fn page_held(
         });
     let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
     let changed = if draws {
-        super::page_draw::changed_at(pool, source_id).await
+        let caught = live.caught().of(source_id);
+        super::page_draw::changed_at(pool, source_id, &caught).await
     } else {
         None
     };

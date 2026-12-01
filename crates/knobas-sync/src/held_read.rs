@@ -78,7 +78,7 @@ pub fn page_ask(address: &knobas_source::page::PageAddress) -> String {
 /// The title of the page head of the answer last held for `address` on
 /// `source_id`'s page (#2749), whatever recipe it was read under: what the
 /// write queue names a write to the address by. `None` where none is held
-/// or it opens on no page head.
+/// or it opens on no page head ([`head_title`]).
 pub async fn page_title(
     pool: &PgPool,
     source_id: &str,
@@ -94,13 +94,17 @@ pub async fn page_title(
     .await
     .ok()
     .flatten();
-    answer?["sections"]
-        .as_array()?
-        .iter()
-        .flat_map(|section| section["blocks"].as_array().into_iter().flatten())
-        .find(|block| block["type"] == "page_head")?["title"]
-        .as_str()
-        .map(str::to_owned)
+    head_title(&answer?)
+}
+
+/// The title of `answer`'s page head: the first block of its first
+/// section, where `Source::page_view` puts it (#2770); the shell's
+/// `pageHead` reads the same rule. `None` where that block is no page head.
+fn head_title(answer: &serde_json::Value) -> Option<String> {
+    let first = &answer["sections"][0]["blocks"][0];
+    (first["type"] == "page_head")
+        .then(|| first["title"].as_str().map(str::to_owned))
+        .flatten()
 }
 
 /// What a source was built from short of its credential, which a held read is
@@ -309,5 +313,36 @@ pub async fn forget(pool: &PgPool, source_id: &str) {
         if let Err(error) = sqlx::query(sql).bind(source_id).execute(pool).await {
             tracing::debug!(%error, "held_read: not forgotten");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::head_title;
+
+    /// The title a write to an address is named by is its page head's, the
+    /// first block of the first section (#2770), and no head further down.
+    #[test]
+    fn a_page_s_title_is_its_first_block_s_when_that_is_its_head() {
+        let head = serde_json::json!({ "type": "page_head", "title": "Transfer reefer-1" });
+        let text = serde_json::json!({ "type": "text", "text": "x" });
+        let answer = |sections: serde_json::Value| serde_json::json!({ "sections": sections });
+        assert_eq!(
+            head_title(&answer(serde_json::json!([{ "blocks": [head, text] }]))).as_deref(),
+            Some("Transfer reefer-1")
+        );
+        assert_eq!(
+            head_title(&answer(serde_json::json!([{ "blocks": [text, head] }]))),
+            None,
+            "a head below another block is a block like any"
+        );
+        assert_eq!(
+            head_title(&answer(
+                serde_json::json!([{ "blocks": [text] }, { "blocks": [head] }])
+            )),
+            None,
+            "nor one in a later section"
+        );
+        assert_eq!(head_title(&answer(serde_json::json!([]))), None);
     }
 }

@@ -444,7 +444,7 @@ pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), Strin
     Ok(())
 }
 
-/// Clause 31 (#2741, spec #2719): the tones a kind counts on the nav are
+/// Clause 32 (#2741, spec #2719): the tones a kind counts on the nav are
 /// tones its state map draws, each named once, on a kind the descriptor
 /// declares. A tone no value of the map has would count nothing, ever, and
 /// say so to nobody.

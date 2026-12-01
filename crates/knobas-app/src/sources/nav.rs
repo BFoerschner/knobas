@@ -71,9 +71,7 @@ pub async fn set_page_hidden(
         crate::settings::write_value(pool, &hidden_key(role), &serde_json::Value::Bool(true))
             .await?;
     } else {
-        sqlx::query("delete from knobas.setting where key = $1")
-            .bind(hidden_key(role))
-            .execute(pool)
+        crate::settings::forget_key(pool, &hidden_key(role))
             .await
             .map_err(IpcError::internal)?;
     }
@@ -150,27 +148,9 @@ pub async fn set_counted_on_nav(
     source_id: &str,
     on: bool,
 ) -> Result<bool, IpcError> {
-    let known: bool =
-        sqlx::query_scalar("select exists (select 1 from knobas.source_config where id = $1)")
-            .bind(source_id)
-            .fetch_one(pool)
-            .await
-            .map_err(IpcError::internal)?;
-    if !known {
-        return Err(IpcError::not_found(format!("no source {source_id}")));
-    }
-    if on {
-        forget_source(pool, source_id)
-            .await
-            .map_err(IpcError::internal)?;
-    } else {
-        crate::settings::write_value(
-            pool,
-            &counted_key(source_id),
-            &serde_json::Value::Bool(false),
-        )
+    let off = (!on).then_some(serde_json::Value::Bool(false));
+    crate::settings::write_for_source(pool, source_id, &counted_key(source_id), off.as_ref())
         .await?;
-    }
     counted_on_nav(pool, source_id).await
 }
 
@@ -180,12 +160,8 @@ pub async fn set_counted_on_nav(
 /// # Errors
 ///
 /// The database's error if the delete fails.
-pub async fn forget_source(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("delete from knobas.setting where key = $1")
-        .bind(counted_key(source_id))
-        .execute(pool)
-        .await?;
-    Ok(())
+pub async fn forget(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
+    crate::settings::forget_key(pool, &counted_key(source_id)).await
 }
 
 /// The sources whose switch is off.

@@ -38,13 +38,12 @@ pub async fn asks_first(pool: &PgPool, source_id: &str) -> Result<bool, IpcError
 ///
 /// # Errors
 ///
-/// [`Internal`](crate::IpcErrorCode::Internal) if the write fails.
+/// [`NotFound`](crate::IpcErrorCode::NotFound) for a source that is not
+/// configured, [`Internal`](crate::IpcErrorCode::Internal) if the write
+/// fails.
 pub async fn set_asks_first(pool: &PgPool, source_id: &str, on: bool) -> Result<bool, IpcError> {
-    if on {
-        crate::settings::write_value(pool, &key(source_id), &serde_json::Value::Bool(true)).await?;
-    } else {
-        forget(pool, source_id).await.map_err(IpcError::internal)?;
-    }
+    let on = on.then_some(serde_json::Value::Bool(true));
+    crate::settings::write_for_source(pool, source_id, &key(source_id), on.as_ref()).await?;
     asks_first(pool, source_id).await
 }
 
@@ -55,9 +54,5 @@ pub async fn set_asks_first(pool: &PgPool, source_id: &str, on: bool) -> Result<
 ///
 /// The database's error if the delete fails.
 pub async fn forget(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("delete from knobas.setting where key = $1")
-        .bind(key(source_id))
-        .execute(pool)
-        .await?;
-    Ok(())
+    crate::settings::forget_key(pool, &key(source_id)).await
 }

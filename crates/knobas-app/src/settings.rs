@@ -134,6 +134,53 @@ pub async fn write_value(
     Ok(())
 }
 
+/// Store source `source_id`'s own row `key`, or drop it for `None`: a
+/// setting kept one row per source (an adapter page's pace, its *Ask before
+/// every write*, its *Count on the navigation*; spec #2719), which goes with
+/// its source ([`forget_key`], from `crud::delete`). A source that is not
+/// configured is [`NotFound`](crate::IpcErrorCode::NotFound) and gets no
+/// row, which nothing would ever forget (#2770).
+///
+/// # Errors
+///
+/// `NotFound` as above; [`Internal`](crate::IpcErrorCode::Internal) if a
+/// query fails.
+pub async fn write_for_source(
+    pool: &PgPool,
+    source_id: &str,
+    key: &str,
+    value: Option<&serde_json::Value>,
+) -> Result<(), IpcError> {
+    let known: bool =
+        sqlx::query_scalar("select exists (select 1 from knobas.source_config where id = $1)")
+            .bind(source_id)
+            .fetch_one(pool)
+            .await
+            .map_err(IpcError::internal)?;
+    if !known {
+        return Err(IpcError::not_found(format!("no source {source_id}")));
+    }
+    match value {
+        Some(value) => write_value(pool, key, value).await,
+        None => forget_key(pool, key).await.map_err(IpcError::internal),
+    }
+}
+
+/// Drop the row `key`, there or not: a source's own row when the source is
+/// deleted ([`write_for_source`]), or any row a setting clears to its
+/// default (a page's hidden nav entry, `nav::set_page_hidden`).
+///
+/// # Errors
+///
+/// The database's error if the delete fails.
+pub async fn forget_key(pool: &PgPool, key: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("delete from knobas.setting where key = $1")
+        .bind(key)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// A value a person typed, cleared to `None` when it is blank.
 ///
 /// One function because every write through this module means the same thing by

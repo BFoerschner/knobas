@@ -11,7 +11,9 @@
 -->
 <script lang="ts">
   import type { Pace } from "../../ipc/entity";
+  import { ipcErrorMessage } from "../../ipc";
   import { syncStatus } from "../../ipc/sources";
+  import { push } from "../../shell/toasts.svelte";
   import { ago } from "../../shell/time";
   import TfMenu from "../TfMenu.svelte";
   import { sourceSyncs } from "../role-sync.svelte";
@@ -65,7 +67,8 @@
   function pick(pace: Pace) {
     open = false;
     if (watch.paused) watch.toggle();
-    void choosePace(sourceId, pace === fallback ? null : pace);
+    // A failed save puts back the pace stored, which the control then shows, and says so (#2770).
+    choosePace(sourceId, pace === fallback ? null : pace).catch((cause: unknown) => push({ text: `Could not save ${source}: ${ipcErrorMessage(cause)}`, tone: "err" }));
   }
   function pause() {
     open = false;

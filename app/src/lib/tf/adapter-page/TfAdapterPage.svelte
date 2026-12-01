@@ -82,7 +82,8 @@
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
-  import { PageWatch, silentSources } from "./watch.svelte";
+  import { LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
+  import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
@@ -279,8 +280,12 @@
       const closed = shut.filter((id) => !shutBefore.includes(id));
       shutBefore = shut;
       if (!ready || page === undefined) return;
-      // Shut, a source shows the counts of its last sync again, and is read nothing of (#2739).
-      for (const id of closed) rails.draw(id, page.role, true);
+      // Shut, a source shows the counts of its last sync again, and is read nothing of (#2739), so nothing says it does
+      // not answer (#2770).
+      for (const id of closed) {
+        rails.shut(id);
+        rails.draw(id, page.role, true);
+      }
       if (!visible) return;
       for (const id of opened) rails.read(id, page.role);
     });
@@ -293,8 +298,10 @@
     watch.join((how) => {
       if (how === "first" || page === undefined) return;
       for (const one of railSources) {
-        // A follow after a write is the watch's own as much as a tick: it asks no source whose rail read is still out.
-        if (memory.isShut(one.id) || ((how === "tick" || how === "follow") && rails.reading(one.id))) continue;
+        // A follow after a write is the watch's own as much as a tick: it asks no source whose rail read is still out,
+        // and a silent one only once its wait is over, which doubles with each read that failed (#2770).
+        const own = how === "tick" || how === "follow";
+        if (memory.isShut(one.id) || (own && (rails.reading(one.id) || !rails.due(one.id, watch.every() ?? LONGEST_WAIT_MS)))) continue;
         rails.read(one.id, page.role, railBehind(how, one.id, source?.id ?? null));
       }
     }),
@@ -331,7 +338,7 @@
   /** What the fold bar names below 900 px: the row picked, else the source. */
   const pickedName = $derived.by(() => {
     const line = railLines.find((one) => one.key === picked);
-    return line?.kind === "row" ? line.label : (source?.display_name ?? "");
+    return line?.kind === "row" ? line.label : (source?.display_name || "");
   });
   /** Below 900 px, whether the rail is unfolded under its bar. */
   let railOpen = $state(false);
@@ -339,11 +346,11 @@
 
   /** The page's name and its source's, which the page head's own crumbs follow. */
   const lead = $derived<Crumb[]>(
-    page === undefined ? [] : [{ name: page.name }, { name: source?.display_name ?? sourceId ?? "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
+    page === undefined ? [] : [{ name: page.name }, { name: source?.display_name || sourceId || "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
   );
   const view = $derived(reads.view);
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
-  const headed = $derived(view?.sections[0]?.blocks[0]?.type === "page_head");
+  const headed = $derived(pageHead(view) !== null);
 
   /** The address `Enter` was pressed in a filter's search for (#2734), as `asking` spells it, until its answer is drawn. */
   let entered = $state<string | null>(null);
@@ -409,7 +416,7 @@
 
   /** What a write pressed at `on` is called by: the row's key, else the page head's title, else the page's name. */
   function titleOf(on: ActOn): string {
-    return on.title || view?.sections[0]?.blocks.find((block) => block.type === "page_head")?.title || page?.name || "";
+    return on.title || pageHead(view)?.title || page?.name || "";
   }
 
   /** What the toast says was queued: *pause on reefer-89806319*. */
@@ -533,6 +540,17 @@
       },
     },
   };
+  /**
+   * The host of every block but the page head (#2770): the Live control stands once, in the head or in the page's own
+   * bar, so a page head the adapter put anywhere else, which `Source::page_view` does not allow, draws none of its own.
+   */
+  const below: BlockHost = {
+    ...host,
+    get place() {
+      return { lead, back };
+    },
+    live: undefined,
+  };
 
   /**
    * The list this address was opened from (#2733), when it was: `J` and `K` step through its rows, and `Esc` goes back
@@ -582,7 +600,7 @@
 
 {#snippet live()}<TfLive
     {watch}
-    source={source?.display_name ?? sourceId ?? ""}
+    source={source?.display_name || sourceId || ""}
     sourceId={source?.id ?? sourceId ?? ""}
     {fallback}
     choice={choice ?? null}
@@ -601,18 +619,18 @@
       {:else if view === null && reads.failed !== null}
         <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
         <div class="tf-acts tf-live-bar">{@render live()}</div>
-        <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
+        <p class="tf-cfail">{source?.display_name || sourceId} could not be read: {reads.failed}</p>
       {:else if reads.none}
-        <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
+        <p class="tf-cfail">{source?.display_name || sourceId} has no page {page?.name}.</p>
       {:else if view !== null}
         <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
-        {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed, synced: reads.synced }}
+        {@const note = { heldAt: reads.heldAt, source: source?.display_name || sourceId || "", failed: reads.failed, synced: reads.synced }}
         {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
         {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
           <section aria-label={shown.title} data-section={shown.id}>
             <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
             {#each shown.blocks as block, b (b)}
-              <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} {host} /></div>
+              <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} host={b === 0 && n === 0 && headed ? host : below} /></div>
               {#if b === 0 && n === 0 && headed}<TfHeldNote {...note} />{/if}
             {/each}
           </section>

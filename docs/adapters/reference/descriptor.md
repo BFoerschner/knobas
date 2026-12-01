@@ -476,6 +476,8 @@ Read since 1.9.0 (spec #2719, #2741). A kind whose items can wait for the reader
 
 knobas counts the kind's live items in each tone from the mirror, per source, and shows the sum over the sources whose *Count on the navigation* switch is on: `warn` in amber and `err` in red, beside the page's entry. A reader's colour for a state word moves its items with the chip. Counting asks your adapter nothing: the counts are read again when a run or a refresh changed the source's items. An expired item does not count.
 
+Only `warn` and `err` are drawn on the nav: another tone of the map (`info`, `ok`, `muted`) passes the checks and is never shown.
+
 `contract::check_nav_counts` holds it at install (the *nav counts* rule) and in the battery, clause 32: a declared kind, each tone one its own state map draws, none twice. A component built against 1.8.0 or earlier has `nav_counts` dropped.
 
 ### Mentions
@@ -532,7 +534,7 @@ Source: `crates/knobas-spi-types/src/payload.rs`; `needs_of` and `Shape` in `cra
 
 ### `roles`
 
-The roles the adapter claims: which of the shell's surfaces it fills. A `RoleClaim` is `{"role": string, "reads": [string], "page": {"name": string, "state_keys": [string], "pace": string}}`; `reads` defaults to `[]` and names every read the role requires and whichever of its optional reads the adapter answers; `page` is optional and only a custom role's ([below](#a-custom-roles-page)). A surface reads the claim, never the adapter kind.
+The roles the adapter claims: which of the shell's surfaces it fills. A `RoleClaim` is `{"role": string, "reads": [string], "page": {"name": string, "state_keys": [string], "pace": string, "draws": [string]}}`; `reads` defaults to `[]` and names every read the role requires and whichever of its optional reads the adapter answers; `page` is optional and only a custom role's ([below](#a-custom-roles-page)). A surface reads the claim, never the adapter kind.
 
 `role::check` holds each claim to its role's minimum at install and in the battery, clause 10. It checks kinds, paths and reads. It does not check writes; each write is declared on its own in `write_ops`.
 

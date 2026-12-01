@@ -815,3 +815,39 @@ async fn a_group_no_record_resolves_turns_expiry_off() {
         }]
     );
 }
+
+/// A run whose only change is that items expired changed the mirror, and
+/// says so (#2770): what `last_changed` and the run's activity line read
+/// (`RunCounts::touched`) counts the items expired after the run and the
+/// live copies expired on arrival, so the nav's counts are read again.
+#[tokio::test]
+async fn a_run_that_only_expired_items_says_it_changed_the_mirror() {
+    use knobas_sync::run_log::RunCounts;
+
+    // After the run: the source hands nothing new, from the same position.
+    let f = Fixture::new().await;
+    f.hands(vec![run("done", "done", Some(noon()))]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.run_at(noon() + Duration::hours(1)).await.unwrap();
+    let report = f.run_at(noon() + Duration::days(1)).await.unwrap();
+    assert_eq!(f.live().await, Vec::<String>::new(), "the done run expired");
+    assert_eq!(
+        RunCounts::of(&report).touched(),
+        1,
+        "one item expired after the run, and nothing else moved"
+    );
+
+    // On arrival: the source hands the same run again, from the same
+    // position, and the mirror's live copy of it expires.
+    let f = Fixture::new().await;
+    f.hands(vec![run("new", "done", Some(noon() - Duration::hours(2)))]);
+    f.run_at(noon()).await.unwrap();
+    let report = f.run_at(noon() + Duration::days(1)).await.unwrap();
+    assert_eq!(f.held().await, [("new".to_owned(), false, true)]);
+    assert_eq!(
+        RunCounts::of(&report).touched(),
+        1,
+        "one live copy expired on arrival, and nothing was written"
+    );
+}

@@ -47,5 +47,6 @@ An integration server runs a great many short-lived items, and its source keeps 
 ## Consequences
 
 - The tombstone hold's entry in `docs/contract.md` §4.1 is amended with a dated note by the ticket that builds the exemption: an expired item is not counted. The [sweep](../../CONTEXT.md#sweep) and ADR-0003 are unchanged. Expiry is not a sweep, and it applies to any kind that declares it.
+  *Amended 2026-12-01 (#2770, the early review's M1): a run's count of what it removed without the adapter handing a tombstone, `swept` in its report and the run log, also counts what it expired, so a run whose only change was that items expired says it changed the mirror and the nav's counts are read again. The count keeps its frozen name and no column is added; the mechanism stays apart: the sweep's rule, the hold and ADR-0003 are as above, and a backfill, which never sweeps, may still expire.*
 - Migrations gain the mark that an item expired, and whatever the keep settings at a parent and a group need beyond settings rows (contract §10.8). The source crate gains the declaration and its battery clause, and the IPC schema the keep settings.
 - Open until a real server is read, and the adapter's spec to settle: the suggested keep times.

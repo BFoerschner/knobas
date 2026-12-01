@@ -252,6 +252,83 @@ async fn a_day_on_the_yard_s_done_transfers_have_expired() {
     );
 }
 
+/// Through the app, with the fixture installed (#2770, the Testing
+/// Decisions of spec #2719): a done transfer the reader linked does not
+/// expire, and the run that expires most of the yard's transfers is not
+/// held back by the tombstone hold, which never counts expiry.
+#[tokio::test]
+async fn a_linked_transfer_stays_and_a_run_that_expires_most_of_the_yard_is_not_held() {
+    const WEEK_ON: &str = "2026-12-09T13:00:00Z";
+    let (pool, connector) = scratch("yard-expiry-linked").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    add_source(
+        &pool,
+        &registry,
+        "yard",
+        serde_json::json!({ "lanes": true, "now": NOON }),
+    )
+    .await;
+    let mut conn = connector.connect().await.unwrap();
+    // Half an hour of the yard, read every ten minutes: most transfers come
+    // to rest done.
+    for now in [
+        NOON,
+        "2026-12-01T12:10:00Z",
+        "2026-12-01T12:20:00Z",
+        "2026-12-01T12:30:00Z",
+    ] {
+        let yard = yard_at(&registry, now);
+        knobas_sync::expiry::at(
+            at(now),
+            knobas_sync::run_from_stored_cursor(&mut conn, &pool, yard.as_ref()),
+        )
+        .await
+        .unwrap();
+    }
+    let before: Vec<String> = transfers(&pool)
+        .await
+        .into_iter()
+        .filter(|(.., live, _)| *live)
+        .map(|(id, ..)| id)
+        .collect();
+    let done: Vec<String> = transfers(&pool)
+        .await
+        .into_iter()
+        .filter(|(_, state, live, _)| state == "done" && *live)
+        .map(|(id, ..)| id)
+        .collect();
+    assert!(done.len() >= 2, "{done:?}");
+    knobas_app::commands::entity::create_link_inner(&pool, &done[0], &done[1], None, None)
+        .await
+        .expect("the reader links two done transfers");
+
+    // A week and more on, every done and failed transfer is past its keep
+    // time.
+    let later = yard_at(&registry, WEEK_ON);
+    knobas_sync::expiry::at(
+        at(WEEK_ON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, later.as_ref()),
+    )
+    .await
+    .expect("a run that expires most of the yard is not held");
+    let now = transfers(&pool).await;
+    let row = |id: &String| now.iter().find(|(i, ..)| i == id).unwrap().clone();
+    for id in &done[..2] {
+        let (_, _, live, expired) = row(id);
+        assert!(live && !expired, "{id} is linked, and stays");
+    }
+    // More than half of the transfers live before the run, and at least
+    // the hold's floor: a removal of that size by the sweep would be held.
+    let expired = before.iter().filter(|id| row(id).3).count();
+    assert!(
+        expired * 2 > before.len() && expired >= 10,
+        "most of the yard expired: {expired} of {}",
+        before.len()
+    );
+}
+
 /// The source's keep times (#2752): its page lists each resting state of
 /// the yard's transfers with the adapter's suggestion; *do not keep* for
 /// done means the next run writes no done transfer; a state that does not

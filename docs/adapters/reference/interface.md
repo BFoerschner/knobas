@@ -48,7 +48,7 @@ world adapter {
 }
 ```
 
-From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, with a `<family>-imports` world that `hosted` includes and a `<family>-exports` world that `adapter` includes. A family with no function yet has both worlds empty, as 1.9.0's `pages` has.
+From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, with a `<family>-imports` world that `hosted` includes and a `<family>-exports` world that `adapter` includes. A world with no function yet is empty, as 1.9.0's `pages-imports` is: the `pages` family imports nothing.
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
