@@ -19,6 +19,7 @@
   import type { FilterPill, ViewBlock } from "../../ipc/entity";
   import { inTextField } from "../../shell/keys";
   import { thousands } from "../counted";
+  import { toneClass } from "../tone";
   import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
@@ -138,7 +139,7 @@
     <div class="tf-fchips" role="group" aria-label="Show only">
       {#each group.pills as pill (pill.value)}
         <button type="button" aria-pressed={on.includes(pill.value)} onclick={() => toggle(pill)}
-          >{pill.label}{#if pill.count !== null}{" "}<span class="tf-vf-n" class:tf-err={pill.tone === "err"} class:tf-warn={pill.tone === "warn"} class:tf-ok={pill.tone === "ok"} class:tf-info={pill.tone === "info"}
+          >{pill.label}{#if pill.count !== null}{" "}<span class="tf-vf-n {toneClass(pill)}"
               >{thousands(pill.count)}</span
             >{/if}</button
         >
