@@ -176,10 +176,12 @@ export class PageWatch {
     this.#schedule();
   }
 
-  /** A tick: read, unless one is still out, whose landing sets the next. */
+  /**
+   * A tick. Armed only while the page is shown and no read is out ({@link #schedule}), and disarmed by every read, so a
+   * tick never goes beside a read still out: that read's landing sets the next.
+   */
   #tick(): void {
     this.#timer = null;
-    if (this.#out > 0 || !this.shown) return;
     this.#read("tick");
   }
 
