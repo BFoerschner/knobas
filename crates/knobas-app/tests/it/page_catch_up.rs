@@ -238,7 +238,7 @@ async fn a_row_in_another_state_than_the_mirror_has_its_item_refreshed() {
     .await
     .unwrap();
     let answer = caught(&state, &[seen(&running)]).await;
-    assert_eq!(answer.asked, [entity.clone()]);
+    assert_eq!(answer.asked, std::slice::from_ref(&entity));
     assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
     state.scheduler.shutdown().await;
 }
@@ -284,18 +284,24 @@ async fn an_item_a_refresh_could_not_bring_is_not_asked_again_until_its_row_move
         state: Some("running".to_owned()),
     };
     assert_eq!(
-        caught(&state, &[gone.clone()]).await.asked,
-        [gone.entity.clone()]
+        caught(&state, std::slice::from_ref(&gone)).await.asked,
+        std::slice::from_ref(&gone.entity)
     );
     assert!(
-        caught(&state, &[gone.clone()]).await.asked.is_empty(),
+        caught(&state, std::slice::from_ref(&gone))
+            .await
+            .asked
+            .is_empty(),
         "asked once for the state the row shows"
     );
     let moved = SeenRow {
         state: Some("failed".to_owned()),
         ..gone.clone()
     };
-    assert_eq!(caught(&state, &[moved]).await.asked, [gone.entity.clone()]);
+    assert_eq!(
+        caught(&state, &[moved]).await.asked,
+        std::slice::from_ref(&gone.entity)
+    );
 
     // An expired transfer: a tombstone marked so, whose payload stays.
     let view = read(&state).await;

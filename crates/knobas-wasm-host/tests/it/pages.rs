@@ -879,7 +879,10 @@ async fn a_rail_read_stopped_at_a_limit_fails_saying_which() {
             memory_mib: 32,
             ..knobas_wasm_host::limits::Limits::default()
         });
-    for (fault, why) in [("spin", "its deadline of 1 s"), ("hog", "its memory cap of 32 MiB")] {
+    for (fault, why) in [
+        ("spin", "its deadline of 1 s"),
+        ("hog", "its memory cap of 32 MiB"),
+    ] {
         let stopped = yard(&adapter, json!({ "lanes": true, "fault": fault }));
         let started = std::time::Instant::now();
         match stopped.page_rail(PAGE).await {
