@@ -503,6 +503,11 @@ pace: Pace,
  */
 sources: Array<PageSource>, 
 /**
+ * The reader hid its nav entry in Settings (#2727, [`nav`]): the page
+ * keeps its addresses, which the launcher and a link still open.
+ */
+hidden: boolean, 
+/**
  * The kinds whose items open on this page (#2740), each with the path
  * its items open at, holding `{key}` once: what the adapter declares
  * as each kind's [`opens_at`](knobas_source::KindPaths::opens_at). An
@@ -1310,6 +1315,21 @@ export type NewSource = { id: string, adapter_kind: string, display_name: string
  * the adapter's `by_hand_by_default`; absent means a schedule.
  */
 sync_by_hand?: boolean, enabled: boolean, };
+
+/**
+ * One page's counts: for each tone a kind of its adapter counts on the
+ * nav, the live items in that tone.
+ */
+export type PageCounts = { 
+/**
+ * The custom role the page belongs to.
+ */
+role: string, 
+/**
+ * Each counted tone once, in the order the kinds declare them; none
+ * for a page whose adapter counts nothing.
+ */
+counts: Array<ToneCount>, };
 
 /**
  * The rows of an adapter page's table past what the mirror keeps (spec
@@ -2543,6 +2563,19 @@ accepted: boolean, };
  * colour*. On the wire the tone's own lowercase word, or `"none"`.
  */
 export type ToneChoice = "ok" | "warn" | "err" | "info" | "muted" | "none";
+
+/**
+ * The live items in one tone.
+ */
+export type ToneCount = { 
+/**
+ * The tone the items' state chips draw.
+ */
+tone: Tone, 
+/**
+ * How many live items draw it.
+ */
+count: number, };
 
 /**
  * Where a word's resulting tone comes from.

@@ -489,7 +489,7 @@ pub async fn update(
         "update knobas.external_adapter
             set adapter_version = $2, interface_version = $3, tag = $4,
                 artifact_sha256 = $5, hosts = $6, limits = $7, permissions = $8,
-                permissions_held = $9, installed_at = now()
+                permissions_held = $9
           where adapter_kind = $1",
     )
     .bind(kind)
@@ -641,6 +641,8 @@ pub async fn uninstall(
         .bind(kind)
         .execute(pool)
         .await?;
+    // Its pages' switches go with it (#2727): installed again, each page is shown.
+    super::nav::forget_adapter(pool, kind).await?;
     registry.remove(kind);
     drop_unused_artifact(pool, store, &installed.artifact_sha256).await;
     tracing::info!(%kind, sources = answered.len(), "external adapter uninstalled");

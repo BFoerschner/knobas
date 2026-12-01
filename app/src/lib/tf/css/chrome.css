@@ -40,6 +40,8 @@
   border-radius: 11px; background: var(--sheet); box-shadow: 0 0 0 1px var(--rule), 0 2px 6px color-mix(in srgb, var(--ink) 18%, transparent);
 }
 .tf-bubble:hover > .tf-bubble-more, .tf-nav a:focus-visible .tf-bubble-more { display: inline-flex; }
+/* An adapter page's two counts (#2741): amber and red side by side, in the bubble's tones. */
+.tf-bubble-pair { gap: 2px; }
 /* A tab row whose counts come and go holds two figures' room for each (the nothing-moves pass, `TfRepo`). */
 .tf-countroom .tf-count { box-sizing: border-box; min-width: calc(2ch + 12px); text-align: center; vertical-align: baseline; }
 .tf-spacer { flex: 1; }

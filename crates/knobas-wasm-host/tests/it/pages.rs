@@ -145,6 +145,38 @@ fn a_1_9_component_opens_its_transfers_on_its_page_and_an_older_one_does_not() {
     }
 }
 
+/// The kinds that count on the nav in `adapter`'s template (#2741), with
+/// their tones.
+fn counting(adapter: &WasmAdapter) -> Vec<(String, Vec<Tone>)> {
+    adapter
+        .template()
+        .payload_paths
+        .into_iter()
+        .filter(|paths| !paths.nav_counts.is_empty())
+        .map(|paths| (paths.kind, paths.nav_counts))
+        .collect()
+}
+
+/// The tones a kind counts on the nav are a constant of a 1.9.0
+/// descriptor (#2741): the fixture's transfers count waiting (`warn`) and
+/// failed (`err`) ones, and a component built against 1.8.0 or earlier has
+/// the declaration dropped.
+#[test]
+fn a_1_9_component_counts_its_transfers_on_the_nav_and_an_older_one_does_not() {
+    let adapter = knobas_wasm_host::load_fixture();
+    assert_eq!(
+        counting(&adapter),
+        [("transfer".to_owned(), vec![Tone::Warn, Tone::Err])]
+    );
+    for (path, version) in [
+        (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
+        (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
+    ] {
+        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version} loads: {e}"));
+        assert_eq!(counting(&adapter), [], "{version}: its JSON declares them");
+    }
+}
+
 // -- The view of an address (#2726): `page-views.page-view`.
 
 const PAGE: &str = "wasm-fixture:survey-desk";

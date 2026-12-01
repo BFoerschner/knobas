@@ -79,6 +79,7 @@
   import { WIKI } from "../roles.svelte";
   import { pageOfSource } from "../adapter-page/pages.svelte";
   import { choosePace, chosenPace } from "../adapter-page/paces.svelte";
+  import { askCounts } from "../adapter-page/counts.svelte";
   import { asksFirst, chooseAsks } from "../adapter-page/asks.svelte";
   import { PACE_LABEL, PACES } from "../adapter-page/watch.svelte";
   import type { SettingsPorts } from "./ports";
@@ -190,6 +191,39 @@
   const livePace = $derived(livePage === undefined ? undefined : chosenPace(source.id));
   /** Its *Ask before every write* (#2750): `undefined` until read. */
   const askOn = $derived(livePage === undefined ? undefined : asksFirst(source.id));
+
+  /** *Count on the navigation* (#2741) for a source that fills a page: `null` until it is read. */
+  let counted = $state<boolean | null>(null);
+  $effect(() => {
+    if (livePage === undefined) return;
+    let dead = false;
+    ports
+      .countedOnNav(source.id)
+      .then((on) => {
+        if (!dead) counted = on;
+      })
+      .catch((cause: unknown) => {
+        // The switch stays disabled: say why, as every other failure here does.
+        if (!dead) push({ text: `Could not read Count on the navigation for ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
+      });
+    return () => {
+      dead = true;
+    };
+  });
+  async function setCounted(on: boolean): Promise<void> {
+    saving = true;
+    try {
+      counted = await ports.setCountedOnNav(source.id, on);
+      // Its items leave the counts, or come back, at once.
+      askCounts();
+      const page = livePage?.name ?? "its page";
+      push({ text: counted ? `${name}'s items count on ${page}'s entry.` : `${name}'s items no longer count on ${page}'s entry.`, subject: `counted:${source.id}` });
+    } catch (cause) {
+      push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
+    } finally {
+      saving = false;
+    }
+  }
 
   let embedsOn = $state<boolean | null>(null);
   $effect(() => {
@@ -807,6 +841,19 @@
       </div>
     </div>
     <p class="tf-stg-note">How often {page.name} reads {name} again while the page is shown, as its Live control sets it. Not the sync.</p>
+    <div class="tf-stg-row">
+      <div class="tf-stg-l">Count on the navigation</div>
+      <div class="tf-stg-c">
+        <button
+          class="tf-stg-sw"
+          role="switch"
+          aria-checked={counted === true}
+          aria-label="Count on the navigation"
+          disabled={saving || counted === null}
+          onclick={() => void setCounted(counted !== true)}><i></i></button>
+      </div>
+    </div>
+    <p class="tf-stg-note">Whether {name}'s items that wait for you or failed count on {page.name}'s entry in the navigation. Off for a server whose pile you do not need to see.</p>
     <div class="tf-stg-row">
       <div class="tf-stg-l">Ask before every write</div>
       <div class="tf-stg-c">

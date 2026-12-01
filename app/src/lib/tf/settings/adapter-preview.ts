@@ -56,6 +56,18 @@ export function pageNamesLine(names: string[]): string {
   return `It adds the ${names.length === 1 ? "page" : "pages"} ${listed(names.map(quoted))} to the nav.`;
 }
 
+/** A page's switch in *Installed adapters* (#2727), named by what it does: "Show Survey desk in the navigation". */
+export function pageSwitchName(name: string): string {
+  return `Show ${name} in the navigation`;
+}
+
+/** What the switch beside it says: where the page stands, and that its addresses open either way. */
+export function pageSwitchLine(name: string, hidden: boolean): string {
+  return hidden
+    ? `${quoted(name)} has no entry in the nav. Its addresses still open from the launcher and from links.`
+    : `${quoted(name)} has an entry in the nav.`;
+}
+
 /**
  * The limits every call is held to, each said as asked for or the default. The
  * deadline counts the adapter's own running time, not its waits on requests or

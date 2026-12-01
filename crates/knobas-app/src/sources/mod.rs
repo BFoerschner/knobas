@@ -18,6 +18,7 @@ pub mod installed;
 pub mod keeps;
 pub mod live;
 pub mod look_again;
+pub mod nav;
 pub mod pace;
 pub(crate) mod page_draw;
 pub mod paths;
@@ -400,6 +401,9 @@ pub struct InstalledPage {
     /// The enabled sources that fill the role, in id order; empty when none
     /// does, and the nav then draws no entry for it.
     pub sources: Vec<PageSource>,
+    /// The reader hid its nav entry in Settings (#2727, [`nav`]): the page
+    /// keeps its addresses, which the launcher and a link still open.
+    pub hidden: bool,
     /// The kinds whose items open on this page (#2740), each with the path
     /// its items open at, holding `{key}` once: what the adapter declares
     /// as each kind's [`opens_at`](knobas_source::KindPaths::opens_at). An

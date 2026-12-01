@@ -1202,6 +1202,7 @@ async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() 
         // The descriptor's default pace (#2742), not knobas' fallback.
         pace: knobas_source::page::Pace::FiveSeconds,
         sources,
+        hidden: false,
         // Where the items of its kinds open on it (#2740): the transfers.
         item_paths: [("transfer".to_owned(), "transfer/{key}".to_owned())].into(),
     };

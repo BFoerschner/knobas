@@ -88,6 +88,7 @@ test("a job's row of an item its kind opens on an adapter's page opens there (#2
       pace: "15s",
       sources: [{ id: "yard", display_name: "Harbour yard" }],
       item_paths: { transfer: "transfer/{key}" },
+      hidden: false,
     },
   ]);
   try {

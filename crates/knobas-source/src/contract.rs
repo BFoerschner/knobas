@@ -444,6 +444,47 @@ pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), Strin
     Ok(())
 }
 
+/// Clause 31 (#2741, spec #2719): the tones a kind counts on the nav are
+/// tones its state map draws, each named once, on a kind the descriptor
+/// declares. A tone no value of the map has would count nothing, ever, and
+/// say so to nobody.
+///
+/// # Errors
+///
+/// A sentence naming the kind and the tone.
+pub fn check_nav_counts(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in d.payload_paths.iter().filter(|p| !p.nav_counts.is_empty()) {
+        let kind = paths.kind.as_str();
+        if !d.entity_kinds.iter().any(|k| k.id == kind) {
+            return Err(format!(
+                "kind {kind:?} counts on the nav, and the descriptor declares no such kind"
+            ));
+        }
+        for (n, tone) in paths.nav_counts.iter().enumerate() {
+            let word = serde_json::to_value(tone)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            if paths.nav_counts[..n].contains(tone) {
+                return Err(format!(
+                    "kind {kind:?} counts the tone {word:?} on the nav twice"
+                ));
+            }
+            let drawn = paths
+                .state
+                .iter()
+                .flat_map(|candidate| &candidate.values)
+                .any(|value| value.tone == Some(*tone));
+            if !drawn {
+                return Err(format!(
+                    "kind {kind:?} counts the tone {word:?} on the nav, which its state map does not draw"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Clause 27 (#2686): each kind's `config_projects` names a property of
 /// `config_schema` typed as an array (the project keys a saved view's
 /// warning counts against), and only a saved-view kind declares it. A typo
@@ -943,6 +984,11 @@ where
                 paths.kind, item.entity
             ),
         }
+    }
+    // 32. The tones a kind counts on the nav (#2741): each is drawn by the
+    //     kind's state map, named once -- see `check_nav_counts`.
+    if let Err(error) = check_nav_counts(&d) {
+        panic!("descriptor.payload_paths: {error}");
     }
 }
 
@@ -5177,6 +5223,55 @@ mod tests {
             entry: PayloadPath::default(),
         }];
         assert_eq!(super::check_saved_view_paths(&d), Ok(()));
+    }
+
+    // -- clause 32: the tones that count on the nav (#2741) -----------------
+
+    #[test]
+    fn a_kind_counts_on_the_nav_only_tones_its_state_map_draws() {
+        use knobas_spi_types::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+        use knobas_spi_types::tone::Tone;
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        let kind = d.entity_kinds[0].id.clone();
+        d.payload_paths = vec![KindPaths {
+            kind: kind.clone(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                values: vec![
+                    StateValue::of("waiting", Tone::Warn),
+                    StateValue::of("failed", Tone::Err),
+                ],
+                ..StatePath::default()
+            }],
+            nav_counts: vec![Tone::Warn, Tone::Err],
+            ..KindPaths::default()
+        }];
+        assert_eq!(super::check_nav_counts(&d), Ok(()));
+
+        d.payload_paths[0].nav_counts = vec![Tone::Warn, Tone::Info];
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            format!(
+                "kind {kind:?} counts the tone \"info\" on the nav, which its state map does not draw"
+            )
+        );
+
+        d.payload_paths[0].nav_counts = vec![Tone::Err, Tone::Err];
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            format!("kind {kind:?} counts the tone \"err\" on the nav twice")
+        );
+
+        d.payload_paths[0].nav_counts = vec![Tone::Err];
+        d.payload_paths[0].kind = "berth".into();
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            "kind \"berth\" counts on the nav, and the descriptor declares no such kind"
+        );
     }
 
     #[tokio::test]

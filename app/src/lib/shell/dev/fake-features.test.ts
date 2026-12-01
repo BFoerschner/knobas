@@ -1037,7 +1037,7 @@ test("an adapter page: ?fake-page installs the fixture with a source whose page_
   sources.seed(new URLSearchParams("fake-page"));
   const h = demoHandlers(new URLSearchParams("fake-page")) as Calls;
   expect(h["installed_pages"]!({})).toEqual([
-    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }], item_paths: { transfer: "transfer/{key}" } },
+    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }], item_paths: { transfer: "transfer/{key}" }, hidden: false },
   ]);
   const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } }) as SourceView;
   expect(view.sections[0]!.blocks[0]).toMatchObject({ type: "page_head", title: "Yard", chip: "failed", tone: "err" });

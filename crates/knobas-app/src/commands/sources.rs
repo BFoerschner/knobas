@@ -508,6 +508,77 @@ pub async fn set_page_asks_first(
     crate::sources::asks::set_asks_first(&pool, &id, on).await
 }
 
+/// Hide the nav entry of the page of custom role `role`, or show it again
+/// (spec #2719, #2727, [`crate::sources::nav::set_page_hidden`]), and answer
+/// whether it is now hidden. The page's addresses open either way.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for a role no
+/// installed adapter brings a page for,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_hidden<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    role: String,
+    hidden: bool,
+) -> Result<bool, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::nav::set_page_hidden(&state.pool, state.registry.as_ref(), &role, hidden).await
+}
+
+/// Every installed page's counts for its nav entry (spec #2719, #2741,
+/// [`crate::sources::nav::page_counts`]): the mirror's live items in each
+/// tone a kind counts on the nav, over the sources switched on. A read of
+/// the mirror; no source is asked.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_counts<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Vec<crate::sources::nav::PageCounts>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::nav::page_counts(&state.pool, state.registry.as_ref())
+        .await
+        .map_err(IpcError::internal)
+}
+
+/// Whether source `id`'s items count on its page's nav entry (spec #2719,
+/// #2741): *Count on the navigation*, on by default.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn counted_on_nav(lifecycle: State<'_, Lifecycle>, id: String) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::nav::counted_on_nav(&pool, &id).await
+}
+
+/// Switch whether source `id`'s items count on its page's nav entry, and
+/// answer whether they now do.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for an unknown
+/// source, [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the
+/// write fails.
+#[tauri::command]
+pub async fn set_counted_on_nav(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    on: bool,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::nav::set_counted_on_nav(&pool, &id, on).await
+}
+
 /// Check every installed adapter for a newer release (#1209), on demand.
 /// Changes no install; answers the list with each check.
 #[tauri::command]

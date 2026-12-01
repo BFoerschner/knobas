@@ -1286,7 +1286,7 @@ test("the fake answers the installed pages with the enabled sources that fill ea
   handlers["add_source"]!({ input: { ...fixture, id: "harbour-b", display_name: "Harbour B", enabled: false } });
   handlers["add_source"]!({ input: { ...fixture, id: "harbour-a", display_name: "Harbour A", enabled: true } });
   expect(handlers["installed_pages"]!({})).toEqual([
-    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "harbour-a", display_name: "Harbour A" }], item_paths: { transfer: "transfer/{key}" } },
+    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "harbour-a", display_name: "Harbour A" }], item_paths: { transfer: "transfer/{key}" }, hidden: false },
   ]);
   type Row = { adapter_kind: string; pages: string[] };
   expect((handlers["list_installed_adapters"]!({}) as Row[]).find((row) => row.adapter_kind === "wasm-fixture")!.pages).toEqual(["Survey desk"]);

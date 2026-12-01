@@ -554,6 +554,8 @@ pub async fn delete(
     crate::link_handoff::forget_settings(pool, id).await?;
     // The pace the reader chose for its page (#2743).
     super::pace::forget(pool, id).await?;
+    // Its *Count on the navigation* switch (#2741).
+    super::nav::forget_source(pool, id).await?;
     // Its keep times (#2752, ADR-0068).
     knobas_sync::expiry::forget(pool, id).await?;
     // Its *Ask before every write* (#2750).
@@ -1645,12 +1647,13 @@ pub async fn fillers(
     Ok(role_scope(pool, registry, role).await?.sources)
 }
 
-/// Every installed adapter page (spec #2719, #2725, ADR-0066), by name then
-/// role: each page a template of the registry declares on a custom role's
-/// claim, with the **enabled** sources that fill that role, as [`fillers`]
-/// answers them, in id order. A page no enabled source fills is answered
+/// Every installed adapter page (spec #2719, #2725, ADR-0066), in the order
+/// their adapters were installed (#2727): each page a template of the
+/// registry declares on a custom role's claim, with the **enabled** sources
+/// that fill that role, as [`fillers`] answers them, in id order. A page no enabled source fills is answered
 /// with none: the nav draws no entry for it, and Settings still lists it.
-/// Read per call, as [`fillers`] is.
+/// Each says whether the reader hid its entry ([`super::nav`]). Read per
+/// call, as [`fillers`] is.
 ///
 /// # Errors
 ///
@@ -1684,7 +1687,12 @@ pub async fn installed_pages(
         return Ok(Vec::new());
     }
     let roles: Vec<&str> = declared.iter().map(|(role, ..)| role.as_str()).collect();
-    let (scopes, rows) = tokio::try_join!(role_scopes(pool, registry, &roles), config::list(pool))?;
+    let (scopes, rows, hidden, installed) = tokio::try_join!(
+        role_scopes(pool, registry, &roles),
+        config::list(pool),
+        super::nav::hidden_roles(pool),
+        super::nav::install_order(pool)
+    )?;
     let mut pages: Vec<super::InstalledPage> = declared
         .iter()
         .zip(scopes)
@@ -1703,13 +1711,23 @@ pub async fn installed_pages(
                     })
                     .collect(),
                 item_paths: item_paths.clone(),
+                hidden: hidden.contains(role),
             },
         )
         .collect();
     for page in &mut pages {
         page.sources.sort_by(|a, b| a.id.cmp(&b.id));
     }
-    pages.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.role.cmp(&b.role)));
+    // The order the adapters were installed (#2727), so an install adds its
+    // entry after the reader's others; one adapter's pages in its claims'
+    // order. The sort is stable.
+    let turn = |page: &super::InstalledPage| {
+        installed
+            .iter()
+            .position(|kind| *kind == page.adapter_kind)
+            .unwrap_or(usize::MAX)
+    };
+    pages.sort_by_key(turn);
     Ok(pages)
 }
 

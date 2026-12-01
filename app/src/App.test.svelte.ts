@@ -131,6 +131,10 @@ vi.mock("./lib/ipc/sources", () => ({
   stateColours: () => Promise.resolve([]),
   // The adapter pages (#2726): none installed, so no page is read.
   installedPages: () => Promise.resolve([]),
+  setPageHidden: () => Promise.resolve(false),
+  pageCounts: () => Promise.resolve([]),
+  countedOnNav: () => Promise.resolve(true),
+  setCountedOnNav: (_id: string, on: unknown) => Promise.resolve(on),
   pageView: () => Promise.resolve(null),
   pageHeld: () => Promise.resolve(null),
   pageRail: () => Promise.resolve(null),

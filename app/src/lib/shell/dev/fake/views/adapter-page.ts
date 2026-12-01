@@ -109,6 +109,15 @@ const FATES: State[] = Array.from({ length: LOGGED }, (_, i) =>
   i >= HELD ? (i % 12 === 2 ? "failed" : "done") : i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done",
 );
 
+/**
+ * A yard's transfers in the tones its page's entry counts (#2741): the waiting ones (`warn`) and the failed (`err`) of
+ * those the yard holds, which are the ones the mirror has; the log's older ones are past it.
+ */
+export function fakeYardCounts(): { warn: number; err: number } {
+  const held = FATES.slice(0, HELD);
+  return { warn: held.filter((fate) => TONE[fate] === "warn").length, err: held.filter((fate) => TONE[fate] === "err").length };
+}
+
 /** The yard's table, as the fixture's (`family/pages.rs`) draws it: a column of each kind. */
 export function yardTable(rows: TableRow[], empty: string): ViewBlock {
   const px = (n: number): Size => ({ type: "pixels", px: n });

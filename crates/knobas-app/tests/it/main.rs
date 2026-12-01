@@ -97,6 +97,8 @@ mod notes_export_ipc;
 mod notes_search_ipc;
 mod oneoff;
 mod page_catch_up;
+mod page_counts_plan;
+mod page_nav;
 mod page_writes;
 mod pages_kept_open;
 mod passwords;

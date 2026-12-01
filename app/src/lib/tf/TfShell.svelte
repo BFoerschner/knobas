@@ -47,6 +47,8 @@
     docsChoices?: () => Promise<import("../ipc/entity").DocsChoices>;
     /** The installed adapter pages (#2726), each a nav entry while an enabled source fills its role; none without it. */
     installedPages?: () => Promise<import("../ipc/sources").InstalledPage[]>;
+    /** The counts on the pages' entries (#2741), read from the mirror; none drawn without it. */
+    pageCounts?: () => Promise<import("../ipc/sources").PageCounts[]>;
   }
 </script>
 
@@ -64,8 +66,10 @@
   import { defaultPipeline } from "../render/defaults";
   import { installPipelines, type DiffPipeline } from "./diff/piped";
   import { installCommands } from "../render/command";
-  import { installedPages, listSources, syncStatus, type SourceSummary, type SourceSyncStatus } from "../ipc/sources";
-  import { holdPages } from "./adapter-page/pages.svelte";
+  import { installedPages, listSources, pageCounts, syncStatus, type SourceSummary, type SourceSyncStatus } from "../ipc/sources";
+  import { askPages, heldPages, holdPages, pageOfSource, pagesAsked, pagesDeclared } from "./adapter-page/pages.svelte";
+  import { sourceOf } from "./context/items";
+  import { askCounts, useCountsRead } from "./adapter-page/counts.svelte";
   import { inbox as sharedInbox, type Inbox } from "../inbox/inbox.svelte";
   import { health as sharedHealth, type Health } from "../shell/health.svelte";
   import { historyStep, inTextField } from "../shell/keys";
@@ -181,6 +185,7 @@
       // Named only when called, as `docs-choices.svelte.ts`' own reads are.
       docsChoices: async () => readDocsChoices(),
       installedPages,
+      pageCounts,
     },
     prefersDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches,
     onstarttimer = () => {},
@@ -697,6 +702,34 @@
     // Held first, so the loop reads the list with the pages in it.
     (pages) => (holdPages(pages), pagesHeld()),
   );
+  // Read again whenever Settings changed what it answers (#2727): a source switched on or off, added or removed, an
+  // adapter installed, updated or uninstalled, a page's entry hidden. An entry comes and goes without a restart.
+  $effect(() => {
+    const asked = pagesAsked();
+    const read = ports.installedPages;
+    if (!lifecycle.ready || asked === 0 || read === undefined) return;
+    // A read this one overtakes lands nothing: the newer answer stands.
+    let dead = false;
+    void read()
+      .then((pages) => {
+        if (!dead) holdPages(pages);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  });
+  // The counts on the pages' entries (#2741): read once a page is held, again when the pages change or a state's colour
+  // was set (the counts follow the chip). A window with no page asks nothing.
+  $effect(() => {
+    if (!lifecycle.ready) return;
+    const pages = heldPages();
+    void recoloured;
+    untrack(() => {
+      useCountsRead(ports.pageCounts ?? null);
+      if (pages.size > 0) askCounts();
+    });
+  });
   // The runs marked read (ux18): until they answer, every failed run asks, as before there were marks.
   onReady(ready, () => () => runsRead.load(), () => {});
   // Opening a run reads it and writes no activity line (ADR-0063): the counts that follow marks are read again here.
@@ -780,7 +813,21 @@
         sync = [...sync.filter((other) => other.source_id !== row.source_id), row];
         // A finished run may have judged the source's roles (#1199): a role its
         // records missed, or filled again, changes what the surfaces draw.
-        if (was?.running === true && !row.running) askSources();
+        if (was?.running === true && !row.running) {
+          askSources();
+          // So does a page's entry, which stands only while a source fills its role (#2727).
+          if (pagesDeclared()) askPages();
+        }
+        // A run that changed a page source's items moves its entry's counts (#2741).
+        if (!row.running && row.last_changed === true && pageOfSource(row.source_id) !== undefined) askCounts();
+      }),
+    );
+    // So does a refresh of one of its items (#2741): the item's id is `<source>:<key>`.
+    hold(
+      ports.listen(EVENTS.itemRefreshed, ({ payload }) => {
+        const item = (payload as { entity_id?: unknown }).entity_id;
+        const source = typeof item === "string" ? sourceOf(item) : "";
+        if (source !== "" && pageOfSource(source) !== undefined) askCounts();
       }),
     );
     // Every queue transition writes an activity line. So does a set or a clear
