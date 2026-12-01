@@ -40,9 +40,29 @@ interface page-views {
     page-rail: func(instance: instance, page: string) -> result<option<json>, source-error>;
 }
 
+/// The page drawn from the mirror before the source answers (#2738,
+/// ADR-0042): `knobas_source::Source::page_draw`. A pure drawing call, as
+/// `mirrors.mirror-view` is: the host grants it no HTTP (a request is
+/// refused before it leaves) and the docs projection's deadline, keeps no
+/// memory for it and drops the notes it leaves. A call that fails draws
+/// nothing, and the page waits for the source.
+interface page-draws {
+    use types.{json, instance};
+
+    /// The view of `address` (a `PageAddress`'s JSON, its view state the
+    /// kept one) as far as `records` can draw it: the live records of the
+    /// kinds the page's declaration names in `draws`, newest first, each
+    /// `{"id": entity id, "kind": kind, "payload": json}` as the sync wrote
+    /// it. A `SourceView`'s JSON, said to be as of the last sync until the
+    /// source's read lands over it; knobas offers none of its actions until
+    /// then. None draws nothing.
+    page-draw: func(instance: instance, address: json, records: list<json>) -> option<json>;
+}
+
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
 /// 1.0 to 1.8 still loads.
 world pages-exports {
     export page-views;
+    export page-draws;
 }

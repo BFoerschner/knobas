@@ -406,29 +406,6 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
     items
 }
 
-/// How many transfers the yard holds at `now` in each state, in the
-/// order running, waiting, failed, paused, done (#2726): what the page's
-/// first address counts. Every lane's, whether a sync keeps it or not.
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
-pub fn held_by_state(now: i64) -> [(&'static str, usize); 5] {
-    let mut counts = [
-        ("running", 0),
-        ("waiting", 0),
-        ("failed", 0),
-        ("paused", 0),
-        ("done", 0),
-    ];
-    for lane in 0..LANES.len() {
-        for transfer in started_between(lane, now - HELD_SECS, now) {
-            let state = transfer.standing(now).state;
-            if let Some((_, count)) = counts.iter_mut().find(|(s, _)| *s == state) {
-                *count += 1;
-            }
-        }
-    }
-    counts
-}
-
 /// One transfer the yard holds, as the page's table lists it (#2732).
 #[cfg_attr(feature = "v1_8", allow(dead_code))]
 #[derive(Clone, Debug)]
@@ -458,32 +435,80 @@ pub struct Held {
 /// order), whether a sync keeps it or not: the page's table (#2732).
 #[cfg_attr(feature = "v1_8", allow(dead_code))]
 pub fn held(now: i64) -> Vec<Held> {
-    let mut all: Vec<Transfer> = (0..LANES.len())
+    let mut all: Vec<Held> = (0..LANES.len())
         .flat_map(|lane| started_between(lane, now - HELD_SECS, now))
-        .collect();
-    all.sort_by_key(|t| (std::cmp::Reverse(t.started()), t.lane));
-    all.into_iter()
         .map(|t| {
-            let (flow, steps) = t.flow();
             let standing = t.standing(now);
-            let seed = t.seed();
-            Held {
-                key: t.key(),
-                lane: LANES[t.lane].1,
-                lane_key: LANES[t.lane].0,
-                flow,
-                container: t.container(),
-                state: standing.state,
-                step: standing.step,
-                steps: steps.len(),
-                step_name: steps[standing.step - 1],
-                started: t.started(),
-                finished: standing.finished,
-                bay: i64::try_from((seed >> 28) % 40).unwrap_or(0) + 1,
-                manifest: 800 + (seed >> 34) % 120_000,
-            }
+            t.shown(standing.state, standing.step, standing.finished)
         })
-        .collect()
+        .collect();
+    newest_first(&mut all);
+    all
+}
+
+/// The transfers of `payloads`, the records the mirror holds of the
+/// transfer kind, as each stood when the sync wrote it (#2738): what the
+/// page draws from the mirror. A payload that is no transfer's is left
+/// out. Newest first, as [`held`].
+#[cfg_attr(feature = "v1_8", allow(dead_code))]
+pub fn recorded<'a>(payloads: impl IntoIterator<Item = &'a Value>) -> Vec<Held> {
+    let mut all: Vec<Held> = payloads.into_iter().filter_map(of_record).collect();
+    newest_first(&mut all);
+    all
+}
+
+fn newest_first(all: &mut [Held]) {
+    let lane = |t: &Held| LANES.iter().position(|l| l.0 == t.lane_key);
+    all.sort_by_key(|t| (std::cmp::Reverse(t.started), lane(t)));
+}
+
+/// One transfer's record as the sync wrote it: its key names its lane and
+/// number, so its flow, container, bay and manifest; its state, step and
+/// finish are the record's.
+fn of_record(payload: &Value) -> Option<Held> {
+    let (lane, number) = payload.get("key")?.as_str()?.rsplit_once('-')?;
+    let transfer = Transfer {
+        lane: LANES.iter().position(|l| l.0 == lane)?,
+        number: number.parse().ok()?,
+    };
+    let state = ["running", "done", "waiting", "failed", "paused"]
+        .into_iter()
+        .find(|state| payload.get("state").and_then(Value::as_str) == Some(*state))?;
+    let steps = transfer.flow().1.len();
+    let step = payload
+        .get("step")
+        .and_then(Value::as_u64)
+        .and_then(|step| usize::try_from(step).ok())?
+        .clamp(1, steps);
+    let finished = payload
+        .get("finished")
+        .and_then(Value::as_str)
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.timestamp());
+    Some(transfer.shown(state, step, finished))
+}
+
+impl Transfer {
+    /// It as the page lists it, in `state` at `step`, ended at `finished`.
+    fn shown(&self, state: &'static str, step: usize, finished: Option<i64>) -> Held {
+        let (flow, steps) = self.flow();
+        let seed = self.seed();
+        Held {
+            key: self.key(),
+            lane: LANES[self.lane].1,
+            lane_key: LANES[self.lane].0,
+            flow,
+            container: self.container(),
+            state,
+            step,
+            steps: steps.len(),
+            step_name: steps[step - 1],
+            started: self.started(),
+            finished,
+            bay: i64::try_from((seed >> 28) % 40).unwrap_or(0) + 1,
+            manifest: 800 + (seed >> 34) % 120_000,
+        }
+    }
 }
 
 /// One transfer or lane by its key, as the yard holds it at `now`: `None`

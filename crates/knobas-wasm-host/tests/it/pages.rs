@@ -41,6 +41,8 @@ fn a_1_9_component_declares_its_custom_role_s_page() {
                 ],
                 // Its default pace crosses with it (#2742).
                 pace: Some(knobas_source::page::Pace::FiveSeconds),
+                // Drawn from the mirror's transfers (#2738).
+                draws: vec!["transfer".into()],
             }
         )]
     );

@@ -1286,6 +1286,35 @@ pub trait Adapter: Sized + 'static {
         let _ = page;
         Ok(None)
     }
+
+    /// The view of `address` as far as the mirror's `records` can draw it,
+    /// reading nothing (1.9.0, #2738): `knobas_source::Source::page_draw`.
+    /// `records` are the live items of the kinds your page names in `draws`
+    /// (`RoleClaim::with_page_draws`), newest first, as your sync emitted
+    /// them. Draw them with the blocks your [`page_view`](Adapter::page_view)
+    /// draws, so the source's answer lands on the same view where nothing
+    /// moved since the sync; knobas says it is as of the last sync and
+    /// offers none of its actions until the source has answered.
+    ///
+    /// A pure call, as [`mirror_view`](Adapter::mirror_view) is: no network,
+    /// a short deadline. The default draws nothing, and the page waits for
+    /// the source; so does a component built against 1.8.0 or earlier.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_draw(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        let _ = (address, records);
+        None
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

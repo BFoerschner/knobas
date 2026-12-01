@@ -371,7 +371,11 @@ test("a read that fails doubles the wait up to a minute, the control says No ans
 
 test("an address never read whose source does not answer still has the Live control, saying No answer and counting down (#2744)", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: NOON });
-  installFakeTauri(withFixture(demoHandlers(), () => Promise.reject({ code: "unreachable", message: "the yard does not answer", source_id: "a-yard" })));
+  // Nothing held and nothing drawn from the mirror (#2738): the page has only the source to wait for.
+  installFakeTauri({
+    ...withFixture(demoHandlers(), () => Promise.reject({ code: "unreachable", message: "the yard does not answer", source_id: "a-yard" })),
+    page_held: () => null,
+  });
   location.hash = PAGE;
   app = mount(App, { target, props: {} });
   await until(() => text(shown()?.querySelector(".tf-cfail")).includes("could not be read"), "the failure never drew");

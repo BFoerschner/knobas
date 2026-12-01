@@ -5,7 +5,7 @@
 import { expect, test } from "vitest";
 
 import type { SourceView, ViewAction } from "../../ipc/entity";
-import { NOT_SENT, unsent } from "./unsent";
+import { FROM_SYNC, fromSync, NOT_SENT, unsent } from "./unsent";
 
 const act = (label: string, disabled: string | null = null): ViewAction => ({
   write_op: "source_action",
@@ -38,8 +38,8 @@ test("every write a page's view offers is drawn disabled, and the adapter's own 
       },
     ],
   };
-  const held = unsent(view);
   const reasons = (actions: ViewAction[]) => actions.map((one) => [one.label, one.disabled]);
+  const held = unsent(view);
   expect(reasons(held.actions)).toEqual([["Toolbar", NOT_SENT]]);
   const [head, actions, text] = held.sections[0]!.blocks;
   expect(head?.type === "page_head" && reasons(head.actions)).toEqual([
@@ -48,4 +48,14 @@ test("every write a page's view offers is drawn disabled, and the adapter's own 
   ]);
   expect(actions?.type === "actions" && reasons(actions.actions)).toEqual([["Start channel", NOT_SENT]]);
   expect(text).toEqual({ type: "text", text: "x", markdown: false });
+
+  // Drawn from the mirror (#2738): every write waits for the source's answer, before it waits to be sent.
+  const drawn = unsent(fromSync(view));
+  const [drawnHead, drawnActions] = drawn.sections[0]!.blocks;
+  expect(reasons(drawn.actions)).toEqual([["Toolbar", FROM_SYNC]]);
+  expect(drawnHead?.type === "page_head" && reasons(drawnHead.actions)).toEqual([
+    ["Recover", FROM_SYNC],
+    ["Abort", "Not while it runs."],
+  ]);
+  expect(drawnActions?.type === "actions" && reasons(drawnActions.actions)).toEqual([["Start channel", FROM_SYNC]]);
 });

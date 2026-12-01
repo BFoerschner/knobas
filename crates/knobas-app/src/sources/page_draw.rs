@@ -1,0 +1,113 @@
+//! A page drawn from the mirror (spec #2719, #2738, ADR-0042): what the
+//! app hands an adapter's page draw, and how it tells a held read from one
+//! the mirror has overtaken.
+//!
+//! The page names the kinds it draws from
+//! ([`RolePage::draws`](knobas_source::role::RolePage::draws)); an address
+//! is drawn from the live records of those kinds of its source, newest
+//! first, at most [`PAGE_DRAW_RECORDS`]. Nothing here asks the source.
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use knobas_source::Source;
+use knobas_source::page::{PAGE_DRAW_RECORDS, PageAddress, PageRecord};
+use knobas_source::view::SourceView;
+use sqlx::PgPool;
+
+/// The kinds the page `role` of `source` is drawn from: none for a page
+/// that draws nothing from the mirror, or a role with no page.
+pub(crate) fn kinds(source: &dyn Source, role: &str) -> Vec<String> {
+    source
+        .descriptor()
+        .roles
+        .into_iter()
+        .find(|claim| claim.role == role)
+        .and_then(|claim| claim.page)
+        .map(|page| page.draws)
+        .unwrap_or_default()
+}
+
+/// When the items of source `source_id` last changed in the mirror: the
+/// newest write or tombstone of any of them, by a run or a refresh. `None`
+/// for a source the mirror holds nothing of, or a failed read.
+pub(crate) async fn changed_at(pool: &PgPool, source_id: &str) -> Option<DateTime<Utc>> {
+    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "select max(greatest(i.synced_at, e.deleted_at))
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.source_id = $1",
+    )
+    .bind(source_id)
+    .fetch_one(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// When source `source_id` last synced: the end of its newest run that
+/// ended well. `None` for a source that never did.
+pub(crate) async fn synced_at(pool: &PgPool, source_id: &str) -> Option<DateTime<Utc>> {
+    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "select max(finished_at) from knobas.sync_run where source_id = $1 and outcome = 'ok'",
+    )
+    .bind(source_id)
+    .fetch_one(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The live records of `kinds` of source `source_id`, newest first (by
+/// the item's own instant, else when the sync wrote it), at most
+/// [`PAGE_DRAW_RECORDS`]: what a page draw is handed. Empty on a failed
+/// read, which draws nothing.
+pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) -> Vec<PageRecord> {
+    if kinds.is_empty() {
+        return Vec::new();
+    }
+    let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "select i.entity_id, i.kind, i.payload
+           from sync.item i join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+          where i.source_id = $1 and i.kind = any($2)
+          order by coalesce(i.item_updated_at, i.synced_at) desc, i.entity_id
+          limit $3",
+    )
+    .bind(source_id)
+    .bind(kinds)
+    .bind(i64::try_from(PAGE_DRAW_RECORDS).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|(id, kind, payload)| PageRecord { id, kind, payload })
+        .collect()
+}
+
+/// `address` drawn from the mirror's records of the page's kinds, and the
+/// instant it is as of: the source's last sync. `None` where the page
+/// draws from no kind, the source never synced and the mirror holds none
+/// of its records, or the adapter draws nothing. The draw runs off the
+/// async workers: it blocks on its own instance until it answers or its
+/// deadline passes.
+pub(crate) async fn draw(
+    pool: &PgPool,
+    source: &Arc<dyn Source>,
+    source_id: &str,
+    address: &PageAddress,
+) -> Option<(SourceView, DateTime<Utc>)> {
+    let kinds = kinds(source.as_ref(), &address.page);
+    if kinds.is_empty() {
+        return None;
+    }
+    let (records, synced, changed) = tokio::join!(
+        records(pool, source_id, &kinds),
+        synced_at(pool, source_id),
+        changed_at(pool, source_id),
+    );
+    let at = synced.or(if records.is_empty() { None } else { changed })?;
+    let (source, address) = (Arc::clone(source), address.clone());
+    let view = tokio::task::spawn_blocking(move || source.page_draw(&address, &records))
+        .await
+        .ok()??;
+    Some((view, at))
+}

@@ -25,7 +25,7 @@
 //! the address's, read from the clock.
 
 use knobas_adapter_sdk::SourceError;
-use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, ViewState};
+use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
 use knobas_adapter_sdk::spi::view::SourceView;
 use serde_json::{Value, json};
 
@@ -42,12 +42,44 @@ pub(crate) fn page_view(
         return Ok(None);
     }
     fixture.healthy()?;
+    let held = fixture.lanes.map(|now| (now, lanes::held(now)));
+    let held = held.as_ref().map(|(now, held)| (*now, held.as_slice()));
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
-        ("", _) => yard(fixture.lanes, &address.state),
-        (_, Some(key)) => transfer(fixture.lanes, key),
+        ("", _) => yard(held, &address.state),
+        (_, Some(key)) => transfer(held.map(|(_, held)| held), key),
         (_, None) => unknown(address),
     };
     Ok(Some(decoded(view)))
+}
+
+/// The view of `address` as far as `records`, the mirror's transfers, draw
+/// it (#2738): the yard from the transfers the sync kept, each as it stood
+/// when the sync wrote it, drawn with the blocks [`page_view`] draws; a
+/// transfer's address from its record. `None` for a page that is not the
+/// fixture's, a transfer the mirror does not hold, and a path the fixture
+/// does not know: the page waits for the source. A pure draw: a faulted
+/// fixture draws what its mirror holds all the same.
+pub(crate) fn page_draw(
+    fixture: &Fixture,
+    address: &PageAddress,
+    records: &[PageRecord],
+) -> Option<SourceView> {
+    if address.page != ROLE {
+        return None;
+    }
+    let held = lanes::recorded(
+        records
+            .iter()
+            .filter(|record| record.kind == lanes::TRANSFER)
+            .map(|record| &record.payload),
+    );
+    let now = fixture.lanes;
+    let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
+        ("", _) => yard(now.map(|now| (now, held.as_slice())), &address.state),
+        (_, Some(key)) if held.iter().any(|t| t.key == key) => transfer(Some(&held), key),
+        _ => return None,
+    };
+    Some(decoded(view))
 }
 
 /// The rail of the fixture's page (#2735): `None` for a page that is not
@@ -246,14 +278,15 @@ fn filters(counted: &[&lanes::Held]) -> Value {
     })
 }
 
-/// The yard as a whole at `now`, as the view state `state` narrows it, or
+/// The yard as a whole at `now`, listing `transfers` (what it holds, or
+/// what the mirror keeps of it), as the view state `state` narrows it; or
 /// the line that this source has none.
-fn yard(now: Option<i64>, state: &ViewState) -> Value {
+fn yard(yard: Option<(i64, &[lanes::Held])>, state: &ViewState) -> Value {
     let tab = state
         .get("tab")
         .and_then(|values| values.first())
         .map(String::as_str);
-    let Some(now) = now else {
+    let Some(yard) = yard else {
         return page(vec![
             json!({
                 "type": "page_head", "crumbs": [], "title": "Yard", "chip": "off", "tone": "muted",
@@ -265,8 +298,17 @@ fn yard(now: Option<i64>, state: &ViewState) -> Value {
             ),
         ]);
     };
-    let counts = lanes::held_by_state(now);
-    let held: usize = counts.iter().map(|(_, n)| n).sum();
+    let (now, transfers) = yard;
+    let counts: Vec<(&str, usize)> = STATES
+        .iter()
+        .map(|(state, _)| {
+            (
+                *state,
+                transfers.iter().filter(|t| t.state == *state).count(),
+            )
+        })
+        .collect();
+    let held = transfers.len();
     // The chip says what asks for a person first: a failed transfer, then one that waits.
     let held_in = |state: &str| counts.iter().any(|(s, n)| *s == state && *n > 0);
     let (chip, chip_tone) = match ["failed", "waiting"].into_iter().find(|s| held_in(s)) {
@@ -300,7 +342,7 @@ fn yard(now: Option<i64>, state: &ViewState) -> Value {
         blocks.push(json!({ "type": "text", "markdown": false,
                 "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }));
         let narrow = Narrow::of(state);
-        let held = lanes::held(now);
+        let held = transfers;
         let counted: Vec<&lanes::Held> = held.iter().filter(|t| narrow.counts(t, now)).collect();
         blocks.push(filters(&counted));
         let mut table = table(
@@ -373,11 +415,12 @@ fn row(t: &lanes::Held, now: i64) -> Value {
 }
 
 /// One transfer's address (#2733): a head with its state and step, and
-/// facts. A transfer the yard no longer holds, or a key of none, says so.
+/// facts, from `held`, the transfers the yard holds. A transfer it no
+/// longer holds, or a key of none, says so.
 /// A transfer's address names a pace of its own (#2743): every 2 seconds, a
 /// running thing followed closely, over the reader's choice for the source.
-fn transfer(now: Option<i64>, key: &str) -> Value {
-    let Some(t) = now.and_then(|now| lanes::held(now).into_iter().find(|t| t.key == key)) else {
+fn transfer(held: Option<&[lanes::Held]>, key: &str) -> Value {
+    let Some(t) = held.and_then(|held| held.iter().find(|t| t.key == key)) else {
         return page(vec![json!({
             "type": "page_head", "crumbs": [{ "name": key, "path": null }], "title": "No such transfer",
             "chip": null, "tone": null, "sub": format!("The yard holds no transfer \"{key}\"."),

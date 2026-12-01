@@ -231,11 +231,13 @@ test("the nav entry comes back to the address last stood on, and pressed on the 
   expect(read.at(-1)).toBe("a-yard ");
 });
 
-test("opened ahead of its first press, the page sends no request until it is shown (#2729)", async () => {
+test("opened ahead of its first press, the page reads only the mirror and sends no request until it is shown (#2729, #2738)", async () => {
   await start("#/inbox");
   holdAhead(PAGE);
   await until(() => target.querySelectorAll(".tf-kept[hidden]").length > 0, "the page was never opened ahead");
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  const ahead = () => text(target.querySelector(".tf-kept[hidden] h1"));
+  await until(() => ahead() === "Yard Failed", "hidden, the page never drew its address from the mirror");
+  expect(text(target.querySelector(".tf-kept[hidden] .tf-heldnote"))).toMatch(/^As of the last sync, /);
   expect(read, "hidden, it asks the source nothing").toEqual([]);
 
   navEntry("Survey desk")!.click();
@@ -253,7 +255,7 @@ interface Held {
  * The fake with `page_view` held back until the test lets it land (or fail), and `page_held` answering what an earlier
  * session read `hoursAgo` hours ago.
  */
-function withHeldBack(hoursAgo: number, change: (view: SourceView) => SourceView = (view) => view) {
+function withHeldBack(hoursAgo: number, change: (view: SourceView) => SourceView = (view) => view, mirror = true) {
   const handlers = installed;
   const pageView = handlers["page_view"]!;
   const pageHeld = handlers["page_held"]!;
@@ -269,7 +271,9 @@ function withHeldBack(hoursAgo: number, change: (view: SourceView) => SourceView
       ),
     page_held: (args) => {
       const held = pageHeld(args) as ShownView | null;
-      return held === null ? null : { ...held, held_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() };
+      // `mirror` off: an adapter that draws nothing from the mirror (#2738), so only a read made before is drawn.
+      if (held === null || (!mirror && held.drawn === true)) return null;
+      return { ...held, held_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() };
     },
   });
   // The earlier session's read, which the fake holds.
@@ -314,14 +318,42 @@ test("a read that fails behind a held answer keeps the answer and says the failu
   expect(shown()?.querySelector(".tf-cfail")).toBeNull();
 });
 
-test("an address never read waits for the source, as before (#2730)", async () => {
-  const waiting = withHeldBack(2);
+test("an address never read whose adapter draws nothing from the mirror waits for the source, as before (#2730, #2738)", async () => {
+  const waiting = withHeldBack(2, undefined, false);
   await start(PAGE);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(title(), "nothing is held for the first tab").toBe("");
+  expect(title(), "nothing is held or drawn for the first tab").toBe("");
   waiting.shift()!.release();
   await until(() => title() === "Yard Failed", "the yard never drew");
   expect(heldNote()).toBe("");
+});
+
+test("an address never read opens from the mirror at once, as of the last sync, and the source's answer lands over it (#2738)", async () => {
+  const waiting = withHeldBack(2);
+  await start(PAGE);
+  await until(() => title() === "Yard Failed", "the mirror's draw never drew while the source was out");
+  expect(heldNote()).toBe("As of the last sync, 2 h ago. Checking Harbour yard…");
+  // The fake's mirror keeps every transfer not done and the newest five: fewer rows than the yard holds.
+  expect(drawnRows().length).toBeGreaterThan(0);
+  expect(drawnRows().length).toBeLessThan(39);
+  expect(waiting, "the source is read behind it").toHaveLength(1);
+
+  waiting.shift()!.release();
+  await until(() => drawnRows().length === 39, "the source's answer never landed over the draw");
+  expect(heldNote(), "the line's words go").toBe("");
+});
+
+test("a filter is drawn from the mirror first, then asked of the source (#2738)", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  const waiting = withHeldBack(1);
+  pill("Waiting").click();
+  await until(() => location.hash === `${YARD}?state=waiting` && waiting.length === 1, "the pill never asked the source");
+  await until(() => heldNote().startsWith("As of the last sync"), "the mirror's draw of the pill never drew");
+  const words = () => drawnRows().map((row) => row.querySelector("[role=gridcell] svg")?.getAttribute("aria-label"));
+  expect(words(), "the mirror's waiting transfers, before the source answers").toEqual(["Waiting", "Waiting"]);
+  waiting.shift()!.release();
+  await until(() => heldNote() === "", "the source's answer never landed");
 });
 
 // -- The table (#2732).
@@ -718,7 +750,8 @@ test("/ outside a field goes to the search; Enter with one match opens it, and w
 test("an Enter whose answer never drew before another address was read acts on no later visit of its address", async () => {
   await start(YARD);
   await until(() => drawnRows().length === 39, "the table never drew");
-  const waiting = withHeldBack(1);
+  // An adapter that draws nothing from the mirror: Enter's address has nothing drawn until the source answers.
+  const waiting = withHeldBack(1, undefined, false);
   searchBox().focus();
   typeInto(searchBox(), "reefer");
   searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));

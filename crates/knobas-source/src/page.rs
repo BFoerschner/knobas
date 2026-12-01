@@ -161,6 +161,26 @@ pub struct RailCount {
     pub state: ViewState,
 }
 
+/// One record of the mirror a page's draw is handed (#2738,
+/// [`Source::page_draw`](crate::Source::page_draw)): an item of one of the
+/// kinds its page draws from ([`RolePage::draws`](crate::role::RolePage::draws)),
+/// as the sync wrote it. Plain serde data: on the WIT, one JSON per record,
+/// `{"id": "yard:reefer-4711", "kind": "transfer", "payload": {...}}`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PageRecord {
+    /// The item's entity id, as the adapter named it (`<source>:<key>`).
+    pub id: String,
+    /// Its kind, one of the page's `draws`.
+    pub kind: String,
+    /// Its payload, as the sync emitted it.
+    pub payload: serde_json::Value,
+}
+
+/// The most records one draw is handed (#2738): the newest of the page's
+/// kinds, so a draw's cost has a ceiling however many items the mirror
+/// keeps.
+pub const PAGE_DRAW_RECORDS: usize = 1000;
+
 /// The most characters one value of the view state has (#2729): a search's
 /// words, a picked row's key. A longer value is dropped before the read.
 pub const STATE_VALUE_MAX: usize = 256;

@@ -888,7 +888,8 @@ where
     }
     // 29. A custom role's page (#2725, ADR-0066): each page is a custom
     //     role's of this adapter, one per role, named in at most 32
-    //     characters, none blank -- see `role::check_pages`.
+    //     characters, none blank, and drawn from declared kinds (#2738)
+    //     -- see `role::check_pages`.
     if let Err(error) = crate::role::check_pages(&d) {
         panic!("descriptor.roles: {error}");
     }

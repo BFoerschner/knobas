@@ -5,6 +5,7 @@
 //! descriptor (`RoleClaim::with_page`), so only its reads have glue here.
 
 use crate::Adapter;
+use crate::bindings::exports::knobas::adapter::page_draws::Guest as DrawsGuest;
 use crate::bindings::exports::knobas::adapter::page_views::Guest;
 use crate::bindings::knobas::adapter::types as wit;
 use crate::convert::{self, error_to_wit, from_json, to_json};
@@ -32,5 +33,22 @@ impl<A: Adapter> Guest for A {
         Adapter::page_rail(&A::new(convert::instance(instance)), &page)
             .map(|rail| rail.map(|rail| to_json(&rail)))
             .map_err(error_to_wit)
+    }
+}
+
+/// `page-draws.page-draw` (#2738): the address and the records decoded, the
+/// adapter's draw encoded as `SourceView`'s JSON. A pure call: an address or
+/// a record that does not decode draws nothing.
+impl<A: Adapter> DrawsGuest for A {
+    fn page_draw(instance: wit::Instance, address: String, records: Vec<String>) -> Option<String> {
+        let address: knobas_source::page::PageAddress = serde_json::from_str(&address).ok()?;
+        let records: Vec<knobas_source::page::PageRecord> = records
+            .iter()
+            .map(|record| serde_json::from_str(record))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        Adapter::page_draw(&A::new(convert::instance(instance)), &address, &records)
+            .as_ref()
+            .map(to_json)
     }
 }

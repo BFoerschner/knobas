@@ -80,6 +80,17 @@ The ux16 Windows pass of PR #2479: Compare's first open on a repository without 
 - A pull request's first *Files* read made behind still keeps its diff for the next open (`knobas_http::is_behind`), as a page's own read does; the sync's, in the same lane, does not.
 - Measured during a sync of the scale estate: a branch standing read behind Compare drew 0.9 to 1.1 s after the press, against 0.6 to 0.8 before; Fable's line is 2 s.
 
+## An adapter page's address opens from the mirror (amended 2026-12-01)
+
+Spec #2719, #2738: an adapter page (ADR-0066) is held as any page is, by its address and view state, and drawn from the mirror where it was never read.
+
+- **The draw** is `Source::page_draw`, a pure call of the shared adapter interface with no network and the docs projection's deadline (`page-draws.page-draw` in `knobas:adapter@1.9.0`), `None` by default. knobas hands it the address with its kept view state and the live records of the kinds the page names in its declaration (`RolePage::draws`), newest first, at most 1,000: that is how an address names the records it draws from.
+- **Which answer comes first** (`crud::page_held`): the held read of the address where it was read since the source's items last changed in the mirror (the newest write or tombstone of any of them), under the held line; otherwise the draw, said to be as of the source's last sync; otherwise the held read however old. An adapter that draws nothing waits for the source, as before.
+- **A filter** is an address of its own, so it is drawn from the mirror first and then asked of the source.
+- **Nothing drawn from the mirror offers a write** until the source's answer has landed: the shell draws every action of a drawn view disabled, saying it waits for the source.
+- **Opened ahead or kept hidden**, the page draws its address this way and asks the source nothing until it is shown.
+- Measured on an M2 Pro under load (debug build of the host's tests, five-minute load 40): 300 records drew in 10 to 18 ms, 1,000 in 30 to 35 ms.
+
 ## Rejected
 
 - **Keep ADR-0032's memory-only cache and add a skeleton.** Every restart made every page wait again; at a source 5 s away that is 15 s for a pull request or a run, on every first open of the day.

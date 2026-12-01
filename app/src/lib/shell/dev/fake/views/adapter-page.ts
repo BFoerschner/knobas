@@ -162,8 +162,8 @@ function transfers(now: number): Transfer[] {
 }
 
 /** A transfer's address (#2733): a head with its state and step, and facts; a key the yard does not hold says so. */
-function transferPage(key: string, lanes: boolean): SourceView {
-  const found = lanes ? transfers(Date.now()).find((one) => one.row.key === key) : undefined;
+function transferPage(key: string, lanes: boolean, held: Transfer[] = transfers(Date.now())): SourceView {
+  const found = lanes ? held.find((one) => one.row.key === key) : undefined;
   if (found === undefined) {
     return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
   }
@@ -174,15 +174,17 @@ function transferPage(key: string, lanes: boolean): SourceView {
   ]);
 }
 
-/** The yard at the fake's one instant, as view state `state` narrows it: every state held, a failed transfer among them. */
-function yard(state: PageAddress["state"]): SourceView {
+/**
+ * The yard at the fake's one instant, listing `all` (what it holds, or what the mirror keeps of it), as view state
+ * `state` narrows it: every state held, a failed transfer among them.
+ */
+function yard(state: PageAddress["state"], all: Transfer[] = transfers(Date.now())): SourceView {
   const tab = state["tab"]?.[0];
   const [rangeValue, rangeWords, rangeSecs] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
   const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
   const scope = state["scope"]?.[0];
   const now = Date.now();
-  const all = transfers(now);
   const counted = all.filter(
     (one) => (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words)),
   );
@@ -194,19 +196,20 @@ function yard(state: PageAddress["state"]): SourceView {
   if (rangeValue !== null || words !== "" || states.length > 0) {
     (table as Extract<ViewBlock, { type: "table" }>).no_match = `Searched every transfer of the ${rangeWords.toLowerCase()}: none matches.`;
   }
+  const held = (one: State) => all.filter((t) => t.state === one).length;
   const counts: [string, number, "info" | "warn" | "err" | null][] = [
-    ["running", 3, "info"],
-    ["waiting", 2, "warn"],
-    ["failed", 1, "err"],
-    ["paused", 1, null],
-    ["done", 32, null],
+    ["running", held("running"), "info"],
+    ["waiting", held("waiting"), "warn"],
+    ["failed", held("failed"), "err"],
+    ["paused", held("paused"), null],
+    ["done", held("done"), null],
   ];
   return page([
     head({
       title: "Yard",
       chip: "failed",
       tone: "err",
-      sub: "39 transfers in 3 lanes over the last 30 minutes",
+      sub: `${all.length} transfers in 3 lanes over the last 30 minutes`,
       facts: counts.map(([label, n, tone]) => ({ label, value: String(n), tone })),
       actions: [
         {
@@ -259,6 +262,28 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
     ]);
   }
   return yard(state);
+}
+
+/** How many of the newest transfers the fake mirror keeps whatever their state, as the fixture's sync keeps 5 a lane. */
+const MIRROR_NEWEST = 5;
+
+/**
+ * The view of `address` on `source`'s page drawn from the fake mirror (#2738), as the fixture's `page_draw` draws it:
+ * the yard from the transfers its sync keeps (every one not done, and the newest few), a transfer's address from its
+ * record; `null` where the mirror draws nothing: another page, a source with no yard, a transfer the mirror lacks, a
+ * place the fixture does not know. Pure: a source that does not answer is drawn all the same.
+ */
+export function fakePageDraw(source: SourceSummary | undefined, address: PageAddress): SourceView | null {
+  if (source === undefined || source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["lanes"] !== true) return null;
+  const mirror = transfers(Date.now()).filter((one, n) => n < MIRROR_NEWEST || one.state !== "done");
+  if (address.path.startsWith("transfer/")) {
+    const key = address.path.slice("transfer/".length);
+    return mirror.some((one) => one.row.key === key) ? transferPage(key, true, mirror) : null;
+  }
+  if (address.path !== "") return null;
+  return yard(Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key))), mirror);
 }
 
 /**

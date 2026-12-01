@@ -3122,6 +3122,29 @@ pub trait Source: Send + Sync {
         let _ = page;
         Ok(None)
     }
+
+    /// The view of `address` as far as the mirror's records can draw it,
+    /// reading nothing (spec #2719, #2738, ADR-0042): what the page shows
+    /// for an address never read, or read before its source's items last
+    /// changed, said to be as of the last sync, until the source's answer
+    /// lands over it. `records` are the live records of the kinds the page
+    /// names in its declaration ([`RolePage::draws`](role::RolePage::draws)),
+    /// as the sync wrote them, newest first, at most
+    /// [`page::PAGE_DRAW_RECORDS`]; the view state is `address`'s. Drawn
+    /// with the blocks the source's read draws, so where nothing moved
+    /// since the sync its answer lands on the same view. knobas offers no
+    /// action of a drawn view until the source has answered.
+    ///
+    /// `None`, the default, is an adapter that draws nothing from the
+    /// mirror: the page waits for the source, as before. Pure.
+    fn page_draw(
+        &self,
+        address: &page::PageAddress,
+        records: &[page::PageRecord],
+    ) -> Option<view::SourceView> {
+        let _ = (address, records);
+        None
+    }
 }
 
 /// Where a syncing adapter hands its items. Implemented by the sync engine;

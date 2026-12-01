@@ -1070,6 +1070,7 @@ pub async fn shown(
         held_at,
         unsynced,
         tree_unkept,
+        drawn: false,
     }))
 }
 
@@ -1727,15 +1728,24 @@ pub async fn page_rail(
     Ok(lent.source.page_rail(page).await?)
 }
 
-/// The last answer [`page_view`] read for `address` on source `source_id`,
-/// held between sessions (#2730, ADR-0042), with when it was read; `None`
-/// where none is held. It is a read of its own beside [`page_view`], as
-/// [`shown`] stands beside [`view`]: the page draws it at once and reads the
-/// source behind it. Held by the address's path and view state as the
-/// adapter is handed them, so the same screen asked any way is one answer;
-/// and by what the source was built from short of its credential, so an
-/// edited source answers none of its old reads, and a new credential
-/// deletes them ([`super::held::forget`]). Nothing is asked of the source.
+/// What the page draws of `address` on source `source_id` before the
+/// source answers (#2730, #2738, ADR-0042), with the instant it stands at;
+/// `None` where there is nothing to draw, and the page waits for the
+/// source. Nothing is asked of the source.
+///
+/// - The last answer [`page_view`] read for the address, held between
+///   sessions, where it was read since the source's items last changed in
+///   the mirror: drawn under the held line, `held_at` when it was read. Held
+///   by the address's path and view state as the adapter is handed them, so
+///   the same screen asked any way is one answer; and by what the source
+///   was built from short of its credential, so an edited source answers
+///   none of its old reads, and a new credential deletes them
+///   ([`super::held::forget`]).
+/// - Otherwise the address drawn from the mirror's records of the kinds the
+///   page names (`RolePage::draws`, [`super::page_draw`]), where the
+///   adapter draws it: `drawn`, `held_at` the source's last sync.
+/// - Otherwise the held answer however old, as before the draw.
+///
 /// Rule 7 is applied to it as it is to a read.
 ///
 /// # Errors
@@ -1754,21 +1764,38 @@ pub async fn page_held(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
-    let Some((held_at, answer)) = live
+    let held = live
         .held_answer(&lent, &address.page, &super::held::page_ask(&address))
         .await
-    else {
-        return Ok(None);
+        .and_then(|(held_at, answer)| {
+            serde_json::from_value::<knobas_source::view::SourceView>(answer)
+                .ok()
+                .map(|view| (held_at, view))
+        });
+    let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
+    let overtaken = match &held {
+        Some((held_at, _)) if draws => super::page_draw::changed_at(pool, source_id)
+            .await
+            .is_some_and(|changed| changed > *held_at),
+        _ => draws,
     };
-    let Ok(view) = serde_json::from_value::<knobas_source::view::SourceView>(answer) else {
-        return Ok(None);
+    let drawn = if overtaken {
+        super::page_draw::draw(pool, &lent.source, source_id, &address).await
+    } else {
+        None
+    };
+    let (view, at, drawn) = match (drawn, held) {
+        (Some((view, at)), _) => (view, at, true),
+        (None, Some((held_at, view))) => (view, held_at, false),
+        (None, None) => return Ok(None),
     };
     let (view, unsynced) = finish(pool, registry, view).await?;
     Ok(Some(super::live::ShownView {
         view,
-        held_at: Some(held_at),
+        held_at: Some(at),
         unsynced,
         tree_unkept: None,
+        drawn,
     }))
 }
 

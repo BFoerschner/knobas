@@ -63,6 +63,7 @@ const SOURCE: Lists<'static> = Lists {
         "download_attachment",
         "page_view",
         "page_rail",
+        "page_draw",
     ],
     open: &[],
     excepted: &[],

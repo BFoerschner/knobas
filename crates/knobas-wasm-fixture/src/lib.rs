@@ -1305,6 +1305,8 @@ impl Adapter for Fixture {
             // The yard (#2724).
             entity_kinds.extend(lanes::kinds());
             payload_paths.push(lanes::payload_paths());
+            // The page is drawn from the mirror's transfers (#2738).
+            roles[0] = roles[0].clone().with_page_draws(&[lanes::TRANSFER]);
         }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
@@ -2356,6 +2358,23 @@ impl Adapter for Fixture {
         page: &str,
     ) -> Result<Option<knobas_adapter_sdk::spi::page::PageRail>, SourceError> {
         family::pages::page_rail(self, page)
+    }
+
+    /// The page drawn from the mirror's transfers (#2738).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_draw(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        family::pages::page_draw(self, address, records)
     }
 
     /// The notes a view left under `"behind"` (#2666).

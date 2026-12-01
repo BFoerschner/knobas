@@ -7,7 +7,7 @@
 //! reads and draws join [`Exports`] as they cross: the view of an address
 //! (#2726) first, then the rail of a source's page (#2735).
 
-use knobas_source::page::{PageAddress, PageRail};
+use knobas_source::page::{PageAddress, PageRail, PageRecord};
 use knobas_source::view::SourceView;
 use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
@@ -17,6 +17,9 @@ use crate::{LoadError, Version, convert, wit};
 
 /// The interface the view of an address is exported in.
 const PAGE_VIEWS_EXPORT: &str = "knobas:adapter/page-views";
+
+/// The interface the page's draws from the mirror are exported in (#2738).
+const PAGE_DRAWS_EXPORT: &str = "knobas:adapter/page-draws";
 
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
@@ -34,6 +37,8 @@ pub(crate) struct Exports {
     page_view: Option<ComponentExportIndex>,
     /// `page-views.page-rail` (1.9.0, #2735).
     page_rail: Option<ComponentExportIndex>,
+    /// `page-draws.page-draw` (1.9.0, #2738).
+    page_draw: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -42,6 +47,7 @@ impl Exports {
         Ok(Self {
             page_view: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-view")?,
             page_rail: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rail")?,
+            page_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "page-draw")?,
         })
     }
 }
@@ -88,6 +94,31 @@ pub(crate) async fn page_rail(
     source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "page rail",
+    )
+}
+
+/// `page-draws.page-draw` of `address` from `records` (#2738), a pure
+/// drawing call ([`super::code_reads::pure`]): `None` where the component
+/// exports none, draws nothing, or the call fails, and the page waits for
+/// the source.
+pub(crate) fn page_draw(
+    source: &WasmSource,
+    address: &PageAddress,
+    records: &[PageRecord],
+) -> Option<SourceView> {
+    let index = source.adapter().inner.families.pages.page_draw?;
+    let params = (
+        source.instance().clone(),
+        convert::to_json(address),
+        records.iter().map(convert::to_json).collect::<Vec<_>>(),
+    );
+    super::code_reads::pure(
+        source,
+        Some(index),
+        "page-draw",
+        params,
+        &format!("drawing page address {:?} from the mirror", address.path),
+        "the page waits for the source",
     )
 }
 

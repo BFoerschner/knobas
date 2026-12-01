@@ -9,7 +9,10 @@
   crumbs and a line that says why; an address the adapter does not know is the adapter's own answer, drawn as any.
   The address carries its view state (#2729), which every read is handed: a tab, and later a pill or a search, is a
   link to the same address with one key changed, so Back, a reload and a pasted address restore the screen. The page
-  reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing. While
+  reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing and draws
+  its address from the mirror (#2738). An address never read opens from the mirror at once, as of the last sync, and
+  offers no write until the source has answered; one read since the source's items last changed opens from that read.
+  While
   shown it is watched (`watch.svelte.ts`, #2742, ADR-0067): read again one pace after the last answer, `R` and `⌘R` read
   now, `L` pauses, and the *Live* control in its head says the pace; shown again after the pace it reads once. A read
   replaces only what changed, and never a section that holds a field the reader is typing in. A write the page offers is drawn disabled until knobas sends a
@@ -159,6 +162,17 @@
         watch.start();
       }
       watch.show(shownNow);
+    });
+  });
+  // Opened ahead of its first press, or kept hidden, the page reads only the mirror (spec #2719, #2738): it draws its
+  // address from what knobas holds, the held answer or the mirror's draw, and asks the source nothing until shown.
+  $effect(() => {
+    const ahead = ready && !visible && asking !== null ? asking : null;
+    if (ahead === null) return;
+    untrack(() => {
+      if (reads.drawn === ahead || ahead === started) return;
+      const [id, address] = JSON.parse(ahead) as [string, PageAddress];
+      reads.draw(id, address);
     });
   });
   onMount(() => () => {
@@ -365,7 +379,7 @@
         <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
       {:else if view !== null}
         <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
-        {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
+        {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed, synced: reads.synced }}
         {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
         {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
           <section aria-label={shown.title} data-section={shown.id}>

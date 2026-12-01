@@ -91,6 +91,8 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `page-views.page-view` parameter `address` | to | `knobas_source::page::PageAddress`: `{"page", "path", "state"}`, `state` a map from a key to a list of values |
 | `page-views.page-view` result | from | an optional `knobas_source::view::SourceView` |
 | `page-views.page-rail` result | from | an optional `knobas_source::page::PageRail` |
+| `page-draws.page-draw` parameter `records` | to | a list of `knobas_source::page::PageRecord`: `{"id", "kind", "payload"}`, the payload as this adapter emitted it |
+| `page-draws.page-draw` result | from | an optional `knobas_source::view::SourceView` |
 | `refusals.refused-writes` parameter `asks` | to | a list of `knobas_source::grants::WriteAsk` |
 | `refusals.refused-writes` result | from | `knobas_source::view::WithStanding` of a list of `knobas_source::grants::RefusedWrite` |
 | `bytes.file-bytes` result | from | `knobas_source::view::WithStanding` of `"read"`, `{"too_large": {"size": N}}` or `null`; the bytes themselves cross through `byte-sink` |
@@ -288,6 +290,18 @@ A row is a scope of the page: `key` is its identity among its siblings, which kn
 The SDK exports it for every component and calls `Adapter::page_rail(&self, page)`, which answers none by default. A component built against 1.8.0 or earlier has no such export.
 
 Source: `crates/knobas-wasm-host/src/family/pages.rs`, `crates/knobas-wasm-host/wit/pages.wit`, `crates/knobas-source/src/page.rs`, `crates/knobas-source/src/filters.rs`, `page_view` and `page_rail` in `crates/knobas-app/src/sources/crud.rs`; `crates/knobas-wasm-host/tests/it/pages.rs`.
+
+## Interface `page-draws`, exported, optional, since 1.9.0
+
+### `page-draw: func(instance: instance, address: json, records: list<json>) -> option<json>`
+
+`Source::page_draw`: the view of `address` as far as the mirror's records draw it, before the source answers (#2738, ADR-0042). `records` are the live items of the kinds your page names in `draws` ([descriptor.md](descriptor.md#a-custom-roles-page)), newest first, at most 1,000, each `{"id": entity id, "kind": kind, "payload": json}` as your sync emitted it; `address` carries the view state, so a filter is drawn from the mirror too. Draw them with the blocks `page-view` draws, so where nothing moved since the sync the source's answer lands on the same view. knobas says the view is as of the last sync and draws its actions disabled until the source has answered. None draws nothing, and the page waits for the source: answer none for an address the records cannot draw, such as an item the mirror does not hold.
+
+A pure call, as `mirrors.mirror-view` is: the host grants it no HTTP, the docs projection's deadline and no kept memory, and a call that fails draws nothing. It is drawn for an address never read, and for one whose held read is older than the source's last change in the mirror.
+
+The SDK exports it for every component and calls `Adapter::page_draw(&self, address, records)`, which draws nothing by default. A component built against 1.8.0 or earlier has no such export.
+
+Source: `crates/knobas-wasm-host/src/family/pages.rs`, `crates/knobas-wasm-host/wit/pages.wit`, `crates/knobas-app/src/sources/page_draw.rs`, `page_held` in `crates/knobas-app/src/sources/crud.rs`; `crates/knobas-wasm-host/tests/it/page_draws.rs`.
 
 ## Interface `sink`, imported
 
@@ -991,7 +1005,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
 | 1.8.0 | one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), spec #2638. **Imports**: `byte-sink`, `held-trees`, `permissions` (`held`), `credential` (`facts`, `reveal`), `memory` (`get`, `set`, `remove`), `follow-up-notes` (`leave`), `sink.otp-key`, `sink.walked-whole` and `sink.left-out`. **Exports**, each looked up as optional: `refusals.refused-writes`; `bytes.file-bytes`, `bytes.artifact-bytes` and `bytes.attachment-bytes`; the `downloads` target's attachment; `views.view-with-standing` and `views.view-at-tip`; `trees.read-tree`, `trees.read-blob` and `trees.read-archive`; `tree-views.tree-ask` and `tree-views.tree-view`; `mirrors.mirror-view` and `mirrors.mirror-listing`; `walks.refresh-under`; `passwords.read-secret` and `passwords.passwords-write`; `follow-up.follow-up`. **Descriptor keys** the host drops from an older component: `credential_spelling`, `undeclared_reasons`, `mirror_listings`, `tree_shape`, `tree_sections`, `editor_name` on the `page` kind, `search_aliases`, `held_shape`, and among a kind's `payload_paths` its `comments`, its `mentions`, its parents' `key`, its `links`, its `address`, its `status_text`, its `config_projects`, and its `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` (`declared_paths::trim`). **Manifest keys** refused below 1.8.0: `permissions`, `limits.kept_kib`. This row is the one list of what 1.8.0 adds; the other pages link here | #2648, #2652, #2653, #2654, #2659, #2662, #2663, #2664, #2665, #2666, #2668, #2669, #2672, #2673, #2674, #2675, #2676, #2677, #2678, #2679, #2680, #2681, #2682, #2683, #2684, #2685, #2686, #2709, ADR-0065 |
-| 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds. **Exports**, each looked up as optional: `page-views.page-view` and `page-views.page-rail`. **Descriptor keys** the host drops from an older component: a custom role's claim's `page` ([descriptor.md](descriptor.md#a-custom-roles-page), `family::pages::trim`) | #2721, #2725, #2726, #2735 |
+| 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds. **Exports**, each looked up as optional: `page-views.page-view`, `page-views.page-rail` and `page-draws.page-draw`. **Descriptor keys** the host drops from an older component: a custom role's claim's `page` ([descriptor.md](descriptor.md#a-custom-roles-page), `family::pages::trim`) | #2721, #2725, #2726, #2735, #2738 |
 
 A minor version only adds. The WIT is versioned rather than one of §10.8's frozen surfaces, but a change to it is announced the same way: in its PR's body, and in a paragraph of `docs/contract.md`'s ledger after §10.8. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
@@ -1020,6 +1034,6 @@ The host does not care how a component was made. To build one without the SDK:
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write`, `follow-up`, `page-view` and `page-rail` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write`, `follow-up`, `page-view`, `page-rail` and `page-draw` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.

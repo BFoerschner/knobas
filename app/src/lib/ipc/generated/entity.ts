@@ -4985,7 +4985,14 @@ unsynced?: Array<Unsynced>,
  * its folders are read from the source as before. Absent on the wire
  * otherwise.
  */
-tree_unkept?: number, sections: Array<ViewSection>, 
+tree_unkept?: number, 
+/**
+ * Drawn from the mirror's records, not read (#2738, ADR-0042): the
+ * view an adapter's page draws with no network, as of the sync at
+ * `held_at`, which the page says, and whose actions it offers none of
+ * until the source has answered. Absent on the wire when not.
+ */
+drawn?: boolean, sections: Array<ViewSection>, 
 /**
  * What a reader can do to the entity, drawn as a toolbar between the
  * detail's header and the tabs, on every tab (issue #702, spec #701).
