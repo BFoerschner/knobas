@@ -132,6 +132,7 @@ vi.mock("./lib/ipc/sources", () => ({
   // The adapter pages (#2726): none installed, so no page is read.
   installedPages: () => Promise.resolve([]),
   pageView: () => Promise.resolve(null),
+  pageHeld: () => Promise.resolve(null),
 }));
 
 vi.mock("./lib/ipc/entity", () => ({

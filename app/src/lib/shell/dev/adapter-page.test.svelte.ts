@@ -10,7 +10,7 @@ import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import App from "../../../App.svelte";
-import type { PageAddress } from "../../ipc/entity";
+import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { holdAhead } from "../../tf/kept-pages.svelte";
 import { colourBlind } from "../../tf/colour-blind.svelte";
@@ -23,6 +23,8 @@ const PAGE = "#/wasm-fixture.survey-desk";
 /** Every `page_view` the app sent, as `<source> <path>`, and `?<view state>` after it when one is set. */
 let read: string[] = [];
 let target: HTMLDivElement;
+/** The fake's commands as each test starts: the fixture installed, `page_view` counted. */
+let installed: Record<string, Handler>;
 let app: Record<string, unknown> | undefined;
 
 /** The fixture installed from its manifest, with three sources of it: the yard first by id, one with none, one down. */
@@ -51,7 +53,8 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
 
 beforeEach(() => {
   read = [];
-  installFakeTauri(withFixture(demoHandlers()));
+  installed = withFixture(demoHandlers());
+  installFakeTauri(installed);
   target = document.createElement("div");
   document.body.append(target);
 });
@@ -220,4 +223,85 @@ test("opened ahead of its first press, the page sends no request until it is sho
   navEntry("Survey desk")!.click();
   await until(() => title() === "Yard Failed", "the yard never drew");
   expect(read).toEqual(["a-yard "]);
+});
+
+/** A read the test lets land when it says, and the address it was asked for. */
+interface Held {
+  release: () => void;
+  fail: () => void;
+}
+
+/**
+ * The fake with `page_view` held back until the test lets it land (or fail), and `page_held` answering what an earlier
+ * session read `hoursAgo` hours ago.
+ */
+function withHeldBack(hoursAgo: number, change: (view: SourceView) => SourceView = (view) => view) {
+  const handlers = installed;
+  const pageView = handlers["page_view"]!;
+  const pageHeld = handlers["page_held"]!;
+  const waiting: Held[] = [];
+  installFakeTauri({
+    ...handlers,
+    page_view: (args) =>
+      new Promise((resolve, reject) =>
+        waiting.push({
+          release: () => resolve(change(pageView(args) as SourceView)),
+          fail: () => reject({ code: "unreachable", message: "the fixture was told to be unreachable", source_id: args["sourceId"] }),
+        }),
+      ),
+    page_held: (args) => {
+      const held = pageHeld(args) as ShownView | null;
+      return held === null ? null : { ...held, held_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() };
+    },
+  });
+  // The earlier session's read, which the fake holds.
+  pageView({ sourceId: "a-yard", address: { page: "wasm-fixture:survey-desk", path: "", state: { tab: ["lanes"] } } });
+  return waiting;
+}
+
+const heldNote = () => text(shown()?.querySelector(".tf-heldnote"));
+
+test("an address read before draws at once from its last answer under the held line, and the new one lands where it differs (#2730)", async () => {
+  const waiting = withHeldBack(2, (view) => {
+    const blocks = view.sections[0]!.blocks.map((block) => (block.type === "page_head" ? { ...block, sub: "40 transfers in 3 lanes over the last 30 minutes" } : block));
+    return { ...view, sections: [{ ...view.sections[0]!, blocks }] };
+  });
+  await start(LANES);
+  await until(lanesDrawn, "the held answer never drew while the source was out");
+  expect(heldNote()).toBe("As knobas read it 2 h ago. Checking Harbour yard…");
+  expect(text(shown()?.querySelector(".tf-sub"))).toBe("39 transfers in 3 lanes over the last 30 minutes");
+  const lane = shown()!.querySelector(".tf-item-text")!;
+  const touched: MutationRecord[] = [];
+  const watch = new MutationObserver((records) => touched.push(...records));
+  watch.observe(lane.closest(".tf-panel")!, { subtree: true, childList: true, characterData: true, attributes: true });
+
+  waiting.shift()!.release();
+  await until(() => text(shown()?.querySelector(".tf-sub")) === "40 transfers in 3 lanes over the last 30 minutes", "the source's answer never landed");
+  touched.push(...watch.takeRecords());
+  watch.disconnect();
+  expect(shown()!.querySelector(".tf-item-text"), "a block that did not change is the element it was").toBe(lane);
+  expect(touched, "and nothing in it was written").toEqual([]);
+  expect(heldNote(), "the line's words go, its room stays").toBe("");
+  expect(shown()!.querySelector(".tf-heldnote")).not.toBeNull();
+});
+
+test("a read that fails behind a held answer keeps the answer and says the failure in the held line (#2730)", async () => {
+  const waiting = withHeldBack(3);
+  await start(LANES);
+  await until(lanesDrawn, "the held answer never drew");
+  waiting.shift()!.fail();
+  await until(() => heldNote().includes("did not answer"), "the failure was never said");
+  expect(heldNote()).toBe("As knobas read it 3 h ago. Harbour yard did not answer: the fixture was told to be unreachable");
+  expect(lanesDrawn(), "the answer stays drawn").toBe(true);
+  expect(shown()?.querySelector(".tf-cfail")).toBeNull();
+});
+
+test("an address never read waits for the source, as before (#2730)", async () => {
+  const waiting = withHeldBack(2);
+  await start(PAGE);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(title(), "nothing is held for the first tab").toBe("");
+  waiting.shift()!.release();
+  await until(() => title() === "Yard Failed", "the yard never drew");
+  expect(heldNote()).toBe("");
 });

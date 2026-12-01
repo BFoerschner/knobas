@@ -14,26 +14,26 @@
   page's writes (`unsent.ts`).
 -->
 <script module lang="ts">
-  import { pageView } from "../../ipc/sources";
-  import type { PageAddress, SourceView } from "../../ipc/entity";
+  import { pageHeld, pageView } from "../../ipc/sources";
+  import type { PageReadPorts } from "./reads.svelte";
 
-  /** The page's one read, injectable so a test needs no bridge. */
-  export interface AdapterPagePorts {
-    pageView: (sourceId: string, address: PageAddress) => Promise<SourceView | null>;
-  }
+  /** The page's reads, injectable so a test needs no bridge. */
+  export type AdapterPagePorts = PageReadPorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld };
 </script>
 
 <script lang="ts">
-  import { ipcErrorMessage } from "../../ipc";
+  import { untrack } from "svelte";
+  import type { PageAddress } from "../../ipc/entity";
   import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
   import { pageCrumbs } from "../blocks/page-head";
   import type { EscTarget } from "../escape";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
   import { pageHash, readPagePlace, withState } from "./address";
+  import TfHeldNote from "../TfHeldNote.svelte";
   import { installedPage } from "./pages.svelte";
-  import { unsent } from "./unsent";
+  import { PageReads } from "./reads.svelte";
 
   let {
     section,
@@ -64,38 +64,27 @@
   const sourceId = $derived(place.source ?? page?.sources[0]?.id ?? null);
   const source = $derived(page?.sources.find((one) => one.id === sourceId));
 
-  /** What the source answered: its view, no page, or why it could not be read; `undefined` until it answers. */
-  type Answer = { view: SourceView } | { none: true } | { failed: string };
-  let answer = $state.raw<Answer | undefined>(undefined);
+  /** What the page draws, from the held answer and the source (`reads.svelte.ts`). */
+  const reads = new PageReads(untrack(() => ports));
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the
    * sections list moved, a kept page shown again) is the same string, and tells the read nothing.
    */
   const asking = $derived(page === undefined || source === undefined ? null : JSON.stringify([source.id, { page: page.role, path: place.path, state: place.state }]));
-  /** The address last read: a new one starts blank, the same one read again lands over what is drawn. */
-  let readAt: string | null = null;
-
+  // A new address starts blank and draws its held answer at once; the same one shown again is read behind what it drew.
   $effect(() => {
     if (!ready || !visible || asking === null) return;
     const [id, address] = JSON.parse(asking) as [string, PageAddress];
-    let live = true;
-    if (asking !== readAt) answer = undefined;
-    readAt = asking;
-    ports.pageView(id, address).then(
-      (view) => live && (answer = view === null ? { none: true } : { view: unsent(view) }),
-      (error: unknown) => live && (answer = { failed: ipcErrorMessage(error) }),
-    );
-    return () => {
-      live = false;
-    };
+    reads.read(id, address);
+    return () => reads.stop();
   });
 
   /** The page's name and its source's, which the page head's own crumbs follow. */
   const lead = $derived<Crumb[]>(
     page === undefined ? [] : [{ name: page.name }, { name: source?.display_name ?? sourceId ?? "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
   );
-  const view = $derived(answer !== undefined && "view" in answer ? answer.view : null);
+  const view = $derived(reads.view);
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(view?.sections[0]?.blocks[0]?.type === "page_head");
 
@@ -118,14 +107,23 @@
   {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
   {#if page !== undefined && source === undefined}
     <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
-  {:else if answer !== undefined && "failed" in answer}
-    <p class="tf-cfail">{source?.display_name} could not be read: {answer.failed}</p>
-  {:else if answer !== undefined && "none" in answer}
+  {:else if view === null && reads.failed !== null}
+    <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
+  {:else if reads.none}
     <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
   {:else if view !== null}
-    {#each view.sections.filter((one) => !one.deferred) as shown (shown.id)}
+    <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
+    {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
+    {#if !headed}<TfHeldNote {...note} />{/if}
+    {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
       <section aria-label={shown.title}>
-        <TfBlocks blocks={shown.blocks} {host} />
+        {#if n === 0 && headed}
+          <TfBlocks blocks={shown.blocks.slice(0, 1)} {host} />
+          <TfHeldNote {...note} />
+          <TfBlocks blocks={shown.blocks.slice(1)} {host} />
+        {:else}
+          <TfBlocks blocks={shown.blocks} {host} />
+        {/if}
       </section>
     {/each}
   {/if}

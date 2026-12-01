@@ -45,7 +45,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { PageAddress, SourceView } from "./generated/entity";
+import type { PageAddress, ShownView, SourceView } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -216,6 +216,15 @@ export function installedPages(): Promise<InstalledPage[]> {
  */
 export function pageView(sourceId: string, address: PageAddress): Promise<SourceView | null> {
   return invoke<SourceView | null>("page_view", { sourceId, address });
+}
+
+/**
+ * The last answer read for `address` on source `sourceId`'s adapter page (#2730, ADR-0042), with when it was read
+ * (`held_at`): held between sessions by the address and its view state. `null` where none is held. Asks the source
+ * nothing: the page draws it at once and reads {@link pageView} behind it.
+ */
+export function pageHeld(sourceId: string, address: PageAddress): Promise<ShownView | null> {
+  return invoke<ShownView | null>("page_held", { sourceId, address });
 }
 
 /** Check every installed adapter for a newer release; changes no install. */

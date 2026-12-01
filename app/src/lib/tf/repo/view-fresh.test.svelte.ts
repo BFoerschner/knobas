@@ -29,6 +29,10 @@ test("and why the source did not answer, when it did not", () => {
   );
 });
 
+test("a failure is said however young the answer drawn is (#2730)", () => {
+  expect(heldLine(ago(1_000), "Harbour yard", "unreachable: refused", NOW)).toBe("As knobas read it a moment ago. Harbour yard did not answer: unreachable: refused");
+});
+
 /** An ear the test speaks into, as the bridge would. */
 function fakeEar() {
   const handlers: ((event: { payload: unknown }) => void)[] = [];

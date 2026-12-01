@@ -315,6 +315,7 @@ vi.mock("../ipc/sources", () => ({
   // The installed adapter pages and a page's view (#2726): none installed.
   installedPages: () => deferred([]),
   pageView: () => deferred(null),
+  pageHeld: () => deferred(null),
 }));
 
 /**
@@ -3036,6 +3037,8 @@ const CASES: Case[] = [
                   sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [{ type: "page_head", crumbs: [], title: "Yard", chip: null, tone: null, sub: null, facts: [], actions: [] }] }],
                   actions: [],
                 } as never),
+              // Its held answer (#2730), answering late too.
+              pageHeld: () => deferred(null as never),
             },
           },
         }),

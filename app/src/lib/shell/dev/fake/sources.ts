@@ -10,8 +10,8 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { PageAddress } from "../../../ipc/entity";
-import { fakePageView } from "./views/adapter-page";
+import type { PageAddress, ShownView } from "../../../ipc/entity";
+import { FIXTURE_PAGE_KEYS, fakePageView } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -878,8 +878,20 @@ export function seed(params: URLSearchParams): void {
   }
 }
 
+/** The key a page's answer is held under: the source, the page, the path and the kept view state, in one order. */
+function heldPageKey(sourceId: string, address: PageAddress): string {
+  const state = Object.entries(address.state ?? {})
+    .filter(([key]) => FIXTURE_PAGE_KEYS.includes(key))
+    .map(([key, values]) => [key, [...new Set(values.filter((value) => value !== ""))].sort()] as const)
+    .filter(([, values]) => values.length > 0)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return JSON.stringify([sourceId, address.page, address.path, state]);
+}
+
 /** This feature's commands. */
 export function handlers(): Handlers {
+  // The page answers held (#2730), per window: by source, path and the view state as the adapter is handed it.
+  const heldPages = new Map<string, ShownView>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -891,11 +903,15 @@ export function handlers(): Handlers {
     install_adapter: (args) => installAdapter(args),
     list_installed_adapters: () => INSTALLED,
     installed_pages: () => installedPages(),
-    // The view of an address on the fixture's page (#2726), as the fixture answers it.
+    // The view of an address on the fixture's page (#2726), as the fixture answers it, held as the backend holds it (#2730).
     page_view: (args) => {
       const id = String(args["sourceId"] ?? "");
-      return fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
+      const view = fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
+      if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
+      return view;
     },
+    // The last answer `page_view` read for the address (#2730), or `null`.
+    page_held: (args) => heldPages.get(heldPageKey(String(args["sourceId"] ?? ""), args["address"] as PageAddress)) ?? null,
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
