@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { AuthState, CredentialHealth, SourceSyncStatus } from "../ipc/sources";
-import { healthyRollup, queueLabel, queuedWords, sourceReadings, type ReadingTone, type SourceReading } from "./status";
+import { healthyRollup, queueLabel, queuedWords, sourceReadings, waitingWords, type ReadingTone, type SourceReading } from "./status";
 
 const NOW = new Date("2026-08-22T14:32:00Z");
 
@@ -228,4 +228,14 @@ test("a run held back for removing most of a kind says what it held, not a 401 (
   expect(sourceReadings([{ id: "confluence", display_name: "Confluence" }], [accepted], run, NOW)[0]!.text).toBe(
     "Confluence: removal of 58 pages accepted",
   );
+});
+
+test("#2748: while a source does not answer, the queue control says how many writes wait for it", () => {
+  const row = (source_id: string, state: "pending" | "held", wait_reason: "unreachable" | "unauthorized" | null) => ({ source_id, state, wait_reason });
+  const names = (id: string) => ({ yard: "Harbour yard", quay: "Quay" })[id] ?? id;
+  expect(waitingWords([], names)).toBeNull();
+  expect(waitingWords([row("yard", "pending", null), row("yard", "held", null), row("yard", "pending", "unauthorized")], names), "only a source that does not answer").toBeNull();
+  expect(waitingWords([row("yard", "pending", "unreachable")], names)).toBe("1 write waits for Harbour yard");
+  expect(waitingWords([row("yard", "pending", "unreachable"), row("yard", "pending", "unreachable")], names)).toBe("2 writes wait for Harbour yard");
+  expect(waitingWords([row("yard", "pending", "unreachable"), row("quay", "pending", "unreachable")], names)).toBe("2 writes wait for Harbour yard and Quay");
 });

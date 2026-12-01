@@ -1,0 +1,180 @@
+/**
+ * Writes from an adapter page (spec #2719, #2748) through the app's own mount over the whole fake IPC, on fake timers:
+ * the fixture installed with a source whose page is the yard. A row's action is the adapter's source action: it goes
+ * through the write queue, its row says *queued*, then *sent*, and the echo goes when a read asked after it was sent
+ * lands; meanwhile the page is read every 2 s for 20 s, as a person's reads. An action that cannot be taken now is
+ * drawn disabled with the adapter's reason, one that never can is absent, and one that declares a dialog asks first.
+ * Under `dev/` because only the harness may import the harness.
+ */
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import App from "../../../App.svelte";
+import type { PageAddress } from "../../ipc/entity";
+import type { QueuedWrite } from "../../ipc/sources";
+import { forgetEchoes } from "../../tf/queued.svelte";
+import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { forgetWatch } from "../../tf/adapter-page/watch.svelte";
+import { forgetPaces } from "../../tf/adapter-page/paces.svelte";
+import { until } from "../test-wait";
+import { EVENTS } from "../../ipc";
+import { demoHandlers, installFakeTauri, type FakeBridge, type Handler } from "./fake-tauri";
+import { attach as attachMoves } from "./fake/moves";
+
+const PAGE = "#/wasm-fixture.survey-desk";
+const NOON = new Date("2026-12-01T12:00:00Z");
+
+/** Every `page_view` the app sent, as `<path> <behind>`. */
+let read: string[] = [];
+/** Every write the app queued. */
+let writes: unknown[] = [];
+let target: HTMLDivElement;
+let app: Record<string, unknown> | undefined;
+let bridge: FakeBridge;
+
+/** The fixture installed, with the yard's source; `page_view` and `submit_write` counted. */
+function withFixture(handlers: Record<string, Handler>): Record<string, Handler> {
+  const manifest = "/releases/harbour/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  handlers["add_source"]!({
+    input: { id: "a-yard", display_name: "Harbour yard", config: { lanes: true }, adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", sync_interval_secs: 900, enabled: true },
+  });
+  const pageView = handlers["page_view"]!;
+  const submit = handlers["submit_write"]!;
+  return {
+    ...handlers,
+    page_view: (args) => {
+      read.push(`${(args["address"] as PageAddress).path} ${String(args["behind"] ?? false)}`);
+      return pageView(args);
+    },
+    submit_write: (args) => {
+      writes.push(args["payload"]);
+      return submit(args);
+    },
+  };
+}
+
+beforeEach(() => {
+  read = [];
+  writes = [];
+  target = document.createElement("div");
+  document.body.append(target);
+});
+
+afterEach(() => {
+  if (app) unmount(app);
+  app = undefined;
+  target.remove();
+  vi.useRealTimers();
+  forgetWalk();
+  forgetWatch();
+  forgetPaces();
+  forgetEchoes();
+  history.replaceState(null, "", location.pathname + location.search);
+});
+
+const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+const shown = () => target.querySelector<HTMLElement>(".tf-kept:not([hidden])");
+const rows = () => [...(shown()?.querySelectorAll<HTMLElement>(".tf-vt-body > .tf-vt-row") ?? [])];
+const stateOf = (row: HTMLElement) => row.querySelector(".tf-vt-state [aria-label]")?.getAttribute("aria-label") ?? text(row.querySelector(".tf-vt-state"));
+const rowWith = (word: string) => rows().find((row) => stateOf(row).toLowerCase() === word);
+const acts = (row: HTMLElement | undefined) => row?.querySelector<HTMLElement>(".tf-vt-acts") ?? null;
+const button = (row: HTMLElement | undefined, label: string) => [...(acts(row)?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === label);
+
+async function pass(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  flushSync();
+}
+
+async function start(handlers: Record<string, Handler>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: NOON });
+  bridge = installFakeTauri(handlers);
+  // The fake queue's row actions tell the queue's movement on the bridge, as the app's dev server attaches it.
+  attachMoves(bridge);
+  location.hash = PAGE;
+  app = mount(App, { target, props: {} });
+  await until(() => rows().length > 0, "the yard's table never drew");
+}
+
+test("a row carries the actions its state may take: one it cannot take now disabled with the adapter's reason, none where none applies", async () => {
+  await start(withFixture(demoHandlers()));
+  expect(button(rowWith("running"), "Pause")?.getAttribute("aria-disabled")).toBeNull();
+  expect(button(rowWith("paused"), "Resume")).toBeDefined();
+  expect(button(rowWith("failed"), "Retry")).toBeDefined();
+  const waiting = button(rowWith("waiting"), "Pause");
+  expect(waiting?.getAttribute("aria-disabled")).toBe("true");
+  expect(waiting?.title).toBe("A waiting transfer can be paused once the yard lets it go.");
+  expect(acts(rowWith("done"))?.querySelectorAll("button"), "a done transfer can take none").toHaveLength(0);
+  const heights = new Set(rows().map((row) => row.className.includes("tf-vt-row")));
+  expect(heights.size, "every row is a row of the one height").toBe(1);
+});
+
+test("an action that asks nothing goes through the queue at once, and its row says queued, then sent, then shows the state", async () => {
+  await start(withFixture(demoHandlers()));
+  const row = rowWith("running")!;
+  const key = row.dataset["key"]!;
+  const at = () => rows().find((one) => one.dataset["key"] === key)!;
+  button(row, "Pause")!.click();
+  await pass(0);
+  expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${key}`, id: "pause_transfer", fields: {} } }]);
+  expect(text(acts(at())), "the echo stands where the action was").toBe("Pause queued");
+  expect(location.hash, "pressing an action opens no row").toBe(PAGE);
+
+  await pass(700);
+  expect(text(acts(at()))).toBe("Pause sent");
+  read = [];
+  // Landed: the page is read every 2 s, as a person's (in front), and the first read asked after it shows the state.
+  await pass(2_100);
+  expect(read[0], "a person's read, not the background lane's").toBe(" false");
+  expect(stateOf(at()).toLowerCase()).toBe("paused");
+  expect(text(acts(at())), "the echo went; the row's own state and action stand").toBe("Resume");
+  await pass(16_000);
+  expect(read.length, "every 2 s for 20 s").toBeGreaterThanOrEqual(8);
+  expect(read.every((one) => one === " false")).toBe(true);
+});
+
+test("an action that declares a dialog asks in the adapter's sentence first, and queues on its primary", async () => {
+  await start(withFixture(demoHandlers()));
+  const row = rowWith("failed")!;
+  const key = row.dataset["key"]!;
+  button(row, "Retry")!.click();
+  flushSync();
+  const dialog = target.ownerDocument.querySelector<HTMLElement>(".tf-pr-dialog");
+  expect(text(dialog)).toContain(`Retry ${key} from`);
+  expect(writes, "nothing queued before the reader confirms").toEqual([]);
+  [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find((one) => text(one) === "Retry")!.click();
+  await pass(0);
+  expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${key}`, id: "retry_transfer", fields: {} } }]);
+  expect(text(acts(rows().find((one) => one.dataset["key"] === key)))).toBe("Retry queued");
+});
+
+test("while the source does not answer the write waits, and the status bar says a write waits for that source", async () => {
+  const handlers = withFixture(demoHandlers());
+  const waiting: QueuedWrite[] = [];
+  const submit = handlers["submit_write"]!;
+  const pending = handlers["pending_writes"]!;
+  const counts = handlers["write_queue_counts"]!;
+  await start({
+    ...handlers,
+    submit_write: (args) => {
+      const row = { ...(submit(args) as QueuedWrite), state: "pending", wait_reason: "unreachable", settled_at: null } as QueuedWrite;
+      waiting.push(row);
+      return row;
+    },
+    pending_writes: (args) => [...waiting, ...(pending(args) as QueuedWrite[])],
+    write_queue_counts: (args) => {
+      const all = counts(args) as { pending: number };
+      return { ...all, pending: all.pending + waiting.length };
+    },
+  });
+  expect(text(target.querySelector(".tf-status .tf-queue"))).not.toContain("Harbour yard");
+  button(rowWith("running"), "Pause")!.click();
+  await pass(0);
+  bridge.emit(EVENTS.activityNew, { id: waiting[0]!.id });
+  await pass(0);
+  expect(text(acts(rowWith("running"))), "it waits, queued").toBe("Pause queued");
+  await pass(1_000);
+  // The fake's own queue holds a write that waits for another source already; this one joins it, by its source's name.
+  expect(text(target.querySelector(".tf-status .tf-queue"))).toMatch(/^2 writes wait for Harbour yard and /);
+});

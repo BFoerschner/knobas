@@ -3048,6 +3048,8 @@ const CASES: Case[] = [
               pageHeld: () => deferred(null as never),
               // Its source's rail (#2735), answering late too.
               pageRail: () => deferred(null as never),
+              // Its write queue (#2748), asked nothing here.
+              submitWrite: () => deferred(null as never),
             },
           },
         }),

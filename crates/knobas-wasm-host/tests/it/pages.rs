@@ -324,6 +324,117 @@ async fn a_row_opens_its_transfer_s_address_with_a_head_and_facts() {
     assert_eq!(*pace, None, "nothing to follow closely");
 }
 
+/// The yard's table rows (#2748): each names its transfer's item and
+/// carries the actions its state may take. A running one *Pause*, a paused
+/// one *Resume*, a failed one *Retry…* with its sentence, a waiting one
+/// *Pause* disabled with the fixture's reason, a done one none.
+fn rows_of(view: &SourceView) -> Vec<knobas_source::table::TableRow> {
+    let Some(Block::Table { rows, .. }) = view.sections[0].blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    rows.clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_carries_its_item_and_the_actions_its_state_may_take() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let rows = rows_of(&view);
+    let state = |row: &knobas_source::table::TableRow| match &row.cells[0] {
+        Some(knobas_source::view::ViewValue::State { word, .. }) => word.clone(),
+        other => panic!("a state: {other:?}"),
+    };
+    for row in &rows {
+        assert_eq!(row.entity.as_deref(), Some(&*format!("yard:{}", row.key)));
+        let drawn: Vec<(&str, Option<&str>, bool, bool)> = row
+            .actions
+            .iter()
+            .map(|a| {
+                (
+                    a.label.as_str(),
+                    a.values.get("id").map(String::as_str),
+                    a.disabled.is_some(),
+                    a.confirm.is_some(),
+                )
+            })
+            .collect();
+        let wanted: &[(&str, Option<&str>, bool, bool)] = match state(row).as_str() {
+            "running" => &[("Pause", Some("pause_transfer"), false, false)],
+            "paused" => &[("Resume", Some("resume_transfer"), false, false)],
+            "failed" => &[("Retry…", Some("retry_transfer"), false, true)],
+            "waiting" => &[("Pause", Some("pause_transfer"), true, false)],
+            _ => &[],
+        };
+        assert_eq!(drawn, wanted, "{}", row.key);
+    }
+    for word in ["running", "paused", "failed", "waiting", "done"] {
+        assert!(
+            rows.iter().any(|r| state(r) == word),
+            "the yard holds a {word} one at noon"
+        );
+    }
+}
+
+/// A row's action lands (#2748): the fixture keeps the state it set, so
+/// the next read of the page, the transfer's own address and its refresh
+/// show it; one taken in another state is refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_s_action_lands_and_the_next_read_shows_its_state() {
+    use knobas_source::{RefreshAnswer, WriteOp};
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    assert!(
+        ["pause_transfer", "resume_transfer", "retry_transfer"]
+            .iter()
+            .all(|id| source.descriptor().source_actions.iter().any(|a| a == id)),
+        "declared beside book_repair"
+    );
+    let read = || async {
+        rows_of(
+            &source
+                .page_view(&PageAddress::new(PAGE, ""))
+                .await
+                .expect("the read crosses")
+                .expect("the fixture has the page"),
+        )
+    };
+    let running = read().await[0].clone();
+    let entity = running.entity.clone().unwrap();
+    let act = |id: &str| WriteOp::SourceAction {
+        entity: entity.clone(),
+        id: id.to_owned(),
+        fields: std::collections::BTreeMap::new(),
+    };
+    let refused = source.write(act("resume_transfer")).await;
+    assert!(
+        matches!(&refused, Err(SourceError::Protocol { message, .. }) if message.contains("running")),
+        "{refused:?}"
+    );
+    source.write(act("pause_transfer")).await.expect("it lands");
+    let after = read().await;
+    let row = after.iter().find(|r| r.key == running.key).unwrap();
+    assert!(
+        matches!(&row.cells[0], Some(knobas_source::view::ViewValue::State { word, .. }) if word == "paused"),
+        "{row:?}"
+    );
+    assert_eq!(row.actions[0].label, "Resume");
+    let RefreshAnswer::Item(item) = source.refresh(&entity).await.expect("refreshed") else {
+        panic!("the transfer is read back");
+    };
+    assert_eq!(item.payload["state"], "paused");
+    source
+        .write(act("resume_transfer"))
+        .await
+        .expect("it lands");
+    let RefreshAnswer::Item(item) = source.refresh(&entity).await.expect("refreshed") else {
+        panic!("the transfer is read back");
+    };
+    assert_eq!(item.payload["state"], "running");
+}
+
 /// A path the fixture does not know is answered with its own view, naming
 /// it; another page is none, and a read that fails is an error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

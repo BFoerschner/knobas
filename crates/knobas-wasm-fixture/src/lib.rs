@@ -1597,10 +1597,22 @@ impl Adapter for Fixture {
             feature = "v1_7"
         )))]
         if let Some(now) = self.lanes {
-            walk.extend(match read_at {
+            #[allow(unused_mut)]
+            let mut yard = match read_at {
                 Some(at) => lanes::since(&self.id, at, now),
                 None => lanes::full(&self.id, now),
-            });
+            };
+            // With the state a landed row action set (#2748).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7",
+                feature = "v1_8"
+            )))]
+            yard.iter_mut().for_each(family::pages::hold_item);
+            walk.extend(yard);
         }
         let of = walk.len() as u64;
         #[cfg_attr(
@@ -1705,6 +1717,20 @@ impl Adapter for Fixture {
             return Ok(WriteReceipt {
                 remote_id: Some(format!("performed {}", op.identifier())),
             });
+        }
+        // A transfer's row actions on the page (#2748).
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7",
+            feature = "v1_8"
+        )))]
+        if let WriteOp::SourceAction { entity, id, .. } = &op
+            && let Some(written) = family::pages::write(self, entity, id)
+        {
+            return written;
         }
         match op {
             WriteOp::SourceAction { entity, id, .. }
@@ -2300,6 +2326,19 @@ impl Adapter for Fixture {
             feature = "v1_7"
         )))]
         if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
+            // With the state a landed row action set (#2748).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7",
+                feature = "v1_8"
+            )))]
+            let found = found.map(|mut item| {
+                family::pages::hold_item(&mut item);
+                item
+            });
             return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
         }
         // A vault's kinds are not refreshed (`passwords::kind_infos`).

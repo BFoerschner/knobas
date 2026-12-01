@@ -47,7 +47,7 @@ test("what joins the page's reads goes with each of them, the rail's open source
   expect(rail, "taken off, it goes with none").toHaveLength(3);
 });
 
-test("after a write the page is read every 2 s for 20 s, then at its pace again (#2748's hook)", async () => {
+test("after a write the page is read every 2 s for 20 s, as a person's, then at its pace again (#2748)", async () => {
   watch.show(true);
   watch.start();
   await land();
@@ -56,11 +56,14 @@ test("after a write the page is read every 2 s for 20 s, then at its pace again 
     await vi.advanceTimersByTimeAsync(2_000);
     await land();
   }
-  expect(asked.filter((how) => how === "tick"), "at 2, 4 … 18 s").toHaveLength(9);
+  // A person's reads (ADR-0042, condition 2): they show the write took, so they go in front, not behind.
+  expect(asked.filter((how) => how === "follow"), "at 2, 4 … 18 s").toHaveLength(9);
+  expect(asked.filter((how) => how === "tick"), "none behind while it follows").toHaveLength(0);
   await vi.advanceTimersByTimeAsync(4_900);
-  expect(asked.filter((how) => how === "tick"), "the 20 s are out: the next is one pace after the last").toHaveLength(9);
+  expect(asked.filter((how) => how === "tick"), "the 20 s are out: the next is one pace after the last").toHaveLength(0);
   await vi.advanceTimersByTimeAsync(200);
-  expect(asked.filter((how) => how === "tick")).toHaveLength(10);
+  expect(asked.filter((how) => how === "tick"), "then the watch's own, behind").toHaveLength(1);
+  expect(asked.filter((how) => how === "follow")).toHaveLength(9);
 });
 
 test("a tick is skipped while the read before it is still out; its landing sets the next (#2744)", async () => {

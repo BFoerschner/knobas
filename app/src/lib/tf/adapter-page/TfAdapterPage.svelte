@@ -12,29 +12,45 @@
   reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing. While
   shown it is watched (`watch.svelte.ts`, #2742, ADR-0067): read again one pace after the last answer, `R` and `⌘R` read
   now, `L` pauses, and the *Live* control in its head says the pace; shown again after the pace it reads once. A read
-  replaces only what changed, and never a section that holds a field the reader is typing in. A write the page offers is drawn disabled until knobas sends a
-  page's writes (`unsent.ts`). A table's row opens its address, and there `J` and `K` step through the rows of the
-  list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
+  replaces only what changed, and never a section that holds a field the reader is typing in. A table's row opens its
+  address, and there `J` and `K` step through the rows of the list it was opened from and `Esc` goes back to it
+  (`walk.svelte.ts`, #2733).
+
+  A write the page offers (#2748) is a source action, pressed in the head's toolbar or on a table's row. It goes through
+  the write queue as every write does: one that declares a dialog asks first, one that declares none goes at once. Its
+  echo stands where it was pressed, *queued*, then *sent*, and goes when a read asked after it was sent lands; once it
+  has landed the page is read every 2 s for 20 s, as a person's reads (`watch.svelte.ts`). It targets the item the
+  action or its row names; one with no item waits for #2749 and is drawn disabled (`unsent.ts`).
 
   Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
   rows its own adapter answered, the row whose address the page stands on picked. Builds' rail: it drags in width, and
   under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { pageHeld, pageRail, pageView } from "../../ipc/sources";
+  import { submitWrite } from "../../ipc/entity";
+  import { pageHeld, pageRail, pageView, type QueuedWrite, type WriteOpPayload } from "../../ipc/sources";
   import type { RailPorts } from "./rail.svelte";
   import type { PageReadPorts } from "./reads.svelte";
 
-  /** The page's reads, injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts;
+  /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
+  export type AdapterPagePorts = PageReadPorts & RailPorts & { submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite> };
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, submitWrite: (payload) => submitWrite(payload) };
+
+  /** The kind of a page's echo on an item (#2748): one per item, wherever on the page it was pressed. */
+  const ON_ITEM = "action";
 </script>
 
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import type { PageAddress } from "../../ipc/entity";
-  import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
+  import type { PageAddress, ViewAction } from "../../ipc/entity";
+  import { ipcErrorMessage } from "../../ipc";
+  import TfBlocks, { type ActOn, type BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfEntityAction from "../TfEntityAction.svelte";
+  import { actionName, actionPayload, opensDialog } from "../../detail/view/actions";
+  import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
+  import { toastQueued } from "../../shell/queued-toast";
+  import { push } from "../../shell/toasts.svelte";
   import { pageCrumbs } from "../blocks/page-head";
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
@@ -125,7 +141,17 @@
   /** The address the watch reads, the one last started. */
   let reading: [string, PageAddress] | null = null;
   /** The watch (`watch.svelte.ts`): the address in front read again by itself while it is shown. */
-  const watch = new PageWatch({ read: (how) => (reading === null ? Promise.resolve("gone") : reads.read(reading[0], reading[1], how)) });
+  const watch = new PageWatch({
+    read: (how) => {
+      if (reading === null) return Promise.resolve("gone");
+      // The page's echoes whose write was sent before this read was asked: its answer shows what they wrote (#2748).
+      const sent = sentEchoes();
+      return reads.read(reading[0], reading[1], how).then((landed) => {
+        if (landed === "answered") settle(sent);
+        return landed;
+      });
+    },
+  });
   /** The source's default pace, which the descriptor names (#2742). */
   const fallback = $derived(page?.pace ?? "15s");
   /** The reader's choice for the source (#2743): `null` for none, `undefined` until read. */
@@ -211,7 +237,8 @@
     watch.join((how) => {
       if (how === "first" || page === undefined) return;
       for (const one of railSources) {
-        if (memory.isShut(one.id) || (how === "tick" && rails.reading(one.id))) continue;
+        // A follow after a write is the watch's own as much as a tick: it asks no source whose rail read is still out.
+        if (memory.isShut(one.id) || ((how === "tick" || how === "follow") && rails.reading(one.id))) continue;
         rails.read(one.id, page.role, how === "tick");
       }
     }),
@@ -254,6 +281,86 @@
     else location.hash = to;
   }
 
+  // ---- writes (#2748): a source action through the write queue, and its echo where it was pressed ----
+  /** The surface the page's echoes are tagged with: one per page, whichever of its sources a write goes to. */
+  const surface = $derived(`page:${section}`);
+  /** The write whose dialog is open: the action, what it targets, and where it was pressed. */
+  let dialog = $state<{ action: ViewAction; target: string; on: ActOn } | null>(null);
+
+  /** What a write pressed at `on` targets: the item the action names, else the item it was pressed on; `null` for none. */
+  function targetOf(action: ViewAction, on: ActOn): string | null {
+    return action.entity ?? on.entity;
+  }
+
+  /** A press of an action the source draws enabled: its dialog where it declares one, else the write at once. */
+  function act(action: ViewAction, on: ActOn) {
+    const target = targetOf(action, on);
+    if (target === null || source === undefined) return;
+    if (opensDialog(action)) dialog = { action, target, on };
+    else void send(action, target, on);
+  }
+
+  /** What the toast says was queued: *pause on reefer-89806319*. */
+  function words(action: ViewAction, on: ActOn): string {
+    const name = actionName(action.label).toLowerCase();
+    const title = on.title || view?.sections[0]?.blocks.find((block) => block.type === "page_head")?.title || page?.name || "";
+    return title === "" ? name : `${name} on ${title}`;
+  }
+
+  /** Queue the write of an action that asks nothing, as its dialog would on its primary. */
+  async function send(action: ViewAction, target: string, on: ActOn) {
+    const payload = actionPayload(action, target, {});
+    if (payload === null) {
+      push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });
+      return;
+    }
+    const to = source;
+    try {
+      const write = await ports.submitWrite(payload);
+      toastQueued(words(action, on), to, { write });
+      echo(action, target, write);
+    } catch (cause) {
+      push({ text: `Could not queue the write: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
+  }
+
+  /**
+   * A write queued on `target`: its echo, followed through the queue (held or refused takes it back with a toast), and
+   * once it has landed the page is read every 2 s for 20 s, so the state it set shows without waiting for the pace.
+   */
+  function echo(action: ViewAction, target: string, write: QueuedWrite) {
+    const name = actionName(action.label);
+    echoWrite(target, ON_ITEM, name, { write, surface, source: source?.id ?? null, following: { name }, onsent: () => watch.follow() });
+    if (write.state === "sent") watch.follow();
+  }
+
+  /** The words of the echo standing at `on`: the newest of this page's on the item the place is, or its actions name. */
+  function echoAt(actions: readonly ViewAction[], on: ActOn): string | null {
+    const targets = new Set([on.entity, ...actions.map((action) => action.entity)].filter((one): one is string => one !== null));
+    for (const target of targets) {
+      const mine = echoesOn(target, ON_ITEM)
+        .filter((one: Echo) => one.surface === surface)
+        .at(-1);
+      if (mine !== undefined) return `${mine.text} ${mine.state}`;
+    }
+    return null;
+  }
+
+  /** The writes of this page's echoes already sent: a read asked now shows what they wrote. */
+  function sentEchoes(): Set<number> {
+    const sent = new Set<number>();
+    for (const entity of untrack(echoedEntities)) {
+      for (const one of untrack(() => echoesOn(entity))) if (one.surface === surface && one.state === "sent" && one.write !== null) sent.add(one.write);
+    }
+    return sent;
+  }
+
+  /** A read asked after `sent` went landed: their echoes go, the read shows the state itself. */
+  function settle(sent: ReadonlySet<number>) {
+    if (sent.size === 0) return;
+    for (const entity of echoedEntities()) settleEchoes(entity, (one) => one.write !== null && sent.has(one.write));
+  }
+
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path) => (source === undefined ? null : pageHash(section, source.id, path)),
@@ -275,8 +382,8 @@
       entered = null;
       return true;
     },
-    // Never called: every write is drawn disabled until a page's writes are sent (`unsent.ts`).
-    act: () => {},
+    act,
+    echo: echoAt,
     openRow: (rows, at) => {
       const row = rows[at];
       if (page === undefined || source === undefined || row === undefined) return;
@@ -380,3 +487,19 @@
     </div>
   </TfScroller>
 </div>
+
+{#if dialog !== null}
+  {@const open = dialog}
+  {@const name = actionName(open.action.label)}
+  <!-- The dialog the source declares (ADR-0020 rule 4), the detail's: it queues the write, and the echo stands where it was pressed. -->
+  <TfEntityAction
+    action={open.action}
+    entityId={open.target}
+    title="{name} on {open.on.title || view?.sections[0]?.blocks.find((block) => block.type === 'page_head')?.title || page?.name || ''}"
+    what={words(open.action, open.on)}
+    source={source ?? null}
+    submitWrite={ports.submitWrite}
+    onqueued={(write) => echo(open.action, open.target, write)}
+    onclose={() => (dialog = null)}
+  />
+{/if}

@@ -339,10 +339,11 @@ test("the yard lists its transfers in a table, each column said in the shell's w
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"], now: NOON });
   await start(PAGE);
   await until(() => shown()?.querySelector(".tf-vt-body [role=row]") != null, "the table never drew");
-  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took"]);
+  // The rows' actions (#2748) take a column of their own at the end, of a fixed width, named for a screen reader only.
+  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took", "Actions"]);
   expect(drawnRows()).toHaveLength(39);
-  expect(table().style.getPropertyValue("--tf-tracks"), "the widths are the adapter's typed sizes").toBe(
-    "26px minmax(150px, 210px) 128px minmax(0, 1fr) 84px minmax(0, 1fr) 56px 84px 84px 84px",
+  expect(table().style.getPropertyValue("--tf-tracks"), "the widths are the adapter's typed sizes, then the actions'").toBe(
+    "26px minmax(150px, 210px) 128px minmax(0, 1fr) 84px minmax(0, 1fr) 56px 84px 84px 84px 156px",
   );
 
   const [state, key, container, flow, steps, at, bay, manifest, started, took] = cells(drawnRows()[0]!);
@@ -363,7 +364,7 @@ test("the yard lists its transfers in a table, each column said in the shell's w
 
   const right = (cell: HTMLElement | undefined) => cell!.classList.contains("tf-vt-right");
   expect([state, key, container, flow, steps, at, bay, manifest, started, took].map(right), "figures align right").toEqual([false, false, false, false, false, false, true, true, true, true]);
-  expect([...table().querySelectorAll("[role=columnheader]")].map((h) => h.classList.contains("tf-vt-right"))).toEqual([false, false, false, false, false, false, true, true, true, true]);
+  expect([...table().querySelectorAll("[role=columnheader]")].map((h) => h.classList.contains("tf-vt-right"))).toEqual([false, false, false, false, false, false, true, true, true, true, false]);
 
   const done = drawnRows()[3]!;
   expect([...cells(done)[4]!.querySelectorAll("i")].map((i) => i.className), "a finished run's marks all passed").toEqual(["tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok"]);

@@ -406,29 +406,6 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
     items
 }
 
-/// How many transfers the yard holds at `now` in each state, in the
-/// order running, waiting, failed, paused, done (#2726): what the page's
-/// first address counts. Every lane's, whether a sync keeps it or not.
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
-pub fn held_by_state(now: i64) -> [(&'static str, usize); 5] {
-    let mut counts = [
-        ("running", 0),
-        ("waiting", 0),
-        ("failed", 0),
-        ("paused", 0),
-        ("done", 0),
-    ];
-    for lane in 0..LANES.len() {
-        for transfer in started_between(lane, now - HELD_SECS, now) {
-            let state = transfer.standing(now).state;
-            if let Some((_, count)) = counts.iter_mut().find(|(s, _)| *s == state) {
-                *count += 1;
-            }
-        }
-    }
-    counts
-}
-
 /// One transfer the yard holds, as the page's table lists it (#2732).
 #[cfg_attr(feature = "v1_8", allow(dead_code))]
 #[derive(Clone, Debug)]

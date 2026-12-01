@@ -9,7 +9,9 @@
  * - **Only while shown.** Nothing is read while the page is hidden (another page in front, the window hidden). On the
  *   return one read is made, if the last is older than the pace; else the count goes on where it was.
  * - **`R` reads now, `L` pauses** ({@link PageWatch.press}, {@link PageWatch.toggle}). A press reads even while paused.
- * - **After a write, 2 s for 20 s** ({@link PageWatch.follow}): the hook #2748's writes call.
+ * - **After a write, 2 s for 20 s** ({@link PageWatch.follow}): a landed write from the page calls it (#2748). Those
+ *   reads are a person's, not the watch's: they show the write took, which ADR-0042 (amended 2026-11-17) sends in front
+ *   for 30 s after a person's write lands.
  * - **A silent source costs less each time.** A read that fails doubles the wait before the next, up to a minute;
  *   the first answer restores the pace.
  * - **Four in flight per source** ({@link heldToFour}): where the page issues its reads, so the HTTP crate is
@@ -17,15 +19,18 @@
  *
  * The page owns one watch and tells it what it needs: the pace in force ({@link PageWatch.pace}), whether it is shown
  * ({@link PageWatch.show}), a new address ({@link PageWatch.start}). The watch tells the page nothing but when to read
- * and how: `first` and `press` are a person's reads, a `tick` rides the background lane.
+ * and how: `first`, `press` and `follow` are a person's reads, a `tick` rides the background lane.
  */
 import { SvelteMap } from "svelte/reactivity";
 
 import type { Pace } from "../../ipc/entity";
 import { secondsLabel } from "../../time/format";
 
-/** Why a read is made: the first of an address and a press are a person's; a tick is the watch's own. */
-export type ReadHow = "first" | "press" | "tick";
+/**
+ * Why a read is made: the first of an address and a press are a person's; a tick is the watch's own; a `follow` is the
+ * watch's after a write from the page (#2748), a person's still, since it shows the write took (ADR-0042, condition 2).
+ */
+export type ReadHow = "first" | "press" | "tick" | "follow";
 
 /** How a read ended: an answer landed, the source did not answer, or it no longer counts (the page moved on). */
 export type Landed = "answered" | "failed" | "gone";
@@ -188,7 +193,7 @@ export class PageWatch {
    */
   #tick(): void {
     this.#timer = null;
-    this.#read("tick");
+    this.#read(Date.now() < this.followUntil ? "follow" : "tick");
   }
 
   #schedule(): void {

@@ -131,4 +131,22 @@ pub struct TableRow {
     /// a plain row. Absent on the wire reads as `None`.
     #[serde(default)]
     pub path: Option<String>,
+    /// The item the row is (#2748), as an entity id: what the row's actions
+    /// target unless one names another (a [`ViewAction::entity`]), and what
+    /// the shell finds the row's echo by. `None` is a row that is no item;
+    /// its actions target the item they name, or else the page address the
+    /// row stands on (#2749). Left out when unset.
+    ///
+    /// [`ViewAction::entity`]: crate::view::ViewAction::entity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entity: Option<String>,
+    /// The row's actions (#2748): source actions drawn at the row's end, in
+    /// the room of one row, each queued through the write queue as a
+    /// toolbar's is. One the row cannot take now is drawn disabled with its
+    /// `disabled` reason; one that can never apply to it is left out. Left
+    /// out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::view::ViewAction>>", optional)]
+    pub actions: Vec<crate::view::ViewAction>,
 }

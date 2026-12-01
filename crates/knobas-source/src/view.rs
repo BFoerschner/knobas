@@ -193,13 +193,18 @@ impl SourceView {
                         }
                     }
                 }
+                // A row's actions (#2748), each disabled as a toolbar's is.
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        disable(&mut row.actions, &mut refused);
+                    }
+                }
                 Block::Facts { .. }
                 | Block::Text { .. }
                 | Block::Entities { .. }
                 | Block::Log { .. }
                 | Block::Tree { .. }
                 | Block::File { .. }
-                | Block::Table { .. }
                 | Block::Filters { .. } => {}
             }
         }
@@ -1442,6 +1447,23 @@ mod tests {
                         None,
                     ],
                     path: Some("transfer/reefer-89806319".into()),
+                    entity: Some("yard:reefer-89806319".into()),
+                    actions: vec![ViewAction {
+                        write_op: crate::SOURCE_ACTION.into(),
+                        label: "Pause".into(),
+                        fields: Vec::new(),
+                        confirm: None,
+                        primary: false,
+                        danger: false,
+                        disabled: None,
+                        with_settings: false,
+                        values: std::collections::BTreeMap::from([(
+                            "id".to_owned(),
+                            "pause_transfer".to_owned(),
+                        )]),
+                        entity: None,
+                        line_comments: LineComments::None,
+                    }],
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
@@ -1660,6 +1682,39 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// #2748: a table row's actions are writes the view offers too, so a
+    /// write the credential cannot make is disabled on every row with the
+    /// reason, and a row whose actions it can make is left as drawn.
+    #[test]
+    fn a_refused_write_is_disabled_on_a_table_s_rows() {
+        let table = |view: &SourceView| {
+            view.sections[0]
+                .blocks
+                .iter()
+                .find_map(|b| match b {
+                    Block::Table { rows, .. } => Some(rows.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: every_block(),
+        }]);
+        let before = table(&view);
+        assert_eq!(before[0].actions[0].disabled, None, "{before:?}");
+        view.refuse_writes(|_| None);
+        assert_eq!(table(&view), before, "a write it can make is untouched");
+        view.refuse_writes(|op| (op == crate::SOURCE_ACTION).then(|| "Read only".to_owned()));
+        assert_eq!(
+            table(&view)[0].actions[0].disabled.as_deref(),
+            Some("Read only")
+        );
     }
 
     /// A tree and a file on the wire, as the TypeScript mirror reads them:

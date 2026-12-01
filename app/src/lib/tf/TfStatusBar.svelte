@@ -16,7 +16,9 @@
 
   A source a shown adapter page found silent (#2744) is named after the
   healthy run, in warn tone, while its page keeps its last answer under the
-  held line: *Harbour yard does not answer*.
+  held line: *Harbour yard does not answer*. While writes wait for a source that
+  does not answer, the queue control says so by name (#2748, `waitingWords`):
+  *1 write waits for Harbour yard*.
 
   Drawn from what the shell hands it; the readings are `status.ts`'s.
 -->
@@ -39,6 +41,7 @@
     clip = clipNow,
     onclearclip = () => void clipboardClear().catch(() => {}),
     silent = [],
+    waits = null,
   }: {
     readings: SourceReading[];
     /** Writes still waiting to be sent. */
@@ -53,6 +56,8 @@
     onclearclip?: () => void;
     /** The names of the sources a shown page's watch found silent (`adapter-page/watch.svelte.ts`). */
     silent?: readonly string[];
+    /** How many writes wait for a source that does not answer, and for which (`waitingWords`, #2748); `null` for none. */
+    waits?: string | null;
   } = $props();
   const held = $derived(clip());
   const clipUntil = $derived(held.until ? Date.parse(held.until) : 0);
@@ -94,7 +99,7 @@
 
     {#if pending > 0 || decisions > 0}
       <button class="tf-queued" title="Writes knobas still owes a source. Open to see what is queued." onclick={onqueue}>
-        {label.queued}{#if label.decide !== null}{" · "}<span class="tf-need">{label.decide}</span>{/if}
+        {waits ?? label.queued}{#if label.decide !== null}{" · "}<span class="tf-need">{label.decide}</span>{/if}
       </button>
     {:else}
       {label.queued}

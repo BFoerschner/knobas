@@ -386,7 +386,7 @@ impl RunConnections for Connections {
 /// The events the scheduler hands on: the refreshes', and what a landed
 /// write said it could not read back (#2596).
 #[derive(Clone, Default)]
-struct Heard(
+pub(crate) struct Heard(
     Arc<Mutex<Vec<RefreshEnded>>>,
     Arc<Mutex<Vec<knobas_sync::scheduler::WriteUnread>>>,
 );
@@ -573,7 +573,7 @@ async fn mirrored(f: &Fixture) {
     .await;
 }
 
-async fn settled(state: &SourcesState, id: i64) -> WriteState {
+pub(crate) async fn settled(state: &SourcesState, id: i64) -> WriteState {
     tokio::time::timeout(PATIENCE, async {
         loop {
             let row = knobas_core::write_queue::get(&state.pool, id)
@@ -602,7 +602,7 @@ async fn live_title(pool: &sqlx::PgPool, entity: &str) -> Option<String> {
 
 /// Wait for a finished run of `source` that started after write `id` was
 /// sent: the follow-up run of #2094.
-async fn run_after(pool: &sqlx::PgPool, source: &str, id: i64) {
+pub(crate) async fn run_after(pool: &sqlx::PgPool, source: &str, id: i64) {
     until("a run that began after the write finishes", || async {
         sqlx::query_scalar::<_, i64>(
             "select r.id from knobas.sync_run r, knobas.write_queue w
@@ -1057,7 +1057,7 @@ async fn mock_fixture(name: &str) -> (SourcesState, Heard) {
 
 /// A scheduler started the way the app starts it over `registry`, with a
 /// source of `kind` per `(id, config)` in `sources`, none of them due.
-async fn scheduled(
+pub(crate) async fn scheduled(
     name: &str,
     registry: knobas_app::sources::Registry,
     kind: &str,
