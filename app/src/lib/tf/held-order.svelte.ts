@@ -50,6 +50,12 @@ export class HeldOrder<T> {
   #settling = false;
   /** Whether that settle keeps the rows that left drawn (an adapter page's table, #2745). */
   #settleKeeps = false;
+  /**
+   * Whether {@link HeldOrder.#held} holds its rows in their order, so a read draws them without sorting (#2771: a table
+   * of thousands lands every few seconds). A row that joins the end keeps it; a row placed between others, or moved,
+   * does not, and the next read sorts once and holds them in order again.
+   */
+  #inOrder = true;
 
   /**
    * `key` names a row across reads. `tag`, where given, is the group a row draws under (Code's *Yours*, *Merged or
@@ -89,7 +95,13 @@ export class HeldOrder<T> {
       if (fresh.length === 0) return { rows: [], waiting: 0, stale: false };
       this.#held = new Map();
       this.#next = 0;
-      for (const row of fresh) this.#held.set(this.#key(row), { rank: this.#next++, row, tag: this.#tag(row) });
+      this.#inOrder = true;
+      for (const row of fresh) {
+        const key = this.#key(row);
+        // A key given twice takes its last place, which its first entry does not stand in.
+        if (this.#held.has(key)) this.#inOrder = false;
+        this.#held.set(key, { rank: this.#next++, row, tag: this.#tag(row) });
+      }
       return { rows: [...fresh], waiting: 0, stale: false };
     }
     const held = this.#held;
@@ -140,6 +152,7 @@ export class HeldOrder<T> {
         const below = ranks(keys.slice(0, at));
         const low = below.length === 0 ? high - 1 : Math.max(...below);
         held.set(key, { rank: low < high ? (low + high) / 2 : high - 0.5, row, tag: this.#tag(row) });
+        this.#inOrder = false;
         this.#admitted.delete(key);
       } else {
         waiting += 1;
@@ -147,11 +160,22 @@ export class HeldOrder<T> {
     });
     // A row that left stays drawn until the person acts, and *Sort again* takes it out; or, with `keepLeft` off, it goes
     // and keeps its place for a return.
-    const rows = [...held]
-      .filter(([key]) => this.#keepLeft || present.has(key))
-      .sort(([, a], [, b]) => a.rank - b.rank)
-      .map(([, place]) => place.row);
-    const left = this.#keepLeft ? [...held.keys()].filter((key) => !present.has(key)).length : 0;
+    if (!this.#inOrder) {
+      const sorted = [...held].sort(([, a], [, b]) => a.rank - b.rank);
+      held.clear();
+      for (const [key, place] of sorted) held.set(key, place);
+      this.#inOrder = true;
+    }
+    const rows: T[] = [];
+    let gone = 0;
+    for (const [key, place] of held) {
+      if (present.has(key)) rows.push(place.row);
+      else if (this.#keepLeft) {
+        rows.push(place.row);
+        gone += 1;
+      }
+    }
+    const left = this.#keepLeft ? gone : 0;
     return { rows, waiting, stale: reordered || left > 0, left };
   }
 
@@ -179,6 +203,7 @@ export class HeldOrder<T> {
     else rank = (group[at - 1]![1].rank + group[at]![1].rank) / 2;
     place.tag = tag;
     place.rank = rank;
+    this.#inOrder = false;
     this.#next = Math.max(this.#next, Math.ceil(rank) + 1);
     this.#released += 1;
     return was;
@@ -190,6 +215,7 @@ export class HeldOrder<T> {
     if (place === undefined) return;
     place.tag = was.tag;
     place.rank = was.rank;
+    this.#inOrder = false;
     this.#released += 1;
   }
 
