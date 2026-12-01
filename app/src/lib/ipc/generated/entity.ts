@@ -3804,7 +3804,12 @@ export type PageRail = {
 /**
  * The rows under the source's own top row, in the order drawn.
  */
-rows: Array<RailRow>, };
+rows: Array<RailRow>, 
+/**
+ * The counts on the source's own top row (#2736), as a row's are:
+ * the whole source's, as the adapter counts them.
+ */
+counts: Array<RailCount>, };
 
 /**
  * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
@@ -4265,6 +4270,23 @@ cell: string | null, };
 export type PullRequestWorktree = { repo_entity_id: string, number: number, path: string, closed: boolean, };
 
 /**
+ * One count of a [`RailRow`] (#2736): how many of the row's items are in
+ * a state, drawn as a bubble in `tone`, and the way in: a press opens
+ * `path` with `state`, the row's scope with that state's pill on.
+ */
+export type RailCount = { tone: Tone, 
+/**
+ * A zero draws nothing and keeps its column; past 999 it draws
+ * *999+*.
+ */
+count: number, 
+/**
+ * What it counts, as its title says it: `3 failed transfers in
+ * Reefer lane`.
+ */
+title: string, path: string, state: Record<string, string[]>, };
+
+/**
  * One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
  * without its strip, which the rail has not drawn since 2026-11-13. The
  * whole list was 571 KB at Björn's scale, most of it the twelve runs of
@@ -4313,7 +4335,15 @@ rows: Array<RailRow>,
  * Whether the row's fold starts shut, until the reader opens it. The
  * reader's own choice is remembered over it.
  */
-folded: boolean, };
+folded: boolean, 
+/**
+ * Up to three counts (#2736), drawn in fixed columns down the rail,
+ * one column each by its place in the list: keep a column's tone the
+ * same on every row, and give a zero rather than leave one out, so the
+ * columns line up. A group row's counts are the adapter's own: the
+ * shell sums nothing. Past three are not drawn.
+ */
+counts: Array<RailCount>, };
 
 /**
  * One commit of a [`DiffRange`]: its whole sha, its subject and a quiet

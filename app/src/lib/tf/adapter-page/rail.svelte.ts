@@ -8,7 +8,7 @@
  * webview's `localStorage` (`knobas.page-rail.<page>`), as a sidebar's width is. A shut source is not read.
  */
 import { ipcErrorMessage } from "../../ipc";
-import type { PageRail, RailRow, Tone } from "../../ipc/entity";
+import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
 
@@ -49,8 +49,45 @@ export type RailLine =
       href: string;
       /** Whether its fold is open; `null` for a row with nothing under it. */
       open: boolean | null;
+      /** Its counts' columns (#2736), {@link RAIL_COUNTS} of them: each its count and the address it opens, or none. */
+      counts: (RailCell | null)[];
     }
   | { kind: "note"; key: string; depth: number; text: string };
+
+/** The count columns down the rail (#2736): an adapter's counts past them are not drawn. */
+export const RAIL_COUNTS = 3;
+
+/** One count's bubble: its words, its colour as Builds' rail names them, what it counts, and where it opens. */
+export interface RailCell {
+  text: string;
+  bubble: "red" | "yellow" | "green" | "grey" | "blue";
+  count: number;
+  title: string;
+  href: string;
+}
+
+/** A count as its bubble says it: nothing for a zero, which keeps its column, and *999+* past 999. */
+export function countText(count: number): string {
+  return count <= 0 ? "" : count > 999 ? "999+" : String(Math.trunc(count));
+}
+
+/** A tone as Builds' bubbles colour it. */
+export const BUBBLE_OF: Record<Tone, RailCell["bubble"]> = { err: "red", warn: "yellow", ok: "green", muted: "grey", info: "blue" };
+
+/** The columns of `counts` on source `source`'s page `section`: the first {@link RAIL_COUNTS}, each in its own column. */
+export function railCells(section: string, source: string, counts: readonly RailCount[]): (RailCell | null)[] {
+  return Array.from({ length: RAIL_COUNTS }, (_, at) => {
+    const count = counts[at];
+    if (count === undefined) return null;
+    return {
+      text: countText(count.count),
+      bubble: BUBBLE_OF[count.tone],
+      count: count.count,
+      title: count.title,
+      href: pageHash(section, source, count.path, canonicalState(count.state)),
+    };
+  });
+}
 
 /** What the rail keeps of the reader's: which sources are shut, and which folds stand otherwise than they start. */
 export class RailMemory {
@@ -114,7 +151,21 @@ export function railTree(
     const top = source.id;
     const open = !memory.isShut(source.id);
     out.push({
-      line: { kind: "row", key: top, parent: null, depth: 0, label: source.name, tone: null, source: source.id, top: true, path: "", state: {}, href: pageHash(section, source.id, ""), open },
+      line: {
+        kind: "row",
+        key: top,
+        parent: null,
+        depth: 0,
+        label: source.name,
+        tone: null,
+        source: source.id,
+        top: true,
+        path: "",
+        state: {},
+        href: pageHash(section, source.id, ""),
+        open,
+        counts: railCells(section, source.id, answer?.rail?.counts ?? []),
+      },
       shown: true,
     });
     if (answer !== undefined && answer.failed !== null) out.push({ line: { kind: "note", key: `${top}\u0000failed`, depth: 1, text: `Could not be read: ${answer.failed}` }, shown: open });
@@ -131,7 +182,21 @@ export function railTree(
         const rowOpen = under ? memory.isOpen(key, row.folded) : null;
         const state = canonicalState(row.state);
         out.push({
-          line: { kind: "row", key, parent, depth, label: row.label, tone: row.tone, source: source.id, top: false, path: row.path, state, href: pageHash(section, source.id, row.path, state), open: rowOpen },
+          line: {
+            kind: "row",
+            key,
+            parent,
+            depth,
+            label: row.label,
+            tone: row.tone,
+            source: source.id,
+            top: false,
+            path: row.path,
+            state,
+            href: pageHash(section, source.id, row.path, state),
+            open: rowOpen,
+            counts: railCells(section, source.id, row.counts),
+          },
           shown,
         });
         if (under) walk(row.rows, key, depth + 1, shown && rowOpen === true);

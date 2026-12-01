@@ -508,13 +508,64 @@ async fn the_rail_of_a_source_s_page_crosses_and_a_lane_scopes_the_table() {
             ("rail", "Rail lane", "", "rail")
         ]
     );
+    // Its counts (#2736): three columns, running, waiting, failed, each the
+    // scope's own count and the address of that scope with that state on.
+    let rail_lane = &group.rows[2];
+    let (all, _, _) = narrowed(source.as_ref(), &[]).await;
+    let in_rail = |state: &str| {
+        all.iter()
+            .filter(|r| {
+                r.key.starts_with("rail-")
+                    && matches!(&r.cells[0], Some(knobas_source::view::ViewValue::State { word, .. }) if word == state)
+            })
+            .count() as u64
+    };
+    assert_eq!(
+        rail_lane
+            .counts
+            .iter()
+            .map(|c| (c.tone, c.count))
+            .collect::<Vec<_>>(),
+        [
+            (Tone::Info, in_rail("running")),
+            (Tone::Warn, in_rail("waiting")),
+            (Tone::Err, in_rail("failed"))
+        ]
+    );
+    let failed = &rail_lane.counts[2];
+    assert_eq!(
+        (
+            failed.path.as_str(),
+            &failed.state["scope"],
+            &failed.state["state"]
+        ),
+        ("", &vec!["rail".to_owned()], &vec!["failed".to_owned()])
+    );
+    assert!(
+        failed.title.ends_with("failed transfer in Rail lane")
+            || failed.title.ends_with("failed transfers in Rail lane"),
+        "{}",
+        failed.title
+    );
+    let (narrowed_rows, _, _) = narrowed(
+        source.as_ref(),
+        &[("scope", &["rail"]), ("state", &["failed"])],
+    )
+    .await;
+    assert_eq!(
+        narrowed_rows.len() as u64,
+        failed.count,
+        "the count's address lists what it counts"
+    );
+    assert_eq!(rail.counts.len(), 3, "the source's own row has counts");
+    assert_eq!(group.counts, rail.counts);
+
     let json = serde_json::to_string(&rail).unwrap();
     assert!(
         !json.contains("Harbour yard") && !json.contains("\"yard\""),
         "it names no source: {json}"
     );
 
-    let (all, _, _) = narrowed(source.as_ref(), &[]).await;
     let (reefer, no_match, _) = narrowed(source.as_ref(), &[("scope", &["reefer"])]).await;
     assert!(!reefer.is_empty() && reefer.len() < all.len());
     assert!(

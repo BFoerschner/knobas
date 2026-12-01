@@ -11,7 +11,7 @@
  * several at once, `q` words of a transfer's key, `range` how far back. A place it does not know names the state it was
  * handed, a fact per key.
  */
-import type { PageAddress, PageRail, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
+import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
@@ -272,15 +272,32 @@ export function fakePageRail(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
-  if (config["lanes"] !== true) return { rows: [] };
+  if (config["lanes"] !== true) return { rows: [], counts: [] };
   const all = transfers(Date.now());
   const mark = (of: Transfer[]): Tone | null => {
     const state = (["failed", "waiting", "running"] as const).find((one) => of.some((t) => t.state === one));
     return state === undefined ? null : TONE[state];
   };
+  // Three columns (#2736): running, waiting, failed, each opening its scope with that state's pill on.
+  const counts = (of: Transfer[], lane: [string, string] | null): RailCount[] =>
+    (["running", "waiting", "failed"] as const).map((state) => {
+      const count = of.filter((t) => t.state === state).length;
+      const noun = count === 1 ? "transfer" : "transfers";
+      return {
+        tone: TONE[state],
+        count,
+        title: `${count} ${state} ${noun} in ${lane === null ? "the yard" : lane[1]}`,
+        path: "",
+        state: lane === null ? { state: [state] } : { scope: [lane[0]], state: [state] },
+      };
+    });
   const lanes: RailRow[] = LANES.map((name) => {
     const key = name.split(" ")[0]!.toLowerCase();
-    return { key, label: name, tone: mark(all.filter((t) => t.lane === key)), path: "", state: { scope: [key] }, rows: [], folded: false };
+    const of = all.filter((t) => t.lane === key);
+    return { key, label: name, tone: mark(of), path: "", state: { scope: [key] }, rows: [], folded: false, counts: counts(of, [key, name]) };
   });
-  return { rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false }] };
+  return {
+    rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false, counts: counts(all, null) }],
+    counts: counts(all, null),
+  };
 }

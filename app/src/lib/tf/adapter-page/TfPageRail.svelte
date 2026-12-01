@@ -3,7 +3,8 @@
   reader named it in Settings, and under it the rows its adapter answered for it (`rail.svelte.ts`). The rail of Builds
   (`.tf-pl`): one-line rows indented by depth, a fold's chevron, a mark by the tone of what is in a row, and the row
   picked drawn as the rail's pill. A row's name opens its address; the chevron beside it folds it, and on a source's row
-  shuts the source, which is then not read. Folds and shut sources are kept per page.
+  shuts the source, which is then not read. Folds and shut sources are kept per page. Up to three counts stand in
+  fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope with that state on.
 -->
 <script module lang="ts">
   import type { Tone } from "../../ipc/entity";
@@ -84,6 +85,15 @@
             {/if}
             {#if line.tone !== null}<TfRunGlyph tone={glyphOf(line.tone)} word={MARK_WORDS[line.tone]} />{/if}
             <a class="tf-pi-nm tf-prl-nm" class:tf-fold-nm={line.top} href={line.href}>{line.label}</a>
+            <!-- Its counts in fixed columns (#2736), Builds' bubbles: each opens the row's scope with that state's pill on. -->
+            <span class="tf-pl-ub tf-prl-ub"
+              >{#each line.counts as cell, c (c)}{#if cell === null || cell.count <= 0}<span class="tf-ub tf-ub-0"></span>{:else}<a
+                    class="tf-ub tf-ub-{cell.bubble}"
+                    href={cell.href}
+                    title={cell.title}
+                    aria-label={cell.title}>{cell.text}</a
+                  >{/if}{/each}</span
+            >
           </div>
         {/if}
       {/each}

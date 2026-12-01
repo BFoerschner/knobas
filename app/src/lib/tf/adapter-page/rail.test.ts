@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 
 import type { PageRail } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
-import { pickedLine, RAIL_ROWS, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
+import { countText, pickedLine, RAIL_ROWS, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
 
 const SECTION = "wasm-fixture.survey-desk";
 const SOURCES = [
@@ -22,12 +22,14 @@ const RAIL: PageRail = {
       path: "",
       state: { tab: ["lanes"] },
       folded: false,
+      counts: [],
       rows: [
-        { key: "reefer", label: "Reefer lane", tone: "info", path: "", state: { scope: ["reefer"] }, folded: false, rows: [] },
-        { key: "rail", label: "Rail lane", tone: "err", path: "", state: { scope: ["rail"] }, folded: false, rows: [] },
+        { key: "reefer", label: "Reefer lane", tone: "info", path: "", state: { scope: ["reefer"] }, folded: false, counts: [], rows: [] },
+        { key: "rail", label: "Rail lane", tone: "err", path: "", state: { scope: ["rail"] }, folded: false, counts: [], rows: [] },
       ],
     },
   ],
+  counts: [],
 };
 
 function storage(): KeptStorage & { kept: Map<string, string> } {
@@ -40,7 +42,7 @@ const drawn = (tree: ReturnType<typeof railTree>) => tree.filter((one) => one.sh
 
 test("each source is a top row named by the reader, in the sources' order, with its own adapter's rows under it", () => {
   const memory = new RailMemory(SECTION, storage);
-  const tree = railTree(SECTION, SOURCES, answers([["a-yard", { rail: RAIL, failed: null }], ["b-quay", { rail: { rows: [] }, failed: null }]]), memory);
+  const tree = railTree(SECTION, SOURCES, answers([["a-yard", { rail: RAIL, failed: null }], ["b-quay", { rail: { rows: [], counts: [] }, failed: null }]]), memory);
   expect(drawn(tree)).toEqual(["Harbour yard", "  Lanes", "    Reefer lane", "    Rail lane", "Quay"]);
   const reefer = tree.find(({ line }) => line.kind === "row" && line.label === "Reefer lane")!.line;
   expect(reefer.kind === "row" && reefer.href).toBe("#/wasm-fixture.survey-desk/a-yard?scope=reefer");
@@ -73,7 +75,7 @@ test("a fold and a shut source are kept per page, across a new memory of the sam
 
 test("a row the adapter starts folded is shut until the reader opens it", () => {
   const memory = new RailMemory(SECTION, storage);
-  const folded: PageRail = { rows: [{ ...RAIL.rows[0]!, folded: true }] };
+  const folded: PageRail = { rows: [{ ...RAIL.rows[0]!, folded: true }], counts: [] };
   expect(drawn(railTree(SECTION, SOURCES.slice(0, 1), answers([["a-yard", { rail: folded, failed: null }]]), memory))).toEqual(["Harbour yard", "  Lanes"]);
   memory.setOpen("a-yard\u0000lanes", true);
   expect(drawn(railTree(SECTION, SOURCES.slice(0, 1), answers([["a-yard", { rail: folded, failed: null }]]), memory))).toHaveLength(4);
@@ -96,7 +98,23 @@ test("the row picked is the one whose address the page stands on, the most speci
 });
 
 test("a source's rail is cut at RAIL_ROWS rows", () => {
-  const many: PageRail = { rows: Array.from({ length: RAIL_ROWS + 20 }, (_, i) => ({ key: `r${i}`, label: `Row ${i}`, tone: null, path: "", state: {}, folded: false, rows: [] })) };
+  const many: PageRail = { rows: Array.from({ length: RAIL_ROWS + 20 }, (_, i) => ({ key: `r${i}`, label: `Row ${i}`, tone: null, path: "", state: {}, folded: false, counts: [], rows: [] })), counts: [] };
   const tree = railTree(SECTION, SOURCES.slice(0, 1), answers([["a-yard", { rail: many, failed: null }]]), new RailMemory(SECTION, storage));
   expect(tree).toHaveLength(RAIL_ROWS + 1);
+});
+
+test("a count says up to 999, then 999+, and a zero says nothing", () => {
+  expect([0, 1, 999, 1000, 52_311].map(countText)).toEqual(["", "1", "999", "999+", "999+"]);
+});
+
+test("a row's counts stand in three fixed columns, each its tone's bubble and the address it opens; more are not drawn", () => {
+  const count = (tone: "info" | "warn" | "err", n: number) => ({ tone, count: n, title: `${n} ${tone}`, path: "", state: { state: [tone], scope: ["rail"] } });
+  const cells = railCells(SECTION, "a-yard", [count("info", 0), count("warn", 2), count("err", 1200), count("err", 9)]);
+  expect(cells.map((cell) => cell && [cell.bubble, cell.text])).toEqual([
+    ["blue", ""],
+    ["yellow", "2"],
+    ["red", "999+"],
+  ]);
+  expect(cells[2]!.href).toBe("#/wasm-fixture.survey-desk/a-yard?scope=rail&state=err");
+  expect(railCells(SECTION, "a-yard", [count("err", 1)]).slice(1), "a column with no count is empty, and kept").toEqual([null, null]);
 });

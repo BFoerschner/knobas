@@ -100,6 +100,10 @@ pub struct PageRail {
     /// The rows under the source's own top row, in the order drawn.
     #[serde(default)]
     pub rows: Vec<RailRow>,
+    /// The counts on the source's own top row (#2736), as a row's are:
+    /// the whole source's, as the adapter counts them.
+    #[serde(default)]
+    pub counts: Vec<RailCount>,
 }
 
 /// One row of a [`PageRail`]: a scope of the page, whose address shows its
@@ -129,6 +133,32 @@ pub struct RailRow {
     /// reader's own choice is remembered over it.
     #[serde(default)]
     pub folded: bool,
+    /// Up to three counts (#2736), drawn in fixed columns down the rail,
+    /// one column each by its place in the list: keep a column's tone the
+    /// same on every row, and give a zero rather than leave one out, so the
+    /// columns line up. A group row's counts are the adapter's own: the
+    /// shell sums nothing. Past three are not drawn.
+    #[serde(default)]
+    pub counts: Vec<RailCount>,
+}
+
+/// One count of a [`RailRow`] (#2736): how many of the row's items are in
+/// a state, drawn as a bubble in `tone`, and the way in: a press opens
+/// `path` with `state`, the row's scope with that state's pill on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct RailCount {
+    pub tone: crate::Tone,
+    /// A zero draws nothing and keeps its column; past 999 it draws
+    /// *999+*.
+    pub count: u64,
+    /// What it counts, as its title says it: `3 failed transfers in
+    /// Reefer lane`.
+    pub title: String,
+    pub path: String,
+    #[serde(default)]
+    #[ts(type = "Record<string, string[]>")]
+    pub state: ViewState,
 }
 
 /// The most characters one value of the view state has (#2729): a search's
@@ -174,6 +204,10 @@ mod tests {
         );
         assert_eq!(group.rows[0].tone, Some(crate::Tone::Err));
         assert_eq!(group.rows[0].state["scope"], ["reefer"]);
+        assert!(
+            group.counts.is_empty() && rail.counts.is_empty(),
+            "no counts"
+        );
         assert_eq!(
             serde_json::from_str::<PageRail>("{}").unwrap(),
             PageRail::default()

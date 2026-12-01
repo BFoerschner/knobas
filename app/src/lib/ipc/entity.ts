@@ -348,6 +348,7 @@ export type {
   FilterPill,
   PageRail,
   RailRow,
+  RailCount,
   FilterSearch,
   FilterRange,
   RangeOption,

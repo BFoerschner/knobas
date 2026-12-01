@@ -194,6 +194,7 @@ const SMALL: Record<string, string> = {
   "tf/blocks/TfBlocks.svelte  block.tabs": "a handful by what it is: one page head's tabs (#2729)",
   "tf/blocks/TfBlockTable.svelte  columns": "capped where it is read or drawn: a table's columns, its first `MAX_COLUMNS` (`block.columns.slice`), for the header and inside each windowed row",
   "tf/adapter-page/TfPageRail.svelte  lines": "capped where it is read or drawn: a page's rail, each source's row and at most `RAIL_ROWS` of its rail's (`railTree`)",
+  "tf/adapter-page/TfPageRail.svelte  line.counts": "capped where it is read or drawn: a rail row's count columns, `RAIL_COUNTS` of them (`railCells`)",
   "tf/blocks/TfBlockFilters.svelte  groups": "a handful by what it is: a filters block's keys, one group of pills a key",
   "tf/blocks/TfBlockFilters.svelte  group.pills": "a handful by what it is: one key's pills, a state each",
   "tf/blocks/TfBlockFilters.svelte  range.options": "a handful by what it is: a choice of range's options",

@@ -54,7 +54,9 @@ pub(crate) fn page_view(
 /// the fixture's; a group *Lanes*, which opens the yard's *Lanes* tab, and
 /// under it a row per lane, which opens the yard's table scoped to that
 /// lane (`scope=<lane key>`). Each row's mark is the tone of the state that
-/// most asks for a person among the transfers it holds. A source with no
+/// most asks for a person among the transfers it holds, and its counts
+/// (#2736) are its running, waiting and failed transfers, each opening its
+/// scope with that state's pill on. A source with no
 /// yard has a rail of no rows. It names its own source's lanes and nothing
 /// of any other source. A faulted fixture fails the read.
 pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail>, SourceError> {
@@ -76,14 +78,44 @@ pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail
         .iter()
         .map(|(key, name, _)| {
             let in_lane: Vec<&lanes::Held> = held.iter().filter(|t| t.lane_key == *key).collect();
-            json!({ "key": key, "label": name, "tone": mark(&in_lane), "path": "", "state": { "scope": [key] } })
+            json!({
+                "key": key, "label": name, "tone": mark(&in_lane), "path": "", "state": { "scope": [key] },
+                "counts": counts(&in_lane, Some((key, name))),
+            })
         })
         .collect();
     let all: Vec<&lanes::Held> = held.iter().collect();
-    Ok(Some(decoded(json!({ "rows": [{
-        "key": "lanes", "label": "Lanes", "tone": mark(&all), "path": "", "state": { "tab": ["lanes"] },
-        "rows": rows, "folded": false,
-    }] }))))
+    Ok(Some(decoded(json!({
+        "rows": [{
+            "key": "lanes", "label": "Lanes", "tone": mark(&all), "path": "", "state": { "tab": ["lanes"] },
+            "rows": rows, "folded": false, "counts": counts(&all, None),
+        }],
+        "counts": counts(&all, None),
+    }))))
+}
+
+/// The rail's three counts of `of` (#2736), in fixed columns: running,
+/// waiting, failed. Each opens the yard's table in `lane` (its key and
+/// name; `None` for the whole yard) with that state's pill on.
+fn counts(of: &[&lanes::Held], lane: Option<(&str, &str)>) -> Vec<Value> {
+    ["running", "waiting", "failed"]
+        .into_iter()
+        .map(|state| {
+            let n = of.iter().filter(|t| t.state == state).count();
+            let noun = if n == 1 { "transfer" } else { "transfers" };
+            let (title, scope) = match lane {
+                Some((key, name)) => (
+                    format!("{n} {state} {noun} in {name}"),
+                    json!({ "scope": [key], "state": [state] }),
+                ),
+                None => (
+                    format!("{n} {state} {noun} in the yard"),
+                    json!({ "state": [state] }),
+                ),
+            };
+            json!({ "tone": tone(state), "count": n, "title": title, "path": "", "state": scope })
+        })
+        .collect()
 }
 
 /// What a transfer's address starts with; its key follows (#2733).

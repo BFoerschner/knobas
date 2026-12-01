@@ -783,3 +783,62 @@ test("a source shuts and opens, folds are kept, and both come back after a reloa
   await until(() => railText().length === 5, "the source opened again was never read");
   expect(railed).toContain("c-down");
 });
+
+// -- The rail's counts (#2736).
+
+/** A rail row's three count columns, as their words; a zero's column is there and says nothing. */
+const countsOf = (name: string) => [...railRow(name).querySelectorAll<HTMLElement>(".tf-prl-ub > .tf-ub")].map(text);
+
+test("a count opens its row's scope with that state's pill on, and says what it counts", async () => {
+  await start(YARD);
+  await until(() => countsOf("Rail lane").join() === "1,2,1", "the rail's counts never drew");
+  expect(countsOf("Harbour yard"), "the source's own row has the adapter's counts").toEqual(["3", "2", "1"]);
+  expect(countsOf("Reefer lane"), "a zero keeps its column").toEqual(["1", "", ""]);
+  expect(railRow("Reefer lane").querySelectorAll(".tf-ub-0")).toHaveLength(2);
+  const failed = railRow("Rail lane").querySelector<HTMLAnchorElement>("a.tf-ub-red")!;
+  expect(failed.title).toBe("1 failed transfer in Rail lane");
+  expect([...railRow("Rail lane").querySelectorAll(".tf-ub")].map((cell) => cell.className.replace("tf-ub ", ""))).toEqual(["tf-ub-blue", "tf-ub-yellow", "tf-ub-red"]);
+
+  failed.click();
+  await until(() => location.hash === `${YARD}?scope=rail&state=failed`, "the count never opened its address");
+  await until(() => pills().filter((one) => one.endsWith("*")).join() === "Failed 1*" && drawnRows().length === 1, "the scope never drew with the pill on");
+  expect(read.at(-1)).toBe("a-yard ?scope=rail&state=failed");
+  expect(rowKeys()).toEqual(["rail-89806311"]);
+  expect(railText().filter((line) => line.endsWith("*")), "the row whose scope it is stays picked").toEqual(["    Rail lane*"]);
+});
+
+test("a group row's counts are what the adapter answered, the shell sums nothing, and past 999 a count says 999+", async () => {
+  const count = (tone: "info" | "warn" | "err", n: number, scope: string | null) => ({
+    tone,
+    count: n,
+    title: `${n} of ${tone}`,
+    path: "",
+    state: scope === null ? { state: [tone] } : { scope: [scope], state: [tone] },
+  });
+  installFakeTauri({
+    ...installed,
+    page_rail: (args) =>
+      args["sourceId"] !== "a-yard"
+        ? null
+        : {
+            counts: [],
+            rows: [
+              {
+                key: "lanes",
+                label: "Lanes",
+                tone: null,
+                path: "",
+                state: {},
+                folded: false,
+                counts: [count("info", 5000, null), count("warn", 0, null), count("err", 7, null)],
+                rows: [{ key: "reefer", label: "Reefer lane", tone: null, path: "", state: { scope: ["reefer"] }, folded: false, rows: [], counts: [count("info", 1, "reefer"), count("warn", 1, "reefer"), count("err", 1, "reefer")] }],
+              },
+            ],
+          },
+  });
+  await start(YARD);
+  await until(() => countsOf("Lanes").length === 3, "the counts never drew");
+  expect(countsOf("Lanes")).toEqual(["999+", "", "7"]);
+  expect(countsOf("Harbour yard"), "no counts answered for the source: none drawn, none summed").toEqual(["", "", ""]);
+  expect(railRow("Lanes").querySelector<HTMLAnchorElement>("a.tf-ub-blue")!.title).toBe("5000 of info");
+});

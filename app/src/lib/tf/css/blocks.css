@@ -68,3 +68,7 @@
 .tf-prl-fold[aria-expanded="true"]::before { transform: rotate(45deg); }
 .tf-prl-row[aria-current="true"] .tf-prl-fold { color: inherit; }
 .tf-prl-note { padding-left: 22px; }
+/* The count columns (#2736): three of Builds' bubbles, each wide enough for *999+*, a zero holding its room unseen. */
+.tf-prl-ub { grid-template-columns: repeat(3, calc(26px * var(--fs))); }
+.tf-prl-ub a.tf-ub { text-decoration: none; }
+.tf-prl-ub a.tf-ub:hover { outline: 1px solid currentColor; outline-offset: -1px; }
