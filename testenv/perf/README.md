@@ -667,6 +667,17 @@ just moves --only tickets-key --sizes "1440x868@1 5120x1440@1"
 from its mirror and then from the source's answer, and a row's press. The fake's yard does not move between reads; the
 real one is in the open budget's places.
 
+**The anchor case** (`anchor.mjs`, #2773, the final review of spec #2719): #2745's *scrolled down, new rows join above and
+the rows in view keep their place*, which nothing saw before. On the fixture, after the places: the fake yard at 3,000
+rows with five new transfers above the rest at each read (`?fake-page-joins=5`) and the pace at 2 s, wheeled down into
+the table and the pointer taken off it, so new rows join at once; then every frame across four reads, each row that
+stood fully in view. A row off its place by more than 1 px in two frames running was painted off in the frame between,
+and fails (`MOVED anchor`). A landing moves the rows in a frame's callbacks, before `Windowed`'s resize observer holds
+its anchor and the frame paints; that is counted (*held back before a paint*) and passes. Chrome's layout-shift entries
+are no witness: they count a row moved inside its scroller as shifted though the list scrolled it back in the same
+frame. With the anchor's scroll taken out of `Windowed`, every row in view is a mover. `just moves --only anchor` runs it
+alone.
+
 **The scroll case** (`columns.mjs`, the code-list-columns pass, 2026-11-20,
 `docs/decisions/2026-11-20-a-windowed-table-sets-its-columns.md`; Björn: "when i scroll the code repositories down the
 width of the columns keeps jumping"). After the places, at each size and throttle, every windowed list is wheeled to its

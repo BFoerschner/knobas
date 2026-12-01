@@ -113,6 +113,22 @@ export function holdYard(count: number): void {
   yardHeld = Math.max(HELD, Math.trunc(count));
 }
 
+/** How many new transfers join the top of the yard's table at each read (`?fake-page-joins=<n>`, #2773), and so far. */
+let joinsPerRead = 0;
+let joined = 0;
+onFakeReset(() => {
+  joinsPerRead = 0;
+  joined = 0;
+});
+
+/**
+ * Each read of the yard's first address brings `count` new transfers above the rest (`?fake-page-joins=<n>`, #2773):
+ * the yard moves between reads, so a probe can scroll down and watch rows join above what the reader looks at.
+ */
+export function joinYard(count: number): void {
+  joinsPerRead = Math.max(0, Math.trunc(count));
+}
+
 /**
  * The fate of the log's transfer `i`, newest first: the yard's first 39 give the head's counts, 3 running, 2 waiting,
  * 1 failed, 1 paused; one after them is done, or failed every twelfth.
@@ -562,7 +578,19 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
       yardTable([], 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.'),
     ]);
   }
-  return yard(state, sourceId);
+  const view = yard(state, sourceId);
+  if (joinsPerRead === 0 || Object.keys(state).length > 0) return view;
+  joined += joinsPerRead;
+  const table = view.sections[0]!.blocks.find((block) => block.type === "table");
+  const like = table?.type === "table" ? table.rows.at(-1) : undefined;
+  if (table?.type !== "table" || like === undefined) return view;
+  // Newest first: the last to join stands at the top.
+  const fresh = Array.from({ length: joined }, (_, n) => {
+    const key = `joined-${joined - n}`;
+    return { ...like, key, path: `transfer/${key}`, entity: `${sourceId}:${key}` };
+  });
+  table.rows = [...fresh, ...table.rows];
+  return view;
 }
 
 /** How many of the newest transfers the fake mirror keeps whatever their state, as the fixture's sync keeps 5 a lane. */

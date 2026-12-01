@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -874,6 +874,9 @@ export function seed(params: URLSearchParams): void {
   // holds n transfers in the yard, a table of thousands for the frame budget (#2755).
   const yardRows = Number(params.get("fake-page"));
   if (Number.isFinite(yardRows) && yardRows > 0) holdYard(yardRows);
+  // `?fake-page-joins=<n>` (#2773): each read of the yard brings n new transfers above the rest, for the anchor probe.
+  const joins = Number(params.get("fake-page-joins"));
+  if (Number.isFinite(joins) && joins > 0) joinYard(joins);
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });

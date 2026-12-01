@@ -1061,6 +1061,23 @@ test("?fake-page=<n> holds n transfers in the yard, every one in its default ran
   expect(instants(rowsOf()), "a read again starts no transfer anew").toEqual(instants(first));
 });
 
+test("?fake-page-joins=<n> brings n new transfers above the rest at each read of the yard, and none to a filtered one (#2773)", async () => {
+  const sources = await import("./fake/sources");
+  sources.seed(new URLSearchParams("fake-page=300&fake-page-joins=4"));
+  const h = demoHandlers(new URLSearchParams("fake-page=300&fake-page-joins=4")) as Calls;
+  const keysOf = (state: Record<string, string[]> = {}) => {
+    const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state } }) as SourceView;
+    const table = view.sections[0]!.blocks.find((block) => block.type === "table") as { rows: { key: string }[] };
+    return table.rows.map((row) => row.key);
+  };
+  const first = keysOf();
+  expect(first.slice(0, 5)).toEqual(["joined-4", "joined-3", "joined-2", "joined-1", first[4]]);
+  const second = keysOf();
+  expect(second.slice(0, 9), "four more above the four before").toEqual(["joined-8", "joined-7", "joined-6", "joined-5", "joined-4", "joined-3", "joined-2", "joined-1", first[4]]);
+  expect(second.slice(8), "the rest as they were").toEqual(first.slice(4));
+  expect(keysOf({ state: ["failed"] }).some((key) => key.startsWith("joined-")), "a filtered read brings none").toBe(false);
+});
+
 test("a row action landed on the fake yard is in its next read, the log built once notwithstanding (#2748, #2755)", async () => {
   const sources = await import("./fake/sources");
   const { fakeYardAction } = await import("./fake/views/adapter-page");
