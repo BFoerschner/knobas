@@ -15,6 +15,15 @@
    marked as a list's current row is, a rule inside its left edge. */
 .tf-vt-body > .tf-vt-row.tf-row:hover { background: var(--sheet-2); }
 .tf-vt-body > .tf-vt-row.tf-vt-picked { background: var(--sheet-2); box-shadow: inset 2px 0 0 var(--ink); }
+/* A read lands without moving a row (#2745). A row it changed or brought is tinted once, as a run a read brings to
+   Builds; two names, so a row changed again plays it again. A row the answer no longer holds stays where it was in
+   `--muted`, not by opacity, so no tone moves (as a held link's row). */
+.tf-vt-body > .tf-vt-row.tf-vt-lit-0 { animation: tf-vt-lit-0 2.4s ease-out 1; }
+.tf-vt-body > .tf-vt-row.tf-vt-lit-1 { animation: tf-vt-lit-1 2.4s ease-out 1; }
+@keyframes tf-vt-lit-0 { from { background-color: var(--info-bg); } to { background-color: transparent; } }
+@keyframes tf-vt-lit-1 { from { background-color: var(--info-bg); } to { background-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .tf-vt-body > .tf-vt-row:is(.tf-vt-lit-0, .tf-vt-lit-1) { animation: none; } }
+.tf-vt-body > .tf-vt-row.tf-vt-gone > .tf-vt-cell:not(.tf-vt-acts), .tf-vt-gone .tf-vt-second { color: var(--muted); }
 /* Figures read down a column by their last digit. */
 .tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
 /* A row's actions and the echo of a write pressed there (#2748): at the row's end, in the room of one row. */
