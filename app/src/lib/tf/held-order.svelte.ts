@@ -33,6 +33,9 @@ export interface Placed<T> {
   left?: number;
 }
 
+/** Held places in their order: by rank, and rows of one rank as they first came into the list (#2771). */
+const byPlace = ([, a]: [string, { rank: number; came: number }], [, b]: [string, { rank: number; came: number }]) => a.rank - b.rank || a.came - b.came;
+
 export class HeldOrder<T> {
   #key: (row: T) => string;
   #tag: (row: T) => string;
@@ -170,12 +173,13 @@ export class HeldOrder<T> {
     if (!this.#inOrder) {
       // Rows of one rank (a refused move put back where another was since dropped) stand as they first came in, as a
       // sort of the held map in the order it was filled put them.
-      const sorted = [...held].sort(([, a], [, b]) => a.rank - b.rank || a.came - b.came);
+      const sorted = [...held].sort(byPlace);
       held.clear();
       for (const [key, place] of sorted) held.set(key, place);
       this.#inOrder = true;
     }
     const rows: T[] = [];
+    /** Rows that left and stay drawn: none with `keepLeft` off. */
     let gone = 0;
     for (const [key, place] of held) {
       if (present.has(key)) rows.push(place.row);
@@ -184,8 +188,7 @@ export class HeldOrder<T> {
         gone += 1;
       }
     }
-    const left = this.#keepLeft ? gone : 0;
-    return { rows, waiting, stale: reordered || left > 0, left };
+    return { rows, waiting, stale: reordered || gone > 0, left: gone };
   }
 
   /** A row the person's press brings into the list (*Wake*): when a read holds it, it stands where it sorts. */
@@ -204,7 +207,7 @@ export class HeldOrder<T> {
     const place = held?.get(key);
     if (held == null || place === undefined) return null;
     const was = { tag: place.tag, rank: place.rank };
-    const group = [...held].filter(([other, row]) => other !== key && row.tag === tag).sort(([, a], [, b]) => a.rank - b.rank || a.came - b.came);
+    const group = [...held].filter(([other, row]) => other !== key && row.tag === tag).sort(byPlace);
     const at = before === null ? -1 : group.findIndex(([other]) => other === before);
     let rank: number;
     if (at < 0) rank = (group.at(-1)?.[1].rank ?? this.#next) + 1;
