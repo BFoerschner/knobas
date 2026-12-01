@@ -99,7 +99,30 @@ pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail
     let Some(now) = fixture.lanes else {
         return Ok(Some(PageRail::default()));
     };
-    let held = lanes::held(now);
+    Ok(Some(rail(&lanes::held(now))))
+}
+
+/// The rail of the fixture's page drawn from `records`, the mirror's
+/// transfers (#2739): the rows and counts [`page_rail`] answers, over the
+/// transfers the sync kept, each as it stood when the sync wrote it. `None`
+/// for a page that is not the fixture's. A pure draw: a faulted fixture
+/// draws what its mirror holds all the same.
+pub(crate) fn rail_draw(page: &str, records: &[PageRecord]) -> Option<PageRail> {
+    if page != ROLE {
+        return None;
+    }
+    let held = lanes::recorded(
+        records
+            .iter()
+            .filter(|record| record.kind == lanes::TRANSFER)
+            .map(|record| &record.payload),
+    );
+    Some(rail(&held))
+}
+
+/// The yard's rail over `held`: the group *Lanes*, and under it a row per
+/// lane, each with its mark and its counts.
+fn rail(held: &[lanes::Held]) -> PageRail {
     let mark = |of: &[&lanes::Held]| {
         ["failed", "waiting", "running"]
             .into_iter()
@@ -117,13 +140,13 @@ pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail
         })
         .collect();
     let all: Vec<&lanes::Held> = held.iter().collect();
-    Ok(Some(decoded(json!({
+    decoded(json!({
         "rows": [{
             "key": "lanes", "label": "Lanes", "tone": mark(&all), "path": "", "state": { "tab": ["lanes"] },
             "rows": rows, "folded": false, "counts": counts(&all, None),
         }],
         "counts": counts(&all, None),
-    }))))
+    }))
 }
 
 /// The rail's three counts of `of` (#2736), in fixed columns: running,

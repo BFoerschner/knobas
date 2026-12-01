@@ -40,12 +40,13 @@ interface page-views {
     page-rail: func(instance: instance, page: string) -> result<option<json>, source-error>;
 }
 
-/// The page drawn from the mirror before the source answers (#2738,
-/// ADR-0042): `knobas_source::Source::page_draw`. A pure drawing call, as
-/// `mirrors.mirror-view` is: the host grants it no HTTP (a request is
-/// refused before it leaves) and the docs projection's deadline, keeps no
-/// memory for it and drops the notes it leaves. A call that fails draws
-/// nothing, and the page waits for the source.
+/// The page and its rail drawn from the mirror before the source answers
+/// (#2738, #2739, ADR-0042): `knobas_source::Source::page_draw` and
+/// `rail_draw`. Each a pure drawing call, as `mirrors.mirror-view` is: the
+/// host grants it no HTTP (a request is refused before it leaves) and the
+/// docs projection's deadline, keeps no memory for it and drops the notes
+/// it leaves. A call that fails draws nothing, and the page waits for the
+/// source.
 interface page-draws {
     use types.{json, instance};
 
@@ -57,6 +58,13 @@ interface page-draws {
     /// source's read lands over it; knobas offers none of its actions until
     /// then. None draws nothing.
     page-draw: func(instance: instance, address: json, records: list<json>) -> option<json>;
+
+    /// The rail of the source's page `page` as far as `records` can draw
+    /// it (#2739): a `PageRail`'s JSON, with the rows and counts `page-rail`
+    /// answers. Drawn after a restart for every source before any answers,
+    /// and for a source the reader shut, which is read nothing of. None
+    /// draws nothing, and the source's row stands alone.
+    rail-draw: func(instance: instance, page: string, records: list<json>) -> option<json>;
 }
 
 /// What a component of this family implements, which `world adapter`

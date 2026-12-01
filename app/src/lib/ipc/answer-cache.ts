@@ -172,6 +172,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_held",
   // The rail of a source's page (#2735): the source's own read, never kept here.
   "page_rail",
+  // It drawn from the mirror (#2739): the backend draws it from the mirror on each ask, nothing kept here.
+  "page_rail_drawn",
   // The reader's pace for a source's page (#2743): a setting row no kept read answers from, read and written.
   "page_pace",
   "set_page_pace",

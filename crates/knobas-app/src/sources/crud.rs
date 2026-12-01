@@ -1728,6 +1728,31 @@ pub async fn page_rail(
     Ok(lent.source.page_rail(page).await?)
 }
 
+/// The rail of source `source_id`'s page `page` drawn from the mirror (spec
+/// #2719, #2739, [`knobas_source::Source::rail_draw`]): the rows and counts
+/// of its last sync, asking the source nothing. What the rail draws for
+/// every source before any answers, and for a source the reader shut.
+/// `None` where nothing is drawn: a source that never synced, or an adapter
+/// that draws nothing from the mirror. Its row then stands alone.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures.
+pub async fn page_rail_drawn(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    page: &str,
+) -> Result<Option<knobas_source::page::PageRail>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    Ok(super::page_draw::rail(pool, &lent.source, source_id, page).await)
+}
+
 /// What the page draws of `address` on source `source_id` before the
 /// source answers (#2730, #2738, ADR-0042), with the instant it stands at;
 /// `None` where there is nothing to draw, and the page waits for the

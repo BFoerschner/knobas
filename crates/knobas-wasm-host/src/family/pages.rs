@@ -39,6 +39,8 @@ pub(crate) struct Exports {
     page_rail: Option<ComponentExportIndex>,
     /// `page-draws.page-draw` (1.9.0, #2738).
     page_draw: Option<ComponentExportIndex>,
+    /// `page-draws.rail-draw` (1.9.0, #2739).
+    rail_draw: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -48,6 +50,7 @@ impl Exports {
             page_view: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-view")?,
             page_rail: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rail")?,
             page_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "page-draw")?,
+            rail_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "rail-draw")?,
         })
     }
 }
@@ -119,6 +122,31 @@ pub(crate) fn page_draw(
         params,
         &format!("drawing page address {:?} from the mirror", address.path),
         "the page waits for the source",
+    )
+}
+
+/// `page-draws.rail-draw` of page `page` from `records` (#2739), a pure
+/// drawing call as [`page_draw`] is: `None` where the component exports
+/// none, draws nothing, or the call fails, and the source's row stands
+/// alone until it answers.
+pub(crate) fn rail_draw(
+    source: &WasmSource,
+    page: &str,
+    records: &[PageRecord],
+) -> Option<PageRail> {
+    let index = source.adapter().inner.families.pages.rail_draw?;
+    let params = (
+        source.instance().clone(),
+        page.to_owned(),
+        records.iter().map(convert::to_json).collect::<Vec<_>>(),
+    );
+    super::code_reads::pure(
+        source,
+        Some(index),
+        "rail-draw",
+        params,
+        &format!("drawing the rail of page {page:?} from the mirror"),
+        "the source's row stands alone until it answers",
     )
 }
 

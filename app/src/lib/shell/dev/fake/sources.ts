@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakePageDraw, fakePageRail, fakePageView } from "./views/adapter-page";
+import { FIXTURE_PAGE_STATE_KEYS, fakePageDraw, fakePageRail, fakePageView, fakeRailDraw } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -921,6 +921,8 @@ export function handlers(): Handlers {
       const id = String(args["sourceId"] ?? "");
       return fakePageRail(answeredSources().find((source) => source.id === id), id, String(args["page"] ?? ""));
     },
+    // The rail drawn from the fake mirror (#2739), asking the source nothing.
+    page_rail_drawn: (args) => fakeRailDraw(answeredSources().find((source) => source.id === String(args["sourceId"] ?? "")), String(args["page"] ?? "")),
     // The last answer `page_view` read for the address (#2730); else the address drawn from the mirror, as of the last
     // sync (#2738); else `null`. Every answer held here was read after the fake's one sync, so a held one comes first.
     page_held: (args) => {

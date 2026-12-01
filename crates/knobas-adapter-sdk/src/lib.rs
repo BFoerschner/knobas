@@ -1315,6 +1315,34 @@ pub trait Adapter: Sized + 'static {
         let _ = (address, records);
         None
     }
+
+    /// The rail of this source's page `page` as far as the mirror's
+    /// `records` can draw it, reading nothing (1.9.0, #2739):
+    /// `knobas_source::Source::rail_draw`. `records` are those
+    /// [`page_draw`](Adapter::page_draw) is handed. Draw the rows and counts
+    /// your [`page_rail`](Adapter::page_rail) answers: knobas draws it after
+    /// a restart for every source before any answers, and for a source the
+    /// reader shut, whose counts are then its last sync's.
+    ///
+    /// A pure call, as [`page_draw`](Adapter::page_draw) is. The default
+    /// draws nothing, and the source's row stands alone until it answers;
+    /// so does a component built against 1.8.0 or earlier.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<knobas_source::page::PageRail> {
+        let _ = (page, records);
+        None
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

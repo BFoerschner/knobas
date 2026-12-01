@@ -267,6 +267,11 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
 /** How many of the newest transfers the fake mirror keeps whatever their state, as the fixture's sync keeps 5 a lane. */
 const MIRROR_NEWEST = 5;
 
+/** The transfers the fake mirror holds: every one not done, and the newest few. */
+function mirrored(): Transfer[] {
+  return transfers(Date.now()).filter((one, n) => n < MIRROR_NEWEST || one.state !== "done");
+}
+
 /**
  * The view of `address` on `source`'s page drawn from the fake mirror (#2738), as the fixture's `page_draw` draws it:
  * the yard from the transfers its sync keeps (every one not done, and the newest few), a transfer's address from its
@@ -277,7 +282,7 @@ export function fakePageDraw(source: SourceSummary | undefined, address: PageAdd
   if (source === undefined || source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
   const config = (source.config ?? {}) as Record<string, unknown>;
   if (config["lanes"] !== true) return null;
-  const mirror = transfers(Date.now()).filter((one, n) => n < MIRROR_NEWEST || one.state !== "done");
+  const mirror = mirrored();
   if (address.path.startsWith("transfer/")) {
     const key = address.path.slice("transfer/".length);
     return mirror.some((one) => one.row.key === key) ? transferPage(key, true, mirror) : null;
@@ -299,7 +304,22 @@ export function fakePageRail(source: SourceSummary | undefined, sourceId: string
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
   if (config["lanes"] !== true) return { rows: [], counts: [] };
-  const all = transfers(Date.now());
+  return yardRail(transfers(Date.now()));
+}
+
+/**
+ * The rail of `source`'s page drawn from the fake mirror (#2739), as the fixture's `rail_draw` draws it: the rows and
+ * counts of the transfers its sync keeps; `null` for another page or a source that never synced (no yard). Pure: a
+ * source that does not answer is drawn all the same.
+ */
+export function fakeRailDraw(source: SourceSummary | undefined, page: string): PageRail | null {
+  if (source === undefined || source.adapter_kind !== "wasm-fixture" || page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  return config["lanes"] === true ? yardRail(mirrored()) : null;
+}
+
+/** The yard's rail over `all`: the group *Lanes*, a row per lane, each marked and counted. */
+function yardRail(all: Transfer[]): PageRail {
   const mark = (of: Transfer[]): Tone | null => {
     const state = (["failed", "waiting", "running"] as const).find((one) => of.some((t) => t.state === one));
     return state === undefined ? null : TONE[state];

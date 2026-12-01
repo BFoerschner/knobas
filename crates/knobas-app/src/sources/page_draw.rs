@@ -83,6 +83,32 @@ pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) ->
         .collect()
 }
 
+/// The rail of page `role` of source `source_id` drawn from the mirror's
+/// records of the page's kinds (#2739): `None` where the page draws from no
+/// kind, the source never synced and the mirror holds none of its records,
+/// or the adapter draws nothing; the source's row then stands alone. Off
+/// the async workers, as [`draw`].
+pub(crate) async fn rail(
+    pool: &PgPool,
+    source: &Arc<dyn Source>,
+    source_id: &str,
+    role: &str,
+) -> Option<knobas_source::page::PageRail> {
+    let kinds = kinds(source.as_ref(), role);
+    if kinds.is_empty() {
+        return None;
+    }
+    let (records, synced) =
+        tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
+    if records.is_empty() && synced.is_none() {
+        return None;
+    }
+    let (source, role) = (Arc::clone(source), role.to_owned());
+    tokio::task::spawn_blocking(move || source.rail_draw(&role, &records))
+        .await
+        .ok()?
+}
+
 /// `address` drawn from the mirror's records of the page's kinds, and the
 /// instant it is as of: the source's last sync. `None` where the page
 /// draws from no kind, the source never synced and the mirror holds none

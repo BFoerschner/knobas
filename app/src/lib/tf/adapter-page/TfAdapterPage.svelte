@@ -20,18 +20,19 @@
   list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
 
   Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
-  rows its own adapter answered, the row whose address the page stands on picked. Builds' rail: it drags in width, and
-  under 900 px folds behind its bar.
+  rows its own adapter answered, the row whose address the page stands on picked. Each source's rail is drawn from the
+  mirror first (#2739), so after a restart the tree stands before any source answers; a shut source is read nothing of
+  and keeps the counts of its last sync. Builds' rail: it drags in width, and under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { pageHeld, pageRail, pageView } from "../../ipc/sources";
+  import { pageHeld, pageRail, pageRailDrawn, pageView } from "../../ipc/sources";
   import type { RailPorts } from "./rail.svelte";
   import type { PageReadPorts } from "./reads.svelte";
 
   /** The page's reads, injectable so a test needs no bridge. */
   export type AdapterPagePorts = PageReadPorts & RailPorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn };
 </script>
 
 <script lang="ts">
@@ -198,6 +199,15 @@
   const railSources = $derived((page?.sources ?? []).map((one) => ({ id: one.id, name: one.display_name })));
   /** The role and every source of the page, in one string: the page reads each open source's rail as it is shown. */
   const railAsking = $derived(page === undefined ? null : JSON.stringify([page.role, railSources.map((one) => one.id)]));
+  // Every source's rail is drawn from the mirror first, shown or not (#2739): after a restart the tree stands before any
+  // source answers, and a shut source keeps the counts of its last sync. It asks the sources nothing.
+  $effect(() => {
+    if (!ready || railAsking === null) return;
+    const [role, ids] = JSON.parse(railAsking) as [string, string[]];
+    untrack(() => {
+      for (const id of ids) rails.draw(id, role);
+    });
+  });
   $effect(() => {
     if (!ready || !visible || railAsking === null) return;
     const [role, ids] = JSON.parse(railAsking) as [string, string[]];
@@ -213,8 +223,12 @@
     const shut = memory.shut;
     untrack(() => {
       const opened = shutBefore.filter((id) => !shut.includes(id));
+      const closed = shut.filter((id) => !shutBefore.includes(id));
       shutBefore = shut;
-      if (!ready || !visible || page === undefined) return;
+      if (!ready || page === undefined) return;
+      // Shut, a source shows the counts of its last sync again, and is read nothing of (#2739).
+      for (const id of closed) rails.draw(id, page.role, true);
+      if (!visible) return;
       for (const id of opened) rails.read(id, page.role);
     });
   });

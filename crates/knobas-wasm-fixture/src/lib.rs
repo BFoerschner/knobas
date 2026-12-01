@@ -2377,6 +2377,23 @@ impl Adapter for Fixture {
         family::pages::page_draw(self, address, records)
     }
 
+    /// The yard's rail drawn from the mirror's transfers (#2739).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+    ) -> Option<knobas_adapter_sdk::spi::page::PageRail> {
+        family::pages::rail_draw(page, records)
+    }
+
     /// The notes a view left under `"behind"` (#2666).
     #[cfg(not(any(
         feature = "v1_0",

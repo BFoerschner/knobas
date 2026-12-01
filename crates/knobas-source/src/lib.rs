@@ -3145,6 +3145,22 @@ pub trait Source: Send + Sync {
         let _ = (address, records);
         None
     }
+
+    /// The rail of this source's page `page` as far as the mirror's records
+    /// can draw it, reading nothing (spec #2719, #2739): what the rail
+    /// draws before the source answers, after a restart for every source,
+    /// and for a source the reader shut, whose counts it keeps from the last
+    /// sync and which it reads nothing of. `records` are those
+    /// [`page_draw`](Source::page_draw) is handed. Drawn with the rows and
+    /// counts [`page_rail`](Source::page_rail) answers, so the source's
+    /// answer lands on the same rail where nothing moved.
+    ///
+    /// `None`, the default, is an adapter that draws nothing from the
+    /// mirror: the source's top row stands alone until it answers. Pure.
+    fn rail_draw(&self, page: &str, records: &[page::PageRecord]) -> Option<page::PageRail> {
+        let _ = (page, records);
+        None
+    }
 }
 
 /// Where a syncing adapter hands its items. Implemented by the sync engine;

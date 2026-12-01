@@ -185,6 +185,36 @@ async fn a_transfer_is_drawn_from_its_record_and_what_the_mirror_lacks_is_not() 
     assert_eq!(source.page_draw(&other, &records), None);
 }
 
+/// The rail drawn from the transfers a full sync kept is the rail the
+/// source answers (#2739): the sync keeps every transfer that runs, waits
+/// or failed, which is all the rail counts, so where nothing moved the
+/// read lands on the same rail. Another page draws none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rail_drawn_from_the_mirror_is_the_rail_the_source_answers() {
+    let source = yard(&knobas_wasm_host::load_fixture());
+    let records = records(source.as_ref(), "transfer").await;
+    let drawn = source
+        .rail_draw(PAGE, &records)
+        .expect("the fixture draws its rail");
+    let read = source
+        .page_rail(PAGE)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has a rail");
+    assert_eq!(drawn, read);
+    assert!(
+        drawn.counts.iter().any(|count| count.count > 0),
+        "{drawn:?}"
+    );
+    assert_eq!(source.rail_draw("wasm-fixture:another", &records), None);
+    // Drawn from nothing, the lanes stand with nothing counted.
+    let empty = source.rail_draw(PAGE, &[]).expect("drawn");
+    assert!(
+        empty.counts.iter().all(|count| count.count == 0),
+        "{empty:?}"
+    );
+}
+
 /// A component built against 1.8.0 answers the default: nothing drawn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_older_component_draws_nothing() {
@@ -193,6 +223,7 @@ async fn an_older_component_draws_nothing() {
     let records = records(source.as_ref(), "transfer").await;
     assert!(!records.is_empty());
     assert_eq!(source.page_draw(&at("", &[]), &records), None);
+    assert_eq!(source.rail_draw(PAGE, &records), None);
 }
 
 /// What a draw costs for a scope of a few hundred records (the spec's *Not

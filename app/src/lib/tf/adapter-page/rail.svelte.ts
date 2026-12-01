@@ -6,6 +6,10 @@
  *
  * A source opens and shuts, and a row with rows under it folds, as the reader leaves it: both are kept per page in the
  * webview's `localStorage` (`knobas.page-rail.<page>`), as a sidebar's width is. A shut source is not read.
+ *
+ * Every source's rail is first drawn from the mirror (`page_rail_drawn`, #2739), asking the source nothing: after a
+ * restart the whole tree stands before any source answers, and a shut source shows the counts of its last sync on its
+ * top row. A source that never synced, or whose adapter draws nothing, has its top row alone until it answers.
  */
 import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
@@ -29,6 +33,8 @@ export interface RailSource {
 export interface RailAnswer {
   rail: PageRail | null;
   failed: string | null;
+  /** Drawn from the mirror, as of the source's last sync, not read (#2739). */
+  drawn?: boolean;
 }
 
 /** One line of the drawn tree: a row, or a line under a source that says why it has none. */
@@ -247,6 +253,8 @@ function sameValues(one: readonly string[], other: readonly string[]): boolean {
 export interface RailPorts {
   /** `behind`: the watch's tick, in the background lane (#2744); a press and the rail's own reads are a person's. */
   pageRail: (sourceId: string, page: string, behind: boolean) => Promise<PageRail | null>;
+  /** The rail drawn from the mirror, asking the source nothing (#2739). */
+  pageRailDrawn: (sourceId: string, page: string) => Promise<PageRail | null>;
 }
 
 /** Each source's rail, read once per {@link PageRails.read}; an answer of an earlier read lands nowhere. */
@@ -277,6 +285,26 @@ export class PageRails {
     heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
       (rail) => land({ rail, failed: null }),
       (error: unknown) => land({ rail: null, failed: ipcErrorMessage(error) }),
+    );
+  }
+
+  /**
+   * Draw source `sourceId`'s rail of page `page` from the mirror (#2739): it lands where the source has not answered
+   * since, so a read's rows are never put back by an older sync's; `over` lands it over a read's answer too, for a source
+   * the reader shut, which keeps the counts of its last sync. Nothing drawn leaves what stands. Asks the source nothing,
+   * so it counts toward no cap.
+   */
+  draw(sourceId: string, page: string, over = false): void {
+    const turn = this.#turn.get(sourceId) ?? 0;
+    this.#ports.pageRailDrawn(sourceId, page).then(
+      (rail) => {
+        if (rail === null) return;
+        const now = this.answers.get(sourceId);
+        const read = now !== undefined && now.drawn !== true;
+        if (read && !(over && this.#turn.get(sourceId) === turn)) return;
+        this.answers = new Map(this.answers).set(sourceId, { rail, failed: null, drawn: true });
+      },
+      () => {},
     );
   }
 

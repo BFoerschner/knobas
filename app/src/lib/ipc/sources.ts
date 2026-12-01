@@ -231,6 +231,15 @@ export function pageRail(sourceId: string, page: string, behind = false): Promis
 }
 
 /**
+ * The rail of source `sourceId`'s adapter page `page` drawn from the mirror (spec #2719, #2739): its rows and the
+ * counts of its last sync, asking the source nothing; `null` where nothing is drawn (a source that never synced, an
+ * adapter that draws nothing from the mirror), and the source's row stands alone.
+ */
+export function pageRailDrawn(sourceId: string, page: string): Promise<PageRail | null> {
+  return invoke<PageRail | null>("page_rail_drawn", { sourceId, page });
+}
+
+/**
  * The last answer read for `address` on source `sourceId`'s adapter page (#2730, ADR-0042), with when it was read
  * (`held_at`): held between sessions by the address and its view state. `null` where none is held. Asks the source
  * nothing: the page draws it at once and reads {@link pageView} behind it.

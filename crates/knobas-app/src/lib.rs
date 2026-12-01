@@ -1206,6 +1206,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // appended at the foot (§10.8).
         commands::sources::page_pace,
         commands::sources::set_page_pace,
+        // The rail of a source's page drawn from the mirror (spec #2719,
+        // #2739), appended at the foot (§10.8).
+        commands::sources::page_rail_drawn,
     ]
 }
 

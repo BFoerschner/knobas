@@ -322,6 +322,35 @@ pub async fn page_rail<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The rail of source `source_id`'s adapter page `page` drawn from the
+/// mirror (spec #2719, #2739, [`crud::page_rail_drawn`]): its rows and the
+/// counts of its last sync, asking the source nothing. `None` where nothing
+/// is drawn, and the source's row stands alone.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under; the build's
+/// failures; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady)
+/// before bring-up.
+#[tauri::command]
+pub async fn page_rail_drawn<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    page: String,
+) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_rail_drawn(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &page,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 /// The last answer read for `address` on source `source_id`'s adapter page
 /// (#2730, [`crud::page_held`]): held between sessions, with when it was
 /// read; `None` where none is held. Asks the source nothing: the page draws

@@ -51,4 +51,18 @@ impl<A: Adapter> DrawsGuest for A {
             .as_ref()
             .map(to_json)
     }
+
+    /// `page-draws.rail-draw` (#2739): the records decoded, the adapter's
+    /// rail encoded as `PageRail`'s JSON. A record that does not decode
+    /// draws nothing.
+    fn rail_draw(instance: wit::Instance, page: String, records: Vec<String>) -> Option<String> {
+        let records: Vec<knobas_source::page::PageRecord> = records
+            .iter()
+            .map(|record| serde_json::from_str(record))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        Adapter::rail_draw(&A::new(convert::instance(instance)), &page, &records)
+            .as_ref()
+            .map(to_json)
+    }
 }

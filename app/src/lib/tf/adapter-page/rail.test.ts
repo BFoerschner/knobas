@@ -129,6 +129,7 @@ test("a rail's reads count toward the page's four in flight per source, say whet
       asked.push([sourceId, behind]);
       return new Promise<PageRail | null>((resolve) => out.push(() => resolve({ rows: [], counts: [] })));
     },
+    pageRailDrawn: () => Promise.resolve(null),
   });
   for (let n = 0; n < 3; n++) void heldToFour("a", () => new Promise<void>(() => {}));
   rails.read("a", "x:desk", true);
@@ -144,4 +145,31 @@ test("a rail's reads count toward the page's four in flight per source, say whet
   await vi.waitFor(() => expect(rails.reading("b")).toBe(false));
   expect(rails.reading("a"), "the second read of a is still out").toBe(true);
   forgetWatch();
+});
+
+test("a rail drawn from the mirror stands until the source answers, never over a read, and over it for a source shut (#2739)", async () => {
+  const drawnRail = (n: number): PageRail => ({ rows: [], counts: [{ tone: "err", count: n, title: `${n} failed`, path: "", state: {} }] });
+  let drawn = drawnRail(1);
+  const answers: ((rail: PageRail | null) => void)[] = [];
+  const rails = new PageRails({
+    pageRail: () => new Promise<PageRail | null>((resolve) => answers.push(resolve)),
+    pageRailDrawn: () => Promise.resolve(drawn),
+  });
+  const count = () => rails.answers.get("a")?.rail?.counts[0]?.count;
+  rails.draw("a", "x:desk");
+  await vi.waitFor(() => expect(count()).toBe(1));
+  expect(rails.answers.get("a")?.drawn).toBe(true);
+
+  rails.read("a", "x:desk");
+  answers.shift()!(drawnRail(5));
+  await vi.waitFor(() => expect(count()).toBe(5));
+  drawn = drawnRail(2);
+  rails.draw("a", "x:desk");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(count(), "a draw never puts back an older sync's rail over a read").toBe(5);
+
+  rails.draw("a", "x:desk", true);
+  await vi.waitFor(() => expect(count(), "shut, the source shows its last sync's counts").toBe(2));
+  expect(rails.answers.get("a")?.drawn).toBe(true);
 });

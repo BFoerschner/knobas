@@ -10,7 +10,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import App from "../../../App.svelte";
-import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
+import type { PageAddress, PageRail, ShownView, SourceView } from "../../ipc/entity";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { holdAhead } from "../../tf/kept-pages.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
@@ -846,6 +846,55 @@ test("a source shuts and opens, folds are kept, and both come back after a reloa
   flushSync();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(railed, "a source shut reads nothing, and neither do the others").toEqual([]);
+});
+
+// -- The rail drawn from the mirror (#2739).
+
+/** The fixture's handlers with no source's rail ever answering, and `drawn` answering `page_rail_drawn` where it says. */
+function railsHeldBack(drawn: (sourceId: string) => PageRail | null | undefined = () => undefined) {
+  const drawRail = installed["page_rail_drawn"]!;
+  installFakeTauri({
+    ...installed,
+    page_rail: (args) => {
+      railed.push(String(args["sourceId"]));
+      return new Promise(() => {});
+    },
+    page_rail_drawn: (args) => drawn(String(args["sourceId"])) ?? drawRail(args),
+  });
+}
+
+test("after a restart the rail is drawn for every source before any of them has answered, and one never synced is its top row alone (#2739)", async () => {
+  railsHeldBack();
+  await start(YARD);
+  await until(() => railText().includes("    Rail lane"), "the rail was never drawn from the mirror");
+  expect(railText()).toEqual(["Harbour yard*", "  Lanes", "    Reefer lane", "    Feeder lane", "    Rail lane", "Quay", "Harbour down"]);
+  expect(railed.sort(), "every open source is read behind the draw").toEqual(["a-yard", "b-quay", "c-down"]);
+  expect(countsOf("Harbour yard"), "the counts of the last sync").toEqual(["3", "2", "1"]);
+});
+
+test("a shut source sends no request and shows the counts of its last sync on its top row; opened, it is read (#2739)", async () => {
+  const held = new Map<string, string>([["knobas.page-rail.wasm-fixture.survey-desk", JSON.stringify({ shut: ["a-yard"], folds: {} })]]);
+  const storage = { getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
+  Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+  const synced: PageRail = {
+    rows: [],
+    counts: [
+      { tone: "info", count: 4, title: "4 running", path: "", state: { state: ["running"] } },
+      { tone: "warn", count: 0, title: "0 waiting", path: "", state: { state: ["waiting"] } },
+      { tone: "err", count: 9, title: "9 failed", path: "", state: { state: ["failed"] } },
+    ],
+  };
+  railsHeldBack((id) => (id === "a-yard" ? synced : undefined));
+  await start(`${PAGE}/b-quay`);
+  await until(() => countsOf("Harbour yard").join() === "4,,9", "the shut source's last sync was never drawn");
+  expect(railText().slice(0, 2), "shut, its rows are not drawn").toEqual(["Harbour yard", "Quay*"]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(railed.sort(), "the shut source is read nothing of").toEqual(["b-quay", "c-down"]);
+
+  railed = [];
+  railRow("Harbour yard").querySelector<HTMLButtonElement>("button")!.click();
+  await until(() => railed.length > 0, "the source opened was never read");
+  expect(railed, "opened, it is read once").toEqual(["a-yard"]);
 });
 
 // -- The rail's counts (#2736).

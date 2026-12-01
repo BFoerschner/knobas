@@ -317,6 +317,7 @@ vi.mock("../ipc/sources", () => ({
   pageView: () => deferred(null),
   pageHeld: () => deferred(null),
   pageRail: () => deferred(null),
+  pageRailDrawn: () => deferred(null),
   pagePace: () => deferred(null),
   setPagePace: (_id: string, pace: unknown) => deferred(pace),
 }));
@@ -3048,6 +3049,7 @@ const CASES: Case[] = [
               pageHeld: () => deferred(null as never),
               // Its source's rail (#2735), answering late too.
               pageRail: () => deferred(null as never),
+              pageRailDrawn: () => deferred(null as never),
             },
           },
         }),

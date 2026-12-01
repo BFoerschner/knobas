@@ -243,3 +243,49 @@ async fn a_transfer_the_mirror_lacks_waits_for_the_source() {
     assert!(drawn.drawn);
     assert_eq!(yard.first(&at("transfer/reefer-1", &[])).await, None);
 }
+
+/// The rail is drawn from the mirror too (#2739), asking the source
+/// nothing: a source that never synced draws none, and its row stands
+/// alone; synced, its rail is the rows and counts of its last sync, which
+/// at the same instant are the source's own.
+#[tokio::test]
+async fn the_rail_is_drawn_from_the_last_sync_and_a_source_never_synced_draws_none() {
+    let yard = Yard::new("page-draw-rail").await;
+    let drawn = || async {
+        knobas_app::sources::crud::page_rail_drawn(
+            &yard.pool,
+            &Yard::secrets(),
+            &yard.registry,
+            &yard.live,
+            "yard",
+            PAGE,
+        )
+        .await
+        .expect("the draw runs")
+    };
+    assert_eq!(drawn().await, None, "never synced");
+
+    yard.sync().await;
+    let rail = drawn().await.expect("drawn from the mirror");
+    let read = knobas_app::sources::crud::page_rail(
+        &yard.pool,
+        &Yard::secrets(),
+        &yard.registry,
+        &yard.live,
+        "yard",
+        PAGE,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(rail, read);
+    let failed = yard.mirrored(&["failed"]).await.len();
+    assert!(failed > 0);
+    assert_eq!(
+        rail.counts
+            .iter()
+            .find(|count| count.title.contains("failed"))
+            .map(|count| count.count),
+        Some(u64::try_from(failed).unwrap()),
+    );
+}

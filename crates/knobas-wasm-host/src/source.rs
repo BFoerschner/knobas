@@ -1751,6 +1751,15 @@ impl Source for WasmSource {
     ) -> Option<view::SourceView> {
         crate::family::pages::page_draw(self, address, records)
     }
+
+    /// `page-draws.rail-draw` (1.9.0, #2739): `family::pages`.
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<knobas_source::page::PageRail> {
+        crate::family::pages::rail_draw(self, page, records)
+    }
 }
 
 impl WasmSource {
