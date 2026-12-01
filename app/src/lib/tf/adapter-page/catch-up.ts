@@ -20,8 +20,9 @@ export interface CatchUpPorts {
 }
 
 /**
- * The rows of `view`'s tables, wherever an arrangement holds one, whose key is in `onScreen` and that name an item, top first, each item once: its id and
- * the word of the row's state cell (the first column of kind `state`), `null` where it has none.
+ * The rows of `view`'s tables, those an arrangement holds too, whose key is in `onScreen` and that name an item, top
+ * first, each item once: its id and the word of the row's state cell (the first column of kind `state`), `null` where it
+ * has none.
  */
 export function seenRows(view: SourceView, onScreen: ReadonlySet<string>): SeenRow[] {
   const seen: SeenRow[] = [];
