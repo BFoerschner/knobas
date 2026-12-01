@@ -138,6 +138,19 @@ test("inside an arrangement, the block that holds unsaved input stays as drawn w
   expect(shown.panel, "an unchanged block keeps its object").toBe(was.panel);
 });
 
+test("an arrangement that holds unsaved input stays whole when the answer gives it another shape (#2731)", () => {
+  const stack: ViewBlock = { type: "stack", blocks: [text("search: typed"), text("rows 1")] };
+  const columns: ViewBlock = { type: "columns", columns: [{ width: null, block: text("search: asked") }, { width: null, block: text("rows 2") }] };
+  const drawn = view(["page", [{ type: "side_panel", width: null, panel: text("lanes"), main: stack }, text("tail 1")]]);
+  const next = view(["page", [{ type: "side_panel", width: null, panel: text("lanes"), main: columns }, text("tail 2")]]);
+  const landed = landOver(drawn, next, new Set([heldBlock("page", 0, 1, 0)]));
+  const shown = landed.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "side_panel" }>;
+  expect(shown.main, "the stack that holds the field the reader types in is not replaced").toBe(stack);
+  expect(landed.sections[0]!.blocks[1], "a block beside it lands").toEqual(text("tail 2"));
+  const elsewhere = landOver(drawn, next, new Set([heldBlock("page", 1)]));
+  expect((elsewhere.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "side_panel" }>).main, "held nowhere inside, it lands").toEqual(columns);
+});
+
 test("a read says how it ended: answered, failed, or gone when another read came after it (#2742)", async () => {
   const address: PageAddress = { page: "x:desk", path: "", state: {} };
   const answers: ((view: SourceView | null) => void)[] = [];

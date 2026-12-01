@@ -190,11 +190,15 @@ export function landOver(drawn: SourceView | null, next: SourceView, kept: Reado
     // An arrangement of the same kind lands block by block inside it, so only the block that holds the field stays.
     const keep = (old: ViewBlock | undefined, block: ViewBlock, at: number[]): ViewBlock => {
       if (old === undefined) return block;
-      if (same(old, block) || kept.has(heldBlock(section.id, at[0]!, ...at.slice(1)))) return old;
+      const name = heldBlock(section.id, at[0]!, ...at.slice(1));
+      if (same(old, block) || kept.has(name)) return old;
       const inner = arrangedIn(block);
-      if (old.type !== block.type || inner.length === 0) return block;
-      const before = arrangedIn(old);
-      return rearranged(block, inner.map((one, n) => keep(before[n], one, [...at, n])));
+      if (old.type === block.type && inner.length > 0) {
+        const before = arrangedIn(old);
+        return rearranged(block, inner.map((one, n) => keep(before[n], one, [...at, n])));
+      }
+      // Another shape, or no arrangement: one that held the field at any depth stays whole, so the field is not replaced.
+      return [...kept].some((one) => one.startsWith(`${name}.`)) ? old : block;
     };
     return { ...section, blocks: section.blocks.map((block, n) => keep(was.blocks[n], block, [n])) };
   });
