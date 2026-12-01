@@ -1704,6 +1704,29 @@ pub async fn page_view(
         .map(|(view, _)| Some(view))
 }
 
+/// The rail of source `source_id`'s page `page` (spec #2719, #2735,
+/// [`knobas_source::Source::page_rail`]): one source's rows, read live and
+/// kept nowhere. The shell stacks every source's answer into one tree; the
+/// adapter is asked for its own source alone. `None` is no rail.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure.
+pub async fn page_rail(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    page: &str,
+) -> Result<Option<knobas_source::page::PageRail>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    Ok(lent.source.page_rail(page).await?)
+}
+
 /// The last answer [`page_view`] read for `address` on source `source_id`,
 /// held between sessions (#2730, ADR-0042), with when it was read; `None`
 /// where none is held. It is a read of its own beside [`page_view`], as

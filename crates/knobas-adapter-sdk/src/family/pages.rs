@@ -22,4 +22,15 @@ impl<A: Adapter> Guest for A {
             .map(|view| view.map(|view| to_json(&view)))
             .map_err(error_to_wit)
     }
+
+    /// `page-views.page-rail` (#2735): the adapter's rail encoded as
+    /// `PageRail`'s JSON, none for no rail.
+    fn page_rail(
+        instance: wit::Instance,
+        page: String,
+    ) -> Result<Option<String>, wit::SourceError> {
+        Adapter::page_rail(&A::new(convert::instance(instance)), &page)
+            .map(|rail| rail.map(|rail| to_json(&rail)))
+            .map_err(error_to_wit)
+    }
 }

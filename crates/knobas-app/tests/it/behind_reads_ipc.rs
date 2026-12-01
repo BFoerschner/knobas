@@ -103,6 +103,16 @@ impl Source for Fake {
             },
         ])))
     }
+    async fn page_rail(
+        &self,
+        _page: &str,
+    ) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("rail", knobas_http::current_lane()));
+        Ok(Some(knobas_source::page::PageRail::default()))
+    }
     async fn reachable_transitions(&self, _entity: &str) -> Result<Vec<String>, SourceError> {
         self.lanes
             .lock()
@@ -217,7 +227,8 @@ fn invoke(
             knobas_app::commands::entity::reachable_transitions,
             knobas_app::commands::entity::ticket_fields,
             knobas_app::commands::entity::field_options,
-            knobas_app::commands::sources::page_view
+            knobas_app::commands::sources::page_view,
+            knobas_app::commands::sources::page_rail
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("mock app");
@@ -343,5 +354,34 @@ async fn a_watch_s_tick_of_a_page_goes_behind_and_a_persons_read_goes_first() {
             ("page", Background),
             ("page", Interactive)
         ]
+    );
+}
+
+/// The rail's open sources join the watch's tick (#2742, #2744): `page_rail`
+/// with `behind: true` goes in the background lane, as the page's tick does;
+/// without it, the rail's own read and a press, it is a person's. Red before:
+/// the command took no `behind` and every rail read was a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_s_tick_of_a_rail_goes_behind_and_a_persons_read_goes_first() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![
+                ("page_rail", json!({ "sourceId": SRC, "page": "mock:desk" })),
+                (
+                    "page_rail",
+                    json!({ "sourceId": SRC, "page": "mock:desk", "behind": true }),
+                ),
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    use knobas_http::Lane::{Background, Interactive};
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [("rail", Interactive), ("rail", Background)]
     );
 }

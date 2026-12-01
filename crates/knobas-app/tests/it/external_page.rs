@@ -429,6 +429,69 @@ async fn a_page_s_held_answers_are_bounded_by_count_oldest_first() {
     }
 }
 
+/// The rail of each source's page (#2735), read through the command's
+/// path one source at a time: the source with its yard on answers its
+/// lanes, the one without answers no rows, and neither answer names the
+/// other source, which the adapter is never told of. A page the fixture
+/// does not bring has no rail; a source nobody configured is not found.
+#[tokio::test]
+async fn each_source_answers_its_own_rail() {
+    let (pool, registry, _store) = page_source(
+        "page-rail",
+        &[
+            (
+                "yard",
+                serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+            ),
+            ("quay", serde_json::json!({ "fault": "none" })),
+        ],
+    )
+    .await;
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    let live = knobas_app::sources::live::LiveSources::default();
+    let rail = |source: &'static str, page: &'static str| {
+        let (pool, registry, secrets, live) = (&pool, &registry, &secrets, &live);
+        async move {
+            knobas_app::sources::crud::page_rail(pool, secrets, registry, live, source, page).await
+        }
+    };
+
+    let yard = rail("yard", PAGE)
+        .await
+        .expect("the read runs")
+        .expect("the fixture brings a rail");
+    assert_eq!(yard.rows[0].label, "Lanes");
+    assert_eq!(
+        yard.rows[0]
+            .rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Reefer lane", "Feeder lane", "Rail lane"]
+    );
+    let quay = rail("quay", PAGE)
+        .await
+        .expect("the read runs")
+        .expect("the fixture brings a rail");
+    assert!(quay.rows.is_empty(), "no yard, no rows: {quay:?}");
+    let spelled = serde_json::to_string(&yard).unwrap();
+    assert!(
+        !spelled.contains("quay"),
+        "the yard's rail names no sibling: {spelled}"
+    );
+
+    assert_eq!(
+        rail("yard", "wasm-fixture:other")
+            .await
+            .expect("the read runs"),
+        None
+    );
+    assert!(matches!(
+        rail("nobody", PAGE).await,
+        Err(SourcesError::NotFound(_))
+    ));
+}
+
 /// The reader's pace for a source's page (#2743, ADR-0067): unset until
 /// chosen, then kept as a setting row keyed by the source, which a backup
 /// carries; a row that names no pace reads as unset; choosing none deletes

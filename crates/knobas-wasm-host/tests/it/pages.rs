@@ -32,7 +32,13 @@ fn a_1_9_component_declares_its_custom_role_s_page() {
             "wasm-fixture:survey-desk".to_owned(),
             RolePage {
                 name: "Survey desk".into(),
-                state_keys: vec!["tab".into()],
+                state_keys: vec![
+                    "tab".into(),
+                    "state".into(),
+                    "q".into(),
+                    "range".into(),
+                    "scope".into()
+                ],
                 // Its default pace crosses with it (#2742).
                 pace: Some(knobas_source::page::Pace::FiveSeconds),
             }
@@ -362,6 +368,251 @@ async fn the_view_state_crosses_with_the_address() {
         .expect("the read crosses");
     assert!(with.is_some(), "the read with a state answers the page");
     assert_ne!(with, without);
+}
+
+/// The yard's table and its filters at `state` on the page's first address.
+async fn narrowed(
+    source: &dyn Source,
+    state: &[(&str, &[&str])],
+) -> (Vec<knobas_source::view::TableRow>, Option<String>, Block) {
+    let mut address = PageAddress::new(PAGE, "");
+    for (key, values) in state {
+        address.state.insert(
+            (*key).to_owned(),
+            values.iter().map(|v| (*v).to_owned()).collect(),
+        );
+    }
+    let view = source
+        .page_view(&address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let blocks = &view.sections[0].blocks;
+    let filters = blocks
+        .iter()
+        .find(|b| matches!(b, Block::Filters { .. }))
+        .cloned()
+        .unwrap_or_else(|| panic!("a filters block: {view:?}"));
+    let Some(Block::Table { rows, no_match, .. }) = blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    (rows.clone(), no_match.clone(), filters)
+}
+
+/// The yard's filters (#2734) cross bound to the keys the page names: a
+/// pill per state with its count, a search and a range. Each narrows the
+/// table the fixture answers, several pills at once; with nothing left the
+/// table says, in the fixture's words, that the whole range was searched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_filters_narrow_the_yard_s_table() {
+    use knobas_source::view::ViewValue;
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let state_of = |row: &knobas_source::view::TableRow| match &row.cells[0] {
+        Some(ViewValue::State { word, .. }) => word.clone(),
+        other => panic!("a state cell: {other:?}"),
+    };
+    let (all, no_match, filters) = narrowed(source.as_ref(), &[]).await;
+    assert_eq!(no_match, None, "nothing is set");
+    let Block::Filters {
+        pills,
+        search,
+        range,
+        note,
+    } = filters
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        pills
+            .iter()
+            .map(|p| (p.key.as_str(), p.value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("state", "running"),
+            ("state", "waiting"),
+            ("state", "failed"),
+            ("state", "paused"),
+            ("state", "done")
+        ]
+    );
+    let failed = all.iter().filter(|r| state_of(r) == "failed").count();
+    assert!(failed > 0, "the yard holds a failed transfer at noon");
+    assert_eq!(pills[2].count, Some(failed as u64));
+    assert_eq!(pills[2].tone, Some(Tone::Err));
+    assert_eq!(search.expect("a search").key, "q");
+    let range = range.expect("a range");
+    assert_eq!(range.key, "range");
+    assert_eq!(range.options[0].value, None, "the default is the key unset");
+    assert!(note.is_some());
+
+    let (rows, no_match, _) = narrowed(source.as_ref(), &[("state", &["failed", "waiting"])]).await;
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| ["failed", "waiting"].contains(&state_of(r).as_str())),
+        "{rows:?}"
+    );
+    assert!(rows.len() > failed, "two pills on show both states");
+    assert!(no_match.is_some(), "a filter is set");
+
+    let key = &all[5].key;
+    let (rows, _, _) = narrowed(source.as_ref(), &[("q", &[key.as_str()])]).await;
+    assert_eq!(rows.iter().map(|r| &r.key).collect::<Vec<_>>(), [key]);
+
+    let (rows, _, _) = narrowed(source.as_ref(), &[("range", &["5m"])]).await;
+    assert!(
+        !rows.is_empty() && rows.len() < all.len(),
+        "{} of {}",
+        rows.len(),
+        all.len()
+    );
+
+    let (rows, no_match, _) = narrowed(source.as_ref(), &[("q", &["no-such-transfer"])]).await;
+    assert!(rows.is_empty());
+    assert_eq!(
+        no_match.as_deref(),
+        Some("Searched every transfer of the last 30 minutes: none matches.")
+    );
+}
+
+/// The rail of a source's page crosses (#2735): a group *Lanes* that
+/// opens the *Lanes* tab, a row per lane under it that opens the table
+/// scoped to that lane, each marked by the tone of what most asks for a
+/// person in it. A lane's address narrows the table to that lane. A source
+/// with no yard has no rows; another page has no rail; a faulted source
+/// fails the read; a component built before 1.9.0 has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rail_of_a_source_s_page_crosses_and_a_lane_scopes_the_table() {
+    let adapter = knobas_wasm_host::load_fixture();
+    let source = yard(&adapter, at_noon());
+    let rail = source
+        .page_rail(PAGE)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has a rail");
+    let [group] = rail.rows.as_slice() else {
+        panic!("one group: {rail:?}");
+    };
+    assert_eq!(
+        (group.label.as_str(), group.folded, &group.state["tab"]),
+        ("Lanes", false, &vec!["lanes".to_owned()])
+    );
+    assert_eq!(
+        group.tone,
+        Some(Tone::Err),
+        "the yard holds a failed transfer at noon"
+    );
+    assert_eq!(
+        group
+            .rows
+            .iter()
+            .map(|r| (
+                r.key.as_str(),
+                r.label.as_str(),
+                r.path.as_str(),
+                r.state["scope"][0].as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("reefer", "Reefer lane", "", "reefer"),
+            ("feeder", "Feeder lane", "", "feeder"),
+            ("rail", "Rail lane", "", "rail")
+        ]
+    );
+    // Its counts (#2736): three columns, running, waiting, failed, each the
+    // scope's own count and the address of that scope with that state on.
+    let rail_lane = &group.rows[2];
+    let (all, _, _) = narrowed(source.as_ref(), &[]).await;
+    let in_rail = |state: &str| {
+        all.iter()
+            .filter(|r| {
+                r.key.starts_with("rail-")
+                    && matches!(&r.cells[0], Some(knobas_source::view::ViewValue::State { word, .. }) if word == state)
+            })
+            .count() as u64
+    };
+    assert_eq!(
+        rail_lane
+            .counts
+            .iter()
+            .map(|c| (c.tone, c.count))
+            .collect::<Vec<_>>(),
+        [
+            (Tone::Info, in_rail("running")),
+            (Tone::Warn, in_rail("waiting")),
+            (Tone::Err, in_rail("failed"))
+        ]
+    );
+    let failed = &rail_lane.counts[2];
+    assert_eq!(
+        (
+            failed.path.as_str(),
+            &failed.state["scope"],
+            &failed.state["state"]
+        ),
+        ("", &vec!["rail".to_owned()], &vec!["failed".to_owned()])
+    );
+    assert!(
+        failed.title.ends_with("failed transfer in Rail lane")
+            || failed.title.ends_with("failed transfers in Rail lane"),
+        "{}",
+        failed.title
+    );
+    let (narrowed_rows, _, _) = narrowed(
+        source.as_ref(),
+        &[("scope", &["rail"]), ("state", &["failed"])],
+    )
+    .await;
+    assert_eq!(
+        narrowed_rows.len() as u64,
+        failed.count,
+        "the count's address lists what it counts"
+    );
+    assert_eq!(rail.counts.len(), 3, "the source's own row has counts");
+    assert_eq!(group.counts, rail.counts);
+
+    let json = serde_json::to_string(&rail).unwrap();
+    assert!(
+        !json.contains("Harbour yard") && !json.contains("\"yard\""),
+        "it names no source: {json}"
+    );
+
+    let (reefer, no_match, _) = narrowed(source.as_ref(), &[("scope", &["reefer"])]).await;
+    assert!(!reefer.is_empty() && reefer.len() < all.len());
+    assert!(
+        reefer.iter().all(|r| r.key.starts_with("reefer-")),
+        "{reefer:?}"
+    );
+    assert_eq!(no_match, None, "a scope is not a filter the reader set");
+
+    let quay = yard(&adapter, json!({}));
+    assert_eq!(
+        quay.page_rail(PAGE)
+            .await
+            .expect("the read crosses")
+            .map(|r| r.rows.len()),
+        Some(0)
+    );
+    assert_eq!(
+        source
+            .page_rail("wasm-fixture:other")
+            .await
+            .expect("the read crosses"),
+        None
+    );
+    let down = yard(&adapter, json!({ "fault": "unreachable" }));
+    assert!(matches!(
+        down.page_rail(PAGE).await,
+        Err(SourceError::Unreachable(_))
+    ));
+    let older = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_8()).unwrap();
+    assert_eq!(
+        yard(&older, at_noon())
+            .page_rail(PAGE)
+            .await
+            .expect("the default"),
+        None
+    );
 }
 
 /// A component built against 1.8.0 or earlier has no `page-views` export,

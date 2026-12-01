@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakePageView } from "./views/adapter-page";
+import { FIXTURE_PAGE_STATE_KEYS, fakePageRail, fakePageView } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -913,6 +913,11 @@ export function handlers(): Handlers {
       const view = fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
       if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
       return view;
+    },
+    // The rail of a source's page (#2735), as the fixture answers it.
+    page_rail: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      return fakePageRail(answeredSources().find((source) => source.id === id), id, String(args["page"] ?? ""));
     },
     // The last answer `page_view` read for the address (#2730), or `null`.
     page_held: (args) => heldPages.get(heldPageKey(String(args["sourceId"] ?? ""), args["address"] as PageAddress)) ?? null,

@@ -1,0 +1,292 @@
+/**
+ * **An adapter page's rail** (spec #2719, #2735, ADR-0066): one tree of the page's scopes, every source that fills the
+ * role a top row named as the reader named it in Settings, in the sources' order, and under each the rows its adapter
+ * answered for it (`page_rail`, one source at a time: the adapter is never told of its siblings). There is no switch
+ * between sources. The row picked is the scope whose items the table lists: the row whose address the page stands on.
+ *
+ * A source opens and shuts, and a row with rows under it folds, as the reader leaves it: both are kept per page in the
+ * webview's `localStorage` (`knobas.page-rail.<page>`), as a sidebar's width is. A shut source is not read.
+ */
+import { ipcErrorMessage } from "../../ipc";
+import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
+import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
+import { canonicalState, pageHash, type ViewState } from "./address";
+import { heldToFour } from "./watch.svelte";
+
+/** The deepest a row of an adapter's rail is drawn, below its source's row: the rail's indents run out past it. */
+export const RAIL_DEPTH = 7;
+
+/** The most rows of one source's rail the tree holds; an adapter's scopes are a few dozen, and past it rows are left out. */
+export const RAIL_ROWS = 500;
+
+/** A source of the page: its id and the name the reader gave it. */
+export interface RailSource {
+  id: string;
+  name: string;
+}
+
+/** What one source's rail read came to: its rows (`null`: it brings no rail), or why it failed. */
+export interface RailAnswer {
+  rail: PageRail | null;
+  failed: string | null;
+}
+
+/** One line of the drawn tree: a row, or a line under a source that says why it has none. */
+export type RailLine =
+  | {
+      kind: "row";
+      /** The row's place in the tree: its source, then each key down to it. */
+      key: string;
+      /** The line it folds under; `null` for a source's own row. */
+      parent: string | null;
+      depth: number;
+      label: string;
+      tone: Tone | null;
+      source: string;
+      /** The source's own row, which knobas draws and names. */
+      top: boolean;
+      path: string;
+      state: ViewState;
+      href: string;
+      /** Whether its fold is open; `null` for a row with nothing under it. */
+      open: boolean | null;
+      /** Its counts' columns (#2736), {@link RAIL_COUNTS} of them: each its count and the address it opens, or none. */
+      counts: (RailCell | null)[];
+    }
+  | { kind: "note"; key: string; depth: number; text: string };
+
+/** The count columns down the rail (#2736): an adapter's counts past them are not drawn. */
+export const RAIL_COUNTS = 3;
+
+/** One count's bubble: its words, its colour as Builds' rail names them, what it counts, and where it opens. */
+export interface RailCell {
+  text: string;
+  bubble: "red" | "yellow" | "green" | "grey" | "blue";
+  count: number;
+  title: string;
+  href: string;
+}
+
+/** A count as its bubble says it: nothing for a zero, which keeps its column, and *999+* past 999. */
+export function countText(count: number): string {
+  return count <= 0 ? "" : count > 999 ? "999+" : String(Math.trunc(count));
+}
+
+/** A tone as Builds' bubbles colour it. */
+export const BUBBLE_OF: Record<Tone, RailCell["bubble"]> = { err: "red", warn: "yellow", ok: "green", muted: "grey", info: "blue" };
+
+/** The columns of `counts` on source `source`'s page `section`: the first {@link RAIL_COUNTS}, each in its own column. */
+export function railCells(section: string, source: string, counts: readonly RailCount[]): (RailCell | null)[] {
+  return Array.from({ length: RAIL_COUNTS }, (_, at) => {
+    const count = counts[at];
+    if (count === undefined) return null;
+    return {
+      text: countText(count.count),
+      bubble: BUBBLE_OF[count.tone],
+      count: count.count,
+      title: count.title,
+      href: pageHash(section, source, count.path, canonicalState(count.state)),
+    };
+  });
+}
+
+/** What the rail keeps of the reader's: which sources are shut, and which folds stand otherwise than they start. */
+export class RailMemory {
+  /** The shut sources, by id. */
+  shut = $state.raw<readonly string[]>([]);
+  /** The folds the reader opened (`true`) or shut (`false`), by their line's key. */
+  folds = $state.raw<Readonly<Record<string, boolean>>>({});
+  readonly #kept: KeptValue;
+
+  constructor(page: string, storage: () => KeptStorage | null = windowStorage) {
+    this.#kept = keptValue(storage, `knobas.page-rail.${page}`);
+    try {
+      const kept = JSON.parse(this.#kept.read() ?? "{}") as { shut?: unknown; folds?: unknown };
+      if (Array.isArray(kept.shut)) this.shut = kept.shut.filter((id): id is string => typeof id === "string");
+      if (kept.folds !== null && typeof kept.folds === "object") {
+        this.folds = Object.fromEntries(Object.entries(kept.folds).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+      }
+    } catch {
+      // Nothing kept that reads: every source open, every fold as the adapter starts it.
+    }
+  }
+
+  isShut(source: string): boolean {
+    return this.shut.includes(source);
+  }
+
+  /** Whether the fold of line `key` is open: the reader's choice, else open unless the adapter starts it `folded`. */
+  isOpen(key: string, folded: boolean): boolean {
+    return this.folds[key] ?? !folded;
+  }
+
+  setShut(source: string, shut: boolean): void {
+    this.shut = shut ? [...new Set([...this.shut, source])] : this.shut.filter((id) => id !== source);
+    this.#keep();
+  }
+
+  setOpen(key: string, open: boolean): void {
+    this.folds = { ...this.folds, [key]: open };
+    this.#keep();
+  }
+
+  #keep() {
+    this.#kept.write(JSON.stringify({ shut: this.shut, folds: this.folds }));
+  }
+}
+
+/**
+ * Every line of page `section`'s tree, folded or not: each source's row, then its rail's rows. `shown` marks the lines
+ * drawn: under a shut source or a shut fold a line is in the tree, and not drawn.
+ */
+export function railTree(
+  section: string,
+  sources: readonly RailSource[],
+  answers: ReadonlyMap<string, RailAnswer>,
+  memory: Pick<RailMemory, "isShut" | "isOpen">,
+): { line: RailLine; shown: boolean }[] {
+  const out: { line: RailLine; shown: boolean }[] = [];
+  for (const source of sources) {
+    const answer = answers.get(source.id);
+    const rows = answer?.rail?.rows ?? [];
+    const top = source.id;
+    const open = !memory.isShut(source.id);
+    out.push({
+      line: {
+        kind: "row",
+        key: top,
+        parent: null,
+        depth: 0,
+        label: source.name,
+        tone: null,
+        source: source.id,
+        top: true,
+        path: "",
+        state: {},
+        href: pageHash(section, source.id, ""),
+        open,
+        counts: railCells(section, source.id, answer?.rail?.counts ?? []),
+      },
+      shown: true,
+    });
+    if (answer !== undefined && answer.failed !== null) out.push({ line: { kind: "note", key: `${top}\u0000failed`, depth: 1, text: `Could not be read: ${answer.failed}` }, shown: open });
+    let left = RAIL_ROWS;
+    const walk = (list: readonly RailRow[], parent: string, depth: number, shown: boolean) => {
+      const seen = new Set<string>();
+      for (const row of list) {
+        if (left <= 0) return;
+        if (seen.has(row.key)) continue;
+        left -= 1;
+        seen.add(row.key);
+        const key = `${parent}\u0000${row.key}`;
+        const under = depth < RAIL_DEPTH && row.rows.length > 0;
+        const rowOpen = under ? memory.isOpen(key, row.folded) : null;
+        const state = canonicalState(row.state);
+        out.push({
+          line: {
+            kind: "row",
+            key,
+            parent,
+            depth,
+            label: row.label,
+            tone: row.tone,
+            source: source.id,
+            top: false,
+            path: row.path,
+            state,
+            href: pageHash(section, source.id, row.path, state),
+            open: rowOpen,
+            counts: railCells(section, source.id, row.counts),
+          },
+          shown,
+        });
+        if (under) walk(row.rows, key, depth + 1, shown && rowOpen === true);
+      }
+    };
+    walk(rows, top, 1, open);
+  }
+  return out;
+}
+
+/** Where the page stands: the source whose address is shown, its path and its view state. */
+export interface RailHere {
+  source: string;
+  path: string;
+  state: ViewState;
+}
+
+/**
+ * The key of the row picked, which the rail marks: of the rows on the source and path the page stands on whose view
+ * state the address holds (every key the row sets, with the same values), the one that sets the most, the deeper on a
+ * tie. Inside a shut fold or a shut source it is the nearest line drawn above it. `null` where no row is the address.
+ */
+export function pickedLine(tree: readonly { line: RailLine; shown: boolean }[], here: RailHere | null): string | null {
+  if (here === null) return null;
+  let best: { line: Extract<RailLine, { kind: "row" }>; score: number } | null = null;
+  for (const { line } of tree) {
+    if (line.kind !== "row" || line.source !== here.source || line.path !== here.path) continue;
+    const keys = Object.keys(line.state);
+    if (!keys.every((key) => sameValues(line.state[key] ?? [], here.state[key] ?? []))) continue;
+    const score = keys.length * 1000 + line.depth;
+    if (best === null || score > best.score) best = { line, score };
+  }
+  const byKey = new Map(tree.map((entry) => [entry.line.key, entry]));
+  let at: string | null = best?.line.key ?? null;
+  while (at !== null && byKey.get(at)?.shown !== true) {
+    const entry = byKey.get(at);
+    at = entry?.line.kind === "row" ? entry.line.parent : null;
+  }
+  return at;
+}
+
+function sameValues(one: readonly string[], other: readonly string[]): boolean {
+  return one.length === other.length && one.every((value) => other.includes(value));
+}
+
+/** The page's reads of its sources' rails, injectable so a test needs no bridge. */
+export interface RailPorts {
+  /** `behind`: the watch's tick, in the background lane (#2744); a press and the rail's own reads are a person's. */
+  pageRail: (sourceId: string, page: string, behind: boolean) => Promise<PageRail | null>;
+}
+
+/** Each source's rail, read once per {@link PageRails.read}; an answer of an earlier read lands nowhere. */
+export class PageRails {
+  answers = $state.raw<ReadonlyMap<string, RailAnswer>>(new Map());
+  readonly #ports: RailPorts;
+  #turn = new Map<string, number>();
+  /** The sources whose latest read is still out, by that read's turn. */
+  #out = new Map<string, number>();
+
+  constructor(ports: RailPorts) {
+    this.#ports = ports;
+  }
+
+  /**
+   * Read source `sourceId`'s rail of page `page` (its role), and draw it when it lands. It counts toward the four of the
+   * source's page reads in flight (`heldToFour`, #2744), and `behind` sends it in the background lane, as a tick.
+   */
+  read(sourceId: string, page: string, behind = false): void {
+    const turn = (this.#turn.get(sourceId) ?? 0) + 1;
+    this.#turn.set(sourceId, turn);
+    this.#out.set(sourceId, turn);
+    const land = (answer: RailAnswer) => {
+      if (this.#out.get(sourceId) === turn) this.#out.delete(sourceId);
+      if (this.#turn.get(sourceId) !== turn) return;
+      this.answers = new Map(this.answers).set(sourceId, answer);
+    };
+    heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
+      (rail) => land({ rail, failed: null }),
+      (error: unknown) => land({ rail: null, failed: ipcErrorMessage(error) }),
+    );
+  }
+
+  /** Whether the latest read of `sourceId`'s rail is still out: the watch's tick asks none beside it. */
+  reading(sourceId: string): boolean {
+    return this.#out.has(sourceId);
+  }
+
+  /** Let no read under way land: the page is gone, or hidden. */
+  stop(): void {
+    for (const [id, turn] of this.#turn) this.#turn.set(id, turn + 1);
+  }
+}

@@ -41,6 +41,38 @@
 .tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 @media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }
 
+/* ---------- An adapter page's filters (#2734, `TfBlockFilters.svelte`): the page's filter bar, as every list's ---------- */
+/* In the page's body, under its head: a band of its own, not the sticky one a list page holds at its top. */
+.tf-vf { position: static; margin: 12px 0; padding: 8px 0; background: none; border-bottom: 0; }
+/* A pill's count after its words, in its tone; a pressed pill's in the pressed ink. */
+.tf-vf-n { font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.tf-vf-n.tf-err { color: var(--err); }
+.tf-vf-n.tf-warn { color: var(--warn); }
+.tf-vf-n.tf-ok { color: var(--ok); }
+.tf-vf-n.tf-info { color: var(--info); }
+.tf-vf-note { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+
+/* ---------- An adapter page's rail (#2735, `TfPageRail.svelte`): Builds' rail beside the page's own column ---------- */
+/* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it
+   stacks and folds behind its bar (`.tf-railbar`, chrome.css), and its rows are `.tf-pl`'s (builds.css). */
+.tf-pv { position: relative; display: grid; grid-template-columns: var(--side-page-rail, 280px) minmax(0, 1fr); height: 100%; }
+.tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
+@media (max-width: 1240px) { .tf-pv { grid-template-columns: var(--side-page-rail, 240px) minmax(0, 1fr); } }
+@media (max-width: 900px) { .tf-pv { grid-template-columns: 1fr; height: auto; } }
+/* A row's name opens its address and takes the row's room; the chevron before it folds it, or shuts a source. */
+.tf-prl-row { cursor: default; }
+.tf-prl-nm { flex: 1 1 auto; color: inherit; text-decoration: none; }
+.tf-prl-fold, .tf-prl-gap { flex: none; width: 12px; height: 12px; }
+.tf-prl-fold { display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; color: var(--ink-2); cursor: pointer; }
+.tf-prl-fold::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.tf-prl-fold[aria-expanded="true"]::before { transform: rotate(45deg); }
+.tf-prl-row[aria-current="true"] .tf-prl-fold { color: inherit; }
+.tf-prl-note { padding-left: 22px; }
+/* The count columns (#2736): three of Builds' bubbles, each wide enough for *999+*, a zero holding its room unseen. */
+.tf-prl-ub { grid-template-columns: repeat(3, calc(26px * var(--fs))); }
+.tf-prl-ub a.tf-ub { text-decoration: none; }
+.tf-prl-ub a.tf-ub:hover { outline: 1px solid currentColor; outline-offset: -1px; }
+
 /* ---------- the shell's *Live* control on an adapter page (#2742, ADR-0067) ---------- */
 /* Where a page's *Refresh* stands: a ring that empties toward the next read, then the pace. Its word keeps the room of
    its widest, so *Paused* and *No answer* move nothing beside it. */

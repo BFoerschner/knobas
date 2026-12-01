@@ -434,7 +434,10 @@ pub fn held_by_state(now: i64) -> [(&'static str, usize); 5] {
 #[derive(Clone, Debug)]
 pub struct Held {
     pub key: String,
+    /// The lane's name.
     pub lane: &'static str,
+    /// The lane's key (`reefer`), which the page's `scope` names (#2735).
+    pub lane_key: &'static str,
     pub flow: &'static str,
     pub container: String,
     pub state: &'static str,
@@ -467,6 +470,7 @@ pub fn held(now: i64) -> Vec<Held> {
             Held {
                 key: t.key(),
                 lane: LANES[t.lane].1,
+                lane_key: LANES[t.lane].0,
                 flow,
                 container: t.container(),
                 state: standing.state,

@@ -45,7 +45,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { Pace, PageAddress, ShownView, SourceView } from "./generated/entity";
+import type { Pace, PageAddress, PageRail, ShownView, SourceView } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -219,6 +219,15 @@ export function installedPages(): Promise<InstalledPage[]> {
  */
 export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
   return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+}
+
+/**
+ * The rail of source `sourceId`'s adapter page `page`, its custom role (spec #2719, #2735): that source's rows alone,
+ * read live; `null` for no rail. The page stacks every source's rail into one tree. `behind` (#2744): the watch's
+ * tick, in the background lane, as `pageView`'s.
+ */
+export function pageRail(sourceId: string, page: string, behind = false): Promise<PageRail | null> {
+  return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
 }
 
 /**

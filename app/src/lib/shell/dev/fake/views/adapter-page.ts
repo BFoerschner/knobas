@@ -5,11 +5,13 @@
  * table; a source without it says it has no yard, in the table's empty line; any other path is the fixture's own answer for a place it does not know. A source whose
  * config sets `"fault": "unreachable"` fails the read, as the fixture does.
  *
- * The view state (#2729): the page names one key, `tab`, and the backend hands the adapter only that one (a key it did
- * not name is dropped here too). The yard's head has the tabs *Transfers* and *Lanes*; on *Lanes* it draws a line per
- * lane. A place it does not know names the state it was handed, a fact per key.
+ * The view state (#2729): the page names its keys ({@link FIXTURE_PAGE_STATE_KEYS}), and the backend hands the adapter
+ * only those (a key it did not name is dropped here too). The yard's head has the tabs *Transfers* and *Lanes*; on
+ * *Lanes* it draws a line per lane. On *Transfers* its filters (#2734) narrow the table: `state` a pill per state,
+ * several at once, `q` words of a transfer's key, `range` how far back. A place it does not know names the state it was
+ * handed, a fact per key.
  */
-import type { PageAddress, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
+import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
@@ -24,7 +26,40 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope"];
+
+/** The yard's ranges (#2734): the value of key `range` (`null`: unset, the default), its words, how far back in seconds. */
+const RANGES: [string | null, string, number][] = [
+  [null, "Last 30 minutes", 1800],
+  ["10m", "Last 10 minutes", 600],
+  ["5m", "Last 5 minutes", 300],
+];
+
+/** The states a pill narrows to, as the key `state`'s values, with the pills' words. */
+const STATE_PILLS: [State, string][] = [
+  ["running", "Running"],
+  ["waiting", "Waiting"],
+  ["failed", "Failed"],
+  ["paused", "Paused"],
+  ["done", "Done"],
+];
+
+/** The yard's filters (#2734) over `counted`, the transfers in the range that have the words searched for. */
+function yardFilters(counted: Transfer[]): ViewBlock {
+  return {
+    type: "filters",
+    pills: STATE_PILLS.map(([state, label]) => ({
+      label,
+      key: "state",
+      value: state,
+      count: counted.filter((one) => one.state === state).length,
+      tone: TONE[state],
+    })),
+    search: { key: "q", label: "Find a transfer by its key" },
+    range: { key: "range", label: "Started", options: RANGES.map(([value, label]) => ({ label, value })) },
+    note: "The search matches a part of a transfer's key.",
+  };
+}
 
 /** The yard's tabs: addresses on the key `tab`. */
 const TABS = [
@@ -79,6 +114,11 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
 /** One of the yard's transfers at an instant: its row, and what its address says. */
 interface Transfer {
   row: TableRow;
+  state: State;
+  /** When it started, in milliseconds. */
+  started: number;
+  /** Its lane's key (`reefer`), which the rail's `scope` names (#2735). */
+  lane: string;
   head: { title: string; chip: State; sub: string; facts: [string, string][] };
 }
 
@@ -117,7 +157,7 @@ function transfers(now: number): Transfer[] {
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
-    return { row, head };
+    return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase() };
   });
 }
 
@@ -134,8 +174,26 @@ function transferPage(key: string, lanes: boolean): SourceView {
   ]);
 }
 
-/** The yard at the fake's one instant on tab `tab`: every state held, a failed transfer among them. */
-function yard(tab: string | undefined): SourceView {
+/** The yard at the fake's one instant, as view state `state` narrows it: every state held, a failed transfer among them. */
+function yard(state: PageAddress["state"]): SourceView {
+  const tab = state["tab"]?.[0];
+  const [rangeValue, rangeWords, rangeSecs] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
+  const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
+  const states = state["state"] ?? [];
+  const scope = state["scope"]?.[0];
+  const now = Date.now();
+  const all = transfers(now);
+  const counted = all.filter(
+    (one) => (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words)),
+  );
+  const kept = counted.filter((one) => states.length === 0 || states.includes(one.state));
+  const table = yardTable(
+    kept.map((one) => one.row),
+    "No transfer started in the last 30 minutes.",
+  );
+  if (rangeValue !== null || words !== "" || states.length > 0) {
+    (table as Extract<ViewBlock, { type: "table" }>).no_match = `Searched every transfer of the ${rangeWords.toLowerCase()}: none matches.`;
+  }
   const counts: [string, number, "info" | "warn" | "err" | null][] = [
     ["running", 3, "info"],
     ["waiting", 2, "warn"],
@@ -171,10 +229,8 @@ function yard(tab: string | undefined): SourceView {
       ? LANE_PACES.map(([name, every]): ViewBlock => ({ type: "text", text: `${name}: a transfer starts every ${every} seconds.`, markdown: false }))
       : [
           { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock,
-          yardTable(
-            transfers(Date.now()).map((one) => one.row),
-            "No transfer started in the last 30 minutes.",
-          ),
+          yardFilters(counted),
+          table,
         ]),
   ]);
 }
@@ -202,5 +258,47 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
       yardTable([], 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.'),
     ]);
   }
-  return yard(state["tab"]?.[0]);
+  return yard(state);
+}
+
+/**
+ * The rail of `source`'s page (#2735), as the fixture answers it: a group *Lanes* that opens the *Lanes* tab, and a row
+ * per lane that opens the table scoped to it, each marked by the tone of what most asks for a person in it. A source
+ * with no yard has no rows; another page has no rail.
+ */
+export function fakePageRail(source: SourceSummary | undefined, sourceId: string, page: string): PageRail | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return { rows: [], counts: [] };
+  const all = transfers(Date.now());
+  const mark = (of: Transfer[]): Tone | null => {
+    const state = (["failed", "waiting", "running"] as const).find((one) => of.some((t) => t.state === one));
+    return state === undefined ? null : TONE[state];
+  };
+  // Three columns (#2736): running, waiting, failed, each opening its scope with that state's pill on.
+  const counts = (of: Transfer[], lane: [string, string] | null): RailCount[] =>
+    (["running", "waiting", "failed"] as const).map((state) => {
+      const count = of.filter((t) => t.state === state).length;
+      const noun = count === 1 ? "transfer" : "transfers";
+      return {
+        tone: TONE[state],
+        count,
+        title: `${count} ${state} ${noun} in ${lane === null ? "the yard" : lane[1]}`,
+        path: "",
+        state: lane === null ? { state: [state] } : { scope: [lane[0]], state: [state] },
+      };
+    });
+  const lanes: RailRow[] = LANES.map((name) => {
+    const key = name.split(" ")[0]!.toLowerCase();
+    const of = all.filter((t) => t.lane === key);
+    return { key, label: name, tone: mark(of), path: "", state: { scope: [key] }, rows: [], folded: false, counts: counts(of, [key, name]) };
+  });
+  return {
+    rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false, counts: counts(all, null) }],
+    counts: counts(all, null),
+  };
 }

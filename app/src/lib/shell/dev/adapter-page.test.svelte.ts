@@ -23,6 +23,8 @@ const PAGE = "#/wasm-fixture.survey-desk";
 
 /** Every `page_view` the app sent, as `<source> <path>`, and `?<view state>` after it when one is set. */
 let read: string[] = [];
+/** Every `page_rail` the app sent, by source. */
+let railed: string[] = [];
 let target: HTMLDivElement;
 /** The fake's commands as each test starts: the fixture installed, `page_view` counted. */
 let installed: Record<string, Handler>;
@@ -41,8 +43,13 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
   add("b-quay", "Quay", {});
   add("c-down", "Harbour down", { fault: "unreachable" });
   const pageView = handlers["page_view"]!;
+  const pageRail = handlers["page_rail"]!;
   return {
     ...handlers,
+    page_rail: (args) => {
+      railed.push(String(args["sourceId"]));
+      return pageRail(args);
+    },
     page_view: (args) => {
       const address = args["address"] as PageAddress;
       const state = viewStateQuery(address.state);
@@ -54,6 +61,7 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
 
 beforeEach(() => {
   read = [];
+  railed = [];
   installed = withFixture(demoHandlers());
   installFakeTauri(installed);
   target = document.createElement("div");
@@ -68,6 +76,8 @@ afterEach(() => {
   zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
+  Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
   history.replaceState(null, "", location.pathname + location.search);
 });
 
@@ -599,4 +609,267 @@ test("the list reached by its nav entry from a walk's row ends the walk and pick
   flushSync();
   expect(drawnRows().filter((row) => row.getAttribute("aria-selected") === "true"), "a nav press is no return to the row").toHaveLength(0);
   expect(document.activeElement === drawnRows()[2]).toBe(false);
+});
+
+// -- The filters (#2734).
+
+const YARD = `${PAGE}/a-yard`;
+const fbar = () => shown()!.querySelector<HTMLElement>(".tf-vf")!;
+/** The pills, as their words and counts, a pressed one marked `*`. */
+const pills = () => [...fbar().querySelectorAll<HTMLButtonElement>(".tf-fchips button")].map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
+const pill = (name: string) => [...fbar().querySelectorAll<HTMLButtonElement>(".tf-fchips button")].find((b) => text(b).startsWith(name))!;
+const searchBox = () => fbar().querySelector<HTMLInputElement>(".tf-fsearch input")!;
+const rangeBox = () => fbar().querySelector<HTMLSelectElement>(".tf-fsel select")!;
+const rowKeys = () => drawnRows().map((row) => row.dataset["key"]);
+
+function typeInto(box: HTMLInputElement, words: string) {
+  box.value = words;
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+test("a pill, the search and the range each change the address and read, the fixture answers the narrowed table, and Back and a reload restore it", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  expect(pills()).toEqual(["Running 3", "Waiting 2", "Failed 1", "Paused 1", "Done 32"]);
+  expect(searchBox().placeholder).toBe("Find a transfer by its key");
+  expect([...rangeBox().options].map((o) => o.text)).toEqual(["Last 30 minutes", "Last 10 minutes", "Last 5 minutes"]);
+  expect(text(fbar().querySelector(".tf-vf-note"))).toBe("The search matches a part of a transfer's key.");
+
+  pill("Failed").click();
+  await until(() => drawnRows().length === 1, "the failed pill never narrowed the table");
+  expect(location.hash).toBe(`${YARD}?state=failed`);
+  expect(read.at(-1), "the read is handed the pill's key").toBe("a-yard ?state=failed");
+  expect(rowKeys()).toEqual(["rail-89806311"]);
+  pill("Waiting").click();
+  await until(() => drawnRows().length === 3, "a second pill never joined the first");
+  expect(location.hash, "several pills are on at once").toBe(`${YARD}?state=failed&state=waiting`);
+  expect(pills().filter((one) => one.endsWith("*"))).toEqual(["Waiting 2*", "Failed 1*"]);
+
+  rangeBox().value = "5m";
+  rangeBox().dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => location.hash === `${YARD}?range=5m&state=failed&state=waiting`, "the range never changed the address");
+  await until(() => drawnRows().length === 1, "the range never narrowed the table");
+  expect(read.at(-1)).toBe("a-yard ?range=5m&state=failed&state=waiting");
+  expect(pills(), "the pills count what the range holds").toEqual(["Running 3", "Waiting 1*", "Failed 0*", "Paused 0", "Done 3"]);
+
+  history.back();
+  await until(() => drawnRows().length === 3 && rangeBox().value === "" && pills()[1] === "Waiting 2*", "Back never restored the range");
+  history.back();
+  await until(() => location.hash === `${YARD}?state=failed` && pills().filter((one) => one.endsWith("*")).join() === "Failed 1*", "Back never restored one pill");
+  expect(drawnRows()).toHaveLength(1);
+
+  typeInto(searchBox(), "reefer");
+  await until(() => location.hash === `${YARD}?q=reefer&state=failed`, "the search never changed the address after its pause");
+  await until(() => text(shown()?.querySelector(".tf-vt-none")) !== "", "the narrowed answer never drew");
+  expect(read.at(-1)).toBe("a-yard ?q=reefer&state=failed");
+  expect(text(shown()!.querySelector(".tf-vt-none")), "the adapter's words: the whole range was searched").toBe(
+    "Searched every transfer of the last 30 minutes: none matches.",
+  );
+
+  unmount(app!);
+  app = undefined;
+  read = [];
+  await start(`${YARD}?q=reefer&state=failed`);
+  await until(() => text(shown()?.querySelector(".tf-vt-none")) !== "", "a reload never restored the narrowed table");
+  expect(read).toEqual(["a-yard ?q=reefer&state=failed"]);
+  expect(searchBox().value).toBe("reefer");
+  expect(pills().filter((one) => one.endsWith("*")), "the pills count the reefer transfers").toEqual(["Failed 0*"]);
+});
+
+test("the words typed in one go are one step back, and Back puts the field's words back", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  searchBox().focus();
+  typeInto(searchBox(), "ree");
+  await until(() => location.hash === `${YARD}?q=ree`, "the first words never reached the address");
+  typeInto(searchBox(), "reefer-8980631");
+  await until(() => location.hash === `${YARD}?q=reefer-8980631`, "the later words never reached the address");
+  await until(() => drawnRows().length === 4, "the search never narrowed the table");
+  expect(document.activeElement, "the field keeps focus while the answers land").toBe(searchBox());
+  history.back();
+  await until(() => location.hash === YARD && drawnRows().length === 39, "Back never left the search");
+  expect(searchBox().value, "the field says what the address holds").toBe("");
+});
+
+test("/ outside a field goes to the search; Enter with one match opens it, and with several picks the first", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  (document.activeElement as HTMLElement | null)?.blur();
+  const slash = new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(slash);
+  expect(slash.defaultPrevented, "the page took the key, so the launcher does not open").toBe(true);
+  expect(document.activeElement).toBe(searchBox());
+  expect(target.querySelector(".tf-launcher, [role=dialog]"), "no launcher over the page").toBeNull();
+
+  typeInto(searchBox(), "reefer");
+  searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until(() => location.hash === `${YARD}?q=reefer` && drawnRows().length === 13, "Enter never searched");
+  await until(() => drawnRows()[0]!.getAttribute("aria-selected") === "true", "the first of several was never picked");
+  expect(document.activeElement, "the arrows go on from it").toBe(drawnRows()[0]);
+  expect(location.hash, "several rows: nothing opens").toBe(`${YARD}?q=reefer`);
+
+  searchBox().focus();
+  typeInto(searchBox(), "89806311");
+  searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until(() => location.hash === rowAddress("rail-89806311"), "Enter never opened the one match");
+  await until(() => title().startsWith("Discharge") || title().startsWith("Load") || title().startsWith("Restow"), "the match never drew");
+});
+
+test("an Enter whose answer never drew before another address was read acts on no later visit of its address", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  const waiting = withHeldBack(1);
+  searchBox().focus();
+  typeInto(searchBox(), "reefer");
+  searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until(() => location.hash === `${YARD}?q=reefer` && waiting.length === 1, "Enter never asked");
+  pill("Failed").click();
+  await until(() => location.hash === `${YARD}?q=reefer&state=failed` && waiting.length === 2, "the pill never asked");
+  while (waiting.length > 0) waiting.shift()!.release();
+  await until(() => text(shown()).includes("none matches"), "the pill's answer never drew");
+  (document.activeElement as HTMLElement | null)?.blur();
+
+  history.back();
+  await until(() => location.hash === `${YARD}?q=reefer` && waiting.length > 0, "Back never asked");
+  while (waiting.length > 0) waiting.shift()!.release();
+  await until(() => drawnRows().length === 13, "the words' answer never drew");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(drawnRows().some((row) => row.getAttribute("aria-selected") === "true"), "no row picked for an Enter left behind").toBe(false);
+  expect(location.hash).toBe(`${YARD}?q=reefer`);
+});
+
+// -- The rail (#2735).
+
+/** The shown page's rail, line by line, indented by depth, the picked row marked `*`. */
+const railText = () =>
+  [...(shown()?.querySelectorAll<HTMLElement>(".tf-prl .tf-pl-rows > *") ?? [])].map((line) => {
+    if (line.tagName === "P") return `  (${text(line)})`;
+    const depth = Number(/tf-d(\d)/.exec(line.className)?.[1] ?? 0);
+    return `${"  ".repeat(depth)}${text(line.querySelector(".tf-prl-nm"))}${line.getAttribute("aria-current") === "true" ? "*" : ""}`;
+  });
+const railRow = (name: string) => [...shown()!.querySelectorAll<HTMLElement>(".tf-prl-row")].find((row) => text(row.querySelector(".tf-prl-nm")) === name)!;
+
+test("the rail stacks every source into one tree, named from Settings, and a row picks the scope the table lists", async () => {
+  await start(YARD);
+  await until(() => railText().includes("    Rail lane"), "the rail never drew");
+  await until(() => railText().length === 8, "every source's rail never landed");
+  expect(railText()).toEqual([
+    "Harbour yard*",
+    "  Lanes",
+    "    Reefer lane",
+    "    Feeder lane",
+    "    Rail lane",
+    "Quay",
+    "Harbour down",
+    "  (Could not be read: the fixture was told to be unreachable)",
+  ]);
+  expect(railed.sort(), "each source's rail is its own read").toEqual(["a-yard", "b-quay", "c-down"]);
+  expect(shown()!.querySelector(".tf-prl")!.getAttribute("aria-label")).toBe("Survey desk");
+
+  railRow("Rail lane").querySelector<HTMLAnchorElement>("a")!.click();
+  await until(() => location.hash === `${YARD}?scope=rail`, "the row never changed the address");
+  await until(() => drawnRows().length === 13, "the table never listed the scope");
+  expect(read.at(-1), "the scope is handed to the read").toBe("a-yard ?scope=rail");
+  expect(rowKeys().every((key) => key!.startsWith("rail-")), "only the lane's transfers").toBe(true);
+  expect(railText().filter((line) => line.endsWith("*"))).toEqual(["    Rail lane*"]);
+
+  railRow("Lanes").querySelector<HTMLAnchorElement>("a")!.click();
+  await until(() => lanesDrawn(), "the group never opened its address");
+  expect(railText().filter((line) => line.endsWith("*"))).toEqual(["  Lanes*"]);
+
+  railRow("Quay").querySelector<HTMLAnchorElement>("a")!.click();
+  await until(() => location.hash === `${PAGE}/b-quay` && title() === "Yard Off", "a source's row never opened its first address");
+  expect(railText().filter((line) => line.endsWith("*"))).toEqual(["Quay*"]);
+});
+
+test("a source shuts and opens, folds are kept, and both come back after a reload; a shut source is not read", async () => {
+  const held = new Map<string, string>();
+  const storage = { getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
+  Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+  await start(YARD);
+  await until(() => railText().length === 8, "the rail never drew");
+  railRow("Lanes").querySelector<HTMLButtonElement>("button")!.click();
+  flushSync();
+  expect(railText().slice(0, 3)).toEqual(["Harbour yard*", "  Lanes", "Quay"]);
+  railRow("Harbour down").querySelector<HTMLButtonElement>("button")!.click();
+  flushSync();
+  expect(railText().slice(-1), "a shut source's lines go").toEqual(["Harbour down"]);
+  expect(railRow("Harbour down").querySelector("button")!.getAttribute("aria-expanded")).toBe("false");
+
+  unmount(app!);
+  app = undefined;
+  railed = [];
+  await start(YARD);
+  await until(() => railText().length === 4, "the rail never drew again");
+  expect(railText()).toEqual(["Harbour yard*", "  Lanes", "Quay", "Harbour down"]);
+  expect(railed.sort(), "the shut source is not read").toEqual(["a-yard", "b-quay"]);
+
+  railed = [];
+  railRow("Harbour down").querySelector<HTMLButtonElement>("button")!.click();
+  await until(() => railText().length === 5, "the source opened again was never read");
+  expect(railed, "the source opened is read, alone: the others stand as read").toEqual(["c-down"]);
+  railed = [];
+  railRow("Quay").querySelector<HTMLButtonElement>("button")!.click();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(railed, "a source shut reads nothing, and neither do the others").toEqual([]);
+});
+
+// -- The rail's counts (#2736).
+
+/** A rail row's three count columns, as their words; a zero's column is there and says nothing. */
+const countsOf = (name: string) => [...railRow(name).querySelectorAll<HTMLElement>(".tf-prl-ub > .tf-ub")].map(text);
+
+test("a count opens its row's scope with that state's pill on, and says what it counts", async () => {
+  await start(YARD);
+  await until(() => countsOf("Rail lane").join() === "1,2,1", "the rail's counts never drew");
+  expect(countsOf("Harbour yard"), "the source's own row has the adapter's counts").toEqual(["3", "2", "1"]);
+  expect(countsOf("Reefer lane"), "a zero keeps its column").toEqual(["1", "", ""]);
+  expect(railRow("Reefer lane").querySelectorAll(".tf-ub-0")).toHaveLength(2);
+  const failed = railRow("Rail lane").querySelector<HTMLAnchorElement>("a.tf-ub-red")!;
+  expect(failed.title).toBe("1 failed transfer in Rail lane");
+  expect([...railRow("Rail lane").querySelectorAll(".tf-ub")].map((cell) => cell.className.replace("tf-ub ", ""))).toEqual(["tf-ub-blue", "tf-ub-yellow", "tf-ub-red"]);
+
+  failed.click();
+  await until(() => location.hash === `${YARD}?scope=rail&state=failed`, "the count never opened its address");
+  await until(() => pills().filter((one) => one.endsWith("*")).join() === "Failed 1*" && drawnRows().length === 1, "the scope never drew with the pill on");
+  expect(read.at(-1)).toBe("a-yard ?scope=rail&state=failed");
+  expect(rowKeys()).toEqual(["rail-89806311"]);
+  expect(railText().filter((line) => line.endsWith("*")), "the row whose scope it is stays picked").toEqual(["    Rail lane*"]);
+});
+
+test("a group row's counts are what the adapter answered, the shell sums nothing, and past 999 a count says 999+", async () => {
+  const count = (tone: "info" | "warn" | "err", n: number, scope: string | null) => ({
+    tone,
+    count: n,
+    title: `${n} of ${tone}`,
+    path: "",
+    state: scope === null ? { state: [tone] } : { scope: [scope], state: [tone] },
+  });
+  installFakeTauri({
+    ...installed,
+    page_rail: (args) =>
+      args["sourceId"] !== "a-yard"
+        ? null
+        : {
+            counts: [],
+            rows: [
+              {
+                key: "lanes",
+                label: "Lanes",
+                tone: null,
+                path: "",
+                state: {},
+                folded: false,
+                counts: [count("info", 5000, null), count("warn", 0, null), count("err", 7, null)],
+                rows: [{ key: "reefer", label: "Reefer lane", tone: null, path: "", state: { scope: ["reefer"] }, folded: false, rows: [], counts: [count("info", 1, "reefer"), count("warn", 1, "reefer"), count("err", 1, "reefer")] }],
+              },
+            ],
+          },
+  });
+  await start(YARD);
+  await until(() => countsOf("Lanes").length === 3, "the counts never drew");
+  expect(countsOf("Lanes")).toEqual(["999+", "", "7"]);
+  expect(countsOf("Harbour yard"), "no counts answered for the source: none drawn, none summed").toEqual(["", "", ""]);
+  expect(railRow("Lanes").querySelector<HTMLAnchorElement>("a.tf-ub-blue")!.title).toBe("5000 of info");
 });

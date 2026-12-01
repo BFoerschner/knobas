@@ -283,6 +283,45 @@ pub async fn page_view<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The rail of source `source_id`'s adapter page `page`, the custom role
+/// (spec #2719, #2735, [`crud::page_rail`]): one source's rows, read live.
+/// `None` is no rail. The page stacks every source's answer into one tree.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the rail says on the source's own row;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+///
+/// `behind` (optional, additive; #2742, #2744, ADR-0067): the watch's tick,
+/// which reads the rail's open sources with the page, in the background lane
+/// (`knobas_http::behind`), as [`page_view`]'s. The rail's own reads and a
+/// press are a person's.
+#[tauri::command]
+pub async fn page_rail<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    page: String,
+    behind: Option<bool>,
+) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let read = crud::page_rail(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &page,
+    );
+    let answer = if behind == Some(true) {
+        knobas_http::behind(read).await
+    } else {
+        read.await
+    };
+    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 /// The last answer read for `address` on source `source_id`'s adapter page
 /// (#2730, [`crud::page_held`]): held between sessions, with when it was
 /// read; `None` where none is held. Asks the source nothing: the page draws

@@ -7,7 +7,7 @@
   It draws the vocabulary and never learns which adapter drew it: facts, text
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
-  and its table of typed columns (`TfBlockTable.svelte`). A
+  its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`). A
   block of a type it has no drawing for is named, not drawn. Every string of a
   block is interpolated, never markup; a text block the source marks Markdown
   goes through the Markdown component, which builds no markup from a string.
@@ -18,6 +18,19 @@
   import type { EscTarget } from "../escape";
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
+
+  /**
+   * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
+   * values as a link's `href` (none: the key unset), and going there, a new entry or in place of this one (`replace`).
+   * `enter` goes there too, and says `Enter` was pressed for it: the table then opens the one row of the answer for that
+   * address, or picks the first of several, once it is drawn (`BlockHost.entered`).
+   */
+  export interface ViewStateHost {
+    values: (key: string) => readonly string[];
+    href: (key: string, values: readonly string[]) => string;
+    go: (key: string, values: readonly string[], replace?: boolean) => void;
+    enter: (key: string, values: readonly string[], replace?: boolean) => void;
+  }
 
   /** What a block may ask of where it stands. */
   export interface BlockHost {
@@ -38,7 +51,7 @@
      * values, as a link's `href` (none: the key unset). A page head's tabs read it, and later a filter's pills. `null` on
      * a detail, which has no view state: its head's tabs are not drawn.
      */
-    viewState: { values: (key: string) => readonly string[]; href: (key: string, values: readonly string[]) => string } | null;
+    viewState: ViewStateHost | null;
     /** Start one of the source's actions, pressed in an `actions` block or a page head's toolbar. Never called for a disabled one. */
     act: (action: ViewAction) => void;
     /**
@@ -49,6 +62,11 @@
     openRow: ((rows: readonly WalkRow[], at: number) => void) | null;
     /** The key of the row a table picks as it draws: the one the reader left when `Esc` brought them back from a walk. */
     leftRow: () => string | null;
+    /**
+     * Whether `Enter` was pressed in a filter's search for the answer now drawn (#2734), asked once: `true` hands it to the
+     * table that asks, which opens the one row or picks the first. Absent where no filter stands.
+     */
+    entered?: () => boolean;
     /**
      * The shell's *Live* control (#2742, ADR-0067), drawn last in a page head's toolbar, where a page's *Refresh*
      * stands. Absent on a detail, which is not watched.
@@ -67,6 +85,7 @@
   import TfStateChip from "../TfStateChip.svelte";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
+  import TfBlockFilters from "./TfBlockFilters.svelte";
   import TfBlockTable from "./TfBlockTable.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { pageCrumbs, tabOpen } from "./page-head";
@@ -137,6 +156,9 @@
     {/if}
   {:else if block.type === "table"}
     <TfBlockTable {block} {host} />
+  {:else if block.type === "filters"}
+    <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, draws none. -->
+    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
   {:else}

@@ -278,6 +278,24 @@ test("a new address is not read while the window is hidden, and is read, a perso
   expect(asked.slice(1), "the new address, as a person's first read").toEqual([{ tab: ["lanes"], behind: false }]);
 });
 
+test("the rail's open sources join the watch: a tick reads them behind, a press as a person's, and a shut one not at all (#2742)", async () => {
+  const handlers = withFixture(demoHandlers());
+  const rail: [string, unknown][] = [];
+  const pageRail = handlers["page_rail"]!;
+  handlers["page_rail"] = (args) => {
+    rail.push([String(args["sourceId"]), args["behind"]]);
+    return pageRail(args);
+  };
+  await start(handlers);
+  await until(() => rail.length > 0, "the rail was never read");
+  rail.length = 0;
+  await pass(5_100);
+  expect(rail, "a tick reads the open source's rail behind").toEqual([["a-yard", true]]);
+  press("r");
+  await pass(0);
+  expect(rail.at(-1), "a press reads it as a person's").toEqual(["a-yard", false]);
+});
+
 test("a read replaces only what changed, and never a block that holds a field the reader is typing in", async () => {
   let n = 0;
   const answer = (): SourceView => {

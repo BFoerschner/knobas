@@ -2258,6 +2258,55 @@ complete: boolean, };
 export type FileThread = { path: string, thread: LineThread, };
 
 /**
+ * One pill of a [`Block::Filters`](crate::view::Block::Filters): one value
+ * of key `key`, on while the address holds it. Several pills of one key may
+ * be on at once: a press adds its value to the key's values, or takes it
+ * away.
+ */
+export type FilterPill = { 
+/**
+ * What the pill says: `Failed`.
+ */
+label: string, key: string, value: string, 
+/**
+ * How many of the scope's items the pill would show, drawn after the
+ * label; `None` draws no count. A count, never a string: the shell
+ * says it in its own words.
+ */
+count: number | null, 
+/**
+ * The count's colour; `None` draws it in the plain ink.
+ */
+tone: Tone | null, };
+
+/**
+ * The choice of range of a [`Block::Filters`](crate::view::Block::Filters):
+ * one of `options`, key `key`'s one value.
+ */
+export type FilterRange = { key: string, 
+/**
+ * The word before the choice: `Started`.
+ */
+label: string, 
+/**
+ * In the order drawn. The one whose `value` is `None` is the range
+ * the address has with the key unset.
+ */
+options: Array<RangeOption>, };
+
+/**
+ * The search field of a [`Block::Filters`](crate::view::Block::Filters):
+ * what is typed is key `key`'s one value, set after a short pause or on
+ * `Enter`; an empty field unsets it.
+ */
+export type FilterSearch = { key: string, 
+/**
+ * The field's placeholder and its name for a screen reader: `Find a
+ * transfer by its key`.
+ */
+label: string, };
+
+/**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
  *
  * Where it is and nothing more: knobas runs git only for `status`, `diff`
@@ -3759,6 +3808,24 @@ state: Record<string, string[]>, };
 export type PageCrumb = { name: string, path: string | null, };
 
 /**
+ * The rail of one source's page (spec #2719, #2735): what
+ * [`Source::page_rail`](crate::Source::page_rail) answers. knobas stacks the
+ * rails of every source that fills the role into one tree, each source a
+ * top row it names itself, so an adapter answers its own source's rows and
+ * never knows of its siblings.
+ */
+export type PageRail = { 
+/**
+ * The rows under the source's own top row, in the order drawn.
+ */
+rows: Array<RailRow>, 
+/**
+ * The counts on the source's own top row (#2736), as a row's are:
+ * the whole source's, as the adapter counts them.
+ */
+counts: Array<RailCount>, };
+
+/**
  * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
  * `key` set to `value`, or with `key` unset where `value` is `None` (the
  * tab the address opens on when it sets nothing). The key is one the page
@@ -4217,6 +4284,23 @@ cell: string | null, };
 export type PullRequestWorktree = { repo_entity_id: string, number: number, path: string, closed: boolean, };
 
 /**
+ * One count of a [`RailRow`] (#2736): how many of the row's items are in
+ * a state, drawn as a bubble in `tone`, and the way in: a press opens
+ * `path` with `state`, the row's scope with that state's pill on.
+ */
+export type RailCount = { tone: Tone, 
+/**
+ * A zero draws nothing and keeps its column; past 999 it draws
+ * *999+*.
+ */
+count: number, 
+/**
+ * What it counts, as its title says it: `3 failed transfers in
+ * Reefer lane`.
+ */
+title: string, path: string, state: Record<string, string[]>, };
+
+/**
  * One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
  * without its strip, which the rail has not drawn since 2026-11-13. The
  * whole list was 571 KB at Björn's scale, most of it the twelve runs of
@@ -4235,6 +4319,45 @@ export type RailPipeline = { entity_id: string, source_id: string, source_name: 
  * The chain of groups it sits in, outermost first, as [`PipelineRow::path`].
  */
 path: Array<string>, pinned: boolean, web_url: string | null, recent: Array<RunRow>, commits: Array<string>, };
+
+/**
+ * One row of a [`PageRail`]: a scope of the page, whose address shows its
+ * items, and the rows under it.
+ */
+export type RailRow = { 
+/**
+ * The row's identity among its siblings, the same on the next read:
+ * what the shell remembers a fold by.
+ */
+key: string, label: string, 
+/**
+ * The row's mark, coloured by the tone of what is in it; `None` draws
+ * none.
+ */
+tone: Tone | null, 
+/**
+ * The address the row opens, on the same page and source: its path
+ * and its view state (the scope picked is a key of it). The shell marks
+ * the row whose address the page stands on as picked.
+ */
+path: string, state: Record<string, string[]>, 
+/**
+ * The rows under it, which fold under it. Empty for a leaf.
+ */
+rows: Array<RailRow>, 
+/**
+ * Whether the row's fold starts shut, until the reader opens it. The
+ * reader's own choice is remembered over it.
+ */
+folded: boolean, 
+/**
+ * Up to three counts (#2736), drawn in fixed columns down the rail,
+ * one column each by its place in the list: keep a column's tone the
+ * same on every row, and give a zero rather than leave one out, so the
+ * columns line up. A group row's counts are the adapter's own: the
+ * shell sums nothing. Past three are not drawn.
+ */
+counts: Array<RailCount>, };
 
 /**
  * One commit of a [`DiffRange`]: its whole sha, its subject and a quiet
@@ -4409,6 +4532,16 @@ predicted_at: string,
  * epoch. Absent on every other answer.
  */
 working?: WorkingAt, };
+
+/**
+ * One option of a [`FilterRange`]: its words and the value it sets, `None`
+ * for the key unset (the adapter's default range).
+ */
+export type RangeOption = { 
+/**
+ * `Last 30 minutes`.
+ */
+label: string, value: string | null, };
 
 /**
  * Where a reached entity's path came from.
@@ -5758,6 +5891,13 @@ line_comments: LineComments, };
  *   its own words. Rows are drawn in the order given, one height each, and
  *   only those in view are drawn. With no row the table draws `no_match`
  *   where the adapter gave one (a filter is set), else `empty`.
+ * - `filters`: The filters of an adapter page (spec #2719, #2734): pills
+ *   with counts ([`FilterPill`]), a search field ([`FilterSearch`]), a
+ *   choice of range ([`FilterRange`]) and a note, each bound to a key of
+ *   the view state. A press changes the address with that key changed and
+ *   reads it again: the adapter answers the narrowed view. Drawn as a filter
+ *   bar; `/` outside a field goes to its search field. On a detail, which
+ *   has no view state, it draws nothing.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -5904,7 +6044,16 @@ empty: string,
  * set matched nothing. `None` while no filter is set, and `empty`
  * is drawn. Absent on the wire reads as `None`.
  */
-no_match: string | null, };
+no_match: string | null, } | { "type": "filters", 
+/**
+ * In the order drawn; pills of one key draw as one group.
+ */
+pills: Array<FilterPill>, search: FilterSearch | null, range: FilterRange | null, 
+/**
+ * A quiet line after the filters: what the search matches, what
+ * the counts are of. `None` draws none.
+ */
+note: string | null, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

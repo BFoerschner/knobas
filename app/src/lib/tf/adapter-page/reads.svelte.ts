@@ -7,9 +7,10 @@
  * behind a drawn answer keeps the answer and says the failure in the held line. An address never read waits for the
  * source, as before.
  *
- * One instance per page: {@link PageReads.read} with a new address starts blank; with the same one it reads the source
+ * One instance per page: {@link PageReads.read} with a new address starts blank, unless only its view state changed (a
+ * pill, the search, a tab: what is drawn stays until the new answer lands, #2734); with the same one it reads the source
  * again behind what is drawn: the watch's tick, `R`, the page shown again (`watch.svelte.ts`, #2742). Its answer says
- * how the read ended, which the watch paces itself by. A section that holds a field the reader is typing in stays as
+ * how the read ended, which the watch paces itself by. A block that holds a field the reader is typing in stays as
  * drawn ({@link PageReads}'s `unsaved`): no read replaces unsaved input.
  */
 import { untrack } from "svelte";
@@ -38,6 +39,8 @@ export class PageReads {
    * a read behind a drawn answer failed, when that answer was read. `null` for an answer the source just gave.
    */
   heldAt = $state<string | null>(null);
+  /** The address whose answer is drawn, as {@link PageReads.read} was handed it in one string (`[source, address]`). */
+  drawn = $state<string | null>(null);
 
   readonly #ports: PageReadPorts;
   /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
@@ -64,22 +67,30 @@ export class PageReads {
     let landed = false;
     const fresh = at !== this.#at;
     if (fresh) {
+      // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
+      // lands over it, so the filter bar keeps its field and its focus, and nothing goes blank under the press (#2734).
+      // A kept answer keeps its held line too: it is still as old as it was, and the source is being read.
+      const kept = this.#at !== null && untrack(() => this.view !== null) && samePlace(this.#at, at);
       this.#at = at;
       this.#drawnAt = null;
-      this.view = null;
+      if (!kept) {
+        this.view = null;
+        this.drawn = null;
+        this.heldAt = null;
+      }
       this.none = false;
       this.failed = null;
-      this.heldAt = null;
     }
     // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
     if (fresh || untrack(() => this.view === null)) {
       this.#ports.pageHeld(sourceId, address).then(
         (held) => {
-          if (turn !== this.#turn || landed || held === null || this.view !== null) return;
+          if (turn !== this.#turn || landed || held === null || (this.view !== null && this.drawn === at)) return;
           const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, ...view } = held;
           this.#drawnAt = heldAt ?? null;
           this.view = unsent(view);
           this.heldAt = heldAt ?? null;
+          this.drawn = at;
         },
         () => {},
       );
@@ -94,12 +105,18 @@ export class PageReads {
         this.#drawnAt = new Date().toISOString();
         this.none = view === null;
         this.view = view === null ? null : landOver(this.view, unsent(view), this.#unsaved());
+        this.drawn = view === null ? null : at;
         return "answered";
       },
       (error: unknown): Landed => {
         if (turn !== this.#turn) return "gone";
         landed = true;
         this.failed = ipcErrorMessage(error);
+        // Another address's answer, kept while this one was read, is not drawn under its failure.
+        if (this.drawn !== at) {
+          this.view = null;
+          this.drawn = null;
+        }
         this.heldAt = this.view === null ? null : this.#drawnAt;
         return "failed";
       },
@@ -110,6 +127,12 @@ export class PageReads {
   stop(): void {
     this.#turn += 1;
   }
+}
+
+/** Whether two reads' addresses (`[source, address]` in one string) are the same source's same path. */
+function samePlace(one: string, other: string): boolean {
+  const [a, b] = [JSON.parse(one) as [string, PageAddress], JSON.parse(other) as [string, PageAddress]];
+  return a[0] === b[0] && a[1].page === b[1].page && a[1].path === b[1].path;
 }
 
 /**

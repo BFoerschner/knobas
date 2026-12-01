@@ -31,6 +31,7 @@ pub mod credential;
 pub mod diff;
 pub mod docs;
 pub mod file_text;
+pub mod filters;
 pub mod fingerprint;
 pub mod grants;
 pub mod held;
@@ -3103,6 +3104,22 @@ pub trait Source: Send + Sync {
         address: &page::PageAddress,
     ) -> Result<Option<view::SourceView>, SourceError> {
         let _ = address;
+        Ok(None)
+    }
+
+    /// The rail of this source's page `page`, the custom role whose claim
+    /// declares it (spec #2719, #2735, ADR-0066): the rows of the page's
+    /// scopes, each with the address it opens, read from the source.
+    /// knobas stacks every source's rail into one tree under a top row per
+    /// source, so the adapter answers its own rows and is never told of its
+    /// sibling sources.
+    ///
+    /// The default, `Ok(None)`, is no rail: the source's top row stands
+    /// alone and opens the page's first address. `None` too for a page that
+    /// is not the adapter's. A failed read is an error, which the rail says
+    /// on the source's own row.
+    async fn page_rail(&self, page: &str) -> Result<Option<page::PageRail>, SourceError> {
+        let _ = page;
         Ok(None)
     }
 }

@@ -15,15 +15,20 @@
   replaces only what changed, and never a section that holds a field the reader is typing in. A write the page offers is drawn disabled until knobas sends a
   page's writes (`unsent.ts`). A table's row opens its address, and there `J` and `K` step through the rows of the
   list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
+
+  Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
+  rows its own adapter answered, the row whose address the page stands on picked. Builds' rail: it drags in width, and
+  under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { pageHeld, pageView } from "../../ipc/sources";
+  import { pageHeld, pageRail, pageView } from "../../ipc/sources";
+  import type { RailPorts } from "./rail.svelte";
   import type { PageReadPorts } from "./reads.svelte";
 
   /** The page's reads, injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts;
+  export type AdapterPagePorts = PageReadPorts & RailPorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail };
 </script>
 
 <script lang="ts">
@@ -34,13 +39,20 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { pageHash, readPagePlace, withState } from "./address";
+  import { pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { inTextField } from "../../shell/keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { heldBlock, PageReads } from "./reads.svelte";
+  import { PageRails, pickedLine, RailMemory, railTree } from "./rail.svelte";
+  import TfPageRail from "./TfPageRail.svelte";
+  import TfRailBar from "../TfRailBar.svelte";
+  import TfScroller from "../TfScroller.svelte";
+  import TfSideEdge from "../TfSideEdge.svelte";
+  import { sideWidth } from "../side-width.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
   import { PageWatch, silentSources } from "./watch.svelte";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
@@ -142,6 +154,8 @@
       if (shownNow && asking !== started) {
         started = asking;
         reading = JSON.parse(asking!) as [string, PageAddress];
+        // `Enter` waits for its own address's answer: another address read lets it go, so it never acts on a later visit.
+        if (entered !== null && entered !== asking) entered = null;
         watch.start();
       }
       watch.show(shownNow);
@@ -164,6 +178,56 @@
     if (ready && visible && asking !== null) return untrack(() => pageRefresh.add({ kind: "detail", press: () => watch.press() }));
   });
 
+  // ---- the rail (#2735): every source a top row, each source's rows its own adapter's answer ----
+  const rails = new PageRails(untrack(() => ports));
+  const memory = new RailMemory(untrack(() => section));
+  const railSources = $derived((page?.sources ?? []).map((one) => ({ id: one.id, name: one.display_name })));
+  /** The role and every source of the page, in one string: the page reads each open source's rail as it is shown. */
+  const railAsking = $derived(page === undefined ? null : JSON.stringify([page.role, railSources.map((one) => one.id)]));
+  $effect(() => {
+    if (!ready || !visible || railAsking === null) return;
+    const [role, ids] = JSON.parse(railAsking) as [string, string[]];
+    // A shut source reads nothing (user story 17).
+    untrack(() => {
+      for (const id of ids) if (!memory.isShut(id)) rails.read(id, role);
+    });
+    return () => rails.stop();
+  });
+  /** The sources shut when the rail last looked: one opened since is read, alone, and the others stand as read. */
+  let shutBefore = untrack(() => memory.shut);
+  $effect(() => {
+    const shut = memory.shut;
+    untrack(() => {
+      const opened = shutBefore.filter((id) => !shut.includes(id));
+      shutBefore = shut;
+      if (!ready || !visible || page === undefined) return;
+      for (const id of opened) rails.read(id, page.role);
+    });
+  });
+  // The rail's open sources join the watch's reads (#2742): a press reads them now, a tick behind (#2744), and a tick
+  // asks no source whose last rail read is still out. A first read leaves them to the rail's own reads above, which
+  // read on a show and on an opened source; a filter changes no rail.
+  onMount(() =>
+    watch.join((how) => {
+      if (how === "first" || page === undefined) return;
+      for (const one of railSources) {
+        if (memory.isShut(one.id) || (how === "tick" && rails.reading(one.id))) continue;
+        rails.read(one.id, page.role, how === "tick");
+      }
+    }),
+  );
+  const tree = $derived(railTree(section, railSources, rails.answers, memory));
+  const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
+  const picked = $derived(pickedLine(tree, source === undefined ? null : { source: source.id, path: place.path, state: place.state }));
+  /** What the fold bar names below 900 px: the row picked, else the source. */
+  const pickedName = $derived.by(() => {
+    const line = railLines.find((one) => one.key === picked);
+    return line?.kind === "row" ? line.label : (source?.display_name ?? "");
+  });
+  /** Below 900 px, whether the rail is unfolded under its bar. */
+  let railOpen = $state(false);
+  const railId = $derived(`tf-page-rail-${section}`);
+
   /** The page's name and its source's, which the page head's own crumbs follow. */
   const lead = $derived<Crumb[]>(
     page === undefined ? [] : [{ name: page.name }, { name: source?.display_name ?? sourceId ?? "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
@@ -171,6 +235,24 @@
   const view = $derived(reads.view);
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(view?.sections[0]?.blocks[0]?.type === "page_head");
+
+  /** The address `Enter` was pressed in a filter's search for (#2734), as `asking` spells it, until its answer is drawn. */
+  let entered = $state<string | null>(null);
+  // Its read failed with nothing of it drawn: the `Enter` goes with it, and a later read of the address opens nothing.
+  $effect(() => {
+    if (reads.failed === null) return;
+    untrack(() => {
+      if (entered !== null && reads.drawn !== entered) entered = null;
+    });
+  });
+
+  /** Go to this address with view state `state`: a new entry, or in place of this one. */
+  function go(state: ViewState, replace: boolean) {
+    const to = pageHash(section, source?.id ?? sourceId ?? "", place.path, state);
+    if (to === location.hash) return;
+    if (replace) replaceAddress(to);
+    else location.hash = to;
+  }
 
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
@@ -181,6 +263,17 @@
     viewState: {
       values: (key) => place.state[key] ?? [],
       href: (key, values) => pageHash(section, source?.id ?? sourceId ?? "", place.path, withState(place.state, key, values)),
+      go: (key, values, replace = false) => go(withState(place.state, key, values), replace),
+      enter: (key, values, replace = false) => {
+        const state = withState(place.state, key, values);
+        if (page !== undefined && source !== undefined) entered = JSON.stringify([source.id, { page: page.role, path: place.path, state }]);
+        go(state, replace);
+      },
+    },
+    entered: () => {
+      if (entered === null || entered !== reads.drawn) return false;
+      entered = null;
+      return true;
     },
     // Never called: every write is drawn disabled until a page's writes are sent (`unsent.ts`).
     act: () => {},
@@ -255,28 +348,35 @@
     own={pace.whose === "view" ? pace.pace : null}
   />{/snippet}
 
-<div class="tf-full" oninput={typed} onfocusout={left}>
-  {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
-  {#if page !== undefined && source === undefined}
-    <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
-  {:else if view === null && reads.failed !== null}
-    <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
-    <div class="tf-acts tf-live-bar">{@render live()}</div>
-    <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
-  {:else if reads.none}
-    <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
-  {:else if view !== null}
-    <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
-    {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
-    {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
-    {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
-      <section aria-label={shown.title} data-section={shown.id}>
-        <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
-        {#each shown.blocks as block, b (b)}
-          <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} {host} /></div>
-          {#if b === 0 && n === 0 && headed}<TfHeldNote {...note} />{/if}
+<div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
+  <TfSideEdge side="page-rail" />
+  <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
+  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} />
+  <TfScroller class="tf-bmain">
+    <div class="tf-full" oninput={typed} onfocusout={left}>
+      {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
+      {#if page !== undefined && source === undefined}
+        <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
+      {:else if view === null && reads.failed !== null}
+        <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
+        <div class="tf-acts tf-live-bar">{@render live()}</div>
+        <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
+      {:else if reads.none}
+        <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
+      {:else if view !== null}
+        <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
+        {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
+        {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
+        {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
+          <section aria-label={shown.title} data-section={shown.id}>
+            <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
+            {#each shown.blocks as block, b (b)}
+              <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} {host} /></div>
+              {#if b === 0 && n === 0 && headed}<TfHeldNote {...note} />{/if}
+            {/each}
+          </section>
         {/each}
-      </section>
-    {/each}
-  {/if}
+      {/if}
+    </div>
+  </TfScroller>
 </div>

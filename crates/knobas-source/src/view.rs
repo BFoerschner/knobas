@@ -18,6 +18,7 @@ pub use crate::Tone;
 pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
+pub use crate::filters::{FilterPill, FilterRange, FilterSearch, RangeOption};
 pub use crate::table::{ColumnKind, Size, TableColumn, TableRow, ViewValue};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
@@ -198,7 +199,8 @@ impl SourceView {
                 | Block::Log { .. }
                 | Block::Tree { .. }
                 | Block::File { .. }
-                | Block::Table { .. } => {}
+                | Block::Table { .. }
+                | Block::Filters { .. } => {}
             }
         }
     }
@@ -385,6 +387,13 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   its own words. Rows are drawn in the order given, one height each, and
 ///   only those in view are drawn. With no row the table draws `no_match`
 ///   where the adapter gave one (a filter is set), else `empty`.
+/// - `filters`: The filters of an adapter page (spec #2719, #2734): pills
+///   with counts ([`FilterPill`]), a search field ([`FilterSearch`]), a
+///   choice of range ([`FilterRange`]) and a note, each bound to a key of
+///   the view state. A press changes the address with that key changed and
+///   reads it again: the adapter answers the narrowed view. Drawn as a filter
+///   bar; `/` outside a field goes to its search field. On a detail, which
+///   has no view state, it draws nothing.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -546,6 +555,19 @@ pub enum Block {
         /// is drawn. Absent on the wire reads as `None`.
         #[serde(default)]
         no_match: Option<String>,
+    },
+    Filters {
+        /// In the order drawn; pills of one key draw as one group.
+        #[serde(default)]
+        pills: Vec<FilterPill>,
+        #[serde(default)]
+        search: Option<FilterSearch>,
+        #[serde(default)]
+        range: Option<FilterRange>,
+        /// A quiet line after the filters: what the search matches, what
+        /// the counts are of. `None` draws none.
+        #[serde(default)]
+        note: Option<String>,
     },
 }
 
@@ -1424,10 +1446,39 @@ mod tests {
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
             },
+            Block::Filters {
+                pills: vec![FilterPill {
+                    label: "Failed".into(),
+                    key: "state".into(),
+                    value: "failed".into(),
+                    count: Some(1_204),
+                    tone: Some(Tone::Err),
+                }],
+                search: Some(FilterSearch {
+                    key: "q".into(),
+                    label: "Find a transfer by its key".into(),
+                }),
+                range: Some(FilterRange {
+                    key: "range".into(),
+                    label: "Started".into(),
+                    options: vec![
+                        RangeOption {
+                            label: "Last 30 minutes".into(),
+                            value: None,
+                        },
+                        RangeOption {
+                            label: "Last 10 minutes".into(),
+                            value: Some("10m".into()),
+                        },
+                    ],
+                }),
+                note: Some("The search matches a part of a transfer's key.".into()),
+            },
         ];
         for block in &probes {
             match block {
-                Block::Table { .. }
+                Block::Filters { .. }
+                | Block::Table { .. }
                 | Block::PageHead { .. }
                 | Block::Facts { .. }
                 | Block::Text { .. }
@@ -1503,7 +1554,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 11, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 12, "a block lost its probe");
     }
 
     /// Spec #2719, #2732: a table as an adapter writes it, with the optional

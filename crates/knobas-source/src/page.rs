@@ -1,5 +1,7 @@
 //! An address on a custom role's page (spec #2719, ADR-0066): what
-//! [`Source::page_view`](crate::Source::page_view) is asked for.
+//! [`Source::page_view`](crate::Source::page_view) is asked for; and the
+//! rail of one source's page, what
+//! [`Source::page_rail`](crate::Source::page_rail) answers (#2735).
 //!
 //! An address is the page, the source, a path the adapter owns and the view
 //! state. The source is the instance asked, so it is not in [`PageAddress`];
@@ -85,6 +87,78 @@ impl PageAddress {
             state,
         }
     }
+}
+
+/// The rail of one source's page (spec #2719, #2735): what
+/// [`Source::page_rail`](crate::Source::page_rail) answers. knobas stacks the
+/// rails of every source that fills the role into one tree, each source a
+/// top row it names itself, so an adapter answers its own source's rows and
+/// never knows of its siblings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct PageRail {
+    /// The rows under the source's own top row, in the order drawn.
+    #[serde(default)]
+    pub rows: Vec<RailRow>,
+    /// The counts on the source's own top row (#2736), as a row's are:
+    /// the whole source's, as the adapter counts them.
+    #[serde(default)]
+    pub counts: Vec<RailCount>,
+}
+
+/// One row of a [`PageRail`]: a scope of the page, whose address shows its
+/// items, and the rows under it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct RailRow {
+    /// The row's identity among its siblings, the same on the next read:
+    /// what the shell remembers a fold by.
+    pub key: String,
+    pub label: String,
+    /// The row's mark, coloured by the tone of what is in it; `None` draws
+    /// none.
+    #[serde(default)]
+    pub tone: Option<crate::Tone>,
+    /// The address the row opens, on the same page and source: its path
+    /// and its view state (the scope picked is a key of it). The shell marks
+    /// the row whose address the page stands on as picked.
+    pub path: String,
+    #[serde(default)]
+    #[ts(type = "Record<string, string[]>")]
+    pub state: ViewState,
+    /// The rows under it, which fold under it. Empty for a leaf.
+    #[serde(default)]
+    pub rows: Vec<RailRow>,
+    /// Whether the row's fold starts shut, until the reader opens it. The
+    /// reader's own choice is remembered over it.
+    #[serde(default)]
+    pub folded: bool,
+    /// Up to three counts (#2736), drawn in fixed columns down the rail,
+    /// one column each by its place in the list: keep a column's tone the
+    /// same on every row, and give a zero rather than leave one out, so the
+    /// columns line up. A group row's counts are the adapter's own: the
+    /// shell sums nothing. Past three are not drawn.
+    #[serde(default)]
+    pub counts: Vec<RailCount>,
+}
+
+/// One count of a [`RailRow`] (#2736): how many of the row's items are in
+/// a state, drawn as a bubble in `tone`, and the way in: a press opens
+/// `path` with `state`, the row's scope with that state's pill on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct RailCount {
+    pub tone: crate::Tone,
+    /// A zero draws nothing and keeps its column; past 999 it draws
+    /// *999+*.
+    pub count: u64,
+    /// What it counts, as its title says it: `3 failed transfers in
+    /// Reefer lane`.
+    pub title: String,
+    pub path: String,
+    #[serde(default)]
+    #[ts(type = "Record<string, string[]>")]
+    pub state: ViewState,
 }
 
 /// The most characters one value of the view state has (#2729): a search's
@@ -185,6 +259,33 @@ mod tests {
         let bare: PageAddress =
             serde_json::from_str(r#"{"page": "x:y", "path": ""}"#).expect("no state decodes");
         assert_eq!(bare, PageAddress::new("x:y", ""));
+    }
+
+    /// A rail as an adapter writes it, its optional fields left out, reads
+    /// as one with none of them (#2735).
+    #[test]
+    fn a_rail_reads_from_the_wire_with_its_optional_fields_left_out() {
+        let rail: PageRail = serde_json::from_value(serde_json::json!({
+            "rows": [{ "key": "lanes", "label": "Lanes", "path": "", "rows": [
+                { "key": "reefer", "label": "Reefer lane", "path": "", "state": { "scope": ["reefer"] }, "tone": "err" },
+            ] }],
+        }))
+        .unwrap();
+        let group = &rail.rows[0];
+        assert_eq!(
+            (group.tone, group.folded, group.state.is_empty()),
+            (None, false, true)
+        );
+        assert_eq!(group.rows[0].tone, Some(crate::Tone::Err));
+        assert_eq!(group.rows[0].state["scope"], ["reefer"]);
+        assert!(
+            group.counts.is_empty() && rail.counts.is_empty(),
+            "no counts"
+        );
+        assert_eq!(
+            serde_json::from_str::<PageRail>("{}").unwrap(),
+            PageRail::default()
+        );
     }
 
     /// What knobas hands the adapter (#2729): only the keys its page names,

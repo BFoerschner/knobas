@@ -90,6 +90,7 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `tickets.field-options` result | from | `knobas_source::ticket::FieldOptions` |
 | `page-views.page-view` parameter `address` | to | `knobas_source::page::PageAddress`: `{"page", "path", "state"}`, `state` a map from a key to a list of values |
 | `page-views.page-view` result | from | an optional `knobas_source::view::SourceView` |
+| `page-views.page-rail` result | from | an optional `knobas_source::page::PageRail` |
 | `refusals.refused-writes` parameter `asks` | to | a list of `knobas_source::grants::WriteAsk` |
 | `refusals.refused-writes` result | from | `knobas_source::view::WithStanding` of a list of `knobas_source::grants::RefusedWrite` |
 | `bytes.file-bytes` result | from | `knobas_source::view::WithStanding` of `"read"`, `{"too_large": {"size": N}}` or `null`; the bytes themselves cross through `byte-sink` |
@@ -270,7 +271,23 @@ The empty path is the page's first address, which its nav entry opens. A path th
 
 The SDK exports it for every component and calls `Adapter::page_view(&self, address)`, which answers none by default. A component built against 1.8.0 or earlier has no such export, and its sources have no page.
 
-Source: `crates/knobas-wasm-host/src/family/pages.rs`, `crates/knobas-wasm-host/wit/pages.wit`, `crates/knobas-source/src/page.rs`, `page_view` in `crates/knobas-app/src/sources/crud.rs`; `crates/knobas-wasm-host/tests/it/pages.rs`.
+A view may hold a filters block (#2734): `{"type": "filters", "pills": [...], "search": {...}, "range": {...}, "note": string or null}`, each part bound to a key of the view state. A pill is `{"label", "key", "value", "count": number or null, "tone": tone or null}`: a press adds its value to the key's values or takes it away, so several can be on. The search is `{"key", "label"}`: its words are the key's one value. The range is `{"key", "label", "options": [{"label", "value": string or null}]}`: the option whose value is null is the key unset. Answer the narrowed view for the state you are handed, and give the table a `no_match` line while a filter is set, saying what you searched.
+
+### `page-rail: func(instance: instance, page: string) -> result<option<json>, source-error>`
+
+`Source::page_rail`: the rail of the source's page `page` (the custom role), read from the source (#2735). knobas stacks every source that fills the role into one tree, each a top row it names as the reader named the source in Settings, and asks each source's component for its own rows alone: a component is never told of its sibling sources.
+
+```json
+{"rows": [{"key": "lanes", "label": "Lanes", "tone": "err", "path": "", "state": {"tab": ["lanes"]}, "folded": false, "rows": [
+  {"key": "reefer", "label": "Reefer lane", "tone": "info", "path": "", "state": {"scope": ["reefer"]}}
+]}]}
+```
+
+A row is a scope of the page: `key` is its identity among its siblings, which knobas remembers its fold by; `tone`, optional, is its mark; `path` and `state` are the address it opens on the same page and source, and the row whose address the page stands on is drawn as picked, so name the scope as a key of the view state (`state_keys`) and answer the view's table for it. `rows`, optional, fold under it, and `folded`, optional, starts the fold shut. `counts`, optional, on a row and on the rail itself for the source's own row, are up to three `{"tone", "count", "title", "path", "state"}`, drawn as bubbles in fixed columns by their place in the list (keep a column's tone the same down the rail, and give a zero rather than leave one out): `title` says what it counts, and `path` and `state` are the address a press opens, the row's scope with that state's pill on. knobas sums nothing: a group's counts are yours. None is no rail: the source's row stands alone. A failed read is an error, which the rail says under the source's row. It has the adapter's HTTP allowance, under its deadline and memory cap.
+
+The SDK exports it for every component and calls `Adapter::page_rail(&self, page)`, which answers none by default. A component built against 1.8.0 or earlier has no such export.
+
+Source: `crates/knobas-wasm-host/src/family/pages.rs`, `crates/knobas-wasm-host/wit/pages.wit`, `crates/knobas-source/src/page.rs`, `crates/knobas-source/src/filters.rs`, `page_view` and `page_rail` in `crates/knobas-app/src/sources/crud.rs`; `crates/knobas-wasm-host/tests/it/pages.rs`.
 
 ## Interface `sink`, imported
 
@@ -974,7 +991,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
 | 1.8.0 | one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), spec #2638. **Imports**: `byte-sink`, `held-trees`, `permissions` (`held`), `credential` (`facts`, `reveal`), `memory` (`get`, `set`, `remove`), `follow-up-notes` (`leave`), `sink.otp-key`, `sink.walked-whole` and `sink.left-out`. **Exports**, each looked up as optional: `refusals.refused-writes`; `bytes.file-bytes`, `bytes.artifact-bytes` and `bytes.attachment-bytes`; the `downloads` target's attachment; `views.view-with-standing` and `views.view-at-tip`; `trees.read-tree`, `trees.read-blob` and `trees.read-archive`; `tree-views.tree-ask` and `tree-views.tree-view`; `mirrors.mirror-view` and `mirrors.mirror-listing`; `walks.refresh-under`; `passwords.read-secret` and `passwords.passwords-write`; `follow-up.follow-up`. **Descriptor keys** the host drops from an older component: `credential_spelling`, `undeclared_reasons`, `mirror_listings`, `tree_shape`, `tree_sections`, `editor_name` on the `page` kind, `search_aliases`, `held_shape`, and among a kind's `payload_paths` its `comments`, its `mentions`, its parents' `key`, its `links`, its `address`, its `status_text`, its `config_projects`, and its `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` (`declared_paths::trim`). **Manifest keys** refused below 1.8.0: `permissions`, `limits.kept_kib`. This row is the one list of what 1.8.0 adds; the other pages link here | #2648, #2652, #2653, #2654, #2659, #2662, #2663, #2664, #2665, #2666, #2668, #2669, #2672, #2673, #2674, #2675, #2676, #2677, #2678, #2679, #2680, #2681, #2682, #2683, #2684, #2685, #2686, #2709, ADR-0065 |
-| 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds. **Exports**, each looked up as optional: `page-views.page-view`. **Descriptor keys** the host drops from an older component: a custom role's claim's `page` ([descriptor.md](descriptor.md#a-custom-roles-page), `family::pages::trim`) | #2721, #2725, #2726 |
+| 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds. **Exports**, each looked up as optional: `page-views.page-view` and `page-views.page-rail`. **Descriptor keys** the host drops from an older component: a custom role's claim's `page` ([descriptor.md](descriptor.md#a-custom-roles-page), `family::pages::trim`) | #2721, #2725, #2726, #2735 |
 
 A minor version only adds. The WIT is versioned rather than one of §10.8's frozen surfaces, but a change to it is announced the same way: in its PR's body, and in a paragraph of `docs/contract.md`'s ledger after §10.8. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
@@ -1003,6 +1020,6 @@ The host does not care how a component was made. To build one without the SDK:
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write`, `follow-up` and `page-view` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write`, `follow-up`, `page-view` and `page-rail` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.
