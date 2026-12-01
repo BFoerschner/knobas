@@ -311,12 +311,22 @@ async fn over_profile(
         let secrets =
             crate::sources::secret_store(profile, crate::sources::SecretStoreKind::Keychain);
         // The installed adapters as the app loads them, so a source of one
-        // is added through the registry that holds it.
+        // is added through the registry that holds it. Only when the run
+        // installs one or adds a source of a kind not compiled in: loading
+        // compiles each artifact (about 3 s for the fixture), which
+        // `just live-demo`'s built-in sources never need.
         let installed = crate::sources::Registry::default();
         let store = install::store_dir(&profile.dir);
-        install::load_installed(db.pool(), &installed, &store)
-            .await
-            .map_err(|e| format!("loading the installed adapters: {e}"))?;
+        let built_in: Vec<String> = installed
+            .templates()
+            .into_iter()
+            .map(|d| d.adapter_kind)
+            .collect();
+        if manifest.is_some() || sources.iter().any(|s| !built_in.contains(&s.adapter_kind)) {
+            install::load_installed(db.pool(), &installed, &store)
+                .await
+                .map_err(|e| format!("loading the installed adapters: {e}"))?;
+        }
         let live = LiveSources::default();
         if let Some(path) = manifest {
             let done = install_local(db.pool(), &installed, &live, &store, &path)

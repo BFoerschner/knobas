@@ -162,8 +162,8 @@ async fn removing_takes_the_source_and_its_credential_and_tolerates_absence() {
 
 // -- the fixture demo's install (#2728) ----------------------------------------
 
-/// The row the install left: its artifact's hash and where it came from.
-async fn installed_row(pool: &PgPool) -> Vec<(String, String)> {
+/// The rows the install left (one, or it installed twice): each artifact's hash and where it came from.
+async fn installed_rows(pool: &PgPool) -> Vec<(String, String)> {
     sqlx::query_as(
         "SELECT artifact_sha256, source_url FROM knobas.external_adapter
           WHERE adapter_kind = 'wasm-fixture'",
@@ -195,7 +195,7 @@ async fn the_fixture_installs_from_its_manifest_once() {
         .await
         .unwrap();
     assert_eq!(second, live_sources::Installed::Unchanged);
-    let rows = installed_row(&pool).await;
+    let rows = installed_rows(&pool).await;
     assert_eq!(rows.len(), 1, "one install: {rows:?}");
     assert_eq!(rows[0].0, knobas_wasm_host::manifest::sha256(&artifact));
 }
@@ -229,7 +229,7 @@ async fn a_rebuilt_fixture_from_another_checkout_updates_the_install_and_keeps_i
         .await
         .unwrap();
     assert_eq!(outcome, live_sources::Installed::Updated);
-    let rows = installed_row(&pool).await;
+    let rows = installed_rows(&pool).await;
     assert_eq!(rows.len(), 1, "still one install: {rows:?}");
     assert_eq!(rows[0].0, knobas_wasm_host::manifest::sha256(&rebuilt));
     assert_eq!(
@@ -251,7 +251,7 @@ async fn a_refused_rebuild_from_another_checkout_leaves_the_install_where_it_cam
     live_sources::install_local(&pool, &registry, &live, store.path(), &path)
         .await
         .unwrap();
-    let before = installed_row(&pool).await;
+    let before = installed_rows(&pool).await;
 
     // Another worktree's manifest names a hash its artifact does not have.
     let rebuilt = patched(&artifact, "Reefer plug audit", "Reefer plug check");
@@ -260,7 +260,7 @@ async fn a_refused_rebuild_from_another_checkout_leaves_the_install_where_it_cam
     let refused = live_sources::install_local(&pool, &registry, &live, store.path(), &moved).await;
     assert!(refused.is_err(), "the hash check refuses it: {refused:?}");
     assert_eq!(
-        installed_row(&pool).await,
+        installed_rows(&pool).await,
         before,
         "the install keeps its artifact and its origin"
     );
