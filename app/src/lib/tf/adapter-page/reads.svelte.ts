@@ -194,6 +194,49 @@ function said(value: object): string {
   return text;
 }
 
+type TableBlock = Extract<ViewBlock, { type: "table" }>;
+
+/**
+ * Table `next` landed over the drawn table `drawn`, row by row (#2771): a row that says what the drawn row of its key
+ * says stays the drawn row's own object, so the table compares and draws again only the rows a read changed; with every
+ * row and the rest unchanged, the drawn table itself. A watched table of thousands of rows lands every few seconds, and
+ * said whole, then each row said again by the table to find what to tint, the landing was a task at the frame budget's
+ * 60 ms line at 6x. The rows are compared, not said: the answer's rows are new objects that are said nowhere else.
+ */
+function landTable(drawn: TableBlock, next: TableBlock): TableBlock {
+  const before = new Map<string, TableBlock["rows"][number]>();
+  for (const row of drawn.rows) if (!before.has(row.key)) before.set(row.key, row);
+  const rows = next.rows.map((row) => {
+    const was = before.get(row.key);
+    return was !== undefined && sameJson(was, row) ? was : row;
+  });
+  const same = rows.length === drawn.rows.length && rows.every((row, n) => row === drawn.rows[n]) && sameBesides(drawn, next, "rows");
+  return same ? drawn : { ...next, rows };
+}
+
+/**
+ * Whether two values from the bridge say the same, as their JSON would: a field that is `undefined` is one JSON leaves
+ * out. Stops at the first difference and allocates nothing.
+ */
+function sameJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (!sameJson(left[i], right[i])) return false;
+    return true;
+  }
+  const [a, b] = [left as Record<string, unknown>, right as Record<string, unknown>];
+  let fields = 0;
+  for (const key in a) {
+    if (a[key] === undefined) continue;
+    fields += 1;
+    if (!sameJson(a[key], b[key])) return false;
+  }
+  for (const key in b) if (b[key] !== undefined) fields -= 1;
+  return fields === 0;
+}
+
 /** Whether two sections, or two views, say the same apart from what they hold (`blocks`, `sections`). */
 const sameBesides = (left: object, right: object, key: string) => JSON.stringify({ ...left, [key]: null }) === JSON.stringify({ ...right, [key]: null });
 
@@ -214,7 +257,9 @@ export function landOver(drawn: SourceView | null, next: SourceView, kept: Reado
     const keep = (old: ViewBlock | undefined, block: ViewBlock, at: number[]): ViewBlock => {
       if (old === undefined) return block;
       const name = heldBlock(section.id, at[0]!, ...at.slice(1));
-      if (kept.has(name) || said(old) === said(block)) return old;
+      if (kept.has(name)) return old;
+      if (old.type === "table" && block.type === "table") return landTable(old, block);
+      if (said(old) === said(block)) return old;
       const inner = arrangedIn(block);
       if (old.type === block.type && inner.length > 0) {
         const before = arrangedIn(old);

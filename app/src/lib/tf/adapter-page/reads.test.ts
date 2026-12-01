@@ -4,7 +4,7 @@
  */
 import { expect, test, vi } from "vitest";
 
-import type { PageAddress, ShownView, SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
+import type { PageAddress, ShownView, SourceView, TableRow, ViewAction, ViewBlock } from "../../ipc/entity";
 import { heldBlock, landOver, PageReads } from "./reads.svelte";
 import { FROM_SYNC } from "./from-sync";
 
@@ -41,6 +41,35 @@ test("an unchanged section and an unchanged block keep their objects; a changed 
   expect(landed.sections[0]!.blocks[0]).toBe(drawn.sections[0]!.blocks[0]);
   expect(landed.sections[0]!.blocks[1]).toBe(next.sections[0]!.blocks[1]);
   expect(landed.sections[2]).toBe(next.sections[2]);
+});
+
+test("a table whose rows changed keeps each unchanged row as the drawn row's own object, wherever it stands (#2771)", () => {
+  const row = (key: string, word: string): TableRow => ({ key, cells: [{ type: "text", text: word }], path: `t/${key}` });
+  const table = (rows: TableRow[]): ViewBlock => ({ type: "table", columns: [{ label: "Word", kind: "text" }], rows, empty: "None." });
+  const drawn = view(["page", [table([row("a", "one"), row("b", "two"), row("c", "three")])]]);
+  // The answer as the bridge hands it: every object new, one row changed, one joined above, the rest the same words.
+  const next = view(["page", [table([row("new", "zero"), row("a", "one"), row("b", "TWO"), row("c", "three")])]]);
+  const landed = landOver(drawn, next);
+  expect(landed).toEqual(next);
+  const [was, is] = [drawn, landed].map((one) => (one.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>).rows);
+  expect(is![1], "row a, unchanged, below a new row").toBe(was![0]);
+  expect(is![3], "row c, unchanged").toBe(was![2]);
+  expect(is![2], "row b changed: the answer's").not.toBe(was![1]);
+  expect(is![0], "the new row is the answer's").toBe((next.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>).rows[0]);
+});
+
+test("a table whose rows are all unchanged, in new objects, is the drawn block (#2771)", () => {
+  const table = (columns: string): ViewBlock => ({
+    type: "table",
+    columns: [{ label: columns, kind: "text" }],
+    rows: [{ key: "a", cells: [{ type: "text", text: "one" }], path: null }],
+    empty: "None.",
+  });
+  const drawn = view(["page", [table("Word")]]);
+  expect(landOver(drawn, view(["page", [table("Word")]]))).toBe(drawn);
+  const renamed = landOver(drawn, view(["page", [table("Name")]]));
+  expect(renamed.sections[0]!.blocks[0], "a column renamed is a changed table").not.toBe(drawn.sections[0]!.blocks[0]);
+  expect((renamed.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>).columns[0]!.label).toBe("Name");
 });
 
 test("the same answer again is what is drawn; with nothing drawn it is the new one", () => {

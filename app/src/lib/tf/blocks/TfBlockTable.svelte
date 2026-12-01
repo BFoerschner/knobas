@@ -180,7 +180,8 @@
    */
   let lit = $state.raw<ReadonlyMap<string, number>>(new Map());
   let turn = 0;
-  let seen: Map<string, string> | null = null;
+  /** Each row as last seen, by key: a read lands an unchanged row as the drawn row's own object (`landOver`, #2771). */
+  let seen: Map<string, TableRow> | null = null;
   let seenFor: string | null = null;
   let seenDraw = false;
   $effect(() => {
@@ -191,18 +192,19 @@
     untrack(() => {
       const overDraw = seenDraw;
       seenDraw = draw;
-      const now = new Map(answer.map((row) => [row.key, said(row)]));
       if (seen === null || seenFor !== at || seen.size === 0) {
-        [seen, seenFor] = [now, at];
+        [seen, seenFor] = [new Map(answer.map((row) => [row.key, row])), at];
         if (lit.size > 0) lit = new Map();
         return;
       }
       turn += 1;
       const next = new Map([...lit].filter(([, of]) => of === turn - 1));
-      for (const [key, was] of now) {
-        const before = seen.get(key);
-        if (before !== was && (before !== undefined || !overDraw)) next.set(key, turn);
-        seen.set(key, was);
+      // A row kept as the drawn object is unchanged without saying it: only the rows the read changed or brought are said.
+      for (const row of answer) {
+        const before = seen.get(row.key);
+        if (before === row) continue;
+        if (before === undefined ? !overDraw : said(before) !== said(row)) next.set(row.key, turn);
+        seen.set(row.key, row);
       }
       if (next.size !== lit.size || [...next].some(([key, of]) => lit.get(key) !== of)) lit = next;
     });
@@ -216,9 +218,10 @@
       if (seen === null || seenFor !== at) return;
       let next: Map<string, number> | null = null;
       for (const [key, row] of answers) {
-        const now = said(row);
-        if (seen.get(key) === now) continue;
-        seen.set(key, now);
+        const before = seen.get(key);
+        if (before === row) continue;
+        seen.set(key, row);
+        if (before !== undefined && said(before) === said(row)) continue;
         (next ??= new Map(lit)).set(key, turn);
       }
       if (next !== null) lit = next;
@@ -227,10 +230,16 @@
   /**
    * What a row says, to tell whether a read changed it: its cells, a duration still counting by when it started (its
    * seconds move with every read, and the clock draws them). Its actions follow its state, and over the mirror's draw
-   * the shell holds them (#2738).
+   * the shell holds them (#2738). Each row object is said once.
    */
+  const saidRows = new WeakMap<TableRow, string>();
   function said(row: TableRow): string {
-    return JSON.stringify(row.cells.map((cell) => (cell?.type === "duration" && cell.since !== null ? { ...cell, seconds: 0 } : cell)));
+    let text = saidRows.get(row);
+    if (text === undefined) {
+      text = JSON.stringify(row.cells.map((cell) => (cell?.type === "duration" && cell.since !== null ? { ...cell, seconds: 0 } : cell)));
+      saidRows.set(row, text);
+    }
+    return text;
   }
   /** The tint played out: a row windowed out after it and drawn again is not tinted twice. */
   function played(event: AnimationEvent, key: string) {

@@ -155,6 +155,33 @@ test("a row that changed is redrawn in place and tinted once; the rows that did 
   expect(lit(), "a tint unplayed at the read after next is dropped").toEqual([]);
 });
 
+test("a read says again only the rows it changed: a table of thousands lands every few seconds (#2771)", async () => {
+  await start();
+  const keys = rowKeys();
+  const changed = keys[3]!;
+  /** Each row's container, a cell no other read or ask carries: a JSON that holds it said that row's cells. */
+  const containers = new Map(keys.map((key) => [key, text(rowOf(key).querySelector(".tf-vt-cell.tf-vt-mono"))]));
+  expect(new Set(containers.values()).size, "a container names its row").toBe(keys.length);
+  const stringify = vi.spyOn(JSON, "stringify");
+  const saidRows = () => keys.filter((key) => stringify.mock.results.some((one) => String(one.value ?? "").includes(containers.get(key)!)));
+  // A transfer still under way counts its seconds on in every answer: the table tells whether that is all that moved.
+  const counting = keys.filter((key) => rowOf(key).querySelector(".tf-vt-running") !== null);
+  expect(counting.length, "some rows count on, most do not").toBeGreaterThan(0);
+  expect(counting).not.toContain(changed);
+  try {
+    await pass(PACE);
+    expect(lit(), "the read changed nothing").toEqual([]);
+    expect(saidRows(), "an answer the same as drawn says only the rows still counting").toEqual(counting);
+    stringify.mockClear();
+    moves = (rows) => rows.map((row) => (row.key === changed ? { ...row, cells: row.cells.map((cell) => (cell?.type === "number" ? { type: "number", number: cell.number + 7 } : cell)) } : row));
+    await pass(PACE);
+    expect(lit()).toEqual([changed]);
+    expect(saidRows(), "and the changed row").toEqual(keys.filter((key) => key === changed || counting.includes(key)));
+  } finally {
+    stringify.mockRestore();
+  }
+});
+
 test("new rows join at once while the pointer is off the list and no row is picked, where they sort, and are tinted", async () => {
   await start();
   const before = rowKeys();
