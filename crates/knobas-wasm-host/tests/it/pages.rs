@@ -130,7 +130,10 @@ fn a_1_9_component_opens_its_transfers_on_its_page_and_an_older_one_does_not() {
             "transfer/{key}".to_owned()
         )]
     );
-    assert_eq!(knobas_source::page::check_opens_at(&adapter.template()), Ok(()));
+    assert_eq!(
+        knobas_source::page::check_opens_at(&adapter.template()),
+        Ok(())
+    );
     for (path, version) in [
         (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
         (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),

@@ -3036,7 +3036,7 @@ const CASES: Case[] = [
     name: "TfAdapterPage",
     source: "lib/tf/adapter-page/TfAdapterPage.svelte",
     open: (target) => {
-      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }] }]);
+      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }], item_paths: {} }]);
       return {
         app: mount(TfAdapterPage, {
           target,

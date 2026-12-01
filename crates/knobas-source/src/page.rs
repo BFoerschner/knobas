@@ -441,9 +441,15 @@ mod tests {
     #[test]
     fn a_kind_opens_at_a_path_on_a_page_its_adapter_brings() {
         assert_eq!(check_opens_at(&yard(None)), Ok(()));
-        assert_eq!(check_opens_at(&yard(at("harbour:desk", "transfer/{key}"))), Ok(()));
+        assert_eq!(
+            check_opens_at(&yard(at("harbour:desk", "transfer/{key}"))),
+            Ok(())
+        );
         assert_eq!(check_opens_at(&yard(at("harbour:desk", "{key}"))), Ok(()));
-        assert_eq!(check_opens_at(&yard(at("harbour:desk", "lane/a/{key}/log"))), Ok(()));
+        assert_eq!(
+            check_opens_at(&yard(at("harbour:desk", "lane/a/{key}/log"))),
+            Ok(())
+        );
     }
 
     /// Each fault is refused, with a sentence naming the kind.
@@ -474,15 +480,24 @@ mod tests {
         let mut unknown = yard(at("harbour:desk", "transfer/{key}"));
         unknown.payload_paths[0].kind = "berth".into();
         let error = check_opens_at(&unknown).unwrap_err();
-        assert!(error.contains("\"berth\"") && error.contains("no such kind"), "{error}");
+        assert!(
+            error.contains("\"berth\"") && error.contains("no such kind"),
+            "{error}"
+        );
     }
 
     /// The key takes the placeholder's place, as written; an empty key opens nowhere.
     #[test]
     fn an_item_s_path_is_the_template_with_its_key() {
         let opens = at("harbour:desk", "transfer/{key}/log").unwrap();
-        assert_eq!(opens.path_of("reefer-1").as_deref(), Some("transfer/reefer-1/log"));
-        assert_eq!(opens.path_of("a b/c").as_deref(), Some("transfer/a b/c/log"));
+        assert_eq!(
+            opens.path_of("reefer-1").as_deref(),
+            Some("transfer/reefer-1/log")
+        );
+        assert_eq!(
+            opens.path_of("a b/c").as_deref(),
+            Some("transfer/a b/c/log")
+        );
         assert_eq!(opens.path_of(""), None);
     }
 }

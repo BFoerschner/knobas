@@ -1685,21 +1685,23 @@ pub async fn installed_pages(
     let mut pages: Vec<super::InstalledPage> = declared
         .iter()
         .zip(scopes)
-        .map(|((role, page, adapter_kind, item_paths), scope)| super::InstalledPage {
-            role: role.clone(),
-            name: page.name.clone(),
-            adapter_kind: adapter_kind.clone(),
-            pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
-            sources: rows
-                .iter()
-                .filter(|row| row.enabled && scope.sources.contains(&row.id))
-                .map(|row| super::PageSource {
-                    id: row.id.clone(),
-                    display_name: row.display_name.clone(),
-                })
-                .collect(),
-            item_paths: item_paths.clone(),
-        })
+        .map(
+            |((role, page, adapter_kind, item_paths), scope)| super::InstalledPage {
+                role: role.clone(),
+                name: page.name.clone(),
+                adapter_kind: adapter_kind.clone(),
+                pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
+                sources: rows
+                    .iter()
+                    .filter(|row| row.enabled && scope.sources.contains(&row.id))
+                    .map(|row| super::PageSource {
+                        id: row.id.clone(),
+                        display_name: row.display_name.clone(),
+                    })
+                    .collect(),
+                item_paths: item_paths.clone(),
+            },
+        )
         .collect();
     for page in &mut pages {
         page.sources.sort_by(|a, b| a.id.cmp(&b.id));
