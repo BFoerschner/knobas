@@ -74,5 +74,5 @@ knobas reads a source in two ways: the sync, every few minutes, and a page's one
 - ADR-0020's rule 1 (a view is read when the detail opens) is amended in place, with a dated note, by the ticket that builds the watch: a view on an adapter page is read again at the watch's pace. ADR-0031 is amended on who refreshes, and ADR-0042 on a page address being held and drawn from the mirror.
 - The cap of four is kept in the app, where the watch issues its reads. The HTTP crate does not change.
 - The IPC schema gains reads for a view and for older rows, and the per-source default pace setting, carried in a backup and dropped with its source (contract §10.8).
-- A migration is owed for the held read of a page address only if the held read's key cannot take an address as it is, which is not yet verified (contract §10.8).
+- A migration is owed for the held read of a page address only if the held read's key cannot take an address as it is. #2730 settled it: the key takes one as it is, and no migration was needed (ADR-0042's note).
 - Open until a real server is read, and the adapter's spec to settle: the right default pace.
