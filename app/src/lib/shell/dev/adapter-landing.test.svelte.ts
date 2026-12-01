@@ -31,6 +31,10 @@ let moves: (rows: TableRow[]) => TableRow[] = (rows) => rows;
 let knows: (rows: TableRow[]) => TableRow[] = (rows) => rows;
 /** The keys of each `page_rows` asked, in order. */
 let askedByKey: string[][] = [];
+/** The table each `page_rows` named (#2773), in order. */
+let askedOfTable: string[] = [];
+/** What becomes of the yard's table in each answer: a test may put a second table beside it (#2773). */
+let shape: (table: ViewBlock) => ViewBlock = (table) => table;
 /** While set, a `page_rows` answers only once it settles: the read by key is out. */
 let rowsHeld: Promise<void> | null = null;
 /** Whether the source reads no rows by key, as a component built before 1.9.0. */
@@ -41,7 +45,7 @@ const ROWS = 30;
 
 /** Every table of `view` with its newest rows as `moves` says. */
 function moved(view: SourceView): SourceView {
-  const table = (block: ViewBlock): ViewBlock => (block.type === "table" ? { ...block, rows: moves(block.rows.slice(0, ROWS)) } : block);
+  const table = (block: ViewBlock): ViewBlock => (block.type === "table" ? shape({ ...block, rows: moves(block.rows.slice(0, ROWS)) }) : block);
   return { ...view, sections: view.sections.map((section) => ({ ...section, blocks: section.blocks.map(table) })) };
 }
 
@@ -69,6 +73,7 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
     },
     page_rows: (args) => {
       askedByKey.push([...(args["keys"] as string[])]);
+      askedOfTable.push(String(args["table"]));
       const answer = () => {
         const rows = rowsNone ? null : (pageRows(args) as TableRow[] | null);
         return rows === null ? null : knows(rows);
@@ -82,6 +87,8 @@ beforeEach(() => {
   moves = (rows) => rows;
   knows = (rows) => rows;
   askedByKey = [];
+  askedOfTable = [];
+  shape = (table) => table;
   rowsHeld = null;
   rowsNone = false;
   target = document.createElement("div");
@@ -307,6 +314,28 @@ test("a row that stopped matching the filter is drawn in its new state where it 
   pill("Running").click();
   await until(() => !location.hash.includes("state=") && rowKeys().length > before.length, "unfiltering never drew");
   expect(rowKeys()).not.toContain(finished);
+});
+
+test("two tables of one view hold their rows left out apart (#2773): each is asked for by its `id`, and lands in its own table", async () => {
+  // A second table under the yard's, named apart, holding the yard's first rows: the fixture knows no table `copy`.
+  shape = (table) => {
+    if (table.type !== "table") return table;
+    const { older: _, ...plain } = table;
+    return { type: "stack", blocks: [table, { ...plain, id: "copy", rows: table.rows.slice(0, 3) }] };
+  };
+  await start(`${YARD}?state=running`);
+  const finished = rowKeys()[0]!;
+  const copy = () => shown()!.querySelectorAll<HTMLElement>(".tf-vt")[1]!;
+  const inCopy = () => copy().querySelector<HTMLElement>(`.tf-vt-body > [role=row][data-key="${CSS.escape(finished)}"]`)!;
+  moves = (rows) => rows.filter((row) => row.key !== finished);
+  knows = (rows) => rows.map((row) => (row.key === finished ? done(row) : row));
+  await pass(PACE);
+  expect(askedOfTable.slice().sort(), "one read by key a table, naming it").toEqual(["", "copy"]);
+  expect(askedByKey).toEqual([[finished], [finished]]);
+  expect(stateOf(finished), "the yard's table: in its new state").toBe("Done");
+  expect(gone(), "the yard's table: not muted").toEqual([]);
+  expect(inCopy().classList.contains("tf-vt-gone"), "the copy, which the source reads no rows of: muted, as it was").toBe(true);
+  expect(inCopy().querySelector(".tf-vt-state [aria-label]")?.getAttribute("aria-label"), "not the yard's answer").toBe("Running");
 });
 
 test("while the read by key is out, a row the answer left out is drawn as it was, not muted", async () => {

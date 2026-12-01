@@ -1287,15 +1287,18 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
-    /// The items of `address`'s list older than `before`, the key of its
-    /// table's last row, or empty for a table with no row: then the items
-    /// past what your table's answer lists (1.9.0, #2747): `knobas_source::Source::page_older`.
-    /// Read them from the source, newest first, at most `count`, narrowed by
-    /// the view state as your table is, each the item your sync would have
-    /// emitted: knobas draws them with your [`page_draw`](Adapter::page_draw)
-    /// under the table's rows and stores nothing. Give the table an `older`
-    /// so knobas asks. Fewer than `count` is the start of the history; a
-    /// failed read is an error.
+    /// The items of the list of `address`'s table `table` older than
+    /// `before`, the key of that table's last row, or empty for a table with
+    /// no row: then the items past what its answer lists (1.9.0, #2747):
+    /// `knobas_source::Source::page_older`. `table` is the table's `id`,
+    /// empty for your view's table that names none (#2773), so a view with
+    /// two tables knows which is read. Read them from the source, newest
+    /// first, at most `count`, narrowed by the view state as that table is,
+    /// each the item your sync would have emitted: knobas draws them with
+    /// your [`page_draw`](Adapter::page_draw), takes the rows of the drawn
+    /// table of that `id`, joins them under the table's rows and stores
+    /// nothing. Give the table an `older` so knobas asks. Fewer than `count`
+    /// is the start of the history; a failed read is an error.
     ///
     /// The default is `None`, no older rows, which is what a component built
     /// against 1.8.0 or earlier answers too.
@@ -1310,19 +1313,22 @@ pub trait Adapter: Sized + 'static {
     fn page_older(
         &self,
         address: &knobas_source::page::PageAddress,
+        table: &str,
         before: &str,
         count: u32,
     ) -> Result<Option<Vec<SyncItem>>, SourceError> {
-        let _ = (address, before, count);
+        let _ = (address, table, before, count);
         Ok(None)
     }
 
-    /// The rows of `address`'s table keyed `keys`, read from the source
-    /// whatever the address's view state narrows (1.9.0, #2766):
-    /// `knobas_source::Source::page_rows`. knobas asks for the rows it drew
+    /// The rows of `address`'s table `table` keyed `keys`, read from the
+    /// source whatever the address's view state narrows (1.9.0, #2766):
+    /// `knobas_source::Source::page_rows`. `table` is the table's `id`,
+    /// empty for your view's table that names none (#2773): each table is
+    /// asked for its own rows. knobas asks for the rows the table drew
     /// that your answer of the address left out, because they stopped
     /// matching the reader's filter, and draws each where it stood in its
-    /// new state until the reader filters again. Answer each as your table
+    /// new state until the reader filters again. Answer each as that table
     /// draws it, with the same columns; leave out a key you no longer know,
     /// and knobas keeps that row muted as last answered. A failed read is
     /// an error.
@@ -1341,9 +1347,10 @@ pub trait Adapter: Sized + 'static {
     fn page_rows(
         &self,
         address: &knobas_source::page::PageAddress,
+        table: &str,
         keys: &[String],
     ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourceError> {
-        let _ = (address, keys);
+        let _ = (address, table, keys);
         Ok(None)
     }
 

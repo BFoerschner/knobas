@@ -231,6 +231,32 @@ impl SourceView {
             .collect()
     }
 
+    /// Whether the view's tables, those an arrangement holds too, name
+    /// themselves apart (#2773): a read by key or past the mirror names the
+    /// table it is of by its `id`, so at most one table names none and no
+    /// two share a name. A view that breaks it is not drawn: the external
+    /// host fails the read naming the adapter, and battery clause 33 fails.
+    ///
+    /// # Errors
+    ///
+    /// The first name two tables share, in words.
+    pub fn check_tables(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for block in self.every_block() {
+            let Block::Table { id, .. } = block else {
+                continue;
+            };
+            if !seen.insert(id.as_str()) {
+                return Err(if id.is_empty() {
+                    "two tables name no `id`: every table of a view but one names itself".to_owned()
+                } else {
+                    format!("two tables are named {id:?}: each table of a view names itself apart")
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Calls `f` on every block of every section, as
     /// [`SourceView::every_block`] lists them.
     pub fn each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
@@ -415,12 +441,14 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   toolbar action does, against the item or address the view is of.
 ///   `tabs` are addresses ([`PageTab`], #2729): each sets one key of the
 ///   view state. Every string is source text, interpolated.
-/// - `table`: The one table of an adapter page (spec #2719, #2732): typed
+/// - `table`: A table of an adapter page (spec #2719, #2732): typed
 ///   [`TableColumn`]s, each with a [`ColumnKind`] and a typed [`Size`] for
 ///   its width, and [`TableRow`]s of typed [`ViewValue`]s the shell says in
 ///   its own words. Rows are drawn in the order given, one height each, and
 ///   only those in view are drawn. With no row the table draws `no_match`
-///   where the adapter gave one (a filter is set), else `empty`.
+///   where the adapter gave one (a filter is set), else `empty`. A view
+///   that holds several names each apart by its `id` (#2773), which the
+///   reads of one table's rows name.
 /// - `columns`, `stack`, `side_panel`: Blocks that arrange others (spec
 ///   #2719, #2731; [`crate::arrange`]). `columns` puts blocks side by side,
 ///   each [`Column`] holding one block on a typed track ([`Size`]); `stack`
@@ -589,6 +617,16 @@ pub enum Block {
         pace: Option<crate::page::Pace>,
     },
     Table {
+        /// Which table of the view this is (#2773): what a read by key
+        /// ([`Source::page_rows`](crate::Source::page_rows)) and a read past
+        /// the mirror ([`Source::page_older`](crate::Source::page_older))
+        /// name, so the adapter answers for this table and the shell lands
+        /// the rows in it. Empty, the default, for a view's one table; with
+        /// several, every table but one names itself, each apart from the
+        /// others ([`SourceView::check_tables`]). Left out when empty.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[ts(as = "Option<String>", optional)]
+        id: String,
         columns: Vec<TableColumn>,
         /// In the order the adapter lists them; the shell keeps it.
         rows: Vec<TableRow>,
@@ -1473,6 +1511,7 @@ mod tests {
                 pace: Some(crate::page::Pace::TwoSeconds),
             },
             Block::Table {
+                id: String::new(),
                 columns: vec![
                     TableColumn {
                         label: String::new(),
@@ -1735,6 +1774,67 @@ mod tests {
         assert_eq!(view.sections[0].blocks.len(), 16, "a block lost its probe");
     }
 
+    /// #2773: a read by key or past the mirror names the table it is of, so
+    /// the tables of one view, those an arrangement holds too, name
+    /// themselves apart. One table may name none; a second that names none,
+    /// or two of one name, is a fault that says which.
+    #[test]
+    fn the_tables_of_a_view_name_themselves_apart() {
+        let table = |id: Option<&str>| {
+            let mut wire = serde_json::json!({
+                "type": "table", "columns": [], "rows": [], "empty": "",
+            });
+            if let Some(id) = id {
+                wire["id"] = id.into();
+            }
+            serde_json::from_value::<Block>(wire).unwrap()
+        };
+        let view = |blocks: Vec<Block>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks,
+            }])
+        };
+        let panel = |panel: Block, main: Block| Block::SidePanel {
+            width: None,
+            panel: Box::new(panel),
+            main: Box::new(main),
+        };
+        assert_eq!(view(vec![table(None)]).check_tables(), Ok(()));
+        assert_eq!(
+            view(vec![panel(table(Some("steps")), table(None))]).check_tables(),
+            Ok(()),
+            "one table names none, the other names itself"
+        );
+        assert_eq!(
+            view(vec![panel(table(None), table(None))]).check_tables(),
+            Err("two tables name no `id`: every table of a view but one names itself".to_owned())
+        );
+        assert_eq!(
+            view(vec![
+                table(Some("steps")),
+                panel(table(None), table(Some("steps")))
+            ])
+            .check_tables(),
+            Err(
+                "two tables are named \"steps\": each table of a view names itself apart"
+                    .to_owned()
+            )
+        );
+        let Block::Table { id, .. } = table(None) else {
+            unreachable!()
+        };
+        assert_eq!(id, "", "absent reads as the table that names none");
+        assert_eq!(
+            serde_json::to_value(table(None)).unwrap().get("id"),
+            None,
+            "and is left out again"
+        );
+    }
+
     /// Spec #2719, #2732: a table as an adapter writes it, with the optional
     /// fields left out, reads as a table with none of them, and every typed
     /// value and size is spelled by its `type`.
@@ -1753,6 +1853,7 @@ mod tests {
             "empty": "Nothing yet.",
         });
         let Block::Table {
+            id: _,
             columns,
             rows,
             empty,

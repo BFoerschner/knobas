@@ -3,7 +3,8 @@
  * reaches the table's end, a page at a time (`page_older`), each answer the source's items before the table's last row
  * drawn as its rows, joining under it, until the source says its history starts there. Nothing read so is kept but here,
  * for the address drawn: another address, a pill or a search, starts again from its own table. Each read counts toward
- * the four of the source's page reads in flight (`heldInFlight`).
+ * the four of the source's page reads in flight (`heldInFlight`). One for each table of the view that reads its older
+ * rows, named by its `id` (#2773): each reads and holds its own.
  */
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, TableRow } from "../../ipc/entity";
@@ -22,7 +23,7 @@ export type OlderState = "more" | "reading" | "end" | "waiting" | { failed: stri
 
 /** The read, injectable so a test needs no bridge. */
 export interface OlderPorts {
-  pageOlder: (sourceId: string, address: PageAddress, before: string, count: number) => Promise<PageOlder | null>;
+  pageOlder: (sourceId: string, address: PageAddress, table: string, before: string, count: number) => Promise<PageOlder | null>;
 }
 
 export class OlderRows {
@@ -32,9 +33,12 @@ export class OlderRows {
   #state = $state<OlderState>("more");
   #turn = 0;
   readonly #ports: OlderPorts;
+  /** The table's `id`, empty for the view's table that names none: what each read names. */
+  readonly #table: string;
 
-  constructor(ports: OlderPorts) {
+  constructor(ports: OlderPorts, table = "") {
     this.#ports = ports;
+    this.#table = table;
   }
 
   /** The rows read past the table of address `at`, newest first; none for another address. */
@@ -63,7 +67,7 @@ export class OlderRows {
     this.#state = "reading";
     const [sourceId, address] = JSON.parse(at) as [string, PageAddress];
     // A read of the source as the page's are, so it counts toward their four in flight (#2744).
-    heldInFlight(sourceId, () => this.#ports.pageOlder(sourceId, address, before, OLDER_PAGE)).then(
+    heldInFlight(sourceId, () => this.#ports.pageOlder(sourceId, address, this.#table, before, OLDER_PAGE)).then(
       (older) => {
         if (turn !== this.#turn) return;
         if (older === null) {

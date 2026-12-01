@@ -337,6 +337,7 @@ async fn rows_past_the_mirror_are_read_from_the_source_and_stored_nowhere() {
                 &yard.live,
                 "yard",
                 &address,
+                "",
                 &before,
                 count,
             )

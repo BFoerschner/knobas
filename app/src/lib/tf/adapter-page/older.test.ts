@@ -16,7 +16,7 @@ test("older rows join in order for their address, stop at the start of the histo
   const asked: string[] = [];
   const answers: ((older: PageOlder | null) => void)[] = [];
   const older = new OlderRows({
-    pageOlder: (_source, _address, before) => {
+    pageOlder: (_source, _address, _table, before) => {
       asked.push(before);
       return new Promise((resolve) => answers.push(resolve));
     },
@@ -40,7 +40,7 @@ test("a read past the table is one of the source's four page reads in flight (#2
   forgetWatch();
   const asked: string[] = [];
   const older = new OlderRows({
-    pageOlder: (_source, _address, before) => {
+    pageOlder: (_source, _address, _table, before) => {
       asked.push(before);
       return Promise.resolve({ rows: [], end: true });
     },
@@ -59,7 +59,7 @@ test("a read past the table is one of the source's four page reads in flight (#2
 test("an answer that brings no row past the last stops the reading, which would only ask the same again", async () => {
   const asked: string[] = [];
   const older = new OlderRows({
-    pageOlder: (_source, _address, before) => {
+    pageOlder: (_source, _address, _table, before) => {
       asked.push(before);
       return Promise.resolve({ rows: [], end: false });
     },
@@ -68,4 +68,17 @@ test("an answer that brings no row past the last stops the reading, which would 
   await vi.waitFor(() => expect(older.state(AT)).toBe("end"));
   older.more(AT, "k3");
   expect(asked).toEqual(["k3"]);
+});
+
+test("a table's read past the mirror names that table (#2773), and holds its own rows", async () => {
+  const asked: [string, string][] = [];
+  const ports = { pageOlder: (_source: string, _address: unknown, table: string, before: string) => (asked.push([table, before]), Promise.resolve({ rows: [row(`${table}-old`)], end: true })) };
+  const main = new OlderRows(ports);
+  const steps = new OlderRows(ports, "steps");
+  main.more(AT, "k3");
+  steps.more(AT, "s3");
+  expect(asked).toEqual([["", "k3"], ["steps", "s3"]]);
+  await vi.waitFor(() => expect(steps.state(AT)).toBe("end"));
+  expect(steps.rows(AT).map((one) => one.key)).toEqual(["steps-old"]);
+  expect(main.rows(AT).map((one) => one.key)).toEqual(["-old"]);
 });

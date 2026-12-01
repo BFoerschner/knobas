@@ -81,17 +81,22 @@
     echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
     /**
      * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
-     * them, and which of them was pressed. The page goes to that row's address, where `J` and `K` step through the
-     * rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every row plain.
+     * them, which of them was pressed, and the table's `id` (#2773). The page goes to that row's address, where `J` and
+     * `K` step through the rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every
+     * row plain.
      */
-    openRow: ((rows: readonly WalkRow[], at: number) => void) | null;
-    /** The key of the row a table picks as it draws: the one the reader left when `Esc` brought them back from a walk. */
-    leftRow: () => string | null;
+    openRow: ((rows: readonly WalkRow[], at: number, table: string) => void) | null;
     /**
-     * Whether `Enter` was pressed in a filter's search for the answer now drawn (#2734), asked once: `true` hands it to the
-     * table that asks, which opens the one row or picks the first. Absent where no filter stands.
+     * The key of the row table `table` picks as it draws: the one the reader left when `Esc` brought them back from a walk
+     * that table started (#2773).
      */
-    entered?: () => boolean;
+    leftRow: (table: string) => string | null;
+    /**
+     * Whether `Enter` was pressed in a filter's search for the answer now drawn (#2734), asked once by table `table`:
+     * `true` hands it to the view's table that names no `id` (#2773), the list the filters narrow, which opens the one row
+     * or picks the first. Absent where no filter stands.
+     */
+    entered?: (table: string) => boolean;
     /**
      * The shell's *Live* control (#2742, ADR-0067), drawn last in a page head's toolbar, where a page's *Refresh*
      * stands. Absent on a detail, which is not watched.
@@ -118,19 +123,22 @@
     leftOut?: LeftOutHost | undefined;
   }
 
-  /** What a watched table asks of its page for the rows a read left out (#2766). */
+  /**
+   * What a watched table asks of its page for the rows a read left out (#2766), each table by its `id` (#2773): its keys
+   * are asked of the source naming it, and the answers are its alone.
+   */
   export interface LeftOutHost {
-    /** The table joins with the keys of its rows the answer drawn left out, asked after each read; answers its leave. */
-    join: (keys: () => readonly string[]) => () => void;
-    /** What the page knows of the row keyed `key` that the answer drawn left out. */
-    of: (key: string) => LeftOutRow | undefined;
+    /** Table `table` joins with the keys of its rows the answer drawn left out, asked after each read; answers its leave. */
+    join: (table: string, keys: () => readonly string[]) => () => void;
+    /** What the page knows of the row keyed `key` of table `table` that the answer drawn left out. */
+    of: (table: string, key: string) => LeftOutRow | undefined;
   }
 
-  /** What a table that reads its older rows asks of its page (#2747). */
+  /** What a table that reads its older rows asks of its page (#2747), each table by its `id` (#2773). */
   export interface OlderHost {
-    rows: () => readonly TableRow[];
-    state: () => OlderState;
-    more: (before: string) => void;
+    rows: (table: string) => readonly TableRow[];
+    state: (table: string) => OlderState;
+    more: (table: string, before: string) => void;
   }
 
   /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */

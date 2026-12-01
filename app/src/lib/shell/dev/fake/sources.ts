@@ -1003,12 +1003,12 @@ export function handlers(): Handlers {
     // The rows of a page's table past the mirror (#2747), read from the fixture's log.
     page_older: (args) => {
       const id = String(args["sourceId"] ?? "");
-      return fakePageOlder(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["before"] ?? ""), Number(args["count"] ?? 50));
+      return fakePageOlder(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["table"] ?? ""), String(args["before"] ?? ""), Number(args["count"] ?? 50));
     },
     // The rows a watch's read left out, by their keys (#2766), as the fixture answers them.
     page_rows: (args) => {
       const id = String(args["sourceId"] ?? "");
-      return fakePageRows(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, (args["keys"] ?? []) as string[]);
+      return fakePageRows(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["table"] ?? ""), (args["keys"] ?? []) as string[]);
     },
     // A watch's catch-up (#2746): the fake's mirror is its draw, which the fixture's sync keeps current, so nothing
     // is asked.

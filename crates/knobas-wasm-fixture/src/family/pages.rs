@@ -72,6 +72,13 @@ pub(crate) fn page_view(
             });
             transfer(&fixture.id, found.as_ref(), key)
         }
+        // Two tables that name no `id` (#2773): a view the host refuses.
+        (TWO_UNNAMED, None) => {
+            let twin = || table(Vec::new(), "Nothing here.");
+            page(vec![
+                json!({ "type": "side_panel", "panel": twin(), "main": twin() }),
+            ])
+        }
         (_, None) => unknown(address),
     };
     Ok(Some(decoded(view)))
@@ -82,15 +89,17 @@ pub(crate) fn page_view(
 /// keeps, narrowed by the view state as the table is, newest first, at most
 /// `count`, each as the sync would have emitted it. Back to the log's start,
 /// two hours; fewer than `count` is its start. `None` for a page that is not
-/// the fixture's, an address that lists no transfers, and a `before` that
-/// keys none. A faulted fixture fails the read.
+/// the fixture's, an address that lists no transfers, a table other than the
+/// yard's, which names none (#2773), and a `before` that keys none. A faulted
+/// fixture fails the read.
 pub(crate) fn page_older(
     fixture: &Fixture,
     address: &PageAddress,
+    table: &str,
     before: &str,
     count: u32,
 ) -> Result<Option<Vec<SyncItem>>, SourceError> {
-    if address.page != ROLE || !address.path.is_empty() {
+    if address.page != ROLE || !address.path.is_empty() || !table.is_empty() {
         return Ok(None);
     }
     fixture.healthy()?;
@@ -118,14 +127,16 @@ pub(crate) fn page_older(
 /// The yard's rows keyed `keys` (#2766): each transfer the yard holds as
 /// its table draws the row, whatever the view state narrows, in the order
 /// asked; a key the yard holds no transfer of is left out. `None` for a
-/// page that is not the fixture's and an address that lists no transfers.
-/// A faulted fixture fails the read.
+/// page that is not the fixture's, an address that lists no transfers and a
+/// table other than the yard's, which names none (#2773). A faulted fixture
+/// fails the read.
 pub(crate) fn page_rows(
     fixture: &Fixture,
     address: &PageAddress,
+    table: &str,
     keys: &[String],
 ) -> Result<Option<Vec<TableRow>>, SourceError> {
-    if address.page != ROLE || !address.path.is_empty() {
+    if address.page != ROLE || !address.path.is_empty() || !table.is_empty() {
         return Ok(None);
     }
     fixture.healthy()?;
@@ -279,6 +290,10 @@ fn counts(of: &[&lanes::Held], lane: Option<(&str, &str)>) -> Vec<Value> {
 
 /// What a transfer's address starts with; its key follows (#2733).
 const TRANSFER: &str = "transfer/";
+
+/// An address whose view holds two tables that name no `id` (#2773), which
+/// the host refuses: a read of one table's rows could not say which.
+const TWO_UNNAMED: &str = "two-unnamed-tables";
 
 /// The source actions on a transfer's row (#2748), declared in the
 /// descriptor beside [`crate::BOOK_REPAIR`]: what each is called, the state

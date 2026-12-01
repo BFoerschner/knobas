@@ -131,20 +131,21 @@ impl Source for Fake {
     async fn page_rows(
         &self,
         address: &knobas_source::page::PageAddress,
+        table: &str,
         keys: &[String],
     ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourceError> {
         self.lanes
             .lock()
             .unwrap()
             .push(("rows", knobas_http::current_lane()));
-        // The keys it knows, each a row that says the path it was asked on; `gone` it no longer knows.
+        // The keys it knows, each a row that says the path and the table it was asked on; `gone` it no longer knows.
         Ok(Some(
             keys.iter()
                 .filter(|key| *key != "gone")
                 .map(|key| knobas_source::table::TableRow {
                     key: key.clone(),
                     cells: vec![Some(knobas_source::view::ViewValue::Text {
-                        text: address.path.clone(),
+                        text: format!("{} {table}", address.path),
                     })],
                     path: None,
                     entity: None,
@@ -430,8 +431,8 @@ async fn a_watch_s_tick_of_a_rail_goes_behind_and_a_persons_read_goes_first() {
 
 /// The rows a watch's read left out, read by their keys (#2766, ADR-0067),
 /// go in the background lane whoever's read they follow, and answer the
-/// adapter's rows: the keys it knows, each as its table draws it. Red
-/// before: no command.
+/// adapter's rows: the keys it knows, each as the table it names (#2773)
+/// draws it. Red before: no command.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_rows_a_read_left_out_are_read_behind_by_their_keys() {
     let lanes: Lanes = Arc::default();
@@ -443,7 +444,7 @@ async fn the_rows_a_read_left_out_are_read_behind_by_their_keys() {
                 "page_rows",
                 json!({ "sourceId": SRC,
                         "address": { "page": "mock:desk", "path": "yard", "state": { "state": ["running"] } },
-                        "keys": ["BERTH-1", "gone", "BERTH-2"] }),
+                        "table": "berths", "keys": ["BERTH-1", "gone", "BERTH-2"] }),
             )],
         )
     })
@@ -452,8 +453,8 @@ async fn the_rows_a_read_left_out_are_read_behind_by_their_keys() {
     assert_eq!(
         answers[0],
         json!([
-            { "key": "BERTH-1", "cells": [{ "type": "text", "text": "yard" }], "path": null },
-            { "key": "BERTH-2", "cells": [{ "type": "text", "text": "yard" }], "path": null },
+            { "key": "BERTH-1", "cells": [{ "type": "text", "text": "yard berths" }], "path": null },
+            { "key": "BERTH-2", "cells": [{ "type": "text", "text": "yard berths" }], "path": null },
         ])
     );
     use knobas_http::Lane::Background;
@@ -476,7 +477,7 @@ async fn a_read_by_key_hands_the_source_at_most_its_most_keys() {
             state,
             vec![(
                 "page_rows",
-                json!({ "sourceId": SRC, "address": { "page": "mock:desk", "path": "", "state": {} }, "keys": sent }),
+                json!({ "sourceId": SRC, "address": { "page": "mock:desk", "path": "", "state": {} }, "table": "", "keys": sent }),
             )],
         )
     })

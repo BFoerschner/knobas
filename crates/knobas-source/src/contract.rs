@@ -990,6 +990,35 @@ where
     if let Err(error) = check_nav_counts(&d) {
         panic!("descriptor.payload_paths: {error}");
     }
+    // 33. The tables of a page's view name themselves apart (#2773): a read
+    //     by key or past the mirror names the table it is of, so at most one
+    //     table of a view names no `id` and no two share one -- see
+    //     `SourceView::check_tables`. Held on the first address of each page
+    //     and on the addresses clause 31 opens, wherever the source answers.
+    let mut addresses: Vec<crate::page::PageAddress> = d
+        .roles
+        .iter()
+        .filter(|claim| claim.page.is_some())
+        .map(|claim| crate::page::PageAddress::new(claim.role.clone(), ""))
+        .collect();
+    for paths in &d.payload_paths {
+        let (Some(opens), Some(item)) = (
+            &paths.opens_at,
+            sink.0.iter().find(|item| item.kind == paths.kind),
+        ) else {
+            continue;
+        };
+        if let Some(path) = opens.path_of(&item.entity.key) {
+            addresses.push(crate::page::PageAddress::new(opens.page.clone(), path));
+        }
+    }
+    for address in addresses {
+        if let Ok(Some(view)) = s.page_view(&address).await
+            && let Err(error) = view.check_tables()
+        {
+            panic!("page_view of {address:?}: {error}");
+        }
+    }
 }
 
 /// Clause 26 past [`crate::held::check`]'s rules: `answered`, what the
@@ -3382,6 +3411,12 @@ mod tests {
         OpensItsTicketsOnItsPage,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
+        /// Claims `test:thing` with a page whose first address answers two
+        /// tables, one in a side panel, each named apart: conforming
+        /// (clause 33, #2773).
+        DrawsTwoTablesNamedApart,
+        /// The same two tables, neither naming itself (clause 33).
+        DrawsTwoTablesNamingNone,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Declares `Capability::Refresh` and reads its item back as the
@@ -3525,6 +3560,8 @@ mod tests {
                         }
                         Behavior::ClaimsItsCustomRole => vec![RoleClaim::new("test:thing", [])],
                         Behavior::DeclaresAPage
+                        | Behavior::DrawsTwoTablesNamedApart
+                        | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -4067,6 +4104,35 @@ mod tests {
             &self,
             address: &crate::page::PageAddress,
         ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            let two = match self.behavior {
+                Behavior::DrawsTwoTablesNamedApart => Some("steps"),
+                Behavior::DrawsTwoTablesNamingNone => Some(""),
+                _ => None,
+            };
+            if let Some(id) = two
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let table = |id: &str| {
+                    serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                        "type": "table", "id": id, "columns": [], "rows": [], "empty": "",
+                    }))
+                    .expect("a table")
+                };
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![crate::view::Block::SidePanel {
+                            width: None,
+                            panel: Box::new(table(id)),
+                            main: Box::new(table("")),
+                        }],
+                    },
+                ])));
+            }
             let answers = matches!(self.behavior, Behavior::OpensItsTicketsOnItsPage)
                 && address.page == "test:thing"
                 && address.path.starts_with("ticket/");
@@ -4690,6 +4756,24 @@ mod tests {
         rejects(
             Behavior::OpensItsTicketsAtAPathWithoutTheKey,
             r#"descriptor.payload_paths: kind "ticket" opens at "ticket", which does not hold `{key}` exactly once"#,
+        )
+        .await;
+    }
+
+    // -- clause 33: the tables of a view name themselves apart (#2773) -----
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_tables_name_themselves_apart() {
+        run(Behavior::DrawsTwoTablesNamedApart)
+            .await
+            .expect("a table in a side panel named apart from the main one");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_page_with_two_tables_that_name_none() {
+        rejects(
+            Behavior::DrawsTwoTablesNamingNone,
+            "two tables name no `id`: every table of a view but one names itself",
         )
         .await;
     }

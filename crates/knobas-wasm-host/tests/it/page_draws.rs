@@ -246,7 +246,7 @@ async fn rows_past_the_table_are_read_from_the_source_until_the_start_of_its_his
     let mut older = 0;
     loop {
         let items = source
-            .page_older(&address, &last, 100)
+            .page_older(&address, "", &last, 100)
             .await
             .expect("the read crosses")
             .expect("the yard has a log");
@@ -313,7 +313,7 @@ async fn the_view_state_narrows_the_rows_read_past_the_table() {
     let plain = source.page_view(&at("", &[])).await.unwrap().unwrap();
     let last = rows(&plain).last().unwrap().key.clone();
     let none = source
-        .page_older(&at("", &[]), &last, 50)
+        .page_older(&at("", &[]), "", &last, 50)
         .await
         .unwrap()
         .unwrap();
@@ -327,7 +327,7 @@ async fn the_view_state_narrows_the_rows_read_past_the_table() {
         &[("range", &["2h"]), ("q", &["rail"]), ("state", &["failed"])],
     );
     let items = source
-        .page_older(&searched, &last, 50)
+        .page_older(&searched, "", &last, 50)
         .await
         .unwrap()
         .unwrap();
@@ -342,7 +342,7 @@ async fn the_view_state_narrows_the_rows_read_past_the_table() {
         "",
         &[("range", &["2h"]), ("q", &["rail"]), ("state", &["failed"])],
     );
-    let from_start = source.page_older(&gone, "", 50).await.unwrap().unwrap();
+    let from_start = source.page_older(&gone, "", "", 50).await.unwrap().unwrap();
     assert_eq!(
         from_start.first().map(|item| item.entity.to_string()),
         items.first().map(|item| item.entity.to_string())
@@ -355,11 +355,20 @@ async fn the_view_state_narrows_the_rows_read_past_the_table() {
     );
     assert!(
         source
-            .page_older(&at("transfer/x", &[]), &last, 50)
+            .page_older(&at("transfer/x", &[]), "", &last, 50)
             .await
             .unwrap()
             .is_none(),
         "an address that lists no transfers has no older rows"
+    );
+    // #2773: the read names its table, and the yard holds none named `steps`.
+    assert!(
+        source
+            .page_older(&searched, "steps", &last, 50)
+            .await
+            .unwrap()
+            .is_none(),
+        "a table the yard does not hold has no older rows"
     );
 }
 
@@ -374,7 +383,7 @@ async fn an_older_component_draws_nothing() {
     assert_eq!(source.rail_draw(PAGE, &records), None);
     assert!(
         source
-            .page_older(&at("", &[("range", &["2h"])]), "reefer-1", 10)
+            .page_older(&at("", &[("range", &["2h"])]), "", "reefer-1", 10)
             .await
             .unwrap()
             .is_none()

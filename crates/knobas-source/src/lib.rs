@@ -3188,39 +3188,45 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
-    /// The items of `address`'s list older than `before` (spec #2719,
-    /// #2747): the rows past what the mirror keeps, read from the source as
-    /// the reader reaches the end of a table that says so
-    /// ([`TableOlder`](view::TableOlder)), newest first, at most `count`,
-    /// narrowed by the address's view state as its table is. `before` is
-    /// the key of the table's last row; empty for a table with no row, and
-    /// then the items past what its answer lists. Each is the [`SyncItem`] the sync
-    /// would have emitted for it, so knobas draws them with
-    /// [`page_draw`](Source::page_draw) under the table's rows; nothing is
-    /// stored, and such an item is in the launcher only once a refresh or a
-    /// run brings it. Fewer than `count` is the start of the history.
+    /// The items of the list of `address`'s table `table` older than
+    /// `before` (spec #2719, #2747): the rows past what the mirror keeps,
+    /// read from the source as the reader reaches the end of a table that
+    /// says so ([`TableOlder`](view::TableOlder)), newest first, at most
+    /// `count`, narrowed by the address's view state as its table is.
+    /// `table` is that table's `id` (#2773), empty for the view's table
+    /// that names none. `before` is the key of the table's last row; empty
+    /// for a table with no row, and then the items past what its answer
+    /// lists. Each is the [`SyncItem`] the sync would have emitted for it,
+    /// so knobas draws them with [`page_draw`](Source::page_draw) and takes
+    /// the rows of the drawn table of the same `id` under the table's rows;
+    /// nothing is stored, and such an item is in the launcher only once a
+    /// refresh or a run brings it. Fewer than `count` is the start of the
+    /// history.
     ///
     /// `Ok(None)`, the default, is no older rows. A failed read is an
     /// error, which the table says under its rows.
     async fn page_older(
         &self,
         address: &page::PageAddress,
+        table: &str,
         before: &str,
         count: u32,
     ) -> Result<Option<Vec<SyncItem>>, SourceError> {
-        let _ = (address, before, count);
+        let _ = (address, table, before, count);
         Ok(None)
     }
 
-    /// The rows of `address`'s table keyed `keys`, read from the source
-    /// whatever `address`'s view state narrows (spec #2719, #2766,
-    /// ADR-0067): the rows the page drew that a later answer of `address`
+    /// The rows of `address`'s table `table` keyed `keys`, read from the
+    /// source whatever `address`'s view state narrows (spec #2719, #2766,
+    /// ADR-0067): the rows the table drew that a later answer of `address`
     /// left out, because they no longer match the reader's filter, so the
     /// page draws each in its new state, held where it stood, until the
-    /// reader filters again. Each row as the table draws it, with the same
-    /// columns; a key the source no longer knows is left out, and the page
-    /// keeps that row muted as last answered. The watch asks once a read of
-    /// `address` has landed, in the background lane.
+    /// reader filters again. `table` is that table's `id` (#2773), empty
+    /// for the view's table that names none: each table is asked for its
+    /// own rows. Each row as that table draws it, with the same columns; a
+    /// key the source no longer knows is left out, and the page keeps that
+    /// row muted as last answered. The watch asks once a read of `address`
+    /// has landed, in the background lane.
     ///
     /// `Ok(None)`, the default, is no rows by key: every row an answer left
     /// out stays muted, as last answered. A failed read is an error, which
@@ -3228,9 +3234,10 @@ pub trait Source: Send + Sync {
     async fn page_rows(
         &self,
         address: &page::PageAddress,
+        table: &str,
         keys: &[String],
     ) -> Result<Option<Vec<table::TableRow>>, SourceError> {
-        let _ = (address, keys);
+        let _ = (address, table, keys);
         Ok(None)
     }
 

@@ -111,13 +111,15 @@ pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) ->
 /// The most rows one read past the mirror asks for (#2747).
 pub(crate) const OLDER_ROWS_MAX: u32 = 200;
 
-/// The rows of the first table `address` draws from `items`, the source's
-/// items past the mirror as its sync would have emitted them (#2747): drawn
-/// with the page's own draw, stored nowhere. Empty where the adapter draws
-/// nothing of them. Off the async workers, as [`draw`].
+/// The rows of table `table` (its `id`, #2773) that `address` draws from
+/// `items`, the source's items past the mirror as its sync would have
+/// emitted them (#2747): drawn with the page's own draw, stored nowhere.
+/// Empty where the adapter draws nothing of them, or draws no table of that
+/// `id`. Off the async workers, as [`draw`].
 pub(crate) async fn older_rows(
     source: &Arc<dyn Source>,
     address: &PageAddress,
+    table: &str,
     items: Vec<knobas_source::SyncItem>,
 ) -> Vec<knobas_source::view::TableRow> {
     let records: Vec<PageRecord> = items
@@ -137,11 +139,11 @@ pub(crate) async fn older_rows(
         .await
         .ok()
         .flatten();
-    // The first table, wherever an arrangement holds it (#2731).
+    // The table of that `id`, wherever an arrangement holds it (#2731).
     view.iter()
         .flat_map(knobas_source::view::SourceView::every_block)
         .find_map(|block| match block {
-            knobas_source::view::Block::Table { rows, .. } => Some(rows.clone()),
+            knobas_source::view::Block::Table { id, rows, .. } if id == table => Some(rows.clone()),
             _ => None,
         })
         .unwrap_or_default()

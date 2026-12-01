@@ -8,7 +8,9 @@
  * so is every row of a source that reads no rows by key. A read that fails says nothing of a key: its rows stay as
  * drawn, and the next read asks again.
  *
- * Kept for the address drawn alone: another address, the reader's filter, starts again, as the table's places do.
+ * Kept for the address drawn alone: another address, the reader's filter, starts again, as the table's places do. One
+ * for each table of the view, named by its `id` (#2773): each table's keys are asked of the source naming that table,
+ * and its answers land in it alone.
  */
 import type { PageAddress, TableRow } from "../../ipc/entity";
 import { heldInFlight } from "./watch.svelte";
@@ -27,7 +29,7 @@ const unknown = (was: LeftOutRow | undefined): LeftOutRow => ({ row: typeof was 
 
 /** The read, injectable so a test needs no bridge. */
 export interface LeftOutPorts {
-  pageRows: (sourceId: string, address: PageAddress, keys: readonly string[]) => Promise<TableRow[] | null>;
+  pageRows: (sourceId: string, address: PageAddress, table: string, keys: readonly string[]) => Promise<TableRow[] | null>;
 }
 
 export class LeftOut {
@@ -48,9 +50,12 @@ export class LeftOut {
   #asked = 0;
   #askedAt = new Map<string, number>();
   readonly #ports: LeftOutPorts;
+  /** The table's `id`, empty for the view's table that names none: what each read by key names. */
+  readonly #table: string;
 
-  constructor(ports: LeftOutPorts) {
+  constructor(ports: LeftOutPorts, table = "") {
     this.#ports = ports;
+    this.#table = table;
   }
 
   /** What the page knows of the row keyed `key` that address `at`'s answer left out; `undefined` for one never asked. */
@@ -100,7 +105,7 @@ export class LeftOut {
       if (keys !== null && turn === this.#turn && this.#at !== null) this.ask(this.#at, keys);
     };
     // A read of the source as the page's are, so it counts toward their four in flight (#2744).
-    heldInFlight(sourceId, () => this.#ports.pageRows(sourceId, address, asked)).then(
+    heldInFlight(sourceId, () => this.#ports.pageRows(sourceId, address, this.#table, asked)).then(
       (rows) => {
         if (!lands()) return;
         if (rows === null) {

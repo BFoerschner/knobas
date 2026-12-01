@@ -202,3 +202,41 @@ test("a table picks the row its host says was left once, as it draws, and a late
   await tick();
   expect(picked(), "a new read of the list moves no pick").toEqual(["c"]);
 });
+
+test("two tables of one view are each their own (#2773): rows read past the mirror, the rows left out and the row left are asked by the table's `id`", async () => {
+  const table = (id: string | undefined, keys: string[]): ViewBlock => ({
+    type: "table",
+    ...(id === undefined ? {} : { id }),
+    columns: [{ label: "Key", kind: "mono", width: null }],
+    rows: keys.map((key) => ({ key, path: `t/${key}`, cells: [{ type: "mono", text: key }] })),
+    empty: "Nothing.",
+    no_match: null,
+    older: { more: "Older", start: "The start." },
+  });
+  const joined: string[] = [];
+  const opened: string[] = [];
+  const host: BlockHost = {
+    ...ON_PAGE,
+    drawn: () => "read",
+    openRow: (_rows, _at, table) => opened.push(table),
+    leftRow: (table) => (table === "steps" ? "b" : null),
+    leftOut: { join: (table) => (joined.push(table), () => {}), of: () => undefined },
+    older: {
+      rows: (table) => [{ key: `${table || "main"}-old`, path: null, cells: [{ type: "mono", text: "old" }] }],
+      state: () => "end",
+      more: () => {},
+    },
+  };
+  draw([{ type: "side_panel", width: null, panel: table("steps", ["a", "b"]), main: table(undefined, ["b", "c"]) }], host);
+  await tick();
+  const [panel, main] = [...target.querySelectorAll<HTMLElement>("[role=grid]")];
+  const keys = (grid: HTMLElement | undefined) => [...(grid?.querySelectorAll<HTMLElement>("[role=row][data-key]") ?? [])].map((row) => row.dataset["key"]);
+  expect(keys(panel), "the panel's own rows, then its older ones").toEqual(["a", "b", "steps-old"]);
+  expect(keys(main), "the main table's, then its own older ones").toEqual(["b", "c", "main-old"]);
+  expect(joined.sort(), "each table joins by its id").toEqual(["", "steps"]);
+  const picked = (grid: HTMLElement | undefined) => [...(grid?.querySelectorAll<HTMLElement>("[role=row][aria-selected=true]") ?? [])].map((row) => row.dataset["key"]);
+  expect([picked(panel), picked(main)], "the row left is picked in the table the walk started from, though both hold `b`").toEqual([["b"], []]);
+  main!.querySelector<HTMLElement>("[data-key=c]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  panel!.querySelector<HTMLElement>("[data-key=a]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  expect(opened, "a row opens naming its table").toEqual(["", "steps"]);
+});

@@ -1810,8 +1810,9 @@ pub async fn page_rail(
     Ok(lent.source.page_rail(page).await?)
 }
 
-/// The rows of `address`'s table on source `source_id` before the row
-/// keyed `before`, read from the source (spec #2719, #2747,
+/// The rows of `address`'s table `table` (its `id`, empty for the table
+/// that names none, #2773) on source `source_id` before the row keyed
+/// `before`, read from the source (spec #2719, #2747,
 /// [`knobas_source::Source::page_older`]): the items past what the mirror
 /// keeps, as the sync would have emitted them, drawn as the table's own rows
 /// by the page's draw ([`super::page_draw::older_rows`]) and stored nowhere,
@@ -1824,7 +1825,7 @@ pub async fn page_rail(
 /// [`SourcesError::NotFound`] for an id no source is configured under; the
 /// build's failures; the adapter's own failure, which the table says under
 /// its rows.
-// The app's four handles, then the source and the three parts of its ask.
+// The app's four handles, then the source and the four parts of its ask.
 #[allow(clippy::too_many_arguments)]
 pub async fn page_older(
     pool: &PgPool,
@@ -1833,6 +1834,7 @@ pub async fn page_older(
     live: &LiveSources,
     source_id: &str,
     address: &knobas_source::page::PageAddress,
+    table: &str,
     before: &str,
     count: u32,
 ) -> Result<Option<super::PageOlder>, SourcesError> {
@@ -1841,15 +1843,20 @@ pub async fn page_older(
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
     let count = count.clamp(1, super::page_draw::OLDER_ROWS_MAX);
-    let Some(items) = lent.source.page_older(&address, before, count).await? else {
+    let Some(items) = lent
+        .source
+        .page_older(&address, table, before, count)
+        .await?
+    else {
         return Ok(None);
     };
     let end = items.len() < usize::try_from(count).unwrap_or(usize::MAX);
-    let rows = super::page_draw::older_rows(&lent.source, &address, items).await;
+    let rows = super::page_draw::older_rows(&lent.source, &address, table, items).await;
     Ok(Some(super::PageOlder { rows, end }))
 }
 
-/// The rows of `address`'s table on source `source_id` keyed `keys`, read
+/// The rows of `address`'s table `table` (its `id`, empty for the table
+/// that names none, #2773) on source `source_id` keyed `keys`, read
 /// from the source whatever the address's view state narrows (spec #2719,
 /// #2766, ADR-0067, [`knobas_source::Source::page_rows`]): the rows a read
 /// of the address left out, which the page draws in their new state where
@@ -1862,6 +1869,8 @@ pub async fn page_older(
 ///
 /// [`SourcesError::NotFound`] for an id no source is configured under; the
 /// build's failures; the adapter's own failure.
+// The app's four handles, then the source and the three parts of its ask.
+#[allow(clippy::too_many_arguments)]
 pub async fn page_rows(
     pool: &PgPool,
     secrets: &Arc<dyn SecretStore>,
@@ -1869,6 +1878,7 @@ pub async fn page_rows(
     live: &LiveSources,
     source_id: &str,
     address: &knobas_source::page::PageAddress,
+    table: &str,
     keys: &[String],
 ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourcesError> {
     let lent = live
@@ -1876,7 +1886,7 @@ pub async fn page_rows(
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
     let keys = &keys[..keys.len().min(PAGE_ROWS_KEYS_MAX)];
-    Ok(lent.source.page_rows(&address, keys).await?)
+    Ok(lent.source.page_rows(&address, table, keys).await?)
 }
 
 /// The most keys one read of a table's rows by key hands the source (#2766),

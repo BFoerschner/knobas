@@ -82,6 +82,8 @@
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
   const columns = $derived(block.columns.slice(0, MAX_COLUMNS));
+  /** Which table of the view this is (#2773): what its page's reads of its rows name. */
+  const table = $derived(block.id ?? "");
   /** Whether the table reads its rows past the mirror (#2747): it says so, and stands on a page that reads them. */
   const older = $derived(block.older !== undefined && host.older !== undefined ? host.older : null);
   /** A key given twice drawn once: a row is kept by its key, and the first wins. */
@@ -105,9 +107,9 @@
     return new Set(placed.rows.filter((row) => !present.has(row.key)).map((row) => row.key));
   });
   // The page asks the source for the rows the answer left out, by their keys, after each read (#2766).
-  $effect(() => host.leftOut?.join(() => [...gone]));
+  $effect(() => host.leftOut?.join(table, () => [...gone]));
   /** What the page knows of a row the answer left out: asked, or as the source last answered it by its key. */
-  const known = (key: string) => (gone.has(key) ? host.leftOut?.of(key) : undefined);
+  const known = (key: string) => (gone.has(key) ? host.leftOut?.of(table, key) : undefined);
   /** The rows the answer left out as the source answered them by their keys: their new state. */
   const leftRows = $derived(
     new Map(
@@ -126,12 +128,12 @@
    * The rows in their places, a row the answer left out as the source answered it by its key, then those read past the
    * mirror (#2747), a key given twice drawn once: the answer's own row wins.
    */
-  const rows = $derived(once([...(placed?.rows ?? answered).map((row) => leftRows.get(row.key) ?? row), ...(older?.rows() ?? [])]));
-  const olderState = $derived(older?.state() ?? "end");
+  const rows = $derived(once([...(placed?.rows ?? answered).map((row) => leftRows.get(row.key) ?? row), ...(older?.rows(table) ?? [])]));
+  const olderState = $derived(older?.state(table) ?? "end");
   /** Read the rows before the last drawn, unless a read is out, the history started, or the last read failed. */
   function reach() {
     if (older === null || olderState !== "more") return;
-    older.more(rows.at(-1)?.key ?? "");
+    older.more(table, rows.at(-1)?.key ?? "");
   }
   /** Whether the table draws its rows' actions: a column of its own at the end, when any row has one. */
   const acting = $derived(rows.some((row) => (row.actions ?? []).length > 0));
@@ -266,6 +268,7 @@
     host.openRow(
       walk,
       walk.findIndex((one) => one.key === row.key),
+      table,
     );
   }
 
@@ -288,7 +291,7 @@
   let restored = false;
   $effect(() => {
     if (restored || body === null) return;
-    const left = host.leftRow();
+    const left = host.leftRow(table);
     const index = left === null ? -1 : rows.findIndex((row) => row.key === left);
     restored = true;
     if (index >= 0) void tick().then(() => pick(index));
@@ -297,7 +300,7 @@
   // `Enter` in a filter's search (#2734), once the answer for its words is drawn: the one row that matches opens, and of
   // several the first is picked, so the arrows go on from it.
   $effect(() => {
-    if (host.entered === undefined || !host.entered()) return;
+    if (host.entered === undefined || !host.entered(table)) return;
     untrack(() => {
       const [first, second] = rows;
       if (first === undefined) return;
@@ -418,7 +421,7 @@
     <div class="tf-older" {@attach nearEnd(reach, () => (olderState === "more" ? rows.length : -1))}>
       {#if typeof olderState === "object"}
         <p class="tf-dim">Older rows could not be read: {olderState.failed}</p>
-        <button type="button" class="tf-btn tf-sm" onclick={() => older?.more(rows.at(-1)?.key ?? "")}>Try again</button>
+        <button type="button" class="tf-btn tf-sm" onclick={() => older?.more(table, rows.at(-1)?.key ?? "")}>Try again</button>
       {:else if olderState === "reading"}
         <p class="tf-dim">Reading older rows…</p>
       {:else if olderState === "end"}

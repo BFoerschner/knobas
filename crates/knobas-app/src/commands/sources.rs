@@ -322,7 +322,8 @@ pub async fn page_rail<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
-/// The rows of `address`'s table on source `source_id` before the row keyed
+/// The rows of `address`'s table `table` (its `id`, empty for the table that
+/// names none, #2773) on source `source_id` before the row keyed
 /// `before`, read from the source (spec #2719, #2747,
 /// [`crud::page_older`]): the items past what the mirror keeps, drawn as
 /// the table's rows and stored nowhere; `end` once the source has no older
@@ -339,6 +340,7 @@ pub async fn page_older<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     address: knobas_source::page::PageAddress,
+    table: String,
     before: String,
     count: u32,
 ) -> Result<Option<crate::sources::PageOlder>, IpcError> {
@@ -350,6 +352,7 @@ pub async fn page_older<R: tauri::Runtime>(
         &state.live,
         &source_id,
         &address,
+        &table,
         &before,
         count,
     )
@@ -357,7 +360,8 @@ pub async fn page_older<R: tauri::Runtime>(
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
-/// The rows of `address`'s table on source `source_id` keyed `keys` (spec
+/// The rows of `address`'s table `table` (its `id`, empty for the table
+/// that names none, #2773) on source `source_id` keyed `keys` (spec
 /// #2719, #2766, ADR-0067, [`crud::page_rows`]): the rows a watch's read of
 /// the address left out, because they stopped matching the reader's
 /// filter, read from the source by key so the page draws each in its new
@@ -376,6 +380,7 @@ pub async fn page_rows<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     address: knobas_source::page::PageAddress,
+    table: String,
     keys: Vec<String>,
 ) -> Result<Option<Vec<knobas_source::table::TableRow>>, IpcError> {
     let state = crate::sources::state(&app)?;
@@ -386,6 +391,7 @@ pub async fn page_rows<R: tauri::Runtime>(
         &state.live,
         &source_id,
         &address,
+        &table,
         &keys,
     ))
     .await

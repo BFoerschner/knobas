@@ -30,6 +30,8 @@ export interface Walk {
   rows: readonly WalkRow[];
   /** Which of them stands open, or stood open last while the list is shown. */
   at: number;
+  /** The `id` of the list's table on its view (#2773), empty for the table that names none: the table `Esc` picks in. */
+  table?: string;
 }
 
 let walk = $state.raw<Walk | null>(null);

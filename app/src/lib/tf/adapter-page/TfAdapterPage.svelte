@@ -196,18 +196,26 @@
     if (full === null || view === null || reads.synced || reads.drawn !== JSON.stringify([id, address])) return;
     void catchUp.after(id, address.page, seenRows(view, keysOnScreen(full)));
   }
-  /** The rows a read left out that a table holds, read from the source by their keys (`left-out.svelte.ts`, #2766). */
-  const leftOut = new LeftOut(untrack(() => ports));
-  /** Each watched table's rows the answer drawn left out (`BlockHost.leftOut`), wherever an arrangement put it. */
-  const leftTables = new Set<() => readonly string[]>();
   /**
-   * After the source's answer for `address` of source `id` is drawn: the rows its tables hold that it left out are asked
-   * of the source by their keys. Nothing for an answer since replaced, or one drawn from the mirror.
+   * The rows a read left out that a table holds, read from the source by their keys (`left-out.svelte.ts`, #2766): one
+   * for each table of the view, by its `id` (#2773), so each asks for its own rows and lands them in itself alone.
+   */
+  const leftOuts = new Map<string, LeftOut>();
+  function leftOutOf(table: string): LeftOut {
+    let one = leftOuts.get(table);
+    if (one === undefined) leftOuts.set(table, (one = new LeftOut(untrack(() => ports), table)));
+    return one;
+  }
+  /** Each watched table's rows the answer drawn left out (`BlockHost.leftOut`), by table, wherever an arrangement put it. */
+  const leftTables = new Map<string, Set<() => readonly string[]>>();
+  /**
+   * After the source's answer for `address` of source `id` is drawn: the rows each table holds that it left out are asked
+   * of the source by their keys, naming the table. Nothing for an answer since replaced, or one drawn from the mirror.
    */
   function askLeftOut(id: string, address: PageAddress) {
     const at = JSON.stringify([id, address]);
     if (reads.synced || reads.drawn !== at) return;
-    leftOut.ask(at, [...new Set([...leftTables].flatMap((keys) => keys()))]);
+    for (const [table, joined] of leftTables) leftOutOf(table).ask(at, [...new Set([...joined].flatMap((keys) => keys()))]);
   }
   /** The source's default pace, which the descriptor names (#2742). */
   const fallback = $derived(page?.pace ?? "15s");
@@ -255,13 +263,18 @@
       reads.draw(id, address);
     });
   });
-  /** The rows of the drawn address's table past what the mirror keeps, read from the source (#2747). */
-  const older = new OlderRows(untrack(() => ports));
+  /** The rows of the drawn address's tables past what the mirror keeps, read from the source (#2747), by table (#2773). */
+  const olders = new Map<string, OlderRows>();
+  function olderOf(table: string): OlderRows {
+    let one = olders.get(table);
+    if (one === undefined) olders.set(table, (one = new OlderRows(untrack(() => ports), table)));
+    return one;
+  }
   onMount(() => () => {
     watch.stop();
     reads.stop();
-    older.stop();
-    leftOut.stop();
+    for (const one of olders.values()) one.stop();
+    for (const one of leftOuts.values()) one.stop();
   });
   // ⌘R reads now while the page is shown (#2156's registry): the page's *Refresh* is its *Live* control.
   $effect(() => {
@@ -529,42 +542,45 @@
         go(state, replace);
       },
     },
-    entered: () => {
-      if (entered === null || entered !== reads.drawn) return false;
+    // The filters narrow the view's list, its table that names no `id` (#2773): a table named apart takes no `Enter`.
+    entered: (table) => {
+      if (table !== "" || entered === null || entered !== reads.drawn) return false;
       entered = null;
       return true;
     },
     act,
     echo: echoAt,
-    openRow: (rows, at) => {
+    openRow: (rows, at, table) => {
       const row = rows[at];
       if (page === undefined || source === undefined || row === undefined) return;
       // The list is called what the shell calls its address, as it is when it is the opener `Esc` steps back to.
       startWalk(
-        { section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at },
+        { section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at, table },
         pageHash(section, source.id, row.path),
       );
     },
-    leftRow: () => {
+    leftRow: (table) => {
       const walk = currentWalk();
-      return walk !== null && walk.list === location.hash ? (walk.rows[walk.at]?.key ?? null) : null;
+      return walk !== null && walk.list === location.hash && (walk.table ?? "") === table ? (walk.rows[walk.at]?.key ?? null) : null;
     },
     live,
     drawn: () => reads.drawn,
     synced: () => reads.synced,
     leftOut: {
-      join: (keys) => {
-        leftTables.add(keys);
-        return () => leftTables.delete(keys);
+      join: (table, keys) => {
+        let joined = leftTables.get(table);
+        if (joined === undefined) leftTables.set(table, (joined = new Set()));
+        joined.add(keys);
+        return () => joined.delete(keys);
       },
-      of: (key) => leftOut.of(reads.drawn, key),
+      of: (table, key) => leftOutOf(table).of(reads.drawn, key),
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
-      rows: () => older.rows(reads.drawn),
-      state: () => (reads.synced ? "waiting" : older.state(reads.drawn)),
-      more: (before) => {
-        if (reads.drawn !== null && !reads.synced) older.more(reads.drawn, before);
+      rows: (table) => olderOf(table).rows(reads.drawn),
+      state: (table) => (reads.synced ? "waiting" : olderOf(table).state(reads.drawn)),
+      more: (table, before) => {
+        if (reads.drawn !== null && !reads.synced) olderOf(table).more(reads.drawn, before);
       },
     },
   };

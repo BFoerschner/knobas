@@ -17,7 +17,7 @@ function asking() {
   const asked: string[][] = [];
   const answers: { resolve: (rows: TableRow[] | null) => void; reject: (error: unknown) => void }[] = [];
   const left = new LeftOut({
-    pageRows: (_source, address, keys) => {
+    pageRows: (_source, address, _table, keys) => {
       expect(address).toEqual(ADDRESS);
       asked.push([...keys]);
       return new Promise((resolve, reject) => answers.push({ resolve, reject }));
@@ -83,7 +83,7 @@ test("a read by key is one of the source's four page reads in flight (#2744)", a
   forgetWatch();
   const asked: string[][] = [];
   const left = new LeftOut({
-    pageRows: (_source, _address, keys) => {
+    pageRows: (_source, _address, _table, keys) => {
       asked.push([...keys]);
       return Promise.resolve([]);
     },
@@ -124,7 +124,7 @@ test("one read by key out at a time: a read that lands while it is out asks once
   expect(left.of(AT, "k1")).toEqual({ row: row("k1"), muted: false });
   expect(left.of(AT, "k2")).toBe("waiting");
   const other = JSON.stringify(["a", { ...ADDRESS, state: { state: ["failed"] } }]);
-  const both = new LeftOut({ pageRows: (_source, _address, keys) => (asked.push([...keys]), new Promise(() => {})) });
+  const both = new LeftOut({ pageRows: (_source, _address, _table, keys) => (asked.push([...keys]), new Promise(() => {})) });
   both.ask(AT, ["k3"]);
   both.ask(other, ["k4"]);
   expect(asked.slice(2), "a new address does not wait on the last one's").toEqual([["k3"], ["k4"]]);
@@ -133,7 +133,7 @@ test("one read by key out at a time: a read that lands while it is out asks once
 test("no rows by key is remembered for the page and path that answered it, not the source's other places", async () => {
   const asked: string[][] = [];
   const left = new LeftOut({
-    pageRows: (_source, address, keys) => (asked.push([...keys]), Promise.resolve(address.path === "" ? [row(keys[0]!)] : null)),
+    pageRows: (_source, address, _table, keys) => (asked.push([...keys]), Promise.resolve(address.path === "" ? [row(keys[0]!)] : null)),
   });
   const detail = JSON.stringify(["a", { ...ADDRESS, path: "transfer/k1", state: {} }]);
   left.ask(detail, ["s1"]);
@@ -141,4 +141,16 @@ test("no rows by key is remembered for the page and path that answered it, not t
   left.ask(AT, ["k1"]);
   expect(asked, "the yard is still asked").toEqual([["s1"], ["k1"]]);
   await vi.waitFor(() => expect(left.of(AT, "k1")).toEqual({ row: row("k1"), muted: false }));
+});
+
+test("each table's keys are asked naming that table (#2773): a view's tables are read apart", async () => {
+  const asked: [string, string[]][] = [];
+  const ports = { pageRows: (_source: string, _address: unknown, table: string, keys: readonly string[]) => (asked.push([table, [...keys]]), Promise.resolve([row(keys[0]!)])) };
+  const main = new LeftOut(ports);
+  const steps = new LeftOut(ports, "steps");
+  main.ask(AT, ["k1"]);
+  steps.ask(AT, ["s1"]);
+  expect(asked).toEqual([["", ["k1"]], ["steps", ["s1"]]]);
+  await vi.waitFor(() => expect(steps.of(AT, "s1")).toEqual({ row: row("s1"), muted: false }));
+  expect(main.of(AT, "s1"), "an answer lands in the table that asked").toBeUndefined();
 });

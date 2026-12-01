@@ -1747,19 +1747,21 @@ impl Source for WasmSource {
     async fn page_older(
         &self,
         address: &knobas_source::page::PageAddress,
+        table: &str,
         before: &str,
         count: u32,
     ) -> Result<Option<Vec<SyncItem>>, SourceError> {
-        crate::family::pages::page_older(self, address, before, count).await
+        crate::family::pages::page_older(self, address, table, before, count).await
     }
 
     /// `page-views.page-rows` (1.9.0, #2766): `family::pages`.
     async fn page_rows(
         &self,
         address: &knobas_source::page::PageAddress,
+        table: &str,
         keys: &[String],
     ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourceError> {
-        crate::family::pages::page_rows(self, address, keys).await
+        crate::family::pages::page_rows(self, address, table, keys).await
     }
 
     /// `page-draws.page-draw` (1.9.0, #2738): `family::pages`.

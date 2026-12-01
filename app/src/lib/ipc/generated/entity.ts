@@ -5948,12 +5948,14 @@ line_comments: LineComments, };
  *   toolbar action does, against the item or address the view is of.
  *   `tabs` are addresses ([`PageTab`], #2729): each sets one key of the
  *   view state. Every string is source text, interpolated.
- * - `table`: The one table of an adapter page (spec #2719, #2732): typed
+ * - `table`: A table of an adapter page (spec #2719, #2732): typed
  *   [`TableColumn`]s, each with a [`ColumnKind`] and a typed [`Size`] for
  *   its width, and [`TableRow`]s of typed [`ViewValue`]s the shell says in
  *   its own words. Rows are drawn in the order given, one height each, and
  *   only those in view are drawn. With no row the table draws `no_match`
- *   where the adapter gave one (a filter is set), else `empty`.
+ *   where the adapter gave one (a filter is set), else `empty`. A view
+ *   that holds several names each apart by its `id` (#2773), which the
+ *   reads of one table's rows name.
  * - `columns`, `stack`, `side_panel`: Blocks that arrange others (spec
  *   #2719, #2731; [`crate::arrange`]). `columns` puts blocks side by side,
  *   each [`Column`] holding one block on a typed track ([`Size`]); `stack`
@@ -6103,7 +6105,17 @@ tabs?: Array<PageTab>,
  * running thing followed closely names `2s`; a form names `1m` or
  * `press`. Left out when unset.
  */
-pace?: Pace, } | { "type": "table", columns: Array<TableColumn>, 
+pace?: Pace, } | { "type": "table", 
+/**
+ * Which table of the view this is (#2773): what a read by key
+ * ([`Source::page_rows`](crate::Source::page_rows)) and a read past
+ * the mirror ([`Source::page_older`](crate::Source::page_older))
+ * name, so the adapter answers for this table and the shell lands
+ * the rows in it. Empty, the default, for a view's one table; with
+ * several, every table but one names itself, each apart from the
+ * others ([`SourceView::check_tables`]). Left out when empty.
+ */
+id?: string, columns: Array<TableColumn>, 
 /**
  * In the order the adapter lists them; the shell keeps it.
  */

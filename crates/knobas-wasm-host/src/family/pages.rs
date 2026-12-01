@@ -67,7 +67,9 @@ impl Exports {
 /// fresh instance within the adapter's deadline and memory cap and with its
 /// HTTP allowance; and the trait's default, no page, where it does not: a
 /// component built against 1.8.0 or earlier. An answer that does not decode
-/// fails the read, naming the adapter.
+/// fails the read, naming the adapter, and so does a view whose tables do not
+/// name themselves apart (#2773, `SourceView::check_tables`): a read of one
+/// table's rows could not say which it is of.
 pub(crate) async fn page_view(
     source: &WasmSource,
     address: &PageAddress,
@@ -76,14 +78,22 @@ pub(crate) async fn page_view(
         return Ok(None);
     };
     type Answer = (Result<Option<String>, wit::SourceError>,);
-    let address = convert::to_json(address);
+    let (path, address) = (&address.path, convert::to_json(address));
     let answer = source
         .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, address))
         .await?;
-    source.decode_named(
+    let view: Option<SourceView> = source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "page view",
-    )
+    )?;
+    if let Some(Err(error)) = view.as_ref().map(SourceView::check_tables) {
+        return Err(SourceError::protocol(format!(
+            "{} adapter: page view of {:?}: {error}",
+            source.adapter().kind(),
+            path
+        )));
+    }
+    Ok(view)
 }
 
 /// `page-views.page-rail` where the component exports it (#2735), as
@@ -110,10 +120,12 @@ pub(crate) async fn page_rail(
 
 /// `page-views.page-older` where the component exports it (#2747), as
 /// [`page_view`] reads; and the trait's default, no older rows, where it
-/// does not. Each item is checked as a synced one is.
+/// does not. Each item is checked as a synced one is. `table` names the
+/// table the rows are of (#2773).
 pub(crate) async fn page_older(
     source: &WasmSource,
     address: &PageAddress,
+    table: &str,
     before: &str,
     count: u32,
 ) -> Result<Option<Vec<knobas_source::SyncItem>>, SourceError> {
@@ -121,10 +133,14 @@ pub(crate) async fn page_older(
         return Ok(None);
     };
     type Answer = (Result<Option<Vec<wit::SyncItem>>, wit::SourceError>,);
-    let (address, before) = (convert::to_json(address), before.to_owned());
+    let (address, table, before) = (
+        convert::to_json(address),
+        table.to_owned(),
+        before.to_owned(),
+    );
     let answer = source
-        .optional_read::<(wit::Instance, String, String, u32), Answer>(index, |instance| {
-            (instance, address, before, count)
+        .optional_read::<(wit::Instance, String, String, String, u32), Answer>(index, |instance| {
+            (instance, address, table, before, count)
         })
         .await?;
     answer
@@ -136,20 +152,21 @@ pub(crate) async fn page_older(
 /// `page-views.page-rows` where the component exports it (#2766), as
 /// [`page_view`] reads; and the trait's default, no rows by key, where it
 /// does not. An answer that does not decode fails the read, naming the
-/// adapter.
+/// adapter. `table` names the table the rows are of (#2773).
 pub(crate) async fn page_rows(
     source: &WasmSource,
     address: &PageAddress,
+    table: &str,
     keys: &[String],
 ) -> Result<Option<Vec<TableRow>>, SourceError> {
     let Some(index) = source.adapter().inner.families.pages.page_rows else {
         return Ok(None);
     };
     type Answer = (Result<Option<String>, wit::SourceError>,);
-    let (address, keys) = (convert::to_json(address), keys.to_vec());
+    let (address, table, keys) = (convert::to_json(address), table.to_owned(), keys.to_vec());
     let answer = source
-        .optional_read::<(wit::Instance, String, Vec<String>), Answer>(index, |instance| {
-            (instance, address, keys)
+        .optional_read::<(wit::Instance, String, String, Vec<String>), Answer>(index, |instance| {
+            (instance, address, table, keys)
         })
         .await?;
     source.decode_named(
@@ -160,8 +177,8 @@ pub(crate) async fn page_rows(
 
 /// `page-draws.page-draw` of `address` from `records` (#2738), a pure
 /// drawing call ([`super::code_reads::pure`]): `None` where the component
-/// exports none, draws nothing, or the call fails, and the page waits for
-/// the source.
+/// exports none, draws nothing, the call fails, or the view's tables do not
+/// name themselves apart (#2773), and the page waits for the source.
 pub(crate) fn page_draw(
     source: &WasmSource,
     address: &PageAddress,
@@ -173,14 +190,23 @@ pub(crate) fn page_draw(
         convert::to_json(address),
         records.iter().map(convert::to_json).collect::<Vec<_>>(),
     );
-    super::code_reads::pure(
+    let view: SourceView = super::code_reads::pure(
         source,
         Some(index),
         "page-draw",
         params,
         &format!("drawing page address {:?} from the mirror", address.path),
         "the page waits for the source",
-    )
+    )?;
+    if let Err(error) = view.check_tables() {
+        tracing::warn!(
+            adapter = source.adapter().kind(),
+            "drawing page address {:?} from the mirror: {error}; the page waits for the source",
+            address.path
+        );
+        return None;
+    }
+    Some(view)
 }
 
 /// `page-draws.rail-draw` of page `page` from `records` (#2739), a pure

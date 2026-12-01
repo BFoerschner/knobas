@@ -1046,7 +1046,7 @@ async fn the_rows_a_filter_left_out_are_read_by_their_keys_as_the_table_draws_th
         .state
         .insert("state".to_owned(), vec!["running".to_owned()]);
     let rows = source
-        .page_rows(&address, &keys)
+        .page_rows(&address, "", &keys)
         .await
         .expect("the read crosses")
         .expect("the yard answers rows by key");
@@ -1060,11 +1060,50 @@ async fn the_rows_a_filter_left_out_are_read_by_their_keys_as_the_table_draws_th
         PageAddress::new(PAGE, "transfer/reefer-1"),
     ] {
         assert_eq!(
-            source.page_rows(&elsewhere, &keys).await.unwrap(),
+            source.page_rows(&elsewhere, "", &keys).await.unwrap(),
             None,
             "{elsewhere:?} lists no transfers"
         );
     }
+}
+
+/// #2773: a read by key names the table it is of, and the name crosses the
+/// WIT: the yard's table names none, so the fixture answers its rows for
+/// the empty name and none for a table the yard does not hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_by_key_names_the_table_its_rows_are_of() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let (all, _, _) = narrowed(source.as_ref(), &[]).await;
+    let keys = vec![all[0].key.clone()];
+    let yard = PageAddress::new(PAGE, "");
+    assert_eq!(
+        source.page_rows(&yard, "", &keys).await.unwrap(),
+        Some(vec![all[0].clone()]),
+        "the yard's own table"
+    );
+    assert_eq!(
+        source.page_rows(&yard, "steps", &keys).await.unwrap(),
+        None,
+        "a table the yard does not hold"
+    );
+}
+
+/// #2773: a view with two tables that name no `id` fails the read, naming
+/// the adapter and the fault: a read of one table's rows could not say
+/// which it is of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_whose_tables_do_not_name_themselves_apart_fails_its_read() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let error = source
+        .page_view(&PageAddress::new(PAGE, "two-unnamed-tables"))
+        .await
+        .expect_err("refused");
+    let said = error.to_string();
+    assert!(
+        said.contains("wasm-fixture adapter")
+            && said.contains("two tables name no `id`: every table of a view but one names itself"),
+        "{said}"
+    );
 }
 
 /// A component built against 1.8.0 or earlier has no `page-views` export,
@@ -1093,7 +1132,7 @@ async fn an_older_component_answers_no_page() {
         // Nor rows by key (#2766): the shell keeps such a row muted, as last answered.
         assert_eq!(
             source
-                .page_rows(&PageAddress::new(PAGE, ""), &["reefer-1".to_owned()])
+                .page_rows(&PageAddress::new(PAGE, ""), "", &["reefer-1".to_owned()])
                 .await
                 .unwrap_or_else(|e| panic!("{version}: {e}")),
             None,

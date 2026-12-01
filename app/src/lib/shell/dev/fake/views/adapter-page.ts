@@ -503,11 +503,12 @@ function narrowing(state: PageAddress["state"], now: number): { counts: (one: Tr
 /**
  * The rows of the yard's table after the row keyed `before` (empty: a table with no row, the log past what the yard
  * holds), read from its log (#2747), as the fixture's `page_older` answers and the backend draws them: narrowed as the
- * table is, newest first, at most `count`; `end` once fewer remain. `null` for an address that lists no transfers.
+ * table is, newest first, at most `count`; `end` once fewer remain. `null` for an address that lists no transfers and a
+ * table other than the yard's, which names none (#2773).
  */
-export function fakePageOlder(source: SourceSummary | undefined, sourceId: string, address: PageAddress, before: string, count: number): PageOlder | null {
+export function fakePageOlder(source: SourceSummary | undefined, sourceId: string, address: PageAddress, table: string, before: string, count: number): PageOlder | null {
   if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
-  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "") return null;
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "" || table !== "") return null;
   const config = (source.config ?? {}) as Record<string, unknown>;
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
@@ -524,11 +525,11 @@ export function fakePageOlder(source: SourceSummary | undefined, sourceId: strin
 /**
  * The yard's rows keyed `keys` (#2766), as the fixture's `page_rows` answers them: each transfer the yard holds as its
  * table draws the row, whatever the view state narrows, in the order asked; a key the yard holds none of is left out.
- * `null` for an address that lists no transfers.
+ * `null` for an address that lists no transfers and a table other than the yard's, which names none (#2773).
  */
-export function fakePageRows(source: SourceSummary | undefined, sourceId: string, address: PageAddress, keys: readonly string[]): TableRow[] | null {
+export function fakePageRows(source: SourceSummary | undefined, sourceId: string, address: PageAddress, table: string, keys: readonly string[]): TableRow[] | null {
   if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
-  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "") return null;
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "" || table !== "") return null;
   const config = (source.config ?? {}) as Record<string, unknown>;
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };

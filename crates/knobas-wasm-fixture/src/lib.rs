@@ -2411,10 +2411,11 @@ impl Adapter for Fixture {
     fn page_older(
         &self,
         address: &knobas_adapter_sdk::spi::page::PageAddress,
+        table: &str,
         before: &str,
         count: u32,
     ) -> Result<Option<Vec<SyncItem>>, SourceError> {
-        family::pages::page_older(self, address, before, count)
+        family::pages::page_older(self, address, table, before, count)
     }
 
     /// The yard's rows a filter left out, by their keys (#2766).
@@ -2429,9 +2430,10 @@ impl Adapter for Fixture {
     fn page_rows(
         &self,
         address: &knobas_adapter_sdk::spi::page::PageAddress,
+        table: &str,
         keys: &[String],
     ) -> Result<Option<Vec<knobas_adapter_sdk::spi::table::TableRow>>, SourceError> {
-        family::pages::page_rows(self, address, keys)
+        family::pages::page_rows(self, address, table, keys)
     }
 
     /// The page drawn from the mirror's transfers (#2738).
