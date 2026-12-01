@@ -83,6 +83,7 @@
   import { sideWidth } from "../side-width.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
   import { LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
+  import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
@@ -344,7 +345,7 @@
   );
   const view = $derived(reads.view);
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
-  const headed = $derived(view?.sections[0]?.blocks[0]?.type === "page_head");
+  const headed = $derived(pageHead(view) !== null);
 
   /** The address `Enter` was pressed in a filter's search for (#2734), as `asking` spells it, until its answer is drawn. */
   let entered = $state<string | null>(null);
@@ -410,7 +411,7 @@
 
   /** What a write pressed at `on` is called by: the row's key, else the page head's title, else the page's name. */
   function titleOf(on: ActOn): string {
-    return on.title || view?.sections[0]?.blocks.find((block) => block.type === "page_head")?.title || page?.name || "";
+    return on.title || pageHead(view)?.title || page?.name || "";
   }
 
   /** What the toast says was queued: *pause on reefer-89806319*. */

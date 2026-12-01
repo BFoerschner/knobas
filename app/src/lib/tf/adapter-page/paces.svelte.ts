@@ -8,6 +8,7 @@
  */
 import type { Pace, SourceView } from "../../ipc/entity";
 import { pagePace, setPagePace } from "../../ipc/sources";
+import { pageHead } from "./head";
 import { createSourceSetting, type SourceSetting } from "./source-setting.svelte";
 
 export interface PacePorts {
@@ -32,8 +33,7 @@ export function choosePace(sourceId: string, pace: Pace | null, ports: PacePorts
 
 /** The pace a page head names of its own (#2743), or `null`. */
 export function viewPace(view: SourceView | null): Pace | null {
-  const head = view?.sections[0]?.blocks[0];
-  return head?.type === "page_head" ? (head.pace ?? null) : null;
+  return pageHead(view)?.pace ?? null;
 }
 
 /** The pace in force and whose it is: the view's own, else the reader's, else the source's default. */
