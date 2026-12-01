@@ -246,6 +246,11 @@ Only the demo profile can load demo data. The load registers the compiled-in
 again rewrites the same rows. Outside the demo profile the command refuses and
 says to start knobas with `--demo`.
 
+`just fixture-demo` starts the demo profile with the fixture adapter installed
+and a source of it: the way an adapter's page is shown (`testenv/README.md`,
+*The fixture as a source*). `just live-demo` does the same with the live
+products as sources.
+
 `KNOBAS_SECRET_STORE=memory` keeps credentials out of the OS keychain for a
 throwaway run. They then last as long as the process, and a source's page
 says *Stored for this session only* instead of naming the keychain.

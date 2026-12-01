@@ -670,6 +670,7 @@ const TfFindBar = (await import("../tf/TfFindBar.svelte")).default;
 const TfDiffRendered = (await import("../tf/diff/TfDiffRendered.svelte")).default;
 const TfItem = (await import("../tf/item/TfItem.svelte")).default;
 const TfAdapterPage = (await import("../tf/adapter-page/TfAdapterPage.svelte")).default;
+const TfBlockTable = (await import("../tf/blocks/TfBlockTable.svelte")).default;
 const { holdPages } = await import("../tf/adapter-page/pages.svelte");
 const TfDetailRefresh = (await import("../tf/TfDetailRefresh.svelte")).default;
 const { createDetailRefresh } = await import("../tf/refresh.svelte");
@@ -3044,6 +3045,26 @@ const CASES: Case[] = [
         }),
       };
     },
+  },
+  // A page's table (#2732, #2733): a running row's clock ticking, and the row left on a walk back picked and focused.
+  {
+    name: "TfBlockTable",
+    source: "lib/tf/blocks/TfBlockTable.svelte",
+    open: (target) => ({
+      app: mount(TfBlockTable, {
+        target,
+        props: {
+          block: {
+            type: "table",
+            columns: [{ label: "Took", kind: "duration", width: null }],
+            rows: [{ key: "a", path: "transfer/a", cells: [{ type: "duration", seconds: 4, since: new Date().toISOString() }] }],
+            empty: "Nothing.",
+            no_match: null,
+          },
+          host: { hrefOf: () => "#", hrefOfPath: () => "#/page/a", place: null, act: () => {}, openRow: () => {}, leftRow: () => "a" },
+        },
+      }),
+    }),
   },
   // A detail's *Sync now* (#2107): its source's run, listened for on `sync:state`, which never ends here.
   {

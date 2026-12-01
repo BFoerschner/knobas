@@ -195,6 +195,8 @@
     place: null,
     viewState: null,
     act: press,
+    openRow: null,
+    leftRow: () => null,
   };
 </script>
 

@@ -4,7 +4,7 @@
  * opens, an action to start), it draws them, and knows nothing of the page it
  * stands on. The item detail is its first user; an adapter page is the next.
  */
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { ViewAction, ViewBlock } from "../../ipc/entity";
@@ -34,6 +34,8 @@ const HOST: BlockHost = {
   hrefOfPath: () => null,
   place: null,
   viewState: null,
+  openRow: null,
+  leftRow: () => null,
   act: (action) => started.push(action),
 };
 
@@ -158,4 +160,28 @@ test("every string of a block is text, never markup", () => {
 
   expect(target.querySelector("b, img")).toBeNull();
   expect(target.textContent).toContain(evil);
+});
+
+test("a table picks the row its host says was left once, as it draws, and a later read keeps the reader's pick", async () => {
+  const table = (): ViewBlock => ({
+    type: "table",
+    columns: [{ label: "Key", kind: "mono", width: null }],
+    rows: ["a", "b", "c"].map((key) => ({ key, path: `t/${key}`, cells: [{ type: "mono", text: key }] })),
+    empty: "Nothing.",
+    no_match: null,
+  });
+  const props = $state({ blocks: [table()], host: { ...ON_PAGE, openRow: () => {}, leftRow: () => "b" } satisfies BlockHost });
+  drawn = mount(TfBlocks, { target, props });
+  flushSync();
+  await tick();
+  const picked = () => [...target.querySelectorAll("[role=row][aria-selected=true]")].map((row) => (row as HTMLElement).dataset["key"]);
+  expect(picked(), "the row left").toEqual(["b"]);
+  target.querySelector<HTMLElement>("[data-key=b]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(picked()).toEqual(["c"]);
+
+  props.blocks = [table()];
+  flushSync();
+  await tick();
+  expect(picked(), "a new read of the list moves no pick").toEqual(["c"]);
 });

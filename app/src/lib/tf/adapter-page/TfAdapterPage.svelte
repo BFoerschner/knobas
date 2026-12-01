@@ -11,7 +11,8 @@
   link to the same address with one key changed, so Back, a reload and a pasted address restore the screen. The page
   reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing, and it
   reads the address again when it is shown again. A write the page offers is drawn disabled until knobas sends a
-  page's writes (`unsent.ts`).
+  page's writes (`unsent.ts`). A table's row opens its address, and there `J` and `K` step through the rows of the
+  list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
 -->
 <script module lang="ts">
   import { pageHeld, pageView } from "../../ipc/sources";
@@ -24,16 +25,21 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { PageAddress } from "../../ipc/entity";
   import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
   import { pageCrumbs } from "../blocks/page-head";
-  import type { EscTarget } from "../escape";
+  import { openerName, type EscTarget } from "../escape";
+  import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
   import { pageHash, readPagePlace, withState } from "./address";
   import TfHeldNote from "../TfHeldNote.svelte";
+  import { inTextField } from "../../shell/keys";
+  import { pageVisible } from "../kept-pages.svelte";
+  import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { PageReads } from "./reads.svelte";
+  import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
 
   let {
     section,
@@ -100,7 +106,54 @@
     },
     // Never called: every write is drawn disabled until a page's writes are sent (`unsent.ts`).
     act: () => {},
+    openRow: (rows, at) => {
+      const row = rows[at];
+      if (page === undefined || source === undefined || row === undefined) return;
+      // The list is called what the shell calls its address, as it is when it is the opener `Esc` steps back to.
+      startWalk(
+        { section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at },
+        pageHash(section, source.id, row.path),
+      );
+    },
+    leftRow: () => {
+      const walk = currentWalk();
+      return walk !== null && walk.list === location.hash ? (walk.rows[walk.at]?.key ?? null) : null;
+    },
   };
+
+  /**
+   * The list this address was opened from (#2733), when it was: `J` and `K` step through its rows, and `Esc` goes back
+   * to it. An address reached another way (the launcher, a link) has none, and the keys do nothing.
+   */
+  const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
+  const shown = pageVisible();
+  // Each arrival at an address of this page settles the walk: it follows its own steps and history's, and ends on any
+  // other (`settleWalk`). A page a keep-alive shows again has arrived too, at the address it kept. Untracked, as it
+  // writes the walk it reads.
+  const shownSource = $derived(source?.id);
+  const shownPath = $derived(place.path);
+  $effect(() => {
+    const [id, path] = [shownSource, shownPath];
+    if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash));
+  });
+  parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
+
+  // `J` and `K`: the next and the previous row of the list, stopping at its ends. The shell's keys, never an adapter's;
+  // not in a field, a dialog or a menu, nor on a page a keep-alive holds hidden.
+  onMount(() => {
+    const onkey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+      const by = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
+      const on = walk;
+      if (by === 0 || !shown() || on === null) return;
+      const at = document.activeElement;
+      if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
+      event.preventDefault();
+      stepWalk(by, (row) => pageHash(on.section, on.source, row.path));
+    };
+    window.addEventListener("keydown", onkey);
+    return () => window.removeEventListener("keydown", onkey);
+  });
 </script>
 
 <div class="tf-full">

@@ -1,15 +1,15 @@
 /**
  * The fixture's adapter page as data (spec #2719, #2726): what `page_view` answers under `?fake-ipc` for a source of
  * the installed fake `wasm-fixture`, shaped as the real fixture's page (`crates/knobas-wasm-fixture/src/family/pages.rs`)
- * answers it. The page's first address is the yard, with a source whose config sets `"lanes": true`; a source without
- * it says it has no yard; any other path is the fixture's own answer for a place it does not know. A source whose
+ * answers it. The page's first address is the yard, with a source whose config sets `"lanes": true`, its transfers in a
+ * table; a source without it says it has no yard, in the table's empty line; any other path is the fixture's own answer for a place it does not know. A source whose
  * config sets `"fault": "unreachable"` fails the read, as the fixture does.
  *
  * The view state (#2729): the page names one key, `tab`, and the backend hands the adapter only that one (a key it did
  * not name is dropped here too). The yard's head has the tabs *Transfers* and *Lanes*; on *Lanes* it draws a line per
  * lane. A place it does not know names the state it was handed, a fact per key.
  */
-import type { PageAddress, SourceView, ViewBlock } from "../../../../ipc/entity";
+import type { PageAddress, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
@@ -32,11 +32,106 @@ const TABS = [
   { name: "Lanes", key: "tab", value: "lanes" },
 ];
 
-const LANES: [string, number][] = [
+/** Each lane and how often a transfer starts in it, in seconds: the *Lanes* tab's lines. */
+const LANE_PACES: [string, number][] = [
   ["Reefer lane", 20],
   ["Feeder lane", 45],
   ["Rail lane", 90],
 ];
+
+type State = "running" | "waiting" | "failed" | "paused" | "done";
+const TONE: Record<State, Tone> = { running: "info", waiting: "warn", failed: "err", paused: "muted", done: "ok" };
+const LANES = ["Reefer lane", "Feeder lane", "Rail lane"];
+const FLOWS: [string, string[]][] = [
+  ["Discharge", ["Berth", "Unlash", "Lift", "Stack"]],
+  ["Load", ["Pick", "Lift", "Lash", "Seal", "Sail"]],
+  ["Restow", ["Unlash", "Lift", "Lash"]],
+];
+/** The fates of the yard's 39 transfers, newest first: the head's counts, 3 running, 2 waiting, 1 failed, 1 paused. */
+const FATES: State[] = Array.from({ length: 39 }, (_, i) =>
+  i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done",
+);
+
+/** The yard's table, as the fixture's (`family/pages.rs`) draws it: a column of each kind. */
+export function yardTable(rows: TableRow[], empty: string): ViewBlock {
+  const px = (n: number): Size => ({ type: "pixels", px: n });
+  const column = (label: string, kind: TableColumn["kind"], width: Size): TableColumn => ({ label, kind, width });
+  return {
+    type: "table",
+    columns: [
+      column("", "state", px(26)),
+      column("Transfer", "key", { type: "between", least: 150, most: 210 }),
+      column("Container", "mono", px(128)),
+      column("Flow", "text", { type: "fraction", fr: 1 }),
+      column("Step", "steps", px(84)),
+      column("At", "text", { type: "fraction", fr: 1 }),
+      column("Bay", "number", px(56)),
+      column("Manifest", "size", px(84)),
+      column("Started", "instant", px(84)),
+      column("Took", "duration", px(84)),
+    ],
+    rows,
+    empty,
+    no_match: null,
+  };
+}
+
+/** One of the yard's transfers at an instant: its row, and what its address says. */
+interface Transfer {
+  row: TableRow;
+  head: { title: string; chip: State; sub: string; facts: [string, string][] };
+}
+
+/** The yard's transfers at `now`, newest first; one that has not ended counts its time on from its start. */
+function transfers(now: number): Transfer[] {
+  return FATES.map((state, i) => {
+    const [flow, steps] = FLOWS[i % 3]!;
+    const lane = LANES[i % 3]!;
+    const started = now - (i === 0 ? 20 : i * 45 + 25) * 1000;
+    const step = state === "done" ? steps.length : state === "running" ? Math.min(steps.length, 1 + (i % 3)) : steps.length - 1;
+    const ended = state === "done" || state === "failed";
+    const took = ended ? step * 10 : Math.round((now - started) / 1000);
+    const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
+    const at = new Date(started).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const container = `QWRU ${String(1234567 + i * 7919).padStart(7, "0")}`;
+    const bay = 1 + ((i * 7) % 40);
+    const head = {
+      title: `${flow} ${container}`,
+      chip: state,
+      sub: `At ${steps[step - 1]!}, step ${step} of ${steps.length}`,
+      facts: [["Lane", lane], ["Flow", flow], ["Container", container], ["Bay", String(bay)]] as [string, string][],
+    };
+    const row: TableRow = {
+      key,
+      path: `transfer/${key}`,
+      cells: [
+        { type: "state", word: state, tone: TONE[state] },
+        { type: "key", key, second: lane },
+        { type: "mono", text: container },
+        { type: "text", text: flow },
+        { type: "steps", step, of: steps.length, tone: TONE[state] },
+        { type: "text", text: steps[step - 1]! },
+        { type: "number", number: bay },
+        { type: "size", bytes: 800 + i * 3071 },
+        { type: "instant", at },
+        { type: "duration", seconds: took, since: ended ? null : at },
+      ],
+    };
+    return { row, head };
+  });
+}
+
+/** A transfer's address (#2733): a head with its state and step, and facts; a key the yard does not hold says so. */
+function transferPage(key: string, lanes: boolean): SourceView {
+  const found = lanes ? transfers(Date.now()).find((one) => one.row.key === key) : undefined;
+  if (found === undefined) {
+    return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
+  }
+  const { title, chip, sub, facts } = found.head;
+  return page([
+    head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], facts: facts.map(([label, value]) => ({ label, value, tone: null })) }),
+  ]);
+}
 
 /** The yard at the fake's one instant on tab `tab`: every state held, a failed transfer among them. */
 function yard(tab: string | undefined): SourceView {
@@ -72,8 +167,14 @@ function yard(tab: string | undefined): SourceView {
       tabs: TABS,
     }),
     ...(tab === "lanes"
-      ? LANES.map(([name, every]): ViewBlock => ({ type: "text", text: `${name}: a transfer starts every ${every} seconds.`, markdown: false }))
-      : [{ type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock]),
+      ? LANE_PACES.map(([name, every]): ViewBlock => ({ type: "text", text: `${name}: a transfer starts every ${every} seconds.`, markdown: false }))
+      : [
+          { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock,
+          yardTable(
+            transfers(Date.now()).map((one) => one.row),
+            "No transfer started in the last 30 minutes.",
+          ),
+        ]),
   ]);
 }
 
@@ -85,6 +186,7 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
+  if (address.path.startsWith("transfer/")) return transferPage(address.path.slice("transfer/".length), config["lanes"] === true);
   const state = Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key)));
   if (address.path !== "") {
     const facts = Object.entries(state).map(([label, values]) => ({ label, value: values.join(", "), tone: null }));
@@ -96,7 +198,7 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["lanes"] !== true) {
     return page([
       head({ title: "Yard", chip: "off", tone: "muted", sub: "This source has no yard." }),
-      { type: "text", text: 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.', markdown: false },
+      yardTable([], 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.'),
     ]);
   }
   return yard(state["tab"]?.[0]);

@@ -43,6 +43,7 @@ pub mod query;
 pub mod role;
 pub mod run;
 pub mod search_aliases;
+pub mod table;
 pub mod ticket;
 pub mod tree;
 pub mod url_forms;

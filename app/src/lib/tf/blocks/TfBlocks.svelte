@@ -5,8 +5,9 @@
   nothing of the page it stands on.
 
   It draws the vocabulary and never learns which adapter drew it: facts, text
-  and entity lists, a log as text, an `actions` block as small buttons, and an
-  adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs. A
+  and entity lists, a log as text, an `actions` block as small buttons, an
+  adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
+  and its table of typed columns (`TfBlockTable.svelte`). A
   block of a type it has no drawing for is named, not drawn. Every string of a
   block is interpolated, never markup; a text block the source marks Markdown
   goes through the Markdown component, which builds no markup from a string.
@@ -15,6 +16,7 @@
   import type { ViewAction } from "../../ipc/entity";
   import type { EscTarget } from "../escape";
   import type { Crumb } from "../TfCrumbs.svelte";
+  import type { WalkRow } from "../adapter-page/walk.svelte";
 
   /** What a block may ask of where it stands. */
   export interface BlockHost {
@@ -38,6 +40,14 @@
     viewState: { values: (key: string) => readonly string[]; href: (key: string, values: readonly string[]) => string } | null;
     /** Start one of the source's actions, pressed in an `actions` block or a page head's toolbar. Never called for a disabled one. */
     act: (action: ViewAction) => void;
+    /**
+     * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
+     * them, and which of them was pressed. The page goes to that row's address, where `J` and `K` step through the
+     * rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every row plain.
+     */
+    openRow: ((rows: readonly WalkRow[], at: number) => void) | null;
+    /** The key of the row a table picks as it draws: the one the reader left when `Esc` brought them back from a walk. */
+    leftRow: () => string | null;
   }
 
   /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
@@ -51,6 +61,7 @@
   import TfStateChip from "../TfStateChip.svelte";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
+  import TfBlockTable from "./TfBlockTable.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { pageCrumbs, tabOpen } from "./page-head";
 
@@ -118,6 +129,8 @@
         {/each}
       </nav>
     {/if}
+  {:else if block.type === "table"}
+    <TfBlockTable {block} {host} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
   {:else}
