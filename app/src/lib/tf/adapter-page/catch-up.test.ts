@@ -113,3 +113,19 @@ test("a catch-up is one of the source's four in flight", async () => {
   held.shift()!();
   await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
 });
+
+test("a side panel's table rows scrolled out of the panel are not on screen, though the page shows the panel (#2773)", () => {
+  document.body.innerHTML = `<section class="tf-scroller"><div class="root"><div class="tf-bside-panel"><div class="tf-vt-body">
+      <div class="tf-vt-row" data-key="panel-in"></div><div class="tf-vt-row" data-key="panel-out"></div>
+    </div></div><div class="tf-vt-body"><div class="tf-vt-row" data-key="main"></div></div></div></section>`;
+  const box = (top: number, height: number) => new DOMRect(0, top, 600, height);
+  const boxes: Record<string, DOMRect> = { "panel-in": box(120, 40), "panel-out": box(400, 40), main: box(400, 40) };
+  vi.spyOn(document.querySelector(".tf-scroller")!, "getBoundingClientRect").mockReturnValue(box(100, 500));
+  const panel = document.querySelector<HTMLElement>(".tf-bside-panel")!;
+  vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(box(100, 200));
+  Object.defineProperty(panel, "scrollHeight", { value: 2000 });
+  Object.defineProperty(panel, "clientHeight", { value: 200 });
+  for (const el of document.querySelectorAll<HTMLElement>(".tf-vt-row")) vi.spyOn(el, "getBoundingClientRect").mockReturnValue(boxes[el.dataset["key"]!]!);
+  expect([...keysOnScreen(document.querySelector(".root")!)].sort()).toEqual(["main", "panel-in"]);
+  document.body.innerHTML = "";
+});

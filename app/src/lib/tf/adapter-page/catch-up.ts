@@ -52,17 +52,26 @@ const overlaps = (box: DOMRect, view: DOMRect) => box.bottom >= view.top && box.
 
 /**
  * The keys of the table rows drawn under `root` that stand in the view: inside the scroller that holds them (where one
- * does) and inside the window. A table draws only the rows near the view (`shell/windowed.svelte.ts`), so this reads a
- * screen's worth of boxes.
+ * does), inside a side panel that scrolls on its own (#2773), and inside the window. A table draws only the rows near
+ * the view (`shell/windowed.svelte.ts`), so this reads a screen's worth of boxes.
  */
 export function keysOnScreen(root: Element): Set<string> {
   const scroller = root.closest(".tf-scroller");
   const shown = scroller?.getBoundingClientRect() ?? null;
   const window_ = new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+  /** Each side panel's box, where it scrolls: its rows scrolled out of it are out of view. */
+  const panels = new Map<Element, DOMRect | null>();
+  const panelOf = (row: Element) => {
+    const panel = row.closest(".tf-bside-panel");
+    if (panel === null) return null;
+    if (!panels.has(panel)) panels.set(panel, panel.scrollHeight > panel.clientHeight ? panel.getBoundingClientRect() : null);
+    return panels.get(panel)!;
+  };
   const keys = new Set<string>();
   for (const row of root.querySelectorAll<HTMLElement>(".tf-vt-body .tf-vt-row[data-key]")) {
     const box = row.getBoundingClientRect();
-    if ((shown === null || overlaps(box, shown)) && overlaps(box, window_)) keys.add(row.dataset["key"]!);
+    const panel = panelOf(row);
+    if ((shown === null || overlaps(box, shown)) && (panel === null || overlaps(box, panel)) && overlaps(box, window_)) keys.add(row.dataset["key"]!);
   }
   return keys;
 }

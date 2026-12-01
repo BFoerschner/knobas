@@ -150,6 +150,7 @@
 <script lang="ts">
   import type { Fact, ViewBlock } from "../../ipc/entity";
   import TfStateChip from "../TfStateChip.svelte";
+  import { toneClass } from "../tone";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
   import TfBlockFilters from "./TfBlockFilters.svelte";
@@ -235,7 +236,7 @@
     {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
   {:else if block.type === "note"}
     <!-- A line with a tone and the writes that answer it (#2731), as the app's banners are; its actions press as an actions block's do. -->
-    <div class="tf-banner tf-bnote" class:tf-ok={block.tone === "ok"} class:tf-info={block.tone === "info"} class:tf-warn={block.tone === "warn"} class:tf-err={block.tone === "err"} class:tf-muted={block.tone === "muted"}>
+    <div class={["tf-banner tf-bnote", toneClass(block)]}>
       <span class="tf-bnote-t">{block.text}</span>
       {#if block.actions.length > 0}<span class="tf-trail"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></span>{/if}
     </div>
