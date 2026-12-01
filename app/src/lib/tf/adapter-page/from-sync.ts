@@ -1,7 +1,8 @@
 /**
  * What an adapter page drew from the mirror offers no write (#2738, ADR-0042): the view is as of the last sync, so every
  * write it offers, on the head, in an actions block or on a table's row (#2748), is drawn disabled until the source's
- * own answer lands. A reason the adapter gave stands.
+ * own answer lands. A reason the adapter gave stands. Nor does it say a search found nothing: a table's no-match line waits
+ * for the source too (#2770).
  */
 import type { SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
 
@@ -13,7 +14,10 @@ export function fromSync(view: SourceView): SourceView {
   const hold = (actions: ViewAction[]) => actions.map((action) => (action.disabled === null ? { ...action, disabled: FROM_SYNC } : action));
   const holdBlock = (block: ViewBlock): ViewBlock => {
     if (block.type === "page_head" || block.type === "actions") return { ...block, actions: hold(block.actions) };
-    if (block.type === "table") return { ...block, rows: block.rows.map((row) => (row.actions === undefined ? row : { ...row, actions: hold(row.actions) })) };
+    // A table's no-match line says the source searched the whole range (user story 33), which a draw from the mirror has
+    // not: it draws the table's empty line until the source's answer lands (#2770).
+    if (block.type === "table")
+      return { ...block, no_match: null, rows: block.rows.map((row) => (row.actions === undefined ? row : { ...row, actions: hold(row.actions) })) };
     return block;
   };
   return {
