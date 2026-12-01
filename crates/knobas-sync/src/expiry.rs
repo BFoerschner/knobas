@@ -430,7 +430,8 @@ impl Enforce {
 
     /// On arrival: take out of `batch` each live item past its keep time
     /// that is not exempt, and expire it where the mirror holds it live.
-    /// Answers the kinds of the items taken out, which arrived all the same.
+    /// Answers the kinds of the items taken out, which arrived all the same,
+    /// and how many live copies expired.
     ///
     /// # Errors
     ///
@@ -439,9 +440,9 @@ impl Enforce {
         &self,
         conn: &mut PgConnection,
         batch: &mut BTreeMap<String, SyncItem>,
-    ) -> Result<HashSet<String>, sqlx::Error> {
+    ) -> Result<Arrived, sqlx::Error> {
         if self.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(Arrived::default());
         }
         let past: Vec<String> = batch
             .iter()
@@ -449,7 +450,7 @@ impl Enforce {
             .map(|(id, _)| id.clone())
             .collect();
         if past.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(Arrived::default());
         }
         let exempt: Vec<String> = sqlx::query_scalar(concat!(
             "select e.id from knobas.entity e where e.id = any($1) and ",
@@ -465,8 +466,8 @@ impl Enforce {
                 kinds.insert(item.kind);
             }
         }
-        expire(conn, &gone).await?;
-        Ok(kinds)
+        let expired = expire(conn, &gone).await?;
+        Ok(Arrived { kinds, expired })
     }
 
     /// After the run: expire every live item of the source's expiring kinds
@@ -503,6 +504,15 @@ impl Enforce {
             .collect();
         expire(conn, &gone).await
     }
+}
+
+/// What [`Enforce::arrived`] took out of a batch.
+#[derive(Debug, Default)]
+pub struct Arrived {
+    /// The kinds of the items taken out, which arrived all the same.
+    pub kinds: HashSet<String>,
+    /// How many live mirror copies of them expired.
+    pub expired: u64,
 }
 
 /// Drop the keep times of every parent of `source_id` that is no longer a

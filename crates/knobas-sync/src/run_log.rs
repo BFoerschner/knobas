@@ -211,6 +211,9 @@ pub struct RunCounts {
     /// branch really did vanish, and 0 by construction for the incremental
     /// runs that are almost all of them (`run_once`, *Limitations*, case 3).
     /// A zero here is the normal reading, not evidence the gate is broken.
+    ///
+    /// Since #2770 it also counts the items the run expired (ADR-0068),
+    /// which any run may do, a backfill included.
     pub swept: i64,
     pub cursor_after: Option<String>,
 }

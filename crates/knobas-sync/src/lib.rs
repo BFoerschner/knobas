@@ -138,6 +138,11 @@ pub struct SyncReport {
     /// A run over a source with both kinds of kind reports one number for the
     /// exhaustive half; the budgeted half is never in it. What that leaves
     /// unreachable is on [`run_once`], under *Limitations*.
+    ///
+    /// Also counts the items this run **expired** (#2751, ADR-0068), on
+    /// arrival and after the run, whatever the run's kind (#2770): like the
+    /// sweep's, a tombstone the adapter never handed, and a change to the
+    /// mirror that `last_changed` and the activity line must see.
     pub swept: u64,
     /// Where the source says the next run should resume. Opaque to the
     /// frontend: it is handed back, unread, to resume an incremental sync.
@@ -837,7 +842,18 @@ async fn run_locked(
     let mut enforce = expiry::Enforce::load(tx, source_id, &payload_paths).await?;
     let expiry_check = expiry::wanted(tx, source_id, expiry_check).await?;
 
-    let (cursor, upserted, deleted, emitted, whole, role_check, left_out, otp_keys, expiry_check) = {
+    let (
+        cursor,
+        upserted,
+        deleted,
+        expired_on_arrival,
+        emitted,
+        whole,
+        role_check,
+        left_out,
+        otp_keys,
+        expiry_check,
+    ) = {
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
             .with_private_titles(private_titles)
             .with_expiry(enforce.clone(), expiry_check);
@@ -849,6 +865,7 @@ async fn run_locked(
             cursor,
             sink.upserted,
             sink.deleted,
+            sink.expired,
             sink.emitted,
             sink.whole,
             sink.roles,
@@ -950,10 +967,15 @@ async fn run_locked(
         expiry::record(tx, source_id, &verdicts).await?;
         enforce.judged(&verdicts);
     }
-    enforce.sweep(tx, source_id).await?;
+    let expired_after = enforce.sweep(tx, source_id).await?;
     if !enforce.is_empty() {
         expiry::prune(tx, source_id).await?;
     }
+    // What expired is a change to the mirror the adapter never handed as a
+    // tombstone, as the sweep's is: counted with it, so `last_changed`, the
+    // activity line and its "removed" see a run that only expired items
+    // (#2770). Counted after the hold, which never counts expiry.
+    let swept = swept + expired_on_arrival + expired_after;
 
     // A run's per-item work, over the mirror this run left: also a
     // refresh's, for its one item (ADR-0031).
@@ -1297,6 +1319,10 @@ struct PgSink<'t, 'c> {
     /// was only stamped (#2189). A refresh of one item reads it to tell an
     /// unchanged item from a changed one (the TeamCity run fix, 2026-11-25).
     rewritten: u64,
+    /// Live mirror copies expired on arrival (#2751): what this run changed
+    /// though nothing was written for it, counted into the run's `swept`
+    /// (#2770).
+    expired: u64,
     /// The last line the adapter said it left out (`Sink::left_out`, #2374).
     left_out: Option<String>,
     /// The kinds whose items get an empty title in `knobas.entity`
@@ -1331,6 +1357,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
             upserted: 0,
             deleted: 0,
             rewritten: 0,
+            expired: 0,
             left_out: None,
             private_titles: HashSet::new(),
             otp_keys: Vec::new(),
@@ -1442,7 +1469,8 @@ impl<'t, 'c> PgSink<'t, 'c> {
         // Expiry on arrival (#2751): an item past its keep time is not
         // written. Its kind still arrived, for the sweep's emptiness guard.
         let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
-        self.emitted.extend(arrived);
+        self.emitted.extend(arrived.kinds);
+        self.expired += arrived.expired;
         if batch.is_empty() {
             return Ok(());
         }
