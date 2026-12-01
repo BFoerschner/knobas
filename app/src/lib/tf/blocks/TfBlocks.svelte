@@ -5,8 +5,9 @@
   nothing of the page it stands on.
 
   It draws the vocabulary and never learns which adapter drew it: facts, text
-  and entity lists, a log as text, an `actions` block as small buttons, and an
-  adapter page's head with its crumbs, title, state chip, facts and toolbar. A
+  and entity lists, a log as text, an `actions` block as small buttons, an
+  adapter page's head with its crumbs, title, state chip, facts and toolbar,
+  and its table of typed columns (`TfBlockTable.svelte`). A
   block of a type it has no drawing for is named, not drawn. Every string of a
   block is interpolated, never markup; a text block the source marks Markdown
   goes through the Markdown component, which builds no markup from a string.
@@ -45,6 +46,7 @@
   import TfStateChip from "../TfStateChip.svelte";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
+  import TfBlockTable from "./TfBlockTable.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { pageCrumbs } from "./page-head";
 
@@ -101,6 +103,8 @@
       {/if}
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
+  {:else if block.type === "table"}
+    <TfBlockTable {block} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
   {:else}

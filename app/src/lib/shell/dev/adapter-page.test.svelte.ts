@@ -7,7 +7,7 @@
  * the harness may import the harness (`house-rules.test.ts`).
  */
 import { mount, unmount } from "svelte";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import App from "../../../App.svelte";
 import { colourBlind } from "../../tf/colour-blind.svelte";
@@ -44,9 +44,12 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
   };
 }
 
+/** The fake's handlers with the fixture installed, as the test began. */
+let installed: Record<string, Handler>;
+
 beforeEach(() => {
   read = [];
-  installFakeTauri(withFixture(demoHandlers()));
+  installFakeTauri((installed = withFixture(demoHandlers())));
   target = document.createElement("div");
   document.body.append(target);
 });
@@ -57,6 +60,7 @@ afterEach(() => {
   target.remove();
   colourBlind.reset();
   zoom.reset();
+  vi.useRealTimers();
   history.replaceState(null, "", location.pathname + location.search);
 });
 
@@ -134,7 +138,9 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
   const chip = () => shown()!.querySelector("h1 .tf-chip")!;
   expect(chip().classList.contains("tf-err")).toBe(true);
   expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], []]);
-  expect(shown()!.querySelector("[style]"), "no colour of the page's own").toBeNull();
+  // A length the shell sets through the CSSOM (the table's typed widths) is a style; a colour never is.
+  const styled = [...shown()!.querySelectorAll("[style]")].map((el) => el.getAttribute("style") ?? "");
+  expect(styled.filter((style) => /colou?r|background|fill|stroke/.test(style)), "no colour of the page's own").toEqual([]);
 
   const before = document.documentElement.getAttribute("data-theme");
   target.querySelector<HTMLButtonElement>("button[aria-label='Toggle colour theme']")!.click();
@@ -149,4 +155,117 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
   await until(() => colourBlind.on, "colour-blind mode never turned on");
   expect(title()).toBe("Yard Failed");
   expect(chip().classList.contains("tf-err"), "the tone colour-blind mode checks").toBe(true);
+});
+
+// -- The table (#2732).
+
+/** The shown page's table: its header's words, and its drawn rows, cell by cell. */
+const table = () => shown()!.querySelector<HTMLElement>(".tf-vt")!;
+const headers = () => [...table().querySelectorAll("[role=columnheader]")].map(text);
+const drawnRows = () => [...table().querySelectorAll<HTMLElement>(".tf-vt-body > [role=row]")];
+const cells = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>("[role=cell]")];
+
+/** Noon on the fake's day, in the reader's own zone. */
+const NOON = new Date(2026, 11, 1, 12, 0, 0).getTime();
+
+test("the yard lists its transfers in a table, each column said in the shell's words, and a running one counts on", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"], now: NOON });
+  await start(PAGE);
+  await until(() => shown()?.querySelector(".tf-vt-body [role=row]") != null, "the table never drew");
+  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took"]);
+  expect(drawnRows()).toHaveLength(39);
+  expect(table().style.getPropertyValue("--tf-tracks"), "the widths are the adapter's typed sizes").toBe(
+    "26px minmax(150px, 210px) 128px minmax(0, 1fr) 84px minmax(0, 1fr) 56px 84px 84px 84px",
+  );
+
+  const [state, key, container, flow, steps, at, bay, manifest, started, took] = cells(drawnRows()[0]!);
+  expect(state!.querySelector("svg")!.getAttribute("aria-label"), "a state is its tone's mark, which says its word").toBe("Running");
+  expect(state!.querySelector("svg")!.classList.contains("tf-rg-run")).toBe(true);
+  expect([...key!.querySelectorAll(".tf-cut")].map(text), "a key and its second line").toEqual(["reefer-89806319", "Reefer lane"]);
+  expect(key!.querySelector(".tf-vt-mono")).not.toBeNull();
+  expect(text(container)).toBe("QWRU 1234567");
+  expect(container!.querySelector(".tf-vt-mono")).not.toBeNull();
+  expect(text(flow)).toBe("Discharge");
+  expect(steps!.querySelector("[role=img]")!.getAttribute("aria-label")).toBe("Step 1 of 4");
+  expect([...steps!.querySelectorAll("i")].map((i) => i.className), "a mark a step: at, then to come").toEqual(["tf-vt-pip-info", "tf-vt-pip-todo", "tf-vt-pip-todo", "tf-vt-pip-todo"]);
+  expect(text(at)).toBe("Berth");
+  expect(text(bay)).toBe("1");
+  expect(text(manifest), "a size as an artifact's on Builds").toBe("800 B");
+  expect(text(started), "an instant as a run's time on Builds").toBe("11:59");
+  expect(text(took), "a duration as a run's length on Builds").toBe("20s");
+
+  const right = (cell: HTMLElement | undefined) => cell!.classList.contains("tf-vt-right");
+  expect([state, key, container, flow, steps, at, bay, manifest, started, took].map(right), "figures align right").toEqual([false, false, false, false, false, false, true, true, true, true]);
+  expect([...table().querySelectorAll("[role=columnheader]")].map((h) => h.classList.contains("tf-vt-right"))).toEqual([false, false, false, false, false, false, true, true, true, true]);
+
+  const done = drawnRows()[3]!;
+  expect([...cells(done)[4]!.querySelectorAll("i")].map((i) => i.className), "a finished run's marks all passed").toEqual(["tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok", "tf-vt-pip-ok"]);
+  expect(text(cells(done)[7]), "past a kilobyte").toBe("9.8 KB");
+  expect(text(cells(done)[9])).toBe("40s");
+
+  const reads = read.length;
+  vi.advanceTimersByTime(65_000);
+  await until(() => text(cells(drawnRows()[0]!)[9]) === "1m 25s", "the running transfer's time never counted on");
+  expect(text(cells(drawnRows()[3]!)[9]), "an ended one's stays").toBe("40s");
+  expect(read.length, "between reads").toBe(reads);
+});
+
+/** The fixture installed, its page answering `view` for every address. */
+function answering(view: (address: { path: string }) => unknown) {
+  installFakeTauri({ ...installed, page_view: (args) => view(args["address"] as { path: string }) });
+}
+
+const yardOf = (block: Record<string, unknown>) => ({
+  sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [block] }],
+  actions: [],
+});
+
+const tableOf = (rows: unknown[], fields: Record<string, unknown> = {}) => ({
+  type: "table",
+  columns: [
+    { label: "Transfer", kind: "mono", width: null },
+    { label: "Step", kind: "steps", width: null },
+  ],
+  rows,
+  empty: "No transfer started in the last 30 minutes.",
+  no_match: null,
+  ...fields,
+});
+
+test("an empty table and a table with no match each draw the adapter's line", async () => {
+  await start(`${PAGE}/b-quay`);
+  await until(() => text(shown()?.querySelector(".tf-vt-none")) !== "", "the empty line never drew");
+  expect(text(shown()!.querySelector(".tf-vt-none"))).toBe('Its config does not set "lanes": true, so it syncs no lanes and no transfers.');
+  expect(shown()!.querySelector(".tf-vt-body")).toBeNull();
+  unmount(app!);
+  app = undefined;
+
+  answering(() => yardOf(tableOf([], { no_match: "No transfer is in that state right now." })));
+  await start(PAGE);
+  await until(() => text(shown()?.querySelector(".tf-vt-none")) !== "", "the no-match line never drew");
+  expect(text(shown()!.querySelector(".tf-vt-none"))).toBe("No transfer is in that state right now.");
+});
+
+test("past ten steps a row draws a bar that fills, with the step it is at beside it", async () => {
+  const row = (key: string, step: number, of: number) => ({ key, cells: [{ type: "mono", text: key }, { type: "steps", step, of, tone: "warn" }] });
+  answering(() => yardOf(tableOf([row("ten", 4, 10), row("long", 21, 38)])));
+  await start(PAGE);
+  await until(() => drawnRows().length === 2, "the rows never drew");
+  const [ten, long] = drawnRows().map((r) => cells(r)[1]!);
+  expect(ten!.querySelectorAll("i")).toHaveLength(10);
+  expect(ten!.querySelector("svg")).toBeNull();
+  expect(long!.querySelectorAll("i")).toHaveLength(0);
+  expect(text(long)).toBe("step 21 of 38");
+  expect(long!.querySelector("svg.tf-vt-prog-warn rect.tf-vt-prog-v")!.getAttribute("width")).toBe(String((100 * 21) / 38));
+});
+
+test("with thousands of rows only those near the view are drawn", async () => {
+  const rows = Array.from({ length: 5000 }, (_, i) => ({ key: `t-${i}`, cells: [{ type: "mono", text: `t-${i}` }, null] }));
+  answering(() => yardOf(tableOf(rows)));
+  await start(PAGE);
+  await until(() => drawnRows().length > 0, "the rows never drew");
+  expect(drawnRows().length).toBeGreaterThan(5);
+  expect(drawnRows().length).toBeLessThan(100);
+  expect(text(cells(drawnRows()[0]!)[0])).toBe("t-0");
+  expect(table().querySelector<HTMLElement>(".tf-vt-body")!.style.getPropertyValue("padding-bottom"), "the rest hold their room").not.toBe("");
 });

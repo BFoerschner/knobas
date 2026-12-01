@@ -18,6 +18,7 @@ pub use crate::Tone;
 pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
+pub use crate::table::{ColumnKind, Size, TableColumn, TableRow, ViewValue};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
 /// it, so an age an adapter writes into a row's `meta` reads the same as a
@@ -196,7 +197,8 @@ impl SourceView {
                 | Block::Entities { .. }
                 | Block::Log { .. }
                 | Block::Tree { .. }
-                | Block::File { .. } => {}
+                | Block::File { .. }
+                | Block::Table { .. } => {}
             }
         }
     }
@@ -376,6 +378,12 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   title, coloured by `tone`, as a row's is. An action queues as a
 ///   toolbar action does, against the item or address the view is of.
 ///   Every string is source text, interpolated.
+/// - `table`: The one table of an adapter page (spec #2719, #2732): typed
+///   [`TableColumn`]s, each with a [`ColumnKind`] and a typed [`Size`] for
+///   its width, and [`TableRow`]s of typed [`ViewValue`]s the shell says in
+///   its own words. Rows are drawn in the order given, one height each, and
+///   only those in view are drawn. With no row the table draws `no_match`
+///   where the adapter gave one (a filter is set), else `empty`.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -509,6 +517,19 @@ pub enum Block {
         /// The toolbar, as [`SourceView::actions`] is a detail's.
         #[serde(default)]
         actions: Vec<ViewAction>,
+    },
+    Table {
+        columns: Vec<TableColumn>,
+        /// In the order the adapter lists them; the shell keeps it.
+        rows: Vec<TableRow>,
+        /// The line drawn when there is no row and no filter is set: what
+        /// the scope holds is nothing.
+        empty: String,
+        /// The line drawn when there is no row because the filter the reader
+        /// set matched nothing. `None` while no filter is set, and `empty`
+        /// is drawn. Absent on the wire reads as `None`.
+        #[serde(default)]
+        no_match: Option<String>,
     },
 }
 
@@ -1269,10 +1290,102 @@ mod tests {
                 }],
                 actions: every_action(),
             },
+            Block::Table {
+                columns: vec![
+                    TableColumn {
+                        label: String::new(),
+                        kind: ColumnKind::State,
+                        width: Some(Size::Pixels { px: 26 }),
+                    },
+                    TableColumn {
+                        label: "Transfer".into(),
+                        kind: ColumnKind::Key,
+                        width: Some(Size::Between {
+                            least: 160,
+                            most: Some(220),
+                        }),
+                    },
+                    TableColumn {
+                        label: "Lane".into(),
+                        kind: ColumnKind::Text,
+                        width: Some(Size::Fraction { fr: 2 }),
+                    },
+                    TableColumn {
+                        label: "Container".into(),
+                        kind: ColumnKind::Mono,
+                        width: Some(Size::Wrap { px: 120 }),
+                    },
+                    TableColumn {
+                        label: "Step".into(),
+                        kind: ColumnKind::Steps,
+                        width: Some(Size::Between {
+                            least: 90,
+                            most: None,
+                        }),
+                    },
+                    TableColumn {
+                        label: "Moves".into(),
+                        kind: ColumnKind::Number,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Started".into(),
+                        kind: ColumnKind::Instant,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Took".into(),
+                        kind: ColumnKind::Duration,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Manifest".into(),
+                        kind: ColumnKind::Size,
+                        width: None,
+                    },
+                ],
+                rows: vec![TableRow {
+                    key: "reefer-89806319".into(),
+                    cells: vec![
+                        Some(ViewValue::State {
+                            word: "running".into(),
+                            tone: Tone::Info,
+                        }),
+                        Some(ViewValue::Key {
+                            key: "reefer-89806319".into(),
+                            second: Some("Discharge".into()),
+                        }),
+                        Some(ViewValue::Text {
+                            text: "Reefer lane".into(),
+                        }),
+                        Some(ViewValue::Mono {
+                            text: "QWRU 1234567".into(),
+                        }),
+                        Some(ViewValue::Steps {
+                            step: 3,
+                            of: 4,
+                            tone: Tone::Info,
+                        }),
+                        Some(ViewValue::Number { number: -2 }),
+                        Some(ViewValue::Instant {
+                            at: "2026-12-01T11:59:40Z".into(),
+                        }),
+                        Some(ViewValue::Duration {
+                            seconds: 20,
+                            since: Some("2026-12-01T11:59:40Z".into()),
+                        }),
+                        Some(ViewValue::Size { bytes: 2048 }),
+                        None,
+                    ],
+                }],
+                empty: "No transfer started in the last 30 minutes.".into(),
+                no_match: Some("No transfer is in that state.".into()),
+            },
         ];
         for block in &probes {
             match block {
-                Block::PageHead { .. }
+                Block::Table { .. }
+                | Block::PageHead { .. }
                 | Block::Facts { .. }
                 | Block::Text { .. }
                 | Block::Entities { .. }
@@ -1313,7 +1426,45 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 10, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 11, "a block lost its probe");
+    }
+
+    /// Spec #2719, #2732: a table as an adapter writes it, with the optional
+    /// fields left out, reads as a table with none of them, and every typed
+    /// value and size is spelled by its `type`.
+    #[test]
+    fn a_table_reads_from_the_wire_with_its_optional_fields_left_out() {
+        let wire = serde_json::json!({
+            "type": "table",
+            "columns": [
+                { "label": "", "kind": "state" },
+                { "label": "Took", "kind": "duration", "width": { "type": "pixels", "px": 90 } },
+            ],
+            "rows": [{ "key": "a", "cells": [
+                { "type": "state", "word": "done", "tone": "ok" },
+                { "type": "duration", "seconds": 48 },
+            ] }],
+            "empty": "Nothing yet.",
+        });
+        let Block::Table {
+            columns,
+            rows,
+            empty,
+            no_match,
+        } = serde_json::from_value(wire).unwrap()
+        else {
+            panic!("not a table");
+        };
+        assert_eq!(columns[0].width, None);
+        assert_eq!(columns[1].width, Some(Size::Pixels { px: 90 }));
+        assert_eq!(
+            rows[0].cells[1],
+            Some(ViewValue::Duration {
+                seconds: 48,
+                since: None
+            })
+        );
+        assert_eq!((empty.as_str(), no_match), ("Nothing yet.", None));
     }
 
     /// Issue #2030: a write the credential cannot make is drawn disabled with

@@ -911,6 +911,14 @@ language: string | null,
 teams: Array<string>, };
 
 /**
+ * The kind of a [`TableColumn`]: what its cells hold, which sets how the
+ * column aligns (numbers, instants, durations and sizes right) and how its
+ * header reads. A cell holding another kind of value is drawn as its own
+ * value says.
+ */
+export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps";
+
+/**
  * How a reader comments on a [`Block::Diff`]'s lines (issue #709).
  */
 export type Commenting = { 
@@ -4860,6 +4868,14 @@ text: string, tone: Tone, };
 export type SignalKind = "failing-build" | "blocker" | "open-pr" | "review-for-me";
 
 /**
+ * A length the adapter gives as numbers, never as a style (spec #2719,
+ * *Blocks*): a table column's width, and the track of a block that
+ * arranges others. The shell clamps each number to its bounds and applies
+ * it in its one way of setting a length.
+ */
+export type Size = { "type": "pixels", px: number, } | { "type": "fraction", fr: number, } | { "type": "between", least: number, most: number | null, } | { "type": "wrap", px: number, };
+
+/**
  * Which source an entity came from, as the detail view names it.
  *
  * Every field falls back to the source id, because `run_once` syncs sources
@@ -5116,6 +5132,37 @@ more: Array<SuggestionMore>, };
  * row, and a header cell opening a body row heads that row (a header column).
  */
 export type TableCell = { header: boolean, blocks: Array<DocBlock>, colspan: number, rowspan: number, };
+
+/**
+ * One column of a [`Block::Table`](crate::view::Block::Table).
+ */
+export type TableColumn = { 
+/**
+ * The header. Empty draws none, as a state column's.
+ */
+label: string, kind: ColumnKind, 
+/**
+ * The column's width; `None` is one fraction of the room the fixed
+ * widths leave.
+ */
+width: Size | null, };
+
+/**
+ * One row of a [`Block::Table`](crate::view::Block::Table). Every row is
+ * one height, whatever its cells hold.
+ */
+export type TableRow = { 
+/**
+ * The row's identity, unique in the table and the same on the next
+ * read while it is the same row (an item's key): what the shell keeps a
+ * drawn row by.
+ */
+key: string, 
+/**
+ * One value a column, in the columns' order; `None` draws an empty
+ * cell, and so does a column past the row's last value.
+ */
+cells: Array<ViewValue | null>, };
 
 /**
  * How [`PipeStep::Take`] reads the bytes it cuts out of the file.
@@ -5675,6 +5722,12 @@ line_comments: LineComments, };
  *   title, coloured by `tone`, as a row's is. An action queues as a
  *   toolbar action does, against the item or address the view is of.
  *   Every string is source text, interpolated.
+ * - `table`: The one table of an adapter page (spec #2719, #2732): typed
+ *   [`TableColumn`]s, each with a [`ColumnKind`] and a typed [`Size`] for
+ *   its width, and [`TableRow`]s of typed [`ViewValue`]s the shell says in
+ *   its own words. Rows are drawn in the order given, one height each, and
+ *   only those in view are drawn. With no row the table draws `no_match`
+ *   where the adapter gave one (a filter is set), else `empty`.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -5791,7 +5844,22 @@ facts: Array<Fact>,
 /**
  * The toolbar, as [`SourceView::actions`] is a detail's.
  */
-actions: Array<ViewAction>, };
+actions: Array<ViewAction>, } | { "type": "table", columns: Array<TableColumn>, 
+/**
+ * In the order the adapter lists them; the shell keeps it.
+ */
+rows: Array<TableRow>, 
+/**
+ * The line drawn when there is no row and no filter is set: what
+ * the scope holds is nothing.
+ */
+empty: string, 
+/**
+ * The line drawn when there is no row because the filter the reader
+ * set matched nothing. `None` while no filter is set, and `empty`
+ * is drawn. Absent on the wire reads as `None`.
+ */
+no_match: string | null, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell
@@ -5859,6 +5927,16 @@ count: number | null,
  * Whether `blocks` is read on first open rather than with the view.
  */
 deferred: boolean, blocks: Array<ViewBlock>, };
+
+/**
+ * A value the shell says in its own words: one cell of a
+ * [`Block::Table`](crate::view::Block::Table), and what a fact may come to
+ * carry beside its string (spec #2719: a typed fact value is an added
+ * optional field).
+ *
+ * Every string in it is source text, interpolated.
+ */
+export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, };
 
 /**
  * Where the working tree stood when an answer was read: what the page keeps

@@ -7,7 +7,8 @@
 //!
 //! The page is about the yard (`lanes.rs`). Its first address, the empty
 //! path, is the yard as a whole: a head with the count of transfers in
-//! each state, and a line on how it moves. Any other path is one the
+//! each state, a line on how it moves, and a table of every transfer it
+//! holds, newest first, with a column of each kind a table draws. Any other path is one the
 //! fixture does not know, and it answers its own view saying so.
 
 use knobas_adapter_sdk::SourceError;
@@ -64,8 +65,10 @@ fn yard(now: Option<i64>) -> Value {
                 "type": "page_head", "crumbs": [], "title": "Yard", "chip": "off", "tone": "muted",
                 "sub": "This source has no yard.", "facts": [], "actions": [],
             }),
-            json!({ "type": "text", "markdown": false,
-                    "text": "Its config does not set \"lanes\": true, so it syncs no lanes and no transfers." }),
+            table(
+                Vec::new(),
+                "Its config does not set \"lanes\": true, so it syncs no lanes and no transfers.",
+            ),
         ]);
     };
     let counts = lanes::held_by_state(now);
@@ -96,7 +99,60 @@ fn yard(now: Option<i64>) -> Value {
         }),
         json!({ "type": "text", "markdown": false,
                 "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }),
+        table(
+            lanes::held(now).iter().map(|t| row(t, now)).collect(),
+            "No transfer started in the last 30 minutes.",
+        ),
     ])
+}
+
+/// The yard's table (#2732): a column of each kind the table draws, over
+/// `rows`, and the line it draws with none.
+fn table(rows: Vec<Value>, empty: &str) -> Value {
+    let px = |px: u32| json!({ "type": "pixels", "px": px });
+    json!({
+        "type": "table",
+        "columns": [
+            { "label": "", "kind": "state", "width": px(26) },
+            { "label": "Transfer", "kind": "key", "width": { "type": "between", "least": 150, "most": 210 } },
+            { "label": "Container", "kind": "mono", "width": px(128) },
+            { "label": "Flow", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
+            { "label": "Step", "kind": "steps", "width": px(84) },
+            { "label": "At", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
+            { "label": "Bay", "kind": "number", "width": px(56) },
+            { "label": "Manifest", "kind": "size", "width": px(84) },
+            { "label": "Started", "kind": "instant", "width": px(84) },
+            { "label": "Took", "kind": "duration", "width": px(84) },
+        ],
+        "rows": rows,
+        "empty": empty,
+        "no_match": null,
+    })
+}
+
+/// One transfer's row at `now`. A transfer that has not ended counts its
+/// time on from its start.
+fn row(t: &lanes::Held, now: i64) -> Value {
+    let tone = tone(t.state);
+    let (step, took, since) = match t.finished {
+        Some(end) => (t.step, end - t.started, Value::Null),
+        None => (t.step, now - t.started, json!(lanes::spelled(t.started))),
+    };
+    json!({
+        "key": t.key,
+        "cells": [
+            { "type": "state", "word": t.state, "tone": tone },
+            { "type": "key", "key": t.key, "second": t.lane },
+            { "type": "mono", "text": t.container },
+            { "type": "text", "text": t.flow },
+            { "type": "steps", "step": step, "of": t.steps, "tone": tone },
+            { "type": "text", "text": t.step_name },
+            { "type": "number", "number": t.bay },
+            { "type": "size", "bytes": t.manifest },
+            { "type": "instant", "at": lanes::spelled(t.started) },
+            { "type": "duration", "seconds": took.max(0), "since": since },
+        ],
+    })
 }
 
 /// A path the fixture does not know: its own answer, naming it.

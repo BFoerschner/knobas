@@ -1,0 +1,38 @@
+/* ---------- the blocks of an adapter page (spec #2719) ---------- */
+/* The table (#2732): a grid whose tracks are the adapter's typed sizes (`--tf-tracks`, set by `blocks/size.ts`), the same
+   on the header and on every row, so a column stands under its header whatever its cells hold. */
+.tf-vt { background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+.tf-vt-row { display: grid; grid-template-columns: var(--tf-tracks, auto); align-items: center; column-gap: 0; }
+.tf-vt-cell { min-width: 0; padding: 0 10px; overflow: hidden; white-space: nowrap; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vt-head { border-bottom: 1px solid var(--rule); background: var(--sheet-2); }
+.tf-vt-head .tf-vt-cell { padding-block: 7px; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
+.tf-vt-body { display: flex; flex-direction: column; }
+/* Every row is one height, whatever its cells hold; a table with a key column, of two lines. */
+.tf-vt-body > .tf-vt-row { height: 36px; border-bottom: 1px solid var(--rule-2); }
+.tf-vt-two .tf-vt-body > .tf-vt-row { height: 46px; }
+.tf-vt-body > .tf-vt-row:last-child { border-bottom: 0; }
+/* Figures read down a column by their last digit. */
+.tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
+.tf-vt-state .tf-rg { display: block; }
+.tf-vt-mono { font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); }
+.tf-vt-key { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.tf-vt-second { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+/* Steps, one mark each (the mockup's run strip): passed, the one it is at in its tone, to come. */
+.tf-vt-pips { display: inline-flex; gap: 2px; vertical-align: middle; }
+.tf-vt-pips i { width: 7px; height: 7px; border-radius: 1.5px; background: var(--rule); }
+.tf-vt-pips .tf-vt-pip-ok { background: var(--ok); opacity: .55; }
+.tf-vt-pips .tf-vt-pip-info { background: var(--info); animation: tf-pulse 1.4s ease-in-out infinite; }
+.tf-vt-pips .tf-vt-pip-warn { background: var(--warn); }
+.tf-vt-pips .tf-vt-pip-err { background: var(--err); }
+.tf-vt-pips .tf-vt-pip-muted { background: var(--ink-2); }
+/* Past ten steps, one bar that fills, as wide as six marks, with the step it is at beside it. */
+.tf-vt-steps { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.tf-vt-prog { flex: none; width: 52px; height: 7px; border-radius: 2px; }
+.tf-vt-prog-t { fill: var(--rule); }
+.tf-vt-prog-v { fill: var(--ok); opacity: .55; }
+.tf-vt-prog-info .tf-vt-prog-v { fill: var(--info); opacity: 1; }
+.tf-vt-prog-warn .tf-vt-prog-v { fill: var(--warn); opacity: 1; }
+.tf-vt-prog-err .tf-vt-prog-v { fill: var(--err); opacity: 1; }
+.tf-vt-prog-muted .tf-vt-prog-v { fill: var(--ink-2); opacity: 1; }
+.tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+@media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }

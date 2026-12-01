@@ -133,6 +133,102 @@ async fn a_1_9_component_answers_the_view_of_its_page_s_first_address() {
     assert!(matches!(&view.sections[0].blocks[1], Block::Text { .. }));
 }
 
+/// The yard's table (#2732): every transfer it holds, newest first, one
+/// row each, a column of each kind; a transfer that has not ended counts its
+/// time on from its start. A source with no yard draws the table's empty line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_address_lists_the_yard_s_transfers_in_a_table_of_typed_columns() {
+    use knobas_source::view::{ColumnKind, ViewValue};
+    let adapter = knobas_wasm_host::load_fixture();
+    let view = yard(&adapter, at_noon())
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let Block::PageHead { facts, .. } = head(&view) else {
+        panic!("a page head: {view:?}");
+    };
+    let held: usize = facts
+        .iter()
+        .map(|f| f.value.parse::<usize>().unwrap())
+        .sum();
+    let Some(Block::Table {
+        columns,
+        rows,
+        no_match,
+        ..
+    }) = view.sections[0].blocks.last()
+    else {
+        panic!("the page ends on a table: {view:?}");
+    };
+    assert_eq!(
+        columns.iter().map(|c| c.kind).collect::<Vec<_>>(),
+        [
+            ColumnKind::State,
+            ColumnKind::Key,
+            ColumnKind::Mono,
+            ColumnKind::Text,
+            ColumnKind::Steps,
+            ColumnKind::Text,
+            ColumnKind::Number,
+            ColumnKind::Size,
+            ColumnKind::Instant,
+            ColumnKind::Duration,
+        ]
+    );
+    assert_eq!(*no_match, None, "no filter is set");
+    assert_eq!(rows.len(), held, "a row a transfer the head counts");
+    let started = |row: &knobas_source::view::TableRow| match &row.cells[8] {
+        Some(ViewValue::Instant { at }) => at.clone(),
+        other => panic!("an instant: {other:?}"),
+    };
+    assert!(
+        rows.windows(2).all(|w| started(&w[0]) >= started(&w[1])),
+        "newest first"
+    );
+    let state = |row: &knobas_source::view::TableRow| match &row.cells[0] {
+        Some(ViewValue::State { word, .. }) => word.clone(),
+        other => panic!("a state: {other:?}"),
+    };
+    let running = rows.iter().find(|r| state(r) == "running").unwrap();
+    assert_eq!(
+        running.cells[9],
+        Some(ViewValue::Duration {
+            seconds: u64::try_from(
+                (chrono::DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z").unwrap()
+                    - chrono::DateTime::parse_from_rfc3339(&started(running)).unwrap())
+                .num_seconds()
+            )
+            .unwrap(),
+            since: Some(started(running)),
+        }),
+        "a running transfer counts on from its start"
+    );
+    let done = rows.iter().find(|r| state(r) == "done").unwrap();
+    assert!(
+        matches!(&done.cells[4], Some(ViewValue::Steps { step, of, tone: Tone::Ok }) if step == of),
+        "{done:?}"
+    );
+    assert!(
+        matches!(
+            &done.cells[9],
+            Some(ViewValue::Duration { since: None, .. })
+        ),
+        "{done:?}"
+    );
+
+    let quay = yard(&adapter, json!({}))
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let Some(Block::Table { rows, empty, .. }) = quay.sections[0].blocks.last() else {
+        panic!("a table: {quay:?}");
+    };
+    assert!(rows.is_empty());
+    assert!(empty.contains("\"lanes\": true"), "{empty}");
+}
+
 /// A path the fixture does not know is answered with its own view, naming
 /// it; another page is none, and a read that fails is an error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

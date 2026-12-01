@@ -1,0 +1,126 @@
+<!--
+  An adapter page's table (spec #2719, #2732): the columns the adapter names, each of a kind, and rows of typed values
+  the shell says in its own words, the same words as on Builds: an instant as a run's time, a duration as a run's
+  length, a size as an artifact's. A state is drawn by its tone as the Builds rail's glyph; steps are a mark each up to
+  ten, then a bar that fills with *step n of m* beside it.
+
+  Column widths are typed sizes (`size.ts`), one grid track each, which the header and every row take, so a column
+  stands where its header does. Columns of numbers, instants, durations and sizes align right. Every row is one height,
+  and a table with a key column is one height of two lines. Rows are windowed: with thousands only those near the view
+  are drawn (`shell/windowed.svelte.ts`). A running duration counts on each second between reads (`runClock`). With no
+  row the table draws the adapter's line: its no-match line where it gave one, else its empty line.
+-->
+<script module lang="ts">
+  import type { ColumnKind, Tone } from "../../ipc/entity";
+  import type { GlyphTone } from "../builds/builds";
+
+  /** The most columns a table draws: an adapter's columns are a handful, and a row's cells are cut to them. */
+  export const MAX_COLUMNS = 24;
+  /** The most steps drawn as a mark each; past it a run of steps is one bar that fills. */
+  export const MAX_STEP_MARKS = 10;
+
+  /** Whether a column of `kind` aligns right: figures, read down a column by their last digit. */
+  export const alignsRight = (kind: ColumnKind) => kind === "number" || kind === "instant" || kind === "duration" || kind === "size";
+
+  /** A state's tone as the Builds glyph draws it: in motion is the running dot. */
+  export const glyphOf = (tone: Tone): GlyphTone => (tone === "info" ? "run" : tone);
+
+  /** What mark `i` (from 0) of a run of steps at `step` of `of` is: passed, the one it is at in its tone, or to come. */
+  export function stepMark(i: number, step: number, tone: Tone): string {
+    return i < step - 1 ? "ok" : i === step - 1 ? tone : "todo";
+  }
+</script>
+
+<script lang="ts">
+  import type { TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
+  import { Windowed } from "../../shell/windowed.svelte";
+  import { elapsedSeconds, runClock } from "../builds/run-clock.svelte";
+  import { sizeText } from "../builds/run-reads";
+  import TfRunGlyph from "../builds/TfRunGlyph.svelte";
+  import { thousands } from "../counted";
+  import { stateWord } from "../state-word";
+  import { clockLabel, runLengthLabel } from "../../time/format";
+  import { tracks } from "./size";
+
+  let { block }: { block: Extract<ViewBlock, { type: "table" }> } = $props();
+
+  const columns = $derived(block.columns.slice(0, MAX_COLUMNS));
+  /** The rows, a key the adapter gave twice drawn once: a row is kept by its key. */
+  const rows = $derived.by(() => {
+    const seen = new Set<string>();
+    return block.rows.filter((row) => !seen.has(row.key) && (seen.add(row.key), true));
+  });
+  /** One height for every row: two lines where a column holds a key and its second line. */
+  const twoLines = $derived(columns.some((column) => column.kind === "key"));
+
+  // svelte-ignore state_referenced_locally
+  const win = new Windowed({ count: () => rows.length, key: (i) => rows[i]!.key, estimate: twoLines ? 46 : 36, from: 40 });
+</script>
+
+{#snippet cell(value: ViewValue | null | undefined)}
+  {#if value === null || value === undefined}
+    <!-- An empty cell. -->
+  {:else if value.type === "state"}
+    <TfRunGlyph tone={glyphOf(value.tone)} word={stateWord(value.word)} />
+  {:else if value.type === "text"}
+    <span class="tf-cut">{value.text}</span>
+  {:else if value.type === "mono"}
+    <span class="tf-cut tf-vt-mono">{value.text}</span>
+  {:else if value.type === "key"}
+    <span class="tf-vt-key"
+      ><span class="tf-cut tf-vt-mono">{value.key}</span>{#if value.second !== null}<span class="tf-cut tf-vt-second">{value.second}</span>{/if}</span
+    >
+  {:else if value.type === "number"}
+    {thousands(value.number)}
+  {:else if value.type === "instant"}
+    <time datetime={value.at}>{clockLabel(value.at, new Date(), true)}</time>
+  {:else if value.type === "duration"}
+    {#if value.since !== null}
+      <span class="tf-vt-running">{runLengthLabel(elapsedSeconds(value.since, runClock.now))}</span>
+    {:else}
+      {runLengthLabel(value.seconds)}
+    {/if}
+  {:else if value.type === "size"}
+    {sizeText(value.bytes)}
+  {:else if value.type === "steps"}
+    {@const of = Math.max(0, Math.trunc(value.of))}
+    {@const step = Math.min(of, Math.max(0, Math.trunc(value.step)))}
+    {#if of <= MAX_STEP_MARKS}
+      <span class="tf-vt-pips" role="img" aria-label="Step {step} of {of}" title="Step {step} of {of}"
+        >{#each { length: of } as _, i (i)}<i class="tf-vt-pip-{stepMark(i, step, value.tone)}"></i>{/each}</span
+      >
+    {:else}
+      <span class="tf-vt-steps"
+        ><svg class="tf-vt-prog tf-vt-prog-{value.tone}" viewBox="0 0 100 7" preserveAspectRatio="none" aria-hidden="true"
+          ><rect class="tf-vt-prog-t" width="100" height="7" /><rect class="tf-vt-prog-v" width={(100 * step) / of} height="7" /></svg
+        ><span class="tf-vt-nth">step {step} of {of}</span></span
+      >
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet line(row: TableRow, attach: ReturnType<typeof win.row>)}
+  <div class="tf-vt-row" role="row" data-key={row.key} {@attach attach}>
+    {#each columns as column, c (c)}
+      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="cell">{@render cell(row.cells[c])}</div>
+    {/each}
+  </div>
+{/snippet}
+
+<div class="tf-vt" class:tf-vt-two={twoLines} {@attach tracks(columns.map((column) => column.width))}>
+  <div role="table">
+    <div class="tf-vt-row tf-vt-head" role="row">
+      {#each columns as column, c (c)}
+        <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
+      {/each}
+    </div>
+    {#if rows.length > 0}
+      <div class="tf-vt-body" role="rowgroup" {@attach win.list}>
+        {#each win.slice(rows) as row (row.key)}
+          {@render line(row, win.row(row.key))}
+        {/each}
+      </div>
+    {/if}
+  </div>
+  {#if rows.length === 0}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
+</div>

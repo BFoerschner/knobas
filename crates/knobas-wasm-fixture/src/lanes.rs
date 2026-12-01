@@ -169,7 +169,8 @@ fn instant(secs: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(secs, 0).single().unwrap_or_default()
 }
 
-fn spelled(secs: i64) -> String {
+/// The instant `secs` in RFC 3339, as a payload spells it.
+pub(crate) fn spelled(secs: i64) -> String {
     instant(secs).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
@@ -426,6 +427,59 @@ pub fn held_by_state(now: i64) -> [(&'static str, usize); 5] {
         }
     }
     counts
+}
+
+/// One transfer the yard holds, as the page's table lists it (#2732).
+#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub key: String,
+    pub lane: &'static str,
+    pub flow: &'static str,
+    pub container: String,
+    pub state: &'static str,
+    /// From 1.
+    pub step: usize,
+    pub steps: usize,
+    pub step_name: &'static str,
+    /// Unix seconds.
+    pub started: i64,
+    pub finished: Option<i64>,
+    /// The bay it is stowed at, from 1.
+    pub bay: i64,
+    /// Its manifest's size in bytes.
+    pub manifest: u64,
+}
+
+/// Every transfer the yard holds at `now`, newest first (a tie in lane
+/// order), whether a sync keeps it or not: the page's table (#2732).
+#[cfg_attr(feature = "v1_8", allow(dead_code))]
+pub fn held(now: i64) -> Vec<Held> {
+    let mut all: Vec<Transfer> = (0..LANES.len())
+        .flat_map(|lane| started_between(lane, now - HELD_SECS, now))
+        .collect();
+    all.sort_by_key(|t| (std::cmp::Reverse(t.started()), t.lane));
+    all.into_iter()
+        .map(|t| {
+            let (flow, steps) = t.flow();
+            let standing = t.standing(now);
+            let seed = t.seed();
+            Held {
+                key: t.key(),
+                lane: LANES[t.lane].1,
+                flow,
+                container: t.container(),
+                state: standing.state,
+                step: standing.step,
+                steps: steps.len(),
+                step_name: steps[standing.step - 1],
+                started: t.started(),
+                finished: standing.finished,
+                bay: i64::try_from((seed >> 28) % 40).unwrap_or(0) + 1,
+                manifest: 800 + (seed >> 34) % 120_000,
+            }
+        })
+        .collect()
 }
 
 /// One transfer or lane by its key, as the yard holds it at `now`: `None`

@@ -1,11 +1,11 @@
 /**
  * The fixture's adapter page as data (spec #2719, #2726): what `page_view` answers under `?fake-ipc` for a source of
  * the installed fake `wasm-fixture`, shaped as the real fixture's page (`crates/knobas-wasm-fixture/src/family/pages.rs`)
- * answers it. The page's first address is the yard, with a source whose config sets `"lanes": true`; a source without
- * it says it has no yard; any other path is the fixture's own answer for a place it does not know. A source whose
+ * answers it. The page's first address is the yard, with a source whose config sets `"lanes": true`, its transfers in a
+ * table; a source without it says it has no yard, in the table's empty line; any other path is the fixture's own answer for a place it does not know. A source whose
  * config sets `"fault": "unreachable"` fails the read, as the fixture does.
  */
-import type { PageAddress, SourceView, ViewBlock } from "../../../../ipc/entity";
+import type { PageAddress, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
@@ -17,6 +17,72 @@ function page(blocks: ViewBlock[]): SourceView {
 
 function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { title: string }): ViewBlock {
   return { type: "page_head", crumbs: [], chip: null, tone: null, sub: null, facts: [], actions: [], ...fields };
+}
+
+type State = "running" | "waiting" | "failed" | "paused" | "done";
+const TONE: Record<State, Tone> = { running: "info", waiting: "warn", failed: "err", paused: "muted", done: "ok" };
+const LANES = ["Reefer lane", "Feeder lane", "Rail lane"];
+const FLOWS: [string, string[]][] = [
+  ["Discharge", ["Berth", "Unlash", "Lift", "Stack"]],
+  ["Load", ["Pick", "Lift", "Lash", "Seal", "Sail"]],
+  ["Restow", ["Unlash", "Lift", "Lash"]],
+];
+/** The fates of the yard's 39 transfers, newest first: the head's counts, 3 running, 2 waiting, 1 failed, 1 paused. */
+const FATES: State[] = Array.from({ length: 39 }, (_, i) =>
+  i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done",
+);
+
+/** The yard's table, as the fixture's (`family/pages.rs`) draws it: a column of each kind. */
+export function yardTable(rows: TableRow[], empty: string): ViewBlock {
+  const px = (n: number): Size => ({ type: "pixels", px: n });
+  const column = (label: string, kind: TableColumn["kind"], width: Size): TableColumn => ({ label, kind, width });
+  return {
+    type: "table",
+    columns: [
+      column("", "state", px(26)),
+      column("Transfer", "key", { type: "between", least: 150, most: 210 }),
+      column("Container", "mono", px(128)),
+      column("Flow", "text", { type: "fraction", fr: 1 }),
+      column("Step", "steps", px(84)),
+      column("At", "text", { type: "fraction", fr: 1 }),
+      column("Bay", "number", px(56)),
+      column("Manifest", "size", px(84)),
+      column("Started", "instant", px(84)),
+      column("Took", "duration", px(84)),
+    ],
+    rows,
+    empty,
+    no_match: null,
+  };
+}
+
+/** The yard's transfers at `now`, newest first; one that has not ended counts its time on from its start. */
+function transfers(now: number): TableRow[] {
+  return FATES.map((state, i) => {
+    const [flow, steps] = FLOWS[i % 3]!;
+    const lane = LANES[i % 3]!;
+    const started = now - (i === 0 ? 20 : i * 45 + 25) * 1000;
+    const step = state === "done" ? steps.length : state === "running" ? Math.min(steps.length, 1 + (i % 3)) : steps.length - 1;
+    const ended = state === "done" || state === "failed";
+    const took = ended ? step * 10 : Math.round((now - started) / 1000);
+    const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
+    const at = new Date(started).toISOString().replace(/\.\d{3}Z$/, "Z");
+    return {
+      key,
+      cells: [
+        { type: "state", word: state, tone: TONE[state] },
+        { type: "key", key, second: lane },
+        { type: "mono", text: `QWRU ${String(1234567 + i * 7919).padStart(7, "0")}` },
+        { type: "text", text: flow },
+        { type: "steps", step, of: steps.length, tone: TONE[state] },
+        { type: "text", text: steps[step - 1]! },
+        { type: "number", number: 1 + ((i * 7) % 40) },
+        { type: "size", bytes: 800 + i * 3071 },
+        { type: "instant", at },
+        { type: "duration", seconds: took, since: ended ? null : at },
+      ],
+    };
+  });
 }
 
 /** The yard at the fake's one instant: every state held, a failed transfer among them. */
@@ -52,6 +118,7 @@ function yard(): SourceView {
       ],
     }),
     { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false },
+    yardTable(transfers(Date.now()), "No transfer started in the last 30 minutes."),
   ]);
 }
 
@@ -72,7 +139,7 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["lanes"] !== true) {
     return page([
       head({ title: "Yard", chip: "off", tone: "muted", sub: "This source has no yard." }),
-      { type: "text", text: 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.', markdown: false },
+      yardTable([], 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.'),
     ]);
   }
   return yard();
