@@ -11,7 +11,16 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldToFour } from "./watch.svelte";
+import { heldToFour, type ReadHow } from "./watch.svelte";
+
+/**
+ * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
+ * writes go to: a tick always does; a follow after a write (#2748) reads the written source's rail as a person's, since
+ * it shows the write took (ADR-0042, condition 2), and every other source's behind, which the write did not touch.
+ */
+export function railBehind(how: ReadHow, sourceId: string, written: string | null): boolean {
+  return how === "tick" || (how === "follow" && sourceId !== written);
+}
 
 /** The deepest a row of an adapter's rail is drawn, below its source's row: the rail's indents run out past it. */
 export const RAIL_DEPTH = 7;

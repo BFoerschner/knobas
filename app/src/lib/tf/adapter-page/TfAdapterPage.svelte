@@ -68,7 +68,7 @@
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { heldBlock, PageReads } from "./reads.svelte";
-  import { PageRails, pickedLine, RailMemory, railTree } from "./rail.svelte";
+  import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
@@ -235,7 +235,8 @@
       for (const id of opened) rails.read(id, page.role);
     });
   });
-  // The rail's open sources join the watch's reads (#2742): a press reads them now, a tick behind (#2744), and a tick
+  // The rail's open sources join the watch's reads (#2742): a press reads them now, a tick behind (#2744), a follow the
+  // written source's in front and the rest behind (`railBehind`), and a tick
   // asks no source whose last rail read is still out. A first read leaves them to the rail's own reads above, which
   // read on a show and on an opened source; a filter changes no rail.
   onMount(() =>
@@ -244,7 +245,7 @@
       for (const one of railSources) {
         // A follow after a write is the watch's own as much as a tick: it asks no source whose rail read is still out.
         if (memory.isShut(one.id) || ((how === "tick" || how === "follow") && rails.reading(one.id))) continue;
-        rails.read(one.id, page.role, how === "tick");
+        rails.read(one.id, page.role, railBehind(how, one.id, source?.id ?? null));
       }
     }),
   );
