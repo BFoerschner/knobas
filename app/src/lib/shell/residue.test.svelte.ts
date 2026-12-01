@@ -3061,7 +3061,7 @@ const CASES: Case[] = [
             empty: "Nothing.",
             no_match: null,
           },
-          host: { hrefOf: () => "#", hrefOfPath: () => "#/page/a", place: null, act: () => {}, openRow: () => {}, leftRow: () => "a" },
+          host: { hrefOf: () => "#", hrefOfPath: () => "#/page/a", place: null, viewState: null, act: () => {}, openRow: () => {}, leftRow: () => "a" },
         },
       }),
     }),
