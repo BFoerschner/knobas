@@ -171,9 +171,10 @@
         if (landed === "answered") {
           settle(sent);
           // Once the answer is drawn, the rows it put on screen bring the mirror up to date (#2746), and the rows it left
-          // out that a table still holds are read by their keys (#2766).
+          // out that a table still holds are read by their keys (#2766). The catch-up reads the rows' boxes in a task of
+          // its own: inside the landing it laid out what the landing drew, a long task longer (#2771).
           void tick().then(() => {
-            catchUpAfter(id, address);
+            setTimeout(() => catchUpAfter(id, address), 0);
             askLeftOut(id, address);
           });
         }

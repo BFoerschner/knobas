@@ -495,3 +495,30 @@ test("each answer's rows on screen that name an item go to the catch-up, with th
   expect(caught, "a tick's answer goes too").toHaveLength(2);
   expect(runs, "the catch-up is refreshes, never a run").toEqual([]);
 });
+
+test("the catch-up reads the rows on screen in a task of its own once the answer has landed, not inside the landing (#2771)", async () => {
+  let caught = 0;
+  let hold = false;
+  let land: (() => void) | null = null;
+  await start({
+    ...withFixture(demoHandlers(), (_address, args, real) => (hold ? new Promise((resolve) => (land = () => resolve(real(args)))) : real(args))),
+    page_catch_up: () => {
+      caught += 1;
+      return { asked: [], run_in_flight: false };
+    },
+  });
+  await pass(0);
+  const before = caught;
+  expect(before, "the first read's rows went").toBeGreaterThan(0);
+  hold = true;
+  press("r");
+  await pass(0);
+  expect(land, "the read is out").not.toBeNull();
+  land!();
+  // The landing and its drawing: every promise it chains settled, no timer run.
+  for (let n = 0; n < 50; n++) await Promise.resolve();
+  flushSync();
+  expect(caught, "landed and drawn: the catch-up waits for a task of its own").toBe(before);
+  await pass(0);
+  expect(caught, "then it goes").toBe(before + 1);
+});
