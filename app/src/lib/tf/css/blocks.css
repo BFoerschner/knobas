@@ -18,7 +18,7 @@
 /* Figures read down a column by their last digit. */
 .tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
 .tf-vt-state .tf-rg { display: block; }
-.tf-vt-mono { font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); }
+.tf-vt-mono { --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vt-key { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .tf-vt-second { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 /* Steps, one mark each (the mockup's run strip): passed, the one it is at in its tone, to come. */
