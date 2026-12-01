@@ -56,7 +56,7 @@
 /* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it
    stacks and folds behind its bar (`.tf-railbar`, chrome.css), and its rows are `.tf-pl`'s (builds.css). */
 .tf-pv { position: relative; display: grid; grid-template-columns: var(--side-page-rail, 280px) minmax(0, 1fr); height: 100%; }
-.tf-pv .tf-pl-list { overflow-y: scroll; }
+.tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
 @media (max-width: 1240px) { .tf-pv { grid-template-columns: var(--side-page-rail, 240px) minmax(0, 1fr); } }
 @media (max-width: 900px) { .tf-pv { grid-template-columns: 1fr; height: auto; } }
 /* A row's name opens its address and takes the row's room; the chevron before it folds it, or shuts a source. */
