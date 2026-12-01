@@ -214,7 +214,13 @@ async fn a_rebuilt_fixture_from_another_checkout_updates_the_install_and_keeps_i
     live_sources::install_local(&pool, &registry, &live, store.path(), &path)
         .await
         .unwrap();
-    add_source(&pool, &registry, "fixture-yard", serde_json::json!({ "lanes": true })).await;
+    add_source(
+        &pool,
+        &registry,
+        "fixture-yard",
+        serde_json::json!({ "lanes": true }),
+    )
+    .await;
 
     // Another worktree's build: another artifact, under another path.
     let rebuilt = patched(&artifact, "Reefer plug audit", "Reefer plug check");
@@ -226,6 +232,9 @@ async fn a_rebuilt_fixture_from_another_checkout_updates_the_install_and_keeps_i
     let rows = installed_row(&pool).await;
     assert_eq!(rows.len(), 1, "still one install: {rows:?}");
     assert_eq!(rows[0].0, knobas_wasm_host::manifest::sha256(&rebuilt));
-    assert_eq!(rows[0].1, std::path::absolute(&moved).unwrap().display().to_string());
+    assert_eq!(
+        rows[0].1,
+        std::path::absolute(&moved).unwrap().display().to_string()
+    );
     assert_eq!(ids_like(&pool, "fixture-yard").await, 1, "the source stays");
 }
