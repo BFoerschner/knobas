@@ -282,5 +282,18 @@ async fn ask_before_every_write_is_kept_per_source_and_goes_with_it() {
         !asks_first(pool, "yard").await.unwrap(),
         "its switch went with it"
     );
+
+    // A source that is not configured is not found, and leaves no row that
+    // nothing would ever forget (#2770).
+    let Err(error) = set_asks_first(pool, "yard", true).await else {
+        panic!("a switch for a source that is gone");
+    };
+    assert_eq!(error.code, knobas_app::IpcErrorCode::NotFound, "{error:?}");
+    let left: i64 =
+        sqlx::query_scalar("select count(*) from knobas.setting where key = 'page.ask.yard'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "no row for a source that is not there");
     state.scheduler.shutdown().await;
 }

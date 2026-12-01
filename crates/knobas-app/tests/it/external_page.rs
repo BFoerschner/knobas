@@ -569,4 +569,17 @@ async fn a_source_s_chosen_pace_is_kept_and_goes_with_the_source() {
             .await
             .unwrap();
     assert_eq!(left, 0, "the source's row went with it");
+
+    // A source that is not configured is not found, and leaves no row that
+    // nothing would ever forget (#2770).
+    let Err(error) = set_page_pace(&pool, "quay", Some(Pace::Minute)).await else {
+        panic!("a pace for a source that is gone");
+    };
+    assert_eq!(error.code, knobas_app::IpcErrorCode::NotFound, "{error:?}");
+    let left: i64 =
+        sqlx::query_scalar("select count(*) from knobas.setting where key like 'page.pace.%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "no row for a source that is not there");
 }
