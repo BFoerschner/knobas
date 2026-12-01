@@ -25,9 +25,9 @@ set -euo pipefail
 # The pin: the one place it is written. The tag and the commit it named when
 # the pin was set; a tag that has since moved fails the run rather than
 # building something else. Move all three together.
-XWIKI_ADAPTER_TAG=v0.2.2
-XWIKI_ADAPTER_COMMIT=02b90599c3d8a8594090fea01e5dc572afc3e87d
-XWIKI_ADAPTER_PINNED=2026-11-29
+XWIKI_ADAPTER_TAG=v0.2.3
+XWIKI_ADAPTER_COMMIT=2e848c22fced7a43cd19a9b99fa2884df8e1f7aa
+XWIKI_ADAPTER_PINNED=2026-12-01
 
 repo=https://github.com/BFoerschner/knobas-adapter-xwiki
 root=$(cd "$(dirname "$0")/.." && pwd)
