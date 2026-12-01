@@ -1224,6 +1224,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // appended at the foot (§10.8).
         commands::sources::page_asks_first,
         commands::sources::set_page_asks_first,
+        // A watch brings the mirror up to date (spec #2719, #2746), appended
+        // at the foot (§10.8).
+        commands::sources::page_catch_up,
     ]
 }
 

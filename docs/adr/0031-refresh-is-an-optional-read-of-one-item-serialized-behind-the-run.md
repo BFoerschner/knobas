@@ -36,6 +36,14 @@ The TeamCity run fix (`docs/decisions/2026-11-25-a-started-run-moves-on-at-once.
 - **On every read of a followed run, each run it waits on that the mirror does not hold as finished is followed too**: read by id at once, since it may not be mirrored yet, then as the started run is, to the same ends, and it brings its own. It keeps the clock of the run that brought it, so the chain's 30 s as a person's read and its 2 h end where the started run's do.
 - **A chain counts against the 5 runs of a source run by run, and only a write's own run makes room.** A run of a chain joins only a free slot and stops nobody; one left out joins on a later read of the run that waits on it, once a slot frees. So the started run is never stopped by its own chain, and a source has at most 5 follows reading at once however long the chain.
 
+## Amended 2026-12-01: a watch refreshes too
+
+Spec #2719, #2746, [ADR-0067](0067-a-shown-page-is-watched-and-a-watch-may-write-the-mirror.md). A watched adapter page sees an item change before the sync does, and the launcher and the nav's counts lagged behind what the page had just shown.
+
+- **After a watch's read, the rows on screen that name an item are compared with the mirror** (`knobas_app::sources::catch_up`). A row names its item by id (`TableRow::entity`); the shell derives none. An item the mirror lacks, or holds in another state than the row's state cell shows (the chip's word or the value it matched, in any case), is refreshed. An expired item is held, and compared as a live one.
+- **A reader's refresh in the background lane.** Under the try lock, as the reader's *Refresh*: a run holding the source's lock ends the catch-up with nothing read; it never waits and never makes a run stand aside. Only for a kind the adapter reads one item of; an item the mirror never held has no kind yet, and is asked for only when every kind the page draws from (else every kind the adapter declares) is.
+- **Bounded, and no loop.** At most four items a read, one after another, top row first; a failed one ends the catch-up and is tried again at the next read. A refresh that did not bring the item in as its row shows it (gone, past its keep time, or a word the mirror does not use) is remembered with the row's state, in memory, and asked again only once the row shows another.
+
 ## Rejected
 
 - Keep the run after a write and fix the paths that skip it. A run of a whole Jira is not instant, and *Refresh* on a detail has no run-shaped answer. The run stays as the follow-up.

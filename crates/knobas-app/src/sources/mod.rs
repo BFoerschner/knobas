@@ -6,6 +6,7 @@
 //! one.
 
 pub mod asks;
+pub mod catch_up;
 pub mod crud;
 pub mod demo;
 pub mod effects;

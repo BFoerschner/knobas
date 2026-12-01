@@ -416,3 +416,37 @@ test("a page's reads are held to four in flight per source; a tick rides the bac
   expect(lanes.at(-1), "a tick rides the background lane").toBe(true);
 });
 
+
+test("each answer's rows on screen that name an item go to the catch-up, with the state each shows, and never start a run (#2746)", async () => {
+  const caught: { sourceId: string; page: string; rows: { entity: string; state: string | null }[] }[] = [];
+  const views: SourceView[] = [];
+  const handlers = withFixture(demoHandlers(), (_address, args, real) => {
+    const view = real(args) as SourceView;
+    views.push(view);
+    return view;
+  });
+  await start({
+    ...handlers,
+    page_catch_up: (args) => {
+      caught.push(args as (typeof caught)[number]);
+      return { asked: [], run_in_flight: false };
+    },
+  });
+  await pass(0);
+  expect(caught, "the first read's rows").toHaveLength(1);
+  const [first] = caught;
+  expect(first!.sourceId).toBe("a-yard");
+  expect(first!.page).toBe("wasm-fixture:survey-desk");
+  const table = views[0]!.sections.flatMap((section) => section.blocks).find((block) => block.type === "table");
+  if (table?.type !== "table") throw new Error("the yard has a table");
+  const drawn = [...shown()!.querySelectorAll<HTMLElement>(".tf-vt-body .tf-vt-row[data-key]")].map((row) => row.dataset["key"]);
+  const expected = table.rows
+    .filter((row) => drawn.includes(row.key))
+    .map((row) => ({ entity: row.entity, state: row.cells[0]?.type === "state" ? row.cells[0].word : null }));
+  expect(expected.length, "the yard draws rows").toBeGreaterThan(0);
+  expect(first!.rows, "each row drawn, by the item it names and the word of its state").toEqual(expected);
+
+  await pass(5_100);
+  expect(caught, "a tick's answer goes too").toHaveLength(2);
+  expect(runs, "the catch-up is refreshes, never a run").toEqual([]);
+});

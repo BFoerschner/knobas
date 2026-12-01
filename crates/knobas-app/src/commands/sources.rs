@@ -357,6 +357,30 @@ pub async fn page_older<R: tauri::Runtime>(
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// After a watch's read of source `source_id`'s page `page` (spec #2719,
+/// #2746, ADR-0067, [`catch_up`](crate::sources::catch_up::catch_up)): the
+/// rows on screen that name an item, top first, compared with the mirror,
+/// and the items it lacks or holds in another state refreshed, a few a read,
+/// in the background lane, and none while a run of the source holds its
+/// lock.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under; the build's
+/// failures; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady)
+/// before bring-up. A refresh that fails is no error: it is tried again at
+/// the next read.
+#[tauri::command]
+pub async fn page_catch_up<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    page: String,
+    rows: Vec<crate::sources::catch_up::SeenRow>,
+) -> Result<crate::sources::catch_up::CaughtUp, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::catch_up::catch_up(&state, &source_id, &page, rows).await
+}
+
 /// The rail of source `source_id`'s adapter page `page` drawn from the
 /// mirror (spec #2719, #2739, [`crud::page_rail_drawn`]): its rows and the
 /// counts of its last sync, asking the source nothing. `None` where nothing

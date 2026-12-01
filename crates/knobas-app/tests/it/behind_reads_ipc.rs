@@ -60,7 +60,22 @@ impl Source for Fake {
             .find(|d| d.adapter_kind == "mock")
             .expect("the mock is compiled in");
         d.id = self.instance.id.clone();
+        // Every kind read one item at a time, so a watch's catch-up asks for
+        // an item the mirror has never held (#2746).
+        if !d.capabilities.contains(&knobas_source::Capability::Refresh) {
+            d.capabilities.push(knobas_source::Capability::Refresh);
+        }
+        for kind in &mut d.entity_kinds {
+            kind.refreshes = true;
+        }
         d
+    }
+    async fn refresh(&self, _entity: &str) -> Result<knobas_source::RefreshAnswer, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("refresh", knobas_http::current_lane()));
+        Ok(knobas_source::RefreshAnswer::Gone)
     }
     async fn test_connection(&self) -> Result<knobas_source::ConnectionInfo, SourceError> {
         Ok(knobas_source::ConnectionInfo::default())
@@ -228,7 +243,8 @@ fn invoke(
             knobas_app::commands::entity::ticket_fields,
             knobas_app::commands::entity::field_options,
             knobas_app::commands::sources::page_view,
-            knobas_app::commands::sources::page_rail
+            knobas_app::commands::sources::page_rail,
+            knobas_app::commands::sources::page_catch_up
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("mock app");
@@ -383,5 +399,34 @@ async fn a_watch_s_tick_of_a_rail_goes_behind_and_a_persons_read_goes_first() {
     assert_eq!(
         *lanes.lock().unwrap(),
         [("rail", Interactive), ("rail", Background)]
+    );
+}
+
+/// A watch's catch-up (#2746, ADR-0067) refreshes in the background lane,
+/// whoever's read it follows: it is never a person's. Red before: no
+/// command; with the lane left out, the refresh went as a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_s_catch_up_refreshes_behind() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![(
+                "page_catch_up",
+                json!({ "sourceId": SRC, "page": "mock:desk",
+                        "rows": [{ "entity": format!("{SRC}:BERTH-9"), "state": "running" }] }),
+            )],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        answers[0],
+        json!({ "asked": [format!("{SRC}:BERTH-9")], "run_in_flight": false })
+    );
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [("refresh", knobas_http::Lane::Background)]
     );
 }

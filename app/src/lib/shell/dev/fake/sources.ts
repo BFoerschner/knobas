@@ -957,6 +957,9 @@ export function handlers(): Handlers {
       const id = String(args["sourceId"] ?? "");
       return fakePageOlder(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["before"] ?? ""), Number(args["count"] ?? 50));
     },
+    // A watch's catch-up (#2746): the fake's mirror is its draw, which the fixture's sync keeps current, so nothing
+    // is asked.
+    page_catch_up: () => ({ asked: [], run_in_flight: false }),
     // The rail drawn from the fake mirror (#2739), asking the source nothing.
     page_rail_drawn: (args) => fakeRailDraw(answeredSources().find((source) => source.id === String(args["sourceId"] ?? "")), String(args["page"] ?? "")),
     // The last answer `page_view` read for the address (#2730); else the address drawn from the mirror, as of the last
