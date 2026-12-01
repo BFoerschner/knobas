@@ -44,6 +44,20 @@ impl<A: Adapter> Guest for A {
         .map_err(error_to_wit)
     }
 
+    /// `page-views.page-rows` (#2766): the address decoded, the adapter's
+    /// rows encoded as a JSON array of `TableRow`s, none for no rows by key.
+    fn page_rows(
+        instance: wit::Instance,
+        address: String,
+        keys: Vec<String>,
+    ) -> Result<Option<String>, wit::SourceError> {
+        let address: knobas_source::page::PageAddress =
+            from_json(&address, "page address").map_err(error_to_wit)?;
+        Adapter::page_rows(&A::new(convert::instance(instance)), &address, &keys)
+            .map(|rows| rows.map(|rows| to_json(&rows)))
+            .map_err(error_to_wit)
+    }
+
     /// `page-views.page-rail` (#2735): the adapter's rail encoded as
     /// `PageRail`'s JSON, none for no rail.
     fn page_rail(

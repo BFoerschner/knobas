@@ -47,13 +47,14 @@ An address is the page (your custom role), the source, a path you own, and the v
 
 ## Reads and draws
 
-Five exports, each optional, each answering none by default in the SDK's `Adapter` ([interface.md](reference/interface.md#interface-page-views-exported-optional-since-190)):
+Six exports, each optional, each answering none by default in the SDK's `Adapter` ([interface.md](reference/interface.md#interface-page-views-exported-optional-since-190)):
 
 | Export | SDK | Reads the source? | What it answers |
 |---|---|---|---|
 | `page-views.page-view` | `page_view(&self, &PageAddress)` | yes | the view of one address |
 | `page-views.page-rail` | `page_rail(&self, page)` | yes | the source's rows of the rail |
 | `page-views.page-older` | `page_older(&self, &PageAddress, before, count)` | yes | a table's rows past what the mirror keeps, as `SyncItem`s |
+| `page-views.page-rows` | `page_rows(&self, &PageAddress, &[String])` | yes | a table's rows by key, whatever the view state narrows |
 | `page-draws.page-draw` | `page_draw(&self, &PageAddress, &[PageRecord])` | no | the view of an address from mirrored records |
 | `page-draws.rail-draw` | `rail_draw(&self, page, &[PageRecord])` | no | the rail from mirrored records |
 
@@ -125,6 +126,7 @@ knobas draws the page's name and the source's before your `crumbs`; each crumb's
 - A column's `kind` is one of those types; numbers, instants, durations and sizes align right. `width` is a typed size ([below](#sizes)). knobas draws at most 24 columns.
 - A row's `key` is its identity: knobas keeps a row that stays where the reader has it and lands new ones by its own rule. `path` is the address the row opens, where `J` and `K` walk the table's rows. `entity` is the item it is, the id your sync emits. `actions` are its writes ([Writes](#writes)).
 - `empty` is drawn when the scope holds nothing; `no_match` while a filter the reader set matches nothing, so answer it only then, saying what you searched.
+- A row an answer leaves out stays where the reader had it until they filter again. knobas asks `page-rows` for those keys, in the background after the read, and draws each row as you answer it, in its new state: answer each as your table draws it, whatever the address's view state narrows, and leave out a key you no longer know, whose row then stays muted as last answered. Without `page-rows`, every such row stays muted.
 - `older` asks for `page-older` as the reader nears the end: the items before the row keyed `before`, newest first, at most 200, narrowed as the table is. knobas draws them with `page-draw`. Fewer than asked is the start, and the table says `start`.
 
 ### Filters
@@ -231,6 +233,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] `page-draw` and `rail-draw` draw from records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
 - [ ] A row's `key` is stable across reads; `no_match` is set only while a filter is.
 - [ ] `page-older` narrows by the view state as the table does, and answers fewer than asked at the start.
+- [ ] `page-rows` answers each key it knows as the table draws the row, whatever the view state narrows, and leaves out the rest.
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
 - [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 32 pass.
 - [ ] The local check passes and names your page.

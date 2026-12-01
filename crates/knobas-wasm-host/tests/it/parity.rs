@@ -66,6 +66,7 @@ const SOURCE: Lists<'static> = Lists {
         "page_draw",
         "rail_draw",
         "page_older",
+        "page_rows",
     ],
     open: &[],
     excepted: &[],

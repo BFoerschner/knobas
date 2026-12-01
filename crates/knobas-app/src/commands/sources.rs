@@ -357,6 +357,41 @@ pub async fn page_older<R: tauri::Runtime>(
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The rows of `address`'s table on source `source_id` keyed `keys` (spec
+/// #2719, #2766, ADR-0067, [`crud::page_rows`]): the rows a watch's read of
+/// the address left out, because they stopped matching the reader's
+/// filter, read from the source by key so the page draws each in its new
+/// state where it stood. A key the source no longer knows is left out.
+/// Always in the background lane (`knobas_http::behind`), whoever's read it
+/// follows, as a catch-up is: nobody waits on it. `None` is no rows by key.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the page says nowhere;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn page_rows<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+    keys: Vec<String>,
+) -> Result<Option<Vec<knobas_source::table::TableRow>>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    knobas_http::behind(crud::page_rows(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+        &keys,
+    ))
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 /// After a watch's read of source `source_id`'s page `page` (spec #2719,
 /// #2746, ADR-0067, [`catch_up`](crate::sources::catch_up::catch_up)): the
 /// rows on screen that name an item, top first, compared with the mirror,

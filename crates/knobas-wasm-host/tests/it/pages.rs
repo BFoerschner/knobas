@@ -1022,6 +1022,51 @@ async fn a_rail_read_stopped_at_a_limit_fails_saying_which() {
     }
 }
 
+/// The rows a filter left out, read by their keys (#2766, ADR-0067): the
+/// yard answers each key it holds as its table draws the row, whatever the
+/// address's view state narrows, in the order asked, and leaves out a key
+/// it holds no transfer of. So a row that stopped matching the reader's
+/// pill is drawn in its new state, and one the yard let go stays muted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rows_a_filter_left_out_are_read_by_their_keys_as_the_table_draws_them() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let (all, _, _) = narrowed(source.as_ref(), &[]).await;
+    let (running, _, _) = narrowed(source.as_ref(), &[("state", &["running"])]).await;
+    let left: Vec<&knobas_source::view::TableRow> = all
+        .iter()
+        .filter(|row| running.iter().all(|kept| kept.key != row.key))
+        .rev()
+        .take(3)
+        .collect();
+    assert_eq!(left.len(), 3, "the yard holds rows that are not running");
+    let mut keys: Vec<String> = left.iter().map(|row| row.key.clone()).collect();
+    keys.insert(1, "no-such-transfer".to_owned());
+    let mut address = PageAddress::new(PAGE, "");
+    address
+        .state
+        .insert("state".to_owned(), vec!["running".to_owned()]);
+    let rows = source
+        .page_rows(&address, &keys)
+        .await
+        .expect("the read crosses")
+        .expect("the yard answers rows by key");
+    assert_eq!(
+        rows,
+        left.into_iter().cloned().collect::<Vec<_>>(),
+        "each held key as the unfiltered table draws it, the unknown one left out"
+    );
+    for elsewhere in [
+        PageAddress::new("another:page", ""),
+        PageAddress::new(PAGE, "transfer/reefer-1"),
+    ] {
+        assert_eq!(
+            source.page_rows(&elsewhere, &keys).await.unwrap(),
+            None,
+            "{elsewhere:?} lists no transfers"
+        );
+    }
+}
+
 /// A component built against 1.8.0 or earlier has no `page-views` export,
 /// still loads, and answers the default: no page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1040,6 +1085,15 @@ async fn an_older_component_answers_no_page() {
         assert_eq!(
             source
                 .page_view(&PageAddress::new(PAGE, ""))
+                .await
+                .unwrap_or_else(|e| panic!("{version}: {e}")),
+            None,
+            "{version}"
+        );
+        // Nor rows by key (#2766): the shell keeps such a row muted, as last answered.
+        assert_eq!(
+            source
+                .page_rows(&PageAddress::new(PAGE, ""), &["reefer-1".to_owned()])
                 .await
                 .unwrap_or_else(|e| panic!("{version}: {e}")),
             None,
