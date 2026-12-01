@@ -38,3 +38,8 @@ export function mapBlocks(block: ViewBlock, f: (block: ViewBlock) => ViewBlock):
   const inner = arrangedIn(block);
   return f(inner.length === 0 ? block : rearranged(block, inner.map((one) => mapBlocks(one, f))));
 }
+
+/** `block` and every block it arranges, at any depth: each before the blocks it arranges, in reading order. */
+export function everyBlock(block: ViewBlock): ViewBlock[] {
+  return [block, ...arrangedIn(block).flatMap(everyBlock)];
+}

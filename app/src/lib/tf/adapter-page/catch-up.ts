@@ -11,6 +11,7 @@
  */
 import type { SourceView } from "../../ipc/entity";
 import type { CaughtUp, SeenRow } from "../../ipc/sources";
+import { everyBlock } from "../blocks/arrange";
 import { heldToFour } from "./watch.svelte";
 
 /** The page's port to the backend's catch-up, injectable so a test needs no bridge. */
@@ -19,7 +20,7 @@ export interface CatchUpPorts {
 }
 
 /**
- * The rows of `view`'s tables whose key is in `onScreen` and that name an item, top first, each item once: its id and
+ * The rows of `view`'s tables, wherever an arrangement holds one, whose key is in `onScreen` and that name an item, top first, each item once: its id and
  * the word of the row's state cell (the first column of kind `state`), `null` where it has none.
  */
 export function seenRows(view: SourceView, onScreen: ReadonlySet<string>): SeenRow[] {
@@ -27,7 +28,8 @@ export function seenRows(view: SourceView, onScreen: ReadonlySet<string>): SeenR
   const named = new Set<string>();
   for (const section of view.sections) {
     if (section.deferred) continue;
-    for (const block of section.blocks) {
+    // Every table, those an arrangement holds too (#2731).
+    for (const block of section.blocks.flatMap(everyBlock)) {
       if (block.type !== "table") continue;
       const at = block.columns.findIndex((column) => column.kind === "state");
       for (const row of block.rows) {

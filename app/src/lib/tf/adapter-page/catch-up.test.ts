@@ -47,6 +47,16 @@ test("a row on screen that names an item is handed over with the word its state 
   ]);
 });
 
+test("a table an arrangement holds hands over its rows on screen too (#2731)", () => {
+  const answer = view({
+    type: "side_panel",
+    width: null,
+    panel: { type: "facts", facts: [] },
+    main: { type: "stack", blocks: [{ type: "columns", columns: [{ width: null, block: table([row("t1", "y:t1", "running")]) }] }] },
+  } as ViewBlock);
+  expect(seenRows(answer, new Set(["t1"]))).toEqual([{ entity: "y:t1", state: "running" }]);
+});
+
 test("a row off screen, or one read past the mirror, is left out", () => {
   // Rows read past the mirror (#2747) are not the answer's: a key the answer does not list names nothing.
   expect(seenRows(view(table([row("t1", "y:t1", "running")])), new Set(["t2", "old-1"]))).toEqual([]);
