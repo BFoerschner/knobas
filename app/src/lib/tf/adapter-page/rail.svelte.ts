@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldToFour, type ReadHow } from "./watch.svelte";
+import { heldToFour, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -38,7 +38,17 @@ export interface RailSource {
   name: string;
 }
 
-/** What one source's rail read came to: its rows (`null`: it brings no rail), or why it failed. */
+/**
+ * The line under a silent source's top row (#2737): that it did not answer, and why, in the backend's words. A read
+ * that passed its deadline and a component that stopped are both a read that failed, drawn the same way; the why tells
+ * them apart.
+ */
+export const silentLine = (why: string) => `Did not answer: ${why}`;
+
+/**
+ * What one source's rail read came to: its rows (`null`: it brings no rail), and why its latest read failed. A failed
+ * read keeps the rows last drawn (#2737), so one silent source blanks nothing.
+ */
 export interface RailAnswer {
   rail: PageRail | null;
   failed: string | null;
@@ -187,7 +197,8 @@ export function railTree(
       },
       shown: true,
     });
-    if (answer !== undefined && answer.failed !== null) out.push({ line: { kind: "note", key: `${top}\u0000failed`, depth: 1, text: `Could not be read: ${answer.failed}` }, shown: open });
+    // A silent source (#2737): its rows stay as last drawn, and a line under its top row says it did not answer and why.
+    if (answer !== undefined && answer.failed !== null) out.push({ line: { kind: "note", key: `${top}\u0000failed`, depth: 1, text: silentLine(answer.failed) }, shown: open });
     let left = RAIL_ROWS;
     const walk = (list: readonly RailRow[], parent: string, depth: number, shown: boolean) => {
       const seen = new Set<string>();
@@ -290,14 +301,23 @@ export class PageRails {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
     this.#turn.set(sourceId, turn);
     this.#out.set(sourceId, turn);
-    const land = (answer: RailAnswer) => {
+    /** Land the answer of this turn's read; `false` for one a later read overtook. */
+    const land = (answer: (was: RailAnswer | undefined) => RailAnswer): boolean => {
       if (this.#out.get(sourceId) === turn) this.#out.delete(sourceId);
-      if (this.#turn.get(sourceId) !== turn) return;
-      this.answers = new Map(this.answers).set(sourceId, answer);
+      if (this.#turn.get(sourceId) !== turn) return false;
+      this.answers = new Map(this.answers).set(sourceId, answer(this.answers.get(sourceId)));
+      return true;
     };
     heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
-      (rail) => land({ rail, failed: null }),
-      (error: unknown) => land({ rail: null, failed: ipcErrorMessage(error) }),
+      (rail) => {
+        if (land(() => ({ rail, failed: null }))) unanswered.delete(sourceId);
+      },
+      // The rows last drawn stay, read or drawn from the mirror, and no later draw lands over the failure (#2737). The
+      // source's health line says why too.
+      (error: unknown) => {
+        const why = ipcErrorMessage(error);
+        if (land((was) => ({ rail: was?.rail ?? null, failed: why }))) unanswered.set(sourceId, why);
+      },
     );
   }
 
@@ -319,6 +339,11 @@ export class PageRails {
       },
       () => {},
     );
+  }
+
+  /** The sources whose latest rail read failed (#2737): silent, until one answers again. */
+  silent(): string[] {
+    return [...this.answers].filter(([, answer]) => answer.failed !== null).map(([id]) => id);
   }
 
   /** Whether the latest read of `sourceId`'s rail is still out: the watch's tick asks none beside it. */

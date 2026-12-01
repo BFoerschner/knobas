@@ -1232,6 +1232,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         commands::sources::page_counts,
         commands::sources::counted_on_nav,
         commands::sources::set_counted_on_nav,
+        // A watch brings the mirror up to date (spec #2719, #2746), appended
+        // at the foot (§10.8).
+        commands::sources::page_catch_up,
     ]
 }
 

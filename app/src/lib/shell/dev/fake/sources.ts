@@ -913,6 +913,10 @@ export function handlers(): Handlers {
   const hiddenPages = new Set<string>();
   // The sources whose *Count on the navigation* is off (#2741), per window.
   const uncounted = new Set<string>();
+  // `?fake-page-silent` (#2737): each source's rail answers its first read and none after, so a press or a tick shows a
+  // silent source keeping its rows under the line that says why.
+  const silentRails = new URLSearchParams(globalThis.location?.search).has("fake-page-silent");
+  const railsRead = new Set<string>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -966,6 +970,8 @@ export function handlers(): Handlers {
     // The rail of a source's page (#2735), as the fixture answers it.
     page_rail: (args) => {
       const id = String(args["sourceId"] ?? "");
+      if (silentRails && railsRead.has(id)) throw { code: "unreachable", message: "the yard did not answer within 30 s", source_id: id };
+      railsRead.add(id);
       return fakePageRail(answeredSources().find((source) => source.id === id), id, String(args["page"] ?? ""));
     },
     // A source's keep times (#2752): the fixture's transfers rest when done or failed.
@@ -999,6 +1005,9 @@ export function handlers(): Handlers {
       const id = String(args["sourceId"] ?? "");
       return fakePageOlder(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["before"] ?? ""), Number(args["count"] ?? 50));
     },
+    // A watch's catch-up (#2746): the fake's mirror is its draw, which the fixture's sync keeps current, so nothing
+    // is asked.
+    page_catch_up: () => ({ asked: [], run_in_flight: false }),
     // The rail drawn from the fake mirror (#2739), asking the source nothing.
     page_rail_drawn: (args) => fakeRailDraw(answeredSources().find((source) => source.id === String(args["sourceId"] ?? "")), String(args["page"] ?? "")),
     // The last answer `page_view` read for the address (#2730); else the address drawn from the mirror, as of the last

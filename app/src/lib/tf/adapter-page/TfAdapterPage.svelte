@@ -37,19 +37,20 @@
 -->
 <script module lang="ts">
   import { submitWrite } from "../../ipc/entity";
-  import { pageHeld, pageOlder, pageRail, pageRailDrawn, pageView, type QueuedWrite, type WriteOpPayload } from "../../ipc/sources";
+  import { pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageView, type QueuedWrite, type WriteOpPayload } from "../../ipc/sources";
+  import type { CatchUpPorts } from "./catch-up";
   import type { OlderPorts } from "./older.svelte";
   import type { RailPorts } from "./rail.svelte";
   import type { PageReadPorts } from "./reads.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & { submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite> };
+  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & { submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite> };
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, submitWrite: (payload) => submitWrite(payload) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, submitWrite: (payload) => submitWrite(payload) };
 </script>
 
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import type { PageAddress, ViewAction } from "../../ipc/entity";
   import { ipcErrorMessage } from "../../ipc";
   import TfBlocks, { type ActOn, type BlockHost } from "../blocks/TfBlocks.svelte";
@@ -72,6 +73,7 @@
   import { installedPage } from "./pages.svelte";
   import { heldBlock, PageReads } from "./reads.svelte";
   import { OlderRows } from "./older.svelte";
+  import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
@@ -156,12 +158,31 @@
       if (reading === null) return Promise.resolve("gone");
       // The page's echoes whose write was sent before this read was asked: its answer shows what they wrote (#2748).
       const sent = sentEchoes(addressTarget(reading[0], reading[1]));
-      return reads.read(reading[0], reading[1], how).then((landed) => {
-        if (landed === "answered") settle(sent);
+      const [id, address] = reading;
+      return reads.read(id, address, how).then((landed) => {
+        if (landed === "answered") {
+          settle(sent);
+          // Once the answer is drawn, the rows it put on screen bring the mirror up to date (#2746).
+          void tick().then(() => catchUpAfter(id, address));
+        }
         return landed;
       });
     },
   });
+  /** The rows the page draws, whose boxes say which stand on screen. */
+  let full = $state<HTMLElement | null>(null);
+  /** The mirror brought up to date from what a read drew (`catch-up.ts`, #2746). */
+  const catchUp = new CatchUp(untrack(() => ports));
+  /**
+   * After the source's answer for `address` of source `id` is drawn: its rows on screen that name an item go to the
+   * backend, which refreshes those the mirror lacks or holds in another state. Nothing for an answer since replaced, or
+   * one drawn from the mirror.
+   */
+  function catchUpAfter(id: string, address: PageAddress) {
+    const view = reads.view;
+    if (full === null || view === null || reads.synced || reads.drawn !== JSON.stringify([id, address])) return;
+    void catchUp.after(id, address.page, seenRows(view, keysOnScreen(full)));
+  }
   /** The source's default pace, which the descriptor names (#2742). */
   const fallback = $derived(page?.pace ?? "15s");
   /** The reader's choice for the source (#2743): `null` for none, `undefined` until read. */
@@ -214,14 +235,6 @@
     watch.stop();
     reads.stop();
     older.stop();
-  });
-  // A silent source is named in the status bar while this page shows its last answer (#2744).
-  $effect(() => {
-    const id = source?.id;
-    const name = source?.display_name ?? id;
-    if (id === undefined || name === undefined || watch.fails === 0 || !visible) return;
-    untrack(() => silentSources.set(id, name));
-    return () => silentSources.delete(id);
   });
   // ⌘R reads now while the page is shown (#2156's registry): the page's *Refresh* is its *Live* control.
   $effect(() => {
@@ -282,6 +295,30 @@
     }),
   );
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
+  /**
+   * The sources silent while this page is shown, by id with the reader's name: the page's own while its watch's reads
+   * fail and it shows its last answer (#2744), and each source whose rail read failed (#2737). The status bar names them.
+   */
+  const silent = $derived.by(() => {
+    const out = new Map<string, string>();
+    if (!visible) return out;
+    if (source !== undefined && watch.fails > 0) out.set(source.id, source.display_name || source.id);
+    for (const id of rails.silent()) {
+      const one = railSources.find((each) => each.id === id);
+      if (one !== undefined) out.set(id, one.name || id);
+    }
+    return out;
+  });
+  $effect(() => {
+    const now = silent;
+    untrack(() => {
+      for (const [id, name] of now) silentSources.set(id, name);
+    });
+    return () =>
+      untrack(() => {
+        for (const id of now.keys()) silentSources.delete(id);
+      });
+  });
   const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
   /** The parent whose *Keep finished…* dialog is open (#2753), from its rail row's menu. */
   let keeping = $state<{ source: string; parent: string; label: string } | null>(null);
@@ -552,7 +589,7 @@
   <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
   <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} />
   <TfScroller class="tf-bmain">
-    <div class="tf-full" oninput={typed} onfocusout={left}>
+    <div class="tf-full" oninput={typed} onfocusout={left} bind:this={full}>
       {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
       {#if page !== undefined && source === undefined}
         <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>

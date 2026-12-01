@@ -234,6 +234,19 @@ export type AuthState = "ok" | "unauthorized" | "unreachable" | "missing_secret"
 export type BuildParameter = { name: string, value: string, };
 
 /**
+ * What one catch-up did.
+ */
+export type CaughtUp = { 
+/**
+ * The items a refresh was asked for, in order, whatever each answered.
+ */
+asked: Array<string>, 
+/**
+ * A run of the source held its lock: nothing more was read.
+ */
+run_in_flight: boolean, };
+
+/**
  * Which typed address of an instance a repository is cloned from: the
  * answer an adapter gives to the code-host read `clone_urls` (#1197).
  *
@@ -1758,6 +1771,21 @@ export type SecretInput = { value?: string | null,
  * and pauses none of them.
  */
 account?: SecretAccount | null, };
+
+/**
+ * A row on screen after a watch's read that names an item.
+ */
+export type SeenRow = { 
+/**
+ * The item the row is, as an entity id (`TableRow::entity`).
+ */
+entity: string, 
+/**
+ * The word the row's state cell shows (`ViewValue::State::word`);
+ * `None` for a row with no state cell, which is compared only by
+ * whether the mirror holds the item.
+ */
+state: string | null, };
 
 /**
  * One source's line of [`DbStats`].

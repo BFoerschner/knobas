@@ -316,9 +316,17 @@ export function heldToFour<T>(sourceId: string, call: () => Promise<T>): Promise
  */
 export const silentSources = new SvelteMap<string, string>();
 
+/**
+ * Why each source's latest rail read failed, in the backend's words, until it answers again (#2737): the source's
+ * health line says it (`settings.ts`' `sourceState`), on whichever page the reader is, as knobas last found it. A read
+ * stopped at the adapter's deadline or memory cap names the limit (ADR-0028).
+ */
+export const unanswered = new SvelteMap<string, string>();
+
 /** Tests only: forget the reads out and the silent sources. */
 export function forgetWatch(): void {
   going.clear();
   queued.clear();
   silentSources.clear();
+  unanswered.clear();
 }
