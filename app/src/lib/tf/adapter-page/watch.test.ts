@@ -69,10 +69,15 @@ test("a tick is skipped while the read before it is still out; its landing sets 
   await land();
   await vi.advanceTimersByTimeAsync(4_000);
   watch.press();
+  // A new pace, a write, `L` twice: none arms a tick beside the press still out.
+  watch.setPace("2s");
+  watch.follow();
+  watch.toggle();
+  watch.toggle();
   await vi.advanceTimersByTimeAsync(30_000);
   expect(asked, "nothing more while the press is out").toEqual(["first", "press"]);
   await land();
-  await vi.advanceTimersByTimeAsync(4_900);
+  await vi.advanceTimersByTimeAsync(1_900);
   expect(asked).toEqual(["first", "press"]);
   await vi.advanceTimersByTimeAsync(200);
   expect(asked, "one pace after the press landed").toEqual(["first", "press", "tick"]);
