@@ -12,10 +12,13 @@ import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import App from "../../../App.svelte";
+import { itemHash } from "../../tf/job/job";
 import { until } from "../test-wait";
 import { demoHandlers, installFakeTauri, type FakeBridge, type Handler } from "./fake-tauri";
 
 const PAGE = "#/wasm-fixture.survey-desk";
+/** A transfer of the fixture's yard source: its kind opens on the page (#2740). */
+const TRANSFER = { entity_id: "a-yard:reefer-1", kind: "transfer" };
 const MANIFEST = "/releases/harbour/knobas-adapter.json";
 
 let target: HTMLDivElement;
@@ -99,13 +102,16 @@ test("the source switched off takes the entry away and switched on brings it bac
   expect(navEntry()!.getAttribute("href")).toBe(PAGE);
 });
 
-test("the source removed takes the entry away", async () => {
+test("the source removed takes the entry away, and its items open their detail", async () => {
   await start("#/settings/source/a-yard");
   await until(() => button("Remove…") !== undefined, "the source's page never drew");
+  expect(itemHash(TRANSFER), "while it fills the page, its transfer opens there (#2740)").toBe(`${PAGE}/a-yard/transfer/reefer-1`);
   button("Remove…")!.click();
   await until(() => confirm("Remove") !== undefined, "Remove never asked");
   confirm("Remove")!.click();
   await until(() => navEntry() === undefined, "the entry stayed after its only source went");
+  // No page of a removed source is left to open (#2740): its items open their detail.
+  expect(itemHash(TRANSFER)).toBe("#/item/a-yard%3Areefer-1");
 });
 
 test("a run that finds the source no longer fills the role takes the entry away, and one that finds it again brings it back", async () => {
@@ -128,7 +134,7 @@ test("a run that finds the source no longer fills the role takes the entry away,
   await until(() => navEntry() !== undefined, "the entry never came back once a run found the role filled");
 });
 
-test("Settings' switch hides the page's entry;its address still opens from a link and the launcher", async () => {
+test("Settings' switch hides the page's entry; its address still opens from a link and the launcher", async () => {
   await start("#/settings/sources");
   await until(() => pageSwitch() !== undefined, "Installed adapters never drew the page's switch");
   expect(pageSwitch()!.getAttribute("aria-checked")).toBe("true");
@@ -137,6 +143,8 @@ test("Settings' switch hides the page's entry;its address still opens from a lin
   await until(() => navEntry() === undefined, "the hidden page kept its entry");
   expect(pageSwitch()!.getAttribute("aria-checked")).toBe("false");
   expect(text(pageSwitch()!.nextElementSibling)).toBe("“Survey desk” has no entry in the nav. Its addresses still open from the launcher and from links.");
+  // An item of a kind the page opens still opens there, from every surface (#2740).
+  expect(itemHash(TRANSFER)).toBe(`${PAGE}/a-yard/transfer/reefer-1`);
 
   location.hash = `${PAGE}/a-yard`;
   await until(() => text(shown()?.querySelector("h1")) === "Yard Failed", "the hidden page's address never drew");
