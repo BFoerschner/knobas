@@ -418,6 +418,9 @@ pub async fn list(
             role_misses: health_misses(
                 still_claimed(misses.remove(&id).unwrap_or_default(), &roles),
                 expiry_misses.remove(&id).unwrap_or_default(),
+                template
+                    .as_ref()
+                    .map_or(&[], |t| t.payload_paths.as_slice()),
             ),
             roles,
             item_count: counts.get(&id).copied().unwrap_or(0),
@@ -1574,14 +1577,24 @@ pub async fn health(pool: &PgPool) -> Result<Vec<CredentialHealth>, SourcesError
 
 /// What a source's health line names of its declared paths: the roles'
 /// misses, then each expiring kind's (#2751) under the word
-/// [`knobas_sync::expiry::MISS_ROLE`], whose expiry is off.
+/// [`knobas_sync::expiry::MISS_ROLE`], whose expiry is off. A kind the
+/// adapter (`paths`, its template's) no longer declares expiring is off
+/// for that reason, so its old miss says nothing, as [`still_claimed`]
+/// drops a role's.
 fn health_misses(
     mut roles: Vec<knobas_source::role::data::RoleMiss>,
     expiry: Vec<knobas_sync::expiry::Miss>,
+    paths: &[knobas_source::KindPaths],
 ) -> Vec<knobas_source::role::data::RoleMiss> {
+    let expiring = |kind: &str| {
+        paths
+            .iter()
+            .any(|paths| paths.kind == kind && paths.expiry.is_some())
+    };
     roles.extend(
         expiry
             .into_iter()
+            .filter(|miss| expiring(&miss.kind))
             .map(|miss| knobas_source::role::data::RoleMiss {
                 role: knobas_sync::expiry::MISS_ROLE.to_owned(),
                 kind: miss.kind,
@@ -2035,6 +2048,7 @@ async fn summarize(
                 .await?
                 .remove(&id)
                 .unwrap_or_default(),
+            &template.payload_paths,
         ),
         auth_kind: row.auth_kind.method(),
         id: row.id,
@@ -2052,6 +2066,43 @@ async fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An expiring kind's miss is on the health line while the adapter
+    /// still declares the kind expiring (#2751), and goes once it does not:
+    /// its expiry is off for that reason, not the path's.
+    #[test]
+    fn an_expiry_miss_is_named_only_while_the_kind_still_expires() {
+        let miss = |kind: &str| knobas_sync::expiry::Miss {
+            kind: kind.to_owned(),
+            field: "finished".to_owned(),
+            path: "ended".to_owned(),
+        };
+        let expiring = knobas_source::KindPaths {
+            kind: "transfer".into(),
+            expiry: Some(knobas_source::expiry::Expiry {
+                finished: vec![knobas_source::PayloadPath::of(["ended"])],
+                rest: Vec::new(),
+                group: None,
+            }),
+            ..knobas_source::KindPaths::default()
+        };
+        let plain = knobas_source::KindPaths {
+            kind: "move".into(),
+            ..knobas_source::KindPaths::default()
+        };
+        let named = health_misses(
+            Vec::new(),
+            vec![miss("transfer"), miss("move"), miss("gone")],
+            &[expiring, plain],
+        );
+        assert_eq!(
+            named
+                .iter()
+                .map(|m| (m.role.as_str(), m.kind.as_str()))
+                .collect::<Vec<_>>(),
+            [(knobas_sync::expiry::MISS_ROLE, "transfer")]
+        );
+    }
 
     /// The one branch in [`add`]'s failure path that a race decides.
     #[test]
