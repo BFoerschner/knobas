@@ -3,21 +3,26 @@
  * only while an enabled source fills the page's role, and Settings' switch per page hides it, with its addresses still
  * opening from a link and the launcher. Switching the source off, removing it, hiding the page and uninstalling the
  * adapter each take the entry away without a restart. Below the width at which the nav scrolls, the entry of the page
- * in front is brought into view once it comes. Under `dev/` because only the harness may import the harness
- * (`house-rules.test.ts`).
+ * in front is brought into view once it comes. The entry counts the transfers that wait for the reader (amber) and the
+ * ones that failed (red) over the sources whose *Count on the navigation* is on (#2741), read again after a run or a
+ * refresh changed a page source's items, and never by asking a source. Under `dev/` because only the harness may import
+ * the harness (`house-rules.test.ts`).
  */
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import App from "../../../App.svelte";
 import { until } from "../test-wait";
-import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
+import { demoHandlers, installFakeTauri, type FakeBridge, type Handler } from "./fake-tauri";
 
 const PAGE = "#/wasm-fixture.survey-desk";
 const MANIFEST = "/releases/harbour/knobas-adapter.json";
 
 let target: HTMLDivElement;
 let handlers: Record<string, Handler>;
+let bridge: FakeBridge;
+/** Every command the app sent that reads the counts or asks a page's source. */
+let sent: string[] = [];
 let app: Record<string, unknown> | undefined;
 
 /** The fixture installed from its manifest, with one source of it, its yard on. */
@@ -39,9 +44,23 @@ function withFixture(all: Record<string, Handler>): Record<string, Handler> {
   return all;
 }
 
+/** `id`, a second source of the fixture, its yard on unless `lanes` says otherwise. */
+function addYard(id: string, name: string, lanes = true) {
+  handlers["add_source"]!({
+    input: { id, display_name: name, config: { lanes }, adapter_kind: "wasm-fixture", base_url: "https://quay.example", auth_kind: "Pat", sync_interval_secs: 900, enabled: true },
+  });
+}
+
+/** `all` with the counts' read and a page source's reads written down as they are sent. */
+function counted(all: Record<string, Handler>): Record<string, Handler> {
+  const noted = (name: string) => (args: Record<string, unknown>) => (sent.push(name), all[name]!(args));
+  return { ...all, page_counts: noted("page_counts"), page_view: noted("page_view"), page_rail: noted("page_rail"), page_held: noted("page_held") };
+}
+
 beforeEach(() => {
+  sent = [];
   handlers = withFixture(demoHandlers());
-  installFakeTauri(handlers);
+  bridge = installFakeTauri(counted(handlers));
   target = document.createElement("div");
   document.body.append(target);
 });
@@ -150,4 +169,72 @@ test("the page in front has its entry brought into view once the entry comes", a
     if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
     else delete (Element.prototype as Partial<Element>).scrollIntoView;
   }
+});
+
+/** The counts beside the page's entry, as drawn: `[amber, red]`, a zero drawn as nothing. */
+const drawnCounts = () => {
+  const bubble = navEntry()?.querySelector('[data-testid="page-counts"]');
+  if (!bubble) return null;
+  return [text(bubble.querySelector(".tf-count.tf-warn")), text(bubble.querySelector(".tf-count.tf-err"))];
+};
+
+test("the entry counts the transfers that wait in amber and the failed ones in red, over every source with a yard", async () => {
+  addYard("b-yard", "Quay yard");
+  addYard("c-bare", "Bare quay", false);
+  await start("#/inbox");
+  await until(() => drawnCounts() !== null, "the entry never drew its counts");
+  // The fake's yard holds 2 waiting transfers and 1 failed one; two sources have a yard, the third has none.
+  expect(drawnCounts()).toEqual(["4", "2"]);
+  expect(navEntry()!.querySelector('[data-testid="page-counts"]')!.getAttribute("title")).toBe("4 wait for you, 2 failed");
+  expect(sent.filter((cmd) => cmd !== "page_counts"), "a closed page asks its sources nothing").toEqual([]);
+});
+
+test("a source switched off in Settings leaves the counts at once, and back on joins them again", async () => {
+  addYard("b-yard", "Quay yard");
+  await start("#/settings/source/b-yard");
+  await until(() => drawnCounts()?.join() === "4,2", "the entry never counted both yards");
+  const counting = () => button("Count on the navigation");
+  await until(() => counting()?.getAttribute("aria-checked") === "true" && !counting()!.disabled, "the switch never read as on");
+
+  counting()!.click();
+  await until(() => drawnCounts()?.join() === "2,1", "the switched-off yard still counted");
+  expect(counting()!.getAttribute("aria-checked")).toBe("false");
+
+  counting()!.click();
+  await until(() => drawnCounts()?.join() === "4,2", "the yard never counted again");
+});
+
+test("a run that changed a page source's items, or a refresh of one, reads the counts again; another source's does not", async () => {
+  await start("#/inbox");
+  await until(() => drawnCounts() !== null, "the entry never drew its counts");
+  const reads = () => sent.filter((cmd) => cmd === "page_counts").length;
+  const before = reads();
+
+  const ended = (source: string, changed: boolean) => ({
+    source_id: source, running: false, run_id: 7, started_at: null, last_finished_at: "2026-12-01T12:00:00Z",
+    last_outcome: "ok", next_run_at: null, backoff_until: null, last_changed: changed,
+  });
+  bridge.emit("sync:state", ended("mock", true));
+  bridge.emit("sync:state", ended("a-yard", false));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(reads(), "neither a run of a source with no page nor a run that changed nothing").toBe(before);
+
+  bridge.emit("sync:state", ended("a-yard", true));
+  await until(() => reads() === before + 1, "a run that changed the yard never read the counts");
+
+  bridge.emit("item:refreshed", { entity_id: "a-yard:reefer-1", write_id: null, ended: "refreshed" });
+  await until(() => reads() === before + 2, "a refresh of a yard's transfer never read the counts");
+  bridge.emit("item:refreshed", { entity_id: "mock:PAY-1", write_id: null, ended: "refreshed" });
+  await new Promise((done) => setTimeout(done, 50));
+  expect(reads(), "a refresh of another source's item").toBe(before + 2);
+  expect(sent.filter((cmd) => cmd !== "page_counts"), "the page stayed closed and asked its source nothing").toEqual([]);
+});
+
+test("nothing counted draws nothing beside the entry", async () => {
+  handlers["set_counted_on_nav"]!({ id: "a-yard", on: false });
+  await start("#/inbox");
+  await until(() => sent.includes("page_counts"), "the counts were never read");
+  await new Promise((done) => setTimeout(done, 50));
+  expect(navEntry()!.querySelector('[data-testid="page-counts"]')).toBeNull();
+  expect(text(navEntry())).toBe("Survey desk");
 });

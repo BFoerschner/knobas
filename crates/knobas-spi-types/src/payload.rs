@@ -873,6 +873,17 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
     pub expiry: Option<crate::expiry::Expiry>,
+    /// The tones of this kind's [`state`](Self::state) chip whose items
+    /// **count on the nav** (spec #2719, #2741): the entry of the page of the
+    /// adapter's custom role shows how many of the kind's live items stand
+    /// in each, counted from the mirror (`warn` in amber, `err` in red).
+    /// Each must be a tone the kind's state map draws (battery clause 31,
+    /// `contract::check_nav_counts`). Empty for a kind that counts nowhere.
+    /// Off the wire when empty; left out of the TypeScript mirror, since the
+    /// shell reads the counts through their own command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub nav_counts: Vec<crate::tone::Tone>,
 }
 
 /// Where a record keeps **the links its source records** to other records

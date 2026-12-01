@@ -65,6 +65,8 @@ import {
   uninstallAdapter,
   installedPages,
   setPageHidden,
+  countedOnNav,
+  setCountedOnNav,
   listAdapters,
   listSources,
   listSyncRuns,
@@ -147,6 +149,9 @@ export interface SettingsPorts {
   installedPages: () => Promise<InstalledPage[]>;
   /** A page's entry hidden or shown (#2727); answers whether it is now hidden. */
   setPageHidden: (role: string, hidden: boolean) => Promise<boolean>;
+  /** *Count on the navigation* for a source that fills a page (#2741): on by default. */
+  countedOnNav: (sourceId: string) => Promise<boolean>;
+  setCountedOnNav: (sourceId: string, on: boolean) => Promise<boolean>;
   listen: (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
   /** Every ticket view (#812): a Jira source's page lists its Jira views (#878). */
   ticketViews: () => Promise<TicketViewRow[]>;
@@ -199,6 +204,8 @@ export const realSettingsPorts: SettingsPorts = {
   uninstallAdapter: (kind, removals) => uninstallAdapter(kind, removals),
   installedPages: () => installedPages(),
   setPageHidden: (role, hidden) => setPageHidden(role, hidden),
+  countedOnNav: (sourceId) => countedOnNav(sourceId),
+  setCountedOnNav: (sourceId, on) => setCountedOnNav(sourceId, on),
   listen: (event, handler) => tauriListen(event, handler),
   ticketViews: () => ticketViews(),
   hideSavedView: (id, hidden) => hideSavedView(id, hidden),

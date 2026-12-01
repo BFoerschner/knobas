@@ -163,6 +163,9 @@ pub fn payload_paths() -> KindPaths {
                 at: at("flow"),
             }),
         }),
+        // The page's nav entry counts the transfers that wait for the reader
+        // and the ones that failed (#2741).
+        nav_counts: vec![Tone::Warn, Tone::Err],
         ..KindPaths::default()
     }
 }

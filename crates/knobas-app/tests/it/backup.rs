@@ -962,13 +962,14 @@ async fn a_restored_backup_brings_back_the_keep_times_and_the_expiry_mark() {
     );
 }
 
-/// **A page's hidden nav entry survives the machine move** (#2727: "the
-/// switch is a setting carried in a backup"). It is a `knobas.setting` row
-/// keyed by the page's role, read back after a restore through the nav's
-/// own reader.
+/// **A page's hidden nav entry and a source's *Count on the navigation*
+/// survive the machine move** (#2727: "the switch is a setting carried in a
+/// backup"; #2741). Each is a `knobas.setting` row, keyed by the page's role
+/// and by the source, read back after a restore through the nav's own
+/// readers.
 #[tokio::test]
-async fn a_restored_backup_brings_back_a_page_s_hidden_nav_entry() {
-    use knobas_app::sources::nav::{hidden_key, hidden_roles};
+async fn a_restored_backup_brings_back_a_page_s_hidden_nav_entry_and_a_source_s_count_switch() {
+    use knobas_app::sources::nav::{counted_key, counted_on_nav, hidden_key, hidden_roles};
 
     let source = knobas_db::test_util::scratch_database("navsource").await;
     let from = source.pool(2).await.unwrap();
@@ -979,6 +980,9 @@ async fn a_restored_backup_brings_back_a_page_s_hidden_nav_entry() {
     )
     .await
     .unwrap();
+    knobas_app::settings::write_value(&from, &counted_key("yard"), &serde_json::Value::Bool(false))
+        .await
+        .unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("nav.knobas");
@@ -995,5 +999,9 @@ async fn a_restored_backup_brings_back_a_page_s_hidden_nav_entry() {
             .into_iter()
             .collect(),
         "the page's entry is still hidden"
+    );
+    assert!(
+        !counted_on_nav(&into, "yard").await.unwrap(),
+        "the yard still does not count"
     );
 }

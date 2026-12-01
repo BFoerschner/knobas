@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageRail, fakePageView, fakeParentKeeps } from "./views/adapter-page";
+import { FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageRail, fakePageView, fakeParentKeeps } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -901,6 +901,8 @@ export function handlers(): Handlers {
   const keeps = new Map<string, Map<string, Keep>>();
   // The pages whose nav entry the reader hid (#2727), by role, per window; an uninstall drops its adapter's.
   const hiddenPages = new Set<string>();
+  // The sources whose *Count on the navigation* is off (#2741), per window.
+  const uncounted = new Set<string>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -912,6 +914,31 @@ export function handlers(): Handlers {
     install_adapter: (args) => installAdapter(args),
     list_installed_adapters: () => INSTALLED,
     installed_pages: () => installedPages(hiddenPages),
+    // Each page's counts (#2741), as the mirror would count them: a yard's waiting and failed transfers, summed over
+    // its enabled sources whose switch is on.
+    page_counts: () =>
+      installedPages(hiddenPages).map((page) => {
+        const yards = page.sources.filter((one) => {
+          if (uncounted.has(one.id)) return false;
+          const config = (answeredSources().find((source) => source.id === one.id)?.config ?? {}) as Record<string, unknown>;
+          return config["lanes"] === true;
+        });
+        const per = fakeYardCounts();
+        return {
+          role: page.role,
+          counts: [
+            { tone: "warn" as const, count: per.warn * yards.length },
+            { tone: "err" as const, count: per.err * yards.length },
+          ],
+        };
+      }),
+    counted_on_nav: (args) => !uncounted.has(String(args["id"] ?? "")),
+    set_counted_on_nav: (args) => {
+      const id = String(args["id"] ?? "");
+      if (args["on"] === false) uncounted.add(id);
+      else uncounted.delete(id);
+      return !uncounted.has(id);
+    },
     set_page_hidden: (args) => {
       const role = String(args["role"] ?? "");
       if (!installedPages(hiddenPages).some((page) => page.role === role)) throw { code: "not_found", message: `no installed adapter brings a page for ${role}`, source_id: null };

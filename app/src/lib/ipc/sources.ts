@@ -26,6 +26,7 @@ import type {
   EntityRefresh,
   InstalledAdapter,
   InstalledPage,
+  PageCounts,
   Keep,
   KindKeeps,
   KindStateColours,
@@ -67,7 +68,9 @@ export type {
   Frame,
   InstalledAdapter,
   InstalledPage,
+  PageCounts,
   PageSource,
+  ToneCount,
   IpcErrorCode,
   Keep,
   KeepFrom,
@@ -227,6 +230,24 @@ export function installedPages(): Promise<InstalledPage[]> {
  */
 export function setPageHidden(role: string, hidden: boolean): Promise<boolean> {
   return invoke<boolean>("set_page_hidden", { role, hidden });
+}
+
+/**
+ * Every installed page's counts for its nav entry (#2741): the mirror's live items in each tone a kind of its adapter
+ * counts on the nav, over its sources whose *Count on the navigation* is on. Reads the mirror; asks no source.
+ */
+export function pageCounts(): Promise<PageCounts[]> {
+  return invoke<PageCounts[]>("page_counts");
+}
+
+/** Whether source `sourceId`'s items count on its page's nav entry (#2741): on by default. */
+export function countedOnNav(sourceId: string): Promise<boolean> {
+  return invoke<boolean>("counted_on_nav", { id: sourceId });
+}
+
+/** Switch whether source `sourceId`'s items count on its page's nav entry; answers whether they now do. */
+export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean> {
+  return invoke<boolean>("set_counted_on_nav", { id: sourceId, on });
 }
 
 /**

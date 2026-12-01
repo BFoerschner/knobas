@@ -214,13 +214,16 @@ pub enum Rule {
     /// is and which states of its map rest, and a group with a label and a
     /// path where it has one (battery clause 30, #2751, ADR-0068).
     Expiry,
+    /// Each tone a kind counts on the nav is drawn by its state map, named
+    /// once (battery clause 31, #2741).
+    NavCounts,
 }
 
 impl Rule {
     /// Every rule, in the order [`broken_rules`] checks them. Install checks
     /// [`Rule::Pages`] first, before the role claims, so a page's own fault
     /// is named (#2725); the others after the role claims, in this order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -237,6 +240,7 @@ impl Rule {
         Self::SavedViewPaths,
         Self::Pages,
         Self::Expiry,
+        Self::NavCounts,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -259,6 +263,7 @@ impl Rule {
             Self::SavedViewPaths => "saved view paths",
             Self::Pages => "pages",
             Self::Expiry => "expiry",
+            Self::NavCounts => "nav counts",
         }
     }
 
@@ -282,6 +287,7 @@ impl Rule {
             Self::SavedViewPaths => "payload_paths",
             Self::Pages => "roles",
             Self::Expiry => "payload_paths",
+            Self::NavCounts => "payload_paths",
         }
     }
 
@@ -328,6 +334,7 @@ impl Rule {
             Self::SavedViewPaths => knobas_source::contract::check_saved_view_paths(descriptor),
             Self::Pages => knobas_source::role::check_pages(descriptor),
             Self::Expiry => knobas_source::expiry::check(descriptor),
+            Self::NavCounts => knobas_source::contract::check_nav_counts(descriptor),
         }
     }
 }
@@ -1027,6 +1034,10 @@ mod rule_tests {
                 "payload_paths": [{ "kind": "berth", "expiry": {
                     "finished": [], "rest": [{ "value": "done", "keep": "1d" }] } }]
             }),
+            Rule::NavCounts => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "nav_counts": ["warn"], "state": [
+                    { "at": ["state"], "values": [{ "value": "failed", "tone": "err" }] }] }]
+            }),
         })
     }
 
@@ -1241,9 +1252,25 @@ mod rule_tests {
     fn the_guide_names_every_rule_install_checks() {
         const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
         const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
-        const COUNTS: [&str; 17] = [
-            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+        const COUNTS: [&str; 18] = [
+            "",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
         ];
         let count = COUNTS[Rule::ALL.len()];
         let opening = format!("the descriptor keeps the {count} static rules (");
@@ -1294,6 +1321,8 @@ mod rule_tests {
             .extend(breaking(Rule::SavedViewPaths).payload_paths);
         all.payload_paths
             .extend(breaking(Rule::Expiry).payload_paths);
+        all.payload_paths
+            .extend(breaking(Rule::NavCounts).payload_paths);
         all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
         all.entity_kinds = breaking(Rule::MirrorListings).entity_kinds;
         all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;

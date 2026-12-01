@@ -1295,6 +1295,21 @@ export type NewSource = { id: string, adapter_kind: string, display_name: string
 sync_by_hand?: boolean, enabled: boolean, };
 
 /**
+ * One page's counts: for each tone a kind of its adapter counts on the
+ * nav, the live items in that tone.
+ */
+export type PageCounts = { 
+/**
+ * The custom role the page belongs to.
+ */
+role: string, 
+/**
+ * Each counted tone once, in the order the kinds declare them; none
+ * for a page whose adapter counts nothing.
+ */
+counts: Array<ToneCount>, };
+
+/**
  * A source an adapter page is drawn for: an enabled filler of its role.
  */
 export type PageSource = { id: string, display_name: string, };
@@ -2484,6 +2499,11 @@ accepted: boolean, };
  * colour*. On the wire the tone's own lowercase word, or `"none"`.
  */
 export type ToneChoice = "ok" | "warn" | "err" | "info" | "muted" | "none";
+
+/**
+ * The live items in one tone.
+ */
+export type ToneCount = { tone: Tone, count: number, };
 
 /**
  * Where a word's resulting tone comes from.

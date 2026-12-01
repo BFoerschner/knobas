@@ -87,6 +87,11 @@ const FATES: State[] = Array.from({ length: 39 }, (_, i) =>
   i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done",
 );
 
+/** A yard's transfers in the tones its page's entry counts (#2741): the waiting ones (`warn`) and the failed (`err`). */
+export function fakeYardCounts(): { warn: number; err: number } {
+  return { warn: FATES.filter((fate) => TONE[fate] === "warn").length, err: FATES.filter((fate) => TONE[fate] === "err").length };
+}
+
 /** The yard's table, as the fixture's (`family/pages.rs`) draws it: a column of each kind. */
 export function yardTable(rows: TableRow[], empty: string): ViewBlock {
   const px = (n: number): Size => ({ type: "pixels", px: n });

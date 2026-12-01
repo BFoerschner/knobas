@@ -76,6 +76,11 @@ export function pagesAsked(): number {
   return asked;
 }
 
+/** Every page that has a section, by section id: what the shell reads the pages' counts for (#2741). */
+export function heldPages(): ReadonlyMap<string, InstalledPage> {
+  return held;
+}
+
 /** The page drawn at section `id`, while it has an entry. */
 export function installedPage(id: string): InstalledPage | undefined {
   return held.get(id);

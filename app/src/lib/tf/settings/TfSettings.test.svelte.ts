@@ -172,6 +172,8 @@ function ports(over: Partial<SettingsPorts> = {}): SettingsPorts {
     switchAdapterPermission: vi.fn(() => Promise.reject(new Error("not in this test"))),
     installedPages: vi.fn(() => Promise.resolve([])),
     setPageHidden: vi.fn(() => Promise.reject(new Error("not in this test"))),
+    countedOnNav: vi.fn(() => Promise.resolve(true)),
+    setCountedOnNav: vi.fn(() => Promise.reject(new Error("not in this test"))),
     uninstallAdapter: vi.fn(() => Promise.resolve()),
     listen: vi.fn(() => Promise.resolve(() => {})),
     ticketViews: vi.fn(() => Promise.resolve(JIRA_VIEWS.map((row) => ({ ...row })))),

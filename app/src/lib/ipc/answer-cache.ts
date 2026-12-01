@@ -168,6 +168,11 @@ export const QUIET: ReadonlySet<string> = new Set([
   "installed_pages",
   // A page's nav entry hidden or shown (#2727): a setting row no kept read answers from.
   "set_page_hidden",
+  // A page's nav counts (#2741): read from the mirror on every run that changed a page's source, so never kept here;
+  // and the switch per source, a setting row no kept read answers from.
+  "page_counts",
+  "counted_on_nav",
+  "set_counted_on_nav",
   // The view of an adapter page's address (#2726): the source's own read, never kept here (the backend holds it, #2730).
   "page_view",
   // The answer it last read (#2730): the held store, which no kept read answers from.

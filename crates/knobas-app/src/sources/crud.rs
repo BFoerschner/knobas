@@ -554,6 +554,8 @@ pub async fn delete(
     crate::link_handoff::forget_settings(pool, id).await?;
     // The pace the reader chose for its page (#2743).
     super::pace::forget(pool, id).await?;
+    // Its *Count on the navigation* switch (#2741).
+    super::nav::forget_source(pool, id).await?;
     // Its keep times (#2752, ADR-0068).
     knobas_sync::expiry::forget(pool, id).await?;
     Ok(())

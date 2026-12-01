@@ -74,6 +74,8 @@ const sourcePorts: SettingsPorts = {
   switchAdapterPermission: () => Promise.reject(new Error("unused")),
   installedPages: () => Promise.resolve([]),
   setPageHidden: () => Promise.reject(new Error("unused")),
+  countedOnNav: () => Promise.resolve(true),
+  setCountedOnNav: () => Promise.reject(new Error("unused")),
   uninstallAdapter: () => Promise.reject(new Error("unused")),
   listen: () => Promise.resolve(() => {}),
   ticketViews: () => Promise.resolve([]),

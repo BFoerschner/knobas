@@ -447,6 +447,21 @@ knobas enforces it, since your adapter has no view of the mirror: after each run
 
 `expiry::check` holds it at install (the *expiry* rule) and in the battery, clause 30: a declared kind, a finished path, at least one resting state, each a value of the kind's own state map and none twice, and a group, where declared, with a label of at most 32 characters and a path. The first sync checks the paths on real records, as for a role's: a finished instant no resting record resolves, or a group no record resolves, turns expiry off for the kind and the source's health line names the path; the battery refuses the same on its corpus. A component built against 1.8.0 or earlier has `expiry` dropped.
 
+#### Tones that count on the nav
+
+Read since 1.9.0 (spec #2719, #2741). A kind whose items can wait for the reader, or fail, may say which tones of its state chip count on the nav entry of the page your custom role brings. Its `KindPaths` carries `nav_counts`, a list of tones its own `state` map draws:
+
+```json
+{"kind": "transfer",
+ "state": [{"at": ["state"], "values": [{"value": "waiting", "tone": "warn"},
+                                       {"value": "failed", "tone": "err"}]}],
+ "nav_counts": ["warn", "err"]}
+```
+
+knobas counts the kind's live items in each tone from the mirror, per source, and shows the sum over the sources whose *Count on the navigation* switch is on: `warn` in amber and `err` in red, beside the page's entry. A reader's colour for a state word moves its items with the chip. Counting asks your adapter nothing: the counts are read again when a run or a refresh changed the source's items. An expired item does not count.
+
+`contract::check_nav_counts` holds it at install (the *nav counts* rule) and in the battery, clause 31: a declared kind, each tone one its own state map draws, none twice. A component built against 1.8.0 or earlier has `nav_counts` dropped.
+
 ### Mentions
 
 The Inbox's *mentioned* item (since 1.8.0) comes from the accounts your adapter says a record mentions, and from nothing else: knobas reads no name out of a title, a body or a comment's text. Two places say it:
