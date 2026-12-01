@@ -14,6 +14,8 @@ import type { InstalledPage } from "../../ipc/sources";
 import { addSection } from "../sections.svelte";
 import { pageHash, pageSectionId } from "./address";
 
+/** Where a kind of a source opens: the section of the page, and the path, holding `{key}` once. */
+type ItemPlace = { section: string; path: string };
 /** The pages that have an entry, by section id. */
 let held = $state.raw<ReadonlyMap<string, InstalledPage>>(new Map());
 /**
@@ -21,8 +23,6 @@ let held = $state.raw<ReadonlyMap<string, InstalledPage>>(new Map());
  * that opens the kind and the path it is declared at, holding `{key}` once. Only a page the shell holds is here, so an
  * item never opens a dead page; a source that fills two pages opens each kind on the page that declares it.
  */
-/** Where a kind of a source opens: the section of the page, and the path, holding `{key}` once. */
-type ItemPlace = { section: string; path: string };
 let opening: { of: ReadonlyMap<string, InstalledPage>; by: Map<string, Map<string, ItemPlace>> } | null = null;
 /** How each entry is taken away again, by section id. */
 const entries = new Map<string, { name: string; remove: () => void }>();
