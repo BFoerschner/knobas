@@ -230,16 +230,10 @@
   /**
    * What a row says, to tell whether a read changed it: its cells, a duration still counting by when it started (its
    * seconds move with every read, and the clock draws them). Its actions follow its state, and over the mirror's draw
-   * the shell holds them (#2738). Each row object is said once.
+   * the shell holds them (#2738). Said only for a row the read did not land as the drawn object.
    */
-  const saidRows = new WeakMap<TableRow, string>();
   function said(row: TableRow): string {
-    let text = saidRows.get(row);
-    if (text === undefined) {
-      text = JSON.stringify(row.cells.map((cell) => (cell?.type === "duration" && cell.since !== null ? { ...cell, seconds: 0 } : cell)));
-      saidRows.set(row, text);
-    }
-    return text;
+    return JSON.stringify(row.cells.map((cell) => (cell?.type === "duration" && cell.since !== null ? { ...cell, seconds: 0 } : cell)));
   }
   /** The tint played out: a row windowed out after it and drawn again is not tinted twice. */
   function played(event: AnimationEvent, key: string) {
