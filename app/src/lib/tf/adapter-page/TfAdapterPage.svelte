@@ -139,7 +139,7 @@
       for (let box = field.closest<HTMLElement>("[data-block]"); box !== null && section.contains(box); box = box.parentElement?.closest<HTMLElement>("[data-block]") ?? null) {
         at.unshift(Number(box.dataset["block"]));
       }
-      ids.add(at.length === 0 ? id : heldBlock(id, at[0]!, ...at.slice(1)));
+      ids.add(at.length === 0 ? id : heldBlock(id, ...at));
     }
     return ids;
   }

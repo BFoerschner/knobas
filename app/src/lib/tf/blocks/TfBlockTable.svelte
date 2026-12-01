@@ -205,7 +205,7 @@
       for (const row of answer) {
         const before = seen.get(row.key);
         if (before === row) continue;
-        if (before === undefined ? !overDraw : said(before) !== said(row)) next.set(row.key, turn);
+        if (before === undefined ? !overDraw : cellsSaid(before) !== cellsSaid(row)) next.set(row.key, turn);
         seen.set(row.key, row);
       }
       if (next.size !== lit.size || [...next].some(([key, of]) => lit.get(key) !== of)) lit = next;
@@ -223,7 +223,7 @@
         const before = seen.get(key);
         if (before === row) continue;
         seen.set(key, row);
-        if (before !== undefined && said(before) === said(row)) continue;
+        if (before !== undefined && cellsSaid(before) === cellsSaid(row)) continue;
         (next ??= new Map(lit)).set(key, turn);
       }
       if (next !== null) lit = next;
@@ -234,7 +234,7 @@
    * seconds move with every read, and the clock draws them). Its actions follow its state, and over the mirror's draw
    * the shell holds them (#2738). Said only for a row the read did not land as the drawn object.
    */
-  function said(row: TableRow): string {
+  function cellsSaid(row: TableRow): string {
     return JSON.stringify(row.cells.map((cell) => (cell?.type === "duration" && cell.since !== null ? { ...cell, seconds: 0 } : cell)));
   }
   /** The tint played out: a row windowed out after it and drawn again is not tinted twice. */

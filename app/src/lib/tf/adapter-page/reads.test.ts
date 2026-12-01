@@ -83,6 +83,33 @@ test("a table whose last row left lands without it, its other rows the drawn one
   expect(rows(landed)[1]).toBe(rows(drawn)[1]);
 });
 
+test("a table inside an arrangement lands row by row as one at the top does, said once and not whole first (#2773, S2)", () => {
+  const row = (key: string, word: string): TableRow => ({ key, cells: [{ type: "text", text: `${word}${"x".repeat(100)}` }], path: null });
+  const table = (rows: TableRow[]): ViewBlock => ({ type: "table", columns: [{ label: "Word", kind: "text", width: null }], rows, empty: "None.", no_match: null });
+  const keys = Array.from({ length: 100 }, (_, n) => `k${n}`);
+  const arranged = (changed: string): SourceView =>
+    view(["page", [{ type: "side_panel", width: null, panel: text("Lanes"), main: { type: "stack", blocks: [text("Yard"), table(keys.map((key) => row(key, key === changed ? "NEW" : "old")))] } }]]);
+  const drawn = landOver(null, arranged(""));
+  const whole = JSON.stringify(drawn).length;
+  const stringify = vi.spyOn(JSON, "stringify");
+  /** How many answers' worth of text the landing said, all told. */
+  const saidTables = () => stringify.mock.results.reduce((all, one) => all + String(one.value ?? "").length, 0) / whole;
+  try {
+    const landed = landOver(drawn, arranged("k5"));
+    // The drawn rows and the answer's, each once; said whole first, the arrangement and then each row, it was four.
+    expect(saidTables(), "each row of either answer said once").toBeLessThan(2.5);
+    const rows = (one: SourceView) => ((one.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "side_panel" }>).main as Extract<ViewBlock, { type: "stack" }>).blocks[1] as Extract<ViewBlock, { type: "table" }>;
+    expect(rows(landed).rows[4], "an unchanged row is the drawn one").toBe(rows(drawn).rows[4]);
+    expect(rows(landed).rows[5]!.cells[0], "the changed row is the answer's").toEqual({ type: "text", text: `NEW${"x".repeat(100)}` });
+    stringify.mockClear();
+    const again = landOver(landed, arranged("k5"));
+    expect(again, "unchanged in new objects: the drawn view, arrangement and all").toBe(landed);
+    expect(saidTables(), "the answer's rows said once, the drawn ones already said").toBeLessThan(1.5);
+  } finally {
+    stringify.mockRestore();
+  }
+});
+
 test("the same answer again is what is drawn; with nothing drawn it is the new one", () => {
   const drawn = view(["head", [text("a")]]);
   expect(landOver(drawn, view(["head", [text("a")]]))).toBe(drawn);

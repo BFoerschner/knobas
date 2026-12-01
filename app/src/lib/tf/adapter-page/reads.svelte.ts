@@ -170,8 +170,8 @@ function samePlace(one: string, other: string): boolean {
  * the first block of the second block the third arranges (`arrangedIn`'s order). A section's own id names the whole
  * section, for a field the page cannot place in one block.
  */
-export function heldBlock(section: string, block: number, ...inner: number[]): string {
-  return `${section}\u001f${[block, ...inner].join(".")}`;
+export function heldBlock(section: string, ...at: number[]): string {
+  return `${section}\u001f${at.join(".")}`;
 }
 
 /**
@@ -210,9 +210,16 @@ function landTable(drawn: TableBlock, next: TableBlock): TableBlock {
     const was = before.get(row.key);
     return was !== undefined && (was === row || said(was) === said(row)) ? was : row;
   });
-  const same = rows.length === drawn.rows.length && rows.every((row, n) => row === drawn.rows[n]) && sameBesides(drawn, next, "rows");
+  const same = sameObjects(rows, drawn.rows) && sameBesides(drawn, next, "rows");
   return same ? drawn : { ...next, rows };
 }
+
+/** What an arrangement says of its own, the blocks it holds left out: its tracks, its widths, how many it holds. */
+const HOLE: ViewBlock = { type: "stack", blocks: [] };
+const frame = (block: ViewBlock) => JSON.stringify(rearranged(block, arrangedIn(block).map(() => HOLE)));
+
+/** Whether `landed` holds `drawn`'s own objects, each in its place: what landed over them kept them all. */
+const sameObjects = <T>(landed: readonly T[], drawn: readonly T[]) => landed.length === drawn.length && landed.every((one, n) => one === drawn[n]);
 
 /** Whether two sections, or two views, say the same apart from what they hold (`blocks`, `sections`). */
 const sameBesides = (left: object, right: object, key: string) => JSON.stringify({ ...left, [key]: null }) === JSON.stringify({ ...right, [key]: null });
@@ -233,22 +240,26 @@ export function landOver(drawn: SourceView | null, next: SourceView, kept: Reado
     // An arrangement of the same kind lands block by block inside it, so only the block that holds the field stays.
     const keep = (old: ViewBlock | undefined, block: ViewBlock, at: number[]): ViewBlock => {
       if (old === undefined) return block;
-      const name = heldBlock(section.id, at[0]!, ...at.slice(1));
+      const name = heldBlock(section.id, ...at);
       if (kept.has(name)) return old;
       if (old.type === "table" && block.type === "table") return landTable(old, block);
-      if (said(old) === said(block)) return old;
+      // An arrangement lands what it holds first, so a table inside is said row by row and never whole (#2773): unchanged
+      // when all it holds is the drawn blocks and nothing of its own changed.
       const inner = arrangedIn(block);
       if (old.type === block.type && inner.length > 0) {
         const before = arrangedIn(old);
-        return rearranged(block, inner.map((one, n) => keep(before[n], one, [...at, n])));
+        const landed = inner.map((one, n) => keep(before[n], one, [...at, n]));
+        const same = sameObjects(landed, before) && frame(old) === frame(block);
+        return same ? old : rearranged(block, landed);
       }
+      if (said(old) === said(block)) return old;
       // Another shape, or no arrangement: one that held the field at any depth stays whole, so the field is not replaced.
       return [...kept].some((one) => one.startsWith(`${name}.`)) ? old : block;
     };
     const blocks = section.blocks.map((block, n) => keep(was.blocks[n], block, [n]));
-    const same = blocks.length === was.blocks.length && blocks.every((block, n) => block === was.blocks[n]) && sameBesides(was, section, "blocks");
+    const same = sameObjects(blocks, was.blocks) && sameBesides(was, section, "blocks");
     return same ? was : { ...section, blocks };
   });
-  const same = sections.length === drawn.sections.length && sections.every((section, n) => section === drawn.sections[n]) && sameBesides(drawn, next, "sections");
+  const same = sameObjects(sections, drawn.sections) && sameBesides(drawn, next, "sections");
   return same ? drawn : { ...next, sections };
 }
