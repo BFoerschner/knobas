@@ -36,10 +36,15 @@ export interface Placed<T> {
 export class HeldOrder<T> {
   #key: (row: T) => string;
   #tag: (row: T) => string;
-  /** Each drawn row's place, by key, the row as last read (kept for a row that left), and its group as it drew. */
-  #held: Map<string, { rank: number; row: T; tag: string }> | null = null;
+  /**
+   * Each drawn row's place, by key, the row as last read (kept for a row that left), and its group as it drew. `came`
+   * orders rows of one rank by when they first came into the list.
+   */
+  #held: Map<string, { rank: number; row: T; tag: string; came: number }> | null = null;
   #basis: string | null = null;
   #next = 0;
+  /** The `came` of the next row new to the list. */
+  #came = 0;
   /** Moves on a release, so a `$derived` that placed rows places them again. */
   #released = $state(0);
   #keepLeft: boolean;
@@ -95,12 +100,14 @@ export class HeldOrder<T> {
       if (fresh.length === 0) return { rows: [], waiting: 0, stale: false };
       this.#held = new Map();
       this.#next = 0;
+      this.#came = 0;
       this.#inOrder = true;
       for (const row of fresh) {
         const key = this.#key(row);
         // A key given twice takes its last place, which its first entry does not stand in.
-        if (this.#held.has(key)) this.#inOrder = false;
-        this.#held.set(key, { rank: this.#next++, row, tag: this.#tag(row) });
+        const first = this.#held.get(key);
+        if (first !== undefined) this.#inOrder = false;
+        this.#held.set(key, { rank: this.#next++, row, tag: this.#tag(row), came: first?.came ?? this.#came++ });
       }
       return { rows: [...fresh], waiting: 0, stale: false };
     }
@@ -142,7 +149,7 @@ export class HeldOrder<T> {
         previousRank = place.rank;
       } else if (joinsEnd(row, at)) {
         // Where it sorts is after every drawn row: it joins the end and moves nothing.
-        held.set(key, { rank: this.#next++, row, tag: this.#tag(row) });
+        held.set(key, { rank: this.#next++, row, tag: this.#tag(row), came: this.#came++ });
       } else if (settling || this.#admitted.has(key)) {
         // The person brought it: between the drawn rows it sorts between. In a read whose drawn rows sort otherwise than
         // they stand (a queued run that started), above every drawn row it sorts above.
@@ -151,7 +158,7 @@ export class HeldOrder<T> {
         const high = above.length === 0 ? this.#next : Math.min(...above);
         const below = ranks(keys.slice(0, at));
         const low = below.length === 0 ? high - 1 : Math.max(...below);
-        held.set(key, { rank: low < high ? (low + high) / 2 : high - 0.5, row, tag: this.#tag(row) });
+        held.set(key, { rank: low < high ? (low + high) / 2 : high - 0.5, row, tag: this.#tag(row), came: this.#came++ });
         this.#inOrder = false;
         this.#admitted.delete(key);
       } else {
@@ -161,7 +168,9 @@ export class HeldOrder<T> {
     // A row that left stays drawn until the person acts, and *Sort again* takes it out; or, with `keepLeft` off, it goes
     // and keeps its place for a return.
     if (!this.#inOrder) {
-      const sorted = [...held].sort(([, a], [, b]) => a.rank - b.rank);
+      // Rows of one rank (a refused move put back where another was since dropped) stand as they first came in, as a
+      // sort of the held map in the order it was filled put them.
+      const sorted = [...held].sort(([, a], [, b]) => a.rank - b.rank || a.came - b.came);
       held.clear();
       for (const [key, place] of sorted) held.set(key, place);
       this.#inOrder = true;
@@ -195,7 +204,7 @@ export class HeldOrder<T> {
     const place = held?.get(key);
     if (held == null || place === undefined) return null;
     const was = { tag: place.tag, rank: place.rank };
-    const group = [...held].filter(([other, row]) => other !== key && row.tag === tag).sort(([, a], [, b]) => a.rank - b.rank);
+    const group = [...held].filter(([other, row]) => other !== key && row.tag === tag).sort(([, a], [, b]) => a.rank - b.rank || a.came - b.came);
     const at = before === null ? -1 : group.findIndex(([other]) => other === before);
     let rank: number;
     if (at < 0) rank = (group.at(-1)?.[1].rank ?? this.#next) + 1;

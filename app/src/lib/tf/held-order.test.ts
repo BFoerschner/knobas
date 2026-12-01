@@ -155,6 +155,20 @@ test("restore puts a moved row back where it stood, with nothing else changed; a
   expect(fresh.rows.map((r) => hold.tagOf(r))).toEqual(["todo", "todo", "doing"]);
 });
 
+test("two rows that come to stand on one place draw in the order they first came into the list, reads between or not (#2771)", () => {
+  const hold = new HeldOrder<Row>((r) => r.id, (r) => r.group ?? "", { byTag: true });
+  const read = [row("a", "todo"), row("b", "todo"), row("c", "todo"), row("d", "doing")];
+  hold.place(read, "x");
+  const todo = () => ids(hold.place(read, "x").rows.filter((r) => hold.tagOf(r) === "todo"));
+  // b moves away, and d is dropped where b stood, between a and c; then b's move is refused and b goes back there too.
+  const was = hold.move("b", "doing", null)!;
+  hold.place(read, "x");
+  hold.move("d", "todo", "c");
+  expect(todo()).toEqual(["a", "d", "c"]);
+  hold.restore("b", was);
+  expect(todo()).toEqual(["a", "b", "d", "c"]);
+});
+
 test("settle: the waiting rows take their place where they sort and the rows that left go, while the drawn rows keep their order (#2574)", () => {
   const hold = new HeldOrder<Row>((r) => r.id);
   hold.place([row("a"), row("b"), row("c"), row("gone")], "x");
