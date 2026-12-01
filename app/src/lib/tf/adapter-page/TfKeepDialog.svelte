@@ -3,7 +3,7 @@
   expiring kind's items. For the parent and for each group seen under it, a keep time per resting state: set there, or
   *Inherit*, which says what applies and where it comes from (the group's parent, the source, the adapter's suggestion).
   The nearest setting wins. A choice saves at once and the next sync applies it, so the dialog has no footer; the
-  adapter never sees any of it.
+  adapter never sees any of it. It arrives on the parent's first state, the field it is for.
 -->
 <script lang="ts" module>
   import type { Keep, KeepFrom, ParentKindKeeps } from "../../ipc/sources";
@@ -105,12 +105,12 @@
     {:else if kinds !== null && kinds.length === 0}
       <p class="tf-dsub">Nothing under {label} leaves the mirror on its own.</p>
     {:else if kinds !== null}
-      {#each kinds as kind (kind.kind)}
-        {#each kind.scopes as scope (scope.group)}
+      {#each kinds as kind, k (kind.kind)}
+        {#each kind.scopes as scope, g (scope.group)}
           {@const where = scopeName(kind, scope.group)}
           <section class="tf-keep-scope">
             <h3>{where}</h3>
-            {#each scope.states as state (state.value)}
+            {#each scope.states as state, n (state.value)}
               {@const now = state.keep ?? ""}
               <div class="tf-stg-row">
                 <div class="tf-stg-l">{kind.plural}, {state.value}</div>
@@ -118,6 +118,7 @@
                   <select
                     class="tf-stg-in"
                     aria-label="Keep {state.value} {kind.plural.toLowerCase()} in {where}"
+                    data-arrive={k === 0 && g === 0 && n === 0 ? "" : undefined}
                     value={now}
                     disabled={saving}
                     onchange={(event) => void choose(event.currentTarget, kind, scope.group, state.value, now)}
