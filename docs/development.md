@@ -370,7 +370,7 @@ A change to one is announced in the PR body under **Frozen surface**, as
 | --- | --- |
 | `app/src/App.svelte` | The root: the boot gate, then the shell (no first-run screen since ux31: a fresh profile opens on Tickets' zero-source state). |
 | `app/src/lib/tf/tf.css`, `app/src/lib/tf/css/tokens.css` | The global stylesheet and the design tokens (`tf/css/` holds one stylesheet per page). |
-| `app/src/lib/tf/` | The shell since #881: `TfShell.svelte`, and one folder per page. Routes are `tf/route.ts` (`parseTfHash`, old addresses rewritten in `tf/address.ts`), each folder's `page.ts` registers its page, `tf/pages.ts` collects them. |
+| `app/src/lib/tf/` | The shell since #881: `TfShell.svelte`, and one folder per page. Routes are `tf/route.ts` (`parseTfHash`, old addresses rewritten in `tf/address.ts`), each folder's `page.ts` registers its page, `tf/pages.ts` collects them. The sections, built-in and added at run time, are the one list in `tf/sections.svelte.ts`, which every place that enumerates them reads. `tf/adapter-page/` is an adapter's page (ADR-0066): its reads, watch, rail and the switches kept per source. |
 | `app/src/lib/shell/` | Lifecycle, keyboard, toasts, the write queue and shared primitives. Its `router.ts` is the pre-#881 parser, still used by the asset tree and notification clicks; new routes go in `tf/route.ts`. |
 | `app/src/lib/detail/` | Link helpers and dialogs for an item's detail (`LinksPanel`, `LinkDialog`, `links.ts`, `relations.ts`) and the `view/` folder; there is no slide-over component. |
 | `app/src/lib/sources/` | The helpers behind *Add a source* and a source's page: account, connection, diagnostics, schema-form, a run's walk and fixtures. There is no sources view, and no first-run wizard since ux31. |

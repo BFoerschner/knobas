@@ -21,8 +21,7 @@ import { sessionFilter, sessionValue } from "./filter/filter-state.svelte";
 import { scopedTicket } from "./job/scoped.svelte";
 import { goAcross, goLaunched, goWithoutOpener, replaceAddress } from "./opener";
 import type { SettingsPorts } from "./settings/ports";
-import { NAV, SECTION_NAME } from "./route";
-import { addSection } from "./sections.svelte";
+import { addSection, navSections, sectionName } from "./sections.svelte";
 import { chosenJob } from "./job/chosen.svelte";
 import TfShell, { type TfShellPorts } from "./TfShell.svelte";
 import { createKeys, type KeyStore } from "../launcher/keys.svelte";
@@ -420,7 +419,7 @@ function escHint(): string | null {
 test("Esc on every nav entry's top page and on Settings does nothing, and no breadcrumb names it", async () => {
   start();
   const tops = [
-    ...NAV.map((section) => `#/${section}`),
+    ...navSections().map((section) => `#/${section}`),
     "#/tickets/view-1",
     // All pipelines is Builds' own page (#2570, Ruling 12).
     "#/builds/recent",
@@ -2449,7 +2448,7 @@ test("an item of a custom-role source opens its block view, and the role gets no
   const nav = target.querySelector('nav[aria-label="Main"]')!;
   const entries = [...nav.querySelectorAll("a")];
   // Each entry's name, before its count or Builds' bubble with its words.
-  expect(entries.map((a) => a.firstChild?.textContent?.trim())).toEqual(NAV.map((section) => SECTION_NAME[section]));
+  expect(entries.map((a) => a.firstChild?.textContent?.trim())).toEqual(navSections().map((section) => sectionName(section)));
   expect(nav.textContent).not.toMatch(/survey/i);
   expect(entries.filter((a) => a.getAttribute("aria-current") === "page")).toEqual([]);
 });

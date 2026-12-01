@@ -22,7 +22,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
 import { arrangedIn, rearranged } from "../blocks/arrange";
 import { fromSync } from "./from-sync";
-import { heldToFour, type Landed, type ReadHow } from "./watch.svelte";
+import { heldInFlight, type Landed, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
 export interface PageReadPorts {
@@ -73,7 +73,7 @@ export class PageReads {
     const source = { landed: false };
     this.#first(sourceId, address, at, turn, source);
     // Four of a source's page reads out at once at most; a tick rides the background lane (#2744).
-    return heldToFour(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
+    return heldInFlight(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
       (view): Landed => {
         if (turn !== this.#turn) return "gone";
         source.landed = true;

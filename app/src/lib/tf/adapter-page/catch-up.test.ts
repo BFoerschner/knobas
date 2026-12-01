@@ -7,7 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { SourceView, TableRow, ViewBlock } from "../../ipc/entity";
 import type { CaughtUp, SeenRow } from "../../ipc/sources";
 import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
-import { forgetWatch, heldToFour } from "./watch.svelte";
+import { forgetWatch, heldInFlight } from "./watch.svelte";
 
 afterEach(() => forgetWatch());
 
@@ -105,7 +105,7 @@ test("one catch-up is out per source at a time, and a failed one is only a faile
 
 test("a catch-up is one of the source's four in flight", async () => {
   const held: (() => void)[] = [];
-  for (let n = 0; n < 4; n++) void heldToFour("y", () => new Promise<void>((resolve) => held.push(resolve)));
+  for (let n = 0; n < 4; n++) void heldInFlight("y", () => new Promise<void>((resolve) => held.push(resolve)));
   const asked = vi.fn(() => Promise.resolve({ asked: [], run_in_flight: false }));
   void new CatchUp({ pageCatchUp: asked }).after("y", "x:desk", [{ entity: "y:t1", state: null }]);
   await Promise.resolve();

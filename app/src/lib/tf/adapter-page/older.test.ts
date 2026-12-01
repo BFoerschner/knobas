@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 import type { TableRow } from "../../ipc/entity";
 import type { PageOlder } from "../../ipc/sources";
 import { OlderRows } from "./older.svelte";
-import { forgetWatch, heldToFour } from "./watch.svelte";
+import { forgetWatch, heldInFlight } from "./watch.svelte";
 
 const row = (key: string): TableRow => ({ key, cells: [], path: null });
 const AT = JSON.stringify(["a", { page: "x:desk", path: "", state: {} }]);
@@ -46,7 +46,7 @@ test("a read past the table is one of the source's four page reads in flight (#2
     },
   });
   const out: (() => void)[] = [];
-  for (let n = 0; n < 4; n++) void heldToFour("a", () => new Promise<void>((resolve) => out.push(resolve)));
+  for (let n = 0; n < 4; n++) void heldInFlight("a", () => new Promise<void>((resolve) => out.push(resolve)));
   older.more(AT, "k1");
   await Promise.resolve();
   expect(asked, "a fifth waits").toEqual([]);

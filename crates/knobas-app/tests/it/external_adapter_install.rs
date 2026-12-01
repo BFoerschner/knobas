@@ -333,6 +333,22 @@ async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
     );
 }
 
+/// Through the app's install, with the fixture (#2770, the Testing
+/// Decisions of spec #2719): a kind whose address does not hold its key is
+/// refused, naming the *opens at* rule, as the role's namespace is above.
+/// Each other fault of the page's declaration is held by the unit tests of
+/// `check_descriptor`, the one call install makes (`manifest::check`).
+#[tokio::test]
+async fn an_address_an_item_cannot_open_at_is_refused_naming_the_rule() {
+    let artifact = patched(&fixture_bytes(), "transfer/{key}", "transfer/{kez}");
+    let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    says(
+        &message,
+        "the adapter's descriptor breaks the opens at rule (payload_paths): kind \"transfer\" \
+         opens at \"transfer/{kez}\", which does not hold `{key}` exactly once",
+    );
+}
+
 // -- the static rules: write ops, source actions, URL forms, code pages --------
 //
 // Install holds a descriptor to each (#2658), on the path every install

@@ -65,6 +65,14 @@ test("every write a view drawn from the mirror offers waits for the source, and 
   expect(text).toEqual({ type: "text", text: "x", markdown: false });
 });
 
+test("a table drawn from the mirror says no row matches without claiming the source searched: its no-match line waits for the source (#2770)", () => {
+  const table = { type: "table" as const, columns: [], rows: [], empty: "No transfers.", no_match: "Searched every transfer of the last 30 minutes: none matches." };
+  const view: SourceView = { actions: [], sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [table] }] };
+  const [drawn] = fromSync(view).sections[0]!.blocks;
+  expect(drawn?.type === "table" && [drawn.no_match, drawn.empty]).toEqual([null, "No transfers."]);
+  expect(table.no_match, "the answer itself is untouched").toBe("Searched every transfer of the last 30 minutes: none matches.");
+});
+
 test("a write a note offers, and one inside an arrangement, waits for the source too (#2731)", () => {
   const view: SourceView = {
     actions: [],

@@ -8,7 +8,7 @@
 //! * **On arrival** ([`Enforce::arrived`]): an item already past its keep
 //!   time is not written, so *do not keep* never writes a finished item. One
 //!   the mirror holds live is expired there instead.
-//! * **After the run** ([`Enforce::sweep`]), over the mirror the run left: a
+//! * **After the run** ([`Enforce::expire_past`]), over the mirror the run left: a
 //!   live item past its keep time is expired. A shorter keep time takes
 //!   effect here; a longer one brings nothing back by itself.
 //!
@@ -30,6 +30,7 @@ use knobas_source::expiry::{ExpiryCheck, ExpiryVerdict, Keep, Resting};
 use knobas_source::{KindPaths, SyncItem};
 use sqlx::{PgConnection, PgPool};
 
+#[cfg(feature = "test-util")]
 tokio::task_local! {
     /// The instant expiry is judged at, where a test pins it ([`at`]).
     static CLOCK: DateTime<Utc>;
@@ -37,15 +38,20 @@ tokio::task_local! {
 
 /// Run `work` with expiry judged at `now` rather than the wall clock: how a
 /// test runs the clock forward with a source whose own clock it pinned.
-/// Only runs inside `work`'s own task see it.
+/// Only runs inside `work`'s own task see it. Tests only (`test-util`).
+#[cfg(feature = "test-util")]
 pub async fn at<F: std::future::Future>(now: DateTime<Utc>, work: F) -> F::Output {
     CLOCK.scope(now, work).await
 }
 
-/// The instant expiry is judged at.
+/// The instant expiry is judged at: the wall clock, or a test's (`at`).
 #[must_use]
 pub fn now() -> DateTime<Utc> {
-    CLOCK.try_with(|now| *now).unwrap_or_else(|_| Utc::now())
+    #[cfg(feature = "test-util")]
+    if let Ok(now) = CLOCK.try_with(|now| *now) {
+        return now;
+    }
+    Utc::now()
 }
 
 /// Whether the entity `e` is linked or anchors a job's context: such an
@@ -398,7 +404,7 @@ impl Enforce {
     }
 
     /// Turn expiry off for each kind a verdict of this run missed, before
-    /// the run's own sweep.
+    /// the run's own expiry ([`Self::expire_past`]).
     pub fn judged(&mut self, verdicts: &[ExpiryVerdict]) {
         for verdict in verdicts.iter().filter(|v| v.miss.is_some()) {
             self.kinds.remove(&verdict.kind);
@@ -430,7 +436,8 @@ impl Enforce {
 
     /// On arrival: take out of `batch` each live item past its keep time
     /// that is not exempt, and expire it where the mirror holds it live.
-    /// Answers the kinds of the items taken out, which arrived all the same.
+    /// Answers the kinds of the items taken out, which arrived all the same,
+    /// and how many live copies expired.
     ///
     /// # Errors
     ///
@@ -439,9 +446,9 @@ impl Enforce {
         &self,
         conn: &mut PgConnection,
         batch: &mut BTreeMap<String, SyncItem>,
-    ) -> Result<HashSet<String>, sqlx::Error> {
+    ) -> Result<Arrived, sqlx::Error> {
         if self.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(Arrived::default());
         }
         let past: Vec<String> = batch
             .iter()
@@ -449,7 +456,7 @@ impl Enforce {
             .map(|(id, _)| id.clone())
             .collect();
         if past.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(Arrived::default());
         }
         let exempt: Vec<String> = sqlx::query_scalar(concat!(
             "select e.id from knobas.entity e where e.id = any($1) and ",
@@ -465,8 +472,8 @@ impl Enforce {
                 kinds.insert(item.kind);
             }
         }
-        expire(conn, &gone).await?;
-        Ok(kinds)
+        let expired = expire(conn, &gone).await?;
+        Ok(Arrived { kinds, expired })
     }
 
     /// After the run: expire every live item of the source's expiring kinds
@@ -475,7 +482,7 @@ impl Enforce {
     /// # Errors
     ///
     /// The database's.
-    pub async fn sweep(
+    pub async fn expire_past(
         &self,
         conn: &mut PgConnection,
         source_id: &str,
@@ -505,6 +512,15 @@ impl Enforce {
     }
 }
 
+/// What [`Enforce::arrived`] took out of a batch.
+#[derive(Debug, Default)]
+pub struct Arrived {
+    /// The kinds of the items taken out, which arrived all the same.
+    pub kinds: HashSet<String>,
+    /// How many live mirror copies of them expired.
+    pub expired: u64,
+}
+
 /// Drop the keep times of every parent of `source_id` that is no longer a
 /// live item (#2753): a parent that no longer exists takes its settings
 /// with it. Run at the end of each run, in its transaction.
@@ -516,7 +532,10 @@ impl Enforce {
 /// # Errors
 ///
 /// The database's.
-pub async fn prune(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+pub async fn forget_gone_parents(
+    conn: &mut PgConnection,
+    source_id: &str,
+) -> Result<(), sqlx::Error> {
     let unlocked = settings(&mut *conn, source_id).await?;
     if gone_parents(&mut *conn, &unlocked).await?.is_empty() {
         return Ok(());
@@ -560,8 +579,8 @@ async fn gone_parents(
         .collect())
 }
 
-/// Mark `ids` expired where they are live: a tombstone stamped as the sweep
-/// stamps one, with the mark.
+/// Mark `ids` expired where they are live: a tombstone stamped as a run's
+/// tombstones are, with the mark.
 async fn expire(conn: &mut PgConnection, ids: &[String]) -> Result<u64, sqlx::Error> {
     if ids.is_empty() {
         return Ok(0);

@@ -263,6 +263,8 @@ knobas-mockd = { path = "../knobas-mockd" }
 # `AppState::over_pool`, `bring_up` and `shutdown` (same convention as
 # `knobas-db`'s `test_util`).
 knobas-app = { path = ".", features = ["test-util"] }
+# Expiry's test clock (`knobas_sync::expiry::at`), for the yard's tests.
+knobas-sync = { path = "../knobas-sync", features = ["test-util"] }
 # The request counter (`knobas_http::counted`, #2239) the round-trip budgets
 # of the live reads are asserted through. A dev-dependency only: the shipped
 # binary has no counter.

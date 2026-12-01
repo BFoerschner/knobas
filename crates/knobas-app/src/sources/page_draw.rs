@@ -37,13 +37,32 @@ pub(crate) fn kinds(source: &dyn Source, role: &str) -> Vec<String> {
 /// replaces (as a held tree read gives way to the sync that saw its head,
 /// ADR-0042's note of 2026-11-29). `None` for a source the mirror holds
 /// nothing of, or a failed read.
-pub(crate) async fn changed_at(pool: &PgPool, source_id: &str) -> Option<DateTime<Utc>> {
+///
+/// `caught` are the items a watch's catch-up refreshed, each with the
+/// instant it left the item stamped at (#2770): what such a refresh brought
+/// the read before it already showed, so an item still at that stamp is no
+/// change after the read. Stamped again since, it counts.
+pub(crate) async fn changed_at(
+    pool: &PgPool,
+    source_id: &str,
+    caught: &[(String, DateTime<Utc>)],
+) -> Option<DateTime<Utc>> {
+    let (ids, stamps): (Vec<&str>, Vec<DateTime<Utc>>) = caught
+        .iter()
+        .map(|(entity, stamp)| (entity.as_str(), *stamp))
+        .unzip();
     sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
         "select max(greatest(i.synced_at, e.deleted_at))
            from sync.item i join knobas.entity e on e.id = i.entity_id
-          where i.source_id = $1",
+          where i.source_id = $1
+            and not exists (
+                  select 1 from unnest($2::text[], $3::timestamptz[]) c(id, at)
+                   where c.id = i.entity_id
+                     and c.at = greatest(i.synced_at, e.deleted_at))",
     )
     .bind(source_id)
+    .bind(&ids)
+    .bind(&stamps)
     .fetch_one(pool)
     .await
     .ok()

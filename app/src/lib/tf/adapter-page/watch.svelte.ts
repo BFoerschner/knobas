@@ -15,7 +15,7 @@
  *   for 30 s after a person's write lands.
  * - **A silent source costs less each time.** A read that fails doubles the wait before the next, up to a minute;
  *   the first answer restores the pace.
- * - **Four in flight per source** ({@link heldToFour}): where the page issues its reads, so the HTTP crate is
+ * - **Four in flight per source** ({@link heldInFlight}): where the page issues its reads, so the HTTP crate is
  *   unchanged. A fifth waits for one to land.
  *
  * The page owns one watch and tells it what it needs: the pace in force ({@link PageWatch.pace}), whether it is shown
@@ -45,12 +45,20 @@ export const PACES: readonly Pace[] = ["2s", "5s", "15s", "1m", "press"];
 /** Each pace as the *Live* menu and Settings name it (#2743). */
 export const PACE_LABEL: Readonly<Record<Pace, string>> = { "2s": "Every 2 seconds", "5s": "Every 5 seconds", "15s": "Every 15 seconds", "1m": "Every minute", press: "Only when I press R" };
 
+/** Each pace inside a sentence, as Settings says what it saved: *Harbour reads yard every 5 seconds while it is shown.* */
+export const PACE_SAID: Readonly<Record<Pace, string>> = { "2s": "every 2 seconds", "5s": "every 5 seconds", "15s": "every 15 seconds", "1m": "every minute", press: "only when you press R" };
+
 /** After a write from the page: read every 2 s, for 20 s (ADR-0067). */
 export const FOLLOW_EVERY_MS = 2_000;
 export const FOLLOW_FOR_MS = 20_000;
 
 /** A silent source's wait doubles up to this. */
 export const LONGEST_WAIT_MS = 60_000;
+
+/** The wait between reads of a source whose last `fails` reads failed in a row, `every` its wait while it answers: half as often for each, up to a minute (user story 48). */
+export function backedOff(every: number, fails: number): number {
+  return fails === 0 ? every : Math.min(LONGEST_WAIT_MS, every * 2 ** fails);
+}
 
 export interface WatchPorts {
   /** Read the address in front; settles when the read has ended. */
@@ -91,12 +99,20 @@ export class PageWatch {
 
   /** The milliseconds to the next read by itself, from the last one; `null` while none goes by itself. */
   wait(now: number = Date.now()): number | null {
+    const base = this.every(now);
+    if (base === null) return null;
+    return backedOff(base, this.fails);
+  }
+
+  /**
+   * The milliseconds between reads by themselves of a source that answers: the pace, or a follow's 2 s; `null` while
+   * none goes by itself. A silent rail source doubles it on its own count (`PageRails.due`, #2770).
+   */
+  every(now: number = Date.now()): number | null {
     const following = now < this.followUntil;
     // A follow is the reader's own write showing it took, as a press is: it reads while paused too.
     if (this.paused && !following) return null;
-    const base = following ? FOLLOW_EVERY_MS : PACE_MS[this.pace];
-    if (base === null) return null;
-    return this.fails === 0 ? base : Math.min(LONGEST_WAIT_MS, base * 2 ** this.fails);
+    return following ? FOLLOW_EVERY_MS : PACE_MS[this.pace];
   }
 
   /** A new address: its first read, a person's, at once. What the last address learned of the source goes with it. */
@@ -293,7 +309,7 @@ const queued = new Map<string, (() => void)[]>();
  * Run `call`, a read of `sourceId`'s page, once fewer than {@link IN_FLIGHT_MOST} of that source's are out: a fifth
  * waits for one to land, and goes in the order it was asked.
  */
-export function heldToFour<T>(sourceId: string, call: () => Promise<T>): Promise<T> {
+export function heldInFlight<T>(sourceId: string, call: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const go = () => {
       going.set(sourceId, (going.get(sourceId) ?? 0) + 1);
@@ -322,6 +338,24 @@ export const silentSources = new SvelteMap<string, string>();
  * stopped at the adapter's deadline or memory cap names the limit (ADR-0028).
  */
 export const unanswered = new SvelteMap<string, string>();
+
+/**
+ * Where a component was stopped (ADR-0028), out of the host's wording ("... was stopped at its deadline of 600 s" / "its
+ * memory cap of 64 MiB", `Exceeded` in knobas-wasm-host's limits.rs). Null for any other error.
+ */
+export function stoppedAt(error: string | null | undefined): string | null {
+  const m = /was stopped at (its (?:deadline|memory cap) of \d+ (?:s|MiB))/.exec(error ?? "");
+  return m ? m[1]! : null;
+}
+
+/**
+ * That a source did not answer, and why, in the backend's words, or where it was stopped (#2737): the one wording of
+ * `unanswered`, under the source's top row on its page's rail and on its health line in Settings (#2770).
+ */
+export function silentLine(why: string): string {
+  const stopped = stoppedAt(why);
+  return stopped ? `Did not answer, stopped at ${stopped}` : `Did not answer: ${why}`;
+}
 
 /** Tests only: forget the reads out and the silent sources. */
 export function forgetWatch(): void {

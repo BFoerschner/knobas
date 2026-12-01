@@ -40,19 +40,19 @@ pub async fn page_pace(pool: &PgPool, source_id: &str) -> Result<Option<Pace>, I
 ///
 /// # Errors
 ///
-/// [`Internal`](crate::IpcErrorCode::Internal) if the write fails.
+/// [`NotFound`](crate::IpcErrorCode::NotFound) for a source that is not
+/// configured, [`Internal`](crate::IpcErrorCode::Internal) if the write
+/// fails.
 pub async fn set_page_pace(
     pool: &PgPool,
     source_id: &str,
     pace: Option<Pace>,
 ) -> Result<Option<Pace>, IpcError> {
-    match pace {
-        Some(pace) => {
-            let value = serde_json::to_value(pace).map_err(IpcError::internal)?;
-            crate::settings::write_value(pool, &key(source_id), &value).await?;
-        }
-        None => forget(pool, source_id).await.map_err(IpcError::internal)?,
-    }
+    let value = pace
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(IpcError::internal)?;
+    crate::settings::write_for_source(pool, source_id, &key(source_id), value.as_ref()).await?;
     page_pace(pool, source_id).await
 }
 
@@ -63,9 +63,5 @@ pub async fn set_page_pace(
 ///
 /// The database's error if the delete fails.
 pub async fn forget(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("delete from knobas.setting where key = $1")
-        .bind(key(source_id))
-        .execute(pool)
-        .await?;
-    Ok(())
+    crate::settings::forget_key(pool, &key(source_id)).await
 }
