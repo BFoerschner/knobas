@@ -92,8 +92,8 @@ pub(crate) async fn page_rail(
 }
 
 /// Drop from `descriptor` what a component built against `version` could
-/// not have declared: each claim's page and each kind's expiry (#2751),
-/// before 1.9.0.
+/// not have declared: each claim's page, each kind's expiry (#2751) and
+/// where each kind's items open (#2740), before 1.9.0.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     if version.before(PAGES_FROM) {
         for claim in &mut descriptor.roles {
@@ -101,6 +101,7 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
         }
         for paths in &mut descriptor.payload_paths {
             paths.expiry = None;
+            paths.opens_at = None;
         }
     }
 }

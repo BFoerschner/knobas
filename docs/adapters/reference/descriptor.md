@@ -447,6 +447,22 @@ knobas enforces it, since your adapter has no view of the mirror: after each run
 
 `expiry::check` holds it at install (the *expiry* rule) and in the battery, clause 30: a declared kind, a finished path, at least one resting state, each a value of the kind's own state map and none twice, and a group, where declared, with a label of at most 32 characters and a path. The first sync checks the paths on real records, as for a role's: a finished instant no resting record resolves, or a group no record resolves, turns expiry off for the kind and the source's health line names the path; the battery refuses the same on its corpus. A component built against 1.8.0 or earlier has `expiry` dropped.
 
+#### Where a kind's items open
+
+Read since 1.9.0 (spec #2719, #2740). An item has one place. A kind whose items your page draws may say that they open there, at an address built from the item's key, rather than on their detail. Its `KindPaths` carries `opens_at`:
+
+```json
+{"kind": "transfer",
+ "opens_at": {"page": "harbour:desk", "path": "transfer/{key}"}}
+```
+
+- `page`: the custom role whose claim declares the page ([below](#a-custom-roles-page)).
+- `path`: the path on that page, your own words as every page path is, holding `{key}` once. knobas puts the item's key at its source in its place (the part of the entity id after `<source>:`) and hands your [`page-view`](interface.md#interface-page-views-exported-optional-since-190) that path on that item's own source, with no view state.
+
+Such an item opens there from the launcher, a job's row and a link, and the launcher lists it under its kind's name as any item. It opens there while the page's nav entry is hidden too. An item whose source was removed, or whose adapter is no longer installed, opens its detail; so does an item of a kind that declares no `opens_at`. Keep answering the `view` read for the kind: the detail is still what a removed page falls back to.
+
+`page::check_opens_at` holds it at install (the *opens at* rule) and in the battery, clause 31: a declared kind, a page a role this adapter claims declares, and a path of plain segments (none empty, `.` or `..`) holding `{key}` once and no other brace, with no `?` or `#` (the view state is knobas'), space, backslash or control character. The battery also builds the address of the first record of each such kind and wants `page-view` to answer a view there, not no page. A component built against 1.8.0 or earlier has `opens_at` dropped.
+
 ### Mentions
 
 The Inbox's *mentioned* item (since 1.8.0) comes from the accounts your adapter says a record mentions, and from nothing else: knobas reads no name out of a title, a body or a comment's text. Two places say it:

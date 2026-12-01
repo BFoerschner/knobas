@@ -163,6 +163,12 @@ pub fn payload_paths() -> KindPaths {
                 at: at("flow"),
             }),
         }),
+        // A transfer opens on the page at its own address (#2740), the one
+        // a row of the yard's table opens: `transfer/<key>`.
+        opens_at: Some(knobas_adapter_sdk::spi::page::OpensAt {
+            page: crate::ROLE.into(),
+            path: "transfer/{key}".into(),
+        }),
         ..KindPaths::default()
     }
 }
