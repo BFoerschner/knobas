@@ -19,11 +19,13 @@
 //! unset: the line, the filters and the table) and *Lanes* (`tab=lanes`),
 //! which draws a line per lane. The filters (#2734): `state`, a pill per
 //! state, several at once; `q`, words a transfer's key holds; `range`, how
-//! far back (`10m`, `5m`; unset is all the yard holds). The fixture keeps nothing between two reads: every answer is
+//! far back (`10m`, `5m`; unset is all the yard holds). The rail (#2735):
+//! `scope`, the lane whose transfers the table lists, which a lane's row in
+//! the rail opens ([`page_rail`]). The fixture keeps nothing between two reads: every answer is
 //! the address's, read from the clock.
 
 use knobas_adapter_sdk::SourceError;
-use knobas_adapter_sdk::spi::page::{PageAddress, ViewState};
+use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, ViewState};
 use knobas_adapter_sdk::spi::view::SourceView;
 use serde_json::{Value, json};
 
@@ -46,6 +48,42 @@ pub(crate) fn page_view(
         (_, None) => unknown(address),
     };
     Ok(Some(decoded(view)))
+}
+
+/// The rail of the fixture's page (#2735): `None` for a page that is not
+/// the fixture's; a group *Lanes*, which opens the yard's *Lanes* tab, and
+/// under it a row per lane, which opens the yard's table scoped to that
+/// lane (`scope=<lane key>`). Each row's mark is the tone of the state that
+/// most asks for a person among the transfers it holds. A source with no
+/// yard has a rail of no rows. It names its own source's lanes and nothing
+/// of any other source. A faulted fixture fails the read.
+pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail>, SourceError> {
+    if page != ROLE {
+        return Ok(None);
+    }
+    fixture.healthy()?;
+    let Some(now) = fixture.lanes else {
+        return Ok(Some(PageRail::default()));
+    };
+    let held = lanes::held(now);
+    let mark = |of: &[&lanes::Held]| {
+        ["failed", "waiting", "running"]
+            .into_iter()
+            .find(|state| of.iter().any(|t| t.state == *state))
+            .map(tone)
+    };
+    let rows: Vec<Value> = lanes::LANES
+        .iter()
+        .map(|(key, name, _)| {
+            let in_lane: Vec<&lanes::Held> = held.iter().filter(|t| t.lane_key == *key).collect();
+            json!({ "key": key, "label": name, "tone": mark(&in_lane), "path": "", "state": { "scope": [key] } })
+        })
+        .collect();
+    let all: Vec<&lanes::Held> = held.iter().collect();
+    Ok(Some(decoded(json!({ "rows": [{
+        "key": "lanes", "label": "Lanes", "tone": mark(&all), "path": "", "state": { "tab": ["lanes"] },
+        "rows": rows, "folded": false,
+    }] }))))
 }
 
 /// What a transfer's address starts with; its key follows (#2733).
@@ -102,6 +140,8 @@ const STATES: [(&str, &str); 5] = [
 /// pressed (none: every state), the words searched for in a transfer's key,
 /// and the range.
 struct Narrow<'a> {
+    /// The lane the rail picked (#2735), by its key; `None` for the yard.
+    scope: Option<&'a str>,
     states: &'a [String],
     search: Option<String>,
     range: (Option<&'static str>, &'static str, i64),
@@ -118,6 +158,7 @@ impl<'a> Narrow<'a> {
             })
             .unwrap_or(RANGES[0]);
         Self {
+            scope: one("scope").map(String::as_str),
             states: state.get("state").map_or(&[], Vec::as_slice),
             search: one("q")
                 .map(|words| words.trim().to_lowercase())
@@ -132,10 +173,11 @@ impl<'a> Narrow<'a> {
         !self.states.is_empty() || self.search.is_some() || self.range.0.is_some()
     }
 
-    /// Whether `t` is in the range and has the words in its key: what the
-    /// pills count.
+    /// Whether `t` is in the lane picked, in the range and has the words in
+    /// its key: what the pills count.
     fn counts(&self, t: &lanes::Held, now: i64) -> bool {
-        t.started >= now - self.range.2
+        self.scope.is_none_or(|lane| t.lane_key == lane)
+            && t.started >= now - self.range.2
             && self
                 .search
                 .as_ref()

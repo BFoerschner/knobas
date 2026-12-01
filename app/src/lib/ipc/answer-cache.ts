@@ -170,6 +170,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_view",
   // The answer it last read (#2730): the held store, which no kept read answers from.
   "page_held",
+  // The rail of a source's page (#2735): the source's own read, never kept here.
+  "page_rail",
   "standup_publish_target",
   "list_contexts",
   "entity_view",

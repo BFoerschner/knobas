@@ -346,6 +346,8 @@ export type {
   TableRow,
   ViewValue,
   FilterPill,
+  PageRail,
+  RailRow,
   FilterSearch,
   FilterRange,
   RangeOption,

@@ -1,0 +1,102 @@
+/**
+ * The rail's tree (#2735): every source a top row in the sources' order, its adapter's rows under it, folds and shut
+ * sources as the reader left them, and the row picked the one whose address the page stands on.
+ */
+import { expect, test } from "vitest";
+
+import type { PageRail } from "../../ipc/entity";
+import type { KeptStorage } from "../kept-value";
+import { pickedLine, RAIL_ROWS, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
+
+const SECTION = "wasm-fixture.survey-desk";
+const SOURCES = [
+  { id: "a-yard", name: "Harbour yard" },
+  { id: "b-quay", name: "Quay" },
+];
+const RAIL: PageRail = {
+  rows: [
+    {
+      key: "lanes",
+      label: "Lanes",
+      tone: "err",
+      path: "",
+      state: { tab: ["lanes"] },
+      folded: false,
+      rows: [
+        { key: "reefer", label: "Reefer lane", tone: "info", path: "", state: { scope: ["reefer"] }, folded: false, rows: [] },
+        { key: "rail", label: "Rail lane", tone: "err", path: "", state: { scope: ["rail"] }, folded: false, rows: [] },
+      ],
+    },
+  ],
+};
+
+function storage(): KeptStorage & { kept: Map<string, string> } {
+  const kept = new Map<string, string>();
+  return { kept, getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => void kept.set(key, value), removeItem: (key) => void kept.delete(key) };
+}
+
+const answers = (entries: [string, RailAnswer][]) => new Map(entries);
+const drawn = (tree: ReturnType<typeof railTree>) => tree.filter((one) => one.shown).map(({ line }) => (line.kind === "row" ? `${"  ".repeat(line.depth)}${line.label}` : `  (${line.text})`));
+
+test("each source is a top row named by the reader, in the sources' order, with its own adapter's rows under it", () => {
+  const memory = new RailMemory(SECTION, storage);
+  const tree = railTree(SECTION, SOURCES, answers([["a-yard", { rail: RAIL, failed: null }], ["b-quay", { rail: { rows: [] }, failed: null }]]), memory);
+  expect(drawn(tree)).toEqual(["Harbour yard", "  Lanes", "    Reefer lane", "    Rail lane", "Quay"]);
+  const reefer = tree.find(({ line }) => line.kind === "row" && line.label === "Reefer lane")!.line;
+  expect(reefer.kind === "row" && reefer.href).toBe("#/wasm-fixture.survey-desk/a-yard?scope=reefer");
+  const top = tree[0]!.line;
+  expect(top.kind === "row" && [top.href, top.open]).toEqual(["#/wasm-fixture.survey-desk/a-yard", true]);
+});
+
+test("one source still has its top row, and a source whose rail failed says so under it", () => {
+  const memory = new RailMemory(SECTION, storage);
+  expect(drawn(railTree(SECTION, SOURCES.slice(0, 1), answers([]), memory))).toEqual(["Harbour yard"]);
+  expect(drawn(railTree(SECTION, SOURCES, answers([["b-quay", { rail: null, failed: "the fixture was told to be unreachable" }]]), memory))).toEqual([
+    "Harbour yard",
+    "Quay",
+    "  (Could not be read: the fixture was told to be unreachable)",
+  ]);
+});
+
+test("a fold and a shut source are kept per page, across a new memory of the same page", () => {
+  const kept = storage();
+  const memory = new RailMemory(SECTION, () => kept);
+  memory.setOpen("a-yard\u0000lanes", false);
+  memory.setShut("b-quay", true);
+  const again = new RailMemory(SECTION, () => kept);
+  const tree = railTree(SECTION, SOURCES, answers([["a-yard", { rail: RAIL, failed: null }]]), again);
+  expect(drawn(tree)).toEqual(["Harbour yard", "  Lanes", "Quay"]);
+  expect(new RailMemory("other.page", () => kept).isShut("b-quay"), "another page keeps its own").toBe(false);
+  again.setShut("b-quay", false);
+  expect(new RailMemory(SECTION, () => kept).isShut("b-quay")).toBe(false);
+});
+
+test("a row the adapter starts folded is shut until the reader opens it", () => {
+  const memory = new RailMemory(SECTION, storage);
+  const folded: PageRail = { rows: [{ ...RAIL.rows[0]!, folded: true }] };
+  expect(drawn(railTree(SECTION, SOURCES.slice(0, 1), answers([["a-yard", { rail: folded, failed: null }]]), memory))).toEqual(["Harbour yard", "  Lanes"]);
+  memory.setOpen("a-yard\u0000lanes", true);
+  expect(drawn(railTree(SECTION, SOURCES.slice(0, 1), answers([["a-yard", { rail: folded, failed: null }]]), memory))).toHaveLength(4);
+});
+
+test("the row picked is the one whose address the page stands on, the most specific, and its fold's row when it is folded away", () => {
+  const memory = new RailMemory(SECTION, storage);
+  const tree = () => railTree(SECTION, SOURCES, answers([["a-yard", { rail: RAIL, failed: null }]]), memory);
+  expect(pickedLine(tree(), { source: "a-yard", path: "", state: {} })).toBe("a-yard");
+  expect(pickedLine(tree(), { source: "a-yard", path: "", state: { scope: ["rail"], state: ["failed"] } }), "a count's address is its row's scope").toBe(
+    "a-yard\u0000lanes\u0000rail",
+  );
+  expect(pickedLine(tree(), { source: "a-yard", path: "", state: { tab: ["lanes"] } })).toBe("a-yard\u0000lanes");
+  expect(pickedLine(tree(), { source: "b-quay", path: "", state: { scope: ["rail"] } }), "another source's scope is its own top row").toBe("b-quay");
+  expect(pickedLine(tree(), { source: "a-yard", path: "transfer/x", state: {} }), "an address no row opens").toBeNull();
+  memory.setOpen("a-yard\u0000lanes", false);
+  expect(pickedLine(tree(), { source: "a-yard", path: "", state: { scope: ["rail"] } })).toBe("a-yard\u0000lanes");
+  memory.setShut("a-yard", true);
+  expect(pickedLine(tree(), { source: "a-yard", path: "", state: { scope: ["rail"] } })).toBe("a-yard");
+});
+
+test("a source's rail is cut at RAIL_ROWS rows", () => {
+  const many: PageRail = { rows: Array.from({ length: RAIL_ROWS + 20 }, (_, i) => ({ key: `r${i}`, label: `Row ${i}`, tone: null, path: "", state: {}, folded: false, rows: [] })) };
+  const tree = railTree(SECTION, SOURCES.slice(0, 1), answers([["a-yard", { rail: many, failed: null }]]), new RailMemory(SECTION, storage));
+  expect(tree).toHaveLength(RAIL_ROWS + 1);
+});

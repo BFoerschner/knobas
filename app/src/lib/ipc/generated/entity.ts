@@ -3794,6 +3794,19 @@ state: Record<string, string[]>, };
 export type PageCrumb = { name: string, path: string | null, };
 
 /**
+ * The rail of one source's page (spec #2719, #2735): what
+ * [`Source::page_rail`](crate::Source::page_rail) answers. knobas stacks the
+ * rails of every source that fills the role into one tree, each source a
+ * top row it names itself, so an adapter answers its own source's rows and
+ * never knows of its siblings.
+ */
+export type PageRail = { 
+/**
+ * The rows under the source's own top row, in the order drawn.
+ */
+rows: Array<RailRow>, };
+
+/**
  * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
  * `key` set to `value`, or with `key` unset where `value` is `None` (the
  * tab the address opens on when it sets nothing). The key is one the page
@@ -4270,6 +4283,37 @@ export type RailPipeline = { entity_id: string, source_id: string, source_name: 
  * The chain of groups it sits in, outermost first, as [`PipelineRow::path`].
  */
 path: Array<string>, pinned: boolean, web_url: string | null, recent: Array<RunRow>, commits: Array<string>, };
+
+/**
+ * One row of a [`PageRail`]: a scope of the page, whose address shows its
+ * items, and the rows under it.
+ */
+export type RailRow = { 
+/**
+ * The row's identity among its siblings, the same on the next read:
+ * what the shell remembers a fold by.
+ */
+key: string, label: string, 
+/**
+ * The row's mark, coloured by the tone of what is in it; `None` draws
+ * none.
+ */
+tone: Tone | null, 
+/**
+ * The address the row opens, on the same page and source: its path
+ * and its view state (the scope picked is a key of it). The shell marks
+ * the row whose address the page stands on as picked.
+ */
+path: string, state: Record<string, string[]>, 
+/**
+ * The rows under it, which fold under it. Empty for a leaf.
+ */
+rows: Array<RailRow>, 
+/**
+ * Whether the row's fold starts shut, until the reader opens it. The
+ * reader's own choice is remembered over it.
+ */
+folded: boolean, };
 
 /**
  * One commit of a [`DiffRange`]: its whole sha, its subject and a quiet

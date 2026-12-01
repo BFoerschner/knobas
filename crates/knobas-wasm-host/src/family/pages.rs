@@ -5,9 +5,9 @@
 //! so nothing crosses the WIT for it: this module drops it from a component
 //! built before [`PAGES_FROM`], which could not have declared it. The page's
 //! reads and draws join [`Exports`] as they cross: the view of an address
-//! (#2726) first.
+//! (#2726) first, then the rail of a source's page (#2735).
 
-use knobas_source::page::PageAddress;
+use knobas_source::page::{PageAddress, PageRail};
 use knobas_source::view::SourceView;
 use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
@@ -32,6 +32,8 @@ pub(crate) const PAGES_FROM: Version = Version {
 pub(crate) struct Exports {
     /// `page-views.page-view` (1.9.0, #2726).
     page_view: Option<ComponentExportIndex>,
+    /// `page-views.page-rail` (1.9.0, #2735).
+    page_rail: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -39,6 +41,7 @@ impl Exports {
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
             page_view: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-view")?,
+            page_rail: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rail")?,
         })
     }
 }
@@ -63,6 +66,28 @@ pub(crate) async fn page_view(
     source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "page view",
+    )
+}
+
+/// `page-views.page-rail` where the component exports it (#2735), as
+/// [`page_view`] reads; and the trait's default, no rail, where it does not.
+/// The component is handed its own source and the page, and nothing of the
+/// other sources that fill the role.
+pub(crate) async fn page_rail(
+    source: &WasmSource,
+    page: &str,
+) -> Result<Option<PageRail>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_rail else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let page = page.to_owned();
+    let answer = source
+        .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, page))
+        .await?;
+    source.decode_named(
+        answer.map_err(convert::error_from(source.needles()))?,
+        "page rail",
     )
 }
 

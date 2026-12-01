@@ -45,7 +45,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { PageAddress, ShownView, SourceView } from "./generated/entity";
+import type { PageAddress, PageRail, ShownView, SourceView } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -216,6 +216,14 @@ export function installedPages(): Promise<InstalledPage[]> {
  */
 export function pageView(sourceId: string, address: PageAddress): Promise<SourceView | null> {
   return invoke<SourceView | null>("page_view", { sourceId, address });
+}
+
+/**
+ * The rail of source `sourceId`'s adapter page `page`, its custom role (spec #2719, #2735): that source's rows alone,
+ * read live; `null` for no rail. The page stacks every source's rail into one tree.
+ */
+export function pageRail(sourceId: string, page: string): Promise<PageRail | null> {
+  return invoke<PageRail | null>("page_rail", { sourceId, page });
 }
 
 /**

@@ -23,6 +23,8 @@ const PAGE = "#/wasm-fixture.survey-desk";
 
 /** Every `page_view` the app sent, as `<source> <path>`, and `?<view state>` after it when one is set. */
 let read: string[] = [];
+/** Every `page_rail` the app sent, by source. */
+let railed: string[] = [];
 let target: HTMLDivElement;
 /** The fake's commands as each test starts: the fixture installed, `page_view` counted. */
 let installed: Record<string, Handler>;
@@ -41,8 +43,13 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
   add("b-quay", "Quay", {});
   add("c-down", "Harbour down", { fault: "unreachable" });
   const pageView = handlers["page_view"]!;
+  const pageRail = handlers["page_rail"]!;
   return {
     ...handlers,
+    page_rail: (args) => {
+      railed.push(String(args["sourceId"]));
+      return pageRail(args);
+    },
     page_view: (args) => {
       const address = args["address"] as PageAddress;
       const state = viewStateQuery(address.state);
@@ -54,6 +61,7 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
 
 beforeEach(() => {
   read = [];
+  railed = [];
   installed = withFixture(demoHandlers());
   installFakeTauri(installed);
   target = document.createElement("div");
@@ -68,6 +76,8 @@ afterEach(() => {
   zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
+  Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
   history.replaceState(null, "", location.pathname + location.search);
 });
 
@@ -701,4 +711,75 @@ test("/ outside a field goes to the search; Enter with one match opens it, and w
   searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await until(() => location.hash === rowAddress("rail-89806311"), "Enter never opened the one match");
   await until(() => title().startsWith("Discharge") || title().startsWith("Load") || title().startsWith("Restow"), "the match never drew");
+});
+
+// -- The rail (#2735).
+
+/** The shown page's rail, line by line, indented by depth, the picked row marked `*`. */
+const railText = () =>
+  [...(shown()?.querySelectorAll<HTMLElement>(".tf-prl .tf-pl-rows > *") ?? [])].map((line) => {
+    if (line.tagName === "P") return `  (${text(line)})`;
+    const depth = Number(/tf-d(\d)/.exec(line.className)?.[1] ?? 0);
+    return `${"  ".repeat(depth)}${text(line.querySelector(".tf-prl-nm"))}${line.getAttribute("aria-current") === "true" ? "*" : ""}`;
+  });
+const railRow = (name: string) => [...shown()!.querySelectorAll<HTMLElement>(".tf-prl-row")].find((row) => text(row.querySelector(".tf-prl-nm")) === name)!;
+
+test("the rail stacks every source into one tree, named from Settings, and a row picks the scope the table lists", async () => {
+  await start(YARD);
+  await until(() => railText().includes("    Rail lane"), "the rail never drew");
+  await until(() => railText().length === 8, "every source's rail never landed");
+  expect(railText()).toEqual([
+    "Harbour yard*",
+    "  Lanes",
+    "    Reefer lane",
+    "    Feeder lane",
+    "    Rail lane",
+    "Quay",
+    "Harbour down",
+    "  (Could not be read: the fixture was told to be unreachable)",
+  ]);
+  expect(railed.sort(), "each source's rail is its own read").toEqual(["a-yard", "b-quay", "c-down"]);
+  expect(shown()!.querySelector(".tf-prl")!.getAttribute("aria-label")).toBe("Survey desk");
+
+  railRow("Rail lane").querySelector<HTMLAnchorElement>("a")!.click();
+  await until(() => location.hash === `${YARD}?scope=rail`, "the row never changed the address");
+  await until(() => drawnRows().length === 13, "the table never listed the scope");
+  expect(read.at(-1), "the scope is handed to the read").toBe("a-yard ?scope=rail");
+  expect(rowKeys().every((key) => key!.startsWith("rail-")), "only the lane's transfers").toBe(true);
+  expect(railText().filter((line) => line.endsWith("*"))).toEqual(["    Rail lane*"]);
+
+  railRow("Lanes").querySelector<HTMLAnchorElement>("a")!.click();
+  await until(() => lanesDrawn(), "the group never opened its address");
+  expect(railText().filter((line) => line.endsWith("*"))).toEqual(["  Lanes*"]);
+
+  railRow("Quay").querySelector<HTMLAnchorElement>("a")!.click();
+  await until(() => location.hash === `${PAGE}/b-quay` && title() === "Yard Off", "a source's row never opened its first address");
+  expect(railText().filter((line) => line.endsWith("*"))).toEqual(["Quay*"]);
+});
+
+test("a source shuts and opens, folds are kept, and both come back after a reload; a shut source is not read", async () => {
+  const held = new Map<string, string>();
+  const storage = { getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
+  Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+  await start(YARD);
+  await until(() => railText().length === 8, "the rail never drew");
+  railRow("Lanes").querySelector<HTMLButtonElement>("button")!.click();
+  flushSync();
+  expect(railText().slice(0, 3)).toEqual(["Harbour yard*", "  Lanes", "Quay"]);
+  railRow("Harbour down").querySelector<HTMLButtonElement>("button")!.click();
+  flushSync();
+  expect(railText().slice(-1), "a shut source's lines go").toEqual(["Harbour down"]);
+  expect(railRow("Harbour down").querySelector("button")!.getAttribute("aria-expanded")).toBe("false");
+
+  unmount(app!);
+  app = undefined;
+  railed = [];
+  await start(YARD);
+  await until(() => railText().length === 4, "the rail never drew again");
+  expect(railText()).toEqual(["Harbour yard*", "  Lanes", "Quay", "Harbour down"]);
+  expect(railed.sort(), "the shut source is not read").toEqual(["a-yard", "b-quay"]);
+
+  railRow("Harbour down").querySelector<HTMLButtonElement>("button")!.click();
+  await until(() => railText().length === 5, "the source opened again was never read");
+  expect(railed).toContain("c-down");
 });

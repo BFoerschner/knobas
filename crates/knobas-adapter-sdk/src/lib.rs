@@ -1264,6 +1264,28 @@ pub trait Adapter: Sized + 'static {
         let _ = address;
         Ok(None)
     }
+
+    /// The rail of this source's page `page`, the custom role your claim
+    /// declares it on (1.9.0, #2735): `knobas_source::Source::page_rail`.
+    /// Answer your own source's rows, each with the address it opens; knobas
+    /// stacks every source's rail into one tree under a row per source, so
+    /// you never need to know your sibling sources. A failed read is an
+    /// error.
+    ///
+    /// The default is `None`, no rail, which is what a component built
+    /// against 1.8.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_rail(&self, page: &str) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
+        let _ = page;
+        Ok(None)
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

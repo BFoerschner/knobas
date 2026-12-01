@@ -280,8 +280,8 @@ pub const PAGE: &str = "Survey desk";
 
 /// The keys of the page's view state (#2729), declared in every build with
 /// the page (`family::pages`): `tab`, the yard's open tab; `state`, `q` and
-/// `range`, its filters (#2734).
-pub const PAGE_STATE_KEYS: [&str; 4] = ["tab", "state", "q", "range"];
+/// `range`, its filters (#2734); `scope`, the lane the rail picked (#2735).
+pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
 
 /// The fixture's one source action (#1407), declared in the descriptor's
 /// `source_actions` and offered on every survey's view and on the page's
@@ -2332,6 +2332,22 @@ impl Adapter for Fixture {
         address: &knobas_adapter_sdk::spi::page::PageAddress,
     ) -> Result<Option<view::SourceView>, SourceError> {
         family::pages::page_view(self, address)
+    }
+
+    /// The rail of the yard's page (#2735).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_rail(
+        &self,
+        page: &str,
+    ) -> Result<Option<knobas_adapter_sdk::spi::page::PageRail>, SourceError> {
+        family::pages::page_rail(self, page)
     }
 
     /// The notes a view left under `"behind"` (#2666).

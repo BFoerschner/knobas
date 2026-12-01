@@ -133,6 +133,7 @@ vi.mock("./lib/ipc/sources", () => ({
   installedPages: () => Promise.resolve([]),
   pageView: () => Promise.resolve(null),
   pageHeld: () => Promise.resolve(null),
+  pageRail: () => Promise.resolve(null),
 }));
 
 vi.mock("./lib/ipc/entity", () => ({

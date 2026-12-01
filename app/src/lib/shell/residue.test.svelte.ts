@@ -316,6 +316,7 @@ vi.mock("../ipc/sources", () => ({
   installedPages: () => deferred([]),
   pageView: () => deferred(null),
   pageHeld: () => deferred(null),
+  pageRail: () => deferred(null),
 }));
 
 /**
@@ -3041,6 +3042,8 @@ const CASES: Case[] = [
                 } as never),
               // Its held answer (#2730), answering late too.
               pageHeld: () => deferred(null as never),
+              // Its source's rail (#2735), answering late too.
+              pageRail: () => deferred(null as never),
             },
           },
         }),

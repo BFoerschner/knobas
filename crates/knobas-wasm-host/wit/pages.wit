@@ -18,7 +18,8 @@ world pages-imports {
 }
 
 /// The view of one address on the page (#2726):
-/// `knobas_source::Source::page_view`, a read of the source.
+/// `knobas_source::Source::page_view`, a read of the source; and the rail of
+/// one source's page (#2735).
 interface page-views {
     use types.{json, instance, source-error};
 
@@ -29,6 +30,14 @@ interface page-views {
     /// component does not know is its own view, not none. It has the
     /// adapter's HTTP allowance; a failed read is an error.
     page-view: func(instance: instance, address: json) -> result<option<json>, source-error>;
+
+    /// The rail of the source's page `page` (the custom role, #2735):
+    /// `knobas_source::Source::page_rail`, a read of the source, as a
+    /// `PageRail`'s JSON (`{"rows": [...]}`); none for no rail. knobas
+    /// stacks every source's rail into one tree, so a component answers its
+    /// own source's rows and is never told of its siblings. It has the
+    /// adapter's HTTP allowance; a failed read is an error.
+    page-rail: func(instance: instance, page: string) -> result<option<json>, source-error>;
 }
 
 /// What a component of this family implements, which `world adapter`

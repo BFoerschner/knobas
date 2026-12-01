@@ -11,7 +11,7 @@
  * several at once, `q` words of a transfer's key, `range` how far back. A place it does not know names the state it was
  * handed, a fact per key.
  */
-import type { PageAddress, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
+import type { PageAddress, PageRail, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
@@ -26,7 +26,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope"];
 
 /** The yard's ranges (#2734): the value of key `range` (`null`: unset, the default), its words, how far back in seconds. */
 const RANGES: [string | null, string, number][] = [
@@ -117,6 +117,8 @@ interface Transfer {
   state: State;
   /** When it started, in milliseconds. */
   started: number;
+  /** Its lane's key (`reefer`), which the rail's `scope` names (#2735). */
+  lane: string;
   head: { title: string; chip: State; sub: string; facts: [string, string][] };
 }
 
@@ -155,7 +157,7 @@ function transfers(now: number): Transfer[] {
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
-    return { row, head, state, started };
+    return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase() };
   });
 }
 
@@ -177,9 +179,12 @@ function yard(state: PageAddress["state"]): SourceView {
   const [rangeValue, rangeWords, rangeSecs] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
   const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
+  const scope = state["scope"]?.[0];
   const now = Date.now();
   const all = transfers(now);
-  const counted = all.filter((one) => one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words)));
+  const counted = all.filter(
+    (one) => (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words)),
+  );
   const kept = counted.filter((one) => states.length === 0 || states.includes(one.state));
   const table = yardTable(
     kept.map((one) => one.row),
@@ -253,4 +258,29 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
     ]);
   }
   return yard(state);
+}
+
+/**
+ * The rail of `source`'s page (#2735), as the fixture answers it: a group *Lanes* that opens the *Lanes* tab, and a row
+ * per lane that opens the table scoped to it, each marked by the tone of what most asks for a person in it. A source
+ * with no yard has no rows; another page has no rail.
+ */
+export function fakePageRail(source: SourceSummary | undefined, sourceId: string, page: string): PageRail | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return { rows: [] };
+  const all = transfers(Date.now());
+  const mark = (of: Transfer[]): Tone | null => {
+    const state = (["failed", "waiting", "running"] as const).find((one) => of.some((t) => t.state === one));
+    return state === undefined ? null : TONE[state];
+  };
+  const lanes: RailRow[] = LANES.map((name) => {
+    const key = name.split(" ")[0]!.toLowerCase();
+    return { key, label: name, tone: mark(all.filter((t) => t.lane === key)), path: "", state: { scope: [key] }, rows: [], folded: false };
+  });
+  return { rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false }] };
 }

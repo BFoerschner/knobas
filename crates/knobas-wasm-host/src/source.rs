@@ -1734,6 +1734,14 @@ impl Source for WasmSource {
     ) -> Result<Option<view::SourceView>, SourceError> {
         crate::family::pages::page_view(self, address).await
     }
+
+    /// `page-views.page-rail` (1.9.0, #2735): `family::pages`.
+    async fn page_rail(
+        &self,
+        page: &str,
+    ) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
+        crate::family::pages::page_rail(self, page).await
+    }
 }
 
 impl WasmSource {

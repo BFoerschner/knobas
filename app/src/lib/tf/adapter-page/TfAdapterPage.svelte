@@ -13,15 +13,20 @@
   reads the address again when it is shown again. A write the page offers is drawn disabled until knobas sends a
   page's writes (`unsent.ts`). A table's row opens its address, and there `J` and `K` step through the rows of the
   list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
+
+  Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
+  rows its own adapter answered, the row whose address the page stands on picked. Builds' rail: it drags in width, and
+  under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { pageHeld, pageView } from "../../ipc/sources";
+  import { pageHeld, pageRail, pageView } from "../../ipc/sources";
+  import type { RailPorts } from "./rail.svelte";
   import type { PageReadPorts } from "./reads.svelte";
 
   /** The page's reads, injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts;
+  export type AdapterPagePorts = PageReadPorts & RailPorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail };
 </script>
 
 <script lang="ts">
@@ -40,6 +45,12 @@
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { PageReads } from "./reads.svelte";
+  import { PageRails, pickedLine, RailMemory, railTree } from "./rail.svelte";
+  import TfPageRail from "./TfPageRail.svelte";
+  import TfRailBar from "../TfRailBar.svelte";
+  import TfScroller from "../TfScroller.svelte";
+  import TfSideEdge from "../TfSideEdge.svelte";
+  import { sideWidth } from "../side-width.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
 
   let {
@@ -86,6 +97,30 @@
     reads.read(id, address);
     return () => reads.stop();
   });
+
+  // ---- the rail (#2735): every source a top row, each source's rows its own adapter's answer ----
+  const rails = new PageRails(untrack(() => ports));
+  const memory = new RailMemory(untrack(() => section));
+  const railSources = $derived((page?.sources ?? []).map((one) => ({ id: one.id, name: one.display_name })));
+  /** The role and the open sources, in one string: a source shut reads nothing, and one opened again is read. */
+  const railAsking = $derived(page === undefined ? null : JSON.stringify([page.role, railSources.filter((one) => !memory.isShut(one.id)).map((one) => one.id)]));
+  $effect(() => {
+    if (!ready || !visible || railAsking === null) return;
+    const [role, ids] = JSON.parse(railAsking) as [string, string[]];
+    for (const id of ids) rails.read(id, role);
+    return () => rails.stop();
+  });
+  const tree = $derived(railTree(section, railSources, rails.answers, memory));
+  const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
+  const picked = $derived(pickedLine(tree, source === undefined ? null : { source: source.id, path: place.path, state: place.state }));
+  /** What the fold bar names below 900 px: the row picked, else the source. */
+  const pickedName = $derived.by(() => {
+    const line = railLines.find((one) => one.key === picked);
+    return line?.kind === "row" ? line.label : (source?.display_name ?? "");
+  });
+  /** Below 900 px, whether the rail is unfolded under its bar. */
+  let railOpen = $state(false);
+  const railId = $derived(`tf-page-rail-${section}`);
 
   /** The page's name and its source's, which the page head's own crumbs follow. */
   const lead = $derived<Crumb[]>(
@@ -179,28 +214,35 @@
   });
 </script>
 
-<div class="tf-full">
-  {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
-  {#if page !== undefined && source === undefined}
-    <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
-  {:else if view === null && reads.failed !== null}
-    <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
-  {:else if reads.none}
-    <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
-  {:else if view !== null}
-    <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
-    {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
-    {#if !headed}<TfHeldNote {...note} />{/if}
-    {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
-      <section aria-label={shown.title}>
-        {#if n === 0 && headed}
-          <TfBlocks blocks={shown.blocks.slice(0, 1)} {host} />
-          <TfHeldNote {...note} />
-          <TfBlocks blocks={shown.blocks.slice(1)} {host} />
-        {:else}
-          <TfBlocks blocks={shown.blocks} {host} />
-        {/if}
-      </section>
-    {/each}
-  {/if}
+<div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
+  <TfSideEdge side="page-rail" />
+  <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
+  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} />
+  <TfScroller class="tf-bmain">
+    <div class="tf-full">
+      {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
+      {#if page !== undefined && source === undefined}
+        <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
+      {:else if view === null && reads.failed !== null}
+        <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
+      {:else if reads.none}
+        <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
+      {:else if view !== null}
+        <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
+        {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
+        {#if !headed}<TfHeldNote {...note} />{/if}
+        {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
+          <section aria-label={shown.title}>
+            {#if n === 0 && headed}
+              <TfBlocks blocks={shown.blocks.slice(0, 1)} {host} />
+              <TfHeldNote {...note} />
+              <TfBlocks blocks={shown.blocks.slice(1)} {host} />
+            {:else}
+              <TfBlocks blocks={shown.blocks} {host} />
+            {/if}
+          </section>
+        {/each}
+      {/if}
+    </div>
+  </TfScroller>
 </div>

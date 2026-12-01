@@ -218,6 +218,7 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     knobas_source::diff::LineComment::export_all(cfg)?;
     knobas_source::view::Block::export_all(cfg)?;
     knobas_source::page::PageAddress::export_all(cfg)?;
+    knobas_source::page::PageRail::export_all(cfg)?;
     knobas_source::view::Crumb::export_all(cfg)?;
     knobas_source::view::EntryKind::export_all(cfg)?;
     knobas_source::grants::WriteAsk::export_all(cfg)?;

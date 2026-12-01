@@ -32,7 +32,13 @@ fn a_1_9_component_declares_its_custom_role_s_page() {
             "wasm-fixture:survey-desk".to_owned(),
             RolePage {
                 name: "Survey desk".into(),
-                state_keys: vec!["tab".into(), "state".into(), "q".into(), "range".into()],
+                state_keys: vec![
+                    "tab".into(),
+                    "state".into(),
+                    "q".into(),
+                    "range".into(),
+                    "scope".into()
+                ],
             }
         )]
     );
@@ -455,6 +461,95 @@ async fn the_filters_narrow_the_yard_s_table() {
     assert_eq!(
         no_match.as_deref(),
         Some("Searched every transfer of the last 30 minutes: none matches.")
+    );
+}
+
+/// The rail of a source's page crosses (#2735): a group *Lanes* that
+/// opens the *Lanes* tab, a row per lane under it that opens the table
+/// scoped to that lane, each marked by the tone of what most asks for a
+/// person in it. A lane's address narrows the table to that lane. A source
+/// with no yard has no rows; another page has no rail; a faulted source
+/// fails the read; a component built before 1.9.0 has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rail_of_a_source_s_page_crosses_and_a_lane_scopes_the_table() {
+    let adapter = knobas_wasm_host::load_fixture();
+    let source = yard(&adapter, at_noon());
+    let rail = source
+        .page_rail(PAGE)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has a rail");
+    let [group] = rail.rows.as_slice() else {
+        panic!("one group: {rail:?}");
+    };
+    assert_eq!(
+        (group.label.as_str(), group.folded, &group.state["tab"]),
+        ("Lanes", false, &vec!["lanes".to_owned()])
+    );
+    assert_eq!(
+        group.tone,
+        Some(Tone::Err),
+        "the yard holds a failed transfer at noon"
+    );
+    assert_eq!(
+        group
+            .rows
+            .iter()
+            .map(|r| (
+                r.key.as_str(),
+                r.label.as_str(),
+                r.path.as_str(),
+                r.state["scope"][0].as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("reefer", "Reefer lane", "", "reefer"),
+            ("feeder", "Feeder lane", "", "feeder"),
+            ("rail", "Rail lane", "", "rail")
+        ]
+    );
+    let json = serde_json::to_string(&rail).unwrap();
+    assert!(
+        !json.contains("Harbour yard") && !json.contains("\"yard\""),
+        "it names no source: {json}"
+    );
+
+    let (all, _, _) = narrowed(source.as_ref(), &[]).await;
+    let (reefer, no_match, _) = narrowed(source.as_ref(), &[("scope", &["reefer"])]).await;
+    assert!(!reefer.is_empty() && reefer.len() < all.len());
+    assert!(
+        reefer.iter().all(|r| r.key.starts_with("reefer-")),
+        "{reefer:?}"
+    );
+    assert_eq!(no_match, None, "a scope is not a filter the reader set");
+
+    let quay = yard(&adapter, json!({}));
+    assert_eq!(
+        quay.page_rail(PAGE)
+            .await
+            .expect("the read crosses")
+            .map(|r| r.rows.len()),
+        Some(0)
+    );
+    assert_eq!(
+        source
+            .page_rail("wasm-fixture:other")
+            .await
+            .expect("the read crosses"),
+        None
+    );
+    let down = yard(&adapter, json!({ "fault": "unreachable" }));
+    assert!(matches!(
+        down.page_rail(PAGE).await,
+        Err(SourceError::Unreachable(_))
+    ));
+    let older = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_8()).unwrap();
+    assert_eq!(
+        yard(&older, at_noon())
+            .page_rail(PAGE)
+            .await
+            .expect("the default"),
+        None
     );
 }
 
