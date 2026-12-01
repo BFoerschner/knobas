@@ -1405,6 +1405,7 @@ mod rule_tests {
                 "page-view",
                 "page-rail",
                 "page-older",
+                "page-rows",
                 "page-draw",
                 "rail-draw"
             ]

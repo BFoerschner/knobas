@@ -140,6 +140,7 @@ vi.mock("./lib/ipc/sources", () => ({
   pageRail: () => Promise.resolve(null),
   pageRailDrawn: () => Promise.resolve(null),
   pageOlder: () => Promise.resolve(null),
+  pageRows: () => Promise.resolve(null),
   pageCatchUp: () => Promise.resolve({ asked: [], run_in_flight: false }),
   pagePace: () => Promise.resolve(null),
   setPagePace: (_id: string, pace: unknown) => Promise.resolve(pace),

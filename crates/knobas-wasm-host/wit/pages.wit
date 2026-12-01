@@ -49,6 +49,18 @@ interface page-views {
     /// older rows. It has the adapter's HTTP allowance; a failed read is an
     /// error.
     page-older: func(instance: instance, address: json, before: string, count: u32) -> result<option<list<sync-item>>, source-error>;
+
+    /// The rows of `address`'s table keyed `keys` (#2766):
+    /// `knobas_source::Source::page_rows`, a read of the source whatever the
+    /// address's view state narrows, as a JSON array of `TableRow`s drawn
+    /// with the table's columns. knobas asks for the rows it drew that an
+    /// answer of the address left out (they stopped matching the reader's
+    /// filter) and draws each in its new state where it stood; a key the
+    /// source no longer knows is left out, and its row stays muted. None is
+    /// no rows by key, which is what a component built against 1.0 to 1.8
+    /// answers too. It has the adapter's HTTP allowance; a failed read is
+    /// an error.
+    page-rows: func(instance: instance, address: json, keys: list<string>) -> result<option<json>, source-error>;
 }
 
 /// The page and its rail drawn from the mirror before the source answers

@@ -3,8 +3,9 @@
  * the app's own rule for its lists (`tf/held-order.svelte.ts`), without *Show N new*. Through the app's own mount over
  * the whole fake IPC, on fake timers, with the fixture's yard and an answer that moves between reads: a changed row is
  * redrawn in place and tinted once, new rows join at once while the reader is off the list and wait while the pointer
- * is on it or a row is picked, and a row that left the answer stays, muted, until the reader filters again. Under
- * `dev/` because only the harness may import the harness.
+ * is on it or a row is picked, and a row that left the answer stays until the reader filters again: drawn in its new
+ * state where the source still answers it by its key (`page_rows`, #2766), muted where the source no longer knows it.
+ * Under `dev/` because only the harness may import the harness.
  */
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -26,6 +27,14 @@ let target: HTMLDivElement;
 let app: Record<string, unknown> | undefined;
 /** What the source answers next, from the fixture's own rows: the test moves it between reads. */
 let moves: (rows: TableRow[]) => TableRow[] = (rows) => rows;
+/** What the source answers by key (#2766), from the fixture's own rows: the test moves it too. */
+let knows: (rows: TableRow[]) => TableRow[] = (rows) => rows;
+/** The keys of each `page_rows` asked, in order. */
+let askedByKey: string[][] = [];
+/** While set, a `page_rows` answers only once it settles: the read by key is out. */
+let rowsHeld: Promise<void> | null = null;
+/** Whether the source reads no rows by key, as a component built before 1.9.0. */
+let rowsNone = false;
 
 /** The newest rows the source answers: fewer than a table draws before it windows, so every one is in the DOM. */
 const ROWS = 30;
@@ -46,6 +55,7 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
   });
   const pageView = handlers["page_view"]!;
   const pageHeld = handlers["page_held"]!;
+  const pageRows = handlers["page_rows"]!;
   return {
     ...handlers,
     // What knobas holds, or the mirror's draw, has moved with the source.
@@ -57,11 +67,23 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
       const answer = pageView(args);
       return answer instanceof Promise ? answer.then((view) => moved(view as SourceView)) : moved(answer as SourceView);
     },
+    page_rows: (args) => {
+      askedByKey.push([...(args["keys"] as string[])]);
+      const answer = () => {
+        const rows = rowsNone ? null : (pageRows(args) as TableRow[] | null);
+        return rows === null ? null : knows(rows);
+      };
+      return rowsHeld === null ? answer() : rowsHeld.then(answer);
+    },
   };
 }
 
 beforeEach(() => {
   moves = (rows) => rows;
+  knows = (rows) => rows;
+  askedByKey = [];
+  rowsHeld = null;
+  rowsNone = false;
   target = document.createElement("div");
   document.body.append(target);
 });
@@ -192,11 +214,12 @@ test("a pick holds nothing once its page is hidden: back on the page, new rows j
   expect(rowKeys(), "the reader is off the list: they join").toEqual(["NEW-1", ...before]);
 });
 
-test("a row the source no longer answers stays drawn, muted, until the reader filters again; one that comes back is drawn as answered", async () => {
+test("a row the source no longer knows stays drawn, muted, until the reader filters again; one that comes back is drawn as answered", async () => {
   await start();
   const before = rowKeys();
   const left = before[2]!;
   moves = (rows) => rows.filter((row) => row.key !== left);
+  knows = (rows) => rows.filter((row) => row.key !== left);
   await pass(PACE);
   expect(rowKeys(), "it stays where it was").toEqual(before);
   expect(gone()).toEqual([left]);
@@ -215,16 +238,71 @@ test("a row the source no longer answers stays drawn, muted, until the reader fi
   expect(gone()).toEqual([]);
 });
 
-test("a row that stopped matching the filter stays where it was until the reader filters again", async () => {
+/** `row` as a finished transfer: done, its steps all taken, its time no longer counting. */
+const done = (row: TableRow): TableRow => ({
+  ...row,
+  cells: row.cells.map((cell) => (cell?.type === "state" ? { type: "state", word: "done", tone: "ok" } : cell?.type === "duration" ? { ...cell, since: null } : cell)),
+});
+const stateOf = (key: string) => rowOf(key).querySelector(".tf-vt-state [aria-label]")?.getAttribute("aria-label");
+
+test("a row that stopped matching the filter is drawn in its new state where it was until the reader filters again", async () => {
   await start(`${YARD}?state=running`);
   const before = rowKeys();
   expect(before.length).toBeGreaterThan(1);
   const finished = before[0]!;
+  expect(stateOf(finished)).toBe("Running");
+  expect(askedByKey, "nothing left out: nothing asked").toEqual([]);
+  // The transfer finished: the source's answer under *running* leaves it out, and by its key it is done.
   moves = (rows) => rows.filter((row) => row.key !== finished);
+  knows = (rows) => rows.map((row) => (row.key === finished ? done(row) : row));
   await pass(PACE);
-  expect(rowKeys()).toEqual(before);
+  expect(askedByKey, "the rows the answer left out, by key, on the same read").toEqual([[finished]]);
+  expect(rowKeys(), "it stays where it was").toEqual(before);
+  expect(stateOf(finished), "in its new state").toBe("Done");
+  expect(gone(), "the source still knows it: not muted").toEqual([]);
+  expect(lit(), "tinted once: the read by key changed it").toEqual([finished]);
+  await pass(PACE);
+  expect(askedByKey, "asked again each read").toEqual([[finished], [finished]]);
+  expect(stateOf(finished)).toBe("Done");
+  expect(gone()).toEqual([]);
+  // Let go by the source since: muted, as last answered.
+  knows = (rows) => rows.filter((row) => row.key !== finished);
+  await pass(PACE);
   expect(gone()).toEqual([finished]);
+  expect(stateOf(finished), "as the source last answered it").toBe("Done");
   pill("Running").click();
   await until(() => !location.hash.includes("state=") && rowKeys().length > before.length, "unfiltering never drew");
   expect(rowKeys()).not.toContain(finished);
+});
+
+test("while the read by key is out, a row the answer left out is drawn as it was, not muted", async () => {
+  await start(`${YARD}?state=running`);
+  const finished = rowKeys()[0]!;
+  let answer!: () => void;
+  rowsHeld = new Promise((resolve) => (answer = resolve));
+  moves = (rows) => rows.filter((row) => row.key !== finished);
+  knows = (rows) => rows.map((row) => (row.key === finished ? done(row) : row));
+  await pass(PACE);
+  expect(askedByKey, "asked, not answered").toEqual([[finished]]);
+  expect(gone(), "no muted flash while it is out").toEqual([]);
+  expect(stateOf(finished), "drawn as it was").toBe("Running");
+  answer();
+  await pass(0);
+  expect(stateOf(finished), "then in its new state").toBe("Done");
+  expect(gone()).toEqual([]);
+});
+
+test("a source with no rows by key is asked once: the row left out is muted, and the next one left out at once", async () => {
+  await start(`${YARD}?state=running`);
+  const [first, second] = rowKeys();
+  expect(second).toBeDefined();
+  rowsNone = true;
+  moves = (rows) => rows.filter((row) => row.key !== first);
+  await pass(PACE);
+  expect(askedByKey).toEqual([[first]]);
+  expect(gone(), "muted, as last answered").toEqual([first]);
+  moves = (rows) => rows.filter((row) => row.key !== first && row.key !== second);
+  await pass(PACE);
+  expect(askedByKey, "not asked again").toEqual([[first]]);
+  expect(gone()).toEqual([first, second]);
 });

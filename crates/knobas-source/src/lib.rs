@@ -3212,6 +3212,28 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
+    /// The rows of `address`'s table keyed `keys`, read from the source
+    /// whatever `address`'s view state narrows (spec #2719, #2766,
+    /// ADR-0067): the rows the page drew that a later answer of `address`
+    /// left out, because they no longer match the reader's filter, so the
+    /// page draws each in its new state, held where it stood, until the
+    /// reader filters again. Each row as the table draws it, with the same
+    /// columns; a key the source no longer knows is left out, and the page
+    /// keeps that row muted as last answered. The watch asks once a read of
+    /// `address` has landed, in the background lane.
+    ///
+    /// `Ok(None)`, the default, is no rows by key: every row an answer left
+    /// out stays muted, as last answered. A failed read is an error, which
+    /// the page says nowhere: those rows stay as they were drawn.
+    async fn page_rows(
+        &self,
+        address: &page::PageAddress,
+        keys: &[String],
+    ) -> Result<Option<Vec<table::TableRow>>, SourceError> {
+        let _ = (address, keys);
+        Ok(None)
+    }
+
     /// The view of `address` as far as the mirror's records can draw it,
     /// reading nothing (spec #2719, #2738, ADR-0042): what the page shows
     /// for an address never read, or read before its source's items last

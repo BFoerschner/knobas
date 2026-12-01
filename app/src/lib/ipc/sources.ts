@@ -52,7 +52,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { Pace, PageAddress, PageRail, ShownView, SourceView } from "./generated/entity";
+import type { Pace, PageAddress, PageRail, ShownView, SourceView, TableRow } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -316,6 +316,15 @@ export function setParentKeep(sourceId: string, parent: string, group: string | 
  */
 export function pageOlder(sourceId: string, address: PageAddress, before: string, count: number): Promise<PageOlder | null> {
   return invoke<PageOlder | null>("page_older", { sourceId, address, before, count });
+}
+
+/**
+ * The rows of `address`'s table on source `sourceId` keyed `keys`, read from the source whatever the address's view
+ * state narrows (spec #2719, #2766, ADR-0067): the rows a watch's read of the address left out, each as the table draws
+ * it, a key the source no longer knows left out. Always in the background lane. `null` is no rows by key.
+ */
+export function pageRows(sourceId: string, address: PageAddress, keys: readonly string[]): Promise<TableRow[] | null> {
+  return invoke<TableRow[] | null>("page_rows", { sourceId, address, keys });
 }
 
 /**

@@ -183,6 +183,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_rail_drawn",
   // The rows of a page's table past the mirror (#2747): the source's own read, never kept here.
   "page_older",
+  // The rows a watch's read left out, by their keys (#2766): the source's own read, never kept here.
+  "page_rows",
   // A watch's catch-up (#2746): refreshes whose moves drop answers by their own event (`item:refreshed`), as
   // `refresh_entity`'s; one that moved nothing tells nothing.
   "page_catch_up",

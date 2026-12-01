@@ -1317,6 +1317,36 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
+    /// The rows of `address`'s table keyed `keys`, read from the source
+    /// whatever the address's view state narrows (1.9.0, #2766):
+    /// `knobas_source::Source::page_rows`. knobas asks for the rows it drew
+    /// that your answer of the address left out, because they stopped
+    /// matching the reader's filter, and draws each where it stood in its
+    /// new state until the reader filters again. Answer each as your table
+    /// draws it, with the same columns; leave out a key you no longer know,
+    /// and knobas keeps that row muted as last answered. A failed read is
+    /// an error.
+    ///
+    /// The default is `None`, no rows by key: every row an answer left out
+    /// stays muted. A component built against 1.8.0 or earlier answers it
+    /// too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_rows(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        keys: &[String],
+    ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourceError> {
+        let _ = (address, keys);
+        Ok(None)
+    }
+
     /// The view of `address` as far as the mirror's `records` can draw it,
     /// reading nothing (1.9.0, #2738): `knobas_source::Source::page_draw`.
     /// `records` are the live items of the kinds your page names in `draws`

@@ -1849,6 +1849,40 @@ pub async fn page_older(
     Ok(Some(super::PageOlder { rows, end }))
 }
 
+/// The rows of `address`'s table on source `source_id` keyed `keys`, read
+/// from the source whatever the address's view state narrows (spec #2719,
+/// #2766, ADR-0067, [`knobas_source::Source::page_rows`]): the rows a read
+/// of the address left out, which the page draws in their new state where
+/// they stood. Stored nowhere and held nowhere: no answer of the address
+/// is changed by it. `None` is no rows by key. At most
+/// [`PAGE_ROWS_KEYS_MAX`] keys reach the source, the first asked; the shell
+/// asks no more a read (`LEFT_OUT_MOST`).
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure.
+pub async fn page_rows(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    keys: &[String],
+) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let keys = &keys[..keys.len().min(PAGE_ROWS_KEYS_MAX)];
+    Ok(lent.source.page_rows(&address, keys).await?)
+}
+
+/// The most keys one read of a table's rows by key hands the source (#2766),
+/// as [`super::page_draw::OLDER_ROWS_MAX`] bounds a read past the mirror.
+pub const PAGE_ROWS_KEYS_MAX: usize = 200;
+
 /// The rail of source `source_id`'s page `page` drawn from the mirror (spec
 /// #2719, #2739, [`knobas_source::Source::rail_draw`]): the rows and counts
 /// of its last sync, asking the source nothing. What the rail draws for

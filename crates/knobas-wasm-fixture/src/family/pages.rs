@@ -40,6 +40,7 @@
 //! shows what the last one that landed set.
 
 use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
+use knobas_adapter_sdk::spi::table::TableRow;
 use knobas_adapter_sdk::spi::view::SourceView;
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem, WriteReceipt, memory};
 use serde_json::{Value, json};
@@ -112,6 +113,32 @@ pub(crate) fn page_older(
             })
             .collect(),
     ))
+}
+
+/// The yard's rows keyed `keys` (#2766): each transfer the yard holds as
+/// its table draws the row, whatever the view state narrows, in the order
+/// asked; a key the yard holds no transfer of is left out. `None` for a
+/// page that is not the fixture's and an address that lists no transfers.
+/// A faulted fixture fails the read.
+pub(crate) fn page_rows(
+    fixture: &Fixture,
+    address: &PageAddress,
+    keys: &[String],
+) -> Result<Option<Vec<TableRow>>, SourceError> {
+    if address.page != ROLE || !address.path.is_empty() {
+        return Ok(None);
+    }
+    fixture.healthy()?;
+    let Some(now) = fixture.lanes else {
+        return Ok(None);
+    };
+    let all = held(now);
+    let rows = keys
+        .iter()
+        .filter_map(|key| all.iter().find(|t| t.key == *key))
+        .map(|t| decoded(row(&fixture.id, t, now)))
+        .collect();
+    Ok(Some(rows))
 }
 
 /// The view of `address` as far as `records`, the mirror's transfers, draw

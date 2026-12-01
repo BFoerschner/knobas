@@ -5,9 +5,11 @@
 //! so nothing crosses the WIT for it: this module drops it from a component
 //! built before [`PAGES_FROM`], which could not have declared it. The page's
 //! reads and draws join [`Exports`] as they cross: the view of an address
-//! (#2726) first, then the rail of a source's page (#2735).
+//! (#2726) first, then the rail of a source's page (#2735), and the rows a
+//! filter left out, read by their keys (#2766).
 
 use knobas_source::page::{PageAddress, PageRail, PageRecord};
+use knobas_source::table::TableRow;
 use knobas_source::view::SourceView;
 use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
@@ -39,6 +41,8 @@ pub(crate) struct Exports {
     page_rail: Option<ComponentExportIndex>,
     /// `page-views.page-older` (1.9.0, #2747).
     page_older: Option<ComponentExportIndex>,
+    /// `page-views.page-rows` (1.9.0, #2766).
+    page_rows: Option<ComponentExportIndex>,
     /// `page-draws.page-draw` (1.9.0, #2738).
     page_draw: Option<ComponentExportIndex>,
     /// `page-draws.rail-draw` (1.9.0, #2739).
@@ -52,6 +56,7 @@ impl Exports {
             page_view: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-view")?,
             page_rail: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rail")?,
             page_older: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-older")?,
+            page_rows: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rows")?,
             page_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "page-draw")?,
             rail_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "rail-draw")?,
         })
@@ -126,6 +131,31 @@ pub(crate) async fn page_older(
         .map_err(convert::error_from(source.needles()))?
         .map(|items| items.into_iter().map(convert::sync_item).collect())
         .transpose()
+}
+
+/// `page-views.page-rows` where the component exports it (#2766), as
+/// [`page_view`] reads; and the trait's default, no rows by key, where it
+/// does not. An answer that does not decode fails the read, naming the
+/// adapter.
+pub(crate) async fn page_rows(
+    source: &WasmSource,
+    address: &PageAddress,
+    keys: &[String],
+) -> Result<Option<Vec<TableRow>>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_rows else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let (address, keys) = (convert::to_json(address), keys.to_vec());
+    let answer = source
+        .optional_read::<(wit::Instance, String, Vec<String>), Answer>(index, |instance| {
+            (instance, address, keys)
+        })
+        .await?;
+    source.decode_named(
+        answer.map_err(convert::error_from(source.needles()))?,
+        "page rows",
+    )
 }
 
 /// `page-draws.page-draw` of `address` from `records` (#2738), a pure
