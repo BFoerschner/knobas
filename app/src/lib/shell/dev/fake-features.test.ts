@@ -1044,3 +1044,19 @@ test("an adapter page: ?fake-page installs the fixture with a source whose page_
   expect(h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:other", path: "", state: {} } })).toBeNull();
   expect(() => h["page_view"]!({ sourceId: "nobody", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } })).toThrow();
 });
+
+test("?fake-page=<n> holds n transfers in the yard, every one in its default range, the same at each read (#2755)", async () => {
+  const sources = await import("./fake/sources");
+  sources.seed(new URLSearchParams("fake-page=3000"));
+  const h = demoHandlers(new URLSearchParams("fake-page=3000")) as Calls;
+  const rowsOf = () => {
+    const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } }) as SourceView;
+    const table = view.sections[0]!.blocks.find((block) => block.type === "table") as { rows: { key: string; cells: unknown[] }[] };
+    return table.rows;
+  };
+  const first = rowsOf();
+  expect(first).toHaveLength(3000);
+  expect(new Set(first.map((row) => row.key)).size, "every key its own").toBe(3000);
+  const instants = (rows: { cells: unknown[] }[]) => rows.map((row) => JSON.stringify(row.cells.find((cell) => (cell as { type: string }).type === "instant")));
+  expect(instants(rowsOf()), "a read again starts no transfer anew").toEqual(instants(first));
+});

@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw } from "./views/adapter-page";
+import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -865,7 +865,10 @@ export function seed(params: URLSearchParams): void {
     FIXTURE_ADAPTERS.push(VAULT_ADAPTER);
   }
   // `?fake-page`: the fixture adapter installed, with one source of it whose yard is on (#2726), so its page has a nav
-  // entry and `#/wasm-fixture.survey-desk` draws the yard: what a shot of the adapter page starts from.
+  // entry and `#/wasm-fixture.survey-desk` draws the yard: what a shot of the adapter page starts from. `?fake-page=<n>`
+  // holds n transfers in the yard, a table of thousands for the frame budget (#2755).
+  const yardRows = Number(params.get("fake-page"));
+  if (Number.isFinite(yardRows) && yardRows > 0) holdYard(yardRows);
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
