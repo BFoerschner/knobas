@@ -82,3 +82,23 @@ test("a press that changes only the view state keeps what is drawn until the new
   reads.read("a", { page: "x:desk", path: "elsewhere", state: {} });
   expect(reads.view, "another path starts blank").toBeNull();
 });
+
+test("a held answer kept under a press keeps its held line while the new address is read (#2734)", async () => {
+  const at = (state: PageAddress["state"]): PageAddress => ({ page: "x:desk", path: "", state });
+  const held: ((shown: ShownView | null) => void)[] = [];
+  const reads = new PageReads({
+    pageView: () => new Promise<SourceView | null>(() => {}),
+    pageHeld: () => new Promise<ShownView | null>((resolve) => held.push(resolve)),
+  });
+  reads.read("a", at({}));
+  held.shift()!({ ...view(["head", [text("all")]]), held_at: "2026-12-01T10:00:00Z" });
+  await vi.waitFor(() => expect(reads.heldAt).toBe("2026-12-01T10:00:00Z"));
+
+  reads.read("a", at({ state: ["failed"] }));
+  expect(reads.view, "the held answer stays drawn").not.toBeNull();
+  expect(reads.heldAt, "and says from when, as it did: what is drawn is no newer").toBe("2026-12-01T10:00:00Z");
+  held.shift()!(null);
+
+  reads.read("a", { page: "x:desk", path: "elsewhere", state: {} });
+  expect(reads.heldAt, "another path starts blank, with no line").toBeNull();
+});

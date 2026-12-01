@@ -61,16 +61,17 @@ export class PageReads {
     if (fresh) {
       // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
       // lands over it, so the filter bar keeps its field and its focus, and nothing goes blank under the press (#2734).
+      // A kept answer keeps its held line too: it is still as old as it was, and the source is being read.
       const kept = this.#at !== null && untrack(() => this.view !== null) && samePlace(this.#at, at);
       this.#at = at;
       this.#drawnAt = null;
       if (!kept) {
         this.view = null;
         this.drawn = null;
+        this.heldAt = null;
       }
       this.none = false;
       this.failed = null;
-      this.heldAt = null;
     }
     // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
     if (fresh || untrack(() => this.view === null)) {
