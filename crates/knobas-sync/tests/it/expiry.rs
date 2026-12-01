@@ -65,6 +65,8 @@ struct Runs {
     lanes: Arc<Mutex<Vec<&'static str>>>,
     /// Declares the finished instant where no record has it.
     wrong_finished: bool,
+    /// Declares the group where no record has it.
+    wrong_group: bool,
 }
 
 #[async_trait]
@@ -140,7 +142,11 @@ impl Source for Runs {
                 ],
                 group: Some(ExpiryGroup {
                     label: "Flow".into(),
-                    at: at("flow"),
+                    at: at(if self.wrong_group {
+                        "flow_name"
+                    } else {
+                        "flow"
+                    }),
                 }),
             }),
             ..KindPaths::default()
@@ -240,6 +246,7 @@ impl Fixture {
                 next: Arc::new(Mutex::new(Vec::new())),
                 lanes: Arc::new(Mutex::new(Vec::new())),
                 wrong_finished: false,
+                wrong_group: false,
             },
         }
     }
@@ -640,4 +647,25 @@ async fn the_nearest_keep_time_wins_and_a_gone_parent_takes_its_own() {
         [&north]
     );
     assert_eq!(kept.at("run", &KeepScope::Source, "done"), Some(Keep::Week));
+}
+
+/// A group no record resolves turns expiry off too, though every finished
+/// instant resolves: nothing expires, and the health line names the path.
+#[tokio::test]
+async fn a_group_no_record_resolves_turns_expiry_off() {
+    let mut f = Fixture::new().await;
+    f.source.wrong_group = true;
+    f.hands(vec![run("r", "done", Some(noon()))]);
+    f.run_at(noon()).await.unwrap();
+    f.run_at(noon() + Duration::days(60)).await.unwrap();
+    assert_eq!(f.live().await, ["r"]);
+    let misses = knobas_sync::expiry::misses(&f.pool).await.unwrap();
+    assert_eq!(
+        misses.get(&f.source.id).cloned().unwrap_or_default(),
+        [knobas_sync::expiry::Miss {
+            kind: "run".into(),
+            field: "group".into(),
+            path: "flow_name".into(),
+        }]
+    );
 }
