@@ -102,6 +102,14 @@
      * `before` (empty: a table with no row). Absent on a detail, whose tables read nothing more.
      */
     older?: OlderHost | undefined;
+    /**
+     * The address whose answer is drawn, on a page that is watched (#2745, ADR-0067): a table holds its rows' places
+     * while it stays the same, and sorts them again when another address's answer is drawn, the reader's filter. Absent
+     * on a detail, which is not watched: its tables land rows as answered.
+     */
+    drawn?: () => string | null;
+    /** Whether what is drawn is the mirror's draw (#2738), as of the last sync: it keeps only some of the rows. */
+    synced?: () => boolean;
   }
 
   /** What a table that reads its older rows asks of its page (#2747). */

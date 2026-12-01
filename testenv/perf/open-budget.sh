@@ -9,7 +9,9 @@
 #   testenv/perf/open-budget.sh --real <port> --moves [--keep-compares]
 #
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs); the places are its
-#                pages (the SCLENG space, a TeamCity pipeline), so there is no fixture run
+#                pages (the SCLENG space, a TeamCity pipeline), so there is no fixture run. The nav pages' run first
+#                installs the fixture adapter into that copy, with a source whose page is the yard (`fixture-page.mjs`,
+#                #2755), so an adapter page is a place too; the fixture is built if it is stale (`just wasm-fixture`)
 # --inner        the inner pages instead (`open.mjs --set inner`): a repository's landing, tabs and files, a commit,
 #                Compare, a pull request's tabs and a run's tabs, against a live forge, checked against `inner` lines
 # --no-big       with --inner: no big folders or big compares, which are made on the live Gitea for the run: for a
@@ -88,6 +90,12 @@ if [ -n "$moves" ]; then
   exit $status
 fi
 set_args=() lines=real
+# An adapter page (spec #2719, #2755): the fixture installed into the backend's copy of the scale database through its own
+# install command, a source of it added and synced once; the nav pages' run only.
+if [ -z "$inner$extremes$forge$syncing" ]; then
+  env -C "$root" just wasm-fixture > "$out/wasm-fixture.log" 2>&1 || { tail -20 "$out/wasm-fixture.log" >&2; exit 1; }
+  node "$here/fixture-page.mjs" --port "$real" --root "$root" || exit 1
+fi
 # open.mjs gives up after 45 minutes unless told otherwise; the nav pages at 1x, 4x and 6x outran that (2026-11-14), so they
 # get 45 a throttle.
 [ -n "$inner$extremes$forge" ] || set_args=(--max-minutes $((45 * $(echo "$throttle" | tr ',' '\n' | grep -c .))))

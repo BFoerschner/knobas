@@ -131,6 +131,10 @@ struct Inner {
     /// By build: the source's id and what it was built from short of its
     /// credential, which a held read is keyed by.
     recipes: Mutex<HashMap<u64, (String, serde_json::Value)>>,
+    /// The items a watch's catch-up refreshed that the mirror still does not
+    /// hold as their rows show (#2746): not asked again while the row shows
+    /// the same state.
+    tried: Mutex<super::catch_up::Tried>,
 }
 
 /// How old an answer a page was given from what knobas held must be for the
@@ -280,7 +284,17 @@ impl LiveSources {
             told: Mutex::new(HashMap::new()),
             store: Mutex::new(None),
             recipes: Mutex::new(HashMap::new()),
+            tried: Mutex::new(super::catch_up::Tried::default()),
         }))
+    }
+
+    /// What a watch's catch-up tried and the mirror still does not hold as
+    /// its row showed (#2746, `catch_up`).
+    pub(crate) fn tried(&self) -> std::sync::MutexGuard<'_, super::catch_up::Tried> {
+        self.0
+            .tried
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Tell `listener` of every read behind whose answer moved: the shell's
@@ -446,6 +460,7 @@ impl LiveSources {
     /// again and asks the keychain again.
     pub fn forget(&self, id: &str) {
         self.0.forgets.fetch_add(1, Ordering::SeqCst);
+        self.tried().forget_source(id);
         let slot = self.0.built.lock().expect("the built sources").remove(id);
         // A slot a build holds right now is let go: whatever it builds is
         // lent to that read alone, and the next read starts a slot anew.

@@ -42,6 +42,8 @@
   const pressAt = (e) => { if (run && run.press === null && !run.done && (e.type !== "keydown" || e.key === "Enter" || e.key === " " || run.anyKey)) run.press = e.timeStamp; };
   addEventListener("click", pressAt, true);
   addEventListener("keydown", pressAt, true);
+  /** How many rows stand before `e` in its watched list's body (`joins`). */
+  const rowsAbove = (body, e) => (body === null ? 0 : [...body.querySelectorAll("[role=row]")].indexOf(e));
   const longs = [];
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) longs.push({ t: e.startTime, d: e.duration }); }).observe({ type: "longtask", buffered: true }); } catch {}
 
@@ -51,13 +53,16 @@
      * Arm for one press. `useful`: a selector whose `min` visible matches, inside the shown page, with nothing waiting
      * there, is the page's first useful content; `hash`: the address the press goes to (a prefix), checked too;
      * `titled`: the words of the row pressed, which a match must read, so the page left drawn does not count.
+     * `joins`: a watched list (spec #2719, ADR-0067), the selector of its body, whose new rows join where they sort while
+     * the reader is off it, and the probe never points at it: a row there pushed down by as many rows' height as rows
+     * came in above it, the body where it was and the rows' order kept, has `joined`, not moved (#2767).
      */
-    arm({ useful, min = 1, hash = null, quietMs = 700, maxMs = 12000, anyKey = false, anywhere = false, titled = null, marks = {} }) {
+    arm({ useful, min = 1, hash = null, quietMs = 700, maxMs = 12000, anyKey = false, anywhere = false, titled = null, marks = {}, joins = null }) {
       wrap();
       calls.length = 0;
       // `marks`: named lists of [selector, min, counted-unseen], each timed when it first holds, waiting or not (a repository's
       // branch list, its *New pull request*): what draws later than the page's useful content, and when.
-      run = { useful, min, hash, quietMs, maxMs, anyKey, anywhere, titled, marks, markAt: {}, press: null, firstFrame: null, usefulAt: null, drawnAt: null, lastChange: 0, rects: null, done: false };
+      run = { useful, min, hash, quietMs, maxMs, anyKey, anywhere, titled, marks, joins, markAt: {}, press: null, firstFrame: null, usefulAt: null, drawnAt: null, lastChange: 0, rects: null, done: false };
       const r = run;
       const obs = new MutationObserver(() => { r.lastChange = now(); });
       obs.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -96,7 +101,11 @@
             const waiting = [...root.querySelectorAll(WAITING)].some(visible);
             if (enough && !waiting) {
               r.usefulAt = t;
-              r.rects = rows.slice(0, 40).map((e) => ({ e, top: e.getBoundingClientRect().top, left: e.getBoundingClientRect().left }));
+              r.rects = rows.slice(0, 40).map((e) => {
+                const b = e.getBoundingClientRect();
+                const body = r.joins === null ? null : e.closest(r.joins);
+                return { e, top: b.top, left: b.left, height: b.height, body, bodyTop: body?.getBoundingClientRect().top ?? null, above: rowsAbove(body, e) };
+              });
             }
           }
         }
@@ -126,15 +135,32 @@
       const p = r.press ?? 0;
       const ms = (t) => (t === null ? null : Math.round((t - p) * 10) / 10);
       // Rows that moved or went after the first useful frame: what "nothing jumps" means.
-      let moved = 0, gone = 0;
+      let moved = 0, gone = 0, joined = 0;
       const how = [];
+      // A watched list's rows (`joins`) keep their order among themselves: one that did not has moved, joined or not.
+      const reordered = new Set();
+      const inBody = (r.rects ?? []).filter((x) => x.body !== null && x.e.isConnected);
+      for (const body of new Set(inBody.map((x) => x.body))) {
+        const mine = inBody.filter((x) => x.body === body).sort((a, b) => a.top - b.top);
+        const now = [...mine].sort((a, b) => a.e.getBoundingClientRect().top - b.e.getBoundingClientRect().top);
+        if (now.some((x, i) => x !== mine[i])) for (const x of mine) reordered.add(x);
+      }
+      /** Pushed down by the rows that came in above it, a row's height each, in a body that stayed where it was (#2767). */
+      const joinedAbove = (x, b, dy) => {
+        if (x.body === null || reordered.has(x) || !x.body.isConnected || dy <= 1 || Math.abs(b.left - x.left) > 1 || x.height < 4) return false;
+        if (Math.abs(x.body.getBoundingClientRect().top - x.bodyTop) > 1) return false;
+        const came = rowsAbove(x.body, x.e) - x.above;
+        return came > 0 && Math.abs(dy - came * x.height) <= 1;
+      };
       for (const x of r.rects ?? []) {
         const what = (x.e.textContent || "").trim().slice(0, 40);
         if (!x.e.isConnected || !visible(x.e)) { gone++; if (how.length < 4) how.push({ what, gone: true }); continue; }
         const b = x.e.getBoundingClientRect();
-        if (Math.abs(b.top - x.top) > 1 || Math.abs(b.left - x.left) > 1) {
+        const dy = b.top - x.top;
+        if (Math.abs(dy) > 1 || Math.abs(b.left - x.left) > 1) {
+          if (joinedAbove(x, b, dy)) { joined++; continue; }
           moved++;
-          if (how.length < 4) how.push({ what, dy: Math.round(b.top - x.top), dx: Math.round(b.left - x.left) });
+          if (how.length < 4) how.push({ what, dy: Math.round(dy), dx: Math.round(b.left - x.left) });
         }
       }
       const settled = Math.max(r.lastChange, r.usefulAt ?? 0);
@@ -148,6 +174,7 @@
         settledMs: ms(settled),
         moved,
         gone,
+        joined,
         how,
         ipc,
         ipcBeforeUseful: r.usefulAt === null ? ipc.length : ipc.filter((c) => c.end !== null && c.end <= ms(r.usefulAt)).length,

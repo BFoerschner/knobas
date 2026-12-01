@@ -21,7 +21,7 @@
  */
 import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
-import { keepSeed } from "../../fake-seed";
+import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 
@@ -100,22 +100,34 @@ const FLOWS: [string, string[]][] = [
 ];
 /** How many transfers the yard holds: the newest of its log. */
 const HELD = 39;
-/** How many transfers the yard's log keeps, newest first, back about two hours (#2747): the yard's, then older ones. */
-const LOGGED = 160;
+/** How many transfers the yard's log keeps past what it holds, back about two hours (#2747). */
+const PAST_HELD = 121;
+/** How many transfers the yard holds now: {@link HELD}, or more at scale (`?fake-page=<n>`, the frame budget's yard, #2755). */
+let yardHeld = HELD;
+onFakeReset(() => {
+  yardHeld = HELD;
+});
+
+/** The yard holds `count` transfers (`?fake-page=<n>`), at least its own 39: a table of thousands to scroll (#2755). */
+export function holdYard(count: number): void {
+  yardHeld = Math.max(HELD, Math.trunc(count));
+}
+
 /**
- * The fates of the log's transfers, newest first: the yard's 39 give the head's counts, 3 running, 2 waiting, 1 failed,
- * 1 paused; an older one is done, or failed every twelfth.
+ * The fate of the log's transfer `i`, newest first: the yard's first 39 give the head's counts, 3 running, 2 waiting,
+ * 1 failed, 1 paused; one after them is done, or failed every twelfth.
  */
-const FATES: State[] = Array.from({ length: LOGGED }, (_, i) =>
-  i >= HELD ? (i % 12 === 2 ? "failed" : "done") : i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done",
-);
+function fateOf(i: number): State {
+  if (i >= HELD) return i % 12 === 2 ? "failed" : "done";
+  return i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done";
+}
 
 /**
  * A yard's transfers in the tones its page's entry counts (#2741): the waiting ones (`warn`) and the failed (`err`) of
  * those the yard holds, which are the ones the mirror has; the log's older ones are past it.
  */
 export function fakeYardCounts(): { warn: number; err: number } {
-  const held = FATES.slice(0, HELD);
+  const held = Array.from({ length: yardHeld }, (_, i) => fateOf(i));
   return { warn: held.filter((fate) => TONE[fate] === "warn").length, err: held.filter((fate) => TONE[fate] === "err").length };
 }
 
@@ -206,15 +218,67 @@ export function fakeYardAction(payload: unknown): { apply: () => void } | { refu
 
 /** The yard's transfers at `now`, newest first. */
 function transfers(now: number, sourceId: string): Transfer[] {
-  return logged(now, sourceId).slice(0, HELD);
+  return logged(now, sourceId).slice(0, yardHeld);
 }
+
+/**
+ * When the yard was first read: its transfers started before it and stay started then, as the fixture's start on the
+ * clock and not on the read (#2745: a read again changes no row that did not change), and its range counts back from
+ * it, so the fake yard never empties as a session ages. Reset after every test.
+ */
+let yardAt: number | null = null;
+onFakeReset(() => {
+  yardAt = null;
+});
+
+/**
+ * How many seconds before the yard's clock the log's transfer `i` started: 45 s apart, and at scale the yard's all in
+ * its last 30 minutes, so its default range holds every one, and the log past it after.
+ */
+function startedBefore(i: number): number {
+  if (i === 0) return 20;
+  if (yardHeld === HELD) return i * 45 + 25;
+  return i < yardHeld ? 20 + i * (1700 / yardHeld) : 1800 + (i - yardHeld) * 45 + 25;
+}
+
+/** The instant the yard's range counts back from: when it was first read. */
+const yardClock = (now: number) => (yardAt ??= now);
 
 /** The yard's log at `now`, newest first (#2747): the transfers it holds, then older ones; one that has not ended counts its time on from its start. */
 function logged(now: number, sourceId: string): Transfer[] {
-  return FATES.map((fate, i) => {
+  const at0 = yardClock(now);
+  const key = JSON.stringify([at0, yardHeld, sourceId, [...HOLDS]]);
+  if (loggedOnce?.key !== key) loggedOnce = { key, all: loggedAt(at0, sourceId) };
+  return loggedOnce.all.map((one) => counting(one, now));
+}
+
+/**
+ * The log as {@link loggedAt} last built it, by what it was built from: a read builds only the rows still counting
+ * (#2755: a yard of 3,000 built anew at each read cost the frame budget's page a long task the backend's answer, off the
+ * page's thread, does not).
+ */
+let loggedOnce: { key: string; all: Transfer[] } | null = null;
+onFakeReset(() => {
+  loggedOnce = null;
+});
+
+/** `one` at `now`: a transfer that has not ended counts its time on from its start. */
+function counting(one: Transfer, now: number): Transfer {
+  const at = one.row.cells.findIndex((cell) => cell?.type === "duration" && cell.since !== null);
+  if (at < 0) return one;
+  const cells = [...one.row.cells];
+  cells[at] = { type: "duration", seconds: Math.round((now - one.started) / 1000), since: (one.row.cells[at] as { since: string }).since };
+  return { ...one, row: { ...one.row, cells } };
+}
+
+/** The log with the yard's clock at `at0`, every row built. */
+function loggedAt(at0: number, sourceId: string): Transfer[] {
+  const now = at0;
+  return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => {
+    const fate = fateOf(i);
     const [flow, steps] = FLOWS[i % 3]!;
     const lane = LANES[i % 3]!;
-    const started = now - (i === 0 ? 20 : i * 45 + 25) * 1000;
+    const started = at0 - startedBefore(i) * 1000;
     const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
     // Where its fate left it; a landed row action sets its state, not its step.
     const state = HOLDS.get(key) ?? fate;
@@ -302,7 +366,7 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
   const [rangeValue, rangeWords] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
   const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
-  const now = Date.now();
+  const now = yardClock(Date.now());
   const { counts: inRange, keeps } = narrowing(state, now);
   const counted = all.filter(inRange);
   const kept = all.filter(keeps);
@@ -450,9 +514,9 @@ export function fakePageOlder(source: SourceSummary | undefined, sourceId: strin
   }
   if (config["lanes"] !== true) return null;
   const all = logged(Date.now(), sourceId);
-  const from = before === "" ? HELD : all.findIndex((one) => one.row.key === before) + 1;
+  const from = before === "" ? yardHeld : all.findIndex((one) => one.row.key === before) + 1;
   if (from === 0) return null;
-  const { keeps } = narrowing(address.state, Date.now());
+  const { keeps } = narrowing(address.state, yardClock(Date.now()));
   const rows = all.slice(from).filter(keeps).map((one) => one.row);
   return { rows: rows.slice(0, count), end: rows.length <= count };
 }

@@ -7,7 +7,8 @@
 #                               [--out <dir>]
 #
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs): the keys are its
-#                projects and priorities, so there is no fixture run
+#                projects and priorities, so there is no fixture run. The fixture adapter is installed into that copy
+#                first, with a source whose page is the yard (`fixture-page.mjs`, #2755), for the adapter page's keys
 # --sizes        the keys pressed again at these sizes, at 4x and 6x, against the same lines (the sizes pass,
 #                2026-11-15): by default a 4K screen at 200 % (1920x1080@2, the most device pixels) and a 1440p screen
 #                at 125 % (2560x1440@1.25, the most CSS pixels at a fractional scale); `none` runs 1440x868@1 alone
@@ -31,6 +32,9 @@ out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-keys-budget.XXXXXX")}
 mkdir -p "$out"
 port=${KNOBAS_PERF_PORT:-5363}
 KNOBAS_PERF=1 "$root/testenv/ui-checks/build-app.sh" "$root" "$out/app" || exit 1
+# An adapter page's keys (spec #2719, #2755): the fixture installed into the backend's copy through its own install command.
+env -C "$root" just wasm-fixture > "$out/wasm-fixture.log" 2>&1 || { tail -20 "$out/wasm-fixture.log" >&2; exit 1; }
+node "$here/fixture-page.mjs" --port "$real" --root "$root" || exit 1
 "$root/testenv/ui-checks/with-built.sh" "$out/app" "$port" node "$here/keys.mjs" \
   --app "http://127.0.0.1:$port/?fake-ipc&fake-real=$real#/tickets" --out "$out/keys.json" \
   --throttle "$throttle" --repeat "$repeat" ${only:+--only "$only"} --check "$here/budget-keys.json" --lines real

@@ -16,6 +16,7 @@
  *   ({@link HeldOrder.release}).
  * - **Nobody pointing**: a list whose pointer is off it lets the waiting rows in where they sort, and the rows that left
  *   go, while the drawn rows keep their order ({@link HeldOrder.settle}, #2574: a queued run that starts keeps its row).
+ *   An adapter page's table (#2745) settles with no *Show N new* and keeps the rows that left until the reader filters.
  *
  * The order of first draw is what the page sorted then, so a page whose order needs a late read waits for that read
  * before it draws (Code waits for the open pull requests that make a repository yours).
@@ -47,6 +48,8 @@ export class HeldOrder<T> {
   #admitted = new Set<string>();
   /** The next {@link HeldOrder.place} admits every waiting row and drops every row that left ({@link HeldOrder.settle}). */
   #settling = false;
+  /** Whether that settle keeps the rows that left drawn (an adapter page's table, #2745). */
+  #settleKeeps = false;
 
   /**
    * `key` names a row across reads. `tag`, where given, is the group a row draws under (Code's *Yours*, *Merged or
@@ -94,7 +97,7 @@ export class HeldOrder<T> {
     // Spent by this read: every row it holds that waits comes in, and every row that left goes.
     const settling = this.#settling;
     this.#settling = false;
-    if (settling) {
+    if (settling && !this.#settleKeeps) {
       const present = new Set(keys);
       for (const key of [...held.keys()]) if (!present.has(key)) held.delete(key);
     }
@@ -194,10 +197,14 @@ export class HeldOrder<T> {
    * Nobody points at the list (#2574): the rows waiting take their places where they sort (a new run above every drawn
    * one takes the top), and the rows that left go. The drawn rows keep their order, so a row whose sort moved (a queued
    * run that started) stays where it stood; only the person's act ({@link HeldOrder.release}, a new basis) sorts it.
+   *
+   * `keepLeft`: the rows that left stay drawn until the person acts, as an adapter page's table keeps a row that stopped
+   * matching its filter or that the source no longer answers (spec #2719, #2745).
    */
-  settle(): void {
+  settle({ keepLeft = false }: { keepLeft?: boolean } = {}): void {
     if (this.#held === null) return;
     this.#settling = true;
+    this.#settleKeeps = keepLeft;
     this.#released += 1;
   }
 

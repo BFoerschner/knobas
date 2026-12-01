@@ -158,10 +158,17 @@ pub(crate) fn page_draw(
 /// (#2736) are its running, waiting and failed transfers, each opening its
 /// scope with that state's pill on. A source with no
 /// yard has a rail of no rows. It names its own source's lanes and nothing
-/// of any other source. A faulted fixture fails the read.
+/// of any other source. A faulted fixture fails the read; one told to
+/// `spin` or `hog` runs past its deadline or its memory cap and is stopped
+/// there (#2737: a silent source's rail says why).
 pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail>, SourceError> {
     if page != ROLE {
         return Ok(None);
+    }
+    match fixture.fault {
+        Ok(crate::Fault::Spin) => crate::spin(),
+        Ok(crate::Fault::Hog) => crate::hog(),
+        _ => {}
     }
     fixture.healthy()?;
     let Some(now) = fixture.lanes else {

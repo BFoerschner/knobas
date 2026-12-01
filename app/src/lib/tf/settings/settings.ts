@@ -226,11 +226,16 @@ export function holdWords(hold: NonNullable<CredentialHealth["hold"]>): string {
 /** The role word an expiring kind's miss comes under (`knobas_sync::expiry::MISS_ROLE`, #2751). */
 const EXPIRY_MISS = "expiry";
 
+/**
+ * A source's health line. `unanswered` is why its page's latest rail read failed, until it answers again (#2737,
+ * `adapter-page/watch.svelte.ts`): the line says why, naming the limit an external adapter was stopped at (ADR-0028).
+ */
 export function sourceState(
   source: Pick<SourceSummary, "enabled" | "last_run" | "role_misses" | "auth_kind">,
   health: CredentialHealth | null,
   status: SourceSyncStatus | null,
   now: Date = new Date(),
+  unanswered: string | null = null,
 ): SourceState {
   // A run in flight wins over a hold (final review of #2638, finding 12):
   // the run the reader's accept started reads Syncing…, not the hold in red.
@@ -244,8 +249,12 @@ export function sourceState(
   if (failure) return { tone: "err", text: failure(secretNoun(source.auth_kind)), failed: true };
   if (status?.running) return { tone: "run", text: "Syncing…", failed: false };
   if (!source.enabled) return { tone: "muted", text: "Paused", failed: false };
+  // Its page's rail did not answer (#2737): below what a run found wrong, above a run that went right.
+  const stopped = stoppedAt(unanswered);
+  const silent: SourceState | null =
+    unanswered === null ? null : { tone: "warn", text: stopped ? `Did not answer, stopped at ${stopped}` : `Did not answer: ${unanswered}`, failed: false };
   const finished = status?.last_finished_at ?? source.last_run?.finished_at ?? null;
-  if (!finished) return { tone: "muted", text: "Not synced yet", failed: false };
+  if (!finished) return silent ?? { tone: "muted", text: "Not synced yet", failed: false };
   if (health?.state === "unreachable") {
     return { tone: "warn", text: `Unreachable, synced ${ago(finished, now)}`, failed: false };
   }
@@ -255,6 +264,7 @@ export function sourceState(
     const text = `Failed ${ago(finished, now)}`;
     return { tone: "warn", text: limit ? `${text}, stopped at ${limit}` : text, failed: false };
   }
+  if (silent !== null) return silent;
   // A sync on a good credential that left part of the source out says what
   // (#2374): Jira Software refusing the boards is not a sign-in failure.
   if (health?.state === "ok" && health.detail) {

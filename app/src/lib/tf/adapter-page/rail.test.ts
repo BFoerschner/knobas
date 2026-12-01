@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 import type { PageRail } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
 import { countText, PageRails, pickedLine, RAIL_ROWS, railBehind, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
-import { forgetWatch, heldToFour } from "./watch.svelte";
+import { forgetWatch, heldToFour, unanswered } from "./watch.svelte";
 
 const SECTION = "wasm-fixture.survey-desk";
 const SOURCES = [
@@ -57,8 +57,85 @@ test("one source still has its top row, and a source whose rail failed says so u
   expect(drawn(railTree(SECTION, SOURCES, answers([["b-quay", { rail: null, failed: "the fixture was told to be unreachable" }]]), memory))).toEqual([
     "Harbour yard",
     "Quay",
-    "  (Could not be read: the fixture was told to be unreachable)",
+    "  (Did not answer: the fixture was told to be unreachable)",
   ]);
+});
+
+test("a silent source keeps the rows last drawn under its top row and the line that says why; the others are untouched (#2737)", () => {
+  const memory = new RailMemory(SECTION, storage);
+  expect(
+    drawn(
+      railTree(
+        SECTION,
+        SOURCES,
+        answers([
+          ["a-yard", { rail: RAIL, failed: "the request timed out" }],
+          ["b-quay", { rail: { rows: [], counts: [] }, failed: null }],
+        ]),
+        memory,
+      ),
+    ),
+  ).toEqual(["Harbour yard", "  (Did not answer: the request timed out)", "  Lanes", "    Reefer lane", "    Rail lane", "Quay"]);
+  // A read past its deadline and a component stopped at its memory cap: one kind of line, its why the backend's.
+  const stopped = (why: string) => railTree(SECTION, SOURCES.slice(1), answers([["b-quay", { rail: null, failed: why }]]), memory)[1]!.line;
+  const deadline = stopped("the external adapter \"wasm-fixture\" was stopped at its deadline of 30 s");
+  const memoryCap = stopped("the external adapter \"wasm-fixture\" was stopped at its memory cap of 256 MiB");
+  expect([deadline.kind, memoryCap.kind]).toEqual(["note", "note"]);
+  expect(deadline.kind === "note" && deadline.text).toBe('Did not answer: the external adapter "wasm-fixture" was stopped at its deadline of 30 s');
+  expect(memoryCap.kind === "note" && memoryCap.text).toBe('Did not answer: the external adapter "wasm-fixture" was stopped at its memory cap of 256 MiB');
+});
+
+test("a failed rail read keeps the rows it had, read or drawn, is silent until one answers, and no draw lands over it (#2737)", async () => {
+  forgetWatch();
+  const answers: ((rail: PageRail | null) => void)[] = [];
+  const fails: ((error: unknown) => void)[] = [];
+  const rails = new PageRails({
+    pageRail: () => new Promise<PageRail | null>((resolve, reject) => (answers.push(resolve), fails.push(reject))),
+    pageRailDrawn: () => Promise.resolve(RAIL),
+  });
+  rails.read("a", "x:desk");
+  answers.shift()!(RAIL);
+  fails.shift();
+  await vi.waitFor(() => expect(rails.answers.get("a")?.rail).toEqual(RAIL));
+  rails.read("a", "x:desk");
+  answers.shift();
+  fails.shift()!({ code: "unreachable", message: "the request timed out" });
+  await vi.waitFor(() => expect(rails.answers.get("a")?.failed).toBe("the request timed out"));
+  expect(rails.answers.get("a")?.rail, "the rows stay as last drawn").toEqual(RAIL);
+  expect(rails.silent()).toEqual(["a"]);
+  expect(unanswered.get("a"), "the source's health line says why").toBe("the request timed out");
+  rails.draw("a", "x:desk");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(rails.answers.get("a")?.failed, "the mirror's draw does not hide the silence").toBe("the request timed out");
+
+  // Never read and never drawn: the line alone under its top row.
+  rails.read("b", "x:desk");
+  answers.shift();
+  fails.shift()!({ code: "unreachable", message: "no route to host" });
+  await vi.waitFor(() => expect(rails.answers.get("b")).toEqual({ rail: null, failed: "no route to host" }));
+  expect(rails.silent()).toEqual(["a", "b"]);
+
+  rails.read("a", "x:desk");
+  answers.shift()!({ rows: [], counts: [] });
+  fails.shift();
+  await vi.waitFor(() => expect(rails.answers.get("a")?.failed).toBeNull());
+  expect(rails.silent(), "answering again, the source is no longer silent").toEqual(["b"]);
+  expect([...unanswered.keys()], "nor does its health line say so").toEqual(["b"]);
+
+  // A failure a later read overtook says nothing.
+  rails.read("b", "x:desk");
+  rails.read("b", "x:desk");
+  answers.shift();
+  const stale = fails.shift()!;
+  answers.shift()!({ rows: [], counts: [] });
+  fails.shift();
+  await vi.waitFor(() => expect(unanswered.has("b")).toBe(false));
+  stale({ code: "unreachable", message: "late" });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(unanswered.has("b")).toBe(false);
+  forgetWatch();
 });
 
 test("a fold and a shut source are kept per page, across a new memory of the same page", () => {

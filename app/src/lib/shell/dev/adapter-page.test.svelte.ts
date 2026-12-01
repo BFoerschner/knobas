@@ -989,7 +989,7 @@ test("the rail stacks every source into one tree, named from Settings, and a row
     "    Rail lane",
     "Quay",
     "Harbour down",
-    "  (Could not be read: the fixture was told to be unreachable)",
+    "  (Did not answer: the fixture was told to be unreachable)",
   ]);
   expect(railed.sort(), "each source's rail is its own read").toEqual(["a-yard", "b-quay", "c-down"]);
   expect(shown()!.querySelector(".tf-prl")!.getAttribute("aria-label")).toBe("Survey desk");
@@ -1090,6 +1090,45 @@ test("a shut source sends no request and shows the counts of its last sync on it
   railRow("Harbour yard").querySelector<HTMLButtonElement>("button")!.click();
   await until(() => railed.length > 0, "the source opened was never read");
   expect(railed, "opened, it is read once").toEqual(["a-yard"]);
+});
+
+test("a source that stops answering keeps its rows under a line that says why, the status bar names it, and the line goes when it answers (#2737)", async () => {
+  let down = false;
+  const pageRail = installed["page_rail"]!;
+  installFakeTauri({
+    ...installed,
+    page_rail: (args) => {
+      if (down && args["sourceId"] === "a-yard") throw { code: "unreachable", message: "the yard did not answer in time", source_id: "a-yard" };
+      return pageRail(args);
+    },
+  });
+  const silent = () => [...target.querySelectorAll(".tf-status .tf-silent")].map(text);
+  await start(YARD);
+  await until(() => railText().length === 8, "every source's rail never landed");
+  expect(silent(), "a source never read that does not answer: its top row, its line, and its name").toEqual(["Harbour down does not answer"]);
+
+  down = true;
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true }));
+  await until(() => railText().includes("  (Did not answer: the yard did not answer in time)"), "the silent line never drew");
+  expect(railText(), "its rows stay as last drawn, the line under its top row; the others are untouched").toEqual([
+    "Harbour yard*",
+    "  (Did not answer: the yard did not answer in time)",
+    "  Lanes",
+    "    Reefer lane",
+    "    Feeder lane",
+    "    Rail lane",
+    "Quay",
+    "Harbour down",
+    "  (Did not answer: the fixture was told to be unreachable)",
+  ]);
+  await until(() => silent().length === 2, "the status bar never named the yard");
+  expect(silent().sort()).toEqual(["Harbour down does not answer", "Harbour yard does not answer"]);
+
+  down = false;
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true }));
+  await until(() => !railText().some((line) => line.includes("the yard did not answer")), "the line never went");
+  await until(() => silent().length === 1, "the status bar still names the yard");
+  expect(silent()).toEqual(["Harbour down does not answer"]);
 });
 
 // -- The rail's counts (#2736).

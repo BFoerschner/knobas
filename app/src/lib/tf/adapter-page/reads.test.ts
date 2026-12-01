@@ -14,6 +14,24 @@ const view = (...sections: [string, ViewBlock[]][]): SourceView => ({
   actions: [],
 });
 
+test("a read says each block of its answer once, and a block drawn is not said again (#2755)", () => {
+  const big = (n: number): ViewBlock => ({ type: "text", text: `${"x".repeat(10_000)}${n}`, markdown: false });
+  const first = landOver(null, view(["page", [big(1), text("a")]]));
+  const stringify = vi.spyOn(JSON, "stringify");
+  /** How many big blocks' worth of text the landing said, all told. */
+  const saidBlocks = () => stringify.mock.results.reduce((all, one) => all + String(one.value ?? "").length, 0) / 10_000;
+  try {
+    const second = landOver(first, view(["page", [big(1), text("a")]]));
+    expect(second, "nothing changed: what is drawn stays").toBe(first);
+    expect(Math.round(saidBlocks()), "the drawn block and the answer's, once each").toBe(2);
+    stringify.mockClear();
+    landOver(second, view(["page", [big(2), text("a")]]));
+    expect(Math.round(saidBlocks()), "the drawn block was said already: the answer's alone").toBe(1);
+  } finally {
+    stringify.mockRestore();
+  }
+});
+
 test("an unchanged section and an unchanged block keep their objects; a changed one is the new answer's", () => {
   const drawn = view(["head", [text("a"), text("b")]], ["body", [text("c")]]);
   const next = view(["head", [text("a"), text("B")]], ["body", [text("c")]], ["more", [text("d")]]);

@@ -23,6 +23,7 @@ import type {
   ConnectionReport,
   CredentialHealth,
   DbStats,
+  CaughtUp,
   EntityRefresh,
   InstalledAdapter,
   InstalledPage,
@@ -38,6 +39,7 @@ import type {
   Removal,
   RoleRun,
   SecretInput,
+  SeenRow,
   SourceDescriptor,
   SourceDraft,
   SourcePatch,
@@ -96,6 +98,8 @@ export type {
   QueueCounts,
   QueuedWrite,
   EntityRefresh,
+  CaughtUp,
+  SeenRow,
   RefreshEnd,
   RefreshEnded,
   LookingAgain,
@@ -312,6 +316,16 @@ export function setParentKeep(sourceId: string, parent: string, group: string | 
  */
 export function pageOlder(sourceId: string, address: PageAddress, before: string, count: number): Promise<PageOlder | null> {
   return invoke<PageOlder | null>("page_older", { sourceId, address, before, count });
+}
+
+/**
+ * After a watch's read of source `sourceId`'s page `page` (spec #2719, #2746, ADR-0067): the rows on screen that name an
+ * item, top first. The backend compares each with the mirror and refreshes the items it lacks or holds in another state,
+ * a few a read, in the background lane, none while a run of the source holds its lock; what it moved tells
+ * `item:refreshed`, as any refresh.
+ */
+export function pageCatchUp(sourceId: string, page: string, rows: SeenRow[]): Promise<CaughtUp> {
+  return invoke<CaughtUp>("page_catch_up", { sourceId, page, rows });
 }
 
 /**

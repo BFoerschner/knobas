@@ -323,6 +323,7 @@ vi.mock("../ipc/sources", () => ({
   pageRail: () => deferred(null),
   pageRailDrawn: () => deferred(null),
   pageOlder: () => deferred(null),
+  pageCatchUp: () => deferred({ asked: [], run_in_flight: false }),
   pagePace: () => deferred(null),
   setPagePace: (_id: string, pace: unknown) => deferred(pace),
   sourceKeeps: () => deferred([]),
@@ -3068,6 +3069,7 @@ const CASES: Case[] = [
               pageRail: () => deferred(null as never),
               pageRailDrawn: () => deferred(null as never),
               pageOlder: () => deferred(null as never),
+              pageCatchUp: () => deferred(null as never),
               // Its write queue (#2748), asked nothing here.
               submitWrite: () => deferred(null as never),
             },

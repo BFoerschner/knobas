@@ -408,6 +408,8 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     crate::sources::keeps::ParentKindKeeps::export_all(cfg)?;
     crate::sources::PageOlder::export_all(cfg)?;
     crate::sources::refresh::EntityRefresh::export_all(cfg)?;
+    crate::sources::catch_up::SeenRow::export_all(cfg)?;
+    crate::sources::catch_up::CaughtUp::export_all(cfg)?;
     crate::sources::NewSource::export_all(cfg)?;
     crate::sources::SourcePatch::export_all(cfg)?;
     crate::sources::SourceDraft::export_all(cfg)?;

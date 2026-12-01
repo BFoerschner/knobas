@@ -17,6 +17,7 @@
   import { sourceDrafts } from "./source-drafts.svelte";
   import { EXPIRY_CLASS, bareAddress, holdings, settingsHash, sourceHash, sourceState } from "./settings";
   import TfLoadDemo from "./TfLoadDemo.svelte";
+  import { unanswered } from "../adapter-page/watch.svelte";
 
   let {
     sources,
@@ -101,7 +102,7 @@
 {:else}
   <div class="tf-stg-srcs">
     {#each sources as source (source.id)}
-      {@const reading = sourceState(source, health.get(source.id), statuses[source.id] ?? null, now)}
+      {@const reading = sourceState(source, health.get(source.id), statuses[source.id] ?? null, now, unanswered.get(source.id) ?? null)}
       <!-- A credential running out (#1499), only once it is amber: a healthy 90-day token never colours the list. -->
       {@const expiry = expiryNote(health.get(source.id)?.secret_expires_at, now)}
       <a class="tf-stg-src" href={sourceHash(source.id)}>

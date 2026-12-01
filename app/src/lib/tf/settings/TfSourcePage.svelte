@@ -117,6 +117,7 @@
   import { siteStore } from "../site/site.svelte";
   import TfPasswordsSection from "./TfPasswordsSection.svelte";
   import TfSecretPrompt from "./TfSecretPrompt.svelte";
+  import { unanswered } from "../adapter-page/watch.svelte";
 
   let {
     source,
@@ -157,7 +158,7 @@
   } = $props();
 
   const name = $derived(source.display_name || source.id);
-  const reading = $derived(sourceState(source, health, status, now));
+  const reading = $derived(sourceState(source, health, status, now, unanswered.get(source.id) ?? null));
   const alert = $derived(credentialAlert(name, secretWord(source.auth_kind), health, status, now));
   // The roles its records did not fill (#1199): the surfaces that leave it out.
   const missLines = $derived(roleMissLines(source));
