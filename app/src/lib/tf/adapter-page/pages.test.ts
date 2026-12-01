@@ -12,6 +12,7 @@ const page = (role: string, name: string, sources: string[]): InstalledPage => (
   role,
   name,
   adapter_kind: role.split(":")[0]!,
+  pace: "15s",
   sources: sources.map((id) => ({ id, display_name: id })),
 });
 

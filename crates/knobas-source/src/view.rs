@@ -525,6 +525,14 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(as = "Option<Vec<PageTab>>", optional)]
         tabs: Vec<PageTab>,
+        /// A pace of the view's own (#2743, ADR-0067): while this view is
+        /// shown the watch reads it at this pace, over the reader's choice
+        /// and the source's default, and the *Live* control says so. A
+        /// running thing followed closely names `2s`; a form names `1m` or
+        /// `press`. Left out when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pace: Option<crate::page::Pace>,
     },
     Table {
         columns: Vec<TableColumn>,
@@ -1322,6 +1330,7 @@ mod tests {
                         value: Some("lanes".into()),
                     },
                 ],
+                pace: Some(crate::page::Pace::TwoSeconds),
             },
             Block::Table {
                 columns: vec![
@@ -1445,7 +1454,27 @@ mod tests {
         });
         let block: Block = serde_json::from_value(older.clone()).unwrap();
         assert!(matches!(&block, Block::PageHead { tabs, .. } if tabs.is_empty()));
+        assert!(matches!(&block, Block::PageHead { pace: None, .. }));
         assert_eq!(serde_json::to_value(&block).unwrap(), older);
+    }
+
+    /// A page head may name a pace of its own (#2743): `"pace": "2s"` on the
+    /// wire, left out when unset.
+    #[test]
+    fn a_page_head_names_its_pace_as_its_short_word() {
+        let named = serde_json::json!({
+            "type": "page_head", "crumbs": [], "title": "Transfer", "chip": null,
+            "tone": null, "sub": null, "facts": [], "actions": [], "pace": "2s",
+        });
+        let block: Block = serde_json::from_value(named.clone()).unwrap();
+        assert!(matches!(
+            &block,
+            Block::PageHead {
+                pace: Some(crate::page::Pace::TwoSeconds),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&block).unwrap(), named);
     }
 
     /// Every block, with every field, survives the hop in both directions --

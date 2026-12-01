@@ -1,0 +1,208 @@
+/**
+ * The watch (spec #2719, #2742, ADR-0067) through the app's own mount over the whole fake IPC, on fake timers: the
+ * fixture installed with a source whose page is the yard, read again by itself one pace after the last answer, at the
+ * descriptor's default of 5 s. `R` and `⌘R` read now, `L` pauses, the *Live* control says the pace and counts down,
+ * nothing is read while another page is in front or the window is hidden, and a read never replaces a field the reader
+ * is typing in, nor starts a run. Under `dev/` because only the harness may import the harness.
+ */
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import App from "../../../App.svelte";
+import type { PageAddress, SourceView } from "../../ipc/entity";
+import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { forgetWatch } from "../../tf/adapter-page/watch.svelte";
+import { until } from "../test-wait";
+import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
+
+const PAGE = "#/wasm-fixture.survey-desk";
+const NOON = new Date("2026-12-01T12:00:00Z");
+
+/** Every `page_view` the app sent, as `<source> <path>`. */
+let read: string[] = [];
+/** Every command that starts a run of a source. */
+let runs: string[] = [];
+let target: HTMLDivElement;
+let app: Record<string, unknown> | undefined;
+
+/** The fixture installed, with the yard's source; `page_view` and the run commands counted. */
+function withFixture(handlers: Record<string, Handler>, answer?: (address: PageAddress) => SourceView): Record<string, Handler> {
+  const manifest = "/releases/harbour/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  handlers["add_source"]!({
+    input: { id: "a-yard", display_name: "Harbour yard", config: { lanes: true }, adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", sync_interval_secs: 900, enabled: true },
+  });
+  const pageView = handlers["page_view"]!;
+  const counted = (name: string): Handler => (args) => {
+    runs.push(name);
+    return handlers[name]!(args);
+  };
+  return {
+    ...handlers,
+    page_view: (args) => {
+      const address = args["address"] as PageAddress;
+      read.push(`${String(args["sourceId"])} ${address.path}`);
+      return answer === undefined ? pageView(args) : answer(address);
+    },
+    sync_now: counted("sync_now"),
+    sync_role: counted("sync_role"),
+    sync_all: counted("sync_all"),
+  };
+}
+
+beforeEach(() => {
+  read = [];
+  runs = [];
+  target = document.createElement("div");
+  document.body.append(target);
+});
+
+afterEach(() => {
+  if (app) unmount(app);
+  app = undefined;
+  target.remove();
+  vi.useRealTimers();
+  forgetWalk();
+  forgetWatch();
+  hideWindow(false);
+  history.replaceState(null, "", location.pathname + location.search);
+});
+
+const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+const shown = () => target.querySelector<HTMLElement>(".tf-kept:not([hidden])");
+const live = () => shown()?.querySelector<HTMLButtonElement>(".tf-acts .tf-live") ?? null;
+const word = () => text(live()?.querySelector(".tf-live-w"));
+const ring = () => Number(live()?.querySelector(".tf-live-left")?.getAttribute("stroke-dashoffset"));
+
+/** Let `ms` pass on the fake clock, every timer and answer under it run. */
+async function pass(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  flushSync();
+}
+
+function press(key: string, init: KeyboardEventInit = {}) {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+  flushSync();
+}
+
+/** The window hidden, or shown again, as the webview tells it. */
+function hideWindow(hidden: boolean) {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+  document.dispatchEvent(new Event("visibilitychange"));
+  flushSync();
+}
+
+async function start(handlers: Record<string, Handler>, hash = PAGE) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: NOON });
+  installFakeTauri(handlers);
+  location.hash = hash;
+  app = mount(App, { target, props: {} });
+  await until(() => text(shown()?.querySelector("h1")).startsWith("Yard"), "the yard never drew");
+  await until(() => word() !== "", "the Live control never drew");
+}
+
+test("the address in front is read again one pace after the last answer, and the Live control says the pace and counts down", async () => {
+  await start(withFixture(demoHandlers()));
+  expect(read).toEqual(["a-yard "]);
+  expect(word(), "the descriptor's default pace").toBe("Live 5 s");
+  const full = ring();
+  await pass(3_000);
+  expect(read, "not before the pace").toEqual(["a-yard "]);
+  expect(live()!.title).toBe("Read again every 5 s while this page is shown. Next read in 2 s.");
+  expect(ring(), "the ring empties toward the next read").toBeGreaterThan(full);
+  await pass(2_100);
+  expect(read).toEqual(["a-yard ", "a-yard "]);
+  await pass(5_000);
+  expect(read).toHaveLength(3);
+  expect(runs, "a watch never starts a run of the source").toEqual([]);
+});
+
+test("R and ⌘R read now; L pauses, the control says Paused, and L again goes on", async () => {
+  await start(withFixture(demoHandlers()));
+  press("r");
+  await pass(0);
+  expect(read).toHaveLength(2);
+  press("r", { metaKey: true });
+  await pass(0);
+  expect(read, "⌘R is the page's read now").toHaveLength(3);
+
+  press("l");
+  expect(word()).toBe("Paused");
+  await pass(30_000);
+  expect(read, "nothing is read by itself while paused").toHaveLength(3);
+  press("r");
+  await pass(0);
+  expect(read, "R reads once while paused").toHaveLength(4);
+  expect(word()).toBe("Paused");
+
+  press("l");
+  expect(word()).toBe("Live 5 s");
+  await pass(5_100);
+  expect(read).toHaveLength(5);
+  live()!.click();
+  await pass(0);
+  expect(read, "a press on the control reads now").toHaveLength(6);
+});
+
+test("nothing is read while another page is in front or the window is hidden; on the return one read if the last is older than the pace", async () => {
+  await start(withFixture(demoHandlers()));
+  location.hash = "#/inbox";
+  await until(() => shown()?.querySelector(".tf-live") == null, "the page never went behind");
+  await pass(30_000);
+  expect(read, "another page in front").toEqual(["a-yard "]);
+  location.hash = PAGE;
+  await until(() => live() !== null, "the page never came back");
+  await pass(0);
+  expect(read, "one read on the return").toHaveLength(2);
+
+  hideWindow(true);
+  await pass(30_000);
+  expect(read, "the window hidden").toHaveLength(2);
+  hideWindow(false);
+  await pass(0);
+  expect(read, "one read on the window's return").toHaveLength(3);
+
+  await pass(1_000);
+  hideWindow(true);
+  await pass(1_000);
+  hideWindow(false);
+  await pass(0);
+  expect(read, "back within the pace: the count goes on").toHaveLength(3);
+  await pass(3_100);
+  expect(read).toHaveLength(4);
+});
+
+test("a read replaces only what changed, and never a section that holds a field the reader is typing in", async () => {
+  let n = 0;
+  const answer = (): SourceView => {
+    n += 1;
+    const section = (id: string, words: string) => ({ id, title: id, count: null, deferred: false, blocks: [{ type: "text" as const, text: words, markdown: false }] });
+    return {
+      sections: [
+        { id: "head", title: "Yard", count: null, deferred: false, blocks: [{ type: "page_head", crumbs: [], title: "Yard", chip: null, tone: null, sub: null, facts: [], actions: [] }] },
+        section("form", `Form read ${n}`),
+        section("body", `Body read ${n}`),
+      ],
+      actions: [],
+    };
+  };
+  await start(withFixture(demoHandlers(), answer));
+  const form = shown()!.querySelector<HTMLElement>("section[data-section=form]")!;
+  const body = shown()!.querySelector<HTMLElement>("section[data-section=body]")!;
+  expect(text(form)).toBe("Form read 1");
+  const field = document.createElement("input");
+  form.append(field);
+  field.focus();
+  field.value = "half typed";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+
+  await pass(5_100);
+  expect(text(body), "the rest lands").toBe("Body read 2");
+  expect(text(form.querySelector(".tf-item-text")), "the section being typed in stays as drawn").toBe("Form read 1");
+  expect(field.value).toBe("half typed");
+
+  field.blur();
+  await pass(5_100);
+  expect(text(form.querySelector(".tf-item-text")), "left, it lands with the next read").toBe("Form read 3");
+});

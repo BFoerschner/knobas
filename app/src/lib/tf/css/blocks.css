@@ -40,3 +40,18 @@
 .tf-vt-prog-muted .tf-vt-prog-v { fill: var(--ink-2); opacity: 1; }
 .tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 @media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }
+
+/* ---------- the shell's *Live* control on an adapter page (#2742, ADR-0067) ---------- */
+/* Where a page's *Refresh* stands: a ring that empties toward the next read, then the pace. Its word keeps the room of
+   its widest, so *Paused* and *No answer* move nothing beside it. */
+.tf-live { gap: 6px; font-variant-numeric: tabular-nums; }
+.tf-live-ring { width: 14px; height: 14px; flex: none; fill: none; stroke-width: 2.4; }
+.tf-live-track { stroke: var(--rule); }
+.tf-live-left { stroke: var(--info); transition: stroke-dashoffset 200ms linear; }
+.tf-live-off .tf-live-left { stroke: none; }
+.tf-live-off .tf-live-w { color: var(--ink-2); }
+.tf-live-bad .tf-live-left { stroke: var(--warn); }
+.tf-live-bad .tf-live-w { color: var(--warn); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .tf-live-left { transition: none; } }
+/* An answer with no head of its own draws the control above its sections, at the right. */
+.tf-live-bar { justify-content: flex-end; margin: 0 22px; }

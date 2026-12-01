@@ -8,13 +8,16 @@
  * source, as before.
  *
  * One instance per page: {@link PageReads.read} with a new address starts blank; with the same one it reads the source
- * again behind what is drawn (the page shown again; later the watch, #2742, and `R`).
+ * again behind what is drawn: the watch's tick, `R`, the page shown again (`watch.svelte.ts`, #2742). Its answer says
+ * how the read ended, which the watch paces itself by. A section that holds a field the reader is typing in stays as
+ * drawn ({@link PageReads}'s `unsaved`): no read replaces unsaved input.
  */
 import { untrack } from "svelte";
 
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
 import { unsent } from "./unsent";
+import type { Landed, ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
 export interface PageReadPorts {
@@ -36,21 +39,25 @@ export class PageReads {
   heldAt = $state<string | null>(null);
 
   readonly #ports: PageReadPorts;
+  /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
+  readonly #unsaved: () => ReadonlySet<string>;
   /** The address read last, as one string, and when the answer drawn for it was read. */
   #at: string | null = null;
   #drawnAt: string | null = null;
   /** Each read's turn: an answer of an earlier one lands nowhere. */
   #turn = 0;
 
-  constructor(ports: PageReadPorts) {
+  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set()) {
     this.#ports = ports;
+    this.#unsaved = unsaved;
   }
 
   /**
    * Read `address` on `sourceId`: a new address starts blank and asks for its held answer beside the source. The same
    * address with nothing drawn yet asks for it again: a page hidden before its held answer landed let that one go.
+   * Settles once the source's read has ended: `gone` when a later read or {@link stop} came first.
    */
-  read(sourceId: string, address: PageAddress): void {
+  read(sourceId: string, address: PageAddress, _how: ReadHow = "first"): Promise<Landed> {
     const turn = ++this.#turn;
     const at = JSON.stringify([sourceId, address]);
     let landed = false;
@@ -76,21 +83,23 @@ export class PageReads {
         () => {},
       );
     }
-    this.#ports.pageView(sourceId, address).then(
-      (view) => {
-        if (turn !== this.#turn) return;
+    return this.#ports.pageView(sourceId, address).then(
+      (view): Landed => {
+        if (turn !== this.#turn) return "gone";
         landed = true;
         this.failed = null;
         this.heldAt = null;
         this.#drawnAt = new Date().toISOString();
         this.none = view === null;
-        this.view = view === null ? null : landOver(this.view, unsent(view));
+        this.view = view === null ? null : landOver(this.view, unsent(view), this.#unsaved());
+        return "answered";
       },
-      (error: unknown) => {
-        if (turn !== this.#turn) return;
+      (error: unknown): Landed => {
+        if (turn !== this.#turn) return "gone";
         landed = true;
         this.failed = ipcErrorMessage(error);
         this.heldAt = this.view === null ? null : this.#drawnAt;
+        return "failed";
       },
     );
   }
@@ -103,15 +112,16 @@ export class PageReads {
 
 /**
  * `next` with every section and block that is unchanged from `drawn` kept as `drawn`'s own object, so what is drawn
- * from it is not drawn again: a new answer replaces only where it differs.
+ * from it is not drawn again: a new answer replaces only where it differs. A section `kept` names stays as drawn
+ * whatever the answer says of it: it holds a field the reader is typing in.
  */
-export function landOver(drawn: SourceView | null, next: SourceView): SourceView {
+export function landOver(drawn: SourceView | null, next: SourceView, kept: ReadonlySet<string> = new Set()): SourceView {
   if (drawn === null) return next;
   const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
   const sections = next.sections.map((section) => {
     const was = drawn.sections.find((one) => one.id === section.id);
     if (was === undefined) return section;
-    if (same(was, section)) return was;
+    if (same(was, section) || kept.has(section.id)) return was;
     return { ...section, blocks: section.blocks.map((block, n) => (was.blocks[n] !== undefined && same(was.blocks[n], block) ? was.blocks[n] : block)) };
   });
   return same(drawn, next) ? drawn : { ...next, sections };

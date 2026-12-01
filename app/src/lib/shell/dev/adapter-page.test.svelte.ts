@@ -211,7 +211,9 @@ test("the nav entry comes back to the address last stood on, and pressed on the 
   navEntry("Survey desk")!.click();
   await until(() => location.hash === LANES && shown() === page, "the entry never came back to the address left");
   expect(lanesDrawn(), "the page was kept open, as it was drawn").toBe(true);
-  expect(read, "shown again, the address is read again behind what it drew").toEqual(["a-yard ?tab=lanes", "a-yard ?tab=lanes"]);
+  // Shown again within the pace, the watch's count goes on (#2742): it reads on the return only when the last read is
+  // older than the pace (`adapter-watch.test.svelte.ts`).
+  expect(read, "shown again within the pace, nothing more is read").toEqual(["a-yard ?tab=lanes"]);
 
   expect(navEntry("Survey desk")!.getAttribute("href")).toBe(PAGE);
   navEntry("Survey desk")!.click();

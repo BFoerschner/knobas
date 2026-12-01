@@ -9,8 +9,10 @@
   crumbs and a line that says why; an address the adapter does not know is the adapter's own answer, drawn as any.
   The address carries its view state (#2729), which every read is handed: a tab, and later a pill or a search, is a
   link to the same address with one key changed, so Back, a reload and a pasted address restore the screen. The page
-  reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing, and it
-  reads the address again when it is shown again. A write the page offers is drawn disabled until knobas sends a
+  reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing. While
+  shown it is watched (`watch.svelte.ts`, #2742, ADR-0067): read again one pace after the last answer, `R` and `⌘R` read
+  now, `L` pauses, and the *Live* control in its head says the pace; shown again after the pace it reads once. A read
+  replaces only what changed, and never a section that holds a field the reader is typing in. A write the page offers is drawn disabled until knobas sends a
   page's writes (`unsent.ts`). A table's row opens its address, and there `J` and `K` step through the rows of the
   list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
 -->
@@ -40,6 +42,9 @@
   import { installedPage } from "./pages.svelte";
   import { PageReads } from "./reads.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
+  import { PageWatch } from "./watch.svelte";
+  import TfLive from "./TfLive.svelte";
+  import { pageRefresh } from "../page-refresh.svelte";
 
   let {
     section,
@@ -70,20 +75,70 @@
   const sourceId = $derived(place.source ?? page?.sources[0]?.id ?? null);
   const source = $derived(page?.sources.find((one) => one.id === sourceId));
 
+  /** The fields the reader typed into and has not left: a read keeps the sections that hold them as drawn. */
+  const typing = new Set<HTMLElement>();
+  function unsaved(): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (const field of typing) {
+      const id = field.closest<HTMLElement>("section[data-section]")?.dataset["section"];
+      if (id !== undefined) ids.add(id);
+    }
+    return ids;
+  }
+  function typed(event: Event) {
+    if (event.target instanceof HTMLElement && inTextField(event.target)) typing.add(event.target);
+  }
+  function left(event: FocusEvent) {
+    if (event.target instanceof HTMLElement) typing.delete(event.target);
+  }
+
   /** What the page draws, from the held answer and the source (`reads.svelte.ts`). */
-  const reads = new PageReads(untrack(() => ports));
+  const reads = new PageReads(untrack(() => ports), unsaved);
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the
    * sections list moved, a kept page shown again) is the same string, and tells the read nothing.
    */
   const asking = $derived(page === undefined || source === undefined ? null : JSON.stringify([source.id, { page: page.role, path: place.path, state: place.state }]));
-  // A new address starts blank and draws its held answer at once; the same one shown again is read behind what it drew.
+  /** The address the watch reads, the one last started. */
+  let reading: [string, PageAddress] | null = null;
+  /** The watch (`watch.svelte.ts`): the address in front read again by itself while it is shown. */
+  const watch = new PageWatch({ read: (how) => (reading === null ? Promise.resolve("gone") : reads.read(reading[0], reading[1], how)) });
+  /** The pace in force: the source's default, which the descriptor names. */
+  const pace = $derived(page?.pace ?? "15s");
   $effect(() => {
-    if (!ready || !visible || asking === null) return;
-    const [id, address] = JSON.parse(asking) as [string, PageAddress];
-    reads.read(id, address);
-    return () => reads.stop();
+    const now = pace;
+    untrack(() => watch.setPace(now));
+  });
+  /** Whether the window is shown: hidden, nothing is read. */
+  let windowShown = $state(typeof document === "undefined" || document.visibilityState !== "hidden");
+  onMount(() => {
+    const seen = () => (windowShown = document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  });
+  // A new address starts blank, draws its held answer at once and is read at once, a person's read. Shown again, the
+  // watch reads it once if its last read is older than the pace.
+  let started: string | null = null;
+  $effect(() => {
+    const on = ready && visible && asking !== null;
+    const shownNow = on && windowShown;
+    untrack(() => {
+      if (on && asking !== started) {
+        started = asking;
+        reading = JSON.parse(asking!) as [string, PageAddress];
+        watch.start();
+      }
+      watch.show(shownNow);
+    });
+  });
+  onMount(() => () => {
+    watch.stop();
+    reads.stop();
+  });
+  // ⌘R reads now while the page is shown (#2156's registry): the page's *Refresh* is its *Live* control.
+  $effect(() => {
+    if (ready && visible && asking !== null) return untrack(() => pageRefresh.add({ kind: "detail", press: () => watch.press() }));
   });
 
   /** The page's name and its source's, which the page head's own crumbs follow. */
@@ -119,6 +174,7 @@
       const walk = currentWalk();
       return walk !== null && walk.list === location.hash ? (walk.rows[walk.at]?.key ?? null) : null;
     },
+    live,
   };
 
   /**
@@ -142,21 +198,32 @@
   // not in a field, a dialog or a menu, nor on a page a keep-alive holds hidden.
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
-      const by = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
-      const on = walk;
-      if (by === 0 || !shown() || on === null) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented || event.repeat) return;
+      const key = event.key.toLowerCase();
+      if (!["j", "k", "r", "l"].includes(key) || !shown()) return;
       const at = document.activeElement;
       if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
+      // `R` reads now and `L` pauses or goes on (ADR-0067): the address in front, and nothing else.
+      if (key === "r" || key === "l") {
+        if (asking === null) return;
+        event.preventDefault();
+        if (key === "r") watch.press();
+        else watch.toggle();
+        return;
+      }
+      const on = walk;
+      if (on === null) return;
       event.preventDefault();
-      stepWalk(by, (row) => pageHash(on.section, on.source, row.path));
+      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path));
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);
   });
 </script>
 
-<div class="tf-full">
+{#snippet live()}<TfLive {watch} source={source?.display_name ?? sourceId ?? ""} />{/snippet}
+
+<div class="tf-full" oninput={typed} onfocusout={left}>
   {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
   {#if page !== undefined && source === undefined}
     <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
@@ -167,9 +234,9 @@
   {:else if view !== null}
     <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
     {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
-    {#if !headed}<TfHeldNote {...note} />{/if}
+    {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
     {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
-      <section aria-label={shown.title}>
+      <section aria-label={shown.title} data-section={shown.id}>
         {#if n === 0 && headed}
           <TfBlocks blocks={shown.blocks.slice(0, 1)} {host} />
           <TfHeldNote {...note} />

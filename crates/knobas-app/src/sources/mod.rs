@@ -387,6 +387,11 @@ pub struct InstalledPage {
     pub name: String,
     /// The adapter that declares it.
     pub adapter_kind: String,
+    /// How often its sources are read again while the page is shown, unless
+    /// the reader chose otherwise (#2742, ADR-0067): the descriptor's
+    /// default, else [`Pace::FALLBACK`](knobas_source::page::Pace::FALLBACK).
+    /// The *Live* control marks it as the source's default.
+    pub pace: knobas_source::page::Pace,
     /// The enabled sources that fill the role, in id order; empty when none
     /// does, and the nav then draws no entry for it.
     pub sources: Vec<PageSource>,

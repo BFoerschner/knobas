@@ -13,6 +13,7 @@
   goes through the Markdown component, which builds no markup from a string.
 -->
 <script module lang="ts">
+  import type { Snippet } from "svelte";
   import type { ViewAction } from "../../ipc/entity";
   import type { EscTarget } from "../escape";
   import type { Crumb } from "../TfCrumbs.svelte";
@@ -48,6 +49,11 @@
     openRow: ((rows: readonly WalkRow[], at: number) => void) | null;
     /** The key of the row a table picks as it draws: the one the reader left when `Esc` brought them back from a walk. */
     leftRow: () => string | null;
+    /**
+     * The shell's *Live* control (#2742, ADR-0067), drawn last in a page head's toolbar, where a page's *Refresh*
+     * stands. Absent on a detail, which is not watched.
+     */
+    live?: Snippet | undefined;
   }
 
   /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
@@ -113,8 +119,8 @@
         <h1>{block.title}{#if block.chip !== null}{" "}<TfStateChip text={block.chip} tone={block.tone} class="tf-run-chip" />{/if}</h1>
         {#if block.sub !== null}<div class="tf-sub">{block.sub}</div>{/if}
       </div>
-      {#if block.actions.length > 0}
-        <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={host.act} /></div>
+      {#if block.actions.length > 0 || host.live !== undefined}
+        <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={host.act} />{@render host.live?.()}</div>
       {/if}
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}

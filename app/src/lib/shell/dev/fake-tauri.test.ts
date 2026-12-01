@@ -1280,13 +1280,13 @@ test("the fake answers the installed pages with the enabled sources that fill ea
     confirm_sha256: string;
     roles: { role: string; page?: { name: string } }[];
   };
-  expect(preview.roles.find((claim) => claim.page !== undefined)).toEqual({ role: "wasm-fixture:survey-desk", reads: [], page: { name: "Survey desk" } });
+  expect(preview.roles.find((claim) => claim.page !== undefined)).toEqual({ role: "wasm-fixture:survey-desk", reads: [], page: { name: "Survey desk", pace: "5s" } });
   handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
   const fixture = { adapter_kind: "wasm-fixture", base_url: "https://surveys.example", auth_kind: "Pat", config: {}, sync_interval_secs: 900 };
   handlers["add_source"]!({ input: { ...fixture, id: "harbour-b", display_name: "Harbour B", enabled: false } });
   handlers["add_source"]!({ input: { ...fixture, id: "harbour-a", display_name: "Harbour A", enabled: true } });
   expect(handlers["installed_pages"]!({})).toEqual([
-    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", sources: [{ id: "harbour-a", display_name: "Harbour A" }] },
+    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "harbour-a", display_name: "Harbour A" }] },
   ]);
   type Row = { adapter_kind: string; pages: string[] };
   expect((handlers["list_installed_adapters"]!({}) as Row[]).find((row) => row.adapter_kind === "wasm-fixture")!.pages).toEqual(["Survey desk"]);

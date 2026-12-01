@@ -492,7 +492,7 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
   min_sync_interval_secs: 60,
   by_hand_by_default: false,
   // Its custom role brings the page *Survey desk* (#2725), as the real fixture's does.
-  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[], page: { name: "Survey desk" } }],
+  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[], page: { name: "Survey desk", pace: "5s" as const } }],
   // Its one write is its source action, *Book repair…* (#1407).
   write_ops: ["source_action"],
   entity_kinds: [{ id: "survey", label: "Survey", plural: "Surveys", monogram: "SV", full_sync_exhaustive: true }],
@@ -623,6 +623,8 @@ function installedPages(): InstalledPage[] {
               role: claim.role,
               name: claim.page.name,
               adapter_kind: template.adapter_kind,
+              // The descriptor's default pace (#2742), else knobas' own.
+              pace: claim.page.pace ?? ("15s" as const),
               sources: answeredSources()
                 .filter((source) => source.enabled && source.roles.some((own) => own.role === claim.role))
                 .map((source) => ({ id: source.id, display_name: source.display_name }))

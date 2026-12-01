@@ -49,3 +49,29 @@ test("a page hidden before its held answer landed asks for it again when shown o
   await vi.waitFor(() => expect(reads.view).not.toBeNull());
   expect(reads.heldAt).toBe("2026-12-01T10:00:00Z");
 });
+
+test("a section that holds unsaved input stays as drawn while the rest of the answer lands (#2742)", () => {
+  const drawn = view(["form", [text("typed into")]], ["body", [text("c")]]);
+  const next = view(["form", [text("read again")]], ["body", [text("C")]]);
+  const landed = landOver(drawn, next, new Set(["form"]));
+  expect(landed.sections[0]).toBe(drawn.sections[0]);
+  expect(landed.sections[1]).toEqual(next.sections[1]);
+});
+
+test("a read says how it ended: answered, failed, or gone when another read came after it (#2742)", async () => {
+  const address: PageAddress = { page: "x:desk", path: "", state: {} };
+  const answers: ((view: SourceView | null) => void)[] = [];
+  const fails: ((why: unknown) => void)[] = [];
+  const pageView = vi.fn(() => new Promise<SourceView | null>((resolve, reject) => (answers.push(resolve), fails.push(reject))));
+  const reads = new PageReads({ pageView, pageHeld: async () => null });
+  const first = reads.read("a", address);
+  answers[0]!(view(["head", [text("a")]]));
+  await expect(first).resolves.toBe("answered");
+  const failing = reads.read("a", address, "tick");
+  fails[1]!({ code: "unreachable", message: "down" });
+  await expect(failing).resolves.toBe("failed");
+  const overtaken = reads.read("a", address, "tick");
+  reads.stop();
+  answers[2]!(view(["head", [text("b")]]));
+  await expect(overtaken).resolves.toBe("gone");
+});
