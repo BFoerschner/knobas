@@ -46,6 +46,27 @@ pub(crate) fn patched(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
     out
 }
 
+/// `bytes` with every occurrence of `from` replaced by `to`, of the same
+/// length; at least one. A role the fixture names in more than one place
+/// (its claim, and the page its transfers open on, #2740) is renamed
+/// everywhere at once.
+pub(crate) fn patched_everywhere(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    assert_eq!(from.len(), to.len(), "a patch keeps the length");
+    let mut out = bytes.to_vec();
+    let mut found = 0;
+    let mut at = 0;
+    while let Some(i) = out[at..]
+        .windows(from.len())
+        .position(|w| w == from.as_bytes())
+    {
+        out[at + i..at + i + to.len()].copy_from_slice(to.as_bytes());
+        at += i + to.len();
+        found += 1;
+    }
+    assert!(found > 0, "{from:?} must occur in the component");
+    out
+}
+
 /// The manifest that names `artifact` truthfully: the fixture's kind and
 /// version, interface 1.9.0, its hash.
 pub(crate) fn manifest_for(artifact: &[u8]) -> serde_json::Value {
@@ -279,7 +300,9 @@ async fn a_manifest_that_names_another_kind_than_the_descriptor_is_refused() {
 
 #[tokio::test]
 async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
-    let artifact = patched(
+    // The role is renamed wherever the fixture names it: its claim, and the
+    // page its transfers open on (#2740).
+    let artifact = patched_everywhere(
         &fixture_bytes(),
         "wasm-fixture:survey-desk",
         "wasm-fixturz:survey-desk",
@@ -296,7 +319,7 @@ async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
     // A claim with no page is refused by the role check as before: the
     // 1.8.0 build's page is dropped at load, so its claim carries none.
     let older = std::fs::read(knobas_wasm_host::fixture_component_v1_8()).unwrap();
-    let older = patched(
+    let older = patched_everywhere(
         &older,
         "wasm-fixture:survey-desk",
         "wasm-fixturz:survey-desk",
