@@ -16,6 +16,7 @@ import { forgetEchoes } from "../../tf/queued.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { forgetWatch } from "../../tf/adapter-page/watch.svelte";
 import { forgetPaces } from "../../tf/adapter-page/paces.svelte";
+import { chooseAsks, forgetAsks } from "../../tf/adapter-page/asks.svelte";
 import { until } from "../test-wait";
 import { EVENTS } from "../../ipc";
 import { demoHandlers, installFakeTauri, type FakeBridge, type Handler } from "./fake-tauri";
@@ -71,6 +72,7 @@ afterEach(() => {
   forgetWatch();
   forgetPaces();
   forgetEchoes();
+  forgetAsks();
   history.replaceState(null, "", location.pathname + location.search);
 });
 
@@ -217,4 +219,68 @@ test("#2749: an action that names no item targets the address it was pressed on,
   await pass(0);
   expect(writes).toHaveLength(2);
   expect(text(headOf()?.querySelector("h1"))).toContain("Open the gate queued");
+});
+
+// -- Ask before every write, per source (#2750) --------------------------------
+
+const dialogOf = () => target.ownerDocument.querySelector<HTMLElement>(".tf-pr-dialog");
+const dialogButton = (label: string) => [...(dialogOf()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === label);
+
+test("#2750: the switch is on the source's page in Settings, off by default, and with it on a write that declares no dialog asks in the shell's sentence", async () => {
+  const handlers = withFixture(demoHandlers());
+  await start(handlers);
+  location.hash = "#/settings/source/a-yard";
+  await until(() => target.querySelector("[role=switch][aria-label='Ask before every write']") !== null, "Settings never showed the switch");
+  const toggle = target.querySelector<HTMLButtonElement>("[role=switch][aria-label='Ask before every write']")!;
+  await until(() => !toggle.disabled, "the switch never read its row");
+  expect(toggle.getAttribute("aria-checked"), "off by default").toBe("false");
+  toggle.click();
+  await pass(0);
+  expect(handlers["page_asks_first"]!({ id: "a-yard" }), "kept as the source's setting").toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+  location.hash = PAGE;
+  await until(() => rows().length > 0 && shown()?.querySelector(".tf-vt") !== null, "the yard never drew again");
+  const row = rowWith("running")!;
+  const key = row.dataset["key"]!;
+  button(row, "Pause")!.click();
+  flushSync();
+  expect(text(dialogOf()), "the action's name, its target's title and the source").toContain(`Pause on ${key}? knobas sends it to Harbour yard.`);
+  expect(writes, "nothing goes before the reader says so").toEqual([]);
+  dialogButton("Pause")!.click();
+  await pass(0);
+  expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${key}`, id: "pause_transfer", fields: {} } }]);
+});
+
+test("#2750: an action that declares a dialog asks in the adapter's sentence once, switch on or off", async () => {
+  const handlers = withFixture(demoHandlers());
+  handlers["set_page_asks_first"]!({ id: "a-yard", on: true });
+  await start(handlers);
+  const row = rowWith("failed")!;
+  button(row, "Retry")!.click();
+  flushSync();
+  expect(target.ownerDocument.querySelectorAll(".tf-pr-dialog"), "one dialog").toHaveLength(1);
+  expect(text(dialogOf())).toContain(`Retry ${row.dataset["key"]!} from`);
+  expect(text(dialogOf()), "not the shell's sentence").not.toContain("knobas sends it to");
+  dialogButton("Retry")!.click();
+  await pass(0);
+  expect(writes).toHaveLength(1);
+  expect(dialogOf(), "asked once").toBeNull();
+});
+
+test("#2750: a source whose switch is on asks for the head's write to its address too, by the address's title", async () => {
+  await start(withFixture(demoHandlers()));
+  headButton("Close the gate")!.click();
+  flushSync();
+  dialogButton("Close the gate")!.click();
+  await pass(700);
+  await pass(2_100);
+  expect(headButton("Open the gate"), "the gate closed").toBeDefined();
+  await chooseAsks("a-yard", true);
+  await pass(0);
+  writes = [];
+  headButton("Open the gate")!.click();
+  flushSync();
+  expect(text(dialogOf())).toContain("Open the gate on Yard? knobas sends it to Harbour yard.");
+  expect(writes).toEqual([]);
 });

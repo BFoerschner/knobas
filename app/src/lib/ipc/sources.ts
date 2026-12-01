@@ -252,6 +252,19 @@ export function setPagePace(sourceId: string, pace: Pace | null): Promise<Pace |
   return invoke<Pace | null>("set_page_pace", { id: sourceId, pace });
 }
 
+/**
+ * Whether every write from an adapter page to source `sourceId` asks first (#2750), the reader's *Ask before every
+ * write*: off by default. A setting row keyed by the source, carried in a backup.
+ */
+export function pageAsksFirst(sourceId: string): Promise<boolean> {
+  return invoke<boolean>("page_asks_first", { id: sourceId });
+}
+
+/** Turn source `sourceId`'s *Ask before every write* on or off; answers what is now stored. */
+export function setPageAsksFirst(sourceId: string, on: boolean): Promise<boolean> {
+  return invoke<boolean>("set_page_asks_first", { id: sourceId, on });
+}
+
 /** Check every installed adapter for a newer release; changes no install. */
 export function checkAdapterUpdates(): Promise<AdapterStatus[]> {
   return invoke<AdapterStatus[]>("check_adapter_updates");

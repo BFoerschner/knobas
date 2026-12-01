@@ -386,6 +386,40 @@ pub async fn set_page_pace(
     crate::sources::pace::set_page_pace(&pool, &id, pace).await
 }
 
+/// Whether every write from an adapter page to source `id` asks first (spec
+/// #2719, #2750), the reader's *Ask before every write*; off by default
+/// ([`crate::sources::asks::asks_first`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_asks_first(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::asks::asks_first(&pool, &id).await
+}
+
+/// Turn source `id`'s *Ask before every write* on or off, and answer what is
+/// now stored, so Settings and the page draw what the database holds.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_asks_first(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    on: bool,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::asks::set_asks_first(&pool, &id, on).await
+}
+
 /// Check every installed adapter for a newer release (#1209), on demand.
 /// Changes no install; answers the list with each check.
 #[tauri::command]

@@ -223,3 +223,47 @@ async fn a_write_to_a_page_s_address_goes_through_the_queue_named_by_its_page() 
     assert_eq!(items, 0, "no item is read back for an address");
     state.scheduler.shutdown().await;
 }
+
+/// **Ask before every write, per source** (#2750): off until turned on,
+/// then a setting row keyed by the source, which a backup carries (it is
+/// in `knobas.setting`, which a backup exports and a share export leaves
+/// out); off deletes it, a row that holds anything but `true` reads as off,
+/// and it goes with its source.
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_before_every_write_is_kept_per_source_and_goes_with_it() {
+    use knobas_app::sources::asks::{asks_first, set_asks_first};
+    let state = yard("page_writes_asks").await;
+    let pool = &state.pool;
+    assert!(!asks_first(pool, "yard").await.unwrap(), "off by default");
+    assert!(set_asks_first(pool, "yard", true).await.unwrap());
+    assert!(asks_first(pool, "yard").await.unwrap());
+    assert!(!asks_first(pool, "quay").await.unwrap(), "per source");
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("select key, value from knobas.setting where key like 'page.ask.%'")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, [("page.ask.yard".to_owned(), json!(true))]);
+    sqlx::query("update knobas.setting set value = '\"yes\"' where key = 'page.ask.yard'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(!asks_first(pool, "yard").await.unwrap(), "only true is on");
+    assert!(!set_asks_first(pool, "yard", false).await.unwrap());
+    let left: i64 =
+        sqlx::query_scalar("select count(*) from knobas.setting where key = 'page.ask.yard'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "off is no row");
+
+    set_asks_first(pool, "yard", true).await.unwrap();
+    knobas_app::sources::crud::delete(pool, &state.secrets, &state.live, "yard", false)
+        .await
+        .expect("the source goes");
+    assert!(
+        !asks_first(pool, "yard").await.unwrap(),
+        "its switch went with it"
+    );
+    state.scheduler.shutdown().await;
+}

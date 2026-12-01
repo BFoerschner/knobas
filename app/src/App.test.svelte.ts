@@ -136,6 +136,8 @@ vi.mock("./lib/ipc/sources", () => ({
   pageRail: () => Promise.resolve(null),
   pagePace: () => Promise.resolve(null),
   setPagePace: (_id: string, pace: unknown) => Promise.resolve(pace),
+  pageAsksFirst: () => Promise.resolve(false),
+  setPageAsksFirst: (_id: string, on: unknown) => Promise.resolve(on),
 }));
 
 vi.mock("./lib/ipc/entity", () => ({

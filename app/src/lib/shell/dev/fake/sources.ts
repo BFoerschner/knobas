@@ -896,6 +896,8 @@ export function handlers(): Handlers {
   const heldPages = new Map<string, ShownView>();
   // The reader's pace per source (#2743), per window as the held answers are.
   const pagePaces = new Map<string, Pace>();
+  // *Ask before every write* per source (#2750), per window: the sources it is on for.
+  const asksFirst = new Set<string>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -929,6 +931,14 @@ export function handlers(): Handlers {
       if (pace === null) pagePaces.delete(id);
       else pagePaces.set(id, pace);
       return pace;
+    },
+    // *Ask before every write* (#2750): a setting row per source, off until turned on.
+    page_asks_first: (args) => asksFirst.has(String(args["id"] ?? "")),
+    set_page_asks_first: (args) => {
+      const id = String(args["id"] ?? "");
+      if (args["on"] === true) asksFirst.add(id);
+      else asksFirst.delete(id);
+      return asksFirst.has(id);
     },
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),

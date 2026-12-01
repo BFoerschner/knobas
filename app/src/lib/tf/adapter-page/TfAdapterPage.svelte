@@ -22,7 +22,9 @@
   has landed the page is read every 2 s for 20 s, as a person's reads (`watch.svelte.ts`). It targets the item the
   action or its row names, and otherwise the address it is pressed on (#2749): a channel, a check, the page itself, which
   the adapter need not sync to hang a button on. Such a write carries the address, and its echo is found by the address
-  and the place it was pressed, the head or its row.
+  and the place it was pressed, the head or its row. With the source's *Ask before every write* on (#2750,
+  `asks.svelte.ts`), an action that declares no dialog asks first too, in a sentence built from its name and its
+  target's title that names the source; one that declares a dialog asks in the adapter's sentence, once, either way.
 
   Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
   rows its own adapter answered, the row whose address the page stands on picked. Builds' rail: it drags in width, and
@@ -49,6 +51,7 @@
   import { ipcErrorMessage } from "../../ipc";
   import TfBlocks, { type ActOn, type BlockHost } from "../blocks/TfBlocks.svelte";
   import TfEntityAction from "../TfEntityAction.svelte";
+  import { askSentence, asksFirst } from "./asks.svelte";
   import { actionName, actionPayload, opensDialog } from "../../detail/view/actions";
   import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
   import { toastQueued } from "../../shell/queued-toast";
@@ -310,18 +313,32 @@
   /** The kind of the echo of a write to `target` pressed at `on`: one per item, and per place for an address. */
   const echoKind = (target: Target, on: ActOn) => (target.address === null ? ON_ITEM : on.place);
 
-  /** A press of an action the source draws enabled: its dialog where it declares one, else the write at once. */
+  /** The source's *Ask before every write* (#2750): `undefined` until read, which asks, the safe side. */
+  const asks = $derived(source === undefined ? undefined : asksFirst(source.id));
+  // Read as the page draws, not at the first press, which would ask while the answer is out.
+  $effect(() => void asks);
+
+  /**
+   * A press of an action the source draws enabled: its dialog where it declares one; else, with the source's *Ask
+   * before every write* on, the shell's sentence as its dialog; else the write at once.
+   */
   function act(action: ViewAction, on: ActOn) {
     const target = targetOf(action, on);
-    if (target === null) return;
+    if (target === null || source === undefined) return;
     if (opensDialog(action)) dialog = { action, target, on };
+    else if (asks !== false) dialog = { action: { ...action, confirm: askSentence(actionName(action.label), titleOf(on), source.display_name || source.id) }, target, on };
     else void send(action, target, on);
+  }
+
+  /** What a write pressed at `on` is called by: the row's key, else the page head's title, else the page's name. */
+  function titleOf(on: ActOn): string {
+    return on.title || view?.sections[0]?.blocks.find((block) => block.type === "page_head")?.title || page?.name || "";
   }
 
   /** What the toast says was queued: *pause on reefer-89806319*. */
   function words(action: ViewAction, on: ActOn): string {
     const name = actionName(action.label).toLowerCase();
-    const title = on.title || view?.sections[0]?.blocks.find((block) => block.type === "page_head")?.title || page?.name || "";
+    const title = titleOf(on);
     return title === "" ? name : `${name} on ${title}`;
   }
 
@@ -527,7 +544,7 @@
     action={open.action}
     entityId={open.target.id}
     address={open.target.address}
-    title="{name} on {open.on.title || view?.sections[0]?.blocks.find((block) => block.type === 'page_head')?.title || page?.name || ''}"
+    title="{name} on {titleOf(open.on)}"
     what={words(open.action, open.on)}
     source={source ?? null}
     submitWrite={ports.submitWrite}

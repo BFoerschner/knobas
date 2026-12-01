@@ -175,6 +175,9 @@ export const QUIET: ReadonlySet<string> = new Set([
   // The reader's pace for a source's page (#2743): a setting row no kept read answers from, read and written.
   "page_pace",
   "set_page_pace",
+  // *Ask before every write* per source (#2750): a setting row, as the pace's.
+  "page_asks_first",
+  "set_page_asks_first",
   "standup_publish_target",
   "list_contexts",
   "entity_view",

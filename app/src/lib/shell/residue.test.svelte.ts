@@ -319,6 +319,8 @@ vi.mock("../ipc/sources", () => ({
   pageRail: () => deferred(null),
   pagePace: () => deferred(null),
   setPagePace: (_id: string, pace: unknown) => deferred(pace),
+  pageAsksFirst: () => deferred(false),
+  setPageAsksFirst: (_id: string, on: unknown) => deferred(on),
 }));
 
 /**

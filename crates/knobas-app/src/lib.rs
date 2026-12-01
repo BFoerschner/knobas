@@ -1206,6 +1206,10 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // appended at the foot (§10.8).
         commands::sources::page_pace,
         commands::sources::set_page_pace,
+        // *Ask before every write*, per source (spec #2719, #2750),
+        // appended at the foot (§10.8).
+        commands::sources::page_asks_first,
+        commands::sources::set_page_asks_first,
     ]
 }
 
