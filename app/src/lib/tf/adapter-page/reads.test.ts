@@ -45,7 +45,7 @@ test("an unchanged section and an unchanged block keep their objects; a changed 
 
 test("a table whose rows changed keeps each unchanged row as the drawn row's own object, wherever it stands (#2771)", () => {
   const row = (key: string, word: string): TableRow => ({ key, cells: [{ type: "text", text: word }], path: `t/${key}` });
-  const table = (rows: TableRow[]): ViewBlock => ({ type: "table", columns: [{ label: "Word", kind: "text" }], rows, empty: "None." });
+  const table = (rows: TableRow[]): ViewBlock => ({ type: "table", columns: [{ label: "Word", kind: "text", width: null }], rows, empty: "None.", no_match: null });
   const drawn = view(["page", [table([row("a", "one"), row("b", "two"), row("c", "three")])]]);
   // The answer as the bridge hands it: every object new, one row changed, one joined above, the rest the same words.
   const next = view(["page", [table([row("new", "zero"), row("a", "one"), row("b", "TWO"), row("c", "three")])]]);
@@ -61,9 +61,10 @@ test("a table whose rows changed keeps each unchanged row as the drawn row's own
 test("a table whose rows are all unchanged, in new objects, is the drawn block (#2771)", () => {
   const table = (columns: string): ViewBlock => ({
     type: "table",
-    columns: [{ label: columns, kind: "text" }],
+    columns: [{ label: columns, kind: "text", width: null }],
     rows: [{ key: "a", cells: [{ type: "text", text: "one" }], path: null }],
     empty: "None.",
+    no_match: null,
   });
   const drawn = view(["page", [table("Word")]]);
   expect(landOver(drawn, view(["page", [table("Word")]]))).toBe(drawn);
