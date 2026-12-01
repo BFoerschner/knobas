@@ -271,6 +271,35 @@ pub async fn page_view<R: tauri::Runtime>(
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The last answer read for `address` on source `source_id`'s adapter page
+/// (#2730, [`crud::page_held`]): held between sessions, with when it was
+/// read; `None` where none is held. Asks the source nothing: the page draws
+/// it at once and reads [`page_view`] behind it.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under; the build's
+/// failures; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady)
+/// before bring-up.
+#[tauri::command]
+pub async fn page_held<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+) -> Result<Option<crate::sources::live::ShownView>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_held(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 /// Check every installed adapter for a newer release (#1209), on demand.
 /// Changes no install; answers the list with each check.
 #[tauri::command]

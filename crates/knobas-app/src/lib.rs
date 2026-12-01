@@ -1198,6 +1198,7 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // foot (§10.8).
         commands::sources::installed_pages,
         commands::sources::page_view,
+        commands::sources::page_held,
     ]
 }
 

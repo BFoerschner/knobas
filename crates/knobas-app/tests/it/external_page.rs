@@ -278,3 +278,153 @@ async fn the_fixture_keeps_nothing_between_two_reads() {
     assert_eq!(answers[0], answers[2]);
     assert_ne!(answers[0], answers[1]);
 }
+
+/// A session of the app: its own live sources, holding reads in `pool`.
+fn session(pool: &PgPool) -> knobas_app::sources::live::LiveSources {
+    let live = knobas_app::sources::live::LiveSources::default();
+    live.hold_in(pool.clone());
+    live
+}
+
+async fn read_in(
+    pool: &PgPool,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &knobas_app::sources::live::LiveSources,
+    address: &PageAddress,
+) -> SourceView {
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    knobas_app::sources::crud::page_view(pool, &secrets, registry, live, "yard", address)
+        .await
+        .expect("the read runs")
+        .expect("the fixture brings the page")
+}
+
+async fn held_in(
+    pool: &PgPool,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &knobas_app::sources::live::LiveSources,
+    address: &PageAddress,
+) -> Option<knobas_app::sources::live::ShownView> {
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    knobas_app::sources::crud::page_held(pool, &secrets, registry, live, "yard", address)
+        .await
+        .expect("the held read runs")
+}
+
+/// The last answer read for an address is held by its address and view
+/// state, between sessions (#2730): a new session answers it with when it
+/// was read; an address never read, or another state, has none; the same
+/// screen asked with its values in another order, or with a key the page
+/// does not name, is the same address.
+#[tokio::test]
+async fn an_address_read_before_is_held_between_sessions_with_when() {
+    let (pool, registry, _store) = page_source(
+        "page-held",
+        &[(
+            "yard",
+            serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    let before = chrono::Utc::now();
+    let lanes = at("nowhere", &[("tab", &["lanes", "x"])]);
+    let read = read_in(&pool, &registry, &session(&pool), &lanes).await;
+
+    let later = session(&pool);
+    let held = held_in(&pool, &registry, &later, &lanes)
+        .await
+        .expect("the address read before is held");
+    assert_eq!(held.view, read);
+    assert!(held.held_at.is_some_and(|at| at >= before), "{held:?}");
+    let same = at("nowhere", &[("tab", &["x", "lanes", "x"]), ("zz", &["1"])]);
+    assert_eq!(
+        held_in(&pool, &registry, &later, &same)
+            .await
+            .map(|h| h.view),
+        Some(read)
+    );
+    assert_eq!(
+        held_in(&pool, &registry, &later, &at("nowhere", &[])).await,
+        None
+    );
+    assert_eq!(held_in(&pool, &registry, &later, &at("", &[])).await, None);
+}
+
+/// A held answer is dropped with what read it (#2730): an edit of the
+/// source's configuration answers none of it, and a new credential deletes
+/// it (`held::forget`, which `crud::set_secret` calls).
+#[tokio::test]
+async fn a_held_answer_goes_when_the_source_s_configuration_or_credential_changes() {
+    let (pool, registry, _store) = page_source(
+        "page-held-gone",
+        &[(
+            "yard",
+            serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    let first = at("", &[]);
+    read_in(&pool, &registry, &session(&pool), &first).await;
+    assert!(
+        held_in(&pool, &registry, &session(&pool), &first)
+            .await
+            .is_some()
+    );
+
+    sqlx::query(
+        "update knobas.source_config set base_url = 'https://other.example' where id = 'yard'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        held_in(&pool, &registry, &session(&pool), &first).await,
+        None
+    );
+
+    read_in(&pool, &registry, &session(&pool), &first).await;
+    assert!(
+        held_in(&pool, &registry, &session(&pool), &first)
+            .await
+            .is_some()
+    );
+    knobas_app::sources::held::forget(&pool, "yard").await;
+    assert_eq!(
+        held_in(&pool, &registry, &session(&pool), &first).await,
+        None
+    );
+}
+
+/// A page's held answers are bounded by count, the oldest out first
+/// (#2730): past [`PAGE_HELD_COUNT`] addresses the first read is gone and
+/// the last is held.
+///
+/// [`PAGE_HELD_COUNT`]: knobas_app::sources::held::PAGE_HELD_COUNT
+#[tokio::test]
+async fn a_page_s_held_answers_are_bounded_by_count_oldest_first() {
+    let (pool, registry, _store) = page_source(
+        "page-held-count",
+        &[(
+            "yard",
+            serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    let live = session(&pool);
+    let count = knobas_app::sources::held::PAGE_HELD_COUNT;
+    for n in 0..=count {
+        read_in(&pool, &registry, &live, &at(&format!("place-{n}"), &[])).await;
+    }
+    assert_eq!(
+        held_in(&pool, &registry, &live, &at("place-0", &[])).await,
+        None
+    );
+    for n in 1..=count {
+        assert!(
+            held_in(&pool, &registry, &live, &at(&format!("place-{n}"), &[]))
+                .await
+                .is_some(),
+            "place-{n} is held"
+        );
+    }
+}

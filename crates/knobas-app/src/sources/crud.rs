@@ -1682,12 +1682,68 @@ pub async fn page_view(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
+    let read_at = chrono::Utc::now();
     let Some(view) = lent.source.page_view(&address).await? else {
         return Ok(None);
     };
+    if let Ok(answer) = serde_json::to_value(&view) {
+        live.hold_page(
+            &lent,
+            &address.page,
+            &super::held::page_ask(&address),
+            read_at,
+            &answer,
+        )
+        .await;
+    }
     finish(pool, registry, view)
         .await
         .map(|(view, _)| Some(view))
+}
+
+/// The last answer [`page_view`] read for `address` on source `source_id`,
+/// held between sessions (#2730, ADR-0042), with when it was read; `None`
+/// where none is held. It is a read of its own beside [`page_view`], as
+/// [`shown`] stands beside [`view`]: the page draws it at once and reads the
+/// source behind it. Held by the address's path and view state as the
+/// adapter is handed them, so the same screen asked any way is one answer;
+/// and by what the source was built from short of its credential, so an
+/// edited source answers none of its old reads, and a new credential
+/// deletes them ([`super::held::forget`]). Nothing is asked of the source.
+/// Rule 7 is applied to it as it is to a read.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures.
+pub async fn page_held(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+) -> Result<Option<super::live::ShownView>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let Some((held_at, answer)) = live
+        .held_answer(&lent, &address.page, &super::held::page_ask(&address))
+        .await
+    else {
+        return Ok(None);
+    };
+    let Ok(view) = serde_json::from_value::<knobas_source::view::SourceView>(answer) else {
+        return Ok(None);
+    };
+    let (view, unsynced) = finish(pool, registry, view).await?;
+    Ok(Some(super::live::ShownView {
+        view,
+        held_at: Some(held_at),
+        unsynced,
+        tree_unkept: None,
+    }))
 }
 
 /// `address` as the source's adapter is handed it (#2729): only the keys of

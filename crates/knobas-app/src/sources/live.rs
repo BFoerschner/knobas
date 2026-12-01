@@ -784,6 +784,34 @@ impl LiveSources {
         super::held::put(&pool, &id, entity, ask, &recipe, read_at, answer).await;
     }
 
+    /// Hold `answer`, the view of the address `ask` names on page `role`,
+    /// read at `read_at` through the source `lent` names (#2730), and keep
+    /// that page's held answers within [`super::held::PAGE_HELD_COUNT`] and
+    /// [`super::held::PAGE_HELD_BYTES`], the oldest going first.
+    pub(crate) async fn hold_page(
+        &self,
+        lent: &Lent,
+        role: &str,
+        ask: &str,
+        read_at: DateTime<Utc>,
+        answer: &serde_json::Value,
+    ) {
+        let (Some(pool), Some((id, recipe))) = (self.store(), self.recipe_of(lent.generation))
+        else {
+            return;
+        };
+        super::held::put(&pool, &id, role, ask, &recipe, read_at, answer).await;
+        super::held::bound_entity(
+            &pool,
+            &id,
+            role,
+            super::held::PAGE_ASK,
+            super::held::PAGE_HELD_COUNT,
+            super::held::PAGE_HELD_BYTES,
+        )
+        .await;
+    }
+
     /// A source read other than a view, named `ask` (`run:log`, an
     /// attachment's id), that cannot change once `fixed` says so -- a finished
     /// run's log -- answered from what knobas kept or held when it has it, with

@@ -217,6 +217,48 @@ async fn bound(pool: &PgPool) {
     .await;
 }
 
+/// Hold at most `count` rows and `bytes` bytes of `entity_id`'s asks that
+/// start with `prefix`, from `source_id`, the newest kept and the oldest out
+/// first (#2730: an adapter page's held answers, one row per address). The
+/// store's own [`BOUND`] still holds over all of them. Best effort.
+pub async fn bound_entity(
+    pool: &PgPool,
+    source_id: &str,
+    entity_id: &str,
+    prefix: &str,
+    count: i64,
+    bytes: i64,
+) {
+    let pattern = format!(
+        "{}%",
+        prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    if let Err(error) = sqlx::query(
+        "delete from sync.held_read where (source_id, entity_id, ask) in (
+           select source_id, entity_id, ask from (
+             select source_id, entity_id, ask,
+                    row_number() over newest as n,
+                    sum(bytes) over newest as running
+               from sync.held_read
+              where source_id = $1 and entity_id = $2 and ask like $3
+             window newest as (order by read_at desc, ask rows unbounded preceding)) r
+            where r.n > $4 or r.running > $5)",
+    )
+    .bind(source_id)
+    .bind(entity_id)
+    .bind(pattern)
+    .bind(count)
+    .bind(bytes)
+    .execute(pool)
+    .await
+    {
+        tracing::debug!(%error, "held_read: not bounded");
+    }
+}
+
 /// Drop every read held from `source_id`, and what the sync's pass knows it
 /// held: its credential changed, and a new one may read less.
 pub async fn forget(pool: &PgPool, source_id: &str) {

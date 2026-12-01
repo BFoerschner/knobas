@@ -66,6 +66,7 @@ mod file_pipelines;
 mod files_on_sync;
 mod folder_render;
 mod held_files;
+mod held_page_bound;
 mod held_store;
 mod image_fetch;
 mod inbox_ipc;
