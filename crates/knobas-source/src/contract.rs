@@ -444,6 +444,47 @@ pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), Strin
     Ok(())
 }
 
+/// Clause 31 (#2741, spec #2719): the tones a kind counts on the nav are
+/// tones its state map draws, each named once, on a kind the descriptor
+/// declares. A tone no value of the map has would count nothing, ever, and
+/// say so to nobody.
+///
+/// # Errors
+///
+/// A sentence naming the kind and the tone.
+pub fn check_nav_counts(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in d.payload_paths.iter().filter(|p| !p.nav_counts.is_empty()) {
+        let kind = paths.kind.as_str();
+        if !d.entity_kinds.iter().any(|k| k.id == kind) {
+            return Err(format!(
+                "kind {kind:?} counts on the nav, and the descriptor declares no such kind"
+            ));
+        }
+        for (n, tone) in paths.nav_counts.iter().enumerate() {
+            let word = serde_json::to_value(tone)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            if paths.nav_counts[..n].contains(tone) {
+                return Err(format!(
+                    "kind {kind:?} counts the tone {word:?} on the nav twice"
+                ));
+            }
+            let drawn = paths
+                .state
+                .iter()
+                .flat_map(|candidate| &candidate.values)
+                .any(|value| value.tone == Some(*tone));
+            if !drawn {
+                return Err(format!(
+                    "kind {kind:?} counts the tone {word:?} on the nav, which its state map does not draw"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Clause 27 (#2686): each kind's `config_projects` names a property of
 /// `config_schema` typed as an array (the project keys a saved view's
 /// warning counts against), and only a saved-view kind declares it. A typo
@@ -911,6 +952,43 @@ where
                 verdict.kind, miss.field, miss.path
             );
         }
+    }
+    // 31. Where a kind's items open (#2740): a page this adapter brings and
+    //     a path holding `{key}` once -- see `page::check_opens_at` -- and
+    //     the address of the first record of each such kind above is a page
+    //     the source answers, never no page.
+    if let Err(error) = crate::page::check_opens_at(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    for paths in &d.payload_paths {
+        let Some(opens) = &paths.opens_at else {
+            continue;
+        };
+        let Some(item) = sink.0.iter().find(|item| item.kind == paths.kind) else {
+            continue;
+        };
+        let path = opens
+            .path_of(&item.entity.key)
+            .expect("a well-formed path holds `{key}`, and a key is not blank");
+        let address = crate::page::PageAddress::new(opens.page.clone(), path);
+        match s.page_view(&address).await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!(
+                "descriptor.payload_paths: kind {:?} opens at {address:?}, and page_view answers \
+                 no page there for {}",
+                paths.kind, item.entity
+            ),
+            Err(error) => panic!(
+                "descriptor.payload_paths: kind {:?} opens at {address:?}, and page_view fails \
+                 there for {}: {error}",
+                paths.kind, item.entity
+            ),
+        }
+    }
+    // 32. The tones a kind counts on the nav (#2741): each is drawn by the
+    //     kind's state map, named once -- see `check_nav_counts`.
+    if let Err(error) = check_nav_counts(&d) {
+        panic!("descriptor.payload_paths: {error}");
     }
 }
 
@@ -3298,6 +3376,14 @@ mod tests {
         DeclaresAPage,
         /// Claims `test:thing` with a page whose name is blank (clause 29).
         DeclaresAPageWithABlankName,
+        /// Claims `test:thing` with a page, opens its tickets there at
+        /// `ticket/{key}`, and answers that address: conforming (clause 31,
+        /// #2740).
+        OpensItsTicketsOnItsPage,
+        /// Opens its tickets on its page, whose view it never answers.
+        OpensItsTicketsWhereItAnswersNoPage,
+        /// Opens its tickets at a path without `{key}`.
+        OpensItsTicketsAtAPathWithoutTheKey,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3438,7 +3524,10 @@ mod tests {
                             vec![RoleClaim::new(MONITORING, [])]
                         }
                         Behavior::ClaimsItsCustomRole => vec![RoleClaim::new("test:thing", [])],
-                        Behavior::DeclaresAPage => {
+                        Behavior::DeclaresAPage
+                        | Behavior::OpensItsTicketsOnItsPage
+                        | Behavior::OpensItsTicketsWhereItAnswersNoPage
+                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
                             vec![RoleClaim::new("test:thing", []).with_page("Things")]
                         }
                         Behavior::DeclaresAPageWithABlankName => {
@@ -3634,6 +3723,21 @@ mod tests {
                         }
                         Behavior::EditorNameOnATicket => vec![KindPaths {
                             editor_name: vec![PayloadPath::of(["fields", "status", "name"])],
+                            ..good
+                        }],
+                        Behavior::OpensItsTicketsOnItsPage
+                        | Behavior::OpensItsTicketsWhereItAnswersNoPage => vec![KindPaths {
+                            opens_at: Some(crate::page::OpensAt {
+                                page: "test:thing".to_owned(),
+                                path: "ticket/{key}".to_owned(),
+                            }),
+                            ..good
+                        }],
+                        Behavior::OpensItsTicketsAtAPathWithoutTheKey => vec![KindPaths {
+                            opens_at: Some(crate::page::OpensAt {
+                                page: "test:thing".to_owned(),
+                                path: "ticket".to_owned(),
+                            }),
                             ..good
                         }],
                         Behavior::EditorNameOntoAnObject => vec![KindPaths {
@@ -3957,6 +4061,16 @@ mod tests {
                     ..ConnectionInfo::default()
                 }),
             }
+        }
+
+        async fn page_view(
+            &self,
+            address: &crate::page::PageAddress,
+        ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            let answers = matches!(self.behavior, Behavior::OpensItsTicketsOnItsPage)
+                && address.page == "test:thing"
+                && address.path.starts_with("ticket/");
+            Ok(answers.then(|| crate::view::SourceView::new(Vec::new())))
         }
 
         async fn sync(
@@ -4548,6 +4662,38 @@ mod tests {
         .await;
     }
 
+    // -- clause 31: where a kind's items open (#2740) ---------------------
+
+    #[tokio::test]
+    async fn accepts_a_kind_that_opens_at_an_address_its_page_answers() {
+        run(Behavior::OpensItsTicketsOnItsPage)
+            .await
+            .expect("tickets open on the adapter's own page, which answers there");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_opens_where_its_source_answers_no_page() {
+        rejects(
+            Behavior::OpensItsTicketsWhereItAnswersNoPage,
+            r#"descriptor.payload_paths: kind "ticket" opens at"#,
+        )
+        .await;
+        rejects(
+            Behavior::OpensItsTicketsWhereItAnswersNoPage,
+            "page_view answers no page there",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_opens_at_a_path_without_its_key() {
+        rejects(
+            Behavior::OpensItsTicketsAtAPathWithoutTheKey,
+            r#"descriptor.payload_paths: kind "ticket" opens at "ticket", which does not hold `{key}` exactly once"#,
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn accepts_well_spelled_search_aliases() {
         run(Behavior::DeclaresASearchAlias)
@@ -5077,6 +5223,55 @@ mod tests {
             entry: PayloadPath::default(),
         }];
         assert_eq!(super::check_saved_view_paths(&d), Ok(()));
+    }
+
+    // -- clause 32: the tones that count on the nav (#2741) -----------------
+
+    #[test]
+    fn a_kind_counts_on_the_nav_only_tones_its_state_map_draws() {
+        use knobas_spi_types::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+        use knobas_spi_types::tone::Tone;
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        let kind = d.entity_kinds[0].id.clone();
+        d.payload_paths = vec![KindPaths {
+            kind: kind.clone(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                values: vec![
+                    StateValue::of("waiting", Tone::Warn),
+                    StateValue::of("failed", Tone::Err),
+                ],
+                ..StatePath::default()
+            }],
+            nav_counts: vec![Tone::Warn, Tone::Err],
+            ..KindPaths::default()
+        }];
+        assert_eq!(super::check_nav_counts(&d), Ok(()));
+
+        d.payload_paths[0].nav_counts = vec![Tone::Warn, Tone::Info];
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            format!(
+                "kind {kind:?} counts the tone \"info\" on the nav, which its state map does not draw"
+            )
+        );
+
+        d.payload_paths[0].nav_counts = vec![Tone::Err, Tone::Err];
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            format!("kind {kind:?} counts the tone \"err\" on the nav twice")
+        );
+
+        d.payload_paths[0].nav_counts = vec![Tone::Err];
+        d.payload_paths[0].kind = "berth".into();
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            "kind \"berth\" counts on the nav, and the descriptor declares no such kind"
+        );
     }
 
     #[tokio::test]

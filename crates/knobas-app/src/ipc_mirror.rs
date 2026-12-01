@@ -403,6 +403,7 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     crate::sources::SourceSummary::export_all(cfg)?;
     crate::sources::RoleRun::export_all(cfg)?;
     crate::sources::InstalledPage::export_all(cfg)?;
+    crate::sources::nav::PageCounts::export_all(cfg)?;
     crate::sources::keeps::KindKeeps::export_all(cfg)?;
     crate::sources::keeps::ParentKindKeeps::export_all(cfg)?;
     crate::sources::PageOlder::export_all(cfg)?;

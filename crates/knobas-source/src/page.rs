@@ -259,6 +259,76 @@ impl Pace {
     }
 }
 
+pub use knobas_spi_types::payload::OpensAt;
+
+/// Each kind that declares where its items open
+/// ([`KindPaths::opens_at`](crate::KindPaths::opens_at), #2740) is a kind
+/// the descriptor declares, and its address is well formed: a page a claim
+/// of this descriptor declares, and a path of plain segments holding
+/// `{key}` once, with no view state (knobas owns that) and nothing the
+/// shell's address would not hand back as written. Static: install holds it
+/// as its *opens at* rule, and the battery as clause 31.
+///
+/// # Errors
+///
+/// A sentence naming the kind and the fault.
+pub fn check_opens_at(descriptor: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in &descriptor.payload_paths {
+        let Some(opens) = &paths.opens_at else {
+            continue;
+        };
+        let kind = paths.kind.as_str();
+        if !descriptor.entity_kinds.iter().any(|k| k.id == kind) {
+            return Err(format!(
+                "kind {kind:?} declares where its items open, and the descriptor declares no \
+                 such kind"
+            ));
+        }
+        let page = opens.page.as_str();
+        let brought = descriptor
+            .roles
+            .iter()
+            .any(|claim| claim.role == page && claim.page.is_some());
+        if !brought {
+            return Err(format!(
+                "kind {kind:?} opens on {page:?}, which is no page this adapter brings: no \
+                 role it claims declares one under that name"
+            ));
+        }
+        let path = opens.path.as_str();
+        if path
+            .chars()
+            .any(|ch| ch == '\\' || ch.is_whitespace() || ch.is_control())
+        {
+            return Err(format!(
+                "kind {kind:?} opens at {path:?}, which holds a backslash, a space or a \
+                 control character"
+            ));
+        }
+        if path.contains(['?', '#']) {
+            return Err(format!(
+                "kind {kind:?} opens at {path:?}, which holds `?` or `#`; the view state is \
+                 knobas', never the path's"
+            ));
+        }
+        if path
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        {
+            return Err(format!(
+                "kind {kind:?} opens at {path:?}, which has an empty, `.` or `..` segment"
+            ));
+        }
+        let rest = path.replacen(OpensAt::KEY, "", 1);
+        if rest.len() == path.len() || rest.contains(['{', '}']) {
+            return Err(format!(
+                "kind {kind:?} opens at {path:?}, which does not hold `{{key}}` exactly once"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +471,96 @@ mod tests {
             "a bound in characters, not bytes"
         );
         assert_eq!(asked.kept(&[]).state, ViewState::new());
+    }
+
+    fn yard(opens_at: Option<OpensAt>) -> crate::SourceDescriptor {
+        let mut d: crate::SourceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "yard", "adapter_kind": "harbour", "name": "Harbour", "capabilities": [],
+            "adapter_version": "1.0.0", "auth_methods": [], "write_ops": [],
+            "entity_kinds": [
+                { "id": "transfer", "label": "Transfer", "plural": "Transfers",
+                  "monogram": "TF", "full_sync_exhaustive": false }
+            ],
+            "config_schema": {},
+            "roles": [{ "role": "harbour:desk", "reads": [], "page": { "name": "Desk" } }],
+        }))
+        .unwrap();
+        d.payload_paths = vec![crate::KindPaths {
+            kind: "transfer".into(),
+            opens_at,
+            ..crate::KindPaths::default()
+        }];
+        d
+    }
+
+    fn at(page: &str, path: &str) -> Option<OpensAt> {
+        Some(OpensAt {
+            page: page.into(),
+            path: path.into(),
+        })
+    }
+
+    /// A kind opens on a page its adapter brings, at a path its key completes (#2740).
+    #[test]
+    fn a_kind_opens_at_a_path_on_a_page_its_adapter_brings() {
+        assert_eq!(check_opens_at(&yard(None)), Ok(()));
+        assert_eq!(
+            check_opens_at(&yard(at("harbour:desk", "transfer/{key}"))),
+            Ok(())
+        );
+        assert_eq!(check_opens_at(&yard(at("harbour:desk", "{key}"))), Ok(()));
+        assert_eq!(
+            check_opens_at(&yard(at("harbour:desk", "lane/a/{key}/log"))),
+            Ok(())
+        );
+    }
+
+    /// Each fault is refused, with a sentence naming the kind.
+    #[test]
+    fn an_address_that_is_not_well_formed_is_refused() {
+        let refused = |opens: Option<OpensAt>, says: &str| {
+            let error = check_opens_at(&yard(opens.clone())).expect_err(&format!("{opens:?}"));
+            assert!(error.contains("\"transfer\""), "{error}");
+            assert!(error.contains(says), "{opens:?}: {error}");
+        };
+        refused(at("harbour:quay", "transfer/{key}"), "no page");
+        refused(at("other:desk", "transfer/{key}"), "no page");
+        refused(at("", "transfer/{key}"), "no page");
+        refused(at("harbour:desk", "transfer"), "{key}");
+        refused(at("harbour:desk", "transfer/{key}/{key}"), "{key}");
+        refused(at("harbour:desk", "transfer/{id}/{key}"), "{key}");
+        refused(at("harbour:desk", "transfer/{key"), "{key}");
+        refused(at("harbour:desk", "/transfer/{key}"), "segment");
+        refused(at("harbour:desk", "transfer//{key}"), "segment");
+        refused(at("harbour:desk", "transfer/{key}/"), "segment");
+        refused(at("harbour:desk", "transfer/../{key}"), "segment");
+        refused(at("harbour:desk", "./{key}"), "segment");
+        refused(at("harbour:desk", "transfer/{key}?tab=log"), "view state");
+        refused(at("harbour:desk", "transfer/{key}#log"), "view state");
+        refused(at("harbour:desk", "transfer {key}"), "space");
+        refused(at("harbour:desk", "transfer\\{key}"), "space");
+        refused(at("harbour:desk", "transfer\n{key}"), "space");
+        let mut unknown = yard(at("harbour:desk", "transfer/{key}"));
+        unknown.payload_paths[0].kind = "berth".into();
+        let error = check_opens_at(&unknown).unwrap_err();
+        assert!(
+            error.contains("\"berth\"") && error.contains("no such kind"),
+            "{error}"
+        );
+    }
+
+    /// The key takes the placeholder's place, as written; an empty key opens nowhere.
+    #[test]
+    fn an_item_s_path_is_the_template_with_its_key() {
+        let opens = at("harbour:desk", "transfer/{key}/log").unwrap();
+        assert_eq!(
+            opens.path_of("reefer-1").as_deref(),
+            Some("transfer/reefer-1/log")
+        );
+        assert_eq!(
+            opens.path_of("a b/c").as_deref(),
+            Some("transfer/a b/c/log")
+        );
+        assert_eq!(opens.path_of(""), None);
     }
 }

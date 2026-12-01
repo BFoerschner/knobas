@@ -17,6 +17,7 @@ import { keyOf } from "../../../time/format";
 import { FIXTURE_SOURCES } from "./sources";
 import { endFakeRun, fixtureBuildEntity, runView } from "./builds";
 import { pullView } from "./views/pulls";
+import { fakeYardEntries } from "./views/adapter-page";
 import { repoFileBytes, repoFilePiped, repoRefusals, repoView } from "./views/repos";
 
 /**
@@ -266,7 +267,11 @@ function getEntity(args: Record<string, unknown>) {
   if (!id.includes(":") || id.startsWith(":") || id.endsWith(":")) {
     throw { code: "invalid", message: `entity id ${id} has no ':' separating namespace from key`, source_id: null };
   }
-  const entry = CORPUS.find((candidate) => candidate.entity_id === id) ?? buildEntry(id) ?? fakeEpicEntry(id);
+  const entry =
+    CORPUS.find((candidate) => candidate.entity_id === id) ??
+    buildEntry(id) ??
+    fakeEpicEntry(id) ??
+    fakeYardEntries(FIXTURE_SOURCES).find((candidate) => candidate.entity_id === id);
   if (!entry) {
     throw { code: "not_found", message: `${id} is not in the mirror`, source_id: null };
   }

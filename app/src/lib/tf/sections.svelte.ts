@@ -22,8 +22,11 @@ export interface SectionEntry {
   readonly detail?: string;
   /** The other first segments of an address that belong to the section: a run (`#/build/…`) is Builds'. */
   readonly heads?: readonly string[];
-  /** Where its way in is drawn: an entry in the nav, the cog (Settings), or nowhere (Job, which is a ticket's page). */
-  readonly shown: "nav" | "cog" | "none";
+  /**
+   * Where its way in is drawn: an entry in the nav, the cog (Settings), only the launcher's row (an adapter's page whose
+   * entry the reader hid, #2727), or nowhere (Job, which is a ticket's page).
+   */
+  readonly shown: "nav" | "cog" | "launcher" | "none";
   /** Its turn among the pages opened ahead of their press (`ahead.ts`), lowest first; none when it is not. */
   readonly ahead?: number;
   /** The launcher's filter on the section (#2425): the grammar's own text, with the space after it. */
@@ -113,11 +116,10 @@ export function navSections(): Exclude<Section, "job" | "settings">[] {
     .map((one) => one.id);
 }
 
-/** The sections with a way in (the nav's entries, then the cog), in that order: the launcher's rows. */
+/** The sections with a way in (the nav's entries, then the cog, then the hidden pages), in that order: the launcher's rows. */
 export function placeSections(): Exclude<Section, "job">[] {
-  return sections()
-    .filter((one) => one.shown !== "none")
-    .map((one) => one.id);
+  const all = sections();
+  return [...all.filter((one) => one.shown === "nav" || one.shown === "cog"), ...all.filter((one) => one.shown === "launcher")].map((one) => one.id);
 }
 
 /** The sections opened ahead of their press, in their turn; added ones after the built-in, in the order they came. */
@@ -148,19 +150,21 @@ export function sectionWithFilter(text: string): Section | undefined {
   return sections().find((one) => one.filter === text)?.id;
 }
 
-/** What an added section says of itself: a nav entry, opened ahead when `ahead` says so. */
+/** What an added section says of itself: a nav entry, opened ahead when `ahead` says so, or no entry when `hidden`. */
 export interface AddedSection {
   readonly id: string;
   readonly name: string;
   readonly detail: string;
   readonly heads?: readonly string[];
   readonly ahead?: boolean;
+  /** No nav entry (#2727): its addresses still open, and the launcher still lists it. */
+  readonly hidden?: boolean;
 }
 
 /**
- * Add a section at run time, with a nav entry after the built-in sections and before *Link sets* and *Time*; returns
- * what takes it away again. Refuses an id or head that is already an address of the shell's: the address would be read
- * as two places. Every reader of the list follows it at once: the nav, the launcher, the addresses, crumbs and `Esc`.
+ * Add a section at run time, with a nav entry after the built-in sections and before *Link sets* and *Time* (none when
+ * `hidden`); returns what takes it away again. Refuses an id or head that is already an address of the shell's: the
+ * address would be read as two places. Every reader of the list follows it at once: the nav, the launcher, the addresses, crumbs and `Esc`.
  */
 export function addSection(section: AddedSection): () => void {
   const heads = [section.id, ...(section.heads ?? [])];
@@ -173,7 +177,7 @@ export function addSection(section: AddedSection): () => void {
     name: section.name,
     detail: section.detail,
     heads: section.heads ?? [],
-    shown: "nav",
+    shown: section.hidden ? "launcher" : "nav",
     ...(section.ahead ? { ahead: Number.MAX_SAFE_INTEGER } : {}),
   };
   added = [...added, entry];

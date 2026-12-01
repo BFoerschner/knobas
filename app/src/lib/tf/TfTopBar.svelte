@@ -11,6 +11,10 @@
   coloured by the most critical state among them, which expands over the nav
   on hover, or while its entry has the keyboard's focus, to the counts by
   state. The expansion overlays the entries after it, so nothing moves.
+
+  An adapter's page draws two counts in that bubble's tones (#2741): the
+  items that wait for the reader in amber and the ones that failed in red,
+  each only above zero.
 -->
 <script lang="ts">
   import type { Inbox } from "../inbox/inbox.svelte";
@@ -21,6 +25,7 @@
   import { BUBBLE_TONE } from "./builds/builds";
   import { sectionHash, type Section } from "./route";
   import { navSections, sectionName } from "./sections.svelte";
+  import { countsWords, navCounts } from "./adapter-page/counts.svelte";
   import { updates as sharedUpdates, type Updates } from "./update.svelte";
   import { cogTitle, marked } from "./settings/updates";
 
@@ -106,6 +111,7 @@
   <nav class="tf-nav" aria-label="Main" {@attach keepCurrentInView}>
     {#each navSections() as section (section)}
       {@const count = badge(section)}
+      {@const tally = navCounts(section)}
       <!-- `data-section` names the entry whatever place its link holds: what the speed checks press. -->
       <a href={navHref(section)} data-section={section} aria-current={section === current ? "page" : undefined} onclick={(event) => press(event, section)}>
         {sectionName(section)}
@@ -120,6 +126,12 @@
               {/each}
             </span>
             <span class="tf-sr">, unread runs: {bubbleWords}</span>
+          </span>
+        {:else if tally !== null}
+          <span class="tf-bubble tf-bubble-pair" title={countsWords(tally)} data-testid="page-counts">
+            {#if tally.warn > 0}<span class="tf-count tf-warn" aria-hidden="true" data-tone="warn">{tally.warn}</span>{/if}
+            {#if tally.err > 0}<span class="tf-count tf-err" aria-hidden="true" data-tone="err">{tally.err}</span>{/if}
+            <span class="tf-sr">, {countsWords(tally)}</span>
           </span>
         {/if}
       </a>

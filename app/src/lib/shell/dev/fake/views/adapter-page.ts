@@ -38,6 +38,9 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 /** The keys of the page's view state, as the fixture's descriptor names them. */
 export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope"];
 
+/** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
+export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
+
 /** The yard's ranges (#2734): the value of key `range` (`null`: unset, the default), its words, how far back in seconds. */
 const RANGES: [string | null, string, number][] = [
   [null, "Last 30 minutes", 1800],
@@ -116,6 +119,15 @@ export function holdYard(count: number): void {
 function fateOf(i: number): State {
   if (i >= HELD) return i % 12 === 2 ? "failed" : "done";
   return i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done";
+}
+
+/**
+ * A yard's transfers in the tones its page's entry counts (#2741): the waiting ones (`warn`) and the failed (`err`) of
+ * those the yard holds, which are the ones the mirror has; the log's older ones are past it.
+ */
+export function fakeYardCounts(): { warn: number; err: number } {
+  const held = Array.from({ length: yardHeld }, (_, i) => fateOf(i));
+  return { warn: held.filter((fate) => TONE[fate] === "warn").length, err: held.filter((fate) => TONE[fate] === "err").length };
 }
 
 /** The yard's table, as the fixture's (`family/pages.rs`) draws it: a column of each kind. */
@@ -301,6 +313,29 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
     };
     return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase() };
   });
+}
+
+/**
+ * The yard's transfers as the mirror holds them (#2740), for every fixture source whose yard is on: what the launcher
+ * finds and what `get_entity` answers, shaped as the fake corpus's entries (`corpus.ts`), so a transfer opens from
+ * them as from the real mirror. The entity id is `<source>:<key>`, the key the one its row's address names.
+ */
+export function fakeYardEntries(sources: readonly SourceSummary[], now = Date.now()) {
+  return sources
+    .filter((source) => source.adapter_kind === "wasm-fixture" && (source.config as Record<string, unknown> | null)?.["lanes"] === true)
+    .flatMap((source) =>
+      transfers(now, source.id).map((one) => ({
+        entity_id: `${source.id}:${one.row.key}`,
+        kind: "transfer",
+        title: one.head.title,
+        updated_at: new Date(one.started).toISOString(),
+        body_text: one.head.sub,
+        author: null,
+        web_url: null,
+        deleted_at: null,
+        payload: { source: source.id, path: one.head.facts[0]![1], chip: { text: one.state, tone: TONE[one.state] } } as Record<string, unknown>,
+      })),
+    );
 }
 
 /**

@@ -1224,6 +1224,14 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // appended at the foot (§10.8).
         commands::sources::page_asks_first,
         commands::sources::set_page_asks_first,
+        // A page's nav entry hidden or shown (spec #2719, #2727), appended at
+        // the foot (§10.8).
+        commands::sources::set_page_hidden,
+        // A page's nav counts and the switch per source (spec #2719, #2741),
+        // appended at the foot (§10.8).
+        commands::sources::page_counts,
+        commands::sources::counted_on_nav,
+        commands::sources::set_counted_on_nav,
     ]
 }
 

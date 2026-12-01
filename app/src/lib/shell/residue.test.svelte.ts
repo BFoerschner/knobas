@@ -314,6 +314,10 @@ vi.mock("../ipc/sources", () => ({
   pendingWrites: () => deferred([]),
   // The installed adapter pages and a page's view (#2726): none installed.
   installedPages: () => deferred([]),
+  setPageHidden: () => deferred(false),
+  pageCounts: () => deferred([]),
+  countedOnNav: () => deferred(true),
+  setCountedOnNav: (_id: string, on: unknown) => deferred(on),
   pageView: () => deferred(null),
   pageHeld: () => deferred(null),
   pageRail: () => deferred(null),
@@ -851,6 +855,10 @@ function settingsPorts() {
     updateAdapter: () => new Promise<never>(() => {}),
     switchAdapterPermission: () => new Promise<never>(() => {}),
     uninstallAdapter: () => new Promise<never>(() => {}),
+    installedPages: () => deferred([]),
+    setPageHidden: () => new Promise<never>(() => {}),
+    countedOnNav: () => deferred(true),
+    setCountedOnNav: () => new Promise<never>(() => {}),
     listen: (event: string, handler: (event: { payload: unknown }) => void) => mockedListen(event, handler),
     ticketViews: () => deferred([]),
     hideSavedView: () => deferred(undefined),
@@ -3040,7 +3048,7 @@ const CASES: Case[] = [
     name: "TfAdapterPage",
     source: "lib/tf/adapter-page/TfAdapterPage.svelte",
     open: (target) => {
-      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }] }]);
+      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }], item_paths: {}, hidden: false }]);
       return {
         app: mount(TfAdapterPage, {
           target,

@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -612,9 +612,10 @@ function pagesOf(template: SourceDescriptor): string[] {
 /**
  * The installed adapter pages (#2725), as `installed_pages` answers them:
  * each page an adapter on offer declares, with the enabled sources that
- * claim its role, by name, then role; each page's sources in id order.
+ * claim its role, in the order the adapters are on offer (installed, #2727);
+ * each page's sources in id order, and whether the reader hid its entry.
  */
-function installedPages(): InstalledPage[] {
+function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
   const pages = FIXTURE_ADAPTERS.flatMap((template: SourceDescriptor) =>
     template.roles.flatMap((claim) =>
       claim.page
@@ -626,15 +627,19 @@ function installedPages(): InstalledPage[] {
               // The descriptor's default pace (#2742), else knobas' own.
               pace: claim.page.pace ?? ("15s" as const),
               sources: answeredSources()
-                .filter((source) => source.enabled && source.roles.some((own) => own.role === claim.role))
+                // A source fills the role while it claims it and its last run missed none of its paths (#1199).
+                .filter((source) => source.enabled && fills(source, claim.role))
                 .map((source) => ({ id: source.id, display_name: source.display_name }))
                 .sort((a, b) => a.id.localeCompare(b.id)),
+              // Where its kinds' items open (#2740): the fixture's transfers, on the fixture's own page.
+              item_paths: claim.role === FIXTURE_PAGE_ROLE ? { ...FIXTURE_ITEM_PATHS } : {},
+              hidden: hidden.has(claim.role),
             },
           ]
         : [],
     ),
   );
-  return pages.sort((a, b) => a.name.localeCompare(b.name) || a.role.localeCompare(b.role));
+  return pages;
 }
 
 /**
@@ -904,6 +909,10 @@ export function handlers(): Handlers {
   const keeps = new Map<string, Map<string, Keep>>();
   // *Ask before every write* per source (#2750), per window: the sources it is on for.
   const asksFirst = new Set<string>();
+  // The pages whose nav entry the reader hid (#2727), by role, per window; an uninstall drops its adapter's.
+  const hiddenPages = new Set<string>();
+  // The sources whose *Count on the navigation* is off (#2741), per window.
+  const uncounted = new Set<string>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -914,7 +923,39 @@ export function handlers(): Handlers {
     preview_install_adapter: (args) => previewFor(String(args["manifest"] ?? "")),
     install_adapter: (args) => installAdapter(args),
     list_installed_adapters: () => INSTALLED,
-    installed_pages: () => installedPages(),
+    installed_pages: () => installedPages(hiddenPages),
+    // Each page's counts (#2741), as the mirror would count them: a yard's waiting and failed transfers, summed over
+    // its enabled sources whose switch is on.
+    page_counts: () =>
+      installedPages(hiddenPages).map((page) => {
+        const yards = page.sources.filter((one) => {
+          if (uncounted.has(one.id)) return false;
+          const config = (answeredSources().find((source) => source.id === one.id)?.config ?? {}) as Record<string, unknown>;
+          return config["lanes"] === true;
+        });
+        const per = fakeYardCounts();
+        return {
+          role: page.role,
+          counts: [
+            { tone: "warn" as const, count: per.warn * yards.length },
+            { tone: "err" as const, count: per.err * yards.length },
+          ],
+        };
+      }),
+    counted_on_nav: (args) => !uncounted.has(String(args["id"] ?? "")),
+    set_counted_on_nav: (args) => {
+      const id = String(args["id"] ?? "");
+      if (args["on"] === false) uncounted.add(id);
+      else uncounted.delete(id);
+      return !uncounted.has(id);
+    },
+    set_page_hidden: (args) => {
+      const role = String(args["role"] ?? "");
+      if (!installedPages(hiddenPages).some((page) => page.role === role)) throw { code: "not_found", message: `no installed adapter brings a page for ${role}`, source_id: null };
+      if (args["hidden"] === true) hiddenPages.add(role);
+      else hiddenPages.delete(role);
+      return hiddenPages.has(role);
+    },
     // The view of an address on the fixture's page (#2726), as the fixture answers it, held as the backend holds it (#2730).
     page_view: (args) => {
       const id = String(args["sourceId"] ?? "");
@@ -991,7 +1032,10 @@ export function handlers(): Handlers {
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
     switch_adapter_permission: (args) => switchPermission(args),
-    uninstall_adapter: (args) => uninstallOne(args),
+    uninstall_adapter: (args) => {
+      for (const role of [...hiddenPages]) if (role.startsWith(`${String(args["kind"] ?? "")}:`)) hiddenPages.delete(role);
+      return uninstallOne(args);
+    },
     credential_health: () => answeredSources().map((source) => source.health),
     sync_status: () => answeredSources().map((source) => fakeStatus(source)),
     list_sync_runs: (args) => fakeRuns(args),
@@ -1004,7 +1048,13 @@ export function handlers(): Handlers {
     sync_all: () => syncAll(),
     sync_role: (args) => syncRole(args),
     reindex_fts: () => null,
-    delete_source: () => null,
+    // A source added in this window goes (#2727: its page's entry with it); a seeded one stays, as before.
+    delete_source: (args) => {
+      const id = String(args["id"] ?? "");
+      const at = FIXTURE_SOURCES.findIndex((row) => row.id === id);
+      if (at >= 0 && !SEEDED.has(id)) (FIXTURE_SOURCES as unknown[]).splice(at, 1);
+      return null;
+    },
     // Stored for the session (#2440), so a page opened after turning it off draws its embeds as placeholders.
     run_embedded_html: (args) => !EMBEDS_OFF.has(String(args["id"] ?? "")),
     set_run_embedded_html: (args) => {
@@ -1013,15 +1063,19 @@ export function handlers(): Handlers {
       else EMBEDS_OFF.delete(id);
       return !EMBEDS_OFF.has(id);
     },
-    // Answered, never stored: the row the page draws next is the fixture's
-    // with the patch laid over it, which is what `update_source` answers.
+    // Answered, never stored for a seeded source: the row the page draws next is the fixture's
+    // with the patch laid over it, which is what `update_source` answers. A source added in this
+    // window keeps it (#2727: switched off, it stops filling its page).
     update_source: (args) => {
       const id = String(args["id"] ?? "");
-      const source = FIXTURE_SOURCES.find((row) => row.id === id);
+      const at = FIXTURE_SOURCES.findIndex((row) => row.id === id);
+      const source = FIXTURE_SOURCES[at];
       if (!source) throw { code: "not_found", message: `no source ${id}`, source_id: id };
       const patch = (args["patch"] ?? {}) as Record<string, unknown>;
       const set = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== null && value !== undefined));
-      return { ...source, ...set };
+      const next = { ...source, ...set };
+      if (!SEEDED.has(id)) (FIXTURE_SOURCES as unknown[])[at] = next;
+      return next;
     },
     backfill_source: () => 94,
     // The accept is answered and kept on the fixture, and starts the run it

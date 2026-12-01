@@ -59,6 +59,13 @@ export const RESETS: Record<string, () => Promise<void>> = {
   // The installed adapter pages and their entries (#2726): a test's page would give the next one's nav its entry.
   "tf/adapter-page/pages.svelte.ts#held": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   "tf/adapter-page/pages.svelte.ts#entries": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/pages.svelte.ts#asked": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/pages.svelte.ts#declared": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  // The counts on a page's entry (#2741) and the read the shell handed: a test's counts would draw in the next one.
+  "tf/adapter-page/counts.svelte.ts#held": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
+  "tf/adapter-page/counts.svelte.ts#reading": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
+  "tf/adapter-page/counts.svelte.ts#again": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
+  "tf/adapter-page/pages.svelte.ts#opening": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   "tf/adapter-page/walk.svelte.ts#walk": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/walk.svelte.ts#going": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/paces.svelte.ts#chosen": async () => (await import("../tf/adapter-page/paces.svelte")).forgetPaces(),

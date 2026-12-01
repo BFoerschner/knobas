@@ -5,6 +5,7 @@ import { kindRegistry } from "../../shell/kind-registry.svelte";
 import { page as codeRowPage } from "../code-row/page";
 import { pageFor } from "../pages";
 import { parseTfHash } from "../route";
+import { forgetPages, holdPages } from "../adapter-page/pages.svelte";
 import { groupsOf, hiddenOf, sectionOf, viaLabel } from "./connections";
 
 test("a set's reason names its rule in prototype-6's words", () => {
@@ -76,4 +77,25 @@ test("a member knobas has no row for reads by its name, as Save as a link set of
   const read = { sets: [{ id: "s", name: "S", via: { kind: "manual" as const, value: "jira:PAY-1", title: null }, members: [member] }], parent: null };
   expect(groupsOf(read)[0]!.rows[0]!.title).toBe("payout-service");
   expect(hiddenOf({ sets: [{ ...read.sets[0]!, members: [{ ...member, hidden: true }] }], parent: null })[0]!.title).toBe("payout-service");
+});
+
+test("a job's row of an item its kind opens on an adapter's page opens there (#2740)", () => {
+  holdPages([
+    {
+      role: "wasm-fixture:survey-desk",
+      name: "Survey desk",
+      adapter_kind: "wasm-fixture",
+      pace: "15s",
+      sources: [{ id: "yard", display_name: "Harbour yard" }],
+      item_paths: { transfer: "transfer/{key}" },
+      hidden: false,
+    },
+  ]);
+  try {
+    const member = { kind: "repo" as const, entity_id: "yard:reefer-89806319", entity_kind: "transfer", title: "Discharge QWRU 1234567", hidden: false };
+    const set = { id: "a", name: "a", via: { kind: "manual" as const, value: "jira:PAY-1", title: null }, members: [member] };
+    expect(groupsOf({ sets: [set], parent: null })[0]!.rows[0]!.href).toBe("#/wasm-fixture.survey-desk/yard/transfer/reefer-89806319");
+  } finally {
+    forgetPages();
+  }
 });
