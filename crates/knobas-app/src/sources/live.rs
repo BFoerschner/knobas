@@ -135,6 +135,9 @@ struct Inner {
     /// hold as their rows show (#2746): not asked again while the row shows
     /// the same state.
     tried: Mutex<super::catch_up::Tried>,
+    /// What a catch-up's refreshes left in the mirror (#2770): not a change
+    /// that overtakes the read it followed.
+    caught: Mutex<super::catch_up::Caught>,
 }
 
 /// How old an answer a page was given from what knobas held must be for the
@@ -285,6 +288,7 @@ impl LiveSources {
             store: Mutex::new(None),
             recipes: Mutex::new(HashMap::new()),
             tried: Mutex::new(super::catch_up::Tried::default()),
+            caught: Mutex::new(super::catch_up::Caught::default()),
         }))
     }
 
@@ -293,6 +297,15 @@ impl LiveSources {
     pub(crate) fn tried(&self) -> std::sync::MutexGuard<'_, super::catch_up::Tried> {
         self.0
             .tried
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What a watch's catch-up brought into the mirror (#2770, `catch_up`):
+    /// `page_held` does not count it as the items changing since a read.
+    pub(crate) fn caught(&self) -> std::sync::MutexGuard<'_, super::catch_up::Caught> {
+        self.0
+            .caught
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -461,6 +474,7 @@ impl LiveSources {
     pub fn forget(&self, id: &str) {
         self.0.forgets.fetch_add(1, Ordering::SeqCst);
         self.tried().forget_source(id);
+        self.caught().forget_source(id);
         let slot = self.0.built.lock().expect("the built sources").remove(id);
         // A slot a build holds right now is let go: whatever it builds is
         // lent to that read alone, and the next read starts a slot anew.

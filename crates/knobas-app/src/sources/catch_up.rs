@@ -116,6 +116,49 @@ impl Tried {
     }
 }
 
+/// The instant each item a catch-up refreshed was left stamped at in the
+/// mirror (#2770): the read the catch-up followed already showed what that
+/// refresh brought, so it is no change of the source's items after the read
+/// ([`super::page_draw::changed_at`]). A later run or refresh stamps the item
+/// anew, and from then it counts again. Held in the app's
+/// [`LiveSources`](super::live::LiveSources), dropped with its source.
+#[derive(Debug, Default)]
+pub struct Caught {
+    stamps: HashMap<String, chrono::DateTime<chrono::Utc>>,
+    order: VecDeque<String>,
+}
+
+impl Caught {
+    fn remember(&mut self, entity: &str, stamp: chrono::DateTime<chrono::Utc>) {
+        if self.stamps.insert(entity.to_owned(), stamp).is_none() {
+            self.order.push_back(entity.to_owned());
+        }
+        while self.order.len() > TRIED_MOST {
+            if let Some(oldest) = self.order.pop_front() {
+                self.stamps.remove(&oldest);
+            }
+        }
+    }
+
+    /// Each item of source `source_id` a catch-up refreshed, with the
+    /// instant the refresh left it stamped at.
+    pub(crate) fn of(&self, source_id: &str) -> Vec<(String, chrono::DateTime<chrono::Utc>)> {
+        let prefix = format!("{source_id}:");
+        self.stamps
+            .iter()
+            .filter(|(entity, _)| entity.starts_with(&prefix))
+            .map(|(entity, stamp)| (entity.clone(), *stamp))
+            .collect()
+    }
+
+    /// Forget every item of source `source_id`.
+    pub(crate) fn forget_source(&mut self, source_id: &str) {
+        let prefix = format!("{source_id}:");
+        self.stamps.retain(|entity, _| !entity.starts_with(&prefix));
+        self.order.retain(|entity| !entity.starts_with(&prefix));
+    }
+}
+
 /// What the mirror holds of one item.
 #[derive(Debug, Clone)]
 pub(crate) struct Mirrored {
@@ -273,6 +316,9 @@ async fn catch_up_behind(
             }
             Ok(_) => {
                 caught.asked.push(row.entity.clone());
+                if let Some(stamp) = stamped(&state.pool, &row.entity).await {
+                    state.live.caught().remember(&row.entity, stamp);
+                }
                 state.live.tried().remember(&row.entity, row.state);
             }
             Err(RefreshError::Build(_) | RefreshError::Sync(_)) => {
@@ -285,6 +331,22 @@ async fn catch_up_behind(
         }
     }
     Ok(caught)
+}
+
+/// The instant the mirror's copy of `entity` was last stamped or
+/// tombstoned, as [`super::page_draw::changed_at`] reads it.
+async fn stamped(pool: &sqlx::PgPool, entity: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+        "select greatest(i.synced_at, e.deleted_at)
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.entity_id = $1",
+    )
+    .bind(entity)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
 }
 
 /// What the mirror holds of `rows`' items, by entity id.

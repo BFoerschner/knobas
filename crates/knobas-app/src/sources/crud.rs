@@ -1910,7 +1910,8 @@ pub async fn page_held(
         });
     let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
     let changed = if draws {
-        super::page_draw::changed_at(pool, source_id).await
+        let caught = live.caught().of(source_id);
+        super::page_draw::changed_at(pool, source_id, &caught).await
     } else {
         None
     };
