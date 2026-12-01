@@ -29,8 +29,14 @@ pub(crate) fn kinds(source: &dyn Source, role: &str) -> Vec<String> {
 }
 
 /// When the items of source `source_id` last changed in the mirror: the
-/// newest write or tombstone of any of them, by a run or a refresh. `None`
-/// for a source the mirror holds nothing of, or a failed read.
+/// newest write, stamp or tombstone of any of them, by a run or a refresh.
+/// A run stamps every item it sees, changed or not (`ITEM_STAMP` in
+/// `knobas-sync`), and the mirror keeps no instant of a change alone, so
+/// this is when a run or a refresh last saw any of them: a held read older
+/// than that gives way to the draw, which is never older than the read it
+/// replaces (as a held tree read gives way to the sync that saw its head,
+/// ADR-0042's note of 2026-11-29). `None` for a source the mirror holds
+/// nothing of, or a failed read.
 pub(crate) async fn changed_at(pool: &PgPool, source_id: &str) -> Option<DateTime<Utc>> {
     sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
         "select max(greatest(i.synced_at, e.deleted_at))
@@ -149,7 +155,8 @@ pub(crate) async fn rail(
 }
 
 /// `address` drawn from the mirror's records of the page's kinds, and the
-/// instant it is as of: the source's last sync. `None` where the page
+/// instant it is as of: the source's last sync, else `changed` (its
+/// [`changed_at`], which the caller has read). `None` where the page
 /// draws from no kind, the source never synced and the mirror holds none
 /// of its records, or the adapter draws nothing. The draw runs off the
 /// async workers: it blocks on its own instance until it answers or its
@@ -159,16 +166,14 @@ pub(crate) async fn draw(
     source: &Arc<dyn Source>,
     source_id: &str,
     address: &PageAddress,
+    changed: Option<DateTime<Utc>>,
 ) -> Option<(SourceView, DateTime<Utc>)> {
     let kinds = kinds(source.as_ref(), &address.page);
     if kinds.is_empty() {
         return None;
     }
-    let (records, synced, changed) = tokio::join!(
-        records(pool, source_id, &kinds),
-        synced_at(pool, source_id),
-        changed_at(pool, source_id),
-    );
+    let (records, synced) =
+        tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
     let at = synced.or(if records.is_empty() { None } else { changed })?;
     let (source, address) = (Arc::clone(source), address.clone());
     let view = tokio::task::spawn_blocking(move || source.page_draw(&address, &records))

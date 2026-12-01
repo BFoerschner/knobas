@@ -1837,14 +1837,17 @@ pub async fn page_held(
                 .map(|view| (held_at, view))
         });
     let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
-    let overtaken = match &held {
-        Some((held_at, _)) if draws => super::page_draw::changed_at(pool, source_id)
-            .await
-            .is_some_and(|changed| changed > *held_at),
-        _ => draws,
+    let changed = if draws {
+        super::page_draw::changed_at(pool, source_id).await
+    } else {
+        None
     };
+    let overtaken = draws
+        && held
+            .as_ref()
+            .is_none_or(|(held_at, _)| changed.is_some_and(|changed| changed > *held_at));
     let drawn = if overtaken {
-        super::page_draw::draw(pool, &lent.source, source_id, &address).await
+        super::page_draw::draw(pool, &lent.source, source_id, &address, changed).await
     } else {
         None
     };

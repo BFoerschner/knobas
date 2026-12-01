@@ -62,11 +62,7 @@ impl<A: Adapter> Guest for A {
 impl<A: Adapter> DrawsGuest for A {
     fn page_draw(instance: wit::Instance, address: String, records: Vec<String>) -> Option<String> {
         let address: knobas_source::page::PageAddress = serde_json::from_str(&address).ok()?;
-        let records: Vec<knobas_source::page::PageRecord> = records
-            .iter()
-            .map(|record| serde_json::from_str(record))
-            .collect::<Result<_, _>>()
-            .ok()?;
+        let records = page_records(&records)?;
         Adapter::page_draw(&A::new(convert::instance(instance)), &address, &records)
             .as_ref()
             .map(to_json)
@@ -76,13 +72,19 @@ impl<A: Adapter> DrawsGuest for A {
     /// rail encoded as `PageRail`'s JSON. A record that does not decode
     /// draws nothing.
     fn rail_draw(instance: wit::Instance, page: String, records: Vec<String>) -> Option<String> {
-        let records: Vec<knobas_source::page::PageRecord> = records
-            .iter()
-            .map(|record| serde_json::from_str(record))
-            .collect::<Result<_, _>>()
-            .ok()?;
+        let records = page_records(&records)?;
         Adapter::rail_draw(&A::new(convert::instance(instance)), &page, &records)
             .as_ref()
             .map(to_json)
     }
+}
+
+/// The mirror's records a draw is handed, each `PageRecord`'s JSON: none
+/// where one does not decode, which draws nothing.
+fn page_records(records: &[String]) -> Option<Vec<knobas_source::page::PageRecord>> {
+    records
+        .iter()
+        .map(|record| serde_json::from_str(record))
+        .collect::<Result<_, _>>()
+        .ok()
 }
