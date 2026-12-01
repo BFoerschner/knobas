@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { forgetWatch, heldToFour, PageWatch, type Landed, type ReadHow } from "./watch.svelte";
+import { forgetWatch, heldToFour, liveWords, PageWatch, type Landed, type ReadHow } from "./watch.svelte";
 
 let asked: ReadHow[] = [];
 let landing: ((landed: Landed) => void)[] = [];
@@ -134,3 +134,14 @@ test("a source's page reads are held to four in flight; a fifth waits for one to
   expect(started.at(-1)).toBe("a6");
 });
 
+
+test("L pauses a watch whose source does not answer, and the control says Paused, and that the source did not answer", async () => {
+  watch.show(true);
+  watch.start();
+  await land("failed");
+  expect(liveWords(watch, "Harbour yard", Date.now()).word).toBe("No answer");
+  watch.toggle();
+  const words = liveWords(watch, "Harbour yard", Date.now());
+  expect(words.word).toBe("Paused");
+  expect(words.title).toBe("Harbour yard did not answer the last read. Not reading by itself. Press L to go on, R to read once.");
+});

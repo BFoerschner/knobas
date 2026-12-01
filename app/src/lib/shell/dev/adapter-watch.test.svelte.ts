@@ -107,11 +107,11 @@ async function start(handlers: Record<string, Handler>, hash = PAGE) {
 test("the address in front is read again one pace after the last answer, and the Live control says the pace and counts down", async () => {
   await start(withFixture(demoHandlers()));
   expect(read).toEqual(["a-yard "]);
-  expect(word(), "the descriptor's default pace").toBe("Live 5 s");
+  expect(word(), "the descriptor's default pace").toBe("Live 5s");
   const full = ring();
   await pass(3_000);
   expect(read, "not before the pace").toEqual(["a-yard "]);
-  expect(live()!.title).toBe("Read again every 5 s while this page is shown. Next read in 2 s.");
+  expect(live()!.title).toBe("Read again every 5s while this page is shown. Next read in 2s.");
   expect(ring(), "the ring empties toward the next read").toBeGreaterThan(full);
   await pass(2_100);
   expect(read).toEqual(["a-yard ", "a-yard "]);
@@ -139,7 +139,7 @@ test("R and ⌘R read now; L pauses, the control says Paused, and L again goes o
   expect(word()).toBe("Paused");
 
   press("l");
-  expect(word()).toBe("Live 5 s");
+  expect(word()).toBe("Live 5s");
   await pass(5_100);
   expect(read).toHaveLength(5);
   pick("Read now");
@@ -189,7 +189,7 @@ test("the pace picked is kept per source, read again at it, and shown on the sou
   const handlers = withFixture(demoHandlers());
   await start(handlers);
   pick("Every 2 seconds");
-  expect(word()).toBe("Live 2 s");
+  expect(word()).toBe("Live 2s");
   expect(handlers["page_pace"]!({ id: "a-yard" }), "kept as the source's setting").toBe("2s");
   await pass(2_100);
   expect(read).toHaveLength(2);
@@ -217,12 +217,12 @@ test("a view that names a pace of its own wins while it is shown, and the contro
   const row = shown()!.querySelector<HTMLElement>(".tf-vt-body [role=row]")!;
   row.click();
   await until(() => location.hash.includes("/transfer/"), "the row never opened");
-  await until(() => word() === "Live 2 s", "the transfer's own pace never took");
-  expect(live()!.title).toMatch(/^This view is read every 2 s of its own while it is shown\./);
+  await until(() => word() === "Live 2s", "the transfer's own pace never took");
+  expect(live()!.title).toMatch(/^This view is read every 2s of its own while it is shown\./);
   live()!.click();
   flushSync();
   expect(items().find((one) => one.getAttribute("aria-checked") === "true")?.textContent, "the source's pace stays marked").toContain("Every 5 seconds");
-  expect(text(menu())).toContain("This view is read every 2 s of its own while it is shown.");
+  expect(text(menu())).toContain("This view is read every 2s of its own while it is shown.");
   live()!.click();
   flushSync();
   const before = read.length;
@@ -230,7 +230,7 @@ test("a view that names a pace of its own wins while it is shown, and the contro
   expect(read).toHaveLength(before + 1);
 
   history.back();
-  await until(() => word() === "Live 5 s", "back on the yard, the source's pace again");
+  await until(() => word() === "Live 5s", "back on the yard, the source's pace again");
 });
 
 test("nothing is read while another page is in front or the window is hidden; on the return one read if the last is older than the pace", async () => {
@@ -259,6 +259,23 @@ test("nothing is read while another page is in front or the window is hidden; on
   expect(read, "back within the pace: the count goes on").toHaveLength(3);
   await pass(3_100);
   expect(read).toHaveLength(4);
+});
+
+test("a new address is not read while the window is hidden, and is read, a person's, once it is shown", async () => {
+  const asked: { tab: string[] | undefined; behind: unknown }[] = [];
+  await start(
+    withFixture(demoHandlers(), (address, args, real) => {
+      asked.push({ tab: address.state["tab"], behind: args["behind"] });
+      return real(args);
+    }),
+  );
+  hideWindow(true);
+  location.hash = `${PAGE}/a-yard?tab=lanes`;
+  await pass(30_000);
+  expect(read, "the window hidden").toEqual(["a-yard "]);
+  hideWindow(false);
+  await until(() => read.length > 1, "nothing read on the return");
+  expect(asked.slice(1), "the new address, as a person's first read").toEqual([{ tab: ["lanes"], behind: false }]);
 });
 
 test("a read replaces only what changed, and never a block that holds a field the reader is typing in", async () => {
@@ -311,7 +328,7 @@ test("a read that fails doubles the wait up to a minute, the control says No ans
   await pass(5_100);
   expect(read).toHaveLength(2);
   expect(word()).toBe("No answer");
-  expect(live()!.title).toBe("Harbour yard did not answer. Asked again in 10 s.");
+  expect(live()!.title).toBe("Harbour yard did not answer. Asked again in 10s.");
   expect(heldNote(), "the last answer stays under the held line, which says from when").toMatch(/^As knobas read it .*Harbour yard did not answer: the yard does not answer$/);
   expect(text(shown()?.querySelector("h1")), "still drawn").toBe("Yard Failed");
   expect(silentInBar()).toEqual(["Harbour yard does not answer"]);
@@ -327,7 +344,7 @@ test("a read that fails doubles the wait up to a minute, the control says No ans
 
   failing = false;
   await pass(60_100);
-  expect(word(), "the first answer restores the pace").toBe("Live 5 s");
+  expect(word(), "the first answer restores the pace").toBe("Live 5s");
   expect(silentInBar()).toEqual([]);
   const before = read.length;
   await pass(5_100);
@@ -341,7 +358,7 @@ test("an address never read whose source does not answer still has the Live cont
   app = mount(App, { target, props: {} });
   await until(() => text(shown()?.querySelector(".tf-cfail")).includes("could not be read"), "the failure never drew");
   expect(word()).toBe("No answer");
-  expect(live()!.title).toBe("Harbour yard did not answer. Asked again in 10 s.");
+  expect(live()!.title).toBe("Harbour yard did not answer. Asked again in 10s.");
   await pass(10_100);
   expect(read, "asked again after twice the pace").toHaveLength(2);
 });

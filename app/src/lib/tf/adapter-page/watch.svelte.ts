@@ -22,6 +22,7 @@
 import { SvelteMap } from "svelte/reactivity";
 
 import type { Pace } from "../../ipc/entity";
+import { secondsLabel } from "../../time/format";
 
 /** Why a read is made: the first of an address and a press are a person's; a tick is the watch's own. */
 export type ReadHow = "first" | "press" | "tick";
@@ -235,9 +236,9 @@ export class PageWatch {
   }
 }
 
-/** A pace in the words the control and its menu say: *2 s*, *1 min*. */
+/** A pace in the words the control and its menu say, a length's one spelling: *2s*, *1m* (`secondsLabel`). */
 export function paceWords(ms: number): string {
-  return ms >= 60_000 ? `${ms / 60_000} min` : `${ms / 1_000} s`;
+  return secondsLabel(Math.round(ms / 1_000));
 }
 
 /** What the *Live* control says: its word, its title, how much of the wait is left (1 just after a read), its tone. */
@@ -254,14 +255,18 @@ export function liveWords(watch: PageWatch, source: string, now: number, own = f
   const next = watch.next;
   const inSeconds = next === null ? null : Math.max(0, Math.ceil((next - now) / 1_000));
   const left = next === null || wait === null || wait === 0 ? 1 : Math.min(1, Math.max(0, (next - now) / wait));
+  // `L` says *Paused* whatever the source did: the reader's own press is what the control answers first.
+  if (watch.paused) {
+    const silent = watch.fails > 0 ? `${source} did not answer the last read. ` : "";
+    return { word: "Paused", title: `${silent}Not reading by itself. Press L to go on, R to read once.`, left: 0, tone: "off" };
+  }
   if (watch.fails > 0) {
-    const again = inSeconds === null ? "Press R to ask again." : `Asked again in ${inSeconds} s.`;
+    const again = inSeconds === null ? "Press R to ask again." : `Asked again in ${secondsLabel(inSeconds)}.`;
     return { word: "No answer", title: `${source} did not answer. ${again}`, left, tone: "bad" };
   }
-  if (watch.paused) return { word: "Paused", title: "Not reading by itself. Press L to go on, R to read once.", left: 0, tone: "off" };
   if (wait === null) return { word: "On a press", title: own ? "This view is read only when you press R." : "Read only when you press R.", left: 0, tone: "off" };
   const following = now < watch.followUntil;
-  const counting = inSeconds === null ? "" : ` Next read in ${inSeconds} s.`;
+  const counting = inSeconds === null ? "" : ` Next read in ${secondsLabel(inSeconds)}.`;
   const why = following
     ? `Every ${paceWords(wait)} for a while after your write.`
     : own

@@ -191,6 +191,8 @@ const SMALL: Record<string, string> = {
   "tf/blocks/TfBlocks.svelte  facts": "a handful by what it is: one block's facts, a facts block's or a page head's",
   "tf/blocks/TfBlocks.svelte  block.rows": "capped where it is read or drawn: a view's entity rows, which every source cuts at a page (the Gitea branches view at 1,000, with a note)",
   "tf/blocks/TfBlocks.svelte  blocks": "a handful by what it is: one view section's blocks",
+  "tf/adapter-page/TfAdapterPage.svelte  shown.blocks": "a handful by what it is: one view section's blocks, each in its box so a read can keep the one being typed in (#2742)",
+  "tf/TfStatusBar.svelte  silent": "a handful by what it is: the sources whose shown adapter page found them silent, one page shown at a time (#2744)",
   "tf/blocks/TfBlocks.svelte  block.tabs": "a handful by what it is: one page head's tabs (#2729)",
   "tf/blocks/TfBlockTable.svelte  columns": "capped where it is read or drawn: a table's columns, its first `MAX_COLUMNS` (`block.columns.slice`), for the header and inside each windowed row",
   "tf/adapter-page/TfAdapterPage.svelte  view.sections.filter((one) => !one.deferred)": "a handful by what it is: one view's sections, as an item's detail draws them",

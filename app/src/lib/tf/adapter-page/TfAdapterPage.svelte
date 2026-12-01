@@ -138,7 +138,8 @@
     const on = ready && visible && asking !== null;
     const shownNow = on && windowShown;
     untrack(() => {
-      if (on && asking !== started) {
+      // Not while the window is hidden either: a new address is read once the reader can see it.
+      if (shownNow && asking !== started) {
         started = asking;
         reading = JSON.parse(asking!) as [string, PageAddress];
         watch.start();
@@ -220,9 +221,11 @@
   // not in a field, a dialog or a menu, nor on a page a keep-alive holds hidden.
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented || event.repeat) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
       const key = event.key.toLowerCase();
       if (!["j", "k", "r", "l"].includes(key) || !shown()) return;
+      // A held `R` or `L` is one press; a held `J` or `K` walks on, as before.
+      if (event.repeat && (key === "r" || key === "l")) return;
       const at = document.activeElement;
       if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
       // `R` reads now and `L` pauses or goes on (ADR-0067): the address in front, and nothing else.

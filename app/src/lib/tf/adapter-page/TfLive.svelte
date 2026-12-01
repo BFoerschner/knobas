@@ -104,7 +104,11 @@
         stroke-dashoffset={Math.round(100 * (1 - words.left))}
         transform="rotate(-90 8 8)"
       /></svg
-    ><span class="tf-keepw" data-keep="Live 15 s" data-keep2="No answer"><span class="tf-live-w">{words.word}</span></span><svg
+    ><!-- The room of its widest words, so a word that changes by itself (a follow ending at 1 min, No answer) moves nothing beside it. --><span
+      class="tf-keepw"
+      data-keep="Live 15s"
+      data-keep2="No answer"><span class="tf-keepw" data-keep="Live 1m" data-keep2="On a press"><span class="tf-live-w">{words.word}</span></span></span
+    ><svg
       class="tf-caret"
       width="12"
       height="12"
