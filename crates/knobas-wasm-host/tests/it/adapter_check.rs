@@ -6,13 +6,18 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use knobas_wasm_host::{fixture_component_v1_5, manifest};
+use knobas_wasm_host::{fixture_component, fixture_component_v1_5, manifest};
 
 /// A folder holding the 1.5.0 fixture as `fixture.wasm` and a manifest for
 /// it, as a release's two assets lie side by side. `sha256` replaces the
 /// artifact's own hash when given.
 fn release(name: &str, sha256: Option<&str>) -> PathBuf {
-    let bytes = std::fs::read(fixture_component_v1_5())
+    release_of(name, sha256, &fixture_component_v1_5(), "1.5.0")
+}
+
+/// [`release`] of the component at `component`, built against `interface`.
+fn release_of(name: &str, sha256: Option<&str>, component: &Path, interface: &str) -> PathBuf {
+    let bytes = std::fs::read(component)
         .expect("the 1.5.0 fixture is there; `just wasm-fixture` builds it");
     let dir = std::env::temp_dir().join(format!(
         "knobas-adapter-check-{name}-{}",
@@ -23,7 +28,7 @@ fn release(name: &str, sha256: Option<&str>) -> PathBuf {
     let manifest = serde_json::json!({
         "adapter_kind": "wasm-fixture",
         "adapter_version": "0.1.0",
-        "interface_version": "1.5.0",
+        "interface_version": interface,
         "artifact": {
             "file": "fixture.wasm",
             "sha256": sha256.map_or_else(|| manifest::sha256(&bytes), str::to_owned),
@@ -85,5 +90,24 @@ fn a_manifest_that_does_not_parse_fails_naming_its_path() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains(&path.display().to_string()), "{stderr}");
     assert!(stderr.contains("not well formed"), "{stderr}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The local check runs a page's static checks (#2754): over the 1.9.0
+/// fixture, whose custom role declares a page, it passes and names the page
+/// it held to install's page rules.
+#[test]
+fn an_adapter_with_a_page_passes_and_the_page_it_checked_is_named() {
+    let dir = release_of("page", None, &fixture_component(), "1.9.0");
+    let out = run(&dir.join("knobas-adapter.json"));
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", text(&out.stderr));
+    assert!(
+        stdout.contains(
+            "page \"Survey desk\" of role wasm-fixture:survey-desk keeps the pages, expiry, \
+             opens at and nav counts rules"
+        ),
+        "{stdout}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

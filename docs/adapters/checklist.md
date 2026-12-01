@@ -46,6 +46,19 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] `sections` has one entry per top-level heading of `blocks`, from 1, each with text or a refusal; `edit_section` refuses the same sections for the same reasons.
 - [ ] A part you cannot draw is a placeholder, not dropped.
 
+## A page
+
+Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0.
+
+- [ ] The claim's `page` has a `name`; `state_keys` names every key a tab, pill, search, range, rail row or count sets; `pace` is one the server bears; `draws` names the kinds the page is drawn from ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
+- [ ] `page-view` answers the page's first address, every path you hand out, and an unknown path with a head of its own, a page head first; none only for another role's page.
+- [ ] `page-rail` answers your source's own rows, and the counts in fixed columns, a zero rather than one left out.
+- [ ] `page-older`, if a table names `older`, answers the items before `before`, newest first, narrowed as the table is, and fewer than `count` at the start.
+- [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
+- [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
+- [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
+- [ ] `knobas-adapter-check` passes and names the page ([testing.md](testing.md#static-what-install-checks)).
+
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.

@@ -8,13 +8,17 @@
 //! real adapter fails before a release does. An author can run it over their
 //! own build too.
 //!
-//! Exit 0 with one line naming the adapter when install would take it; exit 1
-//! naming the adapter (or the manifest's path, before the manifest is read)
-//! and install's reason when it would refuse; exit 2 on a wrong call.
+//! Exit 0 with one line naming the adapter when install would take it, and a
+//! line for each page a custom role declares, which install's page rules held
+//! (#2754); exit 1 naming the adapter (or the manifest's path, before the
+//! manifest is read) and install's reason when it would refuse, then, when the
+//! descriptor breaks static rules, every one of them in install's words, so a
+//! page's declaration is fixed from one run; exit 2 on a wrong call.
 
 use std::path::Path;
 use std::process::ExitCode;
 
+use knobas_wasm_host::WasmAdapter;
 use knobas_wasm_host::manifest::{self, Manifest, Refusal};
 
 fn main() -> ExitCode {
@@ -33,19 +37,42 @@ fn main() -> ExitCode {
     };
     let name = format!("{} {}", manifest.adapter_kind, manifest.adapter_version);
     let interface = manifest.interface_version.clone();
-    let checked = std::fs::read(path.with_file_name(&manifest.artifact.file))
-        .map_err(|error| Refusal::ArtifactUnreadable {
-            file: manifest.artifact.file.clone(),
-            error,
-        })
-        .and_then(|artifact| manifest::check(manifest, artifact));
-    match checked {
-        Ok(_) => {
+    let artifact = match std::fs::read(path.with_file_name(&manifest.artifact.file)) {
+        Ok(artifact) => artifact,
+        Err(error) => {
+            let file = manifest.artifact.file.clone();
+            let refusal = Refusal::ArtifactUnreadable { file, error };
+            eprintln!("knobas-adapter-check: {name} is refused: {refusal}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match manifest::check(manifest, artifact.clone()) {
+        Ok(checked) => {
             println!("{name} on knobas:adapter@{interface} passes install's checks");
+            for claim in &checked.adapter.template().roles {
+                if let Some(page) = &claim.page {
+                    println!(
+                        "page {:?} of role {} keeps the pages, expiry, opens at and nav counts rules",
+                        page.name, claim.role
+                    );
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(refusal) => {
             eprintln!("knobas-adapter-check: {name} is refused: {refusal}");
+            // Every static rule the descriptor breaks, as install would name each.
+            if matches!(refusal, Refusal::Rule(_))
+                && let Ok(adapter) = WasmAdapter::from_bytes(&artifact)
+            {
+                let faults = manifest::descriptor_faults(&adapter.template());
+                if faults.len() > 1 {
+                    eprintln!("knobas-adapter-check: every rule it breaks:");
+                    for fault in faults {
+                        eprintln!("  {fault}");
+                    }
+                }
+            }
             ExitCode::FAILURE
         }
     }
