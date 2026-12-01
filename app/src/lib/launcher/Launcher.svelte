@@ -151,7 +151,7 @@
     openExternal = realOpenExternal,
     scope = launcherScope,
     keys = launcherKeys,
-    places = placeActions(),
+    places,
   }: {
     open?: boolean;
     /**
@@ -232,7 +232,11 @@
     scope?: ScopeChoice;
     /** The keys bound (#2429): the window's store, which the shell reads too; injectable for a test. */
     keys?: KeyStore;
-    /** The app's places, which *Go to* offers by name over a search's answer; injectable for a test about something else. */
+    /**
+     * The app's places, which *Go to* offers by name over a search's answer; injectable for a test about something else.
+     * Left out, the list of sections as it stands at each search, so an adapter's page added after the launcher was
+     * built has its row (#2727).
+     */
     places?: readonly LauncherAction[];
     /**
      * How *Open in browser* on an unresolved paste reaches the OS. Injectable
@@ -711,7 +715,7 @@
 
   /** The shell's inbox, which `#i` answers from (#2423). */
   $effect.pre(() => {
-    session.extras = { inbox: inbox ?? null, places, widens: true };
+    session.extras = { inbox: inbox ?? null, places: places ?? placeActions(), widens: true };
   });
 
   /**

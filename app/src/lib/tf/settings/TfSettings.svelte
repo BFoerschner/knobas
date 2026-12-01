@@ -43,6 +43,7 @@
     import TfSourcePage from "./TfSourcePage.svelte";
   import TfSources from "./TfSources.svelte";
   import TfInstalledAdapters from "./TfInstalledAdapters.svelte";
+  import { askPages } from "../adapter-page/pages.svelte";
   import TfAppearanceSection from "./TfAppearanceSection.svelte";
   import TfFontsSection from "./TfFontsSection.svelte";
   import TfThemeSection from "./TfThemeSection.svelte";
@@ -147,7 +148,14 @@
    * draws no config form and the bare kind for its adapter.
    */
   function loadAdapters() {
-    return readAdapters(ports.listAdapters, { ok: (rows) => (adapters = rows), fail: () => {} });
+    return readAdapters(ports.listAdapters, {
+      ok: (rows) => {
+        adapters = rows;
+        // An install, update or uninstall may add, rename or take a page: the nav reads its entries again (#2727).
+        askPages();
+      },
+      fail: () => {},
+    });
   }
 
   const read = latestRead<SourceSummary[]>();
@@ -157,6 +165,8 @@
         sources = rows;
         error = null;
         health.replace(rows.map((row) => row.health));
+        // A source added, removed or restored may fill a page or stop filling it (#2727).
+        askPages();
       },
       fail: (cause) => (error = ipcErrorMessage(cause)),
     });
@@ -235,6 +245,8 @@
   function replaceRow(next: SourceSummary) {
     if (sources) sources = sources.map((row) => (row.id === next.id ? next : row));
     health.patch(next.health);
+    // A source switched on or off fills its page or stops (#2727): its entry comes or goes without a restart.
+    askPages();
   }
 
   /** What was typed on a source's page and left there (F-635): the rail says so from any section. */

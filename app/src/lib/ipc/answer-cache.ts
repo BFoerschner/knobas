@@ -166,6 +166,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "list_installed_adapters",
   // The installed adapter pages (#2725): the registry's templates and the sources' rows, changing nothing.
   "installed_pages",
+  // A page's nav entry hidden or shown (#2727): a setting row no kept read answers from.
+  "set_page_hidden",
   // The view of an adapter page's address (#2726): the source's own read, never kept here (the backend holds it, #2730).
   "page_view",
   // The answer it last read (#2730): the held store, which no kept read answers from.

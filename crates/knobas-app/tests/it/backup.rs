@@ -961,3 +961,39 @@ async fn a_restored_backup_brings_back_the_keep_times_and_the_expiry_mark() {
         "the tombstone came back marked as expired"
     );
 }
+
+/// **A page's hidden nav entry survives the machine move** (#2727: "the
+/// switch is a setting carried in a backup"). It is a `knobas.setting` row
+/// keyed by the page's role, read back after a restore through the nav's
+/// own reader.
+#[tokio::test]
+async fn a_restored_backup_brings_back_a_page_s_hidden_nav_entry() {
+    use knobas_app::sources::nav::{hidden_key, hidden_roles};
+
+    let source = knobas_db::test_util::scratch_database("navsource").await;
+    let from = source.pool(2).await.unwrap();
+    knobas_app::settings::write_value(
+        &from,
+        &hidden_key("wasm-fixture:survey-desk"),
+        &serde_json::Value::Bool(true),
+    )
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("nav.knobas");
+    backup::dump(&source, &archive).await.expect("a backup");
+
+    let target = knobas_db::test_util::scratch_database("navrestore").await;
+    backup::restore(&target, &archive)
+        .await
+        .expect("restore into an empty database");
+    let into = target.pool(2).await.unwrap();
+    assert_eq!(
+        hidden_roles(&into).await.unwrap(),
+        ["wasm-fixture:survey-desk".to_owned()]
+            .into_iter()
+            .collect(),
+        "the page's entry is still hidden"
+    );
+}

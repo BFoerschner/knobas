@@ -488,7 +488,12 @@ pace: Pace,
  * The enabled sources that fill the role, in id order; empty when none
  * does, and the nav then draws no entry for it.
  */
-sources: Array<PageSource>, };
+sources: Array<PageSource>, 
+/**
+ * The reader hid its nav entry in Settings (#2727, [`nav`]): the page
+ * keeps its addresses, which the launcher and a link still open.
+ */
+hidden: boolean, };
 
 /**
  * The failure classes the frontend branches on.

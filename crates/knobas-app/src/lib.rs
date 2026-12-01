@@ -1214,6 +1214,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // #2719, #2753), appended at the foot (§10.8).
         commands::sources::parent_keeps,
         commands::sources::set_parent_keep,
+        // A page's nav entry hidden or shown (spec #2719, #2727), appended at
+        // the foot (§10.8).
+        commands::sources::set_page_hidden,
     ]
 }
 

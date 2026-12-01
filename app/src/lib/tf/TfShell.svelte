@@ -65,7 +65,7 @@
   import { installPipelines, type DiffPipeline } from "./diff/piped";
   import { installCommands } from "../render/command";
   import { installedPages, listSources, syncStatus, type SourceSummary, type SourceSyncStatus } from "../ipc/sources";
-  import { holdPages } from "./adapter-page/pages.svelte";
+  import { holdPages, pagesAsked } from "./adapter-page/pages.svelte";
   import { inbox as sharedInbox, type Inbox } from "../inbox/inbox.svelte";
   import { health as sharedHealth, type Health } from "../shell/health.svelte";
   import { historyStep, inTextField } from "../shell/keys";
@@ -697,6 +697,23 @@
     // Held first, so the loop reads the list with the pages in it.
     (pages) => (holdPages(pages), pagesHeld()),
   );
+  // Read again whenever Settings changed what it answers (#2727): a source switched on or off, added or removed, an
+  // adapter installed, updated or uninstalled, a page's entry hidden. An entry comes and goes without a restart.
+  $effect(() => {
+    const asked = pagesAsked();
+    const read = ports.installedPages;
+    if (!lifecycle.ready || asked === 0 || read === undefined) return;
+    // A read this one overtakes lands nothing: the newer answer stands.
+    let dead = false;
+    void read()
+      .then((pages) => {
+        if (!dead) holdPages(pages);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  });
   // The runs marked read (ux18): until they answer, every failed run asks, as before there were marks.
   onReady(ready, () => () => runsRead.load(), () => {});
   // Opening a run reads it and writes no activity line (ADR-0063): the counts that follow marks are read again here.

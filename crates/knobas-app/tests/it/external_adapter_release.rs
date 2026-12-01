@@ -331,6 +331,14 @@ async fn a_newer_tag_shows_update_available_and_nothing_changes_until_the_reader
     assert_eq!(list[0].artifact_sha256, sha_of(&first));
     assert!(!install::artifact_path(store.path(), &sha_of(&newer)).exists());
 
+    let installed_at = || {
+        sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "select installed_at from knobas.external_adapter where adapter_kind = 'wasm-fixture'",
+        )
+        .fetch_one(&pool)
+    };
+    let first_installed = installed_at().await.unwrap();
+
     let updated = installed::update(
         &pool,
         &registry,
@@ -352,6 +360,11 @@ async fn a_newer_tag_shows_update_available_and_nothing_changes_until_the_reader
         "the old artifact goes once nothing pins it"
     );
     assert!(builds(&registry));
+    assert_eq!(
+        installed_at().await.unwrap(),
+        first_installed,
+        "an update keeps the adapter's place in the install order, its page's nav entry with it (#2727)"
+    );
 
     // And a restart loads the updated pin.
     let restarted = Registry::default();

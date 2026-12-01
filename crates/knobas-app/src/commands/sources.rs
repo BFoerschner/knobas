@@ -386,6 +386,26 @@ pub async fn set_page_pace(
     crate::sources::pace::set_page_pace(&pool, &id, pace).await
 }
 
+/// Hide the nav entry of the page of custom role `role`, or show it again
+/// (spec #2719, #2727, [`crate::sources::nav::set_page_hidden`]), and answer
+/// whether it is now hidden. The page's addresses open either way.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for a role no
+/// installed adapter brings a page for,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_hidden<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    role: String,
+    hidden: bool,
+) -> Result<bool, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::nav::set_page_hidden(&state.pool, state.registry.as_ref(), &role, hidden).await
+}
+
 /// Check every installed adapter for a newer release (#1209), on demand.
 /// Changes no install; answers the list with each check.
 #[tauri::command]
