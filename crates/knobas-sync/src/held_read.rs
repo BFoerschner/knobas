@@ -63,6 +63,46 @@ pub fn view_ask(section: Option<&str>) -> String {
     format!("view:{}", section.unwrap_or_default())
 }
 
+/// What an adapter page's answers are held under (#2730): the page's role is
+/// the entity, and the ask is this and the address's path and view state.
+pub const PAGE_ASK: &str = "page:";
+
+/// The ask `address`'s answer is held under: [`PAGE_ASK`] and its path and
+/// view state as JSON (its keys in order, its values as kept).
+#[must_use]
+pub fn page_ask(address: &knobas_source::page::PageAddress) -> String {
+    let at = serde_json::json!({ "path": address.path, "state": address.state });
+    format!("{PAGE_ASK}{at}")
+}
+
+/// The title of the page head of the answer last held for `address` on
+/// `source_id`'s page (#2749), whatever recipe it was read under: what the
+/// write queue names a write to the address by. `None` where none is held
+/// or it opens on no page head.
+pub async fn page_title(
+    pool: &PgPool,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+) -> Option<String> {
+    let answer: Option<serde_json::Value> = sqlx::query_scalar(
+        "select answer from sync.held_read where source_id = $1 and entity_id = $2 and ask = $3",
+    )
+    .bind(source_id)
+    .bind(&address.page)
+    .bind(page_ask(address))
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    answer?["sections"]
+        .as_array()?
+        .iter()
+        .flat_map(|section| section["blocks"].as_array().into_iter().flatten())
+        .find(|block| block["type"] == "page_head")?["title"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// What a source was built from short of its credential, which a held read is
 /// keyed by: its adapter, address, method and configuration. The app's live
 /// reads and the sync's pass both key their rows by it, so a row either holds

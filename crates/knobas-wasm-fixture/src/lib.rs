@@ -1718,7 +1718,7 @@ impl Adapter for Fixture {
                 remote_id: Some(format!("performed {}", op.identifier())),
             });
         }
-        // A transfer's row actions on the page (#2748).
+        // A transfer's row actions and the yard's gate on the page (#2748, #2749).
         #[cfg(not(any(
             feature = "v1_0",
             feature = "v1_3",
@@ -1727,8 +1727,13 @@ impl Adapter for Fixture {
             feature = "v1_7",
             feature = "v1_8"
         )))]
-        if let WriteOp::SourceAction { entity, id, .. } = &op
-            && let Some(written) = family::pages::write(self, entity, id)
+        if let WriteOp::SourceAction {
+            entity,
+            id,
+            address,
+            ..
+        } = &op
+            && let Some(written) = family::pages::write(self, entity, id, address.as_ref())
         {
             return written;
         }

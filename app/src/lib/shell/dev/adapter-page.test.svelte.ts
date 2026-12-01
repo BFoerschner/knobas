@@ -107,7 +107,7 @@ test("the page's nav entry stands after the built-in sections and before Link se
   expect(read).toEqual(["a-yard "]);
   expect(trail()).toEqual(["Survey desk", "Harbour yard"]);
   expect(text(shown()?.querySelector(".tf-sub"))).toBe("39 transfers in 3 lanes over the last 30 minutes");
-  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text)).toEqual(["running", "waiting", "failed", "paused", "done"]);
+  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text)).toEqual(["running", "waiting", "failed", "paused", "done", "gate"]);
   const book = shown()!.querySelector<HTMLButtonElement>(".tf-acts button")!;
   expect(text(book)).toBe("Book repair");
   expect(book.title, "the adapter's reason for a write it draws disabled").toBe("Pick a transfer to book its repair.");
@@ -154,7 +154,7 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
   await until(() => title() === "Yard Failed", "the yard never drew");
   const chip = () => shown()!.querySelector("h1 .tf-chip")!;
   expect(chip().classList.contains("tf-err")).toBe(true);
-  expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], []]);
+  expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], [], []]);
   // The only styles on the page are the lengths the shell sets through the CSSOM: the table's typed widths
   // (`blocks/size.ts`) and its window's room. No colour, and nothing an adapter wrote.
   const styled = new Set([...shown()!.querySelectorAll<HTMLElement>("[style]")].flatMap((el) => [...el.style]));

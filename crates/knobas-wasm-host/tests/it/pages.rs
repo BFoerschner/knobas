@@ -138,17 +138,24 @@ async fn a_1_9_component_answers_the_view_of_its_page_s_first_address() {
     );
     assert_eq!(
         facts.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(),
-        ["running", "waiting", "failed", "paused", "done"]
+        ["running", "waiting", "failed", "paused", "done", "gate"]
     );
     assert!(
-        facts.iter().all(|f| f.value.parse::<u32>().is_ok()),
+        facts[..5].iter().all(|f| f.value.parse::<u32>().is_ok()),
         "{facts:?}"
     );
+    assert_eq!(facts[5].value, "open");
     assert_eq!(actions[0].label, "Book repair…");
     assert!(
         actions[0].disabled.is_some(),
         "drawn disabled with its reason"
     );
+    // The gate's write names no item: it targets the address (#2749).
+    assert_eq!(
+        (actions[1].label.as_str(), actions[1].entity.as_deref()),
+        ("Close the gate…", None)
+    );
+    assert!(actions[1].confirm.is_some(), "it asks in a sentence");
     assert!(matches!(&view.sections[0].blocks[1], Block::Text { .. }));
 }
 
@@ -169,6 +176,7 @@ async fn the_first_address_lists_the_yard_s_transfers_in_a_table_of_typed_column
     };
     let held: usize = facts
         .iter()
+        .filter(|f| f.label != "gate")
         .map(|f| f.value.parse::<usize>().unwrap())
         .sum();
     let Some(Block::Table {
@@ -407,6 +415,7 @@ async fn a_row_s_action_lands_and_the_next_read_shows_its_state() {
         entity: entity.clone(),
         id: id.to_owned(),
         fields: std::collections::BTreeMap::new(),
+        address: None,
     };
     let refused = source.write(act("resume_transfer")).await;
     assert!(
@@ -433,6 +442,50 @@ async fn a_row_s_action_lands_and_the_next_read_shows_its_state() {
         panic!("the transfer is read back");
     };
     assert_eq!(item.payload["state"], "running");
+}
+
+/// #2749: the yard's gate is written to the address it is pressed on, no
+/// item: *Close the gate…* lands and the head says the gate is closed and
+/// offers *Open the gate*, which asks nothing. A gate write to another
+/// address, or one that sets the state the gate is in, is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_yard_s_gate_is_written_to_its_address() {
+    use knobas_source::WriteOp;
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let first = PageAddress::new(PAGE, "");
+    let gate = |id: &str, at: &PageAddress| WriteOp::SourceAction {
+        entity: at.target("yard"),
+        id: id.to_owned(),
+        fields: std::collections::BTreeMap::new(),
+        address: Some(at.clone()),
+    };
+    let elsewhere = source
+        .write(gate(
+            "close_gate",
+            &PageAddress::new(PAGE, "transfer/reefer-1"),
+        ))
+        .await;
+    assert!(elsewhere.is_err(), "{elsewhere:?}");
+    source
+        .write(gate("close_gate", &first))
+        .await
+        .expect("it lands");
+    let again = source.write(gate("close_gate", &first)).await;
+    assert!(
+        matches!(&again, Err(SourceError::Protocol { message, .. }) if message.contains("closed already")),
+        "{again:?}"
+    );
+    let view = source.page_view(&first).await.unwrap().unwrap();
+    let Block::PageHead { facts, actions, .. } = head(&view) else {
+        panic!("a page head: {view:?}");
+    };
+    assert_eq!(facts.last().map(|f| f.value.as_str()), Some("closed"));
+    assert_eq!(actions[1].label, "Open the gate");
+    assert_eq!(actions[1].confirm, None, "it asks nothing");
+    source
+        .write(gate("open_gate", &first))
+        .await
+        .expect("it lands");
 }
 
 /// A path the fixture does not know is answered with its own view, naming

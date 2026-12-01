@@ -1332,6 +1332,7 @@ async fn an_op_the_source_does_not_declare_is_refused_without_reaching_it() {
             entity: pull.to_string(),
             id: "close_forever".to_owned(),
             fields: std::collections::BTreeMap::new(),
+            address: None,
         },
     )
     .await
@@ -1629,6 +1630,7 @@ async fn add_label(h: &Harness, pull: &EntityRef, label: &str) -> store::QueuedW
             entity: pull.to_string(),
             id: "add_label".to_owned(),
             fields: [("label".to_owned(), label.to_owned())].into(),
+            address: None,
         },
     )
     .await
@@ -1703,6 +1705,56 @@ async fn a_source_action_left_in_doubt_is_held_or_disclosed() {
     let line = h.line("unclaimed");
     assert_eq!(line.detail["op"], "source_action");
     assert_eq!(line.detail["write_id"], withdrawn.id);
+}
+
+/// #2749: a source action pressed on a page's address is ordered by the
+/// address's target and handed to the adapter with the address. The mirror
+/// holds no record of an address, so it is never held for a changed target,
+/// not even when an item turns up under the same id after it was queued; it
+/// is still held when it reached the source and got no answer, as every
+/// source action is.
+#[tokio::test]
+async fn a_source_action_on_an_address_is_never_held_for_its_target_but_held_unanswered() {
+    let h = harness().await;
+    let mut address = knobas_source::page::PageAddress::new("mock:desk", "");
+    address.state.insert("tab".into(), vec!["lanes".into()]);
+    let target = address.target(&h.source);
+    let to = |label: &str| WriteOp::SourceAction {
+        entity: target.clone(),
+        id: "add_label".to_owned(),
+        fields: [("label".to_owned(), label.to_owned())].into(),
+        address: Some(address.clone()),
+    };
+
+    h.answer(Answer::Unreachable);
+    let waits = flusher::submit(&h.deps, &h.source, to("1")).await.unwrap();
+    assert_eq!(waits.entity_id, target, "ordered by the address's target");
+    assert_eq!(waits.target_snapshot["address"]["page"], "mock:desk");
+    assert_eq!(waits.target_snapshot["address"]["path"], "");
+    // Something now answers to the same id in the mirror: no record of the
+    // address it was queued against, so nothing to compare.
+    mirror_pull(&h, "mock:desk/", "A desk", "open").await;
+    h.answer(Answer::Accept);
+    h.flush_later().await;
+    assert_eq!(h.delivered(), ["add_label: 1"]);
+    assert_eq!(h.reload(waits.id).await.state, WriteState::Sent);
+    let handed = h.written.lock().unwrap()[0].clone();
+    assert_eq!(
+        handed.address(),
+        Some(&address),
+        "the adapter is handed the address"
+    );
+
+    h.answer(Answer::LandsThenTimesOut);
+    let unanswered = flusher::submit(&h.deps, &h.source, to("2")).await.unwrap();
+    h.answer(Answer::Accept);
+    h.flush_later().await;
+    assert_eq!(
+        h.delivered(),
+        ["add_label: 1", "add_label: 2"],
+        "not sent a second time"
+    );
+    assert_eq!(h.reload(unanswered.id).await.state, WriteState::Held);
 }
 
 /// The deputy's ruling on #706 through the queue itself, not only through

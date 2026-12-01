@@ -81,7 +81,7 @@ What a repository must contain and implement for knobas to install an [external 
 _Avoid_: plugin standard, plugin API
 
 **Source action**:
-A write an adapter declares that belongs to no [role](#role)'s vocabulary, such as *Convert to draft*. The adapter declares its dialog; knobas queues it like any other write without knowing what it does and hands it back to the adapter.
+A write an adapter declares that belongs to no [role](#role)'s vocabulary, such as *Convert to draft*. The adapter declares its dialog; knobas queues it like any other write without knowing what it does and hands it back to the adapter. On an [adapter page](#adapter-page) it targets an item where the thing is one, and otherwise the page address it was pressed on, which it carries (ADR-0029, amended 2026-12-01).
 _Avoid_: custom op, plugin action
 
 **Role**:

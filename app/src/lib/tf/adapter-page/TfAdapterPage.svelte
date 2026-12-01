@@ -20,7 +20,9 @@
   the write queue as every write does: one that declares a dialog asks first, one that declares none goes at once. Its
   echo stands where it was pressed, *queued*, then *sent*, and goes when a read asked after it was sent lands; once it
   has landed the page is read every 2 s for 20 s, as a person's reads (`watch.svelte.ts`). It targets the item the
-  action or its row names; one with no item waits for #2749 and is drawn disabled (`unsent.ts`).
+  action or its row names, and otherwise the address it is pressed on (#2749): a channel, a check, the page itself, which
+  the adapter need not sync to hang a button on. Such a write carries the address, and its echo is found by the address
+  and the place it was pressed, the head or its row.
 
   Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
   rows its own adapter answered, the row whose address the page stands on picked. Builds' rail: it drags in width, and
@@ -55,7 +57,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, pageHash, readPagePlace, withState, type ViewState } from "./address";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { inTextField } from "../../shell/keys";
@@ -284,18 +286,34 @@
   // ---- writes (#2748): a source action through the write queue, and its echo where it was pressed ----
   /** The surface the page's echoes are tagged with: one per page, whichever of its sources a write goes to. */
   const surface = $derived(`page:${section}`);
-  /** The write whose dialog is open: the action, what it targets, and where it was pressed. */
-  let dialog = $state<{ action: ViewAction; target: string; on: ActOn } | null>(null);
-
-  /** What a write pressed at `on` targets: the item the action names, else the item it was pressed on; `null` for none. */
-  function targetOf(action: ViewAction, on: ActOn): string | null {
-    return action.entity ?? on.entity;
+  /** What a write pressed on the page targets: an item, or the address it was pressed on (#2749), which it carries. */
+  interface Target {
+    id: string;
+    address: PageAddress | null;
   }
+  /** The write whose dialog is open: the action, what it targets, and where it was pressed. */
+  let dialog = $state<{ action: ViewAction; target: Target; on: ActOn } | null>(null);
+
+  /** The address in front, as the page reads it; `null` while it names no source that fills the page. */
+  const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: place.state });
+
+  /**
+   * What a write pressed at `on` targets: the item the action names, else the item it was pressed on, else the address
+   * in front (#2749); `null` while the page stands on no source.
+   */
+  function targetOf(action: ViewAction, on: ActOn): Target | null {
+    const item = action.entity ?? on.entity;
+    if (item !== null) return { id: item, address: null };
+    return here === null || source === undefined ? null : { id: addressTarget(source.id, here), address: here };
+  }
+
+  /** The kind of the echo of a write to `target` pressed at `on`: one per item, and per place for an address. */
+  const echoKind = (target: Target, on: ActOn) => (target.address === null ? ON_ITEM : on.place);
 
   /** A press of an action the source draws enabled: its dialog where it declares one, else the write at once. */
   function act(action: ViewAction, on: ActOn) {
     const target = targetOf(action, on);
-    if (target === null || source === undefined) return;
+    if (target === null) return;
     if (opensDialog(action)) dialog = { action, target, on };
     else void send(action, target, on);
   }
@@ -308,8 +326,8 @@
   }
 
   /** Queue the write of an action that asks nothing, as its dialog would on its primary. */
-  async function send(action: ViewAction, target: string, on: ActOn) {
-    const payload = actionPayload(action, target, {});
+  async function send(action: ViewAction, target: Target, on: ActOn) {
+    const payload = withAddress(actionPayload(action, target.id, {}), target.address);
     if (payload === null) {
       push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });
       return;
@@ -318,7 +336,7 @@
     try {
       const write = await ports.submitWrite(payload);
       toastQueued(words(action, on), to, { write });
-      echo(action, target, write);
+      echo(action, target, on, write);
     } catch (cause) {
       push({ text: `Could not queue the write: ${ipcErrorMessage(cause)}`, tone: "err" });
     }
@@ -328,22 +346,35 @@
    * A write queued on `target`: its echo, followed through the queue (held or refused takes it back with a toast), and
    * once it has landed the page is read every 2 s for 20 s, so the state it set shows without waiting for the pace.
    */
-  function echo(action: ViewAction, target: string, write: QueuedWrite) {
+  function echo(action: ViewAction, target: Target, on: ActOn, write: QueuedWrite) {
     const name = actionName(action.label);
-    echoWrite(target, ON_ITEM, name, { write, surface, source: source?.id ?? null, following: { name }, onsent: () => watch.follow() });
+    echoWrite(target.id, echoKind(target, on), name, { write, surface, source: source?.id ?? null, following: { name }, onsent: () => watch.follow() });
     if (write.state === "sent") watch.follow();
   }
 
-  /** The words of the echo standing at `on`: the newest of this page's on the item the place is, or its actions name. */
+  /**
+   * The words of the echo standing at `on`: the newest of this page's on the item the place is, or its actions name, or,
+   * for an action that names none, on the address in front where it was pressed.
+   */
   function echoAt(actions: readonly ViewAction[], on: ActOn): string | null {
-    const targets = new Set([on.entity, ...actions.map((action) => action.entity)].filter((one): one is string => one !== null));
-    for (const target of targets) {
-      const mine = echoesOn(target, ON_ITEM)
+    const targets = new Map<string, Target>();
+    for (const action of actions.length === 0 ? [null] : actions) {
+      const target = action === null ? (on.entity === null ? null : { id: on.entity, address: null }) : targetOf(action, on);
+      if (target !== null) targets.set(`${target.id}\u0000${echoKind(target, on)}`, target);
+    }
+    for (const target of targets.values()) {
+      const mine = echoesOn(target.id, echoKind(target, on))
         .filter((one: Echo) => one.surface === surface)
         .at(-1);
       if (mine !== undefined) return `${mine.text} ${mine.state}`;
     }
     return null;
+  }
+
+  /** `payload` carrying the address it was pressed on, for a source action that targets one (#2749). */
+  function withAddress(payload: WriteOpPayload | null, address: PageAddress | null): WriteOpPayload | null {
+    if (payload === null || address === null || !("SourceAction" in payload)) return payload;
+    return { SourceAction: { ...payload.SourceAction, address } };
   }
 
   /** The writes of this page's echoes already sent: a read asked now shows what they wrote. */
@@ -494,12 +525,13 @@
   <!-- The dialog the source declares (ADR-0020 rule 4), the detail's: it queues the write, and the echo stands where it was pressed. -->
   <TfEntityAction
     action={open.action}
-    entityId={open.target}
+    entityId={open.target.id}
+    address={open.target.address}
     title="{name} on {open.on.title || view?.sections[0]?.blocks.find((block) => block.type === 'page_head')?.title || page?.name || ''}"
     what={words(open.action, open.on)}
     source={source ?? null}
     submitWrite={ports.submitWrite}
-    onqueued={(write) => echo(open.action, open.target, write)}
+    onqueued={(write) => echo(open.action, open.target, open.on, write)}
     onclose={() => (dialog = null)}
   />
 {/if}

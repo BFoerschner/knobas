@@ -32,6 +32,12 @@
 //! none. A write that lands is kept in the source's kept memory
 //! ([`HOLD`]), so the next read of the page, a refresh of the transfer and
 //! the sync all show the state it set.
+//!
+//! **A write to the address** (#2749): the yard's head carries *Close the
+//! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
+//! Neither names an item: the yard's gate is no item the fixture syncs, so
+//! each targets the address it is pressed on, and the head's fact *gate*
+//! shows what the last one that landed set.
 
 use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, ViewState};
 use knobas_adapter_sdk::spi::view::SourceView;
@@ -146,11 +152,26 @@ const ACTS: [(&str, &str, &str); 3] = [
 /// memory; its key follows.
 const HOLD: &str = "yard-hold:";
 
+/// The yard's gate (#2749): source actions on the yard's address, which is
+/// no item, and what a closed gate is kept under in the kept memory.
+pub(crate) const CLOSE_GATE: &str = "close_gate";
+pub(crate) const OPEN_GATE: &str = "open_gate";
+const GATE: &str = "yard-gate";
+
+/// Whether the yard's gate is closed, as the last gate write that landed
+/// left it.
+fn gate_closed() -> bool {
+    memory::get_text(GATE).is_some_and(|kept| kept == "closed")
+}
+
 /// This family's keys in the fixture's descriptor: the row's actions.
 pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     descriptor
         .source_actions
         .extend(ACTS.iter().map(|(id, _, _)| (*id).to_owned()));
+    descriptor
+        .source_actions
+        .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
 }
 
 /// The state a landed write set on transfer `key`, if one did.
@@ -192,7 +213,11 @@ pub(crate) fn write(
     fixture: &Fixture,
     entity: &str,
     id: &str,
+    address: Option<&PageAddress>,
 ) -> Option<Result<WriteReceipt, SourceError>> {
+    if id == CLOSE_GATE || id == OPEN_GATE {
+        return Some(gate(fixture, id, address));
+    }
     let (_, from, to) = ACTS.iter().find(|(act, _, _)| *act == id)?;
     Some((|| {
         fixture.healthy()?;
@@ -214,6 +239,35 @@ pub(crate) fn write(
         memory::set_text(&format!("{HOLD}{key}"), to).map_err(SourceError::protocol)?;
         Ok(WriteReceipt { remote_id: None })
     })())
+}
+
+/// Close or open the yard's gate (#2749): a write to the yard's address, the
+/// page's first, and to nothing else; one that would set the state the gate
+/// is in is refused with the fixture's reason.
+fn gate(
+    fixture: &Fixture,
+    id: &str,
+    address: Option<&PageAddress>,
+) -> Result<WriteReceipt, SourceError> {
+    fixture.healthy()?;
+    if !address.is_some_and(|a| a.page == ROLE && a.path.is_empty()) {
+        return Err(SourceError::protocol(format!(
+            "{id} is written to the yard's address, not to {address:?}"
+        )));
+    }
+    let closing = id == CLOSE_GATE;
+    if closing == gate_closed() {
+        let state = if closing { "closed" } else { "open" };
+        return Err(SourceError::protocol(format!(
+            "the yard's gate is {state} already"
+        )));
+    }
+    if closing {
+        memory::set_text(GATE, "closed").map_err(SourceError::protocol)?;
+    } else {
+        memory::remove(GATE);
+    }
+    Ok(WriteReceipt { remote_id: None })
 }
 
 /// A row's actions in transfer `t`'s state: the one the state may take,
@@ -398,13 +452,22 @@ fn yard(fixture: &Fixture, state: &ViewState) -> Value {
         Some(state) => (state, tone(state)),
         None => ("running", "info"),
     };
-    let facts: Vec<Value> = counts
+    let mut facts: Vec<Value> = counts
         .iter()
         .map(|(state, n)| {
             let quiet = *n == 0 || matches!(*state, "done" | "paused");
             json!({ "label": state, "value": n.to_string(), "tone": if quiet { Value::Null } else { json!(tone(state)) } })
         })
         .collect();
+    let closed = gate_closed();
+    facts.push(json!({ "label": "gate", "value": if closed { "closed" } else { "open" }, "tone": if closed { json!("warn") } else { Value::Null } }));
+    // The gate's write targets the address it is pressed on: it names no item (#2749).
+    let gate_action = if closed {
+        json!({ "write_op": "source_action", "label": "Open the gate", "fields": [], "confirm": null, "values": { "id": OPEN_GATE } })
+    } else {
+        json!({ "write_op": "source_action", "label": "Close the gate…", "fields": [],
+                "confirm": "Close the yard's gate? No transfer starts until it is opened again.", "values": { "id": CLOSE_GATE } })
+    };
     let mut blocks = vec![json!({
         "type": "page_head", "crumbs": [], "title": "Yard", "chip": chip, "tone": chip_tone,
         "sub": format!("{held_count} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),
@@ -413,7 +476,7 @@ fn yard(fixture: &Fixture, state: &ViewState) -> Value {
             "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
             "disabled": "Pick a transfer to book its repair.",
             "values": { "id": crate::BOOK_REPAIR },
-        }],
+        }, gate_action],
         "tabs": tabs(),
     })];
     if tab == Some("lanes") {

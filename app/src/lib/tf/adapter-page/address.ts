@@ -43,6 +43,15 @@ export function readPagePlace(rest: readonly string[], query = ""): PagePlace {
   return { source: source === undefined || source === "" ? null : source, path: path.join("/"), state: readViewState(query) };
 }
 
+/**
+ * The write queue's target for a write pressed on an address of source `source` (#2749): `<source>:<page>/<path>`, as
+ * `PageAddress::target` spells it, which the backend checks a write against. The view state is the reader's lens, not
+ * the place, so it is not in it; the write carries the address whole.
+ */
+export function addressTarget(source: string, address: Pick<PageAddress, "page" | "path">): string {
+  return `${source}:${address.page}/${address.path}`;
+}
+
 /** The address of `path` on `source`'s page `section` with `state`: the source's first address for an empty path. */
 export function pageHash(section: string, source: string, path: string, state: ViewState = {}): string {
   const head = `#/${section}/${encodeURIComponent(source)}`;

@@ -1,5 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
-import type { KindInfo, Pace, Tone } from "./entity";
+import type { KindInfo, Pace, PageAddress, Tone } from "./entity";
 import type { Offers } from "./passwords";
 
 /**
@@ -2936,7 +2936,20 @@ id: string,
  * The answers of the dialog the adapter declared, by field name. The
  * shell copies `id` and these from the action and never reads them.
  */
-fields: { [key in string]: string }, } } | { "ReplyToThread": { 
+fields: { [key in string]: string }, 
+/**
+ * The page address the action was pressed on, where it targets no
+ * item (#2749, ADR-0066 *Writes from a page*): a channel, a check,
+ * the page itself. `entity` is then that address's
+ * [`target`](page::PageAddress::target) under the source, which the
+ * queue orders by, and the address goes to the adapter as the shell
+ * read it, its view state the page's own keys. Such a write is
+ * never held for a changed target, as the mirror holds no record of
+ * an address to compare; it is held when sent and never answered,
+ * as every source action is. `None`, and absent on the wire, for an
+ * action on an item, as before.
+ */
+address?: PageAddress, } } | { "ReplyToThread": { 
 /**
  * The **pull request** (#2277).
  */

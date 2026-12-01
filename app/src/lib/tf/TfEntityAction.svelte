@@ -18,7 +18,7 @@
 -->
 <script lang="ts">
   import { ipcErrorMessage } from "../ipc";
-  import type { ViewAction } from "../ipc/entity";
+  import type { PageAddress, ViewAction } from "../ipc/entity";
   import type { QueuedWrite, WriteOpPayload } from "../ipc/sources";
   import { toastQueued, type WriteSource } from "../shell/queued-toast";
   import { push } from "../shell/toasts.svelte";
@@ -31,6 +31,7 @@
   let {
     action,
     entityId,
+    address = null,
     title,
     what,
     primary = null,
@@ -42,6 +43,11 @@
     action: ViewAction;
     /** The entity the view is of: the write's target unless the action names its own. */
     entityId: string;
+    /**
+     * The adapter page's address the action was pressed on, where it targets that rather than an item (#2749): a source
+     * action carries it, and `entityId` is then its target. `null` for an action on an item.
+     */
+    address?: PageAddress | null;
     /** The dialog's heading. */
     title: string;
     /** What the toast says was queued (`close PR #142`, `book repair on Quay crane 4 inspection`), or how to say it from what was chosen. */
@@ -103,7 +109,8 @@
       cancel();
       return;
     }
-    const payload = actionPayload(action, entityId, values);
+    const built = actionPayload(action, entityId, values);
+    const payload = built !== null && address !== null && "SourceAction" in built ? { SourceAction: { ...built.SourceAction, address } } : built;
     if (payload === null) {
       push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });
       return;

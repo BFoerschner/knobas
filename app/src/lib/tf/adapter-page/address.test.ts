@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 
 import { parseTfHash } from "../route";
 import { addSection, forgetAddedSections } from "../sections.svelte";
-import { pageHash, pageSectionId, readPagePlace, readViewState, withState, type ViewState } from "./address";
+import { addressTarget, pageHash, pageSectionId, readPagePlace, readViewState, withState, type ViewState } from "./address";
 
 afterEach(() => forgetAddedSections());
 
@@ -69,4 +69,10 @@ test("one screen has one address: keys and a key's values in one order, each onc
 test("a built-in section's address keeps a ? as it did", () => {
   const route = parseTfHash("#/docs/search/what?");
   expect(route).toEqual({ view: "full", section: "docs", head: "docs", rest: ["search", "what?"] });
+});
+
+test("#2749: a write pressed on an address targets its place under its source, as the backend spells it, whatever state is set", () => {
+  // The vector `PageAddress::target`'s test pins in `crates/knobas-source/src/page.rs`.
+  expect(addressTarget("yard", { page: "wasm-fixture:survey-desk", path: "transfer/reefer-1" })).toBe("yard:wasm-fixture:survey-desk/transfer/reefer-1");
+  expect(addressTarget("yard", { page: "wasm-fixture:survey-desk", path: "" })).toBe("yard:wasm-fixture:survey-desk/");
 });

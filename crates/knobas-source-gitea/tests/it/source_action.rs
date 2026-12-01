@@ -29,6 +29,7 @@ fn add_label(entity: &str, fields: &[(&str, &str)]) -> WriteOp {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
+        address: None,
     }
 }
 
@@ -103,6 +104,7 @@ async fn an_undeclared_source_action_is_refused_before_a_request() {
             entity: PR.to_owned(),
             id: "convert_to_draft".to_owned(),
             fields: [("label".to_owned(), "7".to_owned())].into(),
+            address: None,
         })
         .await
         .expect_err("not declared");

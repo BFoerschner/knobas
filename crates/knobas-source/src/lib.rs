@@ -1497,6 +1497,19 @@ pub enum WriteOp {
         /// shell copies `id` and these from the action and never reads them.
         #[serde(default)]
         fields: std::collections::BTreeMap<String, String>,
+        /// The page address the action was pressed on, where it targets no
+        /// item (#2749, ADR-0066 *Writes from a page*): a channel, a check,
+        /// the page itself. `entity` is then that address's
+        /// [`target`](page::PageAddress::target) under the source, which the
+        /// queue orders by, and the address goes to the adapter as the shell
+        /// read it, its view state the page's own keys. Such a write is
+        /// never held for a changed target, as the mirror holds no record of
+        /// an address to compare; it is held when sent and never answered,
+        /// as every source action is. `None`, and absent on the wire, for an
+        /// action on an item, as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        address: Option<page::PageAddress>,
     },
     /// Identifier `"reply_to_thread"`. Answer one review thread on a pull
     /// request's diff (spec #2234 step 6d, issue #2277). `entity` is the
@@ -2089,6 +2102,18 @@ impl WriteOp {
             | WriteOp::ReplyToThread { .. }
             | WriteOp::ResolveThread { .. }
             | WriteOp::RequestReviewers { .. } => &[],
+        }
+    }
+
+    /// The page address a [`WriteOp::SourceAction`] was pressed on, where it
+    /// targets one rather than an item (#2749): what the queue holds it to,
+    /// and what tells the flush and the read-back there is no item to
+    /// compare or read. `None` for every other write.
+    #[must_use]
+    pub fn address(&self) -> Option<&page::PageAddress> {
+        match self {
+            WriteOp::SourceAction { address, .. } => address.as_ref(),
+            _ => None,
         }
     }
 
@@ -3643,6 +3668,7 @@ pub(crate) mod tests {
                 entity: "gitea:tidewater/payout-service#142".into(),
                 id: "add_label".into(),
                 fields: [("label".to_owned(), "7".to_owned())].into(),
+                address: None,
             },
             WriteOp::ReplyToThread {
                 entity: "gitea:tidewater/payout-service#142".into(),
@@ -3744,12 +3770,55 @@ pub(crate) mod tests {
     /// is pinned here because the shell builds it and the adapter reads it,
     /// and neither may guess the other's spelling. Absent `fields` reads as
     /// none, an action with no dialog.
+    /// #2749: a source action pressed on a page's address carries the
+    /// address beside its target, and one on an item carries none and
+    /// encodes as before.
+    #[test]
+    fn a_source_action_on_an_address_carries_it() {
+        let address = page::PageAddress::new("gitea:desk", "lanes");
+        let op = WriteOp::SourceAction {
+            entity: address.target("gitea"),
+            id: "close_gate".into(),
+            fields: std::collections::BTreeMap::new(),
+            address: Some(address.clone()),
+        };
+        let wire = serde_json::to_value(&op).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "SourceAction": {
+                "entity": "gitea:gitea:desk/lanes", "id": "close_gate", "fields": {},
+                "address": { "page": "gitea:desk", "path": "lanes", "state": {} },
+            } })
+        );
+        let back: WriteOp = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.address(), Some(&address));
+        assert_eq!(back.target(), "gitea:gitea:desk/lanes");
+        let on_item: WriteOp = serde_json::from_value(serde_json::json!({
+            "SourceAction": { "entity": "gitea:o/r#1", "id": "add_label" }
+        }))
+        .unwrap();
+        assert_eq!(on_item.address(), None);
+        assert!(
+            serde_json::to_value(&on_item).unwrap()["SourceAction"]
+                .get("address")
+                .is_none()
+        );
+        assert_eq!(
+            WriteOp::DeleteBranch {
+                entity: "gitea:o/r:main".into()
+            }
+            .address(),
+            None
+        );
+    }
+
     #[test]
     fn a_source_action_is_its_id_and_its_fields_by_name() {
         let op = WriteOp::SourceAction {
             entity: "gitea:o/r#1".into(),
             id: "add_label".into(),
             fields: [("label".to_owned(), "7".to_owned())].into(),
+            address: None,
         };
         assert_eq!(op.identifier(), "source_action");
         let wire = serde_json::to_value(&op).unwrap();

@@ -28,12 +28,7 @@ pub const PAGE_HELD_BYTES: i64 = 8 * 1024 * 1024;
 /// view's ask starts `page:`.
 ///
 /// [`PageAddress::kept`]: knobas_source::page::PageAddress::kept
-pub const PAGE_ASK: &str = "page:";
-
-/// The ask `address`'s answer is held under: [`PAGE_ASK`] and its path and
-/// view state as JSON (its keys in order, its values as kept).
-#[must_use]
-pub fn page_ask(address: &knobas_source::page::PageAddress) -> String {
-    let at = serde_json::json!({ "path": address.path, "state": address.state });
-    format!("{PAGE_ASK}{at}")
-}
+///
+/// Both live in `knobas_sync::held_read` since #2749: the write queue names a
+/// write to an address by the title of the answer held for it.
+pub use knobas_sync::held_read::{PAGE_ASK, page_ask};

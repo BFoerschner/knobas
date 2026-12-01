@@ -14,7 +14,9 @@
  * Writes (#2748): a transfer's row names its item and carries the actions its state may take, as the fixture's do:
  * *Pause* a running one and *Resume* a paused one ask nothing, *Retry…* a failed one asks in a sentence, a waiting one's
  * *Pause* is disabled with the fixture's reason, a done one has none. A row action the fake's queue sends
- * ({@link fakeYardAction}) keeps the state it set, so the next read shows it.
+ * ({@link fakeYardAction}) keeps the state it set, so the next read shows it. The yard's head carries *Close the gate…*
+ * (a sentence) or *Open the gate* (none), which name no item and so target the address (#2749); the head's fact *gate*
+ * says what the last one set.
  */
 import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
@@ -131,7 +133,9 @@ interface Transfer {
 
 /** The states a landed row action set (#2748), by transfer key: the fixture keeps them in its kept memory. */
 const HOLDS = new Map<string, State>();
-keepSeed(HOLDS);
+/** Whether the yard's gate is closed (#2749): a key in the same kept memory. */
+const GATE = new Set<string>();
+keepSeed(HOLDS, GATE);
 
 /** A row's source actions (#2748), as the fixture declares them: the state each is taken in, and the state it sets. */
 const ACTS: Record<string, [State, State]> = {
@@ -158,7 +162,14 @@ function rowActions(state: State, key: string, at: string): ViewAction[] {
  * refuses it; `null` for a write that is no row action of the yard.
  */
 export function fakeYardAction(payload: unknown): { apply: () => void } | { refused: string } | null {
-  const op = (payload as { SourceAction?: { entity?: string; id?: string } } | null)?.SourceAction;
+  const op = (payload as { SourceAction?: { entity?: string; id?: string; address?: PageAddress } } | null)?.SourceAction;
+  // The gate (#2749): written to the yard's address, the page's first, and to nothing else.
+  if (op?.id === "close_gate" || op?.id === "open_gate") {
+    const closing = op.id === "close_gate";
+    if (op.address?.page !== FIXTURE_PAGE_ROLE || op.address.path !== "") return { refused: `${op.id} is written to the yard's address` };
+    if (closing === GATE.has("closed")) return { refused: `the yard's gate is ${closing ? "closed" : "open"} already` };
+    return { apply: () => (closing ? GATE.add("closed") : GATE.delete("closed")) };
+  }
   const acts = op?.id === undefined ? undefined : ACTS[op.id];
   if (op?.entity === undefined || acts === undefined) return null;
   const key = keyOf(op.entity);
@@ -260,7 +271,7 @@ function yard(state: PageAddress["state"], sourceId: string): SourceView {
       chip: "failed",
       tone: "err",
       sub: "39 transfers in 3 lanes over the last 30 minutes",
-      facts: counts.map(([label, n, tone]) => ({ label, value: String(n), tone })),
+      facts: [...counts.map(([label, n, tone]) => ({ label, value: String(n), tone })), { label: "gate", value: GATE.has("closed") ? "closed" : "open", tone: GATE.has("closed") ? "warn" : null }],
       actions: [
         {
           write_op: "source_action",
@@ -275,6 +286,10 @@ function yard(state: PageAddress["state"], sourceId: string): SourceView {
           with_settings: false,
           line_comments: "none",
         },
+        // The gate names no item: it targets the address it is pressed on (#2749).
+        GATE.has("closed")
+          ? action("Open the gate", "open_gate")
+          : action("Close the gate…", "close_gate", { confirm: "Close the yard's gate? No transfer starts until it is opened again." }),
       ],
       tabs: TABS,
     }),

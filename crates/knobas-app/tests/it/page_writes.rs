@@ -138,3 +138,88 @@ async fn an_action_taken_in_another_state_is_refused_by_the_source() {
     assert_eq!(settled(&state, queued.id).await, WriteState::Refused);
     state.scheduler.shutdown().await;
 }
+
+/// The page head's facts by label.
+fn fact(view: &SourceView, label: &str) -> Option<String> {
+    match &view.sections[0].blocks[0] {
+        Block::PageHead { facts, .. } => facts
+            .iter()
+            .find(|f| f.label == label)
+            .map(|f| f.value.clone()),
+        other => panic!("a page head first: {other:?}"),
+    }
+}
+
+/// **A write may target a page address** (#2749): the yard's gate is no
+/// item, so its action targets the address it is pressed on. It is queued
+/// under the address's target, named in the queue by the page and the
+/// title of the answer knobas holds for the address, handed to the adapter
+/// with only the keys the page names, sent with no item to compare, and
+/// the page's next read shows what it set. A target that is not the
+/// address's own, or a page the source does not bring, is refused before
+/// anything is queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_to_a_page_s_address_goes_through_the_queue_named_by_its_page() {
+    let state = yard("page_writes_address").await;
+    state.live.hold_in(state.pool.clone());
+    let first = PageAddress::new(PAGE, "");
+    assert_eq!(
+        fact(&read(&state, &first).await, "gate").as_deref(),
+        Some("open")
+    );
+    let target = first.target("yard");
+    let gate = |entity: &str, page: &str| {
+        json!({ "SourceAction": {
+            "entity": entity, "id": "close_gate", "fields": {},
+            "address": { "page": page, "path": "", "state": { "not-a-key": ["x"] } },
+        } })
+    };
+
+    let wrong = write_queue::submit_in_background(&state, gate("yard:elsewhere", PAGE)).await;
+    assert!(wrong.is_err(), "a target not the address's own: {wrong:?}");
+    let nowhere = write_queue::submit_in_background(
+        &state,
+        gate(
+            &PageAddress::new("wasm-fixture:nope", "").target("yard"),
+            "wasm-fixture:nope",
+        ),
+    )
+    .await;
+    assert!(
+        nowhere.is_err(),
+        "a page the source does not bring: {nowhere:?}"
+    );
+
+    let queued = write_queue::submit_in_background(&state, gate(&target, PAGE))
+        .await
+        .expect("queued");
+    assert_eq!(queued.entity_id, target, "ordered by the address");
+    assert_eq!(
+        queued.target_snapshot["page"], "Survey desk",
+        "{}",
+        queued.target_snapshot
+    );
+    assert_eq!(
+        queued.target_snapshot["title"], "Yard",
+        "{}",
+        queued.target_snapshot
+    );
+    assert_eq!(
+        queued.payload["SourceAction"]["address"]["state"],
+        json!({}),
+        "only the keys the page names reach the adapter"
+    );
+    assert_eq!(settled(&state, queued.id).await, WriteState::Sent);
+    run_after(&state.pool, "yard", queued.id).await;
+    assert_eq!(
+        fact(&read(&state, &first).await, "gate").as_deref(),
+        Some("closed")
+    );
+    let items: i64 = sqlx::query_scalar("select count(*) from sync.item where entity_id = $1")
+        .bind(&target)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(items, 0, "no item is read back for an address");
+    state.scheduler.shutdown().await;
+}

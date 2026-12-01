@@ -57,6 +57,21 @@ impl PageAddress {
         }
     }
 
+    /// The write queue's target for a write pressed on this address of
+    /// source `source` (#2749, ADR-0066 *Writes from a page*):
+    /// `<source>:<page>/<path>`, an entity id the mirror holds no item
+    /// under (the page is the adapter's own namespaced custom role). The
+    /// queue orders writes per target, so writes pressed at one place keep
+    /// their order whatever the reader had set: the view state is how the
+    /// reader looks at the place, not what is written to, and goes to the
+    /// adapter with the address ([`WriteOp::SourceAction`]'s `address`).
+    ///
+    /// [`WriteOp::SourceAction`]: crate::WriteOp::SourceAction
+    #[must_use]
+    pub fn target(&self, source: &str) -> String {
+        format!("{source}:{}/{}", self.page, self.path)
+    }
+
     /// The address as knobas hands it to the adapter (#2729): only the keys
     /// its page names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), each
     /// value text of at most [`STATE_VALUE_MAX`] characters and not empty, a
@@ -220,6 +235,33 @@ impl Pace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2749: a write pressed on an address targets the place, by one
+    /// spelling the shell builds too (`addressTarget` in
+    /// `app/src/lib/tf/adapter-page/address.ts`), whatever view state is set,
+    /// and it parses as an entity id of the source.
+    #[test]
+    fn an_address_targets_its_place_under_its_source() {
+        let mut address = PageAddress::new("wasm-fixture:survey-desk", "transfer/reefer-1");
+        assert_eq!(
+            address.target("yard"),
+            "yard:wasm-fixture:survey-desk/transfer/reefer-1"
+        );
+        address.state.insert("state".into(), vec!["failed".into()]);
+        assert_eq!(
+            address.target("yard"),
+            "yard:wasm-fixture:survey-desk/transfer/reefer-1",
+            "the view state is the reader's lens, not the target"
+        );
+        let parsed = crate::EntityRef::parse(
+            &PageAddress::new("wasm-fixture:survey-desk", "").target("yard"),
+        )
+        .unwrap();
+        assert_eq!(
+            (parsed.namespace.as_str(), parsed.key.as_str()),
+            ("yard", "wasm-fixture:survey-desk/")
+        );
+    }
 
     /// The paces cross as the menu's own words, and nothing else decodes.
     #[test]

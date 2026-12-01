@@ -178,3 +178,43 @@ test("while the source does not answer the write waits, and the status bar says 
   // The fake's own queue holds a write that waits for another source already; this one joins it, by its source's name.
   expect(text(target.querySelector(".tf-status .tf-queue"))).toMatch(/^2 writes wait for Harbour yard and /);
 });
+
+const headOf = () => shown()?.querySelector<HTMLElement>("header.tf-bhead") ?? null;
+const headButton = (label: string) => [...(headOf()?.querySelectorAll<HTMLButtonElement>(".tf-acts button") ?? [])].find((one) => text(one) === label);
+const gateFact = () => {
+  const terms = [...(shown()?.querySelectorAll("dl.tf-item-facts dt") ?? [])];
+  return text(terms.find((term) => text(term) === "gate")?.nextElementSibling);
+};
+
+test("#2749: an action that names no item targets the address it was pressed on, and its echo stands in the head", async () => {
+  await start(withFixture(demoHandlers()));
+  expect(gateFact()).toBe("open");
+  headButton("Close the gate")!.click();
+  flushSync();
+  const dialog = target.ownerDocument.querySelector<HTMLElement>(".tf-pr-dialog");
+  expect(text(dialog)).toContain("Close the yard's gate? No transfer starts until it is opened again.");
+  [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find((one) => text(one) === "Close the gate")!.click();
+  await pass(0);
+  expect(writes).toEqual([
+    {
+      SourceAction: {
+        entity: "a-yard:wasm-fixture:survey-desk/",
+        id: "close_gate",
+        fields: {},
+        address: { page: "wasm-fixture:survey-desk", path: "", state: {} },
+      },
+    },
+  ]);
+  expect(text(headOf()?.querySelector("h1")), "the echo stands after the chip").toContain("Close the gate queued");
+  expect(acts(rowWith("running"))?.textContent, "no row draws an echo of a write to the address").not.toContain("queued");
+  await pass(700);
+  expect(text(headOf()?.querySelector("h1"))).toContain("Close the gate sent");
+  await pass(2_100);
+  expect(text(headOf()?.querySelector("h1")), "a read asked after it was sent shows the state itself").not.toContain("Close the gate");
+  expect(gateFact()).toBe("closed");
+  // *Open the gate* asks nothing: it goes at once.
+  headButton("Open the gate")!.click();
+  await pass(0);
+  expect(writes).toHaveLength(2);
+  expect(text(headOf()?.querySelector("h1"))).toContain("Open the gate queued");
+});
