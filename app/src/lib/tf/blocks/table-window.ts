@@ -1,3 +1,5 @@
+import type { WindowedOptions } from "../../shell/windowed.svelte";
+
 /** How far past the view a table draws its rows each way: `Windowed`'s own default, made explicit for the margin below. */
 const OVERSCAN = 600;
 /** How many rows a scroll changes at a time. */
@@ -12,7 +14,7 @@ const ROWS_A_SWAP = 3;
  * transfers scrolled at 50 fps. Three rows' swap fits a frame more often than not, and still changes rows every few frames,
  * not on most (PR #2479). The overscan stays, so a scroll the compositor runs ahead has as much drawn to show.
  */
-export function tableWindow(twoLines: boolean): { estimate: number; from: number; overscan: number; margin: number } {
+export function tableWindow(twoLines: boolean): Required<Pick<WindowedOptions<unknown>, "estimate" | "from" | "overscan" | "margin">> {
   const estimate = twoLines ? 46 : 36;
   return { estimate, from: 40, overscan: OVERSCAN, margin: OVERSCAN - ROWS_A_SWAP * estimate };
 }

@@ -12,8 +12,8 @@ afterEach(() => {
 /**
  * #2768: a table's row is ten cells, several times a list row's work, and a swap of the default seven rows at 46 px cost a
  * 6x frame twice its 16.7 ms, so the yard of 3,000 transfers scrolled at 50 fps. Scrolled steadily, the table's window
- * changes three rows' worth at a time, and one more where a frame's 50 px step carries the view past the margin and a
- * row partly in: a swap that fits a frame more often, and still not on every row.
+ * changes three rows' worth at a time, and up to two more where a frame's 50 px step carries the view past the margin
+ * and a row partly in (five at most with 36 px rows): a swap that fits a frame more often, and still not on every row.
  */
 test.each([
   ["a key column (two lines, 46 px)", true],

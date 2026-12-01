@@ -12,9 +12,9 @@
 /* Each row a paint layer of its own (#2768): the table sits in Builds' scroller, whose clip stays unpositioned for WebView2
    (builds.css), so its rows shared the page's paint layer, and each frame's scrollbar repaint and each row swap walked
    every drawn row's ten cells (3,000 transfers scrolled at 50 fps at 6x). Positioned, a swap paints the rows it adds and the
-   rest replay as they were. No z-index, so no row is a stacking context and nothing changes what draws over what, except
-   that a later row now paints after a row's focus ring: the focused row is lifted so its ring stays over a hovered or tinted
-   neighbour. */
+   rest replay as they were. No z-index, so no row is a stacking context. A focused row's ring reaches past its box, and a
+   later row paints after it, so the focused row is lifted: its ring draws whole over a hovered or tinted row after it,
+   where that row's background used to hide the ring's foot. A row's own controls keep their rings inside the row. */
 .tf-vt-body > .tf-vt-row { position: relative; }
 .tf-vt-body > .tf-vt-row:focus-visible { z-index: 1; }
 .tf-vt-two .tf-vt-body > .tf-vt-row { height: 46px; }
