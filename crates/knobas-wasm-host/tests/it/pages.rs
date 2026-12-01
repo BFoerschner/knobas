@@ -693,7 +693,7 @@ async fn the_lanes_tab_arranges_a_column_per_lane_beside_a_panel_under_a_note() 
         panic!("the lanes' columns: {:?}", main[1]);
     };
     assert_eq!(
-        columns.iter().map(|c| c.width.clone()).collect::<Vec<_>>(),
+        columns.iter().map(|c| c.width).collect::<Vec<_>>(),
         [
             Some(Size::Fraction { fr: 2 }),
             Some(Size::Pixels { px: 180 }),

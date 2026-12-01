@@ -159,10 +159,10 @@ fn at(path: &str, state: &[(&str, &[&str])]) -> PageAddress {
 }
 
 /// The texts of a view's text blocks, in order.
+/// Every text block's words, those an arrangement holds too (#2731).
 fn texts(view: &SourceView) -> Vec<&str> {
-    view.sections
-        .iter()
-        .flat_map(|s| &s.blocks)
+    view.every_block()
+        .into_iter()
         .filter_map(|block| match block {
             Block::Text { text, .. } => Some(text.as_str()),
             _ => None,
@@ -206,6 +206,7 @@ async fn the_view_state_is_handed_to_the_read_and_changes_its_answer() {
     assert_eq!(
         texts(&lanes),
         [
+            "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.",
             "Reefer lane: a transfer starts every 20 seconds.",
             "Feeder lane: a transfer starts every 45 seconds.",
             "Rail lane: a transfer starts every 90 seconds.",
