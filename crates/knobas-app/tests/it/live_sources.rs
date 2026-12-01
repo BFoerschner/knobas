@@ -238,3 +238,30 @@ async fn a_rebuilt_fixture_from_another_checkout_updates_the_install_and_keeps_i
     );
     assert_eq!(ids_like(&pool, "fixture-yard").await, 1, "the source stays");
 }
+
+#[tokio::test]
+async fn a_refused_rebuild_from_another_checkout_leaves_the_install_where_it_came_from() {
+    use crate::external_adapter_install::{fixture_bytes, manifest_for, patched, release, scratch};
+    let (pool, _connector) = scratch("live_sources_install_refused").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let live = LiveSources::default();
+    let artifact = fixture_bytes();
+    let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
+    live_sources::install_local(&pool, &registry, &live, store.path(), &path)
+        .await
+        .unwrap();
+    let before = installed_row(&pool).await;
+
+    // Another worktree's manifest names a hash its artifact does not have.
+    let rebuilt = patched(&artifact, "Reefer plug audit", "Reefer plug check");
+    let named = patched(&artifact, "Reefer plug audit", "Reefer plug watch");
+    let (_other, moved) = release(&rebuilt, &manifest_for(&named).to_string());
+    let refused = live_sources::install_local(&pool, &registry, &live, store.path(), &moved).await;
+    assert!(refused.is_err(), "the hash check refuses it: {refused:?}");
+    assert_eq!(
+        installed_row(&pool).await,
+        before,
+        "the install keeps its artifact and its origin"
+    );
+}

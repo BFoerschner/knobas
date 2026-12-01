@@ -29,7 +29,7 @@ use sqlx::PgPool;
 use crate::sources::install::{self, InstallError};
 use crate::sources::installed;
 use crate::sources::live::LiveSources;
-use crate::sources::remote::Endpoints;
+use crate::sources::remote::{Endpoints, Origin};
 use crate::sources::{NewSource, SecretInput, SourcePatch, SourcesError, crud};
 
 /// The first argument that selects this subcommand.
@@ -140,30 +140,31 @@ pub async fn install_local(
         })?;
     let manifest = knobas_wasm_host::manifest::Manifest::parse(&text)?;
     let kind = manifest.adapter_kind.as_str();
-    let row: Option<(String, String)> = sqlx::query_as(
-        "select artifact_sha256, source_url from knobas.external_adapter where adapter_kind = $1",
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "select artifact_sha256, source_url, tag from knobas.external_adapter
+          where adapter_kind = $1",
     )
     .bind(kind)
     .fetch_optional(pool)
     .await?;
-    let Some((sha256, source_url)) = row else {
+    let Some((sha256, source_url, tag)) = row else {
         install::install(pool, registry, store, &path).await?;
         return Ok(Installed::Added);
     };
     if sha256 == manifest.artifact.sha256 {
         return Ok(Installed::Unchanged);
     }
-    let origin = path.display().to_string();
-    if source_url != origin {
-        sqlx::query(
-            "update knobas.external_adapter set source_url = $2, tag = null where adapter_kind = $1",
-        )
-        .bind(kind)
-        .bind(&origin)
-        .execute(pool)
-        .await?;
+    // The origin as the install records a local one, so the update reads
+    // this manifest. No app path moves an origin: the one write here that
+    // is not the install's or the update's, and a refused update takes it
+    // back, so a refusal changes nothing installed, as `installed::update`
+    // promises.
+    let origin = Origin::Local(path).record(&Endpoints::default());
+    let moved = source_url != origin;
+    if moved {
+        set_origin(pool, kind, &origin, None).await?;
     }
-    installed::update(
+    let updated = installed::update(
         pool,
         registry,
         live,
@@ -173,8 +174,32 @@ pub async fn install_local(
         None,
         &[],
     )
-    .await?;
+    .await;
+    if let Err(error) = updated {
+        if moved {
+            set_origin(pool, kind, &source_url, tag.as_deref()).await?;
+        }
+        return Err(error);
+    }
     Ok(Installed::Updated)
+}
+
+/// Record `source_url` and `tag` as where the install of `kind` came from.
+async fn set_origin(
+    pool: &PgPool,
+    kind: &str,
+    source_url: &str,
+    tag: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "update knobas.external_adapter set source_url = $2, tag = $3 where adapter_kind = $1",
+    )
+    .bind(kind)
+    .bind(source_url)
+    .bind(tag)
+    .execute(pool)
+    .await
+    .map(drop)
 }
 
 /// Remove the source `id` with what it synced, and its credential. `false`
