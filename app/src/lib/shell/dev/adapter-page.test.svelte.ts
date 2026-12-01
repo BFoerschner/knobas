@@ -903,3 +903,87 @@ test("a lane's menu offers Keep finished…, whose dialog sets the lane's and a 
   await until(() => select("Keep done transfers in Flow Load")!.options[0]!.textContent === "Inherit: 30 days, from Reefer lane", "the flow never inherited the lane's");
   expect(select("Keep done transfers in Reefer lane")!.value).toBe("30d");
 });
+
+// -- An item opens at its address from anywhere (#2740) -----------------------------------------------------------
+
+/** A transfer of the yard as the mirror holds it: what the launcher finds and what `get_entity` answers. */
+const TRANSFER_ROW = {
+  entity_id: "a-yard:reefer-89806319",
+  kind: "transfer",
+  source_id: "a-yard",
+  title: "Discharge QWRU 1234567",
+  updated_at: "2026-12-01T11:59:40Z",
+  synced_at: "2026-12-01T12:00:00Z",
+  path: "Reefer lane",
+  state: null,
+};
+
+/** The fake answering the launcher's `qwru` with the transfer under its kind's name, and the mirror holding `rows`. */
+function holdingTransfers(rows: (typeof TRANSFER_ROW)[]): void {
+  const search = installed["search"]!;
+  const getEntity = installed["get_entity"]!;
+  installFakeTauri({
+    ...installed,
+    search: (args) => {
+      const raw = String((args["query"] as { raw?: string } | undefined)?.raw ?? "");
+      if (!raw.toLowerCase().includes("qwru")) return search(args);
+      const hits = rows.map((row) => ({ ...row, rank: 1, snippet: [], excerpts: [] }));
+      return {
+        interpreted: { text: raw, prefix: null, filters: { sources: [], kinds: [], updated_within_days: null, mine: false, authors: [] }, unknown_tokens: [], left_out_tokens: [] },
+        groups: [{ kind: "transfer", label: "Transfer", plural: "Transfers", monogram: "TF", total: hits.length, hits }],
+        total: hits.length,
+        took_ms: 3,
+        coverage: [],
+      };
+    },
+    get_entity: (args) => {
+      const row = rows.find((one) => one.entity_id === args["entityId"]);
+      if (row === undefined) return getEntity(args);
+      return { row, source: { id: row.source_id, display_name: row.source_id, adapter_kind: "wasm-fixture" }, refreshes: true, kind_info: null, body_text: "", author: null, payload: null };
+    },
+  });
+}
+
+const launcher = () => target.querySelector<HTMLElement>('.tf [role="dialog"].tf-launch');
+const TRANSFER_ADDRESS = `${PAGE}/a-yard/transfer/reefer-89806319`;
+
+test("an item its kind opens on the page is listed under its kind's name and opens there from the launcher, on no walk", async () => {
+  holdingTransfers([TRANSFER_ROW]);
+  await start("#/inbox");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+  await until(() => launcher() !== null, "⌘K never opened the launcher");
+  const box = launcher()!.querySelector("input")!;
+  box.value = "QWRU";
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  await until(() => text(launcher()?.querySelector(".tf-ln-res")).includes("Discharge QWRU 1234567"), "the launcher never found the transfer");
+  expect([...launcher()!.querySelectorAll(".tf-ln-lab")].map(text)).toContain("Transfers");
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  flushSync();
+  await until(() => location.hash === TRANSFER_ADDRESS, `the launcher opened ${location.hash}, not the transfer's address`);
+  await until(() => title() === "Discharge QWRU 1234567 Running", "the transfer's address never drew");
+  expect(trail()[0]).toBe("Survey desk");
+  expect(read).toContain("a-yard transfer/reefer-89806319");
+  // Opened by the launcher, not by a row of a list: `J` steps nowhere.
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+  await Promise.resolve();
+  expect(location.hash).toBe(TRANSFER_ADDRESS);
+});
+
+test("a link to the detail of an item its kind opens on the page goes on to the page, and Back does not return to the link", async () => {
+  holdingTransfers([TRANSFER_ROW]);
+  await start("#/inbox");
+  location.hash = "#/item/a-yard%3Areefer-89806319";
+  await until(() => location.hash === TRANSFER_ADDRESS, `the link stayed at ${location.hash}`);
+  await until(() => title() === "Discharge QWRU 1234567 Running", "the transfer's address never drew");
+  history.back();
+  await until(() => location.hash === "#/inbox", `Back went to ${location.hash}`);
+});
+
+test("an item of a source that fills no page opens its detail, never a page", async () => {
+  // A source removed since: the mirror still holds its transfer, and no page is drawn for it.
+  const gone = { ...TRANSFER_ROW, entity_id: "z-gone:reefer-1", source_id: "z-gone", title: "Discharge QWRU 7654321" };
+  holdingTransfers([gone]);
+  await start("#/item/z-gone%3Areefer-1");
+  await until(() => title().includes("Discharge QWRU 7654321"), "the detail never drew");
+  expect(location.hash).toBe("#/item/z-gone%3Areefer-1");
+});

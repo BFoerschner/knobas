@@ -1656,26 +1656,36 @@ pub async fn installed_pages(
     pool: &PgPool,
     registry: &dyn AdapterRegistry,
 ) -> Result<Vec<super::InstalledPage>, sqlx::Error> {
-    let declared: Vec<(String, knobas_source::role::RolePage, String)> = registry
+    type ItemPaths = std::collections::BTreeMap<String, String>;
+    let declared: Vec<(String, knobas_source::role::RolePage, String, ItemPaths)> = registry
         .descriptors()
         .into_iter()
         .flat_map(|template| {
             let kind = template.adapter_kind;
-            template
-                .roles
+            let opening: Vec<(String, knobas_source::page::OpensAt)> = template
+                .payload_paths
                 .into_iter()
-                .filter_map(move |claim| Some((claim.role, claim.page?, kind.clone())))
+                .filter_map(|paths| Some((paths.kind, paths.opens_at?)))
+                .collect();
+            template.roles.into_iter().filter_map(move |claim| {
+                let item_paths = opening
+                    .iter()
+                    .filter(|(_, opens)| opens.page == claim.role)
+                    .map(|(kind, opens)| (kind.clone(), opens.path.clone()))
+                    .collect();
+                Some((claim.role, claim.page?, kind.clone(), item_paths))
+            })
         })
         .collect();
     if declared.is_empty() {
         return Ok(Vec::new());
     }
-    let roles: Vec<&str> = declared.iter().map(|(role, _, _)| role.as_str()).collect();
+    let roles: Vec<&str> = declared.iter().map(|(role, ..)| role.as_str()).collect();
     let (scopes, rows) = tokio::try_join!(role_scopes(pool, registry, &roles), config::list(pool))?;
     let mut pages: Vec<super::InstalledPage> = declared
         .iter()
         .zip(scopes)
-        .map(|((role, page, adapter_kind), scope)| super::InstalledPage {
+        .map(|((role, page, adapter_kind, item_paths), scope)| super::InstalledPage {
             role: role.clone(),
             name: page.name.clone(),
             adapter_kind: adapter_kind.clone(),
@@ -1688,6 +1698,7 @@ pub async fn installed_pages(
                     display_name: row.display_name.clone(),
                 })
                 .collect(),
+            item_paths: item_paths.clone(),
         })
         .collect();
     for page in &mut pages {

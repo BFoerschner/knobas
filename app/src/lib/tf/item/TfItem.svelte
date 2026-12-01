@@ -63,6 +63,7 @@
   import TfActionButtons from "../blocks/TfActionButtons.svelte";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
+  import { itemPageHash } from "../adapter-page/pages.svelte";
 
   let {
     id,
@@ -105,7 +106,14 @@
     shown = null;
     untrack(() => refresh.reset());
     ports.getEntity(entity).then(
-      (found) => live && (detail = found),
+      (found) => {
+        if (!live) return;
+        // An item has one place (#2740): a link to the detail of an item its adapter's page opens goes on to the
+        // page, in this entry's stead, while the reader still stands here.
+        const onPage = itemPageHash(found.row.entity_id, found.row.kind);
+        if (onPage !== null && standsHere(entity)) location.replace(onPage);
+        else detail = found;
+      },
       (error: unknown) => {
         if (!live) return;
         failed = ipcErrorMessage(error);
@@ -125,6 +133,15 @@
       live = false;
     };
   });
+
+  /** Whether the window's address is still this item's page, however its id is encoded. */
+  function standsHere(entity: string): boolean {
+    try {
+      return decodeURIComponent(location.hash) === `#/item/${entity}`;
+    } catch {
+      return false;
+    }
+  }
 
   /**
    * The detail and its view read again after a refresh or its source's run

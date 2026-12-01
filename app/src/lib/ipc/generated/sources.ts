@@ -488,7 +488,16 @@ pace: Pace,
  * The enabled sources that fill the role, in id order; empty when none
  * does, and the nav then draws no entry for it.
  */
-sources: Array<PageSource>, };
+sources: Array<PageSource>, 
+/**
+ * The kinds whose items open on this page (#2740), each with the path
+ * its items open at, holding `{key}` once: what the adapter declares
+ * as each kind's [`opens_at`](knobas_source::KindPaths::opens_at). An
+ * item of one of these kinds, of one of [`Self::sources`], opens there
+ * rather than on its detail; the shell puts the item's key in `{key}`'s
+ * place.
+ */
+item_paths: { [key in string]: string }, };
 
 /**
  * The failure classes the frontend branches on.

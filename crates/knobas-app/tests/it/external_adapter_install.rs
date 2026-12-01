@@ -1160,7 +1160,8 @@ async fn a_preview_names_the_page_the_adapter_adds_and_the_confirm_covers_it() {
 /// (#2725): the fixture's page is answered once it is installed, with no
 /// source yet; then with the source that fills its custom role, and not the
 /// one switched off. Settings' row of the adapter names its page, and the
-/// page carries the descriptor's default pace (#2742).
+/// page carries the descriptor's default pace (#2742) and the paths its
+/// kinds' items open at (#2740).
 #[tokio::test]
 async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() {
     use knobas_app::sources::{InstalledPage, PageSource};
@@ -1178,6 +1179,8 @@ async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() 
         // The descriptor's default pace (#2742), not knobas' fallback.
         pace: knobas_source::page::Pace::FiveSeconds,
         sources,
+        // Where the items of its kinds open on it (#2740): the transfers.
+        item_paths: [("transfer".to_owned(), "transfer/{key}".to_owned())].into(),
     };
     assert_eq!(read().await.unwrap(), [page(Vec::new())]);
 

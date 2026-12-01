@@ -28,6 +28,9 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 /** The keys of the page's view state, as the fixture's descriptor names them. */
 export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope"];
 
+/** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
+export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
+
 /** The yard's ranges (#2734): the value of key `range` (`null`: unset, the default), its words, how far back in seconds. */
 const RANGES: [string | null, string, number][] = [
   [null, "Last 30 minutes", 1800],
