@@ -207,15 +207,25 @@ pub async fn set_keep(
     let mut tx = pool.begin().await?;
     // One writer at a time per source's row: the read and the write below
     // are one change.
-    sqlx::query("select pg_advisory_xact_lock(hashtext($1))")
-        .bind(setting_key(source_id))
-        .execute(&mut *tx)
-        .await?;
+    lock(&mut tx, source_id).await?;
     let mut kept = settings(&mut *tx, source_id).await?;
     kept.set(kind, scope, state, keep);
     store(&mut tx, source_id, &kept).await?;
     tx.commit().await?;
     Ok(kept)
+}
+
+/// Hold the lock on `source_id`'s keep times until the transaction ends.
+///
+/// The two-key form, in a space of its own: a run's lock is the one-key
+/// `hashtext(source id)`, which a key's hash could otherwise collide with
+/// and make a person's choice wait out another source's run.
+async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("select pg_advisory_xact_lock(hashtext('expiry.keep'), hashtext($1))")
+        .bind(source_id)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 async fn store(
@@ -498,37 +508,55 @@ impl Enforce {
 /// live item (#2753): a parent that no longer exists takes its settings
 /// with it. Run at the end of each run, in its transaction.
 ///
+/// The row's lock is taken only when a parent is gone, and is then held to
+/// the run's commit: a person's choice made meanwhile waits for it. Every
+/// other run reads the row and takes nothing.
+///
 /// # Errors
 ///
 /// The database's.
 pub async fn prune(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("select pg_advisory_xact_lock(hashtext($1))")
-        .bind(setting_key(source_id))
-        .execute(&mut *conn)
-        .await?;
+    let unlocked = settings(&mut *conn, source_id).await?;
+    if gone_parents(&mut *conn, &unlocked).await?.is_empty() {
+        return Ok(());
+    }
+    lock(conn, source_id).await?;
+    // Read again under the lock: a choice may have landed since.
     let mut kept = settings(&mut *conn, source_id).await?;
+    let gone = gone_parents(&mut *conn, &kept).await?;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    for kind in kept.kinds.values_mut() {
+        kind.parents.retain(|parent, _| !gone.contains(parent));
+    }
+    kept.kinds.retain(|_, kind| !kind.is_empty());
+    store(conn, source_id, &kept).await
+}
+
+/// The parents `kept` holds settings for that are no longer live items.
+async fn gone_parents(
+    conn: &mut PgConnection,
+    kept: &KeepSettings,
+) -> Result<HashSet<String>, sqlx::Error> {
     let parents: Vec<String> = kept
         .kinds
         .values()
         .flat_map(|kind| kind.parents.keys().cloned())
         .collect();
     if parents.is_empty() {
-        return Ok(());
+        return Ok(HashSet::new());
     }
     let live: Vec<String> = sqlx::query_scalar(
         "select id from knobas.entity where id = any($1) and deleted_at is null",
     )
     .bind(&parents)
-    .fetch_all(&mut *conn)
+    .fetch_all(conn)
     .await?;
-    if live.len() == parents.len() {
-        return Ok(());
-    }
-    for kind in kept.kinds.values_mut() {
-        kind.parents.retain(|parent, _| live.contains(parent));
-    }
-    kept.kinds.retain(|_, kind| !kind.is_empty());
-    store(conn, source_id, &kept).await
+    Ok(parents
+        .into_iter()
+        .filter(|parent| !live.contains(parent))
+        .collect())
 }
 
 /// Mark `ids` expired where they are live: a tombstone stamped as the sweep
