@@ -40,7 +40,7 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
-  import { PageReads } from "./reads.svelte";
+  import { heldBlock, PageReads } from "./reads.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
   import { PageWatch, silentSources } from "./watch.svelte";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
@@ -76,13 +76,22 @@
   const sourceId = $derived(place.source ?? page?.sources[0]?.id ?? null);
   const source = $derived(page?.sources.find((one) => one.id === sourceId));
 
-  /** The fields the reader typed into and has not left: a read keeps the sections that hold them as drawn. */
+  /**
+   * The fields the reader typed into and has not left: a read keeps the block that holds one as drawn, and the rest of
+   * its section lands (`landOver`). A field in no block keeps its whole section. A field no longer drawn holds nothing.
+   */
   const typing = new Set<HTMLElement>();
   function unsaved(): ReadonlySet<string> {
     const ids = new Set<string>();
     for (const field of typing) {
+      if (!field.isConnected) {
+        typing.delete(field);
+        continue;
+      }
       const id = field.closest<HTMLElement>("section[data-section]")?.dataset["section"];
-      if (id !== undefined) ids.add(id);
+      if (id === undefined) continue;
+      const block = field.closest<HTMLElement>(".tf-blk[data-block]")?.dataset["block"];
+      ids.add(block === undefined ? id : heldBlock(id, Number(block)));
     }
     return ids;
   }
@@ -257,13 +266,11 @@
     {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
     {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
       <section aria-label={shown.title} data-section={shown.id}>
-        {#if n === 0 && headed}
-          <TfBlocks blocks={shown.blocks.slice(0, 1)} {host} />
-          <TfHeldNote {...note} />
-          <TfBlocks blocks={shown.blocks.slice(1)} {host} />
-        {:else}
-          <TfBlocks blocks={shown.blocks} {host} />
-        {/if}
+        <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
+        {#each shown.blocks as block, b (b)}
+          <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} {host} /></div>
+          {#if b === 0 && n === 0 && headed}<TfHeldNote {...note} />{/if}
+        {/each}
       </section>
     {/each}
   {/if}

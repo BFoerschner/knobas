@@ -261,16 +261,16 @@ test("nothing is read while another page is in front or the window is hidden; on
   expect(read).toHaveLength(4);
 });
 
-test("a read replaces only what changed, and never a section that holds a field the reader is typing in", async () => {
+test("a read replaces only what changed, and never a block that holds a field the reader is typing in", async () => {
   let n = 0;
   const answer = (): SourceView => {
     n += 1;
-    const section = (id: string, words: string) => ({ id, title: id, count: null, deferred: false, blocks: [{ type: "text" as const, text: words, markdown: false }] });
+    const words = (text: string) => ({ type: "text" as const, text, markdown: false });
     return {
       sections: [
         { id: "head", title: "Yard", count: null, deferred: false, blocks: [{ type: "page_head", crumbs: [], title: "Yard", chip: null, tone: null, sub: null, facts: [], actions: [] }] },
-        section("form", `Form read ${n}`),
-        section("body", `Body read ${n}`),
+        { id: "form", title: "form", count: null, deferred: false, blocks: [words(`Form read ${n}`), words(`Beside read ${n}`)] },
+        { id: "body", title: "body", count: null, deferred: false, blocks: [words(`Body read ${n}`)] },
       ],
       actions: [],
     };
@@ -278,21 +278,23 @@ test("a read replaces only what changed, and never a section that holds a field 
   await start(withFixture(demoHandlers(), answer));
   const form = shown()!.querySelector<HTMLElement>("section[data-section=form]")!;
   const body = shown()!.querySelector<HTMLElement>("section[data-section=body]")!;
-  expect(text(form)).toBe("Form read 1");
+  const [held, beside] = [...form.querySelectorAll<HTMLElement>(".tf-blk")];
+  expect(text(held)).toBe("Form read 1");
   const field = document.createElement("input");
-  form.append(field);
+  held!.append(field);
   field.focus();
   field.value = "half typed";
   field.dispatchEvent(new Event("input", { bubbles: true }));
 
   await pass(5_100);
   expect(text(body), "the rest lands").toBe("Body read 2");
-  expect(text(form.querySelector(".tf-item-text")), "the section being typed in stays as drawn").toBe("Form read 1");
+  expect(text(beside), "the block beside it in its section lands too").toBe("Beside read 2");
+  expect(text(held!.querySelector(".tf-item-text")), "the block being typed in stays as drawn").toBe("Form read 1");
   expect(field.value).toBe("half typed");
 
   field.blur();
   await pass(5_100);
-  expect(text(form.querySelector(".tf-item-text")), "left, it lands with the next read").toBe("Form read 3");
+  expect(text(held!.querySelector(".tf-item-text")), "left, it lands with the next read").toBe("Form read 3");
 });
 
 const heldNote = () => text(shown()?.querySelector(".tf-heldnote"));

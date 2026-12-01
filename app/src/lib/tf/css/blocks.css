@@ -54,3 +54,5 @@
 .tf-live-bad .tf-live-w { color: var(--warn); font-weight: 600; }
 /* An answer with no head of its own draws the control above its sections, at the right. */
 .tf-live-bar { justify-content: flex-end; margin: 0 22px; }
+/* A page block's box (TfAdapterPage): it draws nothing, so a read can keep the one block that holds unsaved input. */
+.tf-blk { display: contents; }

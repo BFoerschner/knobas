@@ -5,7 +5,7 @@
 import { expect, test, vi } from "vitest";
 
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
-import { landOver, PageReads } from "./reads.svelte";
+import { heldBlock, landOver, PageReads } from "./reads.svelte";
 
 const text = (words: string): ViewBlock => ({ type: "text", text: words, markdown: false });
 const view = (...sections: [string, ViewBlock[]][]): SourceView => ({
@@ -56,6 +56,14 @@ test("a section that holds unsaved input stays as drawn while the rest of the an
   const landed = landOver(drawn, next, new Set(["form"]));
   expect(landed.sections[0]).toBe(drawn.sections[0]);
   expect(landed.sections[1]).toEqual(next.sections[1]);
+});
+
+test("a block that holds unsaved input stays as drawn while the rest of its section lands", () => {
+  const drawn = view(["page", [text("search: typed"), text("rows 1")]]);
+  const next = view(["page", [text("search: asked"), text("rows 2")]]);
+  const landed = landOver(drawn, next, new Set([heldBlock("page", 0)]));
+  expect(landed.sections[0]!.blocks[0]).toBe(drawn.sections[0]!.blocks[0]);
+  expect(landed.sections[0]!.blocks[1]).toEqual(text("rows 2"));
 });
 
 test("a read says how it ended: answered, failed, or gone when another read came after it (#2742)", async () => {

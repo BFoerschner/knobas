@@ -15,7 +15,7 @@
 import { untrack } from "svelte";
 
 import { ipcErrorMessage } from "../../ipc";
-import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
+import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
 import { unsent } from "./unsent";
 import { heldToFour, type Landed, type ReadHow } from "./watch.svelte";
 
@@ -113,9 +113,18 @@ export class PageReads {
 }
 
 /**
+ * The name, in a landing's `kept` set, of block `block` of section `section`: it holds a field the reader is typing in.
+ * A section's own id names the whole section, for a field the page cannot place in one block.
+ */
+export function heldBlock(section: string, block: number): string {
+  return `${section}\u001f${block}`;
+}
+
+/**
  * `next` with every section and block that is unchanged from `drawn` kept as `drawn`'s own object, so what is drawn
- * from it is not drawn again: a new answer replaces only where it differs. A section `kept` names stays as drawn
- * whatever the answer says of it: it holds a field the reader is typing in.
+ * from it is not drawn again: a new answer replaces only where it differs. What `kept` names stays as drawn whatever
+ * the answer says of it, a block ({@link heldBlock}) or a whole section: it holds a field the reader is typing in. The
+ * rest of its section lands, so a search field held does not hold the table beside it.
  */
 export function landOver(drawn: SourceView | null, next: SourceView, kept: ReadonlySet<string> = new Set()): SourceView {
   if (drawn === null) return next;
@@ -124,7 +133,11 @@ export function landOver(drawn: SourceView | null, next: SourceView, kept: Reado
     const was = drawn.sections.find((one) => one.id === section.id);
     if (was === undefined) return section;
     if (same(was, section) || kept.has(section.id)) return was;
-    return { ...section, blocks: section.blocks.map((block, n) => (was.blocks[n] !== undefined && same(was.blocks[n], block) ? was.blocks[n] : block)) };
+    const keep = (block: ViewBlock, n: number) => {
+      const old = was.blocks[n];
+      return old !== undefined && (same(old, block) || kept.has(heldBlock(section.id, n))) ? old : block;
+    };
+    return { ...section, blocks: section.blocks.map(keep) };
   });
   return same(drawn, next) ? drawn : { ...next, sections };
 }
