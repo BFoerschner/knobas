@@ -903,6 +903,10 @@ export function handlers(): Handlers {
   const keeps = new Map<string, Map<string, Keep>>();
   // *Ask before every write* per source (#2750), per window: the sources it is on for.
   const asksFirst = new Set<string>();
+  // `?fake-page-silent` (#2737): each source's rail answers its first read and none after, so a press or a tick shows a
+  // silent source keeping its rows under the line that says why.
+  const silentRails = new URLSearchParams(globalThis.location?.search).has("fake-page-silent");
+  const railsRead = new Set<string>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -924,6 +928,8 @@ export function handlers(): Handlers {
     // The rail of a source's page (#2735), as the fixture answers it.
     page_rail: (args) => {
       const id = String(args["sourceId"] ?? "");
+      if (silentRails && railsRead.has(id)) throw { code: "unreachable", message: "the yard did not answer within 30 s", source_id: id };
+      railsRead.add(id);
       return fakePageRail(answeredSources().find((source) => source.id === id), id, String(args["page"] ?? ""));
     },
     // A source's keep times (#2752): the fixture's transfers rest when done or failed.
