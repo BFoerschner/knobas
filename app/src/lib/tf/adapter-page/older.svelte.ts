@@ -3,12 +3,12 @@
  * reaches the table's end, a page at a time (`page_older`), each answer the source's items before the table's last row
  * drawn as its rows, joining under it, until the source says its history starts there. Nothing read so is kept but here,
  * for the address drawn: another address, a pill or a search, starts again from its own table. Each read counts toward
- * the four of the source's page reads in flight (`heldToFour`).
+ * the four of the source's page reads in flight (`heldInFlight`).
  */
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, TableRow } from "../../ipc/entity";
 import type { PageOlder } from "../../ipc/sources";
-import { heldToFour } from "./watch.svelte";
+import { heldInFlight } from "./watch.svelte";
 
 /** How many rows one read past the table asks for. */
 export const OLDER_PAGE = 50;
@@ -63,7 +63,7 @@ export class OlderRows {
     this.#state = "reading";
     const [sourceId, address] = JSON.parse(at) as [string, PageAddress];
     // A read of the source as the page's are, so it counts toward their four in flight (#2744).
-    heldToFour(sourceId, () => this.#ports.pageOlder(sourceId, address, before, OLDER_PAGE)).then(
+    heldInFlight(sourceId, () => this.#ports.pageOlder(sourceId, address, before, OLDER_PAGE)).then(
       (older) => {
         if (turn !== this.#turn) return;
         if (older === null) {

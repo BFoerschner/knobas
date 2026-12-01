@@ -193,8 +193,8 @@
   {:else if block.type === "table"}
     <TfBlockTable {block} {host} />
   {:else if block.type === "filters"}
-    <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, draws none. -->
-    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{/if}
+    <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, says so (#2770). -->
+    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

@@ -333,7 +333,7 @@
   /** What the fold bar names below 900 px: the row picked, else the source. */
   const pickedName = $derived.by(() => {
     const line = railLines.find((one) => one.key === picked);
-    return line?.kind === "row" ? line.label : (source?.display_name ?? "");
+    return line?.kind === "row" ? line.label : (source?.display_name || "");
   });
   /** Below 900 px, whether the rail is unfolded under its bar. */
   let railOpen = $state(false);
@@ -341,7 +341,7 @@
 
   /** The page's name and its source's, which the page head's own crumbs follow. */
   const lead = $derived<Crumb[]>(
-    page === undefined ? [] : [{ name: page.name }, { name: source?.display_name ?? sourceId ?? "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
+    page === undefined ? [] : [{ name: page.name }, { name: source?.display_name || sourceId || "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
   );
   const view = $derived(reads.view);
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
@@ -582,7 +582,7 @@
 
 {#snippet live()}<TfLive
     {watch}
-    source={source?.display_name ?? sourceId ?? ""}
+    source={source?.display_name || sourceId || ""}
     sourceId={source?.id ?? sourceId ?? ""}
     {fallback}
     choice={choice ?? null}
@@ -601,12 +601,12 @@
       {:else if view === null && reads.failed !== null}
         <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
         <div class="tf-acts tf-live-bar">{@render live()}</div>
-        <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
+        <p class="tf-cfail">{source?.display_name || sourceId} could not be read: {reads.failed}</p>
       {:else if reads.none}
-        <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
+        <p class="tf-cfail">{source?.display_name || sourceId} has no page {page?.name}.</p>
       {:else if view !== null}
         <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
-        {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed, synced: reads.synced }}
+        {@const note = { heldAt: reads.heldAt, source: source?.display_name || sourceId || "", failed: reads.failed, synced: reads.synced }}
         {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
         {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
           <section aria-label={shown.title} data-section={shown.id}>

@@ -15,7 +15,7 @@
  *   for 30 s after a person's write lands.
  * - **A silent source costs less each time.** A read that fails doubles the wait before the next, up to a minute;
  *   the first answer restores the pace.
- * - **Four in flight per source** ({@link heldToFour}): where the page issues its reads, so the HTTP crate is
+ * - **Four in flight per source** ({@link heldInFlight}): where the page issues its reads, so the HTTP crate is
  *   unchanged. A fifth waits for one to land.
  *
  * The page owns one watch and tells it what it needs: the pace in force ({@link PageWatch.pace}), whether it is shown
@@ -304,7 +304,7 @@ const queued = new Map<string, (() => void)[]>();
  * Run `call`, a read of `sourceId`'s page, once fewer than {@link IN_FLIGHT_MOST} of that source's are out: a fifth
  * waits for one to land, and goes in the order it was asked.
  */
-export function heldToFour<T>(sourceId: string, call: () => Promise<T>): Promise<T> {
+export function heldInFlight<T>(sourceId: string, call: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const go = () => {
       going.set(sourceId, (going.get(sourceId) ?? 0) + 1);

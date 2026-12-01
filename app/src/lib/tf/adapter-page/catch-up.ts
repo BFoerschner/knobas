@@ -11,7 +11,7 @@
  */
 import type { SourceView } from "../../ipc/entity";
 import type { CaughtUp, SeenRow } from "../../ipc/sources";
-import { heldToFour } from "./watch.svelte";
+import { heldInFlight } from "./watch.svelte";
 
 /** The page's port to the backend's catch-up, injectable so a test needs no bridge. */
 export interface CatchUpPorts {
@@ -64,7 +64,7 @@ export function keysOnScreen(root: Element): Set<string> {
 
 /**
  * One catch-up out per source at a time: a read that lands while the last one's catch-up is still out hands nothing
- * over, and the next read does. Through the page's cap of four in flight per source (`heldToFour`), since it asks the
+ * over, and the next read does. Through the page's cap of four in flight per source (`heldInFlight`), since it asks the
  * source too. A catch-up that fails is only a failed read: nothing is said, and the next read hands its rows over again.
  */
 export class CatchUp {
@@ -79,7 +79,7 @@ export class CatchUp {
   after(sourceId: string, page: string, rows: SeenRow[]): Promise<CaughtUp | null> {
     if (rows.length === 0 || this.#out.has(sourceId)) return Promise.resolve(null);
     this.#out.add(sourceId);
-    return heldToFour(sourceId, () => this.#ports.pageCatchUp(sourceId, page, rows))
+    return heldInFlight(sourceId, () => this.#ports.pageCatchUp(sourceId, page, rows))
       .catch(() => null)
       .finally(() => this.#out.delete(sourceId));
   }

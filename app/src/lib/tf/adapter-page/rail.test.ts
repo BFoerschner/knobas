@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 import type { PageRail } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
 import { countText, PageRails, pickedLine, RAIL_ROWS, railBehind, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
-import { forgetWatch, heldToFour, unanswered } from "./watch.svelte";
+import { forgetWatch, heldInFlight, unanswered } from "./watch.svelte";
 
 const SECTION = "wasm-fixture.survey-desk";
 const SOURCES = [
@@ -209,7 +209,7 @@ test("a rail's reads count toward the page's four in flight per source, say whet
     },
     pageRailDrawn: () => Promise.resolve(null),
   });
-  for (let n = 0; n < 3; n++) void heldToFour("a", () => new Promise<void>(() => {}));
+  for (let n = 0; n < 3; n++) void heldInFlight("a", () => new Promise<void>(() => {}));
   rails.read("a", "x:desk", true);
   rails.read("b", "x:desk");
   expect(rails.reading("a")).toBe(true);

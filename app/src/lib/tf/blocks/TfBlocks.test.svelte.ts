@@ -147,6 +147,16 @@ test("a block type it has no drawing for draws the line naming it", () => {
   expect(target.textContent).toContain("A settings block is drawn on its role's page, not here.");
 });
 
+test("on a detail a table draws as on a page, and a filters block, which sets keys a detail has none of, says where it is drawn (#2770, user story 84)", () => {
+  draw([
+    { type: "table", columns: [{ label: "Key", kind: "mono", width: null }], rows: [{ key: "a", path: null, cells: [{ type: "mono", text: "reefer-1" }] }], empty: "Nothing.", no_match: null },
+    { type: "filters", pills: [{ label: "Failed", key: "state", value: "failed", count: 1, tone: "err" }], search: null, range: null, note: null },
+  ]);
+
+  expect([...target.querySelectorAll("[role=row][data-key]")].map((row) => row.textContent?.trim())).toEqual(["reefer-1"]);
+  expect(target.textContent).toContain("A filters block is drawn on an adapter's page, not here.");
+});
+
 test("every string of a block is text, never markup", () => {
   const evil = "<b>bold</b><img src=x>";
   draw([

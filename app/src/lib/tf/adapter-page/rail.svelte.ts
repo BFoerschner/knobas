@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldToFour, LONGEST_WAIT_MS, silentLine, unanswered, type ReadHow } from "./watch.svelte";
+import { heldInFlight, LONGEST_WAIT_MS, silentLine, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -290,7 +290,7 @@ export class PageRails {
 
   /**
    * Read source `sourceId`'s rail of page `page` (its role), and draw it when it lands. It counts toward the four of the
-   * source's page reads in flight (`heldToFour`, #2744), and `behind` sends it in the background lane, as a tick.
+   * source's page reads in flight (`heldInFlight`, #2744), and `behind` sends it in the background lane, as a tick.
    */
   read(sourceId: string, page: string, behind = false): void {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
@@ -304,7 +304,7 @@ export class PageRails {
       this.answers = new Map(this.answers).set(sourceId, answer(this.answers.get(sourceId)));
       return true;
     };
-    heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
+    heldInFlight(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
       (rail) => {
         if (!land(() => ({ rail, failed: null }))) return;
         unanswered.delete(sourceId);

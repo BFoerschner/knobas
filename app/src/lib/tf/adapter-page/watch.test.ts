@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { forgetWatch, heldToFour, liveWords, PageWatch, type Landed, type ReadHow } from "./watch.svelte";
+import { forgetWatch, heldInFlight, liveWords, PageWatch, type Landed, type ReadHow } from "./watch.svelte";
 
 let asked: ReadHow[] = [];
 let landing: ((landed: Landed) => void)[] = [];
@@ -136,7 +136,7 @@ test("a source's page reads are held to four in flight; a fifth waits for one to
   const going: (() => void)[] = [];
   const started: string[] = [];
   const read = (source: string, n: number) =>
-    heldToFour(source, () => {
+    heldInFlight(source, () => {
       started.push(`${source}${n}`);
       return new Promise<void>((resolve) => going.push(resolve));
     });
