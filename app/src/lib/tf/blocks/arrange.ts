@@ -14,9 +14,31 @@ export function arrangedIn(block: ViewBlock): ViewBlock[] {
       return block.blocks;
     case "side_panel":
       return [block.panel, block.main];
-    default:
+    // Every block that arranges none, by name (#2773): a block that comes to arrange others fails the type check here,
+    // where `holdsNone` would otherwise let every walk skip what it holds.
+    case "facts":
+    case "text":
+    case "entities":
+    case "diff":
+    case "log":
+    case "settings":
+    case "actions":
+    case "tree":
+    case "file":
+    case "page_head":
+    case "table":
+    case "filters":
+    case "note":
       return [];
+    default:
+      return holdsNone(block);
   }
+}
+
+/** Unreachable while every block is named above: a new one is a type error here until it is. */
+function holdsNone(block: never): ViewBlock[] {
+  void block;
+  return [];
 }
 
 /** `block` holding `inner` in place of what it arranges, in {@link arrangedIn}'s order; any other block as it is. */
@@ -28,6 +50,7 @@ export function rearranged(block: ViewBlock, inner: readonly ViewBlock[]): ViewB
       return { ...block, blocks: block.blocks.map((one, n) => inner[n] ?? one) };
     case "side_panel":
       return { ...block, panel: inner[0] ?? block.panel, main: inner[1] ?? block.main };
+    // A block that arranges none is as it is; `arrangedIn` names each, so a new arrangement is caught there.
     default:
       return block;
   }

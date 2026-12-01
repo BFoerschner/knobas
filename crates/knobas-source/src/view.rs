@@ -692,7 +692,21 @@ impl Block {
             Block::Columns { columns } => columns.iter().map(|c| &*c.block).collect(),
             Block::Stack { blocks } => blocks.iter().collect(),
             Block::SidePanel { panel, main, .. } => vec![&**panel, &**main],
-            _ => Vec::new(),
+            // No wildcard arm (#2773): a block that comes to arrange others
+            // is a decision here, not one every walk silently skips.
+            Block::Facts { .. }
+            | Block::Text { .. }
+            | Block::Entities { .. }
+            | Block::Diff { .. }
+            | Block::Log { .. }
+            | Block::Settings { .. }
+            | Block::Actions { .. }
+            | Block::Tree { .. }
+            | Block::File { .. }
+            | Block::PageHead { .. }
+            | Block::Table { .. }
+            | Block::Filters { .. }
+            | Block::Note { .. } => Vec::new(),
         }
     }
 
@@ -702,7 +716,21 @@ impl Block {
             Block::Columns { columns } => columns.iter_mut().map(|c| &mut *c.block).collect(),
             Block::Stack { blocks } => blocks.iter_mut().collect(),
             Block::SidePanel { panel, main, .. } => vec![&mut **panel, &mut **main],
-            _ => Vec::new(),
+            // No wildcard arm (#2773): a block that comes to arrange others
+            // is a decision here, not one every walk silently skips.
+            Block::Facts { .. }
+            | Block::Text { .. }
+            | Block::Entities { .. }
+            | Block::Diff { .. }
+            | Block::Log { .. }
+            | Block::Settings { .. }
+            | Block::Actions { .. }
+            | Block::Tree { .. }
+            | Block::File { .. }
+            | Block::PageHead { .. }
+            | Block::Table { .. }
+            | Block::Filters { .. }
+            | Block::Note { .. } => Vec::new(),
         }
     }
 
