@@ -12,6 +12,7 @@ import App from "../../../App.svelte";
 import type { PageAddress, SourceView } from "../../ipc/entity";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { forgetWatch } from "../../tf/adapter-page/watch.svelte";
+import { forgetPaces } from "../../tf/adapter-page/paces.svelte";
 import { until } from "../test-wait";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 
@@ -65,6 +66,7 @@ afterEach(() => {
   vi.useRealTimers();
   forgetWalk();
   forgetWatch();
+  forgetPaces();
   hideWindow(false);
   history.replaceState(null, "", location.pathname + location.search);
 });
@@ -140,9 +142,95 @@ test("R and ⌘R read now; L pauses, the control says Paused, and L again goes o
   expect(word()).toBe("Live 5 s");
   await pass(5_100);
   expect(read).toHaveLength(5);
-  live()!.click();
+  pick("Read now");
   await pass(0);
-  expect(read, "a press on the control reads now").toHaveLength(6);
+  expect(read, "the menu's Read now reads now").toHaveLength(6);
+});
+
+/** The *Live* menu, open. */
+const menu = () => document.querySelector<HTMLElement>(".tf-menu.tf-live-m");
+const items = () => [...(menu()?.querySelectorAll<HTMLElement>("[role^=menuitem]") ?? [])];
+/** Open the *Live* menu and press its item that starts with `name`. */
+function pick(name: string) {
+  if (menu() === null) {
+    live()!.click();
+    flushSync();
+  }
+  const item = items().find((one) => text(one).startsWith(name));
+  if (item === undefined) throw new Error(`no item ${name}: ${items().map(text).join(" | ")}`);
+  item.click();
+  flushSync();
+}
+
+test("the Live menu offers the paces with the source's default marked and Paused with its key, says it is not the sync, and offers Read now and Sync now (#2743)", async () => {
+  await start(withFixture(demoHandlers()));
+  live()!.click();
+  flushSync();
+  await pass(0);
+  expect(items().map(text)).toEqual([
+    "Every 2 seconds",
+    "✓Every 5 seconds Default for Harbour yard",
+    "Every 15 seconds",
+    "Every minute",
+    "Only when I press R",
+    "PausedL",
+    "Read nowR",
+    "Sync Harbour yard now",
+  ]);
+  expect(text(menu()!.querySelector(".tf-live-note"))).toMatch(/^This is not the sync\. Harbour yard (has not synced yet|last synced .+)\. The sync brings/);
+  expect(text(menu())).toContain("at most 4 requests at once");
+
+  pick("Sync Harbour yard now");
+  await pass(0);
+  expect(runs, "Sync now runs the source; the watch never does").toEqual(["sync_now"]);
+});
+
+test("the pace picked is kept per source, read again at it, and shown on the source's page in Settings (#2743)", async () => {
+  const handlers = withFixture(demoHandlers());
+  await start(handlers);
+  pick("Every 2 seconds");
+  expect(word()).toBe("Live 2 s");
+  expect(handlers["page_pace"]!({ id: "a-yard" }), "kept as the source's setting").toBe("2s");
+  await pass(2_100);
+  expect(read).toHaveLength(2);
+  await pass(2_000);
+  expect(read).toHaveLength(3);
+
+  pick("Only when I press R");
+  expect(word()).toBe("On a press");
+  await pass(120_000);
+  expect(read, "only on a press").toHaveLength(3);
+
+  location.hash = "#/settings/source/a-yard";
+  await until(() => target.querySelector<HTMLSelectElement>("#tf-src-pace") !== null, "Settings never showed the pace");
+  const select = target.querySelector<HTMLSelectElement>("#tf-src-pace")!;
+  expect(select.value).toBe("press");
+  expect([...select.options].map((option) => option.textContent)).toEqual(["Every 2 seconds", "Every 5 seconds (default)", "Every 15 seconds", "Every minute", "Only when I press R"]);
+  select.value = "5s";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await pass(0);
+  expect(handlers["page_pace"]!({ id: "a-yard" }), "the default chosen: no row").toBeNull();
+});
+
+test("a view that names a pace of its own wins while it is shown, and the control says so (#2743)", async () => {
+  await start(withFixture(demoHandlers()));
+  const row = shown()!.querySelector<HTMLElement>(".tf-vt-body [role=row]")!;
+  row.click();
+  await until(() => location.hash.includes("/transfer/"), "the row never opened");
+  await until(() => word() === "Live 2 s", "the transfer's own pace never took");
+  expect(live()!.title).toMatch(/^This view is read every 2 s of its own while it is shown\./);
+  live()!.click();
+  flushSync();
+  expect(items().find((one) => one.getAttribute("aria-checked") === "true")?.textContent, "the source's pace stays marked").toContain("Every 5 seconds");
+  expect(text(menu())).toContain("This view is read every 2 s of its own while it is shown.");
+  live()!.click();
+  flushSync();
+  const before = read.length;
+  await pass(2_100);
+  expect(read).toHaveLength(before + 1);
+
+  history.back();
+  await until(() => word() === "Live 5 s", "back on the yard, the source's pace again");
 });
 
 test("nothing is read while another page is in front or the window is hidden; on the return one read if the last is older than the pace", async () => {

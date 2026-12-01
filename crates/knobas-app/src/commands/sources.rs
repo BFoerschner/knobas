@@ -300,6 +300,41 @@ pub async fn page_held<R: tauri::Runtime>(
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The pace the reader chose for source `id`'s adapter page (spec #2719,
+/// #2743, ADR-0067), or `None` for the source's default
+/// ([`crate::sources::pace::page_pace`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_pace(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+) -> Result<Option<knobas_source::page::Pace>, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::pace::page_pace(&pool, &id).await
+}
+
+/// Store the reader's pace for source `id`'s adapter page, `None` for the
+/// source's default, and answer what is now stored, so the *Live* menu and
+/// Settings draw what the database holds.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_pace(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    pace: Option<knobas_source::page::Pace>,
+) -> Result<Option<knobas_source::page::Pace>, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::pace::set_page_pace(&pool, &id, pace).await
+}
+
 /// Check every installed adapter for a newer release (#1209), on demand.
 /// Changes no install; answers the list with each check.
 #[tauri::command]
@@ -1386,7 +1421,7 @@ mod tests {
             "sources",
             MIRROR,
             "app/src/lib/ipc/sources.ts",
-            34,
+            36,
         );
     }
 }

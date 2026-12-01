@@ -47,6 +47,12 @@ export function installedPage(id: string): InstalledPage | undefined {
   return held.get(id);
 }
 
+/** The page source `sourceId` fills, while it has an entry: Settings shows its pace there (#2743). */
+export function pageOfSource(sourceId: string): InstalledPage | undefined {
+  for (const page of held.values()) if (page.sources.some((source) => source.id === sourceId)) return page;
+  return undefined;
+}
+
 /** Tests only: no page held, no entry added. */
 export function forgetPages(): void {
   for (const entry of entries.values()) entry.remove();

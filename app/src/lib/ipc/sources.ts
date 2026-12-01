@@ -45,7 +45,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { PageAddress, ShownView, SourceView } from "./generated/entity";
+import type { Pace, PageAddress, ShownView, SourceView } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -225,6 +225,19 @@ export function pageView(sourceId: string, address: PageAddress): Promise<Source
  */
 export function pageHeld(sourceId: string, address: PageAddress): Promise<ShownView | null> {
   return invoke<ShownView | null>("page_held", { sourceId, address });
+}
+
+/**
+ * The pace the reader chose for source `sourceId`'s adapter page (#2743, ADR-0067), or `null` for the source's default
+ * (`InstalledPage.pace`). A setting row keyed by the source, carried in a backup.
+ */
+export function pagePace(sourceId: string): Promise<Pace | null> {
+  return invoke<Pace | null>("page_pace", { id: sourceId });
+}
+
+/** Store the reader's pace for source `sourceId`'s page, `null` for its default; answers what is now stored. */
+export function setPagePace(sourceId: string, pace: Pace | null): Promise<Pace | null> {
+  return invoke<Pace | null>("set_page_pace", { id: sourceId, pace });
 }
 
 /** Check every installed adapter for a newer release; changes no install. */

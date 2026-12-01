@@ -1199,6 +1199,10 @@ pub fn invoke_handler<R: tauri::Runtime>()
         commands::sources::installed_pages,
         commands::sources::page_view,
         commands::sources::page_held,
+        // The reader's pace for a source's page (spec #2719, #2743),
+        // appended at the foot (§10.8).
+        commands::sources::page_pace,
+        commands::sources::set_page_pace,
     ]
 }
 

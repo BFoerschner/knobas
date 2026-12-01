@@ -35,6 +35,9 @@ export const PACE_MS: Readonly<Record<Pace, number | null>> = { "2s": 2_000, "5s
 /** The paces the reader picks from, fastest first. */
 export const PACES: readonly Pace[] = ["2s", "5s", "15s", "1m", "press"];
 
+/** Each pace as the *Live* menu and Settings name it (#2743). */
+export const PACE_LABEL: Readonly<Record<Pace, string>> = { "2s": "Every 2 seconds", "5s": "Every 5 seconds", "15s": "Every 15 seconds", "1m": "Every minute", press: "Only when I press R" };
+
 /** After a write from the page: read every 2 s, for 20 s (ADR-0067). */
 export const FOLLOW_EVERY_MS = 2_000;
 export const FOLLOW_FOR_MS = 20_000;
@@ -238,8 +241,8 @@ export interface LiveWords {
   tone: "on" | "off" | "bad";
 }
 
-/** What the *Live* control says of `watch` at `now`, reading `source`. */
-export function liveWords(watch: PageWatch, source: string, now: number): LiveWords {
+/** What the *Live* control says of `watch` at `now`, reading `source`; `own` while the view's own pace is in force. */
+export function liveWords(watch: PageWatch, source: string, now: number, own = false): LiveWords {
   const wait = watch.wait(now);
   const next = watch.next;
   const inSeconds = next === null ? null : Math.max(0, Math.ceil((next - now) / 1_000));
@@ -249,10 +252,14 @@ export function liveWords(watch: PageWatch, source: string, now: number): LiveWo
     return { word: "No answer", title: `${source} did not answer. ${again}`, left, tone: "bad" };
   }
   if (watch.paused) return { word: "Paused", title: "Not reading by itself. Press L to go on, R to read once.", left: 0, tone: "off" };
-  if (wait === null) return { word: "On a press", title: `Read only when you press R.`, left: 0, tone: "off" };
+  if (wait === null) return { word: "On a press", title: own ? "This view is read only when you press R." : "Read only when you press R.", left: 0, tone: "off" };
   const following = now < watch.followUntil;
   const counting = inSeconds === null ? "" : ` Next read in ${inSeconds} s.`;
-  const why = following ? `Every ${paceWords(wait)} for a while after your write.` : `Read again every ${paceWords(wait)} while this page is shown.`;
+  const why = following
+    ? `Every ${paceWords(wait)} for a while after your write.`
+    : own
+      ? `This view is read every ${paceWords(wait)} of its own while it is shown.`
+      : `Read again every ${paceWords(wait)} while this page is shown.`;
   return { word: `Live ${paceWords(wait)}`, title: `${why}${counting}`, left, tone: "on" };
 }
 

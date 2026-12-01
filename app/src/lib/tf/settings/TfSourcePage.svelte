@@ -18,6 +18,10 @@
     Every config save reads the stored config again and lays only the
     reader's changes over it (`source-config.ts`), so an id the sync recorded
     after the page opened is kept.
+  - **Live pace** (#2743), under Schedule, for a source that fills an
+    adapter page: how often the page reads it again while shown, the
+    reader's choice per source, which the page's *Live* control sets too
+    (`adapter-page/paces.svelte.ts`).
   - **Docs** (#2440), for a source that claims the wiki role: *Run
     embedded HTML*, saved as it changes (`set_run_embedded_html`). Off, the
     reader draws the source's embeds as placeholders.
@@ -70,6 +74,9 @@
   import { configChanges, formValues, pageFields, withAdded, withChanges } from "./source-config";
   import TfSchemaForm from "./TfSchemaForm.svelte";
   import { WIKI } from "../roles.svelte";
+  import { pageOfSource } from "../adapter-page/pages.svelte";
+  import { choosePace, chosenPace } from "../adapter-page/paces.svelte";
+  import { PACE_LABEL, PACES } from "../adapter-page/watch.svelte";
   import type { SettingsPorts } from "./ports";
   import { expiryNote } from "../../shell/health.svelte";
   import { storedWhere } from "../../shell/secret-store";
@@ -172,6 +179,11 @@
 
   // *Run embedded HTML* (#2440), for a wiki: `null` until it is read.
   const wiki = $derived(source.roles.some((claim) => claim.role === WIKI));
+  /** The adapter page this source fills, whose *Live* pace it has (#2743); `undefined` for none. */
+  const livePage = $derived(pageOfSource(source.id));
+  /** The reader's pace for it: `null` for the default, `undefined` until read. */
+  const livePace = $derived(livePage === undefined ? undefined : chosenPace(source.id));
+
   let embedsOn = $state<boolean | null>(null);
   $effect(() => {
     if (!wiki) return;
@@ -761,6 +773,31 @@
           )}><i></i></button>
     </div>
   </div>
+  {#if livePage !== undefined}
+    {@const page = livePage}
+    <div class="tf-stg-row">
+      <label class="tf-stg-l" for="tf-src-pace">Live pace</label>
+      <div class="tf-stg-c">
+        <select
+          id="tf-src-pace"
+          class="tf-stg-in"
+          value={livePace ?? page.pace}
+          disabled={saving || livePace === undefined}
+          onchange={(event) => {
+            const picked = event.currentTarget.value as (typeof PACES)[number];
+            void choosePace(source.id, picked === page.pace ? null : picked);
+            const how = picked === "press" ? "only when you press R" : PACE_LABEL[picked].replace("Every", "every");
+            push({ text: `${page.name} reads ${name} ${how} while it is shown.`, subject: `pace:${source.id}` });
+          }}
+        >
+          {#each PACES as pace (pace)}
+            <option value={pace}>{PACE_LABEL[pace]}{pace === page.pace ? " (default)" : ""}</option>
+          {/each}
+        </select>
+      </div>
+    </div>
+    <p class="tf-stg-note">How often {page.name} reads {name} again while the page is shown, as its Live control sets it. Not the sync.</p>
+  {/if}
 </section>
 
 {#if isPasswordSource && adapter?.passwords}

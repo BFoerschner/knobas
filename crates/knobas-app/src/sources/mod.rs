@@ -15,6 +15,7 @@ pub mod install;
 pub mod installed;
 pub mod live;
 pub mod look_again;
+pub mod pace;
 pub mod paths;
 pub mod pick_on_sync;
 pub mod progress;

@@ -43,6 +43,7 @@
   import { PageReads } from "./reads.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
   import { PageWatch } from "./watch.svelte";
+  import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
 
@@ -104,10 +105,14 @@
   let reading: [string, PageAddress] | null = null;
   /** The watch (`watch.svelte.ts`): the address in front read again by itself while it is shown. */
   const watch = new PageWatch({ read: (how) => (reading === null ? Promise.resolve("gone") : reads.read(reading[0], reading[1], how)) });
-  /** The pace in force: the source's default, which the descriptor names. */
-  const pace = $derived(page?.pace ?? "15s");
+  /** The source's default pace, which the descriptor names (#2742). */
+  const fallback = $derived(page?.pace ?? "15s");
+  /** The reader's choice for the source (#2743): `null` for none, `undefined` until read. */
+  const choice = $derived(source === undefined ? undefined : chosenPace(source.id));
+  /** The pace in force: the view's own while it names one, else the reader's choice, else the source's default. */
+  const pace = $derived(paceInForce(viewPace(reads.view), choice, fallback));
   $effect(() => {
-    const now = pace;
+    const now = pace.pace;
     untrack(() => watch.setPace(now));
   });
   /** Whether the window is shown: hidden, nothing is read. */
@@ -221,7 +226,14 @@
   });
 </script>
 
-{#snippet live()}<TfLive {watch} source={source?.display_name ?? sourceId ?? ""} />{/snippet}
+{#snippet live()}<TfLive
+    {watch}
+    source={source?.display_name ?? sourceId ?? ""}
+    sourceId={source?.id ?? sourceId ?? ""}
+    {fallback}
+    choice={choice ?? null}
+    own={pace.whose === "view" ? pace.pace : null}
+  />{/snippet}
 
 <div class="tf-full" oninput={typed} onfocusout={left}>
   {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}

@@ -61,6 +61,8 @@ export const RESETS: Record<string, () => Promise<void>> = {
   "tf/adapter-page/pages.svelte.ts#entries": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   "tf/adapter-page/walk.svelte.ts#walk": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/walk.svelte.ts#going": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
+  "tf/adapter-page/paces.svelte.ts#chosen": async () => (await import("../tf/adapter-page/paces.svelte")).forgetPaces(),
+  "tf/adapter-page/paces.svelte.ts#asking": async () => (await import("../tf/adapter-page/paces.svelte")).forgetPaces(),
   "tf/adapter-page/watch.svelte.ts#going": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   "tf/adapter-page/watch.svelte.ts#queued": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   "tf/adapter-page/watch.svelte.ts#silentSources": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),

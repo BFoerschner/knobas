@@ -428,3 +428,81 @@ async fn a_page_s_held_answers_are_bounded_by_count_oldest_first() {
         );
     }
 }
+
+/// The reader's pace for a source's page (#2743, ADR-0067): unset until
+/// chosen, then kept as a setting row keyed by the source, which a backup
+/// carries; a row that names no pace reads as unset; choosing none deletes
+/// it; and it goes with its source.
+#[tokio::test]
+async fn a_source_s_chosen_pace_is_kept_and_goes_with_the_source() {
+    use knobas_app::sources::pace::{page_pace, set_page_pace};
+    use knobas_source::page::Pace;
+    let (pool, _registry, _store) = page_source(
+        "page-pace",
+        &[
+            ("yard", serde_json::json!({ "lanes": true })),
+            ("quay", serde_json::json!({})),
+        ],
+    )
+    .await;
+    assert_eq!(page_pace(&pool, "yard").await.unwrap(), None);
+    assert_eq!(
+        set_page_pace(&pool, "yard", Some(Pace::TwoSeconds))
+            .await
+            .unwrap(),
+        Some(Pace::TwoSeconds)
+    );
+    assert_eq!(
+        page_pace(&pool, "yard").await.unwrap(),
+        Some(Pace::TwoSeconds)
+    );
+    assert_eq!(page_pace(&pool, "quay").await.unwrap(), None, "per source");
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("select key, value from knobas.setting where key like 'page.pace.%'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [("page.pace.yard".to_owned(), serde_json::json!("2s"))]
+    );
+
+    sqlx::query("update knobas.setting set value = '\"3s\"' where key = 'page.pace.yard'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        page_pace(&pool, "yard").await.unwrap(),
+        None,
+        "no pace the menu offers"
+    );
+    set_page_pace(&pool, "yard", Some(Pace::Minute))
+        .await
+        .unwrap();
+    assert_eq!(set_page_pace(&pool, "yard", None).await.unwrap(), None);
+    assert_eq!(
+        page_pace(&pool, "yard").await.unwrap(),
+        None,
+        "none chosen: the source's default"
+    );
+
+    set_page_pace(&pool, "quay", Some(Pace::OnPress))
+        .await
+        .unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    knobas_app::sources::crud::delete(
+        &pool,
+        &secrets,
+        &knobas_app::sources::live::LiveSources::default(),
+        "quay",
+        true,
+    )
+    .await
+    .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("select count(*) from knobas.setting where key like 'page.pace.%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "the source's row went with it");
+}
