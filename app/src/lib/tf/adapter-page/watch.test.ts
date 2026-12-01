@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { PageWatch, type Landed, type ReadHow } from "./watch.svelte";
+import { forgetWatch, heldToFour, PageWatch, type Landed, type ReadHow } from "./watch.svelte";
 
 let asked: ReadHow[] = [];
 let landing: ((landed: Landed) => void)[] = [];
@@ -20,6 +20,7 @@ beforeEach(() => {
 
 afterEach(() => {
   watch.stop();
+  forgetWatch();
   vi.useRealTimers();
 });
 
@@ -61,3 +62,55 @@ test("after a write the page is read every 2 s for 20 s, then at its pace again 
   await vi.advanceTimersByTimeAsync(200);
   expect(asked.filter((how) => how === "tick")).toHaveLength(10);
 });
+
+test("a tick is skipped while the read before it is still out; its landing sets the next (#2744)", async () => {
+  watch.show(true);
+  watch.start();
+  await land();
+  await vi.advanceTimersByTimeAsync(4_000);
+  watch.press();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(asked, "nothing more while the press is out").toEqual(["first", "press"]);
+  await land();
+  await vi.advanceTimersByTimeAsync(4_900);
+  expect(asked).toEqual(["first", "press"]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(asked, "one pace after the press landed").toEqual(["first", "press", "tick"]);
+});
+
+test("a failed read doubles the wait up to a minute, and the first answer restores the pace (#2744)", async () => {
+  watch.show(true);
+  watch.start();
+  await land("failed");
+  expect(watch.wait()).toBe(10_000);
+  for (const wait of [20_000, 40_000, 60_000, 60_000]) {
+    await vi.advanceTimersByTimeAsync(watch.wait()!);
+    await land("failed");
+    expect(watch.wait()).toBe(wait);
+  }
+  await vi.advanceTimersByTimeAsync(60_000);
+  await land("answered");
+  expect(watch.fails).toBe(0);
+  expect(watch.wait()).toBe(5_000);
+});
+
+test("a source's page reads are held to four in flight; a fifth waits for one to land, and another source's do not (#2744)", async () => {
+  const going: (() => void)[] = [];
+  const started: string[] = [];
+  const read = (source: string, n: number) =>
+    heldToFour(source, () => {
+      started.push(`${source}${n}`);
+      return new Promise<void>((resolve) => going.push(resolve));
+    });
+  for (let n = 1; n <= 6; n++) void read("a", n);
+  void read("b", 1);
+  await Promise.resolve();
+  expect(started).toEqual(["a1", "a2", "a3", "a4", "b1"]);
+  going.shift()!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(started, "in the order asked").toEqual(["a1", "a2", "a3", "a4", "b1", "a5"]);
+  going.shift()!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(started.at(-1)).toBe("a6");
+});
+

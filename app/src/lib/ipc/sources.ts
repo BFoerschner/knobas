@@ -212,10 +212,13 @@ export function installedPages(): Promise<InstalledPage[]> {
 /**
  * The view of `address` on source `sourceId`'s adapter page (spec #2719,
  * #2726): that one source's answer, read live and kept nowhere. `null` is no
- * page; a path the adapter does not know is its own view of it.
+ * page; a path the adapter does not know is its own view of it. `behind`
+ * (#2744): the watch's tick, in the background lane, standing aside for a
+ * person's reads of the same server; the first read of an address and a
+ * pressed read are a person's.
  */
-export function pageView(sourceId: string, address: PageAddress): Promise<SourceView | null> {
-  return invoke<SourceView | null>("page_view", { sourceId, address });
+export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
+  return invoke<SourceView | null>("page_view", { sourceId, address, behind });
 }
 
 /**

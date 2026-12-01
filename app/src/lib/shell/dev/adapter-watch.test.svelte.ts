@@ -27,7 +27,7 @@ let target: HTMLDivElement;
 let app: Record<string, unknown> | undefined;
 
 /** The fixture installed, with the yard's source; `page_view` and the run commands counted. */
-function withFixture(handlers: Record<string, Handler>, answer?: (address: PageAddress) => SourceView): Record<string, Handler> {
+function withFixture(handlers: Record<string, Handler>, answer?: (address: PageAddress, args: Record<string, unknown>, real: Handler) => unknown): Record<string, Handler> {
   const manifest = "/releases/harbour/knobas-adapter.json";
   const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
   handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
@@ -44,7 +44,7 @@ function withFixture(handlers: Record<string, Handler>, answer?: (address: PageA
     page_view: (args) => {
       const address = args["address"] as PageAddress;
       read.push(`${String(args["sourceId"])} ${address.path}`);
-      return answer === undefined ? pageView(args) : answer(address);
+      return answer === undefined ? pageView(args) : answer(address, args, pageView);
     },
     sync_now: counted("sync_now"),
     sync_role: counted("sync_role"),
@@ -294,3 +294,72 @@ test("a read replaces only what changed, and never a section that holds a field 
   await pass(5_100);
   expect(text(form.querySelector(".tf-item-text")), "left, it lands with the next read").toBe("Form read 3");
 });
+
+const heldNote = () => text(shown()?.querySelector(".tf-heldnote"));
+const silentInBar = () => [...target.querySelectorAll(".tf-status .tf-silent")].map(text);
+
+test("a read that fails doubles the wait up to a minute, the control says No answer and counts down, the page keeps its last answer and the status bar names the source; the first answer restores the pace (#2744)", async () => {
+  let failing = false;
+  await start(
+    withFixture(demoHandlers(), (_address, args, real) =>
+      failing ? Promise.reject({ code: "unreachable", message: "the yard does not answer", source_id: "a-yard" }) : real(args),
+    ),
+  );
+  failing = true;
+  await pass(5_100);
+  expect(read).toHaveLength(2);
+  expect(word()).toBe("No answer");
+  expect(live()!.title).toBe("Harbour yard did not answer. Asked again in 10 s.");
+  expect(heldNote(), "the last answer stays under the held line, which says from when").toMatch(/^As knobas read it .*Harbour yard did not answer: the yard does not answer$/);
+  expect(text(shown()?.querySelector("h1")), "still drawn").toBe("Yard Failed");
+  expect(silentInBar()).toEqual(["Harbour yard does not answer"]);
+
+  // 10 s, 20 s, 40 s, then a minute at most.
+  for (const wait of [10_000, 20_000, 40_000, 60_000, 60_000]) {
+    const before = read.length;
+    await pass(wait - 500);
+    expect(read, `not before ${wait} ms`).toHaveLength(before);
+    await pass(500);
+    expect(read, `at ${wait} ms`).toHaveLength(before + 1);
+  }
+
+  failing = false;
+  await pass(60_100);
+  expect(word(), "the first answer restores the pace").toBe("Live 5 s");
+  expect(silentInBar()).toEqual([]);
+  const before = read.length;
+  await pass(5_100);
+  expect(read).toHaveLength(before + 1);
+});
+
+test("a page's reads are held to four in flight per source; a tick rides the background lane, the first read and a press are a person's (#2744)", async () => {
+  const lanes: boolean[] = [];
+  const out: (() => void)[] = [];
+  let hold = false;
+  await start(
+    withFixture(demoHandlers(), (_address, args, real) => {
+      lanes.push(args["behind"] === true);
+      if (!hold) return real(args);
+      return new Promise((resolve) => out.push(() => resolve(real(args))));
+    }),
+  );
+  expect(lanes, "the first read of an address is a person's").toEqual([false]);
+  hold = true;
+  for (let n = 0; n < 5; n++) press("r");
+  await pass(0);
+  expect(read, "four out, a fifth waits").toHaveLength(5);
+  expect(out).toHaveLength(4);
+  out.shift()!();
+  await pass(0);
+  expect(read, "one landed: the fifth goes").toHaveLength(6);
+  expect(lanes.slice(1), "a press is a person's").toEqual([false, false, false, false, false]);
+
+  await pass(30_000);
+  expect(read, "no tick while reads are out").toHaveLength(6);
+  hold = false;
+  for (const land of out.splice(0)) land();
+  await pass(5_100);
+  expect(read).toHaveLength(7);
+  expect(lanes.at(-1), "a tick rides the background lane").toBe(true);
+});
+

@@ -17,11 +17,12 @@ import { untrack } from "svelte";
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
 import { unsent } from "./unsent";
-import type { Landed, ReadHow } from "./watch.svelte";
+import { heldToFour, type Landed, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
 export interface PageReadPorts {
-  pageView: (sourceId: string, address: PageAddress) => Promise<SourceView | null>;
+  /** `behind`: the watch's tick, in the background lane (#2744); a first read and a press are a person's. */
+  pageView: (sourceId: string, address: PageAddress, behind: boolean) => Promise<SourceView | null>;
   pageHeld: (sourceId: string, address: PageAddress) => Promise<ShownView | null>;
 }
 
@@ -57,7 +58,7 @@ export class PageReads {
    * address with nothing drawn yet asks for it again: a page hidden before its held answer landed let that one go.
    * Settles once the source's read has ended: `gone` when a later read or {@link stop} came first.
    */
-  read(sourceId: string, address: PageAddress, _how: ReadHow = "first"): Promise<Landed> {
+  read(sourceId: string, address: PageAddress, how: ReadHow = "first"): Promise<Landed> {
     const turn = ++this.#turn;
     const at = JSON.stringify([sourceId, address]);
     let landed = false;
@@ -83,7 +84,8 @@ export class PageReads {
         () => {},
       );
     }
-    return this.#ports.pageView(sourceId, address).then(
+    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744).
+    return heldToFour(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
       (view): Landed => {
         if (turn !== this.#turn) return "gone";
         landed = true;

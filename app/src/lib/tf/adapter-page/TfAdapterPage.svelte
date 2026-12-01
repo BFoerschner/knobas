@@ -42,7 +42,7 @@
   import { installedPage } from "./pages.svelte";
   import { PageReads } from "./reads.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
-  import { PageWatch } from "./watch.svelte";
+  import { PageWatch, silentSources } from "./watch.svelte";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
@@ -140,6 +140,14 @@
   onMount(() => () => {
     watch.stop();
     reads.stop();
+  });
+  // A silent source is named in the status bar while this page shows its last answer (#2744).
+  $effect(() => {
+    const id = source?.id;
+    const name = source?.display_name ?? id;
+    if (id === undefined || name === undefined || watch.fails === 0 || !visible) return;
+    untrack(() => silentSources.set(id, name));
+    return () => silentSources.delete(id);
   });
   // ⌘R reads now while the page is shown (#2156's registry): the page's *Refresh* is its *Live* control.
   $effect(() => {

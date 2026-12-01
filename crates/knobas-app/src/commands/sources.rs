@@ -252,23 +252,35 @@ pub async fn installed_pages<R: tauri::Runtime>(
 /// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
 /// maps, which the page draws under its crumbs;
 /// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+///
+/// `behind` (optional, additive; #2744, ADR-0067): the watch's tick, which
+/// nobody waits on. Its requests go in the background lane
+/// (`knobas_http::behind`), standing aside for a person's reads of the same
+/// server; the first read of an address and a pressed read are a person's.
+/// The cap of four in flight per source is kept by the page that issues the
+/// reads, so the HTTP crate is unchanged.
 #[tauri::command]
 pub async fn page_view<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     address: knobas_source::page::PageAddress,
+    behind: Option<bool>,
 ) -> Result<Option<knobas_source::view::SourceView>, IpcError> {
     let state = crate::sources::state(&app)?;
-    crud::page_view(
+    let read = crud::page_view(
         &state.pool,
         &state.secrets,
         &state.registry,
         &state.live,
         &source_id,
         &address,
-    )
-    .await
-    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    );
+    let answer = if behind == Some(true) {
+        knobas_http::behind(read).await
+    } else {
+        read.await
+    };
+    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
 /// The last answer read for `address` on source `source_id`'s adapter page

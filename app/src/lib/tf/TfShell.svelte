@@ -134,6 +134,7 @@
   import { flipZen, isZenKey, zen } from "./zen.svelte";
   import { roleSyncs as sharedRoleSyncs, type RoleSyncs } from "./role-sync.svelte";
   import TfStatusBar from "./TfStatusBar.svelte";
+  import { silentSources } from "./adapter-page/watch.svelte";
   import TfRunHost from "./oneoff/TfRunHost.svelte";
   import { oneoffs } from "../render/oneoff.svelte";
   import TfAck from "./TfAck.svelte";
@@ -1260,7 +1261,7 @@
       }}
     />
   </main>
-  <TfStatusBar {readings} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} />
+  <TfStatusBar {readings} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} silent={[...silentSources.values()]} />
   {@render dialogs?.(sync)}
   {#if writeQueuePanel.open}
     <WriteQueue {queue} {now} {layers} onclose={() => (writeQueuePanel.open = false)} />
