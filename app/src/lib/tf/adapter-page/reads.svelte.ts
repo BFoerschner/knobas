@@ -4,8 +4,11 @@
  * An address read before draws at once from the last answer knobas read for it (`page_held`), under the held line
  * that says from when, while the source is read behind it (`page_view`). The source's answer then lands over what is
  * drawn, replacing only what differs ({@link landOver}), so an unchanged block keeps its element. A read that fails
- * behind a drawn answer keeps the answer and says the failure in the held line. An address never read waits for the
- * source, as before.
+ * behind a drawn answer keeps the answer and says the failure in the held line. An address never read, or read before
+ * its source's items last changed, draws from the mirror where the adapter draws one (#2738): the same `page_held`
+ * answers it, said to be as of the last sync ({@link PageReads}'s `synced`), with every write it offers held until the
+ * source answers ({@link fromSync}). An adapter that draws nothing waits for the source, as before. A page opened ahead
+ * of its first press, or kept hidden, asks for that first answer alone and nothing of the source ({@link PageReads.draw}).
  *
  * One instance per page: {@link PageReads.read} with a new address starts blank, unless only its view state changed (a
  * pill, the search, a tab: what is drawn stays until the new answer lands, #2734); with the same one it reads the source
@@ -17,7 +20,7 @@ import { untrack } from "svelte";
 
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
-import { unsent } from "./unsent";
+import { fromSync } from "./from-sync";
 import { heldToFour, type Landed, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
@@ -41,6 +44,8 @@ export class PageReads {
   heldAt = $state<string | null>(null);
   /** The address whose answer is drawn, as {@link PageReads.read} was handed it in one string (`[source, address]`). */
   drawn = $state<string | null>(null);
+  /** What is drawn is the mirror's draw, as of the last sync at `heldAt`, until the source's answer lands (#2738). */
+  synced = $state(false);
 
   readonly #ports: PageReadPorts;
   /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
@@ -64,7 +69,54 @@ export class PageReads {
   read(sourceId: string, address: PageAddress, how: ReadHow = "first"): Promise<Landed> {
     const turn = ++this.#turn;
     const at = JSON.stringify([sourceId, address]);
-    let landed = false;
+    const source = { landed: false };
+    this.#first(sourceId, address, at, turn, source);
+    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744).
+    return heldToFour(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
+      (view): Landed => {
+        if (turn !== this.#turn) return "gone";
+        source.landed = true;
+        this.failed = null;
+        this.heldAt = null;
+        this.synced = false;
+        this.#drawnAt = new Date().toISOString();
+        this.none = view === null;
+        this.view = view === null ? null : landOver(this.view, view, this.#unsaved());
+        this.drawn = view === null ? null : at;
+        return "answered";
+      },
+      (error: unknown): Landed => {
+        if (turn !== this.#turn) return "gone";
+        source.landed = true;
+        this.failed = ipcErrorMessage(error);
+        // Another address's answer, kept while this one was read, is not drawn under its failure.
+        if (this.drawn !== at) {
+          this.view = null;
+          this.drawn = null;
+          this.synced = false;
+        }
+        this.heldAt = this.view === null ? null : this.#drawnAt;
+        return "failed";
+      },
+    );
+  }
+
+  /**
+   * Draw `address` on `sourceId` from what knobas holds, asking the source nothing (#2738): the held answer, or the
+   * mirror's draw. What a page opened ahead of its first press, or kept hidden, draws, so it opens at once when shown;
+   * {@link PageReads.read} of the same address then reads the source behind it.
+   */
+  draw(sourceId: string, address: PageAddress): void {
+    const turn = ++this.#turn;
+    this.#first(sourceId, address, JSON.stringify([sourceId, address]), turn, { landed: false });
+  }
+
+  /**
+   * Start the address `at` when it is new (blank, unless only its view state moved), and ask for its first answer when
+   * it is new or nothing is drawn: it lands while the source has not answered (`source.landed`) and nothing of `at` is
+   * drawn.
+   */
+  #first(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean }): void {
     const fresh = at !== this.#at;
     if (fresh) {
       // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
@@ -77,6 +129,7 @@ export class PageReads {
         this.view = null;
         this.drawn = null;
         this.heldAt = null;
+        this.synced = false;
       }
       this.none = false;
       this.failed = null;
@@ -85,42 +138,17 @@ export class PageReads {
     if (fresh || untrack(() => this.view === null)) {
       this.#ports.pageHeld(sourceId, address).then(
         (held) => {
-          if (turn !== this.#turn || landed || held === null || (this.view !== null && this.drawn === at)) return;
-          const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, ...view } = held;
+          if (turn !== this.#turn || source.landed || held === null || (this.view !== null && this.drawn === at)) return;
+          const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
           this.#drawnAt = heldAt ?? null;
-          this.view = unsent(view);
+          this.view = drawn === true ? fromSync(view) : view;
           this.heldAt = heldAt ?? null;
+          this.synced = drawn === true;
           this.drawn = at;
         },
         () => {},
       );
     }
-    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744).
-    return heldToFour(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
-      (view): Landed => {
-        if (turn !== this.#turn) return "gone";
-        landed = true;
-        this.failed = null;
-        this.heldAt = null;
-        this.#drawnAt = new Date().toISOString();
-        this.none = view === null;
-        this.view = view === null ? null : landOver(this.view, unsent(view), this.#unsaved());
-        this.drawn = view === null ? null : at;
-        return "answered";
-      },
-      (error: unknown): Landed => {
-        if (turn !== this.#turn) return "gone";
-        landed = true;
-        this.failed = ipcErrorMessage(error);
-        // Another address's answer, kept while this one was read, is not drawn under its failure.
-        if (this.drawn !== at) {
-          this.view = null;
-          this.drawn = null;
-        }
-        this.heldAt = this.view === null ? null : this.#drawnAt;
-        return "failed";
-      },
-    );
   }
 
   /** Let no read under way land: the page is gone, or reads another address. */

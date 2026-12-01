@@ -92,6 +92,7 @@ impl RoleClaim {
             name: name.to_owned(),
             state_keys: Vec::new(),
             pace: None,
+            draws: Vec::new(),
         });
         self
     }
@@ -104,6 +105,7 @@ impl RoleClaim {
             name: name.to_owned(),
             state_keys: keys.iter().map(|&key| key.to_owned()).collect(),
             pace: None,
+            draws: Vec::new(),
         });
         self
     }
@@ -114,6 +116,16 @@ impl RoleClaim {
     pub fn with_page_pace(mut self, pace: crate::page::Pace) -> Self {
         if let Some(page) = self.page.as_mut() {
             page.pace = Some(pace);
+        }
+        self
+    }
+
+    /// The claim with its page drawn from the mirror's records of `kinds`
+    /// (#2738). Nothing for a claim with no page.
+    #[must_use]
+    pub fn with_page_draws(mut self, kinds: &[&str]) -> Self {
+        if let Some(page) = self.page.as_mut() {
+            page.draws = kinds.iter().map(|&kind| kind.to_owned()).collect();
         }
         self
     }
@@ -147,6 +159,18 @@ pub struct RolePage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pace: Option<crate::page::Pace>,
+    /// The kinds whose mirror records the page's draws with no network are
+    /// handed (#2738, ADR-0042): how an address names the records it draws
+    /// from. Every address of the page is drawn from the live records of
+    /// these kinds of its source, newest first, at most
+    /// [`PAGE_DRAW_RECORDS`](crate::page::PAGE_DRAW_RECORDS) of them, as the
+    /// sync wrote them ([`Source::page_draw`](crate::Source::page_draw)).
+    /// Each a kind the descriptor declares, named once. Empty, the default,
+    /// is a page knobas draws nothing of from the mirror: it waits for the
+    /// source, as before. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub draws: Vec<String>,
 }
 
 /// The most characters a page's name has: what the nav entry has room for.
@@ -201,7 +225,36 @@ pub fn check_pages(descriptor: &SourceDescriptor) -> Result<(), String> {
             ));
         }
         check_keys(role, name, &page.state_keys)?;
+        check_draws(role, name, &page.draws, descriptor)?;
         seen.push((role, name));
+    }
+    Ok(())
+}
+
+/// The kinds a page is drawn from are the descriptor's, each named once
+/// (#2738).
+fn check_draws(
+    role: &str,
+    name: &str,
+    draws: &[String],
+    descriptor: &SourceDescriptor,
+) -> Result<(), String> {
+    for (n, kind) in draws.iter().enumerate() {
+        if !descriptor
+            .entity_kinds
+            .iter()
+            .any(|declared| declared.id == *kind)
+        {
+            return Err(format!(
+                "role {role:?}'s page {name:?} is drawn from kind {kind:?}, which the \
+                 descriptor does not declare"
+            ));
+        }
+        if draws[..n].contains(kind) {
+            return Err(format!(
+                "role {role:?}'s page {name:?} names kind {kind:?} to draw from twice"
+            ));
+        }
     }
     Ok(())
 }
@@ -1536,6 +1589,34 @@ mod tests {
                  a page's name is at most 32",
                 "x".repeat(PAGE_NAME_MAX + 1)
             )
+        );
+    }
+
+    /// A page is drawn from kinds the descriptor declares, each named once
+    /// (#2738): the records knobas hands its draw.
+    #[test]
+    fn a_page_is_drawn_from_declared_kinds_named_once() {
+        let pages = |kinds: &[&str]| {
+            let mut d = code_host(
+                vec![
+                    RoleClaim::new("forge:desk", [])
+                        .with_page("Desk")
+                        .with_page_draws(kinds),
+                ],
+                "repo",
+            );
+            d.clone_from.clear();
+            check_pages(&d)
+        };
+        assert_eq!(pages(&[]), Ok(()), "a page need draw from nothing");
+        assert_eq!(pages(&["pr", "branch"]), Ok(()));
+        assert_eq!(
+            pages(&["pr", "berth"]).unwrap_err(),
+            r#"role "forge:desk"'s page "Desk" is drawn from kind "berth", which the descriptor does not declare"#
+        );
+        assert_eq!(
+            pages(&["pr", "pr"]).unwrap_err(),
+            r#"role "forge:desk"'s page "Desk" names kind "pr" to draw from twice"#
         );
     }
 

@@ -57,6 +57,22 @@ impl PageAddress {
         }
     }
 
+    /// The write queue's target for a write pressed on this address of
+    /// source `source` (#2749, ADR-0066 *Writes from a page*):
+    /// `<source>:<page>/<path>`, an entity id the mirror holds no item
+    /// under (the page is the adapter's own namespaced custom role). The
+    /// queue orders writes per target, so writes pressed at one place keep
+    /// their order whatever the reader had set: the view state is how the
+    /// reader looks at the place, not what is written to, and goes to the
+    /// adapter with the address (in [`WriteOp::SourceAction`]'s fields, under
+    /// [`ADDRESS_FIELD`](crate::ADDRESS_FIELD)).
+    ///
+    /// [`WriteOp::SourceAction`]: crate::WriteOp::SourceAction
+    #[must_use]
+    pub fn target(&self, source: &str) -> String {
+        format!("{source}:{}/{}", self.page, self.path)
+    }
+
     /// The address as knobas hands it to the adapter (#2729): only the keys
     /// its page names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), each
     /// value text of at most [`STATE_VALUE_MAX`] characters and not empty, a
@@ -167,6 +183,26 @@ pub struct RailCount {
     pub state: ViewState,
 }
 
+/// One record of the mirror a page's draw is handed (#2738,
+/// [`Source::page_draw`](crate::Source::page_draw)): an item of one of the
+/// kinds its page draws from ([`RolePage::draws`](crate::role::RolePage::draws)),
+/// as the sync wrote it. Plain serde data: on the WIT, one JSON per record,
+/// `{"id": "yard:reefer-4711", "kind": "transfer", "payload": {...}}`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PageRecord {
+    /// The item's entity id, as the adapter named it (`<source>:<key>`).
+    pub id: String,
+    /// Its kind, one of the page's `draws`.
+    pub kind: String,
+    /// Its payload, as the sync emitted it.
+    pub payload: serde_json::Value,
+}
+
+/// The most records one draw is handed (#2738): the newest of the page's
+/// kinds, so a draw's cost has a ceiling however many items the mirror
+/// keeps.
+pub const PAGE_DRAW_RECORDS: usize = 1000;
+
 /// The most characters one value of the view state has (#2729): a search's
 /// words, a picked row's key. A longer value is dropped before the read.
 pub const STATE_VALUE_MAX: usize = 256;
@@ -226,6 +262,33 @@ impl Pace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2749: a write pressed on an address targets the place, by one
+    /// spelling the shell builds too (`addressTarget` in
+    /// `app/src/lib/tf/adapter-page/address.ts`), whatever view state is set,
+    /// and it parses as an entity id of the source.
+    #[test]
+    fn an_address_targets_its_place_under_its_source() {
+        let mut address = PageAddress::new("wasm-fixture:survey-desk", "transfer/reefer-1");
+        assert_eq!(
+            address.target("yard"),
+            "yard:wasm-fixture:survey-desk/transfer/reefer-1"
+        );
+        address.state.insert("state".into(), vec!["failed".into()]);
+        assert_eq!(
+            address.target("yard"),
+            "yard:wasm-fixture:survey-desk/transfer/reefer-1",
+            "the view state is the reader's lens, not the target"
+        );
+        let parsed = crate::EntityRef::parse(
+            &PageAddress::new("wasm-fixture:survey-desk", "").target("yard"),
+        )
+        .unwrap();
+        assert_eq!(
+            (parsed.namespace.as_str(), parsed.key.as_str()),
+            ("yard", "wasm-fixture:survey-desk/")
+        );
+    }
 
     /// The paces cross as the menu's own words, and nothing else decodes.
     #[test]

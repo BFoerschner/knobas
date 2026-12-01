@@ -6,7 +6,7 @@ import { expect, test, vi } from "vitest";
 
 import type { PageRail } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
-import { countText, PageRails, pickedLine, RAIL_ROWS, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
+import { countText, PageRails, pickedLine, RAIL_ROWS, railBehind, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
 import { forgetWatch, heldToFour } from "./watch.svelte";
 
 const SECTION = "wasm-fixture.survey-desk";
@@ -129,6 +129,7 @@ test("a rail's reads count toward the page's four in flight per source, say whet
       asked.push([sourceId, behind]);
       return new Promise<PageRail | null>((resolve) => out.push(() => resolve({ rows: [], counts: [] })));
     },
+    pageRailDrawn: () => Promise.resolve(null),
   });
   for (let n = 0; n < 3; n++) void heldToFour("a", () => new Promise<void>(() => {}));
   rails.read("a", "x:desk", true);
@@ -144,4 +145,40 @@ test("a rail's reads count toward the page's four in flight per source, say whet
   await vi.waitFor(() => expect(rails.reading("b")).toBe(false));
   expect(rails.reading("a"), "the second read of a is still out").toBe(true);
   forgetWatch();
+});
+
+test("a rail drawn from the mirror stands until the source answers, never over a read, and over it for a source shut (#2739)", async () => {
+  const drawnRail = (n: number): PageRail => ({ rows: [], counts: [{ tone: "err", count: n, title: `${n} failed`, path: "", state: {} }] });
+  let drawn = drawnRail(1);
+  const answers: ((rail: PageRail | null) => void)[] = [];
+  const rails = new PageRails({
+    pageRail: () => new Promise<PageRail | null>((resolve) => answers.push(resolve)),
+    pageRailDrawn: () => Promise.resolve(drawn),
+  });
+  const count = () => rails.answers.get("a")?.rail?.counts[0]?.count;
+  rails.draw("a", "x:desk");
+  await vi.waitFor(() => expect(count()).toBe(1));
+  expect(rails.answers.get("a")?.drawn).toBe(true);
+
+  rails.read("a", "x:desk");
+  answers.shift()!(drawnRail(5));
+  await vi.waitFor(() => expect(count()).toBe(5));
+  drawn = drawnRail(2);
+  rails.draw("a", "x:desk");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(count(), "a draw never puts back an older sync's rail over a read").toBe(5);
+
+  rails.draw("a", "x:desk", true);
+  await vi.waitFor(() => expect(count(), "shut, the source shows its last sync's counts").toBe(2));
+  expect(rails.answers.get("a")?.drawn).toBe(true);
+});
+
+test("a follow after a write reads the written source's rail in front and every other behind; a tick reads all behind (#2748)", () => {
+  // ADR-0042, condition 2: the reads that show a person's write took go as a person's; the others stay the watch's own.
+  expect(railBehind("follow", "yard", "yard")).toBe(false);
+  expect(railBehind("follow", "harbour", "yard")).toBe(true);
+  expect(railBehind("follow", "harbour", null)).toBe(true);
+  expect(railBehind("tick", "yard", "yard")).toBe(true);
+  expect(railBehind("press", "harbour", "yard")).toBe(false);
 });

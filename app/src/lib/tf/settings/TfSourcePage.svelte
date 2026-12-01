@@ -22,6 +22,9 @@
     adapter page: how often the page reads it again while shown, the
     reader's choice per source, which the page's *Live* control sets too
     (`adapter-page/paces.svelte.ts`).
+  - **Ask before every write** (#2750), beside the Live pace: every write
+    from the adapter page to this source asks first, also one whose action
+    declares no dialog. Off by default (`adapter-page/asks.svelte.ts`).
   - **Docs** (#2440), for a source that claims the wiki role: *Run
     embedded HTML*, saved as it changes (`set_run_embedded_html`). Off, the
     reader draws the source's embeds as placeholders.
@@ -77,6 +80,7 @@
   import { pageOfSource } from "../adapter-page/pages.svelte";
   import { choosePace, chosenPace } from "../adapter-page/paces.svelte";
   import { askCounts } from "../adapter-page/counts.svelte";
+  import { asksFirst, chooseAsks } from "../adapter-page/asks.svelte";
   import { PACE_LABEL, PACES } from "../adapter-page/watch.svelte";
   import type { SettingsPorts } from "./ports";
   import { expiryNote } from "../../shell/health.svelte";
@@ -185,6 +189,8 @@
   const livePage = $derived(pageOfSource(source.id));
   /** The reader's pace for it: `null` for the default, `undefined` until read. */
   const livePace = $derived(livePage === undefined ? undefined : chosenPace(source.id));
+  /** Its *Ask before every write* (#2750): `undefined` until read. */
+  const askOn = $derived(livePage === undefined ? undefined : asksFirst(source.id));
 
   /** *Count on the navigation* (#2741) for a source that fills a page: `null` until it is read. */
   let counted = $state<boolean | null>(null);
@@ -848,6 +854,24 @@
       </div>
     </div>
     <p class="tf-stg-note">Whether {name}'s items that wait for you or failed count on {page.name}'s entry in the navigation. Off for a server whose pile you do not need to see.</p>
+    <div class="tf-stg-row">
+      <div class="tf-stg-l">Ask before every write</div>
+      <div class="tf-stg-c">
+        <button
+          class="tf-stg-sw"
+          role="switch"
+          aria-checked={askOn ?? false}
+          aria-label="Ask before every write"
+          disabled={saving || askOn === undefined}
+          onclick={() => {
+            const on = !askOn;
+            void chooseAsks(source.id, on);
+            push({ text: on ? `Every write from ${page.name} to ${name} asks first.` : `Writes from ${page.name} to ${name} ask only where their action does.`, subject: `asks:${source.id}` });
+          }}><i></i></button
+        >
+      </div>
+    </div>
+    <p class="tf-stg-note">Every write from {page.name} to {name} asks first, also one that would go at once. For a source whose writes you want to check each time.</p>
   {/if}
 </section>
 

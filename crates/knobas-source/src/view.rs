@@ -19,7 +19,7 @@ pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
 pub use crate::filters::{FilterPill, FilterRange, FilterSearch, RangeOption};
-pub use crate::table::{ColumnKind, Size, TableColumn, TableRow, ViewValue};
+pub use crate::table::{ColumnKind, Size, TableColumn, TableOlder, TableRow, ViewValue};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
 /// it, so an age an adapter writes into a row's `meta` reads the same as a
@@ -193,13 +193,18 @@ impl SourceView {
                         }
                     }
                 }
+                // A row's actions (#2748), each disabled as a toolbar's is.
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        disable(&mut row.actions, &mut refused);
+                    }
+                }
                 Block::Facts { .. }
                 | Block::Text { .. }
                 | Block::Entities { .. }
                 | Block::Log { .. }
                 | Block::Tree { .. }
                 | Block::File { .. }
-                | Block::Table { .. }
                 | Block::Filters { .. } => {}
             }
         }
@@ -555,6 +560,12 @@ pub enum Block {
         /// is drawn. Absent on the wire reads as `None`.
         #[serde(default)]
         no_match: Option<String>,
+        /// The rows past what the mirror keeps are read from the source as
+        /// the reader reaches the table's end (#2747), on an adapter page.
+        /// `None`, the default, is a table whose rows are all its answer's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        older: Option<TableOlder>,
     },
     Filters {
         /// In the order drawn; pills of one key draw as one group.
@@ -1442,9 +1453,30 @@ mod tests {
                         None,
                     ],
                     path: Some("transfer/reefer-89806319".into()),
+                    entity: Some("yard:reefer-89806319".into()),
+                    actions: vec![ViewAction {
+                        write_op: crate::SOURCE_ACTION.into(),
+                        label: "Pause".into(),
+                        fields: Vec::new(),
+                        confirm: None,
+                        primary: false,
+                        danger: false,
+                        disabled: None,
+                        with_settings: false,
+                        values: std::collections::BTreeMap::from([(
+                            "id".to_owned(),
+                            "pause_transfer".to_owned(),
+                        )]),
+                        entity: None,
+                        line_comments: LineComments::None,
+                    }],
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
+                older: Some(TableOlder {
+                    more: "Older transfers".into(),
+                    start: "The start of the yard's history.".into(),
+                }),
             },
             Block::Filters {
                 pills: vec![FilterPill {
@@ -1579,6 +1611,7 @@ mod tests {
             rows,
             empty,
             no_match,
+            older,
         } = serde_json::from_value(wire).unwrap()
         else {
             panic!("not a table");
@@ -1594,6 +1627,7 @@ mod tests {
         );
         assert_eq!(rows[0].path, None, "a row with no address is plain");
         assert_eq!((empty.as_str(), no_match), ("Nothing yet.", None));
+        assert_eq!(older, None, "absent reads as no older rows");
     }
 
     /// Issue #2030: a write the credential cannot make is drawn disabled with
@@ -1660,6 +1694,39 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// #2748: a table row's actions are writes the view offers too, so a
+    /// write the credential cannot make is disabled on every row with the
+    /// reason, and a row whose actions it can make is left as drawn.
+    #[test]
+    fn a_refused_write_is_disabled_on_a_table_s_rows() {
+        let table = |view: &SourceView| {
+            view.sections[0]
+                .blocks
+                .iter()
+                .find_map(|b| match b {
+                    Block::Table { rows, .. } => Some(rows.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: every_block(),
+        }]);
+        let before = table(&view);
+        assert_eq!(before[0].actions[0].disabled, None, "{before:?}");
+        view.refuse_writes(|_| None);
+        assert_eq!(table(&view), before, "a write it can make is untouched");
+        view.refuse_writes(|op| (op == crate::SOURCE_ACTION).then(|| "Read only".to_owned()));
+        assert_eq!(
+            table(&view)[0].actions[0].disabled.as_deref(),
+            Some("Read only")
+        );
     }
 
     /// A tree and a file on the wire, as the TypeScript mirror reads them:

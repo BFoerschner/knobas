@@ -4991,7 +4991,14 @@ unsynced?: Array<Unsynced>,
  * its folders are read from the source as before. Absent on the wire
  * otherwise.
  */
-tree_unkept?: number, sections: Array<ViewSection>, 
+tree_unkept?: number, 
+/**
+ * Drawn from the mirror's records, not read (#2738, ADR-0042): the
+ * view an adapter's page draws with no network, as of the sync at
+ * `held_at`, which the page says, and whose actions it offers none of
+ * until the source has answered. Absent on the wire when not.
+ */
+drawn?: boolean, sections: Array<ViewSection>, 
 /**
  * What a reader can do to the entity, drawn as a toolbar between the
  * detail's header and the tabs, on every tab (issue #702, spec #701).
@@ -5309,6 +5316,26 @@ label: string, kind: ColumnKind,
 width: Size | null, };
 
 /**
+ * That a [`Block::Table`](crate::view::Block::Table) reads its rows past
+ * what the mirror keeps from the source (spec #2719, #2747): as the reader
+ * scrolls to its end, or its end is in view, knobas asks
+ * [`Source::page_older`](crate::Source::page_older) for the items before
+ * its last row and draws them under it, until the source says there are
+ * no more. The adapter's words for the two things the shell says of it.
+ */
+export type TableOlder = { 
+/**
+ * The press that reads the next rows where the end is not reached by
+ * scrolling (`"Older transfers"`).
+ */
+more: string, 
+/**
+ * The line said once the source has no older row (`"The start of the
+ * yard's history."`).
+ */
+start: string, };
+
+/**
  * One row of a [`Block::Table`](crate::view::Block::Table). Every row is
  * one height, whatever its cells hold.
  */
@@ -5330,7 +5357,25 @@ cells: Array<ViewValue | null>,
  * through the rows of the table that have one, in its order. `None` is
  * a plain row. Absent on the wire reads as `None`.
  */
-path: string | null, };
+path: string | null, 
+/**
+ * The item the row is (#2748), as an entity id: what the row's actions
+ * target unless one names another (a [`ViewAction::entity`]), and what
+ * the shell finds the row's echo by. `None` is a row that is no item;
+ * its actions target the item they name, or else the page address the
+ * row stands on (#2749). Left out when unset.
+ *
+ * [`ViewAction::entity`]: crate::view::ViewAction::entity
+ */
+entity?: string, 
+/**
+ * The row's actions (#2748): source actions drawn at the row's end, in
+ * the room of one row, each queued through the write queue as a
+ * toolbar's is. One the row cannot take now is drawn disabled with its
+ * `disabled` reason; one that can never apply to it is left out. Left
+ * out when empty.
+ */
+actions?: Array<ViewAction>, };
 
 /**
  * How [`PipeStep::Take`] reads the bytes it cuts out of the file.
@@ -6050,7 +6095,13 @@ empty: string,
  * set matched nothing. `None` while no filter is set, and `empty`
  * is drawn. Absent on the wire reads as `None`.
  */
-no_match: string | null, } | { "type": "filters", 
+no_match: string | null, 
+/**
+ * The rows past what the mirror keeps are read from the source as
+ * the reader reaches the table's end (#2747), on an adapter page.
+ * `None`, the default, is a table whose rows are all its answer's.
+ */
+older?: TableOlder, } | { "type": "filters", 
 /**
  * In the order drawn; pills of one key draw as one group.
  */

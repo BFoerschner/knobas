@@ -179,6 +179,10 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_held",
   // The rail of a source's page (#2735): the source's own read, never kept here.
   "page_rail",
+  // The rail drawn from the mirror (#2739): the backend draws it on each ask, nothing kept here.
+  "page_rail_drawn",
+  // The rows of a page's table past the mirror (#2747): the source's own read, never kept here.
+  "page_older",
   // The reader's pace for a source's page (#2743): a setting row no kept read answers from, read and written.
   "page_pace",
   "set_page_pace",
@@ -186,6 +190,9 @@ export const QUIET: ReadonlySet<string> = new Set([
   "source_keeps",
   // A parent's keep times (#2753): the same row, and the mirror's groups, read for a dialog.
   "parent_keeps",
+  // *Ask before every write* per source (#2750): a setting row, as the pace's.
+  "page_asks_first",
+  "set_page_asks_first",
   "standup_publish_target",
   "list_contexts",
   "entity_view",

@@ -17,6 +17,7 @@
  */
 
 import type { PageAddress } from "../../ipc/entity";
+import type { WriteOpPayload } from "../../ipc/sources";
 
 /** An address's view state: by key, its values (`PageAddress.state`, `knobas_source::page::ViewState`). */
 export type ViewState = PageAddress["state"];
@@ -41,6 +42,53 @@ export interface PagePlace {
 export function readPagePlace(rest: readonly string[], query = ""): PagePlace {
   const [source, ...path] = rest;
   return { source: source === undefined || source === "" ? null : source, path: path.join("/"), state: readViewState(query) };
+}
+
+/**
+ * The write queue's target for a write pressed on an address of source `source` (#2749): `<source>:<page>/<path>`, as
+ * `PageAddress::target` spells it, which the backend checks a write against. The view state is the reader's lens, not
+ * the place, so it is not in it; the write carries the address whole.
+ */
+export function addressTarget(source: string, address: Pick<PageAddress, "page" | "path">): string {
+  return `${source}:${address.page}/${address.path}`;
+}
+
+/**
+ * The key of a source action's fields that carries the address it was pressed on, as JSON, where it targets that rather
+ * than an item (#2749): `ADDRESS_FIELD` in `knobas-source`. A field of its own on the write would break an adapter's
+ * Rust that names the variant's fields, so the address rides with the dialog's answers.
+ */
+export const ADDRESS_FIELD = "knobas:address";
+
+/** `payload` carrying `address`, the address it was pressed on, for a source action that targets one (#2749). */
+export function withAddress(payload: WriteOpPayload | null, address: PageAddress | null): WriteOpPayload | null {
+  if (payload === null || address === null || !("SourceAction" in payload)) return payload;
+  const action = payload.SourceAction;
+  return { SourceAction: { ...action, fields: { ...action.fields, [ADDRESS_FIELD]: JSON.stringify(address) } } };
+}
+
+/** The address a source action's `fields` carry (#2749), or `null` for one on an item. */
+export function addressOfWrite(fields: unknown): PageAddress | null {
+  const text = typeof fields === "object" && fields !== null ? (fields as Record<string, unknown>)[ADDRESS_FIELD] : undefined;
+  if (typeof text !== "string") return null;
+  try {
+    const address = JSON.parse(text) as Partial<PageAddress> | null;
+    return typeof address?.page === "string" && typeof address.path === "string" ? { page: address.page, path: address.path, state: address.state ?? {} } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The kind of a page's echo on an item (#2748): one per item, wherever on the page it was pressed. */
+export const ON_ITEM = "action";
+
+/**
+ * Whether a read of the address targeted `here` shows what the write of an echo of `kind` on `entity` did (#2748,
+ * #2749): every write to an item, as far as the page can tell, and a write to an address only where it is this one,
+ * since a read of another place shows nothing of it.
+ */
+export function readShows(kind: string, entity: string, here: string): boolean {
+  return kind === ON_ITEM || entity === here;
 }
 
 /** The address of `path` on `source`'s page `section` with `state`: the source's first address for an empty path. */

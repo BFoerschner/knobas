@@ -30,6 +30,7 @@ import type {
   Keep,
   KindKeeps,
   KindStateColours,
+  PageOlder,
   NewSource,
   ParentKindKeeps,
   QueueCounts,
@@ -69,6 +70,7 @@ export type {
   InstalledAdapter,
   InstalledPage,
   PageCounts,
+  PageOlder,
   PageSource,
   ToneCount,
   IpcErrorCode,
@@ -304,6 +306,24 @@ export function setParentKeep(sourceId: string, parent: string, group: string | 
 }
 
 /**
+ * The rows of `address`'s table on source `sourceId` before the row keyed `before` (empty: a table with no row), read
+ * from the source (spec #2719, #2747): its items past what the mirror keeps, drawn as the table's rows and stored
+ * nowhere, at most `count`; `end` once the source has no older one. `null` is no older rows.
+ */
+export function pageOlder(sourceId: string, address: PageAddress, before: string, count: number): Promise<PageOlder | null> {
+  return invoke<PageOlder | null>("page_older", { sourceId, address, before, count });
+}
+
+/**
+ * The rail of source `sourceId`'s adapter page `page` drawn from the mirror (spec #2719, #2739): its rows and the
+ * counts of its last sync, asking the source nothing; `null` where nothing is drawn (a source that never synced, an
+ * adapter that draws nothing from the mirror), and the source's row stands alone.
+ */
+export function pageRailDrawn(sourceId: string, page: string): Promise<PageRail | null> {
+  return invoke<PageRail | null>("page_rail_drawn", { sourceId, page });
+}
+
+/**
  * The last answer read for `address` on source `sourceId`'s adapter page (#2730, ADR-0042), with when it was read
  * (`held_at`): held between sessions by the address and its view state. `null` where none is held. Asks the source
  * nothing: the page draws it at once and reads {@link pageView} behind it.
@@ -323,6 +343,19 @@ export function pagePace(sourceId: string): Promise<Pace | null> {
 /** Store the reader's pace for source `sourceId`'s page, `null` for its default; answers what is now stored. */
 export function setPagePace(sourceId: string, pace: Pace | null): Promise<Pace | null> {
   return invoke<Pace | null>("set_page_pace", { id: sourceId, pace });
+}
+
+/**
+ * Whether every write from an adapter page to source `sourceId` asks first (#2750), the reader's *Ask before every
+ * write*: off by default. A setting row keyed by the source, carried in a backup.
+ */
+export function pageAsksFirst(sourceId: string): Promise<boolean> {
+  return invoke<boolean>("page_asks_first", { id: sourceId });
+}
+
+/** Turn source `sourceId`'s *Ask before every write* on or off; answers what is now stored. */
+export function setPageAsksFirst(sourceId: string, on: boolean): Promise<boolean> {
+  return invoke<boolean>("set_page_asks_first", { id: sourceId, on });
 }
 
 /** Check every installed adapter for a newer release; changes no install. */

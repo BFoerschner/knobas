@@ -126,6 +126,39 @@ export function fakeMove(row: QueuedWrite): QueuedWrite {
   return pending;
 }
 
+/**
+ * `submit_write` of a row action on the yard (#2748): the queue's row, open, then sent a moment later with the state it
+ * sets kept and its transfer read back (`item:refreshed`), as against the fixture. `?fake-move=` drives the other
+ * outcomes as for a move: `waiting` (the source does not answer, so it waits and the status bar says so), `refused`,
+ * `slow`. One the fixture would refuse (taken in another state) is refused in its words.
+ */
+export function fakeSourceAction(row: QueuedWrite, yard: { apply: () => void } | { refused: string }): QueuedWrite {
+  const pending: QueuedWrite = { ...row, op: "source_action", state: "pending", attempted_at: null, attempts: 0, settled_at: null, target_snapshot: { op: "source_action", live: true } };
+  open.push(pending);
+  const emit = (event: string, payload: unknown) => bridge?.emit(event, payload);
+  setTimeout(
+    () => {
+      const at = open.findIndex((one) => one.id === pending.id);
+      if (at < 0) return;
+      const now = new Date().toISOString();
+      const one = open[at]!;
+      if (mode === "waiting") open[at] = { ...one, attempted_at: now, attempts: 1, wait_reason: "unreachable", detail: "connection timed out" };
+      else if (mode === "refused" || "refused" in yard) open[at] = { ...one, state: "refused", attempted_at: now, attempts: 1, detail: "refused" in yard ? yard.refused : "the yard refused it" };
+      else {
+        open.splice(at, 1);
+        yard.apply();
+        emit(EVENTS.activityNew, { id: pending.id });
+        // The refresh after a landed write (ADR-0031): the transfer read back.
+        setTimeout(() => emit(EVENTS.itemRefreshed, { entity_id: row.entity_id, write_id: pending.id, ended: "refreshed" }), 150);
+        return;
+      }
+      emit(EVENTS.activityNew, { id: pending.id });
+    },
+    mode === "slow" ? 5_000 : 600,
+  );
+  return pending;
+}
+
 /** `submit_write` of a `CreatePullRequest` (#2584): open, then sent and read back, or refused, as `?fake-pr-create=` says. */
 export function fakeCreatePr(row: QueuedWrite): QueuedWrite {
   const pending: QueuedWrite = { ...row, state: "pending", attempted_at: null, attempts: 0, settled_at: null };

@@ -21,7 +21,7 @@ world pages-imports {
 /// `knobas_source::Source::page_view`, a read of the source; and the rail of
 /// one source's page (#2735).
 interface page-views {
-    use types.{json, instance, source-error};
+    use types.{json, instance, source-error, sync-item};
 
     /// The view of `address` (`knobas_source::page::PageAddress`'s JSON:
     /// `{"page": role, "path": string, "state": {key: [value]}}`), read from
@@ -38,6 +38,44 @@ interface page-views {
     /// own source's rows and is never told of its siblings. It has the
     /// adapter's HTTP allowance; a failed read is an error.
     page-rail: func(instance: instance, page: string) -> result<option<json>, source-error>;
+
+    /// The items of `address`'s list older than `before`, the key of its
+    /// table's last row, empty for a table with no row and then the items
+    /// past what its answer lists (#2747): `knobas_source::Source::page_older`, a
+    /// read of the source, newest first, at most `count`, narrowed by the
+    /// view state, each as the sync would have emitted it. knobas draws
+    /// them with `page-draws.page-draw` under the table's rows and stores
+    /// nothing. Fewer than `count` is the start of the history; none is no
+    /// older rows. It has the adapter's HTTP allowance; a failed read is an
+    /// error.
+    page-older: func(instance: instance, address: json, before: string, count: u32) -> result<option<list<sync-item>>, source-error>;
+}
+
+/// The page and its rail drawn from the mirror before the source answers
+/// (#2738, #2739, ADR-0042): `knobas_source::Source::page_draw` and
+/// `rail_draw`. Each a pure drawing call, as `mirrors.mirror-view` is: the
+/// host grants it no HTTP (a request is refused before it leaves) and the
+/// docs projection's deadline, keeps no memory for it and drops the notes
+/// it leaves. A call that fails draws nothing, and the page waits for the
+/// source.
+interface page-draws {
+    use types.{json, instance};
+
+    /// The view of `address` (a `PageAddress`'s JSON, its view state the
+    /// kept one) as far as `records` can draw it: the live records of the
+    /// kinds the page's declaration names in `draws`, newest first, each
+    /// `{"id": entity id, "kind": kind, "payload": json}` as the sync wrote
+    /// it. A `SourceView`'s JSON, said to be as of the last sync until the
+    /// source's read lands over it; knobas offers none of its actions until
+    /// then. None draws nothing.
+    page-draw: func(instance: instance, address: json, records: list<json>) -> option<json>;
+
+    /// The rail of the source's page `page` as far as `records` can draw
+    /// it (#2739): a `PageRail`'s JSON, with the rows and counts `page-rail`
+    /// answers. Drawn after a restart for every source before any answers,
+    /// and for a source the reader shut, which is read nothing of. None
+    /// draws nothing, and the source's row stands alone.
+    rail-draw: func(instance: instance, page: string, records: list<json>) -> option<json>;
 }
 
 /// What a component of this family implements, which `world adapter`
@@ -45,4 +83,5 @@ interface page-views {
 /// 1.0 to 1.8 still loads.
 world pages-exports {
     export page-views;
+    export page-draws;
 }

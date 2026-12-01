@@ -322,6 +322,70 @@ pub async fn page_rail<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The rows of `address`'s table on source `source_id` before the row keyed
+/// `before`, read from the source (spec #2719, #2747,
+/// [`crud::page_older`]): the items past what the mirror keeps, drawn as
+/// the table's rows and stored nowhere; `end` once the source has no older
+/// one. `None` is no older rows.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the table says under its rows;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn page_older<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+    before: String,
+    count: u32,
+) -> Result<Option<crate::sources::PageOlder>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_older(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+        &before,
+        count,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The rail of source `source_id`'s adapter page `page` drawn from the
+/// mirror (spec #2719, #2739, [`crud::page_rail_drawn`]): its rows and the
+/// counts of its last sync, asking the source nothing. `None` where nothing
+/// is drawn, and the source's row stands alone.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under; the build's
+/// failures; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady)
+/// before bring-up.
+#[tauri::command]
+pub async fn page_rail_drawn<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    page: String,
+) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_rail_drawn(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &page,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 /// The last answer read for `address` on source `source_id`'s adapter page
 /// (#2730, [`crud::page_held`]): held between sessions, with when it was
 /// read; `None` where none is held. Asks the source nothing: the page draws
@@ -384,6 +448,40 @@ pub async fn set_page_pace(
 ) -> Result<Option<knobas_source::page::Pace>, IpcError> {
     let pool = lifecycle.pool()?;
     crate::sources::pace::set_page_pace(&pool, &id, pace).await
+}
+
+/// Whether every write from an adapter page to source `id` asks first (spec
+/// #2719, #2750), the reader's *Ask before every write*; off by default
+/// ([`crate::sources::asks::asks_first`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_asks_first(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::asks::asks_first(&pool, &id).await
+}
+
+/// Turn source `id`'s *Ask before every write* on or off, and answer what is
+/// now stored, so Settings and the page draw what the database holds.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_asks_first(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    on: bool,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::asks::set_asks_first(&pool, &id, on).await
 }
 
 /// Hide the nav entry of the page of custom role `role`, or show it again
