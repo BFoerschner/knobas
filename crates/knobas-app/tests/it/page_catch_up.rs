@@ -123,6 +123,20 @@ async fn runs(state: &SourcesState) -> i64 {
         .unwrap()
 }
 
+/// The nav's count of the page's warn tone, its waiting transfers (#2741).
+async fn waiting(state: &SourcesState) -> u32 {
+    knobas_app::sources::nav::page_counts(&state.pool, state.registry.as_ref())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|page| page.role == ROLE)
+        .expect("the fixture's page is counted")
+        .counts
+        .into_iter()
+        .find(|count| count.tone == knobas_source::Tone::Warn)
+        .map_or(0, |count| count.count)
+}
+
 /// The yard's rows whose item the mirror holds no live copy of.
 async fn lacking(state: &SourcesState, view: &SourceView) -> Vec<TableRow> {
     let mut out = Vec::new();
@@ -237,9 +251,17 @@ async fn a_row_in_another_state_than_the_mirror_has_its_item_refreshed() {
     .execute(&state.pool)
     .await
     .unwrap();
+    let waiting_before = waiting(&state).await;
+    let runs_before = runs(&state).await;
     let answer = caught(&state, &[seen(&running)]).await;
     assert_eq!(answer.asked, std::slice::from_ref(&entity));
     assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
+    assert_eq!(
+        waiting(&state).await,
+        waiting_before - 1,
+        "the nav's count of waiting transfers moved with the refresh"
+    );
+    assert_eq!(runs(&state).await, runs_before, "no run was made");
     state.scheduler.shutdown().await;
 }
 
