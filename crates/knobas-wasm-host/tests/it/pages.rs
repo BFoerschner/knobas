@@ -229,6 +229,75 @@ async fn the_first_address_lists_the_yard_s_transfers_in_a_table_of_typed_column
     assert!(empty.contains("\"lanes\": true"), "{empty}");
 }
 
+/// A transfer's row opens its address (#2733), where a head says its
+/// state and step and facts name its lane; a key the yard does not hold is
+/// the fixture's own answer, saying so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_opens_its_transfer_s_address_with_a_head_and_facts() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let Some(Block::Table { rows, .. }) = view.sections[0].blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    assert!(
+        rows.iter()
+            .all(|r| r.path.as_deref() == Some(&*format!("transfer/{}", r.key))),
+        "every row opens its transfer"
+    );
+    let first = rows[0].path.clone().unwrap();
+    let one = source
+        .page_view(&PageAddress::new(PAGE, &first))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let Block::PageHead {
+        crumbs,
+        title,
+        chip,
+        tone,
+        sub,
+        facts,
+        ..
+    } = head(&one)
+    else {
+        panic!("a page head: {one:?}");
+    };
+    assert_eq!(crumbs[0].name, rows[0].key);
+    assert!(
+        ["Discharge ", "Load ", "Restow "]
+            .iter()
+            .any(|f| title.starts_with(f)),
+        "{title}"
+    );
+    assert_eq!(
+        (chip.as_deref(), *tone),
+        (Some("running"), Some(Tone::Info)),
+        "the newest transfer runs"
+    );
+    assert!(
+        sub.as_deref().is_some_and(|s| s.contains(" of ")),
+        "{sub:?}"
+    );
+    assert_eq!(
+        facts.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(),
+        ["Lane", "Flow", "Container", "Bay"]
+    );
+
+    let gone = source
+        .page_view(&PageAddress::new(PAGE, "transfer/reefer-1"))
+        .await
+        .expect("the read crosses")
+        .expect("still answered");
+    let Block::PageHead { title, .. } = head(&gone) else {
+        panic!("a page head: {gone:?}");
+    };
+    assert_eq!(title, "No such transfer");
+}
+
 /// A path the fixture does not know is answered with its own view, naming
 /// it; another page is none, and a read that fails is an error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

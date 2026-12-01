@@ -59,6 +59,7 @@ export const RESETS: Record<string, () => Promise<void>> = {
   // The installed adapter pages and their entries (#2726): a test's page would give the next one's nav its entry.
   "tf/adapter-page/pages.svelte.ts#held": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   "tf/adapter-page/pages.svelte.ts#entries": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/walk.svelte.ts#walk": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   // How many dialogs are open (PR #2479): a test that left one drawn would keep the toasts lowered for the next.
   "tf/modals.svelte.ts#modals": async () => {
     (await import("../tf/modals.svelte")).modals.open = 0;

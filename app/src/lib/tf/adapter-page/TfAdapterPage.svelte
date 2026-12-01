@@ -8,7 +8,8 @@
   name and the source's lead the crumbs, so an adapter names neither. An address knobas could not read draws those
   crumbs and a line that says why; an address the adapter does not know is the adapter's own answer, drawn as any.
   The view state is empty until #2729 keeps it in the address. A write the page offers is drawn disabled until knobas
-  sends a page's writes (`unsent.ts`).
+  sends a page's writes (`unsent.ts`). A table's row opens its address, and there `J` and `K` step through the rows of
+  the list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
 -->
 <script module lang="ts">
   import { pageView } from "../../ipc/sources";
@@ -26,11 +27,18 @@
   import { ipcErrorMessage } from "../../ipc";
   import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
   import { pageCrumbs } from "../blocks/page-head";
-  import type { EscTarget } from "../escape";
+  import { openerName, type EscTarget } from "../escape";
+  import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
   import { pageHash, readPagePlace } from "./address";
+  import { onMount } from "svelte";
+
+  import { inTextField } from "../../shell/keys";
+  import { pageVisible } from "../kept-pages.svelte";
+  import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { unsent } from "./unsent";
+  import { currentWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
 
   let {
     section,
@@ -89,7 +97,44 @@
     },
     // Never called: every write is drawn disabled until a page's writes are sent (`unsent.ts`).
     act: () => {},
+    openRow: (rows, at) => {
+      const row = rows[at];
+      if (page === undefined || source === undefined || row === undefined) return;
+      // The list is called what the shell calls its address, as it is when it is the opener `Esc` steps back to.
+      startWalk({ section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at });
+      location.hash = pageHash(section, source.id, row.path);
+    },
+    leftRow: () => {
+      const walk = currentWalk();
+      return walk !== null && walk.list === location.hash ? (walk.rows[walk.at]?.key ?? null) : null;
+    },
   };
+
+  /**
+   * The list this address was opened from (#2733), when it was: `J` and `K` step through its rows, and `Esc` goes back
+   * to it. An address reached another way (the launcher, a link) has none, and the keys do nothing.
+   */
+  const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
+  parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
+
+  // `J` and `K`: the next and the previous row of the list, stopping at its ends. The shell's keys, never an adapter's;
+  // not in a field, a dialog or a menu, nor on a page a keep-alive holds hidden.
+  const shown = pageVisible();
+  onMount(() => {
+    const onkey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+      const by = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
+      const on = walk;
+      if (by === 0 || !shown() || on === null) return;
+      const at = document.activeElement;
+      if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
+      event.preventDefault();
+      const row = stepWalk(by);
+      if (row !== null) location.hash = pageHash(on.section, on.source, row.path);
+    };
+    window.addEventListener("keydown", onkey);
+    return () => window.removeEventListener("keydown", onkey);
+  });
 </script>
 
 <div class="tf-full">

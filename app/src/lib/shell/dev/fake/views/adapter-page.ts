@@ -56,8 +56,14 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
   };
 }
 
+/** One of the yard's transfers at an instant: its row, and what its address says. */
+interface Transfer {
+  row: TableRow;
+  head: { title: string; chip: State; sub: string; facts: [string, string][] };
+}
+
 /** The yard's transfers at `now`, newest first; one that has not ended counts its time on from its start. */
-function transfers(now: number): TableRow[] {
+function transfers(now: number): Transfer[] {
   return FATES.map((state, i) => {
     const [flow, steps] = FLOWS[i % 3]!;
     const lane = LANES[i % 3]!;
@@ -67,22 +73,44 @@ function transfers(now: number): TableRow[] {
     const took = ended ? step * 10 : Math.round((now - started) / 1000);
     const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
     const at = new Date(started).toISOString().replace(/\.\d{3}Z$/, "Z");
-    return {
+    const container = `QWRU ${String(1234567 + i * 7919).padStart(7, "0")}`;
+    const bay = 1 + ((i * 7) % 40);
+    const head = {
+      title: `${flow} ${container}`,
+      chip: state,
+      sub: `At ${steps[step - 1]!}, step ${step} of ${steps.length}`,
+      facts: [["Lane", lane], ["Flow", flow], ["Container", container], ["Bay", String(bay)]] as [string, string][],
+    };
+    const row: TableRow = {
       key,
+      path: `transfer/${key}`,
       cells: [
         { type: "state", word: state, tone: TONE[state] },
         { type: "key", key, second: lane },
-        { type: "mono", text: `QWRU ${String(1234567 + i * 7919).padStart(7, "0")}` },
+        { type: "mono", text: container },
         { type: "text", text: flow },
         { type: "steps", step, of: steps.length, tone: TONE[state] },
         { type: "text", text: steps[step - 1]! },
-        { type: "number", number: 1 + ((i * 7) % 40) },
+        { type: "number", number: bay },
         { type: "size", bytes: 800 + i * 3071 },
         { type: "instant", at },
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
+    return { row, head };
   });
+}
+
+/** A transfer's address (#2733): a head with its state and step, and facts; a key the yard does not hold says so. */
+function transferPage(key: string, lanes: boolean): SourceView {
+  const found = lanes ? transfers(Date.now()).find((one) => one.row.key === key) : undefined;
+  if (found === undefined) {
+    return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
+  }
+  const { title, chip, sub, facts } = found.head;
+  return page([
+    head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], facts: facts.map(([label, value]) => ({ label, value, tone: null })) }),
+  ]);
 }
 
 /** The yard at the fake's one instant: every state held, a failed transfer among them. */
@@ -118,7 +146,10 @@ function yard(): SourceView {
       ],
     }),
     { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false },
-    yardTable(transfers(Date.now()), "No transfer started in the last 30 minutes."),
+    yardTable(
+      transfers(Date.now()).map((one) => one.row),
+      "No transfer started in the last 30 minutes.",
+    ),
   ]);
 }
 
@@ -130,6 +161,7 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
+  if (address.path.startsWith("transfer/")) return transferPage(address.path.slice("transfer/".length), config["lanes"] === true);
   if (address.path !== "") {
     return page([
       head({ title: "No such place", crumbs: [{ name: address.path, path: null }], sub: `The yard has nothing at "${address.path}".` }),

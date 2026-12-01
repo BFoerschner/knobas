@@ -8,7 +8,9 @@
 //! The page is about the yard (`lanes.rs`). Its first address, the empty
 //! path, is the yard as a whole: a head with the count of transfers in
 //! each state, a line on how it moves, and a table of every transfer it
-//! holds, newest first, with a column of each kind a table draws. Any other path is one the
+//! holds, newest first, with a column of each kind a table draws. A
+//! transfer's row opens its address, `transfer/<key>`: a head with its
+//! state and step, and facts. Any other path is one the
 //! fixture does not know, and it answers its own view saying so.
 
 use knobas_adapter_sdk::SourceError;
@@ -29,13 +31,16 @@ pub(crate) fn page_view(
         return Ok(None);
     }
     fixture.healthy()?;
-    let view = if address.path.is_empty() {
-        yard(fixture.lanes)
-    } else {
-        unknown(&address.path)
+    let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
+        ("", _) => yard(fixture.lanes),
+        (_, Some(key)) => transfer(fixture.lanes, key),
+        (path, None) => unknown(path),
     };
     Ok(Some(decoded(view)))
 }
+
+/// What a transfer's address starts with; its key follows (#2733).
+const TRANSFER: &str = "transfer/";
 
 /// One section holding `blocks`.
 fn page(blocks: Vec<Value>) -> Value {
@@ -140,6 +145,7 @@ fn row(t: &lanes::Held, now: i64) -> Value {
     };
     json!({
         "key": t.key,
+        "path": format!("{TRANSFER}{}", t.key),
         "cells": [
             { "type": "state", "word": t.state, "tone": tone },
             { "type": "key", "key": t.key, "second": t.lane },
@@ -153,6 +159,31 @@ fn row(t: &lanes::Held, now: i64) -> Value {
             { "type": "duration", "seconds": took.max(0), "since": since },
         ],
     })
+}
+
+/// One transfer's address (#2733): a head with its state and step, and
+/// facts. A transfer the yard no longer holds, or a key of none, says so.
+fn transfer(now: Option<i64>, key: &str) -> Value {
+    let Some(t) = now.and_then(|now| lanes::held(now).into_iter().find(|t| t.key == key)) else {
+        return page(vec![json!({
+            "type": "page_head", "crumbs": [{ "name": key, "path": null }], "title": "No such transfer",
+            "chip": null, "tone": null, "sub": format!("The yard holds no transfer \"{key}\"."),
+            "facts": [], "actions": [],
+        })]);
+    };
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    page(vec![json!({
+        "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
+        "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
+        "sub": format!("At {}, step {} of {}", t.step_name, t.step, t.steps),
+        "facts": [
+            fact("Lane", t.lane.to_owned()),
+            fact("Flow", t.flow.to_owned()),
+            fact("Container", t.container.clone()),
+            fact("Bay", t.bay.to_string()),
+        ],
+        "actions": [],
+    })])
 }
 
 /// A path the fixture does not know: its own answer, naming it.

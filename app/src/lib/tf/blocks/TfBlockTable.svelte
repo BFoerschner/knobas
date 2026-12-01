@@ -9,6 +9,9 @@
   and a table with a key column is one height of two lines. Rows are windowed: with thousands only those near the view
   are drawn (`shell/windowed.svelte.ts`). A running duration counts on each second between reads (`runClock`). With no
   row the table draws the adapter's line: its no-match line where it gave one, else its empty line.
+
+  A row that has an address opens it on a press and on `Enter` (#2733), and the rows that have one go with it as the
+  list `J` and `K` step through (`../adapter-page/walk.svelte.ts`). `↑` and `↓` pick a row, which calls nobody.
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
@@ -32,6 +35,8 @@
 </script>
 
 <script lang="ts">
+  import { flushSync, tick } from "svelte";
+
   import type { TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
   import { Windowed } from "../../shell/windowed.svelte";
   import { elapsedSeconds, runClock } from "../builds/run-clock.svelte";
@@ -40,9 +45,10 @@
   import { thousands } from "../counted";
   import { stateWord } from "../state-word";
   import { clockLabel, runLengthLabel } from "../../time/format";
+  import type { BlockHost } from "./TfBlocks.svelte";
   import { tracks } from "./size";
 
-  let { block }: { block: Extract<ViewBlock, { type: "table" }> } = $props();
+  let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
   const columns = $derived(block.columns.slice(0, MAX_COLUMNS));
   /** The rows, a key the adapter gave twice drawn once: a row is kept by its key. */
@@ -55,6 +61,60 @@
 
   // svelte-ignore state_referenced_locally
   const win = new Windowed({ count: () => rows.length, key: (i) => rows[i]!.key, estimate: twoLines ? 46 : 36, from: 40 });
+
+  /** The address a row opens, where it has one and the table stands on a page; else the row is plain. */
+  const opens = (row: TableRow) => (row.path !== null && host.openRow !== null && host.hrefOfPath(row.path) !== null ? row.path : null);
+
+  /**
+   * The picked row's key (#2733): what the arrows move and `Enter` opens, drawn in the frame after the key. Picking calls
+   * nobody. `null` until the reader picks, when the first row is the one `Tab` reaches.
+   */
+  let picked = $state<string | null>(null);
+  const focusKey = $derived(picked !== null && rows.some((row) => row.key === picked) ? picked : (rows[0]?.key ?? null));
+  let body = $state<HTMLElement | null>(null);
+
+  /** Picks row `index` and gives it focus, drawing it first if the window had not. */
+  function pick(index: number) {
+    const row = rows[index];
+    if (row === undefined) return;
+    picked = row.key;
+    win.reveal(index);
+    flushSync();
+    body?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row.key)}"]`)?.focus();
+  }
+
+  /** Opens `row`'s address, with the rows that have one as the list `J` and `K` step through. */
+  function open(row: TableRow) {
+    if (opens(row) === null || host.openRow === null) return;
+    const walk = rows.flatMap((one) => {
+      const path = opens(one);
+      return path === null ? [] : [{ key: one.key, path }];
+    });
+    host.openRow(
+      walk,
+      walk.findIndex((one) => one.key === row.key),
+    );
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+    const at = rows.findIndex((row) => row.key === focusKey);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      pick(Math.min(rows.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1))));
+    } else if (event.key === "Enter" && at >= 0) {
+      event.preventDefault();
+      open(rows[at]!);
+    }
+  }
+
+  // Back on the list from a walk (`Esc`), the row last stood at is picked and holds focus, so the arrows go on from it.
+  $effect(() => {
+    const left = host.leftRow();
+    const index = left === null ? -1 : rows.findIndex((row) => row.key === left);
+    if (index < 0 || body === null) return;
+    void tick().then(() => pick(index));
+  });
 </script>
 
 {#snippet cell(value: ViewValue | null | undefined)}
@@ -100,22 +160,35 @@
 {/snippet}
 
 {#snippet line(row: TableRow, attach: ReturnType<typeof win.row>)}
-  <div class="tf-vt-row" role="row" data-key={row.key} {@attach attach}>
+  {@const path = opens(row)}
+  <!-- A row that has an address opens it on a press and on `Enter`; one that has none is plain. -->
+  <div
+    class="tf-vt-row"
+    class:tf-row={path !== null}
+    class:tf-vt-picked={row.key === picked}
+    role="row"
+    tabindex={row.key === focusKey ? 0 : -1}
+    aria-selected={row.key === picked}
+    data-key={row.key}
+    onclick={() => ((picked = row.key), open(row))}
+    {onkeydown}
+    {@attach attach}
+  >
     {#each columns as column, c (c)}
-      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="cell">{@render cell(row.cells[c])}</div>
+      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c])}</div>
     {/each}
   </div>
 {/snippet}
 
 <div class="tf-vt" class:tf-vt-two={twoLines} {@attach tracks(columns.map((column) => column.width))}>
-  <div role="table">
+  <div role="grid">
     <div class="tf-vt-row tf-vt-head" role="row">
       {#each columns as column, c (c)}
         <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
       {/each}
     </div>
     {#if rows.length > 0}
-      <div class="tf-vt-body" role="rowgroup" {@attach win.list}>
+      <div class="tf-vt-body" role="rowgroup" bind:this={body} {@attach win.list}>
         {#each win.slice(rows) as row (row.key)}
           {@render line(row, win.row(row.key))}
         {/each}

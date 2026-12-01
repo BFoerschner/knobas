@@ -125,4 +125,10 @@ pub struct TableRow {
     /// One value a column, in the columns' order; `None` draws an empty
     /// cell, and so does a column past the row's last value.
     pub cells: Vec<Option<ViewValue>>,
+    /// The path of the address the row opens, on the same page and source
+    /// (#2733): a press or `Enter` opens it, and from there `J` and `K` step
+    /// through the rows of the table that have one, in its order. `None` is
+    /// a plain row. Absent on the wire reads as `None`.
+    #[serde(default)]
+    pub path: Option<String>,
 }

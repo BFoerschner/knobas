@@ -1377,6 +1377,7 @@ mod tests {
                         Some(ViewValue::Size { bytes: 2048 }),
                         None,
                     ],
+                    path: Some("transfer/reefer-89806319".into()),
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
@@ -1464,6 +1465,7 @@ mod tests {
                 since: None
             })
         );
+        assert_eq!(rows[0].path, None, "a row with no address is plain");
         assert_eq!((empty.as_str(), no_match), ("Nothing yet.", None));
     }
 

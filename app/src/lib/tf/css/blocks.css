@@ -11,6 +11,10 @@
 .tf-vt-body > .tf-vt-row { height: 36px; border-bottom: 1px solid var(--rule-2); }
 .tf-vt-two .tf-vt-body > .tf-vt-row { height: 46px; }
 .tf-vt-body > .tf-vt-row:last-child { border-bottom: 0; }
+/* A row that opens its address answers the pointer; the picked row (the arrows', and the one left on a walk back) is
+   marked as a list's current row is, a rule inside its left edge. */
+.tf-vt-body > .tf-vt-row.tf-row:hover { background: var(--sheet-2); }
+.tf-vt-body > .tf-vt-row.tf-vt-picked { background: var(--sheet-2); box-shadow: inset 2px 0 0 var(--ink); }
 /* Figures read down a column by their last digit. */
 .tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
 .tf-vt-state .tf-rg { display: block; }

@@ -16,6 +16,7 @@
   import type { ViewAction } from "../../ipc/entity";
   import type { EscTarget } from "../escape";
   import type { Crumb } from "../TfCrumbs.svelte";
+  import type { WalkRow } from "../adapter-page/walk.svelte";
 
   /** What a block may ask of where it stands. */
   export interface BlockHost {
@@ -33,6 +34,14 @@
     place: { lead: readonly Crumb[]; back: EscTarget | null } | null;
     /** Start one of the source's actions, pressed in an `actions` block or a page head's toolbar. Never called for a disabled one. */
     act: (action: ViewAction) => void;
+    /**
+     * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
+     * them, and which of them was pressed. The page goes to that row's address, where `J` and `K` step through the
+     * rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every row plain.
+     */
+    openRow: ((rows: readonly WalkRow[], at: number) => void) | null;
+    /** The key of the row a table picks as it draws: the one the reader left when `Esc` brought them back from a walk. */
+    leftRow: () => string | null;
   }
 
   /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
@@ -104,7 +113,7 @@
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
   {:else if block.type === "table"}
-    <TfBlockTable {block} />
+    <TfBlockTable {block} {host} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
   {:else}

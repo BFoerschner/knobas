@@ -6,10 +6,11 @@
  * Crumbs, `Esc`, Back, the theme, the zoom and colour-blind mode work there as on any page. Under `dev/` because only
  * the harness may import the harness (`house-rules.test.ts`).
  */
-import { mount, unmount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import App from "../../../App.svelte";
+import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { until } from "../test-wait";
@@ -61,6 +62,7 @@ afterEach(() => {
   colourBlind.reset();
   zoom.reset();
   vi.useRealTimers();
+  forgetWalk();
   history.replaceState(null, "", location.pathname + location.search);
 });
 
@@ -163,7 +165,7 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
 const table = () => shown()!.querySelector<HTMLElement>(".tf-vt")!;
 const headers = () => [...table().querySelectorAll("[role=columnheader]")].map(text);
 const drawnRows = () => [...table().querySelectorAll<HTMLElement>(".tf-vt-body > [role=row]")];
-const cells = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>("[role=cell]")];
+const cells = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>("[role=gridcell]")];
 
 /** Noon on the fake's day, in the reader's own zone. */
 const NOON = new Date(2026, 11, 1, 12, 0, 0).getTime();
@@ -247,7 +249,7 @@ test("an empty table and a table with no match each draw the adapter's line", as
 });
 
 test("past ten steps a row draws a bar that fills, with the step it is at beside it", async () => {
-  const row = (key: string, step: number, of: number) => ({ key, cells: [{ type: "mono", text: key }, { type: "steps", step, of, tone: "warn" }] });
+  const row = (key: string, step: number, of: number) => ({ key, path: null, cells: [{ type: "mono", text: key }, { type: "steps", step, of, tone: "warn" }] });
   answering(() => yardOf(tableOf([row("ten", 4, 10), row("long", 21, 38)])));
   await start(PAGE);
   await until(() => drawnRows().length === 2, "the rows never drew");
@@ -260,7 +262,7 @@ test("past ten steps a row draws a bar that fills, with the step it is at beside
 });
 
 test("with thousands of rows only those near the view are drawn", async () => {
-  const rows = Array.from({ length: 5000 }, (_, i) => ({ key: `t-${i}`, cells: [{ type: "mono", text: `t-${i}` }, null] }));
+  const rows = Array.from({ length: 5000 }, (_, i) => ({ key: `t-${i}`, path: null, cells: [{ type: "mono", text: `t-${i}` }, null] }));
   answering(() => yardOf(tableOf(rows)));
   await start(PAGE);
   await until(() => drawnRows().length > 0, "the rows never drew");
@@ -268,4 +270,98 @@ test("with thousands of rows only those near the view are drawn", async () => {
   expect(drawnRows().length).toBeLessThan(100);
   expect(text(cells(drawnRows()[0]!)[0])).toBe("t-0");
   expect(table().querySelector<HTMLElement>(".tf-vt-body")!.style.getPropertyValue("padding-bottom"), "the rest hold their room").not.toBe("");
+});
+
+// -- A row's address, and J and K (#2733).
+
+const key = (name: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+const rowAddress = (key: string) => `${PAGE}/a-yard/transfer/${key}`;
+/** The transfers' keys as the yard's table draws them. */
+const KEYS = ["reefer-89806319", "feeder-89806318", "rail-89806317"];
+
+test("a row opens its address on a press and on Enter, J and K step through the list and stop at its ends, and Esc goes back with the row left picked", async () => {
+  // The list at the source's own first address, which is not where `Esc` goes from a deeper address of the page.
+  const LIST = `${PAGE}/a-yard`;
+  await start(LIST);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  expect(drawnRows()[0]!.classList.contains("tf-row"), "a row with an address answers the pointer").toBe(true);
+
+  drawnRows()[0]!.click();
+  await until(() => location.hash === rowAddress(KEYS[0]!) && title() === "Discharge QWRU 1234567 Running", "the row's address never opened");
+  expect(trail()).toEqual(["Survey desk", "Harbour yard", KEYS[0]]);
+  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text)).toEqual(["Lane", "Flow", "Container", "Bay"]);
+  expect(escHint(), "Esc goes back to the list").toBe("Back to Survey desk Esc");
+
+  key("k");
+  await Promise.resolve();
+  expect(location.hash, "K stops at the list's first row").toBe(rowAddress(KEYS[0]!));
+  key("j");
+  await until(() => location.hash === rowAddress(KEYS[1]!) && title().startsWith("Load "), "J never went to the next row");
+  key("j");
+  await until(() => location.hash === rowAddress(KEYS[2]!) && title().startsWith("Restow "), "J never went on");
+  key("k");
+  await until(() => location.hash === rowAddress(KEYS[1]!) && title().startsWith("Load "), "K never went back");
+  expect(escHint(), "the list, called as it was when it opened the first row").toBe("Back to Survey desk Esc");
+
+  key("Escape");
+  await until(() => location.hash === LIST && drawnRows().length === 39, "Esc never went back to the list");
+  await until(() => drawnRows()[1]!.getAttribute("aria-selected") === "true", "the row left was never picked");
+  expect(drawnRows().filter((row) => row.getAttribute("aria-selected") === "true")).toHaveLength(1);
+  expect(document.activeElement, "the row left holds focus, so the arrows go on from it").toBe(drawnRows()[1]);
+
+  drawnRows()[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until(() => location.hash === rowAddress(KEYS[1]!), "Enter never opened the picked row");
+
+  // At the list's last row J stops.
+  history.back();
+  await until(() => location.hash === LIST && drawnRows().length === 39, "Back never came to the list");
+  drawnRows()[38]!.click();
+  const last = drawnRows()[38]!.dataset["key"]!;
+  await until(() => location.hash === rowAddress(last), "the last row never opened");
+  key("j");
+  await Promise.resolve();
+  expect(location.hash, "J stops at the list's last row").toBe(rowAddress(last));
+});
+
+test("the arrows pick a row in the frame after the key, and call nobody", async () => {
+  await start(PAGE);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  const reads = read.length;
+  const hash = location.hash;
+  expect(drawnRows()[0]!.tabIndex, "Tab reaches the first row").toBe(0);
+  drawnRows()[0]!.focus();
+  drawnRows()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(drawnRows()[1]!.getAttribute("aria-selected")).toBe("true");
+  expect(drawnRows()[1]!.classList.contains("tf-vt-picked")).toBe(true);
+  expect(document.activeElement).toBe(drawnRows()[1]);
+  drawnRows()[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+  drawnRows()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(drawnRows()[0]!.getAttribute("aria-selected"), "the first row stops the arrow").toBe("true");
+  expect(read.length, "picking reads nothing").toBe(reads);
+  expect(location.hash, "picking opens nothing").toBe(hash);
+});
+
+test("an address opened another way has no list: J and K do nothing, and Esc goes to the page's first address", async () => {
+  await start(rowAddress(KEYS[1]!));
+  await until(() => title().startsWith("Load "), "the transfer's address never drew");
+  const reads = read.length;
+  for (const name of ["j", "k", "b"]) key(name);
+  await Promise.resolve();
+  expect(location.hash).toBe(rowAddress(KEYS[1]!));
+  expect(read.length, "no key reads or opens anything").toBe(reads);
+  expect(escHint()).toBe("Back to Survey desk Esc");
+});
+
+test("a row with no address is plain", async () => {
+  answering(() => yardOf(tableOf([{ key: "plain", path: null, cells: [{ type: "mono", text: "plain" }, null] }])));
+  await start(PAGE);
+  await until(() => drawnRows().length === 1, "the row never drew");
+  const hash = location.hash;
+  expect(drawnRows()[0]!.classList.contains("tf-row")).toBe(false);
+  drawnRows()[0]!.click();
+  drawnRows()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await Promise.resolve();
+  expect(location.hash).toBe(hash);
 });

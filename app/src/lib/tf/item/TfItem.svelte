@@ -194,6 +194,8 @@
     hrefOfPath: () => null,
     place: null,
     act: press,
+    openRow: null,
+    leftRow: () => null,
   };
 </script>
 
