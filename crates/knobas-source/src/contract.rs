@@ -892,6 +892,25 @@ where
     if let Err(error) = crate::role::check_pages(&d) {
         panic!("descriptor.roles: {error}");
     }
+    // 30. A kind whose items expire (#2751, ADR-0068): it declares where its
+    //     finished instant is and which states of its map rest, and the
+    //     records above resolve the finished instant and the group -- see
+    //     `expiry::check` and `expiry::ExpiryCheck`.
+    if let Err(error) = crate::expiry::check(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    let mut expiry = crate::expiry::ExpiryCheck::new(&d);
+    for item in &sink.0 {
+        expiry.observe(&item.kind, &item.payload);
+    }
+    for verdict in expiry.finish() {
+        if let Some(miss) = verdict.miss {
+            panic!(
+                "descriptor.payload_paths: kind {:?} expires, and no record resolves its {} at {}",
+                verdict.kind, miss.field, miss.path
+            );
+        }
+    }
 }
 
 /// Clause 26 past [`crate::held::check`]'s rules: `answered`, what the

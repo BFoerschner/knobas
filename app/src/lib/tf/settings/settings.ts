@@ -223,6 +223,9 @@ export function holdWords(hold: NonNullable<CredentialHealth["hold"]>): string {
     : `sync held, would remove ${hold.tombstones} of ${hold.live} ${hold.plural}`;
 }
 
+/** The role word an expiring kind's miss comes under (`knobas_sync::expiry::MISS_ROLE`, #2751). */
+const EXPIRY_MISS = "expiry";
+
 export function sourceState(
   source: Pick<SourceSummary, "enabled" | "last_run" | "role_misses" | "auth_kind">,
   health: CredentialHealth | null,
@@ -263,7 +266,7 @@ export function sourceState(
     const more = misses.length > 1 ? ` and ${misses.length - 1} more` : "";
     return {
       tone: "warn",
-      text: `Synced ${ago(finished, now)}, ${roleWord(first!.role)} not drawn (${first!.path})${more}`,
+      text: `Synced ${ago(finished, now)}, ${first!.role === EXPIRY_MISS ? "expiry off" : `${roleWord(first!.role)} not drawn`} (${first!.path})${more}`,
       failed: false,
     };
   }
@@ -295,6 +298,8 @@ export function roleMissLines(source: Pick<SourceSummary, "kinds" | "role_misses
     const kind = source.kinds.find((info) => info.id === miss.kind);
     const one = (kind?.label ?? miss.kind).toLowerCase();
     const many = (kind?.plural ?? miss.kind).toLowerCase();
+    // An expiring kind whose path missed (#2751): its expiry is off.
+    if (miss.role === EXPIRY_MISS) return `Finished ${many} stay in the mirror: no ${one} resolves ${miss.field} at ${miss.path}.`;
     const as = ROLE_WORDS[miss.role]?.as ?? `as ${miss.role}`;
     return `Not drawn ${as}: no ${one} resolves ${miss.field} at ${miss.path}. Its ${many} stay searchable and linkable.`;
   });

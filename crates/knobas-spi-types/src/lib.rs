@@ -10,5 +10,6 @@
 
 pub mod delivery;
 pub mod entity;
+pub mod expiry;
 pub mod payload;
 pub mod tone;

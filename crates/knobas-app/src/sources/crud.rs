@@ -384,6 +384,7 @@ pub async fn list(
     let counts = item_counts(pool).await?;
     let statuses = knobas_sync::scheduler::status_all(pool).await?;
     let mut misses = knobas_sync::role_check::misses(pool).await?;
+    let mut expiry_misses = knobas_sync::expiry::misses(pool).await?;
     // Once, not once per row: `descriptors()` builds every template.
     let templates = registry.descriptors();
     // Every source's last finished run in one read, not one per row.
@@ -414,7 +415,10 @@ pub async fn list(
                 .as_ref()
                 .map(|t| t.write_ops.clone())
                 .unwrap_or_default(),
-            role_misses: still_claimed(misses.remove(&id).unwrap_or_default(), &roles),
+            role_misses: health_misses(
+                still_claimed(misses.remove(&id).unwrap_or_default(), &roles),
+                expiry_misses.remove(&id).unwrap_or_default(),
+            ),
             roles,
             item_count: counts.get(&id).copied().unwrap_or(0),
             next_run_at: statuses
@@ -1564,6 +1568,26 @@ pub async fn health(pool: &PgPool) -> Result<Vec<CredentialHealth>, SourcesError
     Ok(config::health_all(pool).await?)
 }
 
+/// What a source's health line names of its declared paths: the roles'
+/// misses, then each expiring kind's (#2751) under the word
+/// [`knobas_sync::expiry::MISS_ROLE`], whose expiry is off.
+fn health_misses(
+    mut roles: Vec<knobas_source::role::data::RoleMiss>,
+    expiry: Vec<knobas_sync::expiry::Miss>,
+) -> Vec<knobas_source::role::data::RoleMiss> {
+    roles.extend(
+        expiry
+            .into_iter()
+            .map(|miss| knobas_source::role::data::RoleMiss {
+                role: knobas_sync::expiry::MISS_ROLE.to_owned(),
+                kind: miss.kind,
+                field: miss.field,
+                path: miss.path,
+            }),
+    );
+    roles
+}
+
 /// The misses of the roles `roles` still claims: a role the adapter stopped
 /// claiming is drawn for nobody, so its old miss says nothing.
 fn still_claimed(
@@ -1994,12 +2018,18 @@ async fn summarize(
         kinds: template.entity_kinds.clone(),
         roles: template.roles.clone(),
         write_ops: template.write_ops.clone(),
-        role_misses: still_claimed(
-            knobas_sync::role_check::misses(pool)
+        role_misses: health_misses(
+            still_claimed(
+                knobas_sync::role_check::misses(pool)
+                    .await?
+                    .remove(&id)
+                    .unwrap_or_default(),
+                &template.roles,
+            ),
+            knobas_sync::expiry::misses(pool)
                 .await?
                 .remove(&id)
                 .unwrap_or_default(),
-            &template.roles,
         ),
         auth_kind: row.auth_kind.method(),
         id: row.id,

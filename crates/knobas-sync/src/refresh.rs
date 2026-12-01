@@ -270,6 +270,7 @@ async fn refresh_locked(
         private_titles,
         passwords: _,
         plurals,
+        expiry_check: _,
     } = declared;
     // The run's lock: waits for a run in flight to commit, or under
     // `Lock::Try` reads nothing while one holds it; either way holds off the
@@ -450,6 +451,7 @@ pub async fn write_direct(
         private_titles,
         passwords: _,
         plurals: _,
+        expiry_check: _,
     } = declared;
     let mut tx = conn.begin().await?;
     let written = async {

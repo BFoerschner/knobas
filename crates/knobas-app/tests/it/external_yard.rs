@@ -4,6 +4,7 @@
 //! their kind's name, their chips in the five tones; a run from the stored
 //! cursor ninety seconds later, no full sync, shows a transfer that was
 //! running as having come to rest; and a refresh reads one by its id.
+//! Run a day and more on, a done transfer has expired (#2751).
 
 use knobas_app::sources::Registry;
 use knobas_source::Tone;
@@ -13,6 +14,10 @@ use crate::external_adapter_install::{add_source, install_fixture, scratch};
 
 const NOON: &str = "2026-12-01T12:00:00Z";
 const LATER: &str = "2026-12-01T12:01:30Z";
+
+fn at(instant: &str) -> chrono::DateTime<chrono::Utc> {
+    instant.parse().unwrap()
+}
 
 fn yard_at(registry: &Registry, now: &str) -> Box<dyn knobas_source::Source> {
     registry
@@ -66,9 +71,13 @@ async fn the_yard_s_transfers_are_found_in_five_tones_and_come_to_rest_without_a
     )
     .await;
     let mut conn = connector.connect().await.unwrap();
-    let first = knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
-        .await
-        .unwrap();
+    // The engine judges expiry at the fixture's own pinned instant (#2751).
+    let first = knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
     // The first sync's data checks: no claimed role missed a path.
     let judged = knobas_sync::role_check::load(&mut conn, "yard")
         .await
@@ -115,9 +124,12 @@ async fn the_yard_s_transfers_are_found_in_five_tones_and_come_to_rest_without_a
 
     // Ninety seconds on, a run from the stored cursor: not a full sync.
     let later = yard_at(&registry, LATER);
-    let second = knobas_sync::run_from_stored_cursor(&mut conn, &pool, later.as_ref())
-        .await
-        .unwrap();
+    let second = knobas_sync::expiry::at(
+        at(LATER),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, later.as_ref()),
+    )
+    .await
+    .unwrap();
     assert!(
         second.upserted > 0 && second.upserted < first.upserted,
         "the second run handed what moved, {} of the first's {}",
@@ -146,4 +158,96 @@ async fn the_yard_s_transfers_are_found_in_five_tones_and_come_to_rest_without_a
         panic!("{} is read by its id: {read:?}", running.entity_id);
     };
     assert_eq!(item.payload["state"], chip.text.as_str());
+}
+
+/// Each transfer the mirror holds, by entity id: its state, whether it is
+/// live and whether it expired.
+async fn transfers(pool: &sqlx::PgPool) -> Vec<(String, String, bool, bool)> {
+    sqlx::query_as(
+        "select e.id, i.payload->>'state', e.deleted_at is null, e.expired
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.source_id = 'yard' and i.kind = 'transfer'
+          order by e.id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The yard's transfers expire (#2751): its descriptor keeps a done one a
+/// day and a failed one a week. Run on from the stored cursor a day and an
+/// hour later, every done transfer of the first sync has left the mirror,
+/// marked as expired, and the launcher no longer finds it; the failed and
+/// the waiting ones stay.
+#[tokio::test]
+async fn a_day_on_the_yard_s_done_transfers_have_expired() {
+    const DAY_ON: &str = "2026-12-02T13:00:00Z";
+    let (pool, connector) = scratch("yard-expiry").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(
+        &pool,
+        &registry,
+        "yard",
+        serde_json::json!({ "lanes": true, "now": NOON }),
+    )
+    .await;
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let first = transfers(&pool).await;
+    let of = |state: &str| -> Vec<String> {
+        first
+            .iter()
+            .filter(|(_, s, live, _)| s == state && *live)
+            .map(|(id, ..)| id.clone())
+            .collect()
+    };
+    let (done, failed, waiting) = (of("done"), of("failed"), of("waiting"));
+    assert!(
+        !done.is_empty() && !failed.is_empty() && !waiting.is_empty(),
+        "{first:?}"
+    );
+    let a_done = &done[0];
+    let found = launcher(&pool, &registry, "done").await;
+    assert!(
+        found
+            .groups
+            .iter()
+            .flat_map(|g| &g.hits)
+            .any(|h| &h.row.entity_id == a_done),
+        "{a_done} is found before"
+    );
+
+    let later = yard_at(&registry, DAY_ON);
+    knobas_sync::expiry::at(
+        at(DAY_ON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, later.as_ref()),
+    )
+    .await
+    .unwrap();
+    let now = transfers(&pool).await;
+    let row = |id: &String| now.iter().find(|(i, ..)| i == id).unwrap().clone();
+    for id in &done {
+        let (_, _, live, expired) = row(id);
+        assert!(!live && expired, "{id} expired");
+    }
+    for id in failed.iter().chain(&waiting) {
+        let (_, _, live, expired) = row(id);
+        assert!(live && !expired, "{id} stays");
+    }
+    let found = launcher(&pool, &registry, "done").await;
+    assert!(
+        !found
+            .groups
+            .iter()
+            .flat_map(|g| &g.hits)
+            .any(|h| &h.row.entity_id == a_done),
+        "{a_done} is no longer found"
+    );
 }

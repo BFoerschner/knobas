@@ -210,13 +210,17 @@ pub enum Rule {
     /// Each page is a custom role's of the adapter, one per role, named in
     /// at most 32 characters, none blank (battery clause 29, #2725).
     Pages,
+    /// Each kind whose items expire declares where its finished instant
+    /// is and which states of its map rest, and a group with a label and a
+    /// path where it has one (battery clause 30, #2751, ADR-0068).
+    Expiry,
 }
 
 impl Rule {
     /// Every rule, in the order [`broken_rules`] checks them. Install checks
     /// [`Rule::Pages`] first, before the role claims, so a page's own fault
     /// is named (#2725); the others after the role claims, in this order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -232,6 +236,7 @@ impl Rule {
         Self::ConfigProjects,
         Self::SavedViewPaths,
         Self::Pages,
+        Self::Expiry,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -253,6 +258,7 @@ impl Rule {
             Self::ConfigProjects => "config projects",
             Self::SavedViewPaths => "saved view paths",
             Self::Pages => "pages",
+            Self::Expiry => "expiry",
         }
     }
 
@@ -275,6 +281,7 @@ impl Rule {
             Self::ConfigProjects => "payload_paths",
             Self::SavedViewPaths => "payload_paths",
             Self::Pages => "roles",
+            Self::Expiry => "payload_paths",
         }
     }
 
@@ -320,6 +327,7 @@ impl Rule {
             Self::ConfigProjects => knobas_source::contract::check_config_projects(descriptor),
             Self::SavedViewPaths => knobas_source::contract::check_saved_view_paths(descriptor),
             Self::Pages => knobas_source::role::check_pages(descriptor),
+            Self::Expiry => knobas_source::expiry::check(descriptor),
         }
     }
 }
@@ -1015,6 +1023,10 @@ mod rule_tests {
             Rule::Pages => serde_json::json!({
                 "roles": [{ "role": "harbour:desk", "page": { "name": " " } }]
             }),
+            Rule::Expiry => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "expiry": {
+                    "finished": [], "rest": [{ "value": "done", "keep": "1d" }] } }]
+            }),
         })
     }
 
@@ -1229,9 +1241,9 @@ mod rule_tests {
     fn the_guide_names_every_rule_install_checks() {
         const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
         const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
-        const COUNTS: [&str; 16] = [
+        const COUNTS: [&str; 17] = [
             "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
         ];
         let count = COUNTS[Rule::ALL.len()];
         let opening = format!("the descriptor keeps the {count} static rules (");
@@ -1280,6 +1292,8 @@ mod rule_tests {
             .extend(breaking(Rule::ConfigProjects).payload_paths);
         all.payload_paths
             .extend(breaking(Rule::SavedViewPaths).payload_paths);
+        all.payload_paths
+            .extend(breaking(Rule::Expiry).payload_paths);
         all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
         all.entity_kinds = breaking(Rule::MirrorListings).entity_kinds;
         all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;

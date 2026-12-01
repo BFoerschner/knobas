@@ -424,6 +424,29 @@ A `CommentPath` (since 1.8.0) is where a record keeps its thread: `{"at": Payloa
  "mentions": [{"at": ["pinged"], "entry": ["handle"]}]}
 ```
 
+#### A kind whose items expire
+
+Read since 1.9.0 (spec #2719, #2751, [ADR-0068](../../adr/0068-a-kind-may-declare-that-its-items-expire.md)). A kind of many short-lived items, such as the runs of an integration server, may leave the mirror while its source still has them. Its `KindPaths` carries `expiry`:
+
+```json
+{"kind": "transfer",
+ "state": [{"at": ["state"], "values": [{"value": "running", "tone": "info"},
+                                       {"value": "done", "tone": "ok"},
+                                       {"value": "failed", "tone": "err"}]}],
+ "parent": [{"kind": "lane", "at": ["lane"], "names": [["name"]], "key": [["key"]]}],
+ "expiry": {"finished": [["finished"]],
+            "rest": [{"value": "done", "keep": "1d"}, {"value": "failed", "keep": "7d"}],
+            "group": {"label": "Flow", "at": [["flow"]]}}}
+```
+
+- `finished`: candidates leading to the ISO 8601 instant the item came to rest. Required.
+- `rest`: the values of the kind's `state` map that rest, each with the keep time you suggest: `none` (do not keep), `1d`, `7d`, `30d`, `90d` or `forever`. An item in any other state never expires, and neither does one whose finished instant does not resolve.
+- `group` (optional): what groups the kind's items inside a parent, with the word a reader calls one. The parent is the kind's own `parent`.
+
+knobas enforces it, since your adapter has no view of the mirror: after each run, and on arrival, an item that has rested in its state longer than it is kept for leaves every view as a tombstoned one does, marked as expired. The reader keeps each state for a time of their own, for a source, for one parent and for one group inside a parent, starting from your suggestion; your adapter never sees their choice. An item the reader linked or put in a job never expires. An expired item is not counted by the tombstone hold, and raises no health line. Keep handing your items as you do: do not tombstone finished ones yourself, since your tombstones count toward the hold.
+
+`expiry::check` holds it at install (the *expiry* rule) and in the battery, clause 30: a declared kind, a finished path, at least one resting state, each a value of the kind's own state map and none twice, and a group, where declared, with a label of at most 32 characters and a path. The first sync checks the paths on real records, as for a role's: a finished instant no resting record resolves, or a group no record resolves, turns expiry off for the kind and the source's health line names the path; the battery refuses the same on its corpus. A component built against 1.8.0 or earlier has `expiry` dropped.
+
 ### Mentions
 
 The Inbox's *mentioned* item (since 1.8.0) comes from the accounts your adapter says a record mentions, and from nothing else: knobas reads no name out of a title, a body or a comment's text. Two places say it:

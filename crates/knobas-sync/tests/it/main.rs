@@ -18,6 +18,7 @@ mod cursor;
 mod dedicated;
 mod delete_during_run;
 mod discovered_config;
+mod expiry;
 mod flush_all_isolation;
 mod jira_views;
 mod job_contexts;
