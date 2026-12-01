@@ -31,14 +31,14 @@
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
   import { pageHash, readPagePlace } from "./address";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import { inTextField } from "../../shell/keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { unsent } from "./unsent";
-  import { currentWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
+  import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
 
   let {
     section,
@@ -101,8 +101,10 @@
       const row = rows[at];
       if (page === undefined || source === undefined || row === undefined) return;
       // The list is called what the shell calls its address, as it is when it is the opener `Esc` steps back to.
-      startWalk({ section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at });
-      location.hash = pageHash(section, source.id, row.path);
+      startWalk(
+        { section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at },
+        pageHash(section, source.id, row.path),
+      );
     },
     leftRow: () => {
       const walk = currentWalk();
@@ -115,11 +117,20 @@
    * to it. An address reached another way (the launcher, a link) has none, and the keys do nothing.
    */
   const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
+  const shown = pageVisible();
+  // Each arrival at an address of this page settles the walk: it follows its own steps and history's, and ends on any
+  // other (`settleWalk`). A page a keep-alive shows again has arrived too, at the address it kept. Untracked, as it
+  // writes the walk it reads.
+  const shownSource = $derived(source?.id);
+  const shownPath = $derived(place.path);
+  $effect(() => {
+    const [id, path] = [shownSource, shownPath];
+    if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash));
+  });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
 
   // `J` and `K`: the next and the previous row of the list, stopping at its ends. The shell's keys, never an adapter's;
   // not in a field, a dialog or a menu, nor on a page a keep-alive holds hidden.
-  const shown = pageVisible();
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
@@ -129,8 +140,7 @@
       const at = document.activeElement;
       if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
       event.preventDefault();
-      const row = stepWalk(by);
-      if (row !== null) location.hash = pageHash(on.section, on.source, row.path);
+      stepWalk(by, (row) => pageHash(on.section, on.source, row.path));
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);

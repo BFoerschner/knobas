@@ -140,9 +140,10 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
   const chip = () => shown()!.querySelector("h1 .tf-chip")!;
   expect(chip().classList.contains("tf-err")).toBe(true);
   expect([...shown()!.querySelectorAll(".tf-item-facts dd")].map((dd) => [...dd.classList].filter((c) => /^tf-(ok|warn|err)$/.test(c)))).toEqual([[], ["tf-warn"], ["tf-err"], [], []]);
-  // A length the shell sets through the CSSOM (the table's typed widths) is a style; a colour never is.
-  const styled = [...shown()!.querySelectorAll("[style]")].map((el) => el.getAttribute("style") ?? "");
-  expect(styled.filter((style) => /colou?r|background|fill|stroke/.test(style)), "no colour of the page's own").toEqual([]);
+  // The only styles on the page are the lengths the shell sets through the CSSOM: the table's typed widths
+  // (`blocks/size.ts`) and its window's room. No colour, and nothing an adapter wrote.
+  const styled = new Set([...shown()!.querySelectorAll<HTMLElement>("[style]")].flatMap((el) => [...el.style]));
+  expect([...styled].filter((property) => !["--tf-tracks", "padding-top", "padding-bottom"].includes(property)), "no style of the page's own").toEqual([]);
 
   const before = document.documentElement.getAttribute("data-theme");
   target.querySelector<HTMLButtonElement>("button[aria-label='Toggle colour theme']")!.click();
@@ -379,4 +380,69 @@ test("a row with no address is plain", async () => {
   drawnRows()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await Promise.resolve();
   expect(location.hash).toBe(hash);
+});
+
+test("Back and Forward through a walk keep its list, and J and K go on from the row history stepped to", async () => {
+  const LIST = `${PAGE}/a-yard`;
+  await start(LIST);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  drawnRows()[0]!.click();
+  await until(() => title() === "Discharge QWRU 1234567 Running", "the row's address never opened");
+  key("j");
+  await until(() => location.hash === rowAddress(KEYS[1]!) && title().startsWith("Load "), "J never went to the next row");
+
+  history.back();
+  await until(() => location.hash === rowAddress(KEYS[0]!) && title().startsWith("Discharge "), "Back never came to the first row");
+  expect(escHint(), "the first row is still on the list").toBe("Back to Survey desk Esc");
+  key("j");
+  await until(() => location.hash === rowAddress(KEYS[1]!) && title().startsWith("Load "), "J never went on from the row Back came to");
+  key("j");
+  await until(() => location.hash === rowAddress(KEYS[2]!) && title().startsWith("Restow "), "J never went on");
+});
+
+test("a row's address reached again another way after the walk was left has no list, and the list reached so picks nothing", async () => {
+  const LIST = `${PAGE}/a-yard`;
+  await start(LIST);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  drawnRows()[0]!.click();
+  await until(() => title() === "Discharge QWRU 1234567 Running", "the row's address never opened");
+
+  // Away from the page, then back to the very row the walk stood at, as the launcher or a link opens it.
+  location.hash = "#/inbox";
+  await until(() => navEntry("Inbox")?.getAttribute("aria-current") === "page", "the inbox never showed");
+  location.hash = rowAddress(KEYS[0]!);
+  await until(() => title() === "Discharge QWRU 1234567 Running", "the row's address never drew again");
+  key("j");
+  await Promise.resolve();
+  expect(location.hash, "J does nothing off the walk").toBe(rowAddress(KEYS[0]!));
+  expect(escHint(), "Esc goes to the page's first address").toBe("Back to Survey desk Esc");
+
+  location.hash = LIST;
+  await until(() => drawnRows().length === 39, "the list never drew again");
+  await Promise.resolve();
+  flushSync();
+  expect(drawnRows().filter((row) => row.getAttribute("aria-selected") === "true"), "nothing picked on a list reached anew").toHaveLength(0);
+  expect(document.activeElement === drawnRows()[0], "focus stays where it was").toBe(false);
+});
+
+test("the table is a grid that counts all its rows, drawn or not", async () => {
+  const rows = Array.from({ length: 5000 }, (_, i) => ({ key: `t-${i}`, path: null, cells: [{ type: "mono", text: `t-${i}` }, null] }));
+  answering(() => yardOf(tableOf(rows)));
+  await start(PAGE);
+  await until(() => drawnRows().length > 0, "the rows never drew");
+  expect(table().querySelector("[role=grid]")!.getAttribute("aria-rowcount"), "the header and every row").toBe("5001");
+  expect(drawnRows()[0]!.getAttribute("aria-rowindex"), "the first row after the header").toBe("2");
+});
+
+test("the list reached by its nav entry from a walk's row ends the walk and picks nothing", async () => {
+  await start(PAGE);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  drawnRows()[2]!.click();
+  await until(() => title().startsWith("Restow "), "the row's address never opened");
+  navEntry("Survey desk")!.click();
+  await until(() => location.hash === PAGE && drawnRows().length === 39, "the nav entry never drew the list");
+  await Promise.resolve();
+  flushSync();
+  expect(drawnRows().filter((row) => row.getAttribute("aria-selected") === "true"), "a nav press is no return to the row").toHaveLength(0);
+  expect(document.activeElement === drawnRows()[2]).toBe(false);
 });

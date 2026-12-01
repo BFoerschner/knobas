@@ -95,8 +95,8 @@ pub enum Size {
     /// one fraction of the room left where not.
     Between { least: u32, most: Option<u32> },
     /// A wrap width: at least `px` pixels and one fraction of the room left.
-    /// Blocks that arrange others stack below it; a table column takes it as
-    /// its least.
+    /// A table column takes it as its least. What it means for a block that
+    /// arranges others is that block's to say (#2731).
     Wrap { px: u32 },
 }
 

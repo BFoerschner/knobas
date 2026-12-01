@@ -4,9 +4,12 @@
  * twelve key presses. `Esc` goes back to the list, where the row last stood at is picked.
  *
  * One walk at a time: the rows that have an address, as the table drew them when one was opened, and which of them
- * stands open. An address reached any other way (the launcher, a link, a typed address) is not on the walk, and there
- * `J` and `K` do nothing. The keys are the shell's: nothing here comes from an adapter's answer.
+ * stands open. The walk holds while the reader moves along it: its own steps, and a step through history (`⌘[`, `⌘]`,
+ * `Esc`) to its rows or its list. Any other arrival ends it ({@link settleWalk}): an address reached another way (the
+ * launcher, a nav entry, a link, a typed address) is not on the walk, even a row's, and there `J` and `K` do nothing.
+ * The keys are the shell's: nothing here comes from an adapter's answer.
  */
+import { arrivalAt } from "../opener";
 
 /** One row on a walk: its key in its table, and the path of the address it opens. */
 export interface WalkRow {
@@ -25,20 +28,29 @@ export interface Walk {
   name: string;
   /** The rows that have an address, in the order the list drew them. */
   rows: readonly WalkRow[];
-  /** Which of them stands open. */
+  /** Which of them stands open, or stood open last while the list is shown. */
   at: number;
 }
 
 let walk = $state.raw<Walk | null>(null);
+/** The address the walk's own step went to, until the page arrives there. */
+let going: string | null = null;
 
 /** The walk, or `null` while no row was opened from a list. */
 export function currentWalk(): Walk | null {
   return walk;
 }
 
-/** A row of a list is opened: the walk is that list, at that row. */
-export function startWalk(next: Walk): void {
+/** The walk's own step: to `hash`, an address on it. */
+function go(hash: string): void {
+  location.hash = hash;
+  going = location.hash;
+}
+
+/** A row of a list is opened: the walk is that list, at that row, and the page goes to `hash`, the row's address. */
+export function startWalk(next: Walk, hash: string): void {
   walk = next;
+  go(hash);
 }
 
 /**
@@ -50,18 +62,40 @@ export function walkAt(section: string, source: string, path: string): Walk | nu
   return at !== null && at.section === section && at.source === source && at.rows[at.at]?.path === path ? at : null;
 }
 
-/** The walk moved `by` rows, stopped at its ends: the row it then stands at, or `null` at an end. */
-export function stepWalk(by: 1 | -1): WalkRow | null {
+/**
+ * The page arrived at the address `hash`, on `section` and `source` at `path`: the walk follows it there when the walk
+ * took the step, or history stepped back or forth to one of its rows or its list, and ends on any other arrival.
+ */
+export function settleWalk(section: string, source: string, path: string, hash: string): void {
   const at = walk;
-  if (at === null) return null;
+  const own = going === hash;
+  going = null;
+  if (at === null) return;
+  const arrival = arrivalAt(hash);
+  const returned = arrival !== null && (arrival.returning || arrival.how === "back");
+  if (hash === at.list) {
+    if (!returned) walk = null;
+    return;
+  }
+  const index = at.section === section && at.source === source ? at.rows.findIndex((row) => row.path === path) : -1;
+  if (index < 0 || !(own || returned)) walk = null;
+  else if (index !== at.at) walk = { ...at, at: index };
+}
+
+/** The walk moved `by` rows, stopped at its ends: goes to the row it then stands at, and answers whether it moved. */
+export function stepWalk(by: 1 | -1, hashOf: (row: WalkRow) => string): boolean {
+  const at = walk;
+  if (at === null) return false;
   const to = at.at + by;
   const row = at.rows[to];
-  if (row === undefined) return null;
+  if (row === undefined) return false;
   walk = { ...at, at: to };
-  return row;
+  go(hashOf(row));
+  return true;
 }
 
 /** For tests: no walk. */
 export function forgetWalk(): void {
   walk = null;
+  going = null;
 }

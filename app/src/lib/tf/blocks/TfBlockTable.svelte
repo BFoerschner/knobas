@@ -28,7 +28,7 @@
   /** A state's tone as the Builds glyph draws it: in motion is the running dot. */
   export const glyphOf = (tone: Tone): GlyphTone => (tone === "info" ? "run" : tone);
 
-  /** What mark `i` (from 0) of a run of steps at `step` of `of` is: passed, the one it is at in its tone, or to come. */
+  /** What mark `i` (from 0) of a run of steps at `step` is: passed, the one it is at in its tone, or to come. */
   export function stepMark(i: number, step: number, tone: Tone): string {
     return i < step - 1 ? "ok" : i === step - 1 ? tone : "todo";
   }
@@ -109,11 +109,14 @@
   }
 
   // Back on the list from a walk (`Esc`), the row last stood at is picked and holds focus, so the arrows go on from it.
+  // Once, as the table draws: a later read of the same list leaves the reader's pick and focus where they are.
+  let restored = false;
   $effect(() => {
+    if (restored || body === null) return;
     const left = host.leftRow();
     const index = left === null ? -1 : rows.findIndex((row) => row.key === left);
-    if (index < 0 || body === null) return;
-    void tick().then(() => pick(index));
+    restored = true;
+    if (index >= 0) void tick().then(() => pick(index));
   });
 </script>
 
@@ -159,7 +162,7 @@
   {/if}
 {/snippet}
 
-{#snippet line(row: TableRow, attach: ReturnType<typeof win.row>)}
+{#snippet line(row: TableRow, index: number, attach: ReturnType<typeof win.row>)}
   {@const path = opens(row)}
   <!-- A row that has an address opens it on a press and on `Enter`; one that has none is plain. -->
   <div
@@ -167,6 +170,7 @@
     class:tf-row={path !== null}
     class:tf-vt-picked={row.key === picked}
     role="row"
+    aria-rowindex={index + 2}
     tabindex={row.key === focusKey ? 0 : -1}
     aria-selected={row.key === picked}
     data-key={row.key}
@@ -181,16 +185,16 @@
 {/snippet}
 
 <div class="tf-vt" class:tf-vt-two={twoLines} {@attach tracks(columns.map((column) => column.width))}>
-  <div role="grid">
-    <div class="tf-vt-row tf-vt-head" role="row">
+  <div role="grid" aria-rowcount={rows.length + 1}>
+    <div class="tf-vt-row tf-vt-head" role="row" aria-rowindex={1}>
       {#each columns as column, c (c)}
         <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
       {/each}
     </div>
     {#if rows.length > 0}
       <div class="tf-vt-body" role="rowgroup" bind:this={body} {@attach win.list}>
-        {#each win.slice(rows) as row (row.key)}
-          {@render line(row, win.row(row.key))}
+        {#each win.slice(rows) as row, i (row.key)}
+          {@render line(row, win.start + i, win.row(row.key))}
         {/each}
       </div>
     {/if}
