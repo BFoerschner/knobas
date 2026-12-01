@@ -230,7 +230,8 @@
   {#if rows.length === 0}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
   {#if older !== null && block.older !== undefined}
     <!-- Watched from under the last row: nearing it reads the next rows past the mirror (#2747). -->
-    <div class="tf-older" {@attach nearEnd(reach, () => rows.length)}>
+    <!-- Attached again as rows land and as the reading comes back to *more* (the source's answer over a draw), so a mark left in reach reads on. -->
+    <div class="tf-older" {@attach nearEnd(reach, () => (olderState === "more" ? rows.length : -1))}>
       {#if typeof olderState === "object"}
         <p class="tf-dim">Older rows could not be read: {olderState.failed}</p>
         <button type="button" class="tf-btn tf-sm" onclick={() => older?.more(rows.at(-1)?.key ?? "")}>Try again</button>
@@ -238,6 +239,8 @@
         <p class="tf-dim">Reading older rows…</p>
       {:else if olderState === "end"}
         <p class="tf-dim">{block.older.start}</p>
+      {:else if olderState === "waiting"}
+        <!-- Drawn from the mirror: nothing is read past it until the source's answer lands (#2738). -->
       {:else}
         <button type="button" class="tf-btn tf-sm tf-ghost" onclick={reach}>{block.older.more}</button>
       {/if}

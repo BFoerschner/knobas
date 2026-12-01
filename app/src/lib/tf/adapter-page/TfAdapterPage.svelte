@@ -325,11 +325,12 @@
       return walk !== null && walk.list === location.hash ? (walk.rows[walk.at]?.key ?? null) : null;
     },
     live,
+    // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
       rows: () => older.rows(reads.drawn),
-      state: () => older.state(reads.drawn),
+      state: () => (reads.synced ? "waiting" : older.state(reads.drawn)),
       more: (before) => {
-        if (reads.drawn !== null) older.more(reads.drawn, before);
+        if (reads.drawn !== null && !reads.synced) older.more(reads.drawn, before);
       },
     },
   };

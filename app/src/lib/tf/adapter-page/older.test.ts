@@ -55,3 +55,17 @@ test("a read past the table is one of the source's four page reads in flight (#2
   for (const done of out) done();
   forgetWatch();
 });
+
+test("an answer that brings no row past the last stops the reading, which would only ask the same again", async () => {
+  const asked: string[] = [];
+  const older = new OlderRows({
+    pageOlder: (_source, _address, before) => {
+      asked.push(before);
+      return Promise.resolve({ rows: [], end: false });
+    },
+  });
+  older.more(AT, "k3");
+  await vi.waitFor(() => expect(older.state(AT)).toBe("end"));
+  older.more(AT, "k3");
+  expect(asked).toEqual(["k3"]);
+});

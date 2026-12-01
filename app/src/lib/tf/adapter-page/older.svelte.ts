@@ -13,8 +13,12 @@ import { heldToFour } from "./watch.svelte";
 /** How many rows one read past the table asks for. */
 export const OLDER_PAGE = 50;
 
-/** Where the reading of older rows stands: more to read, a read out, the start of the history, or why the last failed. */
-export type OlderState = "more" | "reading" | "end" | { failed: string };
+/**
+ * Where the reading of older rows stands: more to read, a read out, the start of the history, or why the last failed;
+ * or waiting for the source's answer, while what is drawn is the mirror's draw (#2738), whose short table would read
+ * rows the source's own table lists.
+ */
+export type OlderState = "more" | "reading" | "end" | "waiting" | { failed: string };
 
 /** The read, injectable so a test needs no bridge. */
 export interface OlderPorts {
@@ -67,8 +71,10 @@ export class OlderRows {
           return;
         }
         const seen = new Set(this.#rows.map((row) => row.key));
-        this.#rows = [...this.#rows, ...older.rows.filter((row) => !seen.has(row.key))];
-        this.#state = older.end ? "end" : "more";
+        const joined = older.rows.filter((row) => !seen.has(row.key));
+        this.#rows = [...this.#rows, ...joined];
+        // An answer that brings no row past the last stops here: the next read would ask before the same row again.
+        this.#state = older.end || joined.length === 0 ? "end" : "more";
       },
       (error: unknown) => {
         if (turn !== this.#turn) return;

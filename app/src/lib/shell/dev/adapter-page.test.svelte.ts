@@ -801,8 +801,8 @@ test("rows past the table are read from the source a page at a time as the reade
   expect(asked).toHaveLength(3);
 });
 
-test("a search reaching past the yard asks the source as its end comes into view, and its rows join under the table's and open their address (#2747)", async () => {
-  // A browser's observer: the mark under the table is in view as soon as it is watched.
+/** A browser's observer, whose every mark is in view as soon as it is watched; the real one back when called. */
+function inView(): () => void {
   const real = globalThis.IntersectionObserver;
   class InView {
     constructor(private readonly seen: IntersectionObserverCallback) {}
@@ -816,6 +816,36 @@ test("a search reaching past the yard asks the source as its end comes into view
     }
   }
   Object.defineProperty(globalThis, "IntersectionObserver", { value: InView, configurable: true, writable: true });
+  return () => Object.defineProperty(globalThis, "IntersectionObserver", { value: real, configurable: true, writable: true });
+}
+
+test("a table drawn from the mirror reads nothing past it until the source's answer has landed (#2738, #2747)", async () => {
+  const asked: string[] = [];
+  const pageOlder = installed["page_older"]!;
+  installed = {
+    ...installed,
+    page_older: (args) => {
+      asked.push(String(args["before"]));
+      return pageOlder(args);
+    },
+  };
+  const waiting = withHeldBack(2);
+  const restore = inView();
+  try {
+    await start(`${YARD}?range=2h`);
+    await until(() => heldNote().startsWith("As of the last sync"), "the mirror's draw never drew");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(asked, "nothing read past the mirror's few rows").toEqual([]);
+    expect(olderLine(), "no press offered under a draw").toBe("");
+    waiting.shift()!.release();
+    await until(() => asked.length === 1, "the source's table never read past its end");
+  } finally {
+    restore();
+  }
+});
+
+test("a search reaching past the yard asks the source as its end comes into view, and its rows join under the table's and open their address (#2747)", async () => {
+  const restore = inView();
   try {
     await start(`${YARD}?q=rail&range=2h&state=failed`);
     await until(() => olderLine() === "The start of the yard's log.", "the search was never asked of the source");
@@ -828,7 +858,7 @@ test("a search reaching past the yard asks the source as its end comes into view
     await until(() => title() !== "", "the transfer never drew");
     expect(title()).not.toMatch(/^No such transfer/);
   } finally {
-    Object.defineProperty(globalThis, "IntersectionObserver", { value: real, configurable: true, writable: true });
+    restore();
   }
 });
 
