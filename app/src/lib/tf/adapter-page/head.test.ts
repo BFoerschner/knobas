@@ -10,7 +10,7 @@ import { viewPace } from "./paces.svelte";
 
 const head: ViewBlock = { type: "page_head", crumbs: [], title: "Transfer reefer-1", chip: null, tone: null, sub: null, facts: [], actions: [], pace: "2s" };
 const text: ViewBlock = { type: "text", text: "x", markdown: false };
-const view = (...sections: ViewBlock[][]): SourceView => ({ actions: [], sections: sections.map((blocks, n) => ({ id: `s${n}`, title: null, count: null, deferred: false, blocks })) });
+const view = (...sections: ViewBlock[][]): SourceView => ({ actions: [], sections: sections.map((blocks, n) => ({ id: `s${n}`, title: "", count: null, deferred: false, blocks })) });
 
 test("a view's page head is the first block of its first section, and nowhere else", () => {
   expect(pageHead(view([head, text]))?.title).toBe("Transfer reefer-1");

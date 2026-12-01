@@ -532,7 +532,10 @@ pub struct Arrived {
 /// # Errors
 ///
 /// The database's.
-pub async fn forget_gone_parents(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+pub async fn forget_gone_parents(
+    conn: &mut PgConnection,
+    source_id: &str,
+) -> Result<(), sqlx::Error> {
     let unlocked = settings(&mut *conn, source_id).await?;
     if gone_parents(&mut *conn, &unlocked).await?.is_empty() {
         return Ok(());

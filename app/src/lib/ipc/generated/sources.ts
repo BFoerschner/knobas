@@ -2469,6 +2469,11 @@ deleted: number,
  * A run over a source with both kinds of kind reports one number for the
  * exhaustive half; the budgeted half is never in it. What that leaves
  * unreachable is on [`run_once`], under *Limitations*.
+ *
+ * Also counts the items this run **expired** (#2751, ADR-0068), on
+ * arrival and after the run, whatever the run's kind (#2770): like the
+ * sweep's, a tombstone the adapter never handed, and a change to the
+ * mirror that `last_changed` and the activity line must see.
  */
 swept: number, 
 /**
