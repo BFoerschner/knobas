@@ -72,3 +72,40 @@ test("a table drawn from the mirror says no row matches without claiming the sou
   expect(drawn?.type === "table" && [drawn.no_match, drawn.empty]).toEqual([null, "No transfers."]);
   expect(table.no_match, "the answer itself is untouched").toBe("Searched every transfer of the last 30 minutes: none matches.");
 });
+
+test("a write a note offers, and one inside an arrangement, waits for the source too (#2731)", () => {
+  const view: SourceView = {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Lanes",
+        count: null,
+        deferred: false,
+        blocks: [
+          {
+            type: "side_panel",
+            width: null,
+            panel: { type: "note", text: "The gate is open.", tone: "info", actions: [act("Close the gate…")] },
+            main: {
+              type: "stack",
+              blocks: [{ type: "columns", columns: [{ width: null, block: { type: "actions", actions: [act("Start lane"), act("Stop lane", "Not while it runs.")] } }] }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  // Every action the drawn view holds, wherever it stands, in the order written.
+  const offered: string[] = [];
+  JSON.parse(JSON.stringify(fromSync(view)), (_, value: unknown) => {
+    const one = value as Partial<ViewAction> | null;
+    if (typeof one?.write_op === "string") offered.push(`${one.label}: ${JSON.stringify(one.disabled)}`);
+    return value;
+  });
+  expect(offered).toEqual([
+    `Close the gate…: "${FROM_SYNC}"`,
+    `Start lane: "${FROM_SYNC}"`,
+    'Stop lane: "Not while it runs."',
+  ]);
+});

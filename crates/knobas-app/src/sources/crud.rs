@@ -1096,10 +1096,10 @@ async fn finish(
     mut view: knobas_source::view::SourceView,
 ) -> Result<(knobas_source::view::SourceView, Vec<super::live::Unsynced>), SourcesError> {
     resolve_commit_hints(pool, registry.as_ref(), &mut view).await?;
+    // Every block, those an arrangement holds too (#2731).
     let named: Vec<String> = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.blocks)
+        .every_block()
+        .into_iter()
         .filter_map(|block| match block {
             knobas_source::view::Block::Entities { rows, .. } => Some(rows),
             _ => None,
@@ -1120,19 +1120,21 @@ async fn finish(
     let mut unsynced = Vec::new();
     for section in &mut view.sections {
         for block in &mut section.blocks {
-            if let knobas_source::view::Block::Entities { rows, .. } = block {
-                for row in rows {
-                    if row.entity_id.as_ref().is_some_and(|id| !held.contains(id))
-                        && let Some(id) = row.entity_id.take()
-                    {
-                        unsynced.push(super::live::Unsynced {
-                            section: section.id.clone(),
-                            title: row.title.clone(),
-                            entity_id: id,
-                        });
+            block.each_block_mut(&mut |block| {
+                if let knobas_source::view::Block::Entities { rows, .. } = block {
+                    for row in rows {
+                        if row.entity_id.as_ref().is_some_and(|id| !held.contains(id))
+                            && let Some(id) = row.entity_id.take()
+                        {
+                            unsynced.push(super::live::Unsynced {
+                                section: section.id.clone(),
+                                title: row.title.clone(),
+                                entity_id: id,
+                            });
+                        }
                     }
                 }
-            }
+            });
         }
     }
     Ok((view, unsynced))
@@ -1468,33 +1470,41 @@ async fn resolve_commit_hints(
     view: &mut knobas_source::view::SourceView,
 ) -> Result<(), SourcesError> {
     let hinted = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.blocks)
+        .every_block()
+        .into_iter()
         .any(|b| matches!(b, knobas_source::view::Block::Entities { rows, .. } if rows.iter().any(|r| r.commit.is_some())));
     if !hinted {
         return Ok(());
     }
     let addresses = clone_addresses(pool, registry).await?;
-    for block in view.sections.iter_mut().flat_map(|s| &mut s.blocks) {
-        let knobas_source::view::Block::Entities { rows, .. } = block else {
+    // The rows of every entity list, those an arrangement holds too (#2731),
+    // gathered first: the resolver's read is awaited, which a walk's closure
+    // cannot.
+    let mut rows: Vec<&mut knobas_source::view::ViewRow> = Vec::new();
+    let mut blocks: Vec<&mut knobas_source::view::Block> = view
+        .sections
+        .iter_mut()
+        .flat_map(|s| &mut s.blocks)
+        .collect();
+    while let Some(block) = blocks.pop() {
+        match block {
+            knobas_source::view::Block::Entities { rows: list, .. } => rows.extend(list.iter_mut()),
+            other => blocks.extend(other.arranged_mut()),
+        }
+    }
+    for row in rows {
+        let Some(hint) = row.commit.take() else {
             continue;
         };
-        for row in rows {
-            let Some(hint) = row.commit.take() else {
-                continue;
-            };
-            if row.entity_id.is_some() {
-                continue;
-            }
-            let repo_url =
-                knobas_source::clone_urls::canonical_repo_url(&hint.repo_url, &addresses);
-            let Some(page) = commit_page(&repo_url, &hint.sha) else {
-                continue;
-            };
-            let found = knobas_core::web_url::resolve_stored(pool, &page).await?;
-            row.entity_id = found.map(|found| found.entity_id);
+        if row.entity_id.is_some() {
+            continue;
         }
+        let repo_url = knobas_source::clone_urls::canonical_repo_url(&hint.repo_url, &addresses);
+        let Some(page) = commit_page(&repo_url, &hint.sha) else {
+            continue;
+        };
+        let found = knobas_core::web_url::resolve_stored(pool, &page).await?;
+        row.entity_id = found.map(|found| found.entity_id);
     }
     Ok(())
 }

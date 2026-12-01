@@ -20,6 +20,7 @@ import { untrack } from "svelte";
 
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
+import { arrangedIn, rearranged } from "../blocks/arrange";
 import { fromSync } from "./from-sync";
 import { heldInFlight, type Landed, type ReadHow } from "./watch.svelte";
 
@@ -165,10 +166,12 @@ function samePlace(one: string, other: string): boolean {
 
 /**
  * The name, in a landing's `kept` set, of block `block` of section `section`: it holds a field the reader is typing in.
- * A section's own id names the whole section, for a field the page cannot place in one block.
+ * A block an arrangement holds is named by its place in each arrangement too (#2731): `heldBlock("page", 2, 1, 0)` is
+ * the first block of the second block the third arranges (`arrangedIn`'s order). A section's own id names the whole
+ * section, for a field the page cannot place in one block.
  */
-export function heldBlock(section: string, block: number): string {
-  return `${section}\u001f${block}`;
+export function heldBlock(section: string, block: number, ...inner: number[]): string {
+  return `${section}\u001f${[block, ...inner].join(".")}`;
 }
 
 /**
@@ -207,11 +210,20 @@ export function landOver(drawn: SourceView | null, next: SourceView, kept: Reado
     const was = drawn.sections.find((one) => one.id === section.id);
     if (was === undefined) return section;
     if (kept.has(section.id)) return was;
-    const keep = (block: ViewBlock, n: number) => {
-      const old = was.blocks[n];
-      return old !== undefined && (kept.has(heldBlock(section.id, n)) || said(old) === said(block)) ? old : block;
+    // An arrangement of the same kind lands block by block inside it, so only the block that holds the field stays.
+    const keep = (old: ViewBlock | undefined, block: ViewBlock, at: number[]): ViewBlock => {
+      if (old === undefined) return block;
+      const name = heldBlock(section.id, at[0]!, ...at.slice(1));
+      if (kept.has(name) || said(old) === said(block)) return old;
+      const inner = arrangedIn(block);
+      if (old.type === block.type && inner.length > 0) {
+        const before = arrangedIn(old);
+        return rearranged(block, inner.map((one, n) => keep(before[n], one, [...at, n])));
+      }
+      // Another shape, or no arrangement: one that held the field at any depth stays whole, so the field is not replaced.
+      return [...kept].some((one) => one.startsWith(`${name}.`)) ? old : block;
     };
-    const blocks = section.blocks.map(keep);
+    const blocks = section.blocks.map((block, n) => keep(was.blocks[n], block, [n]));
     const same = blocks.length === was.blocks.length && blocks.every((block, n) => block === was.blocks[n]) && sameBesides(was, section, "blocks");
     return same ? was : { ...section, blocks };
   });

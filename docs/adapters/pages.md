@@ -1,0 +1,236 @@
+# Bringing a page
+
+A custom role may bring a page: a section of knobas' nav that your adapter composes from blocks and knobas draws ([ADR-0066](../adr/0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)). Every source of your adapter that fills the role fills the page, each a top row of its rail. You answer reads with data. You never draw.
+
+Read this page when your items have a place of their own that no built-in surface fits: the processes of an integration server, the transfers of a yard. It needs `knobas:adapter@1.9.0` and the SDK at 1.9.0. An adapter with no page needs none of this, and [quickstart.md](quickstart.md) is all it follows.
+
+The worked example is knobas' own fixture component, `crates/knobas-wasm-fixture`: its custom role `wasm-fixture:survey-desk` brings the page *Survey desk*, a yard of transfers in three lanes (`src/family/pages.rs`, `src/lanes.rs`). Every example below is its, shortened.
+
+## What you cannot do
+
+- **Ship markup, style or script.** Every string you write is text, which knobas interpolates and never renders as markup; a text block you mark `markdown` is drawn by knobas' Markdown component, which builds no markup from it. A size is a typed number, never a CSS length. There is no frame to load a page of your own into.
+- **Name a key.** The keys are knobas': `↑` `↓` and `Enter` in a table, `J` and `K` between rows' addresses, `/` to the search, `R` and `⌘R` to read now, `L` to pause, `Esc` back. No block carries a shortcut.
+- **Read the reader's settings.** Whether the page's nav entry is hidden, the pace a reader chose, whether a source counts on the nav, *Ask before every write*, how long finished items are kept: knobas keeps each and your adapter never sees it.
+- **Keep the view state.** The pills, the search, the range, the open tab and the scope are knobas', held in the address and handed to each read. Keep nothing of them between two calls.
+
+## The declaration
+
+A claim of your own custom role carries `page` ([descriptor.md](reference/descriptor.md#a-custom-roles-page)):
+
+```json
+{"role": "wasm-fixture:survey-desk", "reads": [],
+ "page": {"name": "Survey desk", "state_keys": ["tab", "state", "q", "range", "scope"],
+          "pace": "5s", "draws": ["transfer"]}}
+```
+
+| Key | What it is |
+|---|---|
+| `name` | what the nav entry says, at most 32 characters |
+| `state_keys` | the keys of the page's view state, at most 16, each 1 to 32 of `a-z`, `0-9`, `-`, `_`. A key you leave out never reaches you, even when an address names it |
+| `pace` | how often knobas reads the page again while it is shown: `"2s"`, `"5s"`, `"15s"` (the default), `"1m"`, or `"press"` |
+| `draws` | the kinds whose mirrored records draw the page before the source answers |
+
+In Rust: `RoleClaim::new("wasm-fixture:survey-desk", []).with_page_state_keys("Survey desk", &["tab", ..]).with_page_pace(Pace::FiveSeconds).with_page_draws(&["transfer"])`.
+
+## Addresses and view state
+
+An address is the page (your custom role), the source, a path you own, and the view state. knobas writes it in the window's address as `#/wasm-fixture.survey-desk/<source>/<path>?tab=lanes`, keeps it in history, and hands you its JSON:
+
+```json
+{"page": "wasm-fixture:survey-desk", "path": "transfer/reefer-89806319", "state": {"state": ["failed", "waiting"]}}
+```
+
+- The empty path is the page's first address, which the nav entry opens.
+- A path you do not know is still yours to answer: a page head saying so, never none.
+- `state` holds only your `state_keys`, each value non-empty and at most 256 characters, a key's values sorted and named once. Read a key's values as a set.
+- A tab, a pill, a rail row and a count each change the address and read it. A press that needs nothing new from the source, such as picking a row, reads nothing.
+
+## Reads and draws
+
+Five exports, each optional, each answering none by default in the SDK's `Adapter` ([interface.md](reference/interface.md#interface-page-views-exported-optional-since-190)):
+
+| Export | SDK | Reads the source? | What it answers |
+|---|---|---|---|
+| `page-views.page-view` | `page_view(&self, &PageAddress)` | yes | the view of one address |
+| `page-views.page-rail` | `page_rail(&self, page)` | yes | the source's rows of the rail |
+| `page-views.page-older` | `page_older(&self, &PageAddress, before, count)` | yes | a table's rows past what the mirror keeps, as `SyncItem`s |
+| `page-draws.page-draw` | `page_draw(&self, &PageAddress, &[PageRecord])` | no | the view of an address from mirrored records |
+| `page-draws.rail-draw` | `rail_draw(&self, page, &[PageRecord])` | no | the rail from mirrored records |
+
+The two draws are what a page opens with. An address is drawn from the mirror first, from the records of your `draws` kinds (newest first, at most 1,000, each `{"id", "kind", "payload"}` as your sync emitted it), and says it is as of the last sync; then `page-view` lands over it. A draw is a pure call: no HTTP, no kept memory, the docs projection's deadline. Draw with the same blocks and the same code as `page-view`, so that where nothing changed the source's answer lands on the same picture and nothing moves. Answer none for an address the records cannot draw, such as an item the mirror does not hold; the page then waits for the source.
+
+knobas holds the last answer of each address it read, by its address and view state, and draws that instead of the mirror where it is newer than the source's last change ([ADR-0042](../adr/0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md)).
+
+## The rail
+
+The rail stacks every source that fills the role, each a top row knobas names. Your `page-rail` answers only your own source's rows, and is never told of the others:
+
+```json
+{"rows": [{"key": "lanes", "label": "Lanes", "tone": "err", "path": "", "state": {"tab": ["lanes"]}, "folded": false,
+           "counts": [{"tone": "info", "count": 3, "title": "3 running transfers in the yard", "path": "", "state": {"state": ["running"]}}],
+           "rows": [{"key": "reefer", "label": "Reefer lane", "tone": "info", "path": "", "state": {"scope": ["reefer"]},
+                     "entity": "yard:lane-reefer"}]}],
+ "counts": [{"tone": "info", "count": 3, "title": "3 running transfers in the yard", "path": "", "state": {"state": ["running"]}}]}
+```
+
+- A row is a scope: its `path` and `state` are the address it opens. The row whose address the page stands on is drawn picked, so name the scope as a key of your view state and narrow the view's table by it.
+- `rows` fold under their parent; `folded` starts the fold shut; knobas remembers the reader's folds by `key`.
+- `counts`, up to three, are bubbles in fixed columns by their place in the list. Keep a column's tone the same down the rail and give a zero rather than leave one out. knobas sums nothing: a group's counts are yours. The rail's own `counts` are the source's top row's.
+- `entity` names the item a row is a scope of. Where that item is the parent of a kind that expires, the row's menu offers *Keep finished…*.
+- knobas draws at most 7 levels and 500 rows a source.
+
+## The blocks
+
+A view is sections of blocks from the one vocabulary ([`view::Block`](../../crates/knobas-source/src/view.rs), tagged on `type`), the blocks of an item's detail included. A page's first block is its page head. These are the blocks spec #2719 added for a page.
+
+### Page head
+
+```json
+{"type": "page_head", "crumbs": [{"name": "Reefer lane", "path": "lane/reefer"}], "title": "Yard",
+ "chip": "failed", "tone": "err", "sub": "39 transfers in 3 lanes over the last 30 minutes",
+ "facts": [{"label": "failed", "value": "1", "tone": "err"}],
+ "actions": [{"write_op": "source_action", "label": "Close the gate…", "fields": [],
+              "confirm": "Close the yard's gate? No transfer starts until it is opened again.",
+              "values": {"id": "close_gate"}}],
+ "tabs": [{"name": "Transfers", "key": "tab", "value": null}, {"name": "Lanes", "key": "tab", "value": "lanes"}],
+ "pace": "2s"}
+```
+
+knobas draws the page's name and the source's before your `crumbs`; each crumb's `path` is an address on the same page and source, `null` for none. `chip` is a state word in `tone`. A tab sets its key to its value, or unsets it for `null`, and the one the address holds is drawn open. `pace`, optional, wins over the reader's choice while this view is shown: `"2s"` for something running and followed closely, `"1m"` or `"press"` for a form. knobas draws its *Live* control last in the toolbar; draw no refresh of your own.
+
+### Table
+
+```json
+{"type": "table",
+ "columns": [{"label": "", "kind": "state", "width": {"type": "pixels", "px": 26}},
+             {"label": "Transfer", "kind": "key", "width": {"type": "between", "least": 150, "most": 210}},
+             {"label": "Flow", "kind": "text", "width": {"type": "fraction", "fr": 1}},
+             {"label": "Step", "kind": "steps", "width": {"type": "pixels", "px": 84}},
+             {"label": "Started", "kind": "instant", "width": null},
+             {"label": "Took", "kind": "duration", "width": null}],
+ "rows": [{"key": "reefer-89806319", "path": "transfer/reefer-89806319", "entity": "yard:reefer-89806319",
+           "cells": [{"type": "state", "word": "running", "tone": "info"},
+                     {"type": "key", "key": "reefer-89806319", "second": "Reefer lane"},
+                     {"type": "text", "text": "Discharge"},
+                     {"type": "steps", "step": 3, "of": 4, "tone": "info"},
+                     {"type": "instant", "at": "2026-12-01T11:59:40Z"},
+                     {"type": "duration", "seconds": 20, "since": "2026-12-01T11:59:40Z"}],
+           "actions": [{"write_op": "source_action", "label": "Pause", "fields": [], "confirm": null, "values": {"id": "pause_transfer"}}]}],
+ "empty": "No transfer started in the last 30 minutes.",
+ "no_match": null,
+ "older": {"more": "Older transfers", "start": "The start of the yard's log."}}
+```
+
+- A value is typed and knobas says it in its own words, as Builds says it: `state` (`word`, `tone`), `text`, `mono`, `key` (with a quiet `second` line), `number`, `instant` (RFC 3339), `duration` (`seconds`; with `since`, it counts on from that instant), `size` (`bytes`), `steps` (marks up to ten, a bar that fills past that). Write no formatted time, length or size into a text cell.
+- A column's `kind` is one of those types; numbers, instants, durations and sizes align right. `width` is a typed size ([below](#sizes)). knobas draws at most 24 columns.
+- A row's `key` is its identity: knobas keeps a row that stays where the reader has it and lands new ones by its own rule. `path` is the address the row opens, where `J` and `K` walk the table's rows. `entity` is the item it is, the id your sync emits. `actions` are its writes ([Writes](#writes)).
+- `empty` is drawn when the scope holds nothing; `no_match` while a filter the reader set matches nothing, so answer it only then, saying what you searched.
+- `older` asks for `page-older` as the reader nears the end: the items before the row keyed `before`, newest first, at most 200, narrowed as the table is. knobas draws them with `page-draw`. Fewer than asked is the start, and the table says `start`.
+
+### Filters
+
+```json
+{"type": "filters",
+ "pills": [{"label": "Failed", "key": "state", "value": "failed", "count": 1, "tone": "err"}],
+ "search": {"key": "q", "label": "Find a transfer by its key"},
+ "range": {"key": "range", "label": "Started",
+           "options": [{"label": "Last 30 minutes", "value": null}, {"label": "Last 10 minutes", "value": "10m"}]},
+ "note": "The search matches a part of a transfer's key."}
+```
+
+Each part is bound to a key of your view state. A pill adds its value to the key's values or takes it away, so several can be on; the search's words are its key's one value; a range option of `null` unsets its key. Count the pills over the rows the other filters leave, and answer the narrowed view for the state you are handed.
+
+### Note
+
+```json
+{"type": "note", "text": "The gate is closed: no transfer starts until it is opened.", "tone": "warn",
+ "actions": [{"write_op": "source_action", "label": "Open the gate", "fields": [], "confirm": null, "values": {"id": "open_gate"}}]}
+```
+
+A line with a tone and the writes that answer it. `tone` and `actions` may be left out; a note with no tone is the neutral line.
+
+### Columns, a stack and a side panel
+
+Three blocks arrange others and draw nothing of their own. Each holds whole blocks: a column holds one block, a side panel one panel block and one main block, and a stack puts several under each other, which is how several stand in one column.
+
+```json
+{"type": "side_panel", "width": {"type": "between", "least": 180, "most": 240},
+ "panel": {"type": "facts", "facts": [{"label": "lanes", "value": "3", "tone": null}]},
+ "main": {"type": "stack", "blocks": [
+   {"type": "note", "text": "The gate is open: each lane starts a transfer at its own pace.", "tone": "info"},
+   {"type": "columns", "columns": [
+     {"width": {"type": "fraction", "fr": 2}, "block": {"type": "text", "text": "Reefer lane: a transfer starts every 20 seconds.", "markdown": false}},
+     {"width": {"type": "pixels", "px": 180}, "block": {"type": "text", "text": "Feeder lane: a transfer starts every 45 seconds.", "markdown": false}},
+     {"width": {"type": "wrap", "px": 160}, "block": {"type": "text", "text": "Rail lane: a transfer starts every 90 seconds.", "markdown": false}}]}]}}
+```
+
+The side panel's block stays in view while the main one scrolls beside it; a panel with no `width` takes knobas' own. On a window under 900 px knobas stacks every arrangement in reading order: columns left to right, the panel before the main block. You cannot choose that width.
+
+### Sizes
+
+A length is a typed number, never a string: `{"type": "pixels", "px": 26}`, `{"type": "fraction", "fr": 2}` (a share of the room the fixed tracks leave), `{"type": "between", "least": 150, "most": 210}` (`most` `null` for a share of the rest), or `{"type": "wrap", "px": 160}` (at least that, and a share of the rest). knobas clamps pixels to 0 to 3,840 and fractions to 1 to 100, so a size out of bounds is drawn at the nearest bound. A `null` width is one share.
+
+## The watch
+
+While a page is in front and the window visible, knobas reads the address in front again by itself, one pace after the last answer landed: the [watch](../../CONTEXT.md#watch). As an author you meet it this way:
+
+- `page-view` runs again and again for the same address. Answer from the source each time; it is not the sync, and it never starts one.
+- Reads never overlap for one address, and at most four of a source's page reads are out at once. A read the watch makes goes behind a person's reads. A source that does not answer is asked less often, up to once a minute, and the status bar names it.
+- An answer lands over what is drawn and replaces only what changed, block by block, so an unchanged block keeps its place. A block holding a field the reader is typing in stays as drawn until the field is left. Keep a row's `key` stable, and answer the same blocks in the same order for the same state.
+- The pace is the view's own `pace`, else the reader's choice for the source, else your `RolePage.pace`. Name a pace the server can bear.
+- After a write from the page lands, knobas reads the page every 2 s for 20 s.
+- The rail is read with the page, for every source the reader has open in it.
+
+## Writes
+
+A page head's toolbar, a table row's `actions`, an `actions` block and a note's `actions` are view actions, declared as every source action is ([writes.md](writes.md)): `write_op` `"source_action"`, its id in `values`, listed in `source_actions`. Each goes through knobas' write queue and reaches your `write`. An action targets the item it names in its own `entity`, else its row's `entity`, else the address it was pressed on. A write to an address carries that address in `fields` under `"knobas:address"` (`ADDRESS_FIELD`); read it with `WriteOp::address()`, and never name a dialog field with the `knobas:` prefix. Draw an action the item cannot take now with its `disabled` reason. After it lands, answer the next read with the state the write set: the echo where it was pressed, *queued* then *sent*, goes once a read shows it.
+
+## A kind's address
+
+An item has one place. A kind your page draws may say its items open there, at an address built from the item's key, instead of on their detail ([descriptor.md](reference/descriptor.md#where-a-kinds-items-open)):
+
+```json
+{"kind": "transfer", "opens_at": {"page": "wasm-fixture:survey-desk", "path": "transfer/{key}"}}
+```
+
+Such an item opens there from the launcher, a job's row and a link. Keep answering `view` for the kind: an item whose source was removed opens its detail.
+
+## The counts
+
+A kind's `nav_counts` names the tones of its state chip that count on the page's nav entry: `"nav_counts": ["warn", "err"]`, each a tone the kind's own `state` map draws ([descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)). knobas counts the mirror's live items of the kind per tone, over the sources whose count switch is on, and asks your adapter nothing. The rail's counts are separate: you answer them in `page-rail`.
+
+## Expiry
+
+A kind of many short-lived items may leave the mirror once they have rested in a finished state long enough, while the source still has them ([descriptor.md](reference/descriptor.md#a-kind-whose-items-expire)):
+
+```json
+{"kind": "transfer", "expiry": {"finished": [["finished"]],
+  "rest": [{"value": "done", "keep": "1d"}, {"value": "failed", "keep": "7d"}],
+  "group": {"label": "Flow", "at": [["flow"]]}}}
+```
+
+knobas expires them; you keep handing every item as you do and tombstone nothing yourself. How long each resting state is kept is the reader's, starting from your `keep`, and you never see it. An item the reader linked or put in a job never expires; a link knobas only proposes does not keep it. The first sync checks `finished` and `group` on real records: where no resting record resolves one, expiry is off for the kind and the source's health line names the path. An expired item is gone from the mirror, so the page's draws do not have it: a search or a range that reaches it is answered by `page-view` and `page-older`.
+
+## What knobas checks
+
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record.
+
+Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
+
+```sh
+cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json
+```
+
+It runs install's own checks. On success it names each page it held to the page rules. On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. A rule names its first fault, so fix and run it again until it passes.
+
+## Checklist for a page
+
+- [ ] The role is your own custom role, `<adapter_kind>:<name>`, and its claim carries `page` with a `name`.
+- [ ] Every key a tab, pill, search, range, rail row or count sets is in `state_keys`.
+- [ ] `page-view` answers the empty path, each path you hand out, and an unknown path with a head of its own; a page head is the first block.
+- [ ] `page-draw` and `rail-draw` draw from records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
+- [ ] A row's `key` is stable across reads; `no_match` is set only while a filter is.
+- [ ] `page-older` narrows by the view state as the table does, and answers fewer than asked at the start.
+- [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
+- [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 32 pass.
+- [ ] The local check passes and names your page.

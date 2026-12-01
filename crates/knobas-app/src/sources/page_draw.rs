@@ -137,11 +137,11 @@ pub(crate) async fn older_rows(
         .await
         .ok()
         .flatten();
-    view.into_iter()
-        .flat_map(|view| view.sections)
-        .flat_map(|section| section.blocks)
+    // The first table, wherever an arrangement holds it (#2731).
+    view.iter()
+        .flat_map(knobas_source::view::SourceView::every_block)
         .find_map(|block| match block {
-            knobas_source::view::Block::Table { rows, .. } => Some(rows),
+            knobas_source::view::Block::Table { rows, .. } => Some(rows.clone()),
             _ => None,
         })
         .unwrap_or_default()

@@ -198,6 +198,8 @@ const SMALL: Record<string, string> = {
   "tf/blocks/TfBlocks.svelte  blocks": "a handful by what it is: one view section's blocks",
   "tf/adapter-page/TfAdapterPage.svelte  shown.blocks": "a handful by what it is: one view section's blocks, each in its box so a read can keep the one being typed in (#2742)",
   "tf/TfStatusBar.svelte  silent": "a handful by what it is: the sources whose shown adapter page found them silent, one page shown at a time (#2744)",
+  "tf/blocks/TfBlocks.svelte  block.columns": "a handful by what it is: one columns block's columns, as many as a page lays side by side (#2731)",
+  "tf/blocks/TfBlocks.svelte  block.blocks": "a handful by what it is: the blocks one stack puts under each other (#2731)",
   "tf/blocks/TfBlocks.svelte  block.tabs": "a handful by what it is: one page head's tabs (#2729)",
   "tf/blocks/TfBlockTable.svelte  columns": "capped where it is read or drawn: a table's columns, its first `MAX_COLUMNS` (`block.columns.slice`), for the header and inside each windowed row",
   "tf/adapter-page/TfPageRail.svelte  lines": "capped where it is read or drawn: a page's rail, each source's row and at most `RAIL_ROWS` of its rail's (`railTree`)",

@@ -7,7 +7,8 @@
  *
  * The view state (#2729): the page names its keys ({@link FIXTURE_PAGE_STATE_KEYS}), and the backend hands the adapter
  * only those (a key it did not name is dropped here too). The yard's head has the tabs *Transfers* and *Lanes*; on
- * *Lanes* it draws a line per lane. On *Transfers* its filters (#2734) narrow the table: `state` a pill per state,
+ * *Lanes* it arranges its blocks (#2731): a side panel of the yard's facts beside a note on the gate, with the gate's
+ * action, over a column per lane, each its pace and its counts. On *Transfers* its filters (#2734) narrow the table: `state` a pill per state,
  * several at once, `q` words of a transfer's key, `range` how far back. A place it does not know names the state it was
  * handed, a fact per key.
  *
@@ -408,20 +409,81 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
           line_comments: "none",
         },
         // The gate names no item: it targets the address it is pressed on (#2749).
-        GATE.has("closed")
-          ? action("Open the gate", "open_gate")
-          : action("Close the gate…", "close_gate", { confirm: "Close the yard's gate? No transfer starts until it is opened again." }),
+        gateAction(),
       ],
       tabs: TABS,
     }),
     ...(tab === "lanes"
-      ? LANE_PACES.map(([name, every]): ViewBlock => ({ type: "text", text: `${name}: a transfer starts every ${every} seconds.`, markdown: false }))
+      ? [lanesTab(all)]
       : [
           { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock,
           yardFilters(counted),
           table,
         ]),
   ]);
+}
+
+/** The yard's gate's action (#2749): open a closed gate, which asks nothing, or close an open one, which asks. */
+function gateAction(): ViewAction {
+  return GATE.has("closed")
+    ? action("Open the gate", "open_gate")
+    : action("Close the gate…", "close_gate", { confirm: "Close the yard's gate? No transfer starts until it is opened again." });
+}
+
+/** A column per lane, on a track of each kind: a fraction, pixels and a wrap width. */
+const LANE_TRACKS: Size[] = [
+  { type: "fraction", fr: 2 },
+  { type: "pixels", px: 180 },
+  { type: "wrap", px: 160 },
+];
+
+/**
+ * The *Lanes* tab (#2731), as the fixture's `lanes_tab`: a side panel holding the yard's facts, beside a note on the
+ * gate with its tone and the gate's action, over a column per lane, each its pace and its counts.
+ */
+function lanesTab(all: Transfer[]): ViewBlock {
+  const closed = GATE.has("closed");
+  const columns = LANE_PACES.map(([name, every], n) => {
+    const lane = name.split(" ")[0]!.toLowerCase();
+    const inLane = (state: State) => String(all.filter((one) => one.lane === lane && one.state === state).length);
+    const facts = (["running", "waiting", "failed"] as const).map((state) => ({ label: state, value: inLane(state), tone: null }));
+    return {
+      width: LANE_TRACKS[n] ?? null,
+      block: {
+        type: "stack",
+        blocks: [
+          { type: "text", text: `${name}: a transfer starts every ${every} seconds.`, markdown: false },
+          { type: "facts", facts },
+        ],
+      } satisfies ViewBlock,
+    };
+  });
+  return {
+    type: "side_panel",
+    width: { type: "between", least: 180, most: 240 },
+    panel: {
+      type: "stack",
+      blocks: [
+        {
+          type: "facts",
+          facts: [
+            { label: "lanes", value: String(LANE_PACES.length), tone: null },
+            { label: "held", value: String(all.length), tone: null },
+          ],
+        },
+        { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false },
+      ],
+    },
+    main: {
+      type: "stack",
+      blocks: [
+        closed
+          ? { type: "note", tone: "warn", actions: [gateAction()], text: "The gate is closed: no transfer starts until it is opened." }
+          : { type: "note", tone: "info", actions: [gateAction()], text: "The gate is open: each lane starts a transfer at its own pace." },
+        { type: "columns", columns },
+      ],
+    },
+  };
 }
 
 /**

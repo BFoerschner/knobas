@@ -7,8 +7,11 @@
   It draws the vocabulary and never learns which adapter drew it: facts, text
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
-  its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`). A
-  block of a type it has no drawing for is named, not drawn. Every string of a
+  its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
+  and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  stays in view. An arrangement draws what it holds with this same renderer and the same host, each
+  block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
+  (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
   block is interpolated, never markup; a text block the source marks Markdown
   goes through the Markdown component, which builds no markup from a string.
 -->
@@ -131,6 +134,8 @@
   import TfBlockTable from "./TfBlockTable.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { pageCrumbs, tabOpen } from "./page-head";
+  import { arranged, PANEL } from "./size";
+  import TfBlocks from "./TfBlocks.svelte";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
 </script>
@@ -206,6 +211,31 @@
   {:else if block.type === "filters"}
     <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, says so (#2770). -->
     {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
+  {:else if block.type === "note"}
+    <!-- A line with a tone and the writes that answer it (#2731), as the app's banners are; its actions press as an actions block's do. -->
+    <div class="tf-banner tf-bnote" class:tf-ok={block.tone === "ok"} class:tf-info={block.tone === "info"} class:tf-warn={block.tone === "warn"} class:tf-err={block.tone === "err"} class:tf-muted={block.tone === "muted"}>
+      <span class="tf-bnote-t">{block.text}</span>
+      {#if block.actions.length > 0}<span class="tf-trail"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></span>{/if}
+    </div>
+  {:else if block.type === "columns"}
+    <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
+    <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>
+      {#each block.columns as column, c (c)}
+        <div class="tf-bcol" data-block={c}><TfBlocks blocks={[column.block]} {host} /></div>
+      {/each}
+    </div>
+  {:else if block.type === "stack"}
+    <div class="tf-bstack">
+      {#each block.blocks as inner, i (i)}
+        <div class="tf-blk" data-block={i}><TfBlocks blocks={[inner]} {host} /></div>
+      {/each}
+    </div>
+  {:else if block.type === "side_panel"}
+    <!-- The panel stays in view while the main block scrolls beside it; on a narrow window it stands above it. -->
+    <div class="tf-bside" {@attach arranged([block.width ?? PANEL, null])}>
+      <div class="tf-bside-panel" data-block="0"><TfBlocks blocks={[block.panel]} {host} /></div>
+      <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
+    </div>
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

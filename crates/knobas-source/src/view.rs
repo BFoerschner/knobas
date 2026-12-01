@@ -3,7 +3,9 @@
 //!
 //! A view is a list of [`ViewSection`]s, each a list of typed [`Block`]s from
 //! one fixed vocabulary -- facts, text, an entity list, a diff, a log,
-//! settings, actions, a directory and a file. The shell draws the vocabulary and never learns which adapter
+//! settings, actions, a directory and a file; for an adapter page, a page
+//! head, a table, filters, a note, and blocks that arrange others (columns, a
+//! stack, a side panel). The shell draws the vocabulary and never learns which adapter
 //! drew a block, which is what keeps spec §3a's promise: a GitLab adapter that
 //! answers with a diff block gets the diff viewer on day one.
 //!
@@ -15,6 +17,7 @@
 //! interpolates it and never renders it as markup (ADR-0020 rule 5).
 
 pub use crate::Tone;
+pub use crate::arrange::Column;
 pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
@@ -158,11 +161,14 @@ impl SourceView {
             }
         }
         disable(&mut self.actions, &mut refused);
-        for block in self.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+        // Every block, those an arrangement holds too (#2731).
+        self.each_block_mut(|block| {
             // No wildcard arm: a block that comes to carry a write is a
             // decision here, not one this walk misses.
             match block {
-                Block::Actions { actions } | Block::PageHead { actions, .. } => {
+                Block::Actions { actions }
+                | Block::PageHead { actions, .. }
+                | Block::Note { actions, .. } => {
                     disable(actions, &mut refused);
                 }
                 Block::Settings {
@@ -205,8 +211,31 @@ impl SourceView {
                 | Block::Log { .. }
                 | Block::Tree { .. }
                 | Block::File { .. }
-                | Block::Filters { .. } => {}
+                | Block::Filters { .. }
+                // What it arranges is walked on its own.
+                | Block::Columns { .. }
+                | Block::Stack { .. }
+                | Block::SidePanel { .. } => {}
             }
+        });
+    }
+
+    /// Every block of every section, those an arrangement holds too (#2731):
+    /// each before the blocks it arranges, in reading order.
+    #[must_use]
+    pub fn every_block(&self) -> Vec<&Block> {
+        self.sections
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .flat_map(Block::every_block)
+            .collect()
+    }
+
+    /// Calls `f` on every block of every section, as
+    /// [`SourceView::every_block`] lists them.
+    pub fn each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
+        for block in self.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+            block.each_block_mut(&mut f);
         }
     }
 }
@@ -392,6 +421,17 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   its own words. Rows are drawn in the order given, one height each, and
 ///   only those in view are drawn. With no row the table draws `no_match`
 ///   where the adapter gave one (a filter is set), else `empty`.
+/// - `columns`, `stack`, `side_panel`: Blocks that arrange others (spec
+///   #2719, #2731; [`crate::arrange`]). `columns` puts blocks side by side,
+///   each [`Column`] holding one block on a typed track ([`Size`]); `stack`
+///   puts blocks under each other, which is how several stand in one column;
+///   `side_panel` keeps `panel` in view, on a typed `width`, while `main`
+///   scrolls beside it. None draws anything of its own, and below the width
+///   the shell chooses each stacks its blocks in reading order.
+/// - `note`: A line with a tone and actions (spec #2719, #2731): what asks for
+///   a look, such as a gate that is closed, with the writes that answer it.
+///   `tone` `None` is the neutral line; each action queues as an actions
+///   block's does.
 /// - `filters`: The filters of an adapter page (spec #2719, #2734): pills
 ///   with counts ([`FilterPill`]), a search field ([`FilterSearch`]), a
 ///   choice of range ([`FilterRange`]) and a note, each bound to a key of
@@ -580,6 +620,73 @@ pub enum Block {
         #[serde(default)]
         note: Option<String>,
     },
+    Columns {
+        columns: Vec<Column>,
+    },
+    Stack {
+        blocks: Vec<Block>,
+    },
+    SidePanel {
+        /// The panel's track; `None` is the shell's own width for a panel.
+        #[serde(default)]
+        width: Option<Size>,
+        #[ts(as = "Block")]
+        panel: Box<Block>,
+        #[ts(as = "Block")]
+        main: Box<Block>,
+    },
+    Note {
+        text: String,
+        #[serde(default)]
+        tone: Option<Tone>,
+        #[serde(default)]
+        actions: Vec<ViewAction>,
+    },
+}
+
+impl Block {
+    /// The blocks this one arranges, in reading order: a column's each, a
+    /// stack's, a side panel's panel then its main block. Empty for every
+    /// block that arranges none.
+    #[must_use]
+    pub fn arranged(&self) -> Vec<&Block> {
+        match self {
+            Block::Columns { columns } => columns.iter().map(|c| &*c.block).collect(),
+            Block::Stack { blocks } => blocks.iter().collect(),
+            Block::SidePanel { panel, main, .. } => vec![&**panel, &**main],
+            _ => Vec::new(),
+        }
+    }
+
+    /// [`Block::arranged`], to change.
+    pub fn arranged_mut(&mut self) -> Vec<&mut Block> {
+        match self {
+            Block::Columns { columns } => columns.iter_mut().map(|c| &mut *c.block).collect(),
+            Block::Stack { blocks } => blocks.iter_mut().collect(),
+            Block::SidePanel { panel, main, .. } => vec![&mut **panel, &mut **main],
+            _ => Vec::new(),
+        }
+    }
+
+    /// This block and every block it arranges, at any depth: each before the
+    /// blocks it arranges, in reading order.
+    #[must_use]
+    pub fn every_block(&self) -> Vec<&Block> {
+        let mut all = vec![self];
+        for inner in self.arranged() {
+            all.extend(inner.every_block());
+        }
+        all
+    }
+
+    /// Calls `f` on this block and on every block it arranges, in the order
+    /// [`Block::every_block`] lists them.
+    pub fn each_block_mut(&mut self, f: &mut impl FnMut(&mut Block)) {
+        f(self);
+        for inner in self.arranged_mut() {
+            inner.each_block_mut(f);
+        }
+    }
 }
 
 /// One tab of a [`Block::PageHead`] (#2729): the address with view-state key
@@ -1506,10 +1613,49 @@ mod tests {
                 }),
                 note: Some("The search matches a part of a transfer's key.".into()),
             },
+            Block::Note {
+                text: "The gate is closed.".into(),
+                tone: Some(Tone::Warn),
+                actions: vec![ViewAction::new("source_action", "Open the gate")],
+            },
+            Block::Stack {
+                blocks: vec![Block::Text {
+                    text: "Reefer lane".into(),
+                    markdown: false,
+                }],
+            },
+            Block::Columns {
+                columns: vec![
+                    Column {
+                        width: Some(Size::Fraction { fr: 2 }),
+                        block: Box::new(Block::Facts { facts: vec![] }),
+                    },
+                    Column {
+                        width: None,
+                        block: Box::new(Block::Stack { blocks: vec![] }),
+                    },
+                ],
+            },
+            Block::SidePanel {
+                width: Some(Size::Between {
+                    least: 200,
+                    most: Some(280),
+                }),
+                panel: Box::new(Block::Facts { facts: vec![] }),
+                main: Box::new(Block::Note {
+                    text: "Nothing waits.".into(),
+                    tone: None,
+                    actions: vec![],
+                }),
+            },
         ];
         for block in &probes {
             match block {
-                Block::Filters { .. }
+                Block::Note { .. }
+                | Block::Stack { .. }
+                | Block::Columns { .. }
+                | Block::SidePanel { .. }
+                | Block::Filters { .. }
                 | Block::Table { .. }
                 | Block::PageHead { .. }
                 | Block::Facts { .. }
@@ -1586,7 +1732,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 12, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 16, "a block lost its probe");
     }
 
     /// Spec #2719, #2732: a table as an adapter writes it, with the optional
@@ -2153,6 +2299,128 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Standing::Live).unwrap(),
             serde_json::json!("live")
+        );
+    }
+
+    /// Spec #2719, #2731: blocks that arrange others, as an adapter writes
+    /// them: a side panel beside a main block, a stack under it, columns of
+    /// typed tracks, and a note with a tone and an action. A track or a tone
+    /// left out reads as none.
+    #[test]
+    fn an_arrangement_reads_from_the_wire_as_an_adapter_writes_it() {
+        let wire = serde_json::json!({
+            "type": "side_panel",
+            "width": { "type": "pixels", "px": 240 },
+            "panel": { "type": "facts", "facts": [] },
+            "main": { "type": "stack", "blocks": [
+                { "type": "note", "text": "The gate is open." },
+                { "type": "columns", "columns": [
+                    { "width": { "type": "fraction", "fr": 2 }, "block": { "type": "text", "text": "Reefer", "markdown": false } },
+                    { "block": { "type": "note", "text": "Rail is slow.", "tone": "warn",
+                                 "actions": [{ "write_op": "source_action", "label": "Close the gate…" }] } },
+                ] },
+            ] },
+        });
+        let block: Block = serde_json::from_value(wire).unwrap();
+        let Block::SidePanel { width, panel, main } = &block else {
+            panic!("not a side panel: {block:?}");
+        };
+        assert_eq!(*width, Some(Size::Pixels { px: 240 }));
+        assert!(matches!(**panel, Block::Facts { .. }));
+        let Block::Stack { blocks } = &**main else {
+            panic!("the main block is not a stack");
+        };
+        assert!(
+            matches!(&blocks[0], Block::Note { tone: None, actions, .. } if actions.is_empty()),
+            "a note with no tone and no action: {:?}",
+            blocks[0]
+        );
+        let Block::Columns { columns } = &blocks[1] else {
+            panic!("no columns");
+        };
+        assert_eq!(columns[0].width, Some(Size::Fraction { fr: 2 }));
+        assert_eq!(columns[1].width, None, "a track left out is none");
+        assert!(matches!(
+            &*columns[1].block,
+            Block::Note { tone: Some(Tone::Warn), actions, .. } if actions[0].label == "Close the gate…"
+        ));
+        // Depth first, in reading order: the panel, then the main column's.
+        let kinds: Vec<&str> = block
+            .every_block()
+            .iter()
+            .map(|b| match b {
+                Block::SidePanel { .. } => "side_panel",
+                Block::Facts { .. } => "facts",
+                Block::Stack { .. } => "stack",
+                Block::Note { .. } => "note",
+                Block::Columns { .. } => "columns",
+                Block::Text { .. } => "text",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "side_panel",
+                "facts",
+                "stack",
+                "note",
+                "columns",
+                "text",
+                "note"
+            ]
+        );
+    }
+
+    /// #2731: a write the credential cannot make is disabled wherever the
+    /// view offers it, inside an arrangement as at the top, and on a note.
+    #[test]
+    fn a_refused_write_is_disabled_inside_an_arrangement_and_on_a_note() {
+        let refusable = |label: &str| ViewAction::new("submit_review", label);
+        let mut view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![Block::SidePanel {
+                width: None,
+                panel: Box::new(Block::Note {
+                    text: "Reviews wait.".into(),
+                    tone: Some(Tone::Info),
+                    actions: vec![refusable("Review…")],
+                }),
+                main: Box::new(Block::Columns {
+                    columns: vec![Column {
+                        width: Some(Size::Wrap { px: 200 }),
+                        block: Box::new(Block::Stack {
+                            blocks: vec![Block::Actions {
+                                actions: vec![
+                                    refusable("Approve…"),
+                                    ViewAction::new("merge", "Merge…"),
+                                ],
+                            }],
+                        }),
+                    }],
+                }),
+            }],
+        }]);
+        view.refuse_writes(|op| (op == "submit_review").then(|| "No write scope".to_owned()));
+        let offered: Vec<(String, Option<String>)> = view
+            .every_block()
+            .into_iter()
+            .flat_map(|b| match b {
+                Block::Note { actions, .. } | Block::Actions { actions } => actions.clone(),
+                _ => Vec::new(),
+            })
+            .map(|a| (a.label, a.disabled))
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                ("Review…".to_owned(), Some("No write scope".to_owned())),
+                ("Approve…".to_owned(), Some("No write scope".to_owned())),
+                ("Merge…".to_owned(), None),
+            ]
         );
     }
 }

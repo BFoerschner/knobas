@@ -138,6 +138,37 @@ test("a block that holds unsaved input stays as drawn while the rest of its sect
   expect(landed.sections[0]!.blocks[1]).toEqual(text("rows 2"));
 });
 
+test("inside an arrangement, the block that holds unsaved input stays as drawn while the blocks beside it land (#2731)", () => {
+  const arranged = (search: string, rows: string, side: string): ViewBlock => ({
+    type: "side_panel",
+    width: null,
+    panel: text(side),
+    main: { type: "stack", blocks: [text(search), text(rows)] },
+  });
+  const drawn = view(["page", [arranged("search: typed", "rows 1", "lanes")]]);
+  const next = view(["page", [arranged("search: asked", "rows 2", "lanes")]]);
+  const landed = landOver(drawn, next, new Set([heldBlock("page", 0, 1, 0)]));
+  const shown = landed.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "side_panel" }>;
+  const was = drawn.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "side_panel" }>;
+  const main = shown.main as Extract<ViewBlock, { type: "stack" }>;
+  expect(main.blocks[0], "the search the reader types in").toBe((was.main as Extract<ViewBlock, { type: "stack" }>).blocks[0]);
+  expect(main.blocks[1], "the rows beside it land").toEqual(text("rows 2"));
+  expect(shown.panel, "an unchanged block keeps its object").toBe(was.panel);
+});
+
+test("an arrangement that holds unsaved input stays whole when the answer gives it another shape (#2731)", () => {
+  const stack: ViewBlock = { type: "stack", blocks: [text("search: typed"), text("rows 1")] };
+  const columns: ViewBlock = { type: "columns", columns: [{ width: null, block: text("search: asked") }, { width: null, block: text("rows 2") }] };
+  const drawn = view(["page", [{ type: "side_panel", width: null, panel: text("lanes"), main: stack }, text("tail 1")]]);
+  const next = view(["page", [{ type: "side_panel", width: null, panel: text("lanes"), main: columns }, text("tail 2")]]);
+  const landed = landOver(drawn, next, new Set([heldBlock("page", 0, 1, 0)]));
+  const shown = landed.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "side_panel" }>;
+  expect(shown.main, "the stack that holds the field the reader types in is not replaced").toBe(stack);
+  expect(landed.sections[0]!.blocks[1], "a block beside it lands").toEqual(text("tail 2"));
+  const elsewhere = landOver(drawn, next, new Set([heldBlock("page", 1)]));
+  expect((elsewhere.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "side_panel" }>).main, "held nowhere inside, it lands").toEqual(columns);
+});
+
 test("a read says how it ended: answered, failed, or gone when another read came after it (#2742)", async () => {
   const address: PageAddress = { page: "x:desk", path: "", state: {} };
   const answers: ((view: SourceView | null) => void)[] = [];

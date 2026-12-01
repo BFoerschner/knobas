@@ -911,6 +911,18 @@ language: string | null,
 teams: Array<string>, };
 
 /**
+ * One column of a [`Block::Columns`](crate::view::Block::Columns): its track
+ * and the block it holds (a [`Block::Stack`](crate::view::Block::Stack) for
+ * several).
+ *
+ * `width` is the column's track: pixels, a fraction of the room the fixed
+ * tracks leave, a least and a most, or a wrap width, which is a least the
+ * column keeps and a share of the rest, as a table's column takes it. `None`
+ * (left out on the wire) is one fraction.
+ */
+export type Column = { width: Size | null, block: ViewBlock, };
+
+/**
  * The kind of a [`TableColumn`]: what its cells hold, which sets how the
  * column aligns (numbers, instants, durations and sizes right) and how its
  * header reads. A cell holding another kind of value is drawn as its own
@@ -5942,6 +5954,17 @@ line_comments: LineComments, };
  *   its own words. Rows are drawn in the order given, one height each, and
  *   only those in view are drawn. With no row the table draws `no_match`
  *   where the adapter gave one (a filter is set), else `empty`.
+ * - `columns`, `stack`, `side_panel`: Blocks that arrange others (spec
+ *   #2719, #2731; [`crate::arrange`]). `columns` puts blocks side by side,
+ *   each [`Column`] holding one block on a typed track ([`Size`]); `stack`
+ *   puts blocks under each other, which is how several stand in one column;
+ *   `side_panel` keeps `panel` in view, on a typed `width`, while `main`
+ *   scrolls beside it. None draws anything of its own, and below the width
+ *   the shell chooses each stacks its blocks in reading order.
+ * - `note`: A line with a tone and actions (spec #2719, #2731): what asks for
+ *   a look, such as a gate that is closed, with the writes that answer it.
+ *   `tone` `None` is the neutral line; each action queues as an actions
+ *   block's does.
  * - `filters`: The filters of an adapter page (spec #2719, #2734): pills
  *   with counts ([`FilterPill`]), a search field ([`FilterSearch`]), a
  *   choice of range ([`FilterRange`]) and a note, each bound to a key of
@@ -6110,7 +6133,11 @@ pills: Array<FilterPill>, search: FilterSearch | null, range: FilterRange | null
  * A quiet line after the filters: what the search matches, what
  * the counts are of. `None` draws none.
  */
-note: string | null, };
+note: string | null, } | { "type": "columns", columns: Array<Column>, } | { "type": "stack", blocks: Array<ViewBlock>, } | { "type": "side_panel", 
+/**
+ * The panel's track; `None` is the shell's own width for a panel.
+ */
+width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

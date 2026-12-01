@@ -4,7 +4,7 @@
  */
 import { expect, test } from "vitest";
 
-import { track, trackList } from "./size";
+import { arrangedTracks, NARROW, PANEL, track, trackList } from "./size";
 
 test("each typed size is one grid track", () => {
   expect(track({ type: "pixels", px: 120 })).toBe("120px");
@@ -28,4 +28,15 @@ test("a size out of its bounds draws at the nearest bound", () => {
 
 test("a table's columns are their tracks in order", () => {
   expect(trackList([{ type: "pixels", px: 26 }, null, { type: "fraction", fr: 2 }])).toBe("26px minmax(0, 1fr) minmax(0, 2fr)");
+});
+
+test("an arrangement's tracks are its typed sizes on a wide window and one column on a narrow one (#2731)", () => {
+  const sizes = [{ type: "fraction", fr: 2 } as const, { type: "pixels", px: 180 } as const, { type: "wrap", px: 160 } as const];
+  expect(arrangedTracks(sizes, false)).toBe("minmax(0, 2fr) 180px minmax(160px, 1fr)");
+  expect(arrangedTracks(sizes, true), "below the shell's width, one column: the blocks stack in reading order").toBe("minmax(0, 1fr)");
+  expect(NARROW, "the width under which every sidebar of the shell stacks").toBe("(max-width: 900px)");
+});
+
+test("a side panel with no width takes the shell's own", () => {
+  expect(track(PANEL)).toBe("minmax(200px, 280px)");
 });

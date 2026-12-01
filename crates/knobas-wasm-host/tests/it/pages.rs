@@ -638,6 +638,97 @@ async fn the_view_state_crosses_with_the_address() {
     assert_ne!(with, without);
 }
 
+/// The *Lanes* tab arranges its blocks (#2731): a side panel on a typed
+/// width holding a stack of the yard's facts, beside a main stack of a note
+/// on the gate, with its tone and its action, over a column per lane on
+/// typed tracks, each a stack of its pace and its counts. The lanes' counts
+/// add up to the head's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lanes_tab_arranges_a_column_per_lane_beside_a_panel_under_a_note() {
+    use knobas_source::view::Size;
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("tab".into(), vec!["lanes".into()]);
+    let view = source.page_view(&address).await.unwrap().unwrap();
+    let blocks = &view.sections[0].blocks;
+    assert_eq!(
+        blocks.len(),
+        2,
+        "the head, then the arrangement: {blocks:?}"
+    );
+    let Block::SidePanel { width, panel, main } = &blocks[1] else {
+        panic!("a side panel: {:?}", blocks[1]);
+    };
+    assert_eq!(
+        *width,
+        Some(Size::Between {
+            least: 180,
+            most: Some(240)
+        })
+    );
+    let Block::Stack { blocks: panel } = &**panel else {
+        panic!("the panel is a stack: {panel:?}");
+    };
+    assert!(
+        matches!(&panel[0], Block::Facts { facts } if facts[0].label == "lanes" && facts[0].value == "3")
+    );
+    let Block::Stack { blocks: main } = &**main else {
+        panic!("the main block is a stack: {main:?}");
+    };
+    let Block::Note {
+        text,
+        tone,
+        actions,
+    } = &main[0]
+    else {
+        panic!("a note first: {:?}", main[0]);
+    };
+    assert!(text.starts_with("The gate is open"), "{text}");
+    assert_eq!(*tone, Some(Tone::Info));
+    assert_eq!(
+        actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+        ["Close the gate…"]
+    );
+    let Block::Columns { columns } = &main[1] else {
+        panic!("the lanes' columns: {:?}", main[1]);
+    };
+    assert_eq!(
+        columns.iter().map(|c| c.width).collect::<Vec<_>>(),
+        [
+            Some(Size::Fraction { fr: 2 }),
+            Some(Size::Pixels { px: 180 }),
+            Some(Size::Wrap { px: 160 }),
+        ]
+    );
+    let mut lanes: Vec<&str> = Vec::new();
+    let mut sums = [0_u64; 3];
+    for column in columns {
+        let Block::Stack { blocks: lane } = &*column.block else {
+            panic!("a lane is a stack: {:?}", column.block);
+        };
+        let (Block::Text { text, .. }, Block::Facts { facts }) = (&lane[0], &lane[1]) else {
+            panic!("a lane's pace, then its counts: {lane:?}");
+        };
+        lanes.push(text.split(':').next().unwrap());
+        for (sum, fact) in sums.iter_mut().zip(facts) {
+            *sum += fact.value.parse::<u64>().unwrap();
+        }
+    }
+    assert_eq!(lanes, ["Reefer lane", "Feeder lane", "Rail lane"]);
+    let Block::PageHead { facts, .. } = head(&view) else {
+        panic!("a page head");
+    };
+    let counted: Vec<u64> = facts[..3]
+        .iter()
+        .map(|f| f.value.parse().unwrap())
+        .collect();
+    assert_eq!(
+        sums.to_vec(),
+        counted,
+        "running, waiting and failed, lane by lane"
+    );
+}
+
 /// The yard's table and its filters at `state` on the page's first address.
 async fn narrowed(
     source: &dyn Source,

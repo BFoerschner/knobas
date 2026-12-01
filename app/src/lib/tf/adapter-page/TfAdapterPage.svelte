@@ -129,10 +129,15 @@
         typing.delete(field);
         continue;
       }
-      const id = field.closest<HTMLElement>("section[data-section]")?.dataset["section"];
-      if (id === undefined) continue;
-      const block = field.closest<HTMLElement>(".tf-blk[data-block]")?.dataset["block"];
-      ids.add(block === undefined ? id : heldBlock(id, Number(block)));
+      const section = field.closest<HTMLElement>("section[data-section]");
+      const id = section?.dataset["section"];
+      if (section === null || id === undefined) continue;
+      // Its block's place, through every arrangement that holds it (#2731), outermost first.
+      const at: number[] = [];
+      for (let box = field.closest<HTMLElement>("[data-block]"); box !== null && section.contains(box); box = box.parentElement?.closest<HTMLElement>("[data-block]") ?? null) {
+        at.unshift(Number(box.dataset["block"]));
+      }
+      ids.add(at.length === 0 ? id : heldBlock(id, at[0]!, ...at.slice(1)));
     }
     return ids;
   }

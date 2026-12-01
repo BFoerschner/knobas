@@ -595,14 +595,11 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
             "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
             "disabled": "Pick a transfer to book its repair.",
             "values": { "id": crate::BOOK_REPAIR },
-        }, gate_action],
+        }, gate_action.clone()],
         "tabs": tabs(),
     })];
     if tab == Some("lanes") {
-        blocks.extend(lanes::LANES.iter().map(|(_, name, every)| {
-            json!({ "type": "text", "markdown": false,
-                    "text": format!("{name}: a transfer starts every {every} seconds.") })
-        }));
+        blocks.push(lanes_tab(all, closed, gate_action));
     } else {
         blocks.push(json!({ "type": "text", "markdown": false,
                 "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }));
@@ -629,6 +626,59 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
         blocks.push(table);
     }
     page(blocks)
+}
+
+/// The *Lanes* tab (#2731), arranged: a side panel holding the yard's facts,
+/// beside a note on the gate, with its tone and the gate's action, over a
+/// column per lane, each its pace and its counts, on a track of each kind.
+fn lanes_tab(all: &[lanes::Held], closed: bool, gate_action: Value) -> Value {
+    // A fraction, pixels and a wrap width: what the reader's window shares out.
+    let tracks = [
+        json!({ "type": "fraction", "fr": 2 }),
+        json!({ "type": "pixels", "px": 180 }),
+        json!({ "type": "wrap", "px": 160 }),
+    ];
+    let columns: Vec<Value> = lanes::LANES
+        .iter()
+        .zip(tracks)
+        .map(|((key, name, every), width)| {
+            let in_lane = |state: &str| {
+                all.iter()
+                    .filter(|t| t.lane_key == *key && t.state == state)
+                    .count()
+                    .to_string()
+            };
+            let facts: Vec<Value> = ["running", "waiting", "failed"]
+                .into_iter()
+                .map(|state| json!({ "label": state, "value": in_lane(state), "tone": null }))
+                .collect();
+            json!({ "width": width, "block": { "type": "stack", "blocks": [
+                { "type": "text", "markdown": false,
+                  "text": format!("{name}: a transfer starts every {every} seconds.") },
+                { "type": "facts", "facts": facts },
+            ] } })
+        })
+        .collect();
+    let note = if closed {
+        json!({ "type": "note", "tone": "warn", "actions": [gate_action],
+                "text": "The gate is closed: no transfer starts until it is opened." })
+    } else {
+        json!({ "type": "note", "tone": "info", "actions": [gate_action],
+                "text": "The gate is open: each lane starts a transfer at its own pace." })
+    };
+    json!({
+        "type": "side_panel",
+        "width": { "type": "between", "least": 180, "most": 240 },
+        "panel": { "type": "stack", "blocks": [
+            { "type": "facts", "facts": [
+                { "label": "lanes", "value": lanes::LANES.len().to_string(), "tone": null },
+                { "label": "held", "value": all.len().to_string(), "tone": null },
+            ] },
+            { "type": "text", "markdown": false,
+              "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." },
+        ] },
+        "main": { "type": "stack", "blocks": [note, { "type": "columns", "columns": columns }] },
+    })
 }
 
 /// The yard's table (#2732): a column of each kind the table draws, over
