@@ -961,15 +961,15 @@ async fn run_locked(
     // Expiry (#2751, ADR-0068): after the hold, which an expired item is
     // never counted toward, and before anything is built on the mirror.
     // The data check's verdicts first, so a path that missed on this very
-    // run turns its kind's expiry off before the sweep.
+    // run turns its kind's expiry off before anything expires.
     if let Some(check) = expiry_check {
         let verdicts = check.finish();
         expiry::record(tx, source_id, &verdicts).await?;
         enforce.judged(&verdicts);
     }
-    let expired_after = enforce.sweep(tx, source_id).await?;
+    let expired_after = enforce.expire_past(tx, source_id).await?;
     if !enforce.is_empty() {
-        expiry::prune(tx, source_id).await?;
+        expiry::forget_gone_parents(tx, source_id).await?;
     }
     // What expired is a change to the mirror the adapter never handed as a
     // tombstone, as the sweep's is: counted with it, so `last_changed`, the
