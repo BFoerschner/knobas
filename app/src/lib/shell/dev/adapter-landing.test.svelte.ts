@@ -1,0 +1,230 @@
+/**
+ * Nothing moves under the reader (spec #2719, #2745, ADR-0067): an adapter page's table lands each read of the watch by
+ * the app's own rule for its lists (`tf/held-order.svelte.ts`), without *Show N new*. Through the app's own mount over
+ * the whole fake IPC, on fake timers, with the fixture's yard and an answer that moves between reads: a changed row is
+ * redrawn in place and tinted once, new rows join at once while the reader is off the list and wait while the pointer
+ * is on it or a row is picked, and a row that left the answer stays, muted, until the reader filters again. Under
+ * `dev/` because only the harness may import the harness.
+ */
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import App from "../../../App.svelte";
+import type { SourceView, TableRow, ViewBlock } from "../../ipc/entity";
+import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { forgetWatch } from "../../tf/adapter-page/watch.svelte";
+import { forgetPaces } from "../../tf/adapter-page/paces.svelte";
+import { until } from "../test-wait";
+import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
+
+const YARD = "#/wasm-fixture.survey-desk/a-yard";
+const NOON = new Date("2026-12-01T12:00:00Z");
+/** The fixture's pace for the yard: one read every 5 s after the last landed. */
+const PACE = 5_100;
+
+let target: HTMLDivElement;
+let app: Record<string, unknown> | undefined;
+/** What the source answers next, from the fixture's own rows: the test moves it between reads. */
+let moves: (rows: TableRow[]) => TableRow[] = (rows) => rows;
+
+/** The newest rows the source answers: fewer than a table draws before it windows, so every one is in the DOM. */
+const ROWS = 30;
+
+/** Every table of `view` with its newest rows as `moves` says. */
+function moved(view: SourceView): SourceView {
+  const table = (block: ViewBlock): ViewBlock => (block.type === "table" ? { ...block, rows: moves(block.rows.slice(0, ROWS)) } : block);
+  return { ...view, sections: view.sections.map((section) => ({ ...section, blocks: section.blocks.map(table) })) };
+}
+
+/** The fixture installed, with the yard's source; `page_view` answers what `moves` makes of the fixture's answer. */
+function withFixture(handlers: Record<string, Handler>): Record<string, Handler> {
+  const manifest = "/releases/harbour/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  handlers["add_source"]!({
+    input: { id: "a-yard", display_name: "Harbour yard", config: { lanes: true }, adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", sync_interval_secs: 900, enabled: true },
+  });
+  const pageView = handlers["page_view"]!;
+  const pageHeld = handlers["page_held"]!;
+  return {
+    ...handlers,
+    // What knobas holds, or the mirror's draw, has moved with the source.
+    page_held: (args) => {
+      const held = pageHeld(args) as SourceView | null;
+      return held === null ? null : moved(held);
+    },
+    page_view: (args) => {
+      const answer = pageView(args);
+      return answer instanceof Promise ? answer.then((view) => moved(view as SourceView)) : moved(answer as SourceView);
+    },
+  };
+}
+
+beforeEach(() => {
+  moves = (rows) => rows;
+  target = document.createElement("div");
+  document.body.append(target);
+});
+
+afterEach(() => {
+  if (app) unmount(app);
+  app = undefined;
+  target.remove();
+  vi.useRealTimers();
+  forgetWalk();
+  forgetWatch();
+  forgetPaces();
+  history.replaceState(null, "", location.pathname + location.search);
+});
+
+const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+const shown = () => target.querySelector<HTMLElement>(".tf-kept:not([hidden])");
+const table = () => shown()!.querySelector<HTMLElement>(".tf-vt")!;
+const drawnRows = () => [...table().querySelectorAll<HTMLElement>(".tf-vt-body > [role=row]")];
+const rowKeys = () => drawnRows().map((row) => row.dataset["key"]!);
+const rowOf = (key: string) => drawnRows().find((row) => row.dataset["key"] === key)!;
+/** The rows drawn tinted: changed or new since the read before. */
+const lit = () => drawnRows().filter((row) => /\btf-vt-lit-\d\b/.test(row.className)).map((row) => row.dataset["key"]!);
+/** The rows drawn muted: no longer in the source's answer. */
+const gone = () => drawnRows().filter((row) => row.classList.contains("tf-vt-gone")).map((row) => row.dataset["key"]!);
+const pill = (name: string) => [...shown()!.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button")].find((b) => text(b).startsWith(name))!;
+
+/** Let `ms` pass on the fake clock, every timer and answer under it run. */
+async function pass(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  flushSync();
+}
+
+/** The source's answer for the yard drawn: every row the fixture answers, none from the mirror's draw left. */
+async function start(hash = YARD) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: NOON });
+  installFakeTauri(withFixture(demoHandlers()));
+  location.hash = hash;
+  app = mount(App, { target, props: {} });
+  await until(() => shown()?.querySelector(".tf-vt-body") != null && text(shown()?.querySelector(".tf-heldnote")) === "", "the source's answer never drew");
+  await pass(0);
+}
+
+/** A row like `like` under another key: a transfer the source did not answer before. */
+const fresh = (like: TableRow, key: string): TableRow => ({ ...like, key, path: `transfer/${key}`, entity: `a-yard:${key}` });
+
+function pointer(on: boolean) {
+  table().dispatchEvent(new Event(on ? "pointerenter" : "pointerleave"));
+  flushSync();
+}
+
+test("a row that changed is redrawn in place and tinted once; the rows that did not change are left as drawn", async () => {
+  await start();
+  const before = rowKeys();
+  const changed = before[3]!;
+  const node = rowOf(changed);
+  expect(lit(), "nothing is tinted on the first draw").toEqual([]);
+  moves = (rows) => rows.map((row) => (row.key === changed ? { ...row, cells: row.cells.map((cell) => (cell?.type === "number" ? { type: "number", number: cell.number + 7 } : cell)) } : row));
+  await pass(PACE);
+  expect(rowKeys(), "no row moved").toEqual(before);
+  expect(rowOf(changed), "the same row, redrawn in place").toBe(node);
+  expect(lit()).toEqual([changed]);
+  const tint = rowOf(changed).className;
+  await pass(PACE);
+  expect(lit(), "the same answer again tints nothing new").toEqual([changed]);
+  expect(rowOf(changed).className, "and does not play the tint again").toBe(tint);
+  // jsdom plays no animation, so no tint here ends: as a row windowed out before its tint ended, it is not left to play late.
+  await pass(PACE);
+  expect(lit(), "a tint unplayed at the read after next is dropped").toEqual([]);
+});
+
+test("new rows join at once while the pointer is off the list and no row is picked, where they sort, and are tinted", async () => {
+  await start();
+  const before = rowKeys();
+  moves = (rows) => [fresh(rows[0]!, "NEW-1"), fresh(rows[0]!, "NEW-2"), ...rows];
+  await pass(PACE);
+  expect(rowKeys()).toEqual(["NEW-1", "NEW-2", ...before]);
+  expect(lit()).toEqual(["NEW-1", "NEW-2"]);
+  expect(shown()!.textContent, "there is nothing to press").not.toMatch(/Show \d+ new|Sort again/);
+});
+
+test("while the pointer is on the list new rows wait, and join the moment it leaves; nothing drawn moves meanwhile", async () => {
+  await start();
+  const before = rowKeys();
+  pointer(true);
+  moves = (rows) => [fresh(rows[0]!, "NEW-1"), ...rows];
+  await pass(PACE);
+  await pass(PACE);
+  expect(rowKeys(), "they wait").toEqual(before);
+  expect(shown()!.textContent).not.toMatch(/Show \d+ new/);
+  pointer(false);
+  expect(rowKeys(), "off the list, they join").toEqual(["NEW-1", ...before]);
+});
+
+test("while a row is picked new rows wait, and join once the reader leaves the list", async () => {
+  await start();
+  const before = rowKeys();
+  const first = drawnRows()[0]!;
+  first.focus();
+  first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(drawnRows()[1]!.getAttribute("aria-selected")).toBe("true");
+  moves = (rows) => [fresh(rows[0]!, "NEW-1"), ...rows];
+  await pass(PACE);
+  expect(rowKeys(), "they wait while a row is picked").toEqual(before);
+  pill("Running").focus();
+  flushSync();
+  expect(rowKeys(), "the reader is off the list: they join").toEqual(["NEW-1", ...before]);
+});
+
+test("a pick holds nothing once its page is hidden: back on the page, new rows join while the reader is off the list", async () => {
+  await start();
+  const before = rowKeys();
+  const first = drawnRows()[0]!;
+  first.focus();
+  first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(drawnRows()[1]!.getAttribute("aria-selected")).toBe("true");
+  // Away and back by the address, which moves no focus: the browser hides the focused row and sends no `focusout`.
+  const page = shown()!;
+  location.hash = "#/time";
+  await until(() => page.hidden, "the page was never hidden");
+  moves = (rows) => [fresh(rows[0]!, "NEW-1"), ...rows];
+  location.hash = YARD;
+  await until(() => shown() === page, "the page never came back");
+  await pass(PACE);
+  await pass(PACE);
+  expect(rowKeys(), "the reader is off the list: they join").toEqual(["NEW-1", ...before]);
+});
+
+test("a row the source no longer answers stays drawn, muted, until the reader filters again; one that comes back is drawn as answered", async () => {
+  await start();
+  const before = rowKeys();
+  const left = before[2]!;
+  moves = (rows) => rows.filter((row) => row.key !== left);
+  await pass(PACE);
+  expect(rowKeys(), "it stays where it was").toEqual(before);
+  expect(gone()).toEqual([left]);
+  await pass(PACE);
+  expect(gone(), "read after read").toEqual([left]);
+
+  moves = (rows) => rows;
+  await pass(PACE);
+  expect(gone(), "answered again: no longer muted").toEqual([]);
+
+  moves = (rows) => rows.filter((row) => row.key !== left);
+  await pass(PACE);
+  expect(gone()).toEqual([left]);
+  pill("Done").click();
+  await until(() => location.hash.endsWith("?state=done") && !rowKeys().includes(left), "the filter never sorted again");
+  expect(gone()).toEqual([]);
+});
+
+test("a row that stopped matching the filter stays where it was until the reader filters again", async () => {
+  await start(`${YARD}?state=running`);
+  const before = rowKeys();
+  expect(before.length).toBeGreaterThan(1);
+  const finished = before[0]!;
+  moves = (rows) => rows.filter((row) => row.key !== finished);
+  await pass(PACE);
+  expect(rowKeys()).toEqual(before);
+  expect(gone()).toEqual([finished]);
+  pill("Running").click();
+  await until(() => !location.hash.includes("state=") && rowKeys().length > before.length, "unfiltering never drew");
+  expect(rowKeys()).not.toContain(finished);
+});

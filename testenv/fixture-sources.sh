@@ -5,6 +5,7 @@
 # the fixture makes its data up, and its yard moves with the wall clock.
 #
 #   testenv/fixture-sources.sh [--second] [--data-dir <dir>]
+#   testenv/fixture-sources.sh --stage
 #
 # The fixture must be built (`just wasm-fixture`, which the recipe runs first
 # and which builds only when the fixture is stale). This stages it as a
@@ -22,6 +23,11 @@
 # them on start, as it does every source. No demo knobas may be running: the
 # demo profile's database is one process's at a time. --data-dir puts the
 # profile under a scratch directory instead.
+#
+# --stage stages the release and prints its manifest's path, and does nothing
+# else: the speed budgets install it through a running windowless backend's own
+# install command into their copy of the scale database
+# (testenv/perf/fixture-page.mjs, #2755).
 
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,13 +36,14 @@ repo=$(cd "$here/.." && pwd)
 say() { echo "fixture-sources: $*"; }
 die() { echo "fixture-sources: $*" >&2; exit 1; }
 
-second='' data_dir=()
+second='' data_dir=() stage=''
 while [ $# -gt 0 ]; do
     case $1 in
         --second) second=1; shift ;;
+        --stage) stage=1; shift ;;
         --data-dir) data_dir=(--data-dir "${2:?--data-dir needs a directory}"); shift 2 ;;
         '') shift ;;
-        *) die "unknown argument '$1' (usage: testenv/fixture-sources.sh [--second] [--data-dir <dir>])" ;;
+        *) die "unknown argument '$1' (usage: testenv/fixture-sources.sh [--second] [--data-dir <dir>] | --stage)" ;;
     esac
 done
 
@@ -65,6 +72,10 @@ jq -n --arg kind "$kind" --arg version "$version" --arg interface "$interface" -
     '{adapter_kind: $kind, adapter_version: $version, interface_version: $interface,
       artifact: {file: "fixture.wasm", sha256: $sha}, hosts: ["{base_url}"]}' \
     >"$release/knobas-adapter.json"
+if [ -n "$stage" ]; then
+    echo "$release/knobas-adapter.json"
+    exit 0
+fi
 
 say "building target/debug/knobas-app"
 env -C "$repo" env -u RUSTUP_TOOLCHAIN cargo build -p knobas-app --bin knobas-app --quiet

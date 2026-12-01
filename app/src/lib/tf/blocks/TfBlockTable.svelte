@@ -18,6 +18,14 @@
   source as the reader nears its end (`../tickets/near-end.ts`), or presses the adapter's *more*: they join under its own
   rows, a page at a time, until the adapter's *start* line says its history begins there.
 
+  On a watched page (`host.drawn`, #2745) a read lands without moving what the reader looks at, by the app's own rule
+  for its lists (`../held-order.svelte.ts`) without its *Show N new*: a row drawn keeps its place, and is tinted once
+  where the read changed it; new rows join where they sort at once while the reader is off the table (the pointer off
+  it, and no row picked with the focus in it), and wait while they are on it, joining the moment they leave; a row the
+  answer no longer holds stays where it was, muted, until the reader filters again (a new address drawn). Scrolled
+  down, rows joining above leave the rows in view where they are (`Windowed`'s anchor). On an item's detail, which is
+  not watched, rows land as answered.
+
   A row's actions (#2748) stand at its end, in a column of their own of a fixed width, so a row that gains or loses one
   neither grows nor moves the columns. A write pressed there is drawn as its echo in the same place, *Pause queued* then
   *Pause sent*, until a read shows the state itself (`host.echo`). A press or `Enter` on an action is the action's, never
@@ -66,20 +74,39 @@
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
   import { tracks } from "./size";
   import { nearEnd } from "../tickets/near-end";
+  import { HeldOrder } from "../held-order.svelte";
+  import { pageVisible } from "../kept-pages.svelte";
 
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
   const columns = $derived(block.columns.slice(0, MAX_COLUMNS));
   /** Whether the table reads its rows past the mirror (#2747): it says so, and stands on a page that reads them. */
   const older = $derived(block.older !== undefined && host.older !== undefined ? host.older : null);
-  /**
-   * The rows, then those read past the mirror (#2747), a key given twice drawn once: a row is kept by its key, and the
-   * answer's own row wins.
-   */
-  const rows = $derived.by(() => {
+  /** A key given twice drawn once: a row is kept by its key, and the first wins. */
+  const once = (list: readonly TableRow[]) => {
     const seen = new Set<string>();
-    return [...block.rows, ...(older?.rows() ?? [])].filter((row) => !seen.has(row.key) && (seen.add(row.key), true));
+    return list.filter((row) => !seen.has(row.key) && (seen.add(row.key), true));
+  };
+  /** The answer's own rows. */
+  const answered = $derived(once(block.rows));
+  /**
+   * Where the rows stand on a watched page (#2745): under the address whose answer is drawn, so a read of it again keeps
+   * them and the reader's filter (a new address) sorts them again. `null` on a detail, which lands rows as answered.
+   */
+  const hold = new HeldOrder<TableRow>((row) => row.key);
+  const basis = $derived(host.drawn?.() ?? null);
+  const placed = $derived(host.drawn === undefined ? null : hold.place(answered, basis ?? ""));
+  /** The rows drawn that the answer no longer holds: stopped matching the filter, or gone from the source. */
+  const gone = $derived.by(() => {
+    if (placed === null || placed.left === undefined || placed.left === 0) return new Set<string>();
+    const present = new Set(answered.map((row) => row.key));
+    return new Set(placed.rows.filter((row) => !present.has(row.key)).map((row) => row.key));
   });
+  /**
+   * The rows in their places, then those read past the mirror (#2747), a key given twice drawn once: the answer's own
+   * row wins.
+   */
+  const rows = $derived(once([...(placed?.rows ?? answered), ...(older?.rows() ?? [])]));
   const olderState = $derived(older?.state() ?? "end");
   /** Read the rows before the last drawn, unless a read is out, the history started, or the last read failed. */
   function reach() {
@@ -106,6 +133,76 @@
    * nobody. `null` until the reader picks, when the first row is the one `Tab` reaches.
    */
   let picked = $state<string | null>(null);
+
+  /** Whether the pointer is on the table, and whether the focus is in it: with a pick, the reader is on the list. */
+  let pointerOn = $state(false);
+  let focusIn = $state(false);
+  const shown = pageVisible();
+  // A page hidden has no reader on its list. The browser sends no `focusout` when it hides the focused row, so a pick would
+  // go on holding new rows after the reader left; a row focused on the way back sets it again.
+  $effect(() => {
+    if (shown()) return;
+    pointerOn = false;
+    focusIn = false;
+  });
+  /** The reader is on the list: new rows wait. */
+  const onList = $derived(pointerOn || (picked !== null && focusIn));
+  // Off the list, the rows that waited join where they sort; the rows that left stay until the reader filters.
+  $effect(() => {
+    if (placed !== null && placed.waiting > 0 && !onList) untrack(() => hold.settle({ keepLeft: true }));
+  });
+
+  /**
+   * The rows a read changed or brought since the read before, each tinted once (#2745): by key, the turn of the read
+   * that did it, which alternates the tint's two names so a row changed again plays it again. Not on the first draw;
+   * and over the mirror's draw (#2738), which keeps only some of the rows, a row the draw lacked is not new. A tint
+   * still unplayed at the read after next (its row windowed out before it ended) is dropped, so it never plays late.
+   */
+  let lit = $state.raw<ReadonlyMap<string, number>>(new Map());
+  let turn = 0;
+  let seen: Map<string, string> | null = null;
+  let seenFor: string | null = null;
+  let seenDraw = false;
+  $effect(() => {
+    if (placed === null) return;
+    const answer = answered;
+    const at = basis;
+    const draw = host.synced?.() ?? false;
+    untrack(() => {
+      const overDraw = seenDraw;
+      seenDraw = draw;
+      const now = new Map(answer.map((row) => [row.key, said(row)]));
+      if (seen === null || seenFor !== at || seen.size === 0) {
+        [seen, seenFor] = [now, at];
+        if (lit.size > 0) lit = new Map();
+        return;
+      }
+      turn += 1;
+      const next = new Map([...lit].filter(([, of]) => of === turn - 1));
+      for (const [key, was] of now) {
+        const before = seen.get(key);
+        if (before !== was && (before !== undefined || !overDraw)) next.set(key, turn);
+        seen.set(key, was);
+      }
+      if (next.size !== lit.size || [...next].some(([key, of]) => lit.get(key) !== of)) lit = next;
+    });
+  });
+  /**
+   * What a row says, to tell whether a read changed it: its cells, a duration still counting by when it started (its
+   * seconds move with every read, and the clock draws them). Its actions follow its state, and over the mirror's draw
+   * the shell holds them (#2738).
+   */
+  function said(row: TableRow): string {
+    return JSON.stringify(row.cells.map((cell) => (cell?.type === "duration" && cell.since !== null ? { ...cell, seconds: 0 } : cell)));
+  }
+  /** The tint played out: a row windowed out after it and drawn again is not tinted twice. */
+  function played(event: AnimationEvent, key: string) {
+    if (event.target !== event.currentTarget || !event.animationName.startsWith("tf-vt-lit") || !lit.has(key)) return;
+    const next = new Map(lit);
+    next.delete(key);
+    lit = next;
+  }
+
   const focusKey = $derived(picked !== null && rows.some((row) => row.key === picked) ? picked : (rows[0]?.key ?? null));
   let body = $state<HTMLElement | null>(null);
 
@@ -214,9 +311,11 @@
 {#snippet line(row: TableRow, index: number, attach: ReturnType<typeof win.row>)}
   {@const path = opens(row)}
   <!-- A row that has an address opens it on a press and on `Enter`; one that has none is plain. -->
+  {@const tint = lit.get(row.key)}
   <div
-    class="tf-vt-row"
+    class={["tf-vt-row", tint !== undefined && `tf-vt-lit-${tint % 2}`]}
     class:tf-row={path !== null}
+    class:tf-vt-gone={gone.has(row.key)}
     class:tf-vt-picked={row.key === picked}
     role="row"
     aria-rowindex={index + 2}
@@ -229,6 +328,7 @@
       open(row);
     }}
     {onkeydown}
+    onanimationend={(event) => played(event, row.key)}
     {@attach attach}
   >
     {#each columns as column, c (c)}
@@ -245,7 +345,17 @@
   </div>
 {/snippet}
 
-<div class="tf-vt" class:tf-vt-two={twoLines} {@attach tracks(tracksOf)}>
+<!-- The pointer on the table holds the rows a read brings (#2745), as on Builds' runs: the rows are the controls. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="tf-vt"
+  class:tf-vt-two={twoLines}
+  {@attach tracks(tracksOf)}
+  onpointerenter={() => (pointerOn = true)}
+  onpointerleave={() => (pointerOn = false)}
+  onfocusin={() => (focusIn = true)}
+  onfocusout={(event) => (focusIn = event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))}
+>
   <div role="grid" aria-rowcount={rows.length + 1}>
     <div class="tf-vt-row tf-vt-head" role="row" aria-rowindex={1}>
       {#each columns as column, c (c)}

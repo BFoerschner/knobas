@@ -77,6 +77,9 @@ const nav = (section) => `.tf-nav a[data-section="${section}"], .tf-nav a[href="
 /** The cog, by its name: its link too names the place last shown in Settings. */
 const GEAR = `a.tf-iconbtn[aria-label="Settings"]`;
 const shown = ".tf-kept:not([hidden])";
+/** The fixture's page, its nav entry's section (#2727), and its yard on the source `fixture-page.mjs` adds (#2755). */
+const PAGE = "wasm-fixture.survey-desk";
+const YARD = `#/${PAGE}/perf-yard`;
 
 /**
  * The places. `start`: the address the app is opened at for a first visit; `press`: what is pressed (a selector,
@@ -139,6 +142,12 @@ const PLACES = [
   { name: "asset", parent: "assets", start: "#/assets", press: `${shown} ol.col[data-col="0"] button.row[data-asset="asset:perf-site"]`, hash: "#/asset/", useful: `ol.col[data-col="1"] button.row`, min: 5, back: "Escape" },
   { name: "standup", parent: "time", start: "#/time", press: `${shown} a[href="#/time/standup"]`, hash: "#/time/standup", useful: ".tf-su-h, .tf-su-body", min: 2, back: `${shown} a[href="#/time"]` },
   { name: "time", start: "#/docs", press: nav("time"), hash: "#/time", useful: ".tf-tm-wrap", min: 1, away: "docs" },
+  // An adapter page (spec #2719, #2755): the fixture's yard on its source `perf-yard`, which `fixture-page.mjs` installs
+  // into the backend's copy, opened by its nav entry (#2727; the copy's one source of the page), drawn from the mirror and
+  // then read; and a row's press, a transfer's address. Useful when its table's rows are drawn, then its head. Its table is
+  // watched: new transfers join at its top while nobody points (ADR-0067, #2745), which is `joined`, not moved (#2767).
+  { name: "adapter-page", start: "#/time", press: nav(PAGE), hash: `#/${PAGE}`, useful: `${shown} .tf-vt-body [role=row]`, min: 5, joins: ".tf-vt-body", away: "time" },
+  { name: "adapter-row", rounds: ["first", "return"], start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, useful: `${shown} .tf-pv h1`, min: 1, back: "Escape" },
   { name: "settings", start: "#/time", press: GEAR, hash: "#/settings", useful: ".tf-stg-src", min: 3, back: "Escape" },
   // The parts held unseen until their reads answer (the nothing-moves pass, 2026-11-17): usable once they show, as
   // `open-probe.js` counts no box held unseen. A Settings section is pressed from the rail and comes back from Sources;
@@ -328,7 +337,7 @@ async function measure(place) {
   const at = place.key || place.go ? null : await find(place.press);
   const titled = place.titled ? at.text : null;
   const maxMs = place.inner ? 30000 : 12000;
-  await js(`__open.arm(${JSON.stringify({ useful: place.useful, min: place.min, hash: place.hash, anyKey: !!place.key, anywhere: !!place.anywhere, titled, marks: place.marks ?? {}, maxMs })})`);
+  await js(`__open.arm(${JSON.stringify({ useful: place.useful, min: place.min, hash: place.hash, anyKey: !!place.key, anywhere: !!place.anywhere, titled, marks: place.marks ?? {}, joins: place.joins ?? null, maxMs })})`);
   if (place.go) await js(`__open.go(${JSON.stringify(place.go)})`);
   else if (place.key) {
     await key(place.key);
@@ -359,7 +368,7 @@ async function leave(how) {
 
 const results = { app, at: new Date().toISOString(), size: size.name, throttles, places: [] };
 const save = () => writeFileSync(out, JSON.stringify(results, null, 1));
-const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}`;
+const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}${r.joined ? `, joined ${r.joined}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}`;
 
 for (const rate of throttles) {
   for (const place of placesAt(rate).filter(picked)) {
