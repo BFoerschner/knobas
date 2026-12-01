@@ -540,6 +540,17 @@
       },
     },
   };
+  /**
+   * The host of every block but the page head (#2770): the Live control stands once, in the head or in the page's own
+   * bar, so a page head the adapter put anywhere else, which `Source::page_view` does not allow, draws none of its own.
+   */
+  const below: BlockHost = {
+    ...host,
+    get place() {
+      return { lead, back };
+    },
+    live: undefined,
+  };
 
   /**
    * The list this address was opened from (#2733), when it was: `J` and `K` step through its rows, and `Esc` goes back
@@ -619,7 +630,7 @@
           <section aria-label={shown.title} data-section={shown.id}>
             <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
             {#each shown.blocks as block, b (b)}
-              <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} {host} /></div>
+              <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} host={b === 0 && n === 0 && headed ? host : below} /></div>
               {#if b === 0 && n === 0 && headed}<TfHeldNote {...note} />{/if}
             {/each}
           </section>

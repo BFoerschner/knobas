@@ -358,6 +358,25 @@ test("a read replaces only what changed, and never a block that holds a field th
   expect(text(held!.querySelector(".tf-item-text")), "left, it lands with the next read").toBe("Form read 3");
 });
 
+test("a page head the adapter put after another block, or inside an arrangement, draws no second Live control (#2770)", async () => {
+  const head = (title: string) => ({ type: "page_head" as const, crumbs: [], title, chip: null, tone: null, sub: null, facts: [], actions: [] });
+  const answer = (): SourceView => ({
+    sections: [
+      {
+        id: "body",
+        title: "Yard",
+        count: null,
+        deferred: false,
+        blocks: [{ type: "text", text: "Lanes first", markdown: false }, head("Yard"), { type: "stack", blocks: [head("Inner yard")] }],
+      },
+    ],
+    actions: [],
+  });
+  await start(withFixture(demoHandlers(), answer));
+  await until(() => text(shown()?.querySelector("section[data-section=body]")).includes("Inner yard"), "the view never drew");
+  expect(shown()!.querySelectorAll(".tf-live"), "one Live control, the page's own").toHaveLength(1);
+});
+
 const heldNote = () => text(shown()?.querySelector(".tf-heldnote"));
 const silentInBar = () => [...target.querySelectorAll(".tf-status .tf-silent")].map(text);
 
