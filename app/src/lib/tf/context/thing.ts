@@ -66,6 +66,11 @@ export type Thing =
   | { kind: "value"; repoId: string; path: string; line: number; link: boolean; does: ValueDoes }
   /** A branch drawn as a row of a repository's Branches tab: its name, not an entity. */
   | { kind: "branch-name"; repoId: string; name: string }
+  /**
+   * A scope of an adapter page's rail (#2753): `keep` opens the shell's *Keep finished…* dialog where the scope is a
+   * parent of an expiring kind's items (its row names the item), `null` otherwise.
+   */
+  | { kind: "scope"; label: string; keep: (() => void) | null }
   /** A test of a run, by its name. */
   | { kind: "test"; name: string }
   /** A link to a page on the web, in synced text or drawn by the app. */

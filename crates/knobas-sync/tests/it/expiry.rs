@@ -30,6 +30,9 @@ struct Run {
     state: &'static str,
     finished: Option<DateTime<Utc>>,
     deleted: bool,
+    /// Its parent lane, by key, and its group.
+    lane: &'static str,
+    flow: &'static str,
 }
 
 fn run(key: &str, state: &'static str, finished: Option<DateTime<Utc>>) -> Run {
@@ -38,6 +41,17 @@ fn run(key: &str, state: &'static str, finished: Option<DateTime<Utc>>) -> Run {
         state,
         finished,
         deleted: false,
+        lane: "north",
+        flow: "Load",
+    }
+}
+
+/// A run under `lane`, in `flow`.
+fn run_in(key: &str, lane: &'static str, flow: &'static str, finished: DateTime<Utc>) -> Run {
+    Run {
+        lane,
+        flow,
+        ..run(key, "done", Some(finished))
     }
 }
 
@@ -47,6 +61,8 @@ fn run(key: &str, state: &'static str, finished: Option<DateTime<Utc>>) -> Run {
 struct Runs {
     id: String,
     next: Arc<Mutex<Vec<Run>>>,
+    /// The lanes it hands, a kind walked whole: a lane left out is swept.
+    lanes: Arc<Mutex<Vec<&'static str>>>,
     /// Declares the finished instant where no record has it.
     wrong_finished: bool,
 }
@@ -68,18 +84,35 @@ impl Source for Runs {
             "entity_kinds": [], "config_schema": { "type": "object", "properties": {} }
         }))
         .unwrap();
-        d.entity_kinds = vec![KindInfo {
-            id: "run".into(),
-            label: "Run".into(),
-            plural: "Runs".into(),
-            monogram: "RN".into(),
-            full_sync_exhaustive: false,
-            refreshes: false,
-            title_stays_in_mirror: false,
-        }];
+        d.entity_kinds = vec![
+            KindInfo {
+                id: "run".into(),
+                label: "Run".into(),
+                plural: "Runs".into(),
+                monogram: "RN".into(),
+                full_sync_exhaustive: false,
+                refreshes: false,
+                title_stays_in_mirror: false,
+            },
+            KindInfo {
+                id: "lane".into(),
+                label: "Lane".into(),
+                plural: "Lanes".into(),
+                monogram: "LN".into(),
+                full_sync_exhaustive: true,
+                refreshes: false,
+                title_stays_in_mirror: false,
+            },
+        ];
         let at = |key: &str| vec![PayloadPath::of([key])];
         d.payload_paths = vec![KindPaths {
             kind: "run".into(),
+            parent: vec![knobas_source::ParentPath {
+                kind: "lane".into(),
+                at: PayloadPath::of(["lane"]),
+                names: vec![PayloadPath::of(["key"])],
+                key: vec![PayloadPath::of(["key"])],
+            }],
             state: vec![StatePath {
                 at: PayloadPath::of(["state"]),
                 values: vec![
@@ -136,12 +169,31 @@ impl Source for Runs {
                 payload: serde_json::json!({
                     "state": r.state,
                     "finished": r.finished.map(|t| t.to_rfc3339()),
-                    "flow": "Load",
+                    "flow": r.flow,
+                    "lane": { "key": format!("lane-{}", r.lane) },
                 }),
                 web_url: None,
                 deleted: r.deleted,
             })
             .await?;
+        }
+        let lanes = self.lanes.lock().unwrap().clone();
+        for lane in &lanes {
+            sink.item(SyncItem {
+                entity: knobas_core::entity::EntityRef::new(&self.id, &format!("lane-{lane}")),
+                kind: "lane".to_owned(),
+                title: format!("{lane} lane"),
+                body_text: String::new(),
+                author: None,
+                updated_at: None,
+                payload: serde_json::json!({ "key": format!("lane-{lane}") }),
+                web_url: None,
+                deleted: false,
+            })
+            .await?;
+        }
+        if !lanes.is_empty() {
+            sink.walked_whole("lane").await;
         }
         Ok(format!("handed-{}", next.len()))
     }
@@ -186,6 +238,7 @@ impl Fixture {
             source: Runs {
                 id,
                 next: Arc::new(Mutex::new(Vec::new())),
+                lanes: Arc::new(Mutex::new(Vec::new())),
                 wrong_finished: false,
             },
         }
@@ -219,7 +272,7 @@ impl Fixture {
         let rows: Vec<(String, bool, bool)> = sqlx::query_as(
             "select e.id, e.deleted_at is null, e.expired
                from knobas.entity e join sync.item i on i.entity_id = e.id
-              where i.source_id = $1 order by e.id",
+              where i.source_id = $1 and i.kind = 'run' order by e.id",
         )
         .bind(&self.source.id)
         .fetch_all(&self.pool)
@@ -509,4 +562,82 @@ async fn the_source_s_keep_times_beat_the_adapter_s_suggestion() {
         .into_iter()
         .collect()
     );
+}
+
+/// The nearest keep time wins (#2753): a group's inside its parent, then
+/// the parent's, then the source's, then the adapter's suggestion. Two
+/// lanes and two flows with different times; and a lane that no longer
+/// exists takes its settings with it.
+#[tokio::test]
+async fn the_nearest_keep_time_wins_and_a_gone_parent_takes_its_own() {
+    use knobas_sync::expiry::{KeepScope, set_keep};
+    let f = Fixture::new().await;
+    let (north, south) = (f.id("lane-north"), f.id("lane-south"));
+    let set = |scope: KeepScope, keep: Keep| {
+        let (pool, id) = (f.pool.clone(), f.source.id.clone());
+        async move {
+            set_keep(&pool, &id, "run", &scope, "done", Some(keep))
+                .await
+                .unwrap()
+        }
+    };
+    // The source keeps done runs a week; north a month, and north's Restow
+    // flow forever; south's Load flow not at all.
+    set(KeepScope::Source, Keep::Week).await;
+    set(KeepScope::Parent(north.clone()), Keep::Month).await;
+    set(
+        KeepScope::Group {
+            parent: north.clone(),
+            group: "Restow".into(),
+        },
+        Keep::Forever,
+    )
+    .await;
+    set(
+        KeepScope::Group {
+            parent: south.clone(),
+            group: "Load".into(),
+        },
+        Keep::DoNotKeep,
+    )
+    .await;
+    *f.source.lanes.lock().unwrap() = vec!["north", "south"];
+    f.hands(vec![
+        run_in("north-load", "north", "Load", noon()),
+        run_in("north-restow", "north", "Restow", noon()),
+        run_in("south-load", "south", "Load", noon()),
+        run_in("south-restow", "south", "Restow", noon()),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(
+        f.live().await,
+        ["north-load", "north-restow", "south-restow"]
+    );
+
+    f.hands(Vec::new());
+    f.run_at(noon() + Duration::days(8)).await.unwrap();
+    assert_eq!(
+        f.live().await,
+        ["north-load", "north-restow"],
+        "south's Restow follows the source's week"
+    );
+    f.run_at(noon() + Duration::days(31)).await.unwrap();
+    assert_eq!(
+        f.live().await,
+        ["north-restow"],
+        "north's Load follows north's month"
+    );
+
+    // The south lane goes from the source: its settings go with it at the
+    // next run; north's stay.
+    *f.source.lanes.lock().unwrap() = vec!["north"];
+    f.run_at(noon() + Duration::days(31)).await.unwrap();
+    let kept = knobas_sync::expiry::settings(&f.pool, &f.source.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.kinds["run"].parents.keys().collect::<Vec<_>>(),
+        [&north]
+    );
+    assert_eq!(kept.at("run", &KeepScope::Source, "done"), Some(Keep::Week));
 }

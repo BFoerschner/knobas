@@ -47,6 +47,7 @@
   import { PageReads } from "./reads.svelte";
   import { PageRails, pickedLine, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
+  import TfKeepDialog from "./TfKeepDialog.svelte";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
@@ -130,6 +131,8 @@
   });
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
   const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
+  /** The parent whose *Keep finished…* dialog is open (#2753), from its rail row's menu. */
+  let keeping = $state<{ source: string; parent: string; label: string } | null>(null);
   const picked = $derived(pickedLine(tree, source === undefined ? null : { source: source.id, path: place.path, state: place.state }));
   /** What the fold bar names below 900 px: the row picked, else the source. */
   const pickedName = $derived.by(() => {
@@ -242,7 +245,7 @@
 <div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
   <TfSideEdge side="page-rail" />
   <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
-  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} />
+  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} />
   <TfScroller class="tf-bmain">
     <div class="tf-full">
       {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
@@ -271,3 +274,6 @@
     </div>
   </TfScroller>
 </div>
+{#if keeping !== null}
+  <TfKeepDialog source={keeping.source} parent={keeping.parent} label={keeping.label} onclose={() => (keeping = null)} />
+{/if}

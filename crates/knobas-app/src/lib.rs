@@ -1206,6 +1206,10 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // (§10.8).
         commands::sources::source_keeps,
         commands::sources::set_source_keep,
+        // A parent's and a group's keep times, set on the adapter page (spec
+        // #2719, #2753), appended at the foot (§10.8).
+        commands::sources::parent_keeps,
+        commands::sources::set_parent_keep,
     ]
 }
 

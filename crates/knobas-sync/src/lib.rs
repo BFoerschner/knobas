@@ -951,6 +951,9 @@ async fn run_locked(
         enforce.judged(&verdicts);
     }
     enforce.sweep(tx, source_id).await?;
+    if !enforce.is_empty() {
+        expiry::prune(tx, source_id).await?;
+    }
 
     // A run's per-item work, over the mirror this run left: also a
     // refresh's, for its one item (ADR-0031).

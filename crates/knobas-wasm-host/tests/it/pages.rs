@@ -544,6 +544,21 @@ async fn the_rail_of_a_source_s_page_crosses_and_a_lane_scopes_the_table() {
             ("rail", "Rail lane", "", "rail")
         ]
     );
+    // Each lane is the transfers' parent, named by its entity id (#2753);
+    // the group row is no item.
+    assert_eq!(
+        group
+            .rows
+            .iter()
+            .map(|r| r.entity.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("yard:lane-reefer"),
+            Some("yard:lane-feeder"),
+            Some("yard:lane-rail")
+        ]
+    );
+    assert_eq!(group.entity, None);
     // Its counts (#2736): three columns, running, waiting, failed, each the
     // scope's own count and the address of that scope with that state on.
     let rail_lane = &group.rows[2];

@@ -174,6 +174,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_rail",
   // A source's keep times (#2752): a settings row no kept read answers.
   "source_keeps",
+  // A parent's keep times (#2753): the same row, and the mirror's groups, read for a dialog.
+  "parent_keeps",
   "standup_publish_target",
   "list_contexts",
   "entity_view",

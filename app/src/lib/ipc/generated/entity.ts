@@ -4343,7 +4343,13 @@ folded: boolean,
  * columns line up. A group row's counts are the adapter's own: the
  * shell sums nothing. Past three are not drawn.
  */
-counts: Array<RailCount>, };
+counts: Array<RailCount>, 
+/**
+ * The item the row is a scope of, by entity id, where it is one: a
+ * parent of an expiring kind's items (#2753), whose menu then offers
+ * *Keep finished…*. Off the wire when `None`.
+ */
+entity?: string, };
 
 /**
  * One commit of a [`DiffRange`]: its whole sha, its subject and a quiet

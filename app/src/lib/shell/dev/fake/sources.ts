@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageRail, fakePageView } from "./views/adapter-page";
+import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageRail, fakePageView, fakeParentKeeps } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -927,6 +927,20 @@ export function handlers(): Handlers {
       else kept.set(at, keep);
       keeps.set(id, kept);
       return fakeKeeps(answeredSources(), keeps, id);
+    },
+    // A lane's keep times (#2753): the lane's and each flow's, inheriting the source's.
+    parent_keeps: (args) => fakeParentKeeps(answeredSources(), keeps, String(args["sourceId"] ?? ""), String(args["parent"] ?? "")),
+    set_parent_keep: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const parent = String(args["parent"] ?? "");
+      const group = args["group"] === null || args["group"] === undefined ? "" : String(args["group"]);
+      const at = `${String(args["kind"] ?? "")}\0${String(args["state"] ?? "")}\0${parent}\0${group}`;
+      const kept = keeps.get(id) ?? new Map<string, Keep>();
+      const keep = (args["keep"] ?? null) as Keep | null;
+      if (keep === null) kept.delete(at);
+      else kept.set(at, keep);
+      keeps.set(id, kept);
+      return fakeParentKeeps(answeredSources(), keeps, id, parent);
     },
     // The last answer `page_view` read for the address (#2730), or `null`.
     page_held: (args) => heldPages.get(heldPageKey(String(args["sourceId"] ?? ""), args["address"] as PageAddress)) ?? null,

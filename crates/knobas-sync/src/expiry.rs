@@ -258,19 +258,85 @@ pub async fn forget(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
 /// reader set, then the adapter's suggestion.
 #[derive(Debug, Clone, Default)]
 pub struct Keeps {
+    source_id: String,
     settings: KeepSettings,
 }
 
+/// Where the keep time an item rests for comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "sources.ts")]
+pub enum KeepFrom {
+    /// The adapter's suggestion: nothing nearer is set.
+    Adapter,
+    /// The source's, in Settings.
+    Source,
+    /// The parent's, on the adapter page.
+    Parent,
+    /// The group's inside its parent.
+    Group,
+}
+
 impl Keeps {
-    /// The keep time for `resting`, an item of `paths.kind`.
+    /// The keep times of `source_id`, from its settings.
     #[must_use]
-    pub fn keep(&self, paths: &KindPaths, resting: &Resting) -> Option<Keep> {
-        let suggested = paths.expiry.as_ref()?.suggested(&resting.value)?;
-        Some(
-            self.settings
-                .at(&paths.kind, &KeepScope::Source, &resting.value)
-                .unwrap_or(suggested),
+    pub fn new(source_id: &str, settings: KeepSettings) -> Self {
+        Self {
+            source_id: source_id.to_owned(),
+            settings,
+        }
+    }
+
+    /// The keep time for `resting`, an item of `paths.kind` whose record is
+    /// `payload`: its group's inside its parent, its parent's, the source's,
+    /// then the adapter's suggestion.
+    #[must_use]
+    pub fn keep(
+        &self,
+        paths: &KindPaths,
+        resting: &Resting,
+        payload: &serde_json::Value,
+    ) -> Option<Keep> {
+        let parent = knobas_core::payload::resolve_parent_key(payload, &paths.parent)
+            .map(|key| format!("{}:{key}", self.source_id));
+        self.resolve(
+            paths,
+            &resting.value,
+            parent.as_deref(),
+            resting.group.as_deref(),
         )
+        .map(|(keep, _)| keep)
+    }
+
+    /// The keep time of `state` of `paths.kind` for an item under `parent`
+    /// in `group`, and where it comes from.
+    #[must_use]
+    pub fn resolve(
+        &self,
+        paths: &KindPaths,
+        state: &str,
+        parent: Option<&str>,
+        group: Option<&str>,
+    ) -> Option<(Keep, KeepFrom)> {
+        let suggested = paths.expiry.as_ref()?.suggested(state)?;
+        let kind = paths.kind.as_str();
+        let at = |scope: KeepScope| self.settings.at(kind, &scope, state);
+        let nearest = parent
+            .zip(group)
+            .and_then(|(parent, group)| {
+                at(KeepScope::Group {
+                    parent: parent.to_owned(),
+                    group: group.to_owned(),
+                })
+                .map(|k| (k, KeepFrom::Group))
+            })
+            .or_else(|| {
+                parent.and_then(|parent| {
+                    at(KeepScope::Parent(parent.to_owned())).map(|k| (k, KeepFrom::Parent))
+                })
+            })
+            .or_else(|| at(KeepScope::Source).map(|k| (k, KeepFrom::Source)));
+        Some(nearest.unwrap_or((suggested, KeepFrom::Adapter)))
     }
 }
 
@@ -315,9 +381,7 @@ impl Enforce {
             .collect();
         Ok(Self {
             kinds,
-            keeps: Keeps {
-                settings: settings(&mut *conn, source_id).await?,
-            },
+            keeps: Keeps::new(source_id, settings(&mut *conn, source_id).await?),
             now: now(),
         })
     }
@@ -349,7 +413,7 @@ impl Enforce {
             return false;
         };
         self.keeps
-            .keep(paths, &resting)
+            .keep(paths, &resting, payload)
             .is_some_and(|keep| keep.expired(resting.finished, self.now))
     }
 
@@ -428,6 +492,43 @@ impl Enforce {
             .collect();
         expire(conn, &gone).await
     }
+}
+
+/// Drop the keep times of every parent of `source_id` that is no longer a
+/// live item (#2753): a parent that no longer exists takes its settings
+/// with it. Run at the end of each run, in its transaction.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn prune(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("select pg_advisory_xact_lock(hashtext($1))")
+        .bind(setting_key(source_id))
+        .execute(&mut *conn)
+        .await?;
+    let mut kept = settings(&mut *conn, source_id).await?;
+    let parents: Vec<String> = kept
+        .kinds
+        .values()
+        .flat_map(|kind| kind.parents.keys().cloned())
+        .collect();
+    if parents.is_empty() {
+        return Ok(());
+    }
+    let live: Vec<String> = sqlx::query_scalar(
+        "select id from knobas.entity where id = any($1) and deleted_at is null",
+    )
+    .bind(&parents)
+    .fetch_all(&mut *conn)
+    .await?;
+    if live.len() == parents.len() {
+        return Ok(());
+    }
+    for kind in kept.kinds.values_mut() {
+        kind.parents.retain(|parent, _| live.contains(parent));
+    }
+    kept.kinds.retain(|_, kind| !kind.is_empty());
+    store(conn, source_id, &kept).await
 }
 
 /// Mark `ids` expired where they are live: a tombstone stamped as the sweep

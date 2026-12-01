@@ -404,6 +404,7 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     crate::sources::RoleRun::export_all(cfg)?;
     crate::sources::InstalledPage::export_all(cfg)?;
     crate::sources::keeps::KindKeeps::export_all(cfg)?;
+    crate::sources::keeps::ParentKindKeeps::export_all(cfg)?;
     crate::sources::refresh::EntityRefresh::export_all(cfg)?;
     crate::sources::NewSource::export_all(cfg)?;
     crate::sources::SourcePatch::export_all(cfg)?;

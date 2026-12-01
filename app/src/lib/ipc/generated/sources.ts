@@ -512,6 +512,11 @@ export type IpcErrorCode = "unauthorized" | "unreachable" | "not_found" | "confl
 export type Keep = "none" | "1d" | "7d" | "30d" | "90d" | "forever";
 
 /**
+ * Where the keep time an item rests for comes from.
+ */
+export type KeepFrom = "adapter" | "source" | "parent" | "group";
+
+/**
  * One expiring kind of a source, with each resting state's keep time: what
  * the source's page in Settings lists.
  */
@@ -1109,6 +1114,23 @@ has_category: boolean, };
 export type LabelChange = { add: Array<string>, remove: Array<string>, };
 
 /**
+ * One resting state's keep time at a scope, and what it inherits.
+ */
+export type LevelKeep = { value: string, tone: Tone | null, 
+/**
+ * Set at this scope; `None` inherits.
+ */
+keep: Keep | null, 
+/**
+ * What applies at this scope when nothing is set here.
+ */
+inherited: Keep, 
+/**
+ * Where `inherited` comes from.
+ */
+from: KeepFrom, };
+
+/**
  * Where a record keeps **the links its source records** to other records
  * (#2685), and what each says: the other end, which way the link points,
  * and its type.
@@ -1264,6 +1286,25 @@ sync_by_hand?: boolean, enabled: boolean, };
  * A source an adapter page is drawn for: an enabled filler of its role.
  */
 export type PageSource = { id: string, display_name: string, };
+
+/**
+ * One expiring kind under a parent, with a keep time per resting state for
+ * the parent and for each group seen under it (#2753): what the adapter
+ * page's *Keep finished…* dialog lists.
+ */
+export type ParentKindKeeps = { kind: string, 
+/**
+ * The kind's plural: *Transfers*.
+ */
+plural: string, 
+/**
+ * What a group is called (*Flow*), where the kind declares groups.
+ */
+group_label: string | null, 
+/**
+ * The parent itself first (`group` `null`), then each group by name.
+ */
+scopes: Array<ScopeKeeps>, };
 
 /**
  * Where an item's **parent** sits in its payload, and the names that parent
@@ -1602,6 +1643,19 @@ state_keys?: Array<string>, };
  * runs, and the run's id, which its `sync:state` events name.
  */
 export type RoleRun = { source_id: string, run_id: number, };
+
+/**
+ * The keep times set for one scope: the parent, or one group inside it.
+ */
+export type ScopeKeeps = { 
+/**
+ * The group's name; `None` is the parent itself.
+ */
+group: string | null, 
+/**
+ * One per resting state, in the declaration's order.
+ */
+states: Array<LevelKeep>, };
 
 /**
  * A typed account on its way in -- the wire twin of

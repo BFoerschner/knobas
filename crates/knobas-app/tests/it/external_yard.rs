@@ -363,3 +363,179 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
             .unwrap();
     assert_eq!(row, None, "the keep times went with their source");
 }
+
+/// A lane's keep times, set on the page (#2753): its dialog lists each
+/// resting state for the lane and for each flow seen in it, with where each
+/// value comes from; a value set at the lane is what its flows inherit; one
+/// put back inherits again; and the next run applies a flow's own time.
+#[tokio::test]
+async fn a_lane_and_its_flows_keep_times_of_their_own() {
+    use knobas_app::sources::keeps::{parent_keeps, set_parent_keep, set_source_keep};
+    use knobas_source::expiry::Keep;
+    use knobas_sync::expiry::KeepFrom;
+    let (pool, connector) = scratch("yard-lane-keeps").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(
+        &pool,
+        &registry,
+        "yard",
+        serde_json::json!({ "lanes": true, "now": NOON }),
+    )
+    .await;
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let reefer = "yard:lane-reefer";
+
+    set_source_keep(
+        &pool,
+        &registry,
+        "yard",
+        "transfer",
+        "done",
+        Some(Keep::Week),
+    )
+    .await
+    .unwrap();
+    let listed = parent_keeps(&pool, &registry, "yard", reefer)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    let transfers = &listed[0];
+    assert_eq!(
+        (transfers.kind.as_str(), transfers.group_label.as_deref()),
+        ("transfer", Some("Flow"))
+    );
+    let scopes = |kinds: &[knobas_app::sources::keeps::ParentKindKeeps]| {
+        kinds[0]
+            .scopes
+            .iter()
+            .map(|s| {
+                let done = &s.states[0];
+                (s.group.clone(), done.keep, done.inherited, done.from)
+            })
+            .collect::<Vec<_>>()
+    };
+    let flows: Vec<Option<String>> = transfers.scopes.iter().map(|s| s.group.clone()).collect();
+    assert_eq!(flows[0], None, "the lane itself first");
+    assert!(flows.len() > 1, "flows seen in the lane: {flows:?}");
+    assert!(
+        scopes(&listed)
+            .iter()
+            .all(|(_, keep, inherited, from)| keep.is_none()
+                && *inherited == Keep::Week
+                && *from == KeepFrom::Source),
+        "{:?}",
+        scopes(&listed)
+    );
+
+    // The lane keeps done transfers a month; its flows inherit the lane's.
+    let after = set_parent_keep(
+        &pool,
+        &registry,
+        "yard",
+        reefer,
+        None,
+        "transfer",
+        "done",
+        Some(Keep::Month),
+    )
+    .await
+    .unwrap();
+    let rows = scopes(&after);
+    assert_eq!(
+        rows[0],
+        (None, Some(Keep::Month), Keep::Week, KeepFrom::Source)
+    );
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|r| r.2 == Keep::Month && r.3 == KeepFrom::Parent),
+        "{rows:?}"
+    );
+
+    // One flow keeps them not at all; put back, it inherits again.
+    let flow = flows[1].clone().unwrap();
+    let after = set_parent_keep(
+        &pool,
+        &registry,
+        "yard",
+        reefer,
+        Some(&flow),
+        "transfer",
+        "done",
+        Some(Keep::DoNotKeep),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        scopes(&after)[1],
+        (
+            Some(flow.clone()),
+            Some(Keep::DoNotKeep),
+            Keep::Month,
+            KeepFrom::Parent
+        )
+    );
+
+    // The next run applies it: that flow's done transfers in the reefer lane
+    // leave, the other lanes' stay.
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let gone: Vec<(String, String, bool, bool)> = transfers_with_flow(&pool).await;
+    assert!(
+        gone.iter()
+            .any(|(id, f, live, _)| id.starts_with("yard:reefer-") && *f == flow && !live),
+        "{gone:?}"
+    );
+    assert!(
+        gone.iter()
+            .filter(|(id, f, ..)| !id.starts_with("yard:reefer-") && *f == flow)
+            .all(|(_, _, live, _)| *live),
+        "{gone:?}"
+    );
+
+    let back = set_parent_keep(
+        &pool,
+        &registry,
+        "yard",
+        reefer,
+        Some(&flow),
+        "transfer",
+        "done",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(scopes(&back)[1].1, None);
+
+    // A lane the source does not hold is refused.
+    assert!(
+        parent_keeps(&pool, &registry, "yard", "yard:lane-nowhere")
+            .await
+            .is_err()
+    );
+}
+
+/// Each done transfer: its id, its flow, whether it is live and expired.
+async fn transfers_with_flow(pool: &sqlx::PgPool) -> Vec<(String, String, bool, bool)> {
+    sqlx::query_as(
+        "select e.id, i.payload->>'flow', e.deleted_at is null, e.expired
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.source_id = 'yard' and i.kind = 'transfer' and i.payload->>'state' = 'done'
+          order by e.id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}

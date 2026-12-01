@@ -4,7 +4,9 @@
   (`.tf-pl`): one-line rows indented by depth, a fold's chevron, a mark by the tone of what is in a row, and the row
   picked drawn as the rail's pill. A row's name opens its address; the chevron beside it folds it, and on a source's row
   shuts the source, which is then not read. Folds and shut sources are kept per page. Up to three counts stand in
-  fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope with that state on.
+  fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope with that state on. A
+  row's right-click menu is the scope's (#2753): one that is a parent of an expiring kind's items offers *Keep
+  finished…*, which the page opens in the shell's dialog.
 -->
 <script module lang="ts">
   import type { Tone } from "../../ipc/entity";
@@ -23,6 +25,9 @@
   import TfRunGlyph from "../builds/TfRunGlyph.svelte";
   import { glyphOf } from "../blocks/TfBlockTable.svelte";
   import type { RailLine, RailMemory } from "./rail.svelte";
+  import { menuThing } from "../context/thing";
+
+  type Row = Extract<RailLine, { kind: "row" }>;
 
   let {
     id,
@@ -31,6 +36,7 @@
     picked,
     memory,
     onpick,
+    onkeep,
   }: {
     /** The rail's element id, which the fold bar controls below 900 px. */
     id: string;
@@ -44,6 +50,8 @@
     memory: RailMemory;
     /** A row's address was pressed: below 900 px the rail folds behind its bar. */
     onpick: () => void;
+    /** *Keep finished…* on a row that is a parent (#2753): the page opens its dialog. */
+    onkeep: (row: Row) => void;
   } = $props();
 
   function fold(line: Extract<RailLine, { kind: "row" }>) {
@@ -71,7 +79,13 @@
         {#if line.kind === "note"}
           <p class="tf-pl-note tf-prl-note">{line.text}</p>
         {:else}
-          <div class="tf-tr tf-pi tf-prl-row tf-d{line.depth}" class:tf-prl-top={line.top} aria-current={line.key === picked ? "true" : undefined} data-key={line.key}>
+          <div
+            class="tf-tr tf-pi tf-prl-row tf-d{line.depth}"
+            class:tf-prl-top={line.top}
+            aria-current={line.key === picked ? "true" : undefined}
+            data-key={line.key}
+            {@attach menuThing(() => ({ kind: "scope", label: line.label, keep: line.entity === null ? null : () => onkeep(line) }), { claims: true })}
+          >
             {#if line.open !== null}
               <button
                 type="button"

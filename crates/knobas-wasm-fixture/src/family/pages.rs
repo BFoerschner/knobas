@@ -81,6 +81,8 @@ pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail
             json!({
                 "key": key, "label": name, "tone": mark(&in_lane), "path": "", "state": { "scope": [key] },
                 "counts": counts(&in_lane, Some((key, name))),
+                // The lane is the transfers' parent (#2753): its menu offers *Keep finished…*.
+                "entity": format!("{}:lane-{key}", fixture.id),
             })
         })
         .collect();

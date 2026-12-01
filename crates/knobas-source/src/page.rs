@@ -140,6 +140,12 @@ pub struct RailRow {
     /// shell sums nothing. Past three are not drawn.
     #[serde(default)]
     pub counts: Vec<RailCount>,
+    /// The item the row is a scope of, by entity id, where it is one: a
+    /// parent of an expiring kind's items (#2753), whose menu then offers
+    /// *Keep finished…*. Off the wire when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entity: Option<String>,
 }
 
 /// One count of a [`RailRow`] (#2736): how many of the row's items are in
@@ -193,7 +199,8 @@ mod tests {
     fn a_rail_reads_from_the_wire_with_its_optional_fields_left_out() {
         let rail: PageRail = serde_json::from_value(serde_json::json!({
             "rows": [{ "key": "lanes", "label": "Lanes", "path": "", "rows": [
-                { "key": "reefer", "label": "Reefer lane", "path": "", "state": { "scope": ["reefer"] }, "tone": "err" },
+                { "key": "reefer", "label": "Reefer lane", "path": "", "state": { "scope": ["reefer"] }, "tone": "err",
+                  "entity": "yard:lane-reefer" },
             ] }],
         }))
         .unwrap();
@@ -204,6 +211,18 @@ mod tests {
         );
         assert_eq!(group.rows[0].tone, Some(crate::Tone::Err));
         assert_eq!(group.rows[0].state["scope"], ["reefer"]);
+        assert_eq!(
+            (group.entity.as_deref(), group.rows[0].entity.as_deref()),
+            (None, Some("yard:lane-reefer"))
+        );
+        let leaf = RailRow {
+            rows: Vec::new(),
+            ..group.clone()
+        };
+        assert!(
+            !serde_json::to_string(&leaf).unwrap().contains("entity"),
+            "a row that is no item writes none"
+        );
         assert!(
             group.counts.is_empty() && rail.counts.is_empty(),
             "no counts"

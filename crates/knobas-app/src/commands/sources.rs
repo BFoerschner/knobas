@@ -1468,3 +1468,58 @@ pub async fn set_source_keep<R: tauri::Runtime>(
     .await
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
+
+/// The keep times for parent `parent` (an entity id) of source `source_id`,
+/// and for each group seen under it, per expiring kind under it (#2753):
+/// what the adapter page's *Keep finished…* dialog lists.
+///
+/// # Errors
+///
+/// `not_found` for an unknown source or a parent it does not hold;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn parent_keeps<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    parent: String,
+) -> Result<Vec<crate::sources::keeps::ParentKindKeeps>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::keeps::parent_keeps(&state.pool, state.registry.as_ref(), &source_id, &parent)
+        .await
+        .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// Set how long parent `parent`, or the group `group` inside it, keeps
+/// `state` of `kind`, or put it back to inherit with `null` (#2753), and
+/// answer the parent's keep times after it. The next run applies it.
+///
+/// # Errors
+///
+/// `not_found` for an unknown source or parent; `invalid` for a kind not
+/// under the parent, a state that does not rest or a blank group;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn set_parent_keep<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    parent: String,
+    group: Option<String>,
+    kind: String,
+    state: String,
+    keep: Option<knobas_source::expiry::Keep>,
+) -> Result<Vec<crate::sources::keeps::ParentKindKeeps>, IpcError> {
+    let sources = crate::sources::state(&app)?;
+    crate::sources::keeps::set_parent_keep(
+        &sources.pool,
+        sources.registry.as_ref(),
+        &source_id,
+        &parent,
+        group.as_deref(),
+        &kind,
+        &state,
+        keep,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
