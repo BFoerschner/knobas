@@ -22,6 +22,8 @@
 import { parseTfHash } from "../route";
 import { placeOf, spaceAt, spaceId, spaceTitle } from "../docs/docs";
 import { heldTree } from "../docs/tree-store";
+import { itemAtPage } from "../adapter-page/pages.svelte";
+import { pageHash } from "../adapter-page/address";
 
 export type Thing =
   /** An item of a source, opened at its address. `kind` is the address's kind, not the source's word. */
@@ -184,8 +186,11 @@ export function thingOfHash(hash: string): Thing | null {
       if (second === "commits" && more[0]) return { kind: "commit", id: more[0], repoId: first, hash: `${at("repo", first)}/commits/${encodeURIComponent(more[0])}` };
       return { kind: "repo", id: first, hash: at("repo", first) };
     }
-    default:
-      return null;
+    default: {
+      // An item's own address on an adapter's page (#2740) is the item, as its detail's was: an item has one place.
+      const item = itemAtPage(route.section, route.rest);
+      return item === null ? null : { kind: "item", id: item, hash: pageHash(route.section, route.rest[0]!, route.rest.slice(1).join("/")) };
+    }
   }
 }
 

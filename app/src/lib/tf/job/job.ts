@@ -15,6 +15,7 @@ import { protocolDayOf } from "../../standup/protocol";
 import { keyOf, minutesLabel } from "../../time/format";
 import { CI } from "../roles.svelte";
 import { ENTRY_KIND, FOLDER_KIND } from "../passwords/kinds";
+import { itemPageHash } from "../adapter-page/pages.svelte";
 
 /** What the job reads of a `list_sources` row: the fields of the wire row it uses, all always sent. */
 export type SourceFacts = Pick<SourceSummary, "id" | "display_name" | "config" | "roles" | "auth_kind">;
@@ -274,13 +275,17 @@ export function pipelineKindsOf(registry: Pick<KindRegistry, "frameKinds">): rea
  * own page (`#/note/<id>`, #1504, which sends the reader to Settings › Notes
  * while notes hide, D10) or, titled by the standup protocol rule, Time ›
  * Standup at its date, anything else its item page, `#/item/<id>`, which draws the source's block
- * view (a custom role's item, #1201, ADR-0029). Never Code: a kind that is not code does
+ * view (a custom role's item, #1201, ADR-0029). Before all of these, an item whose kind its adapter's page
+ * opens (spec #2719, #2740) opens on that page at its own address (`itemPageHash`). Never Code: a kind that is not code does
  * not belong there (#1094). Every surface opens a kind through this one rule
  * (#1101), and that includes a run of another kind than `build`: `runKinds`
  * (the CI role's `run` frame from the adapters' claims, #1256) defaults to the
  * shared registry's, so no caller can leave it unasked (#1278).
  */
 export function itemHash(row: Pick<EntityRow, "entity_id" | "kind"> & { title?: string | undefined }, runKinds: readonly string[] = runKindsOf(kindRegistry)): string {
+  // An item has one place (#2740): a kind whose adapter's page opens it opens there, from every surface.
+  const onPage = itemPageHash(row.entity_id, row.kind);
+  if (onPage !== null) return onPage;
   const id = encodeURIComponent(row.entity_id);
   if (runKinds.includes(row.kind)) return `#/build/${id}`;
   switch (row.kind) {

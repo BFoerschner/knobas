@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -631,6 +631,8 @@ function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
                 .filter((source) => source.enabled && fills(source, claim.role))
                 .map((source) => ({ id: source.id, display_name: source.display_name }))
                 .sort((a, b) => a.id.localeCompare(b.id)),
+              // Where its kinds' items open (#2740): the fixture's transfers, on the fixture's own page.
+              item_paths: claim.role === FIXTURE_PAGE_ROLE ? { ...FIXTURE_ITEM_PATHS } : {},
               hidden: hidden.has(claim.role),
             },
           ]

@@ -14,10 +14,18 @@
  */
 import type { InstalledPage } from "../../ipc/sources";
 import { addSection } from "../sections.svelte";
-import { pageSectionId } from "./address";
+import { pageHash, pageSectionId } from "./address";
 
+/** Where a kind of a source opens: the section of the page, and the path, holding `{key}` once. */
+type ItemPlace = { section: string; path: string };
 /** The pages that have an entry, by section id. */
 let held = $state.raw<ReadonlyMap<string, InstalledPage>>(new Map());
+/**
+ * Where items open (#2740), read off {@link held} once per answer: by source id, then by kind, the section of the page
+ * that opens the kind and the path it is declared at, holding `{key}` once. Only a page the shell holds is here, so an
+ * item never opens a dead page; a source that fills two pages opens each kind on the page that declares it.
+ */
+let opening: { of: ReadonlyMap<string, InstalledPage>; by: Map<string, Map<string, ItemPlace>> } | null = null;
 /** How each section is taken away again, by section id, with what it was added as. */
 const entries = new Map<string, { name: string; hidden: boolean; remove: () => void }>();
 /** Moves when something may have changed which pages there are ({@link askPages}): the shell reads them again. */
@@ -93,6 +101,66 @@ export function heldPages(): ReadonlyMap<string, InstalledPage> {
   return held;
 }
 
+/** {@link opening} for the pages held now, built again only when {@link held} is another answer. */
+function openingNow(): Map<string, Map<string, ItemPlace>> {
+  const pages = held;
+  if (opening?.of === pages) return opening.by;
+  const by = new Map<string, Map<string, ItemPlace>>();
+  for (const [section, page] of pages) {
+    for (const source of page.sources) {
+      const kinds = by.get(source.id) ?? new Map<string, ItemPlace>();
+      for (const [kind, path] of Object.entries(page.item_paths)) if (!kinds.has(kind)) kinds.set(kind, { section, path });
+      by.set(source.id, kinds);
+    }
+  }
+  opening = { of: pages, by };
+  return by;
+}
+
+/** The placeholder an item's path holds once, which its key takes the place of (`knobas_spi_types::payload::OpensAt::KEY`). */
+const KEY = "{key}";
+
+/**
+ * **Where an item opens on a page** (spec #2719, #2740): the address of item `entityId` of `kind` on the page its source
+ * fills, when that page opens the kind, or `null`, and the item opens its detail. The entity id is `<source>:<key>`;
+ * the key takes `{key}`'s place in the path the kind declares. A source removed or switched off, or an adapter no longer
+ * installed, fills no page held here, so its items open their detail and never a page that is not there.
+ */
+export function itemPageHash(entityId: string, kind: string): string | null {
+  // Read first, so a caller's `href` is derived again when the pages arrive; with none held (most windows), done.
+  const by = openingNow();
+  if (by.size === 0) return null;
+  const at = entityId.indexOf(":");
+  if (at <= 0 || at === entityId.length - 1) return null;
+  const source = entityId.slice(0, at);
+  const place = by.get(source)?.get(kind);
+  if (place === undefined || !place.path.includes(KEY)) return null;
+  return pageHash(place.section, source, place.path.replace(KEY, () => entityId.slice(at + 1)));
+}
+
+/**
+ * **The item an address on a page is** (#2740), the other way round from {@link itemPageHash}: on page `section`, the
+ * source and path of `rest` (the route's decoded segments after the section), the entity id of the one item whose kind
+ * opens at that path, or `null`. An address two kinds' paths could both be is no one item's.
+ */
+export function itemAtPage(section: string, rest: readonly string[]): string | null {
+  const [source, ...segments] = rest;
+  if (source === undefined || source === "" || segments.length === 0) return null;
+  const path = segments.join("/");
+  const keys: string[] = [];
+  for (const place of openingNow().get(source)?.values() ?? []) {
+    if (place.section !== section) continue;
+    const at = place.path.indexOf(KEY);
+    if (at < 0) continue;
+    const before = place.path.slice(0, at);
+    const after = place.path.slice(at + KEY.length);
+    if (path.length > before.length + after.length && path.startsWith(before) && path.endsWith(after)) {
+      keys.push(path.slice(before.length, path.length - after.length));
+    }
+  }
+  return keys.length === 1 ? `${source}:${keys[0]}` : null;
+}
+
 /** The page drawn at section `id`, while it has an entry. */
 export function installedPage(id: string): InstalledPage | undefined {
   return held.get(id);
@@ -111,4 +179,5 @@ export function forgetPages(): void {
   held = new Map();
   asked = 0;
   declared = false;
+  opening = null;
 }

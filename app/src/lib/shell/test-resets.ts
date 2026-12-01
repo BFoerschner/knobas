@@ -65,6 +65,7 @@ export const RESETS: Record<string, () => Promise<void>> = {
   "tf/adapter-page/counts.svelte.ts#held": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
   "tf/adapter-page/counts.svelte.ts#reading": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
   "tf/adapter-page/counts.svelte.ts#again": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
+  "tf/adapter-page/pages.svelte.ts#opening": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   "tf/adapter-page/walk.svelte.ts#walk": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/walk.svelte.ts#going": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/paces.svelte.ts#chosen": async () => (await import("../tf/adapter-page/paces.svelte")).forgetPaces(),

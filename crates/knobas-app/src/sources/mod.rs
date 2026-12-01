@@ -403,6 +403,13 @@ pub struct InstalledPage {
     /// The reader hid its nav entry in Settings (#2727, [`nav`]): the page
     /// keeps its addresses, which the launcher and a link still open.
     pub hidden: bool,
+    /// The kinds whose items open on this page (#2740), each with the path
+    /// its items open at, holding `{key}` once: what the adapter declares
+    /// as each kind's [`opens_at`](knobas_source::KindPaths::opens_at). An
+    /// item of one of these kinds, of one of [`Self::sources`], opens there
+    /// rather than on its detail; the shell puts the item's key in `{key}`'s
+    /// place.
+    pub item_paths: std::collections::BTreeMap<String, String>,
 }
 
 /// A source an adapter page is drawn for: an enabled filler of its role.

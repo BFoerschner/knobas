@@ -38,6 +38,9 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 /** The keys of the page's view state, as the fixture's descriptor names them. */
 export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope"];
 
+/** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
+export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
+
 /** The yard's ranges (#2734): the value of key `range` (`null`: unset, the default), its words, how far back in seconds. */
 const RANGES: [string | null, string, number][] = [
   [null, "Last 30 minutes", 1800],
@@ -246,6 +249,29 @@ function logged(now: number, sourceId: string): Transfer[] {
     };
     return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase() };
   });
+}
+
+/**
+ * The yard's transfers as the mirror holds them (#2740), for every fixture source whose yard is on: what the launcher
+ * finds and what `get_entity` answers, shaped as the fake corpus's entries (`corpus.ts`), so a transfer opens from
+ * them as from the real mirror. The entity id is `<source>:<key>`, the key the one its row's address names.
+ */
+export function fakeYardEntries(sources: readonly SourceSummary[], now = Date.now()) {
+  return sources
+    .filter((source) => source.adapter_kind === "wasm-fixture" && (source.config as Record<string, unknown> | null)?.["lanes"] === true)
+    .flatMap((source) =>
+      transfers(now, source.id).map((one) => ({
+        entity_id: `${source.id}:${one.row.key}`,
+        kind: "transfer",
+        title: one.head.title,
+        updated_at: new Date(one.started).toISOString(),
+        body_text: one.head.sub,
+        author: null,
+        web_url: null,
+        deleted_at: null,
+        payload: { source: source.id, path: one.head.facts[0]![1], chip: { text: one.state, tone: TONE[one.state] } } as Record<string, unknown>,
+      })),
+    );
 }
 
 /**
