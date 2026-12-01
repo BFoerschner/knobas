@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 import type { PageRail } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
 import { countText, PageRails, pickedLine, RAIL_ROWS, railBehind, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
-import { forgetWatch, heldToFour } from "./watch.svelte";
+import { forgetWatch, heldToFour, unanswered } from "./watch.svelte";
 
 const SECTION = "wasm-fixture.survey-desk";
 const SOURCES = [
@@ -86,6 +86,7 @@ test("a silent source keeps the rows last drawn under its top row and the line t
 });
 
 test("a failed rail read keeps the rows it had, read or drawn, is silent until one answers, and no draw lands over it (#2737)", async () => {
+  forgetWatch();
   const answers: ((rail: PageRail | null) => void)[] = [];
   const fails: ((error: unknown) => void)[] = [];
   const rails = new PageRails({
@@ -102,6 +103,7 @@ test("a failed rail read keeps the rows it had, read or drawn, is silent until o
   await vi.waitFor(() => expect(rails.answers.get("a")?.failed).toBe("the request timed out"));
   expect(rails.answers.get("a")?.rail, "the rows stay as last drawn").toEqual(RAIL);
   expect(rails.silent()).toEqual(["a"]);
+  expect(unanswered.get("a"), "the source's health line says why").toBe("the request timed out");
   rails.draw("a", "x:desk");
   await Promise.resolve();
   await Promise.resolve();
@@ -119,6 +121,21 @@ test("a failed rail read keeps the rows it had, read or drawn, is silent until o
   fails.shift();
   await vi.waitFor(() => expect(rails.answers.get("a")?.failed).toBeNull());
   expect(rails.silent(), "answering again, the source is no longer silent").toEqual(["b"]);
+  expect([...unanswered.keys()], "nor does its health line say so").toEqual(["b"]);
+
+  // A failure a later read overtook says nothing.
+  rails.read("b", "x:desk");
+  rails.read("b", "x:desk");
+  answers.shift();
+  const stale = fails.shift()!;
+  answers.shift()!({ rows: [], counts: [] });
+  fails.shift();
+  await vi.waitFor(() => expect(unanswered.has("b")).toBe(false));
+  stale({ code: "unreachable", message: "late" });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(unanswered.has("b")).toBe(false);
+  forgetWatch();
 });
 
 test("a fold and a shut source are kept per page, across a new memory of the same page", () => {

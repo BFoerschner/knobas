@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldToFour, type ReadHow } from "./watch.svelte";
+import { heldToFour, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -301,15 +301,23 @@ export class PageRails {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
     this.#turn.set(sourceId, turn);
     this.#out.set(sourceId, turn);
-    const land = (answer: (was: RailAnswer | undefined) => RailAnswer) => {
+    /** Land the answer of this turn's read; `false` for one a later read overtook. */
+    const land = (answer: (was: RailAnswer | undefined) => RailAnswer): boolean => {
       if (this.#out.get(sourceId) === turn) this.#out.delete(sourceId);
-      if (this.#turn.get(sourceId) !== turn) return;
+      if (this.#turn.get(sourceId) !== turn) return false;
       this.answers = new Map(this.answers).set(sourceId, answer(this.answers.get(sourceId)));
+      return true;
     };
     heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
-      (rail) => land(() => ({ rail, failed: null })),
-      // The rows last drawn stay, read or drawn from the mirror, and no later draw lands over the failure (#2737).
-      (error: unknown) => land((was) => ({ rail: was?.rail ?? null, failed: ipcErrorMessage(error) })),
+      (rail) => {
+        if (land(() => ({ rail, failed: null }))) unanswered.delete(sourceId);
+      },
+      // The rows last drawn stay, read or drawn from the mirror, and no later draw lands over the failure (#2737). The
+      // source's health line says why too.
+      (error: unknown) => {
+        const why = ipcErrorMessage(error);
+        if (land((was) => ({ rail: was?.rail ?? null, failed: why }))) unanswered.set(sourceId, why);
+      },
     );
   }
 
