@@ -223,6 +223,10 @@ fn invoke_managing(
             knobas_app::commands::sources::sync_now,
             knobas_app::commands::sources::backfill_source,
             knobas_app::commands::sources::accept_tombstones,
+            knobas_app::commands::sources::source_keeps,
+            knobas_app::commands::sources::set_source_keep,
+            knobas_app::commands::sources::parent_keeps,
+            knobas_app::commands::sources::set_parent_keep,
             knobas_app::commands::sources::sync_all,
             knobas_app::commands::sources::sync_status,
             knobas_app::commands::sources::list_sync_runs,
@@ -391,6 +395,21 @@ fn every_sources_command_is_registered_and_reachable() {
         (
             "refresh_entity",
             serde_json::json!({ "entityId": "mock:PAY-231" }),
+        ),
+        // A source's, a parent's and a group's keep times (#2752, #2753).
+        ("source_keeps", serde_json::json!({ "sourceId": "yard" })),
+        (
+            "set_source_keep",
+            serde_json::json!({ "sourceId": "yard", "kind": "transfer", "state": "done", "keep": "7d" }),
+        ),
+        (
+            "parent_keeps",
+            serde_json::json!({ "sourceId": "yard", "parent": "yard:lane-reefer" }),
+        ),
+        (
+            "set_parent_keep",
+            serde_json::json!({ "sourceId": "yard", "parent": "yard:lane-reefer", "group": null,
+                                "kind": "transfer", "state": "done", "keep": null }),
         ),
     ] {
         let rejection = invoke(cmd, args).expect_err("no SourcesState is managed");

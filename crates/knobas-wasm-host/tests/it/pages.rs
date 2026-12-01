@@ -71,6 +71,42 @@ fn an_older_component_has_its_page_dropped() {
     }
 }
 
+/// The kinds whose items expire in `adapter`'s template (#2751), with the
+/// states they rest in.
+fn expiring(adapter: &WasmAdapter) -> Vec<(String, Vec<String>)> {
+    adapter
+        .template()
+        .payload_paths
+        .into_iter()
+        .filter_map(|paths| {
+            let rest = paths.expiry?.rest.into_iter().map(|r| r.value).collect();
+            Some((paths.kind, rest))
+        })
+        .collect()
+}
+
+/// That a kind's items expire is a constant of a 1.9.0 descriptor
+/// (#2751): the fixture's transfers rest when done or failed, and a
+/// component built against 1.8.0 or earlier has the declaration dropped.
+#[test]
+fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not() {
+    let adapter = knobas_wasm_host::load_fixture();
+    assert_eq!(
+        expiring(&adapter),
+        [(
+            "transfer".to_owned(),
+            vec!["done".to_owned(), "failed".to_owned()]
+        )]
+    );
+    for (path, version) in [
+        (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
+        (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
+    ] {
+        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version} loads: {e}"));
+        assert_eq!(expiring(&adapter), [], "{version}: its JSON declares one");
+    }
+}
+
 // -- The view of an address (#2726): `page-views.page-view`.
 
 const PAGE: &str = "wasm-fixture:survey-desk";
@@ -521,6 +557,21 @@ async fn the_rail_of_a_source_s_page_crosses_and_a_lane_scopes_the_table() {
             ("rail", "Rail lane", "", "rail")
         ]
     );
+    // Each lane is the transfers' parent, named by its entity id (#2753);
+    // the group row is no item.
+    assert_eq!(
+        group
+            .rows
+            .iter()
+            .map(|r| r.entity.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("yard:lane-reefer"),
+            Some("yard:lane-feeder"),
+            Some("yard:lane-rail")
+        ]
+    );
+    assert_eq!(group.entity, None);
     // Its counts (#2736): three columns, running, waiting, failed, each the
     // scope's own count and the address of that scope with that state on.
     let rail_lane = &group.rows[2];

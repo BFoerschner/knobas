@@ -270,6 +270,7 @@ async fn refresh_locked(
         private_titles,
         passwords: _,
         plurals,
+        expiry_check: _,
     } = declared;
     // The run's lock: waits for a run in flight to commit, or under
     // `Lock::Try` reads nothing while one holds it; either way holds off the
@@ -343,7 +344,16 @@ async fn refresh_locked(
             } else {
                 None
             };
-            write_items(tx, source_id, kinds, &private_titles, role_check, items).await?;
+            write_items(
+                tx,
+                source_id,
+                kinds,
+                &private_titles,
+                role_check,
+                &payload_paths,
+                items,
+            )
+            .await?;
             if let Some(live_before) = live_before
                 && !hold_accepted(tx, source_id).await?
                 && let Some(hold) = would_hold(tx, source_id, &live_before, &plurals).await?
@@ -388,10 +398,14 @@ async fn refresh_locked(
                 kinds,
                 &private_titles,
                 role_check,
+                &payload_paths,
                 vec![item],
             )
             .await?;
-            if deleted {
+            if deleted || (rewritten == 0 && tombstoned(tx, entity).await?) {
+                // Answered deleted, or past its keep time on arrival and so
+                // not written (#2751): either way the mirror holds no live
+                // copy of it now.
                 RefreshOutcome::Gone
             } else if rewritten == 0 {
                 // The item arrived as the mirror holds it (the TeamCity run
@@ -450,6 +464,7 @@ pub async fn write_direct(
         private_titles,
         passwords: _,
         plurals: _,
+        expiry_check: _,
     } = declared;
     let mut tx = conn.begin().await?;
     let written = async {
@@ -463,6 +478,7 @@ pub async fn write_direct(
             kinds,
             &private_titles,
             role_check,
+            &payload_paths,
             vec![item],
         )
         .await?;
@@ -496,22 +512,27 @@ pub async fn write_direct(
 
 /// Write what a refresh read through the run's item write, judged as a run
 /// judges: the same role rule an incremental run's handful of records is
-/// held to. Answers how many rows the write rewrote: 0 when every item
-/// arrived as the mirror holds it and was only stamped.
+/// held to, and expiry on arrival (#2751, ADR-0068): an item past its keep
+/// time is not written, and expired where the mirror holds it live. Answers
+/// how many rows the write rewrote: 0 when every item arrived as the mirror
+/// holds it and was only stamped, or was not written.
 async fn write_items(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
     kinds: std::collections::HashSet<String>,
     private_titles: &std::collections::HashSet<String>,
     role_check: knobas_source::role::data::DataCheck,
+    payload_paths: &[knobas_core::payload::KindPaths],
     items: Vec<knobas_source::SyncItem>,
 ) -> Result<u64, SyncError> {
     let kept_roles = role_check::load(tx, source_id).await?;
     let role_check = (!role_check.is_empty() && role_check::wanted(&role_check, &kept_roles))
         .then_some(role_check);
+    let enforce = crate::expiry::Enforce::load(tx, source_id, payload_paths).await?;
     let (roles, rewritten) = {
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
-            .with_private_titles(private_titles.clone());
+            .with_private_titles(private_titles.clone())
+            .with_expiry(enforce, None);
         for item in items {
             sink.item(item).await?;
         }
@@ -522,4 +543,14 @@ async fn write_items(
         role_check::record(tx, source_id, &kept_roles, &check.finish()).await?;
     }
     Ok(rewritten)
+}
+
+/// Whether the mirror holds `entity` as a tombstone.
+async fn tombstoned(tx: &mut Transaction<'_, Postgres>, entity: &str) -> Result<bool, SyncError> {
+    let tombstoned: Option<bool> =
+        sqlx::query_scalar("select deleted_at is not null from knobas.entity where id = $1")
+            .bind(entity)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(tombstoned.unwrap_or(false))
 }

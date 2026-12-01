@@ -26,9 +26,12 @@ import type {
   EntityRefresh,
   InstalledAdapter,
   InstalledPage,
+  Keep,
+  KindKeeps,
   KindStateColours,
   PageOlder,
   NewSource,
+  ParentKindKeeps,
   QueueCounts,
   QueuedWrite,
   Removal,
@@ -68,6 +71,13 @@ export type {
   PageOlder,
   PageSource,
   IpcErrorCode,
+  Keep,
+  KeepFrom,
+  KindKeeps,
+  LevelKeep,
+  ParentKindKeeps,
+  ScopeKeeps,
+  StateKeep,
   KindPaths,
   ListPath,
   Markup,
@@ -230,6 +240,38 @@ export function pageView(sourceId: string, address: PageAddress, behind = false)
  */
 export function pageRail(sourceId: string, page: string, behind = false): Promise<PageRail | null> {
   return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
+}
+
+/**
+ * Each expiring kind of source `sourceId` with each resting state's keep time (#2752, ADR-0068): what its page in
+ * Settings lists. Empty for a source of an adapter with no expiring kind.
+ */
+export function sourceKeeps(sourceId: string): Promise<KindKeeps[]> {
+  return invoke<KindKeeps[]>("source_keeps", { sourceId });
+}
+
+/**
+ * Set how long source `sourceId` keeps `state` of `kind`, or put it back to the adapter's suggestion with `null`
+ * (#2752), answering its keep times after it. The next run applies it; a longer time brings nothing back by itself.
+ */
+export function setSourceKeep(sourceId: string, kind: string, state: string, keep: Keep | null): Promise<KindKeeps[]> {
+  return invoke<KindKeeps[]>("set_source_keep", { sourceId, kind, state, keep });
+}
+
+/**
+ * The keep times for parent `parent` (an entity id) of source `sourceId` and for each group seen under it, per
+ * expiring kind under it (#2753): what the adapter page's *Keep finished…* dialog lists, with where each comes from.
+ */
+export function parentKeeps(sourceId: string, parent: string): Promise<ParentKindKeeps[]> {
+  return invoke<ParentKindKeeps[]>("parent_keeps", { sourceId, parent });
+}
+
+/**
+ * Set how long `parent`, or group `group` inside it, keeps `state` of `kind`, or put it back to inherit with `null`
+ * (#2753), answering the parent's keep times after it. The next run applies it.
+ */
+export function setParentKeep(sourceId: string, parent: string, group: string | null, kind: string, state: string, keep: Keep | null): Promise<ParentKindKeeps[]> {
+  return invoke<ParentKindKeeps[]>("set_parent_keep", { sourceId, parent, group, kind, state, keep });
 }
 
 /**

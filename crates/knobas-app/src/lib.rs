@@ -1206,6 +1206,14 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // appended at the foot (§10.8).
         commands::sources::page_pace,
         commands::sources::set_page_pace,
+        // A source's keep times (spec #2719, #2752), appended at the foot
+        // (§10.8).
+        commands::sources::source_keeps,
+        commands::sources::set_source_keep,
+        // A parent's and a group's keep times, set on the adapter page (spec
+        // #2719, #2753), appended at the foot (§10.8).
+        commands::sources::parent_keeps,
+        commands::sources::set_parent_keep,
         // The rail of a source's page drawn from the mirror (spec #2719,
         // #2739), appended at the foot (§10.8).
         commands::sources::page_rail_drawn,

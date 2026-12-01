@@ -13,6 +13,7 @@ pub mod follow_run;
 pub mod held;
 pub mod install;
 pub mod installed;
+pub mod keeps;
 pub mod live;
 pub mod look_again;
 pub mod pace;
@@ -477,7 +478,10 @@ pub struct SourceSummary {
     /// these roles for the source and offers none of their optional reads
     /// (`tf/roles.svelte.ts`), and its health line names each path. Only
     /// roles still in [`roles`](Self::roles); empty when every claimed role
-    /// is filled or not judged yet.
+    /// is filled or not judged yet. After them, a kind whose items expire
+    /// and whose finished instant or group missed (#2751), under the role
+    /// word `expiry` (`knobas_sync::expiry::MISS_ROLE`, which no role is
+    /// called): its expiry is off, and the health line names the path.
     pub role_misses: Vec<knobas_source::role::data::RoleMiss>,
     /// The writes the adapter declares, from its descriptor template like
     /// `kinds` (ADR-0054): the board asks a ticket where it can go, and

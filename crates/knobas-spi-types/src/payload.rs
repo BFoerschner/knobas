@@ -863,6 +863,16 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ListPath>>", optional)]
     pub view_keys: Vec<ListPath>,
+    /// That this kind's items **expire** (ADR-0068, #2751): where an item's
+    /// finished instant is, which values of [`state`](Self::state) rest with
+    /// the keep time the adapter suggests for each, and optionally a group.
+    /// The parent is [`parent`](Self::parent). knobas removes an item that
+    /// rested longer than its state is kept for. `None` for every kind whose
+    /// items stay. Off the wire when `None`; left out of the TypeScript
+    /// mirror, since the shell reads keep times through their own command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub expiry: Option<crate::expiry::Expiry>,
 }
 
 /// Where a record keeps **the links its source records** to other records

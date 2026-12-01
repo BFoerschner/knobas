@@ -1046,3 +1046,33 @@ test("a group row's counts are what the adapter answered, the shell sums nothing
   expect(countsOf("Harbour yard"), "no counts answered for the source: none drawn, none summed").toEqual(["", "", ""]);
   expect(railRow("Lanes").querySelector<HTMLAnchorElement>("a.tf-ub-blue")!.title).toBe("5000 of info");
 });
+
+// -- Keep finished… on a lane (#2753).
+
+test("a lane's menu offers Keep finished…, whose dialog sets the lane's and a flow's keep time, saying where each comes from", async () => {
+  await start(YARD);
+  await until(() => railText().includes("    Rail lane"), "the rail never drew");
+  const menuOf = (row: HTMLElement) => {
+    row.querySelector(".tf-prl-nm")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  };
+  const items = () => [...document.querySelectorAll<HTMLElement>(".tf-ctx-m [role=menuitem]")];
+  menuOf(railRow("Lanes"));
+  await until(() => items().length > 0, "the group's menu never opened");
+  expect(items().map(text), "a row that is no parent keeps nothing").not.toContain("Keep finished…");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await until(() => items().length === 0, "the menu never closed");
+
+  menuOf(railRow("Reefer lane"));
+  await until(() => items().some((item) => text(item) === "Keep finished…"), "the lane's menu has no Keep finished…");
+  items().find((item) => text(item) === "Keep finished…")!.click();
+  const select = (label: string) => document.querySelector<HTMLSelectElement>(`.tf-dialog select[aria-label="${label}"]`);
+  await until(() => select("Keep done transfers in Reefer lane") !== null, "the dialog never listed the lane");
+  expect([...document.querySelectorAll(".tf-keep-scope h3")].map(text)).toEqual(["Reefer lane", "Flow Discharge", "Flow Load", "Flow Restow"]);
+  expect(select("Keep done transfers in Reefer lane")!.selectedOptions[0]!.textContent).toBe("Inherit: 1 day, the adapter's suggestion");
+
+  const lane = select("Keep done transfers in Reefer lane")!;
+  lane.value = "30d";
+  lane.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => select("Keep done transfers in Flow Load")!.options[0]!.textContent === "Inherit: 30 days, from Reefer lane", "the flow never inherited the lane's");
+  expect(select("Keep done transfers in Reefer lane")!.value).toBe("30d");
+});

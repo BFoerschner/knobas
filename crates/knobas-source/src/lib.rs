@@ -30,6 +30,7 @@ pub mod contract;
 pub mod credential;
 pub mod diff;
 pub mod docs;
+pub mod expiry;
 pub mod file_text;
 pub mod filters;
 pub mod fingerprint;

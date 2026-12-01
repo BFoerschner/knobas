@@ -4,6 +4,7 @@
 //! their kind's name, their chips in the five tones; a run from the stored
 //! cursor ninety seconds later, no full sync, shows a transfer that was
 //! running as having come to rest; and a refresh reads one by its id.
+//! Run a day and more on, a done transfer has expired (#2751).
 
 use knobas_app::sources::Registry;
 use knobas_source::Tone;
@@ -13,6 +14,10 @@ use crate::external_adapter_install::{add_source, install_fixture, scratch};
 
 const NOON: &str = "2026-12-01T12:00:00Z";
 const LATER: &str = "2026-12-01T12:01:30Z";
+
+fn at(instant: &str) -> chrono::DateTime<chrono::Utc> {
+    instant.parse().unwrap()
+}
 
 fn yard_at(registry: &Registry, now: &str) -> Box<dyn knobas_source::Source> {
     registry
@@ -66,9 +71,13 @@ async fn the_yard_s_transfers_are_found_in_five_tones_and_come_to_rest_without_a
     )
     .await;
     let mut conn = connector.connect().await.unwrap();
-    let first = knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
-        .await
-        .unwrap();
+    // The engine judges expiry at the fixture's own pinned instant (#2751).
+    let first = knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
     // The first sync's data checks: no claimed role missed a path.
     let judged = knobas_sync::role_check::load(&mut conn, "yard")
         .await
@@ -115,9 +124,12 @@ async fn the_yard_s_transfers_are_found_in_five_tones_and_come_to_rest_without_a
 
     // Ninety seconds on, a run from the stored cursor: not a full sync.
     let later = yard_at(&registry, LATER);
-    let second = knobas_sync::run_from_stored_cursor(&mut conn, &pool, later.as_ref())
-        .await
-        .unwrap();
+    let second = knobas_sync::expiry::at(
+        at(LATER),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, later.as_ref()),
+    )
+    .await
+    .unwrap();
     assert!(
         second.upserted > 0 && second.upserted < first.upserted,
         "the second run handed what moved, {} of the first's {}",
@@ -146,4 +158,384 @@ async fn the_yard_s_transfers_are_found_in_five_tones_and_come_to_rest_without_a
         panic!("{} is read by its id: {read:?}", running.entity_id);
     };
     assert_eq!(item.payload["state"], chip.text.as_str());
+}
+
+/// Each transfer the mirror holds, by entity id: its state, whether it is
+/// live and whether it expired.
+async fn transfers(pool: &sqlx::PgPool) -> Vec<(String, String, bool, bool)> {
+    sqlx::query_as(
+        "select e.id, i.payload->>'state', e.deleted_at is null, e.expired
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.source_id = 'yard' and i.kind = 'transfer'
+          order by e.id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The yard's transfers expire (#2751): its descriptor keeps a done one a
+/// day and a failed one a week. Run on from the stored cursor a day and an
+/// hour later, every done transfer of the first sync has left the mirror,
+/// marked as expired, and the launcher no longer finds it; the failed and
+/// the waiting ones stay.
+#[tokio::test]
+async fn a_day_on_the_yard_s_done_transfers_have_expired() {
+    const DAY_ON: &str = "2026-12-02T13:00:00Z";
+    let (pool, connector) = scratch("yard-expiry").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(
+        &pool,
+        &registry,
+        "yard",
+        serde_json::json!({ "lanes": true, "now": NOON }),
+    )
+    .await;
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let first = transfers(&pool).await;
+    let of = |state: &str| -> Vec<String> {
+        first
+            .iter()
+            .filter(|(_, s, live, _)| s == state && *live)
+            .map(|(id, ..)| id.clone())
+            .collect()
+    };
+    let (done, failed, waiting) = (of("done"), of("failed"), of("waiting"));
+    assert!(
+        !done.is_empty() && !failed.is_empty() && !waiting.is_empty(),
+        "{first:?}"
+    );
+    let a_done = &done[0];
+    let found = launcher(&pool, &registry, "done").await;
+    assert!(
+        found
+            .groups
+            .iter()
+            .flat_map(|g| &g.hits)
+            .any(|h| &h.row.entity_id == a_done),
+        "{a_done} is found before"
+    );
+
+    let later = yard_at(&registry, DAY_ON);
+    knobas_sync::expiry::at(
+        at(DAY_ON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, later.as_ref()),
+    )
+    .await
+    .unwrap();
+    let now = transfers(&pool).await;
+    let row = |id: &String| now.iter().find(|(i, ..)| i == id).unwrap().clone();
+    for id in &done {
+        let (_, _, live, expired) = row(id);
+        assert!(!live && expired, "{id} expired");
+    }
+    for id in failed.iter().chain(&waiting) {
+        let (_, _, live, expired) = row(id);
+        assert!(live && !expired, "{id} stays");
+    }
+    let found = launcher(&pool, &registry, "done").await;
+    assert!(
+        !found
+            .groups
+            .iter()
+            .flat_map(|g| &g.hits)
+            .any(|h| &h.row.entity_id == a_done),
+        "{a_done} is no longer found"
+    );
+}
+
+/// The source's keep times (#2752): its page lists each resting state of
+/// the yard's transfers with the adapter's suggestion; *do not keep* for
+/// done means the next run writes no done transfer; a state that does not
+/// rest is refused; and the times go with their source.
+#[tokio::test]
+async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
+    use knobas_app::sources::keeps::{set_source_keep, source_keeps};
+    use knobas_source::expiry::Keep;
+    let (pool, connector) = scratch("yard-keeps").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(
+        &pool,
+        &registry,
+        "yard",
+        serde_json::json!({ "lanes": true, "now": NOON }),
+    )
+    .await;
+
+    let listed = source_keeps(&pool, &registry, "yard").await.unwrap();
+    let states =
+        |kinds: &[knobas_app::sources::keeps::KindKeeps]| -> Vec<(String, Keep, Option<Keep>)> {
+            kinds
+                .iter()
+                .flat_map(|k| {
+                    k.states
+                        .iter()
+                        .map(|s| (s.value.clone(), s.suggested, s.keep))
+                })
+                .collect()
+        };
+    assert_eq!(
+        listed
+            .iter()
+            .map(|k| (k.kind.as_str(), k.plural.as_str()))
+            .collect::<Vec<_>>(),
+        [("transfer", "Transfers")]
+    );
+    assert_eq!(
+        states(&listed),
+        [
+            ("done".into(), Keep::Day, None),
+            ("failed".into(), Keep::Week, None)
+        ]
+    );
+    assert_eq!(listed[0].states[1].tone, Some(Tone::Err));
+
+    let set = set_source_keep(
+        &pool,
+        &registry,
+        "yard",
+        "transfer",
+        "done",
+        Some(Keep::DoNotKeep),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        states(&set),
+        [
+            ("done".into(), Keep::Day, Some(Keep::DoNotKeep)),
+            ("failed".into(), Keep::Week, None)
+        ]
+    );
+    assert!(
+        set_source_keep(
+            &pool,
+            &registry,
+            "yard",
+            "transfer",
+            "running",
+            Some(Keep::Day)
+        )
+        .await
+        .is_err(),
+        "running does not rest"
+    );
+
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let held = transfers(&pool).await;
+    assert!(held.iter().any(|(_, s, ..)| s == "failed"), "{held:?}");
+    assert!(
+        !held.iter().any(|(_, s, ..)| s == "done"),
+        "no done transfer is written: {held:?}"
+    );
+
+    let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+        std::sync::Arc::new(knobas_secrets::MemoryStore::new());
+    knobas_app::sources::crud::delete(
+        &pool,
+        &secrets,
+        &knobas_app::sources::live::LiveSources::default(),
+        "yard",
+        true,
+    )
+    .await
+    .unwrap();
+    let row: Option<serde_json::Value> =
+        sqlx::query_scalar("select value from knobas.setting where key = 'expiry.keep.yard'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, None, "the keep times went with their source");
+}
+
+/// A lane's keep times, set on the page (#2753): its dialog lists each
+/// resting state for the lane and for each flow seen in it, with where each
+/// value comes from; a value set at the lane is what its flows inherit; one
+/// put back inherits again; and the next run applies a flow's own time.
+#[tokio::test]
+async fn a_lane_and_its_flows_keep_times_of_their_own() {
+    use knobas_app::sources::keeps::{parent_keeps, set_parent_keep, set_source_keep};
+    use knobas_source::expiry::Keep;
+    use knobas_sync::expiry::KeepFrom;
+    let (pool, connector) = scratch("yard-lane-keeps").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let source = add_source(
+        &pool,
+        &registry,
+        "yard",
+        serde_json::json!({ "lanes": true, "now": NOON }),
+    )
+    .await;
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let reefer = "yard:lane-reefer";
+
+    set_source_keep(
+        &pool,
+        &registry,
+        "yard",
+        "transfer",
+        "done",
+        Some(Keep::Week),
+    )
+    .await
+    .unwrap();
+    let listed = parent_keeps(&pool, &registry, "yard", reefer)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    let transfers = &listed[0];
+    assert_eq!(
+        (transfers.kind.as_str(), transfers.group_label.as_deref()),
+        ("transfer", Some("Flow"))
+    );
+    let scopes = |kinds: &[knobas_app::sources::keeps::ParentKindKeeps]| {
+        kinds[0]
+            .scopes
+            .iter()
+            .map(|s| {
+                let done = &s.states[0];
+                (s.group.clone(), done.keep, done.inherited, done.from)
+            })
+            .collect::<Vec<_>>()
+    };
+    let flows: Vec<Option<String>> = transfers.scopes.iter().map(|s| s.group.clone()).collect();
+    assert_eq!(flows[0], None, "the lane itself first");
+    assert!(flows.len() > 1, "flows seen in the lane: {flows:?}");
+    assert!(
+        scopes(&listed)
+            .iter()
+            .all(|(_, keep, inherited, from)| keep.is_none()
+                && *inherited == Keep::Week
+                && *from == KeepFrom::Source),
+        "{:?}",
+        scopes(&listed)
+    );
+
+    // The lane keeps done transfers a month; its flows inherit the lane's.
+    let after = set_parent_keep(
+        &pool,
+        &registry,
+        "yard",
+        reefer,
+        None,
+        "transfer",
+        "done",
+        Some(Keep::Month),
+    )
+    .await
+    .unwrap();
+    let rows = scopes(&after);
+    assert_eq!(
+        rows[0],
+        (None, Some(Keep::Month), Keep::Week, KeepFrom::Source)
+    );
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|r| r.2 == Keep::Month && r.3 == KeepFrom::Parent),
+        "{rows:?}"
+    );
+
+    // One flow keeps them not at all; put back, it inherits again.
+    let flow = flows[1].clone().unwrap();
+    let after = set_parent_keep(
+        &pool,
+        &registry,
+        "yard",
+        reefer,
+        Some(&flow),
+        "transfer",
+        "done",
+        Some(Keep::DoNotKeep),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        scopes(&after)[1],
+        (
+            Some(flow.clone()),
+            Some(Keep::DoNotKeep),
+            Keep::Month,
+            KeepFrom::Parent
+        )
+    );
+
+    // The next run applies it: that flow's done transfers in the reefer lane
+    // leave, the other lanes' stay.
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let gone: Vec<(String, String, bool, bool)> = transfers_with_flow(&pool).await;
+    assert!(
+        gone.iter()
+            .any(|(id, f, live, _)| id.starts_with("yard:reefer-") && *f == flow && !live),
+        "{gone:?}"
+    );
+    assert!(
+        gone.iter()
+            .filter(|(id, f, ..)| !id.starts_with("yard:reefer-") && *f == flow)
+            .all(|(_, _, live, _)| *live),
+        "{gone:?}"
+    );
+
+    let back = set_parent_keep(
+        &pool,
+        &registry,
+        "yard",
+        reefer,
+        Some(&flow),
+        "transfer",
+        "done",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(scopes(&back)[1].1, None);
+
+    // A lane the source does not hold is refused.
+    assert!(
+        parent_keeps(&pool, &registry, "yard", "yard:lane-nowhere")
+            .await
+            .is_err()
+    );
+}
+
+/// Each done transfer: its id, its flow, whether it is live and expired.
+async fn transfers_with_flow(pool: &sqlx::PgPool) -> Vec<(String, String, bool, bool)> {
+    sqlx::query_as(
+        "select e.id, i.payload->>'flow', e.deleted_at is null, e.expired
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.source_id = 'yard' and i.kind = 'transfer' and i.payload->>'state' = 'done'
+          order by e.id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }

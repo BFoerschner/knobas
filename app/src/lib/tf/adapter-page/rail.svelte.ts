@@ -58,6 +58,8 @@ export type RailLine =
       open: boolean | null;
       /** Its counts' columns (#2736), {@link RAIL_COUNTS} of them: each its count and the address it opens, or none. */
       counts: (RailCell | null)[];
+      /** The item the row is a scope of (#2753), a parent whose menu offers *Keep finished…*; `null` for none. */
+      entity: string | null;
     }
   | { kind: "note"; key: string; depth: number; text: string };
 
@@ -172,6 +174,7 @@ export function railTree(
         href: pageHash(section, source.id, ""),
         open,
         counts: railCells(section, source.id, answer?.rail?.counts ?? []),
+        entity: null,
       },
       shown: true,
     });
@@ -203,6 +206,7 @@ export function railTree(
             href: pageHash(section, source.id, row.path, state),
             open: rowOpen,
             counts: railCells(section, source.id, row.counts),
+            entity: row.entity ?? null,
           },
           shown,
         });

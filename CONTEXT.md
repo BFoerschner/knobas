@@ -171,7 +171,7 @@ Dropping a deleted source's items from the [mirror](#mirror) and tombstoning the
 _Avoid_: sweep, cleanup, delete (entities are tombstoned, never deleted)
 
 **Expiry**:
-An item leaving the [mirror](#mirror) because it has rested in a state longer than the reader keeps that state for, though its source still has it. Only for a [kind](#kind) whose adapter declares that its items expire, such as a short-lived process. The reader says how long each state is kept, for the source, for a parent under it and for a group inside that parent, and the nearest setting wins. An item that is [linked](#link) or sits in a [job](#job) does not expire. Not a [sweep](#sweep), which follows what the source no longer has, and never held by the [tombstone hold](#tombstone-hold). Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) (ADR-0068) and not built yet (#2635).
+An item leaving the [mirror](#mirror) because it has rested in a state longer than the reader keeps that state for, though its source still has it. Only for a [kind](#kind) whose adapter declares that its items expire, such as a short-lived process. The reader says how long each state is kept, for the source, for a parent under it and for a group inside that parent, and the nearest setting wins. An item that is [linked](#link) or sits in a [job](#job) does not expire. Not a [sweep](#sweep), which follows what the source no longer has, and never held by the [tombstone hold](#tombstone-hold). Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) (ADR-0068), built with spec #2719 (#2751).
 _Avoid_: retention, TTL, cleanup, purge (a removed source's items), sweep
 
 **Tombstone**:

@@ -320,6 +320,16 @@ test("a source whose records missed a role's path says which role and which path
   expect(roleMissLines({ kinds: [ticket], role_misses: [] })).toEqual([]);
 });
 
+test("an expiring kind whose finished instant missed says its expiry is off and the path (#2751)", () => {
+  const transfer = { id: "transfer", label: "Transfer", plural: "Transfers", monogram: "TF", full_sync_exhaustive: false };
+  const miss = { role: "expiry", kind: "transfer", field: "finished", path: "ended" };
+  expect(roleMissLines({ kinds: [transfer], role_misses: [miss] })).toEqual([
+    "Finished transfers stay in the mirror: no transfer resolves finished at ended.",
+  ]);
+  const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [miss] };
+  expect(sourceState(source, health("ok"), status(), NOW).text).toBe("Synced 4 min ago, expiry off (ended)");
+});
+
 // #1477: Backfill is also the way out of a sync that stopped on a position the
 // server no longer has (TeamCity's deleted newest build), and its refusal sends
 // the reader here. The line says it starts over from no position, not only that

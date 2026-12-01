@@ -107,6 +107,7 @@
   import { walkAfter, walkMax, type Walk } from "../../sources/walk";
   import TfDialog from "./TfDialog.svelte";
   import TfLinkHandoffSection from "./TfLinkHandoffSection.svelte";
+  import TfKeepsSection from "./TfKeepsSection.svelte";
   import TfSiteSection from "../site/TfSiteSection.svelte";
   import { siteStore } from "../site/site.svelte";
   import TfPasswordsSection from "./TfPasswordsSection.svelte";
@@ -721,6 +722,9 @@
 
 <!-- Per-source external link handoff (ADR-0061), after Site. -->
 <TfLinkHandoffSection source={source.id} {name} openInside={siteStore.settings.get(source.id)?.open_inside ?? false} />
+
+<!-- How long finished items of an expiring kind stay (#2752, ADR-0068); nothing for a source with none. -->
+<TfKeepsSection source={source.id} {name} />
 
 <section class="tf-stg-sec">
   <h2>Schedule</h2>

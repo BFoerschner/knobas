@@ -71,9 +71,16 @@ impl Yard {
             })
             .expect("the yard builds");
         let mut conn = self.connector.connect().await.unwrap();
-        knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, source.as_ref())
-            .await
-            .expect("the yard syncs");
+        // The engine judges expiry at the fixture's own pinned instant (#2751).
+        let noon = chrono::DateTime::parse_from_rfc3339(NOON)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        knobas_sync::expiry::at(
+            noon,
+            knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, source.as_ref()),
+        )
+        .await
+        .expect("the yard syncs");
     }
 
     fn secrets() -> Arc<dyn SecretStore> {

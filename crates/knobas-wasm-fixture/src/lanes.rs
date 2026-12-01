@@ -148,6 +148,26 @@ pub fn payload_paths() -> KindPaths {
         started: at("started"),
         finished: at("finished"),
         group: at("flow"),
+        // A finished transfer leaves the mirror (#2751, ADR-0068): a done
+        // one after a day and a failed one after a week, unless the reader
+        // keeps them otherwise. Waiting and paused ones have not finished.
+        expiry: Some(knobas_adapter_sdk::spi::expiry::Expiry {
+            finished: at("finished"),
+            rest: vec![
+                knobas_adapter_sdk::spi::expiry::Rest {
+                    value: "done".into(),
+                    keep: knobas_adapter_sdk::spi::expiry::Keep::Day,
+                },
+                knobas_adapter_sdk::spi::expiry::Rest {
+                    value: "failed".into(),
+                    keep: knobas_adapter_sdk::spi::expiry::Keep::Week,
+                },
+            ],
+            group: Some(knobas_adapter_sdk::spi::expiry::ExpiryGroup {
+                label: "Flow".into(),
+                at: at("flow"),
+            }),
+        }),
         ..KindPaths::default()
     }
 }

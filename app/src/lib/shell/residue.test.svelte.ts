@@ -321,6 +321,10 @@ vi.mock("../ipc/sources", () => ({
   pageOlder: () => deferred(null),
   pagePace: () => deferred(null),
   setPagePace: (_id: string, pace: unknown) => deferred(pace),
+  sourceKeeps: () => deferred([]),
+  setSourceKeep: () => deferred([]),
+  parentKeeps: () => deferred([]),
+  setParentKeep: () => deferred([]),
 }));
 
 /**
@@ -741,6 +745,8 @@ const TfPwFile = (await import("../tf/passwords/TfPwFile.svelte")).default;
 const { model: passwordModel } = await import("../tf/passwords/model");
 const TfPasswordsSection = (await import("../tf/settings/TfPasswordsSection.svelte")).default;
 const TfLinkHandoffSection = (await import("../tf/settings/TfLinkHandoffSection.svelte")).default;
+const TfKeepsSection = (await import("../tf/settings/TfKeepsSection.svelte")).default;
+const TfKeepDialog = (await import("../tf/adapter-page/TfKeepDialog.svelte")).default;
 
 /** The Passwords page's reads (ADR-0056), answering late: one source, one folder, one entry with a code. */
 function passwordPorts() {
@@ -4294,6 +4300,52 @@ const CASES: Case[] = [
           source: "jira",
           name: "Tidewater Jira",
           openInside: false,
+        },
+      }),
+    }),
+  },
+  {
+    // A source's keep times (#2752): its read answers late.
+    name: "TfKeepsSection",
+    source: "lib/tf/settings/TfKeepsSection.svelte",
+    open: (target) => ({
+      app: mount(TfKeepsSection, {
+        target,
+        props: {
+          source: "yard",
+          name: "Harbour yard",
+          ports: {
+            read: () => deferred([{ kind: "transfer", plural: "Transfers", states: [{ value: "done", tone: "ok", suggested: "1d", keep: null }] }]),
+            save: () => deferred([]),
+          },
+        },
+      }),
+    }),
+  },
+  {
+    // *Keep finished…* on a lane (#2753): its read answers late.
+    name: "TfKeepDialog",
+    source: "lib/tf/adapter-page/TfKeepDialog.svelte",
+    open: (target) => ({
+      app: mount(TfKeepDialog, {
+        target,
+        props: {
+          source: "yard",
+          parent: "yard:lane-reefer",
+          label: "Reefer lane",
+          onclose: () => {},
+          ports: {
+            read: () =>
+              deferred([
+                {
+                  kind: "transfer",
+                  plural: "Transfers",
+                  group_label: "Flow",
+                  scopes: [{ group: null, states: [{ value: "done", tone: "ok", keep: null, inherited: "1d", from: "adapter" }] }],
+                },
+              ]),
+            save: () => deferred([]),
+          },
         },
       }),
     }),

@@ -12,7 +12,7 @@
  * handed, a fact per key.
  */
 import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
-import type { PageOlder, SourceSummary } from "../../../../ipc/sources";
+import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -392,10 +392,54 @@ function yardRail(all: Transfer[]): PageRail {
   const lanes: RailRow[] = LANES.map((name) => {
     const key = name.split(" ")[0]!.toLowerCase();
     const of = all.filter((t) => t.lane === key);
-    return { key, label: name, tone: mark(of), path: "", state: { scope: [key] }, rows: [], folded: false, counts: counts(of, [key, name]) };
+    // The lane is the transfers' parent (#2753): its menu offers *Keep finished…*.
+    return { key, label: name, tone: mark(of), path: "", state: { scope: [key] }, rows: [], folded: false, counts: counts(of, [key, name]), entity: `${sourceId}:lane-${key}` };
   });
   return {
     rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false, counts: counts(all, null) }],
     counts: counts(all, null),
   };
+}
+
+/**
+ * A source's keep times (#2752), as the backend answers `source_keeps`: the fixture's transfers rest when done
+ * (a day suggested) or failed (a week), with what the reader set in this window. Any other adapter has none.
+ */
+export function fakeKeeps(sources: readonly SourceSummary[], kept: ReadonlyMap<string, ReadonlyMap<string, Keep>>, sourceId: string): KindKeeps[] {
+  const source = sources.find((one) => one.id === sourceId);
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture") return [];
+  const set = kept.get(sourceId);
+  const state = (value: string, tone: Tone, suggested: Keep) => ({ value, tone, suggested, keep: set?.get(`transfer\0${value}`) ?? null });
+  return [{ kind: "transfer", plural: "Transfers", states: [state("done", "ok", "1d"), state("failed", "err", "7d")] }];
+}
+
+/**
+ * A lane's keep times (#2753), as the backend answers `parent_keeps`: the lane and each flow the yard runs, each state
+ * set there or inheriting the nearest of the lane's, the source's and the adapter's suggestion. The lane must be one of
+ * the fixture's.
+ */
+export function fakeParentKeeps(sources: readonly SourceSummary[], kept: ReadonlyMap<string, ReadonlyMap<string, Keep>>, sourceId: string, parent: string): ParentKindKeeps[] {
+  const source = sources.find((one) => one.id === sourceId);
+  const lanes = LANES.map((name) => `${sourceId}:lane-${name.split(" ")[0]!.toLowerCase()}`);
+  if (source === undefined || source.adapter_kind !== "wasm-fixture" || !lanes.includes(parent)) {
+    throw { code: "not_found", message: `no item ${parent}`, source_id: sourceId };
+  }
+  const set = kept.get(sourceId);
+  const at = (state: string, group: string | null) => set?.get(`transfer\0${state}\0${parent}\0${group ?? ""}`) ?? null;
+  const rest: [string, Tone, Keep][] = [
+    ["done", "ok", "1d"],
+    ["failed", "err", "7d"],
+  ];
+  const scope = (group: string | null) => ({
+    group,
+    states: rest.map(([value, tone, suggested]) => {
+      const fromSource = set?.get(`transfer\0${value}`) ?? null;
+      const fromParent = group === null ? null : at(value, null);
+      const [inherited, from]: [Keep, KeepFrom] =
+        fromParent !== null ? [fromParent, "parent"] : fromSource !== null ? [fromSource, "source"] : [suggested, "adapter"];
+      return { value, tone, keep: at(value, group), inherited, from };
+    }),
+  });
+  return [{ kind: "transfer", plural: "Transfers", group_label: "Flow", scopes: [scope(null), ...["Discharge", "Load", "Restow"].map(scope)] }];
 }

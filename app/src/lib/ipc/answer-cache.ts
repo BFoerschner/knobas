@@ -179,6 +179,10 @@ export const QUIET: ReadonlySet<string> = new Set([
   // The reader's pace for a source's page (#2743): a setting row no kept read answers from, read and written.
   "page_pace",
   "set_page_pace",
+  // A source's keep times (#2752): a settings row no kept read answers.
+  "source_keeps",
+  // A parent's keep times (#2753): the same row, and the mirror's groups, read for a dialog.
+  "parent_keeps",
   "standup_publish_target",
   "list_contexts",
   "entity_view",
