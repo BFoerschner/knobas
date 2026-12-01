@@ -64,6 +64,7 @@
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
   import { itemPageHash } from "../adapter-page/pages.svelte";
+  import { replaceAddress } from "../opener";
 
   let {
     id,
@@ -109,10 +110,8 @@
       (found) => {
         if (!live) return;
         // An item has one place (#2740): a link to the detail of an item its adapter's page opens goes on to the
-        // page, in this entry's stead, while the reader still stands here.
-        const onPage = itemPageHash(found.row.entity_id, found.row.kind);
-        if (onPage !== null && standsHere(entity)) location.replace(onPage);
-        else detail = found;
+        // page, without drawing the detail first.
+        if (!goOnToPage(found, entity)) detail = found;
       },
       (error: unknown) => {
         if (!live) return;
@@ -133,6 +132,22 @@
       live = false;
     };
   });
+
+  // The pages answered after the item did (a window that starts on such a link): the drawn detail goes on to the page.
+  $effect(() => {
+    if (detail !== null) goOnToPage(detail, untrack(() => id));
+  });
+
+  /**
+   * Put the address of `found` on its adapter's page in this entry's stead, when its kind opens there and the reader
+   * still stands on its link (#2740). The entry keeps its opener, so Back and `Esc` skip the link.
+   */
+  function goOnToPage(found: EntityDetail, entity: string): boolean {
+    const onPage = itemPageHash(found.row.entity_id, found.row.kind);
+    if (onPage === null || !standsHere(entity)) return false;
+    replaceAddress(onPage);
+    return true;
+  }
 
   /** Whether the window's address is still this item's page, however its id is encoded. */
   function standsHere(entity: string): boolean {

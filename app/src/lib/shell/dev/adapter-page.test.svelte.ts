@@ -985,3 +985,19 @@ test("an item of a source that fills no page opens its detail, never a page", as
   await until(() => title().includes("Discharge QWRU 7654321"), "the detail never drew");
   expect(location.hash).toBe("#/item/z-gone%3Areefer-1");
 });
+
+test("a link the window starts on goes on to the page once the pages arrive after the item", async () => {
+  // The item answers before the installed pages: its detail is drawn first, then the page takes the link's place.
+  let answer: () => void = () => {};
+  const pages = installed["installed_pages"]!;
+  installFakeTauri({ ...installed, installed_pages: (args) => new Promise((resolve) => (answer = () => resolve(pages(args)))) });
+  location.hash = "#/inbox";
+  location.hash = "#/item/a-yard%3Areefer-89806319";
+  app = mount(App, { target, props: {} });
+  await until(() => title().includes("Discharge QWRU 1234567"), "the detail never drew");
+  answer();
+  await until(() => location.hash === TRANSFER_ADDRESS, `the link stayed at ${location.hash}`);
+  await until(() => title() === "Discharge QWRU 1234567 Running", "the transfer's address never drew");
+  history.back();
+  await until(() => location.hash === "#/inbox", `Back went to ${location.hash}`);
+});
