@@ -175,7 +175,13 @@ export function heldBlock(section: string, block: number): string {
  * Each block's JSON, once: a block drawn was said when it landed, so a read compares only its own (#2755: a table of
  * thousands of rows said three times a read, whole, held the scroll for a frame or more at 4x).
  */
-const saidOf = new WeakMap<object, string>();
+let saidOf = new WeakMap<object, string>();
+
+/** Every block said afresh: a test's reset. A block is said by what it holds, so nothing else needs it. */
+export function forgetSaid(): void {
+  saidOf = new WeakMap();
+}
+
 function said(value: object): string {
   let text = saidOf.get(value);
   if (text === undefined) {
