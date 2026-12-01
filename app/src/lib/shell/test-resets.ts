@@ -59,6 +59,7 @@ export const RESETS: Record<string, () => Promise<void>> = {
   // The installed adapter pages and their entries (#2726): a test's page would give the next one's nav its entry.
   "tf/adapter-page/pages.svelte.ts#held": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   "tf/adapter-page/pages.svelte.ts#entries": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/pages.svelte.ts#opening": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   "tf/adapter-page/walk.svelte.ts#walk": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/walk.svelte.ts#going": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/paces.svelte.ts#chosen": async () => (await import("../tf/adapter-page/paces.svelte")).forgetPaces(),
