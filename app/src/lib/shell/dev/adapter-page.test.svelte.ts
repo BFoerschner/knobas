@@ -906,20 +906,20 @@ test("a lane's menu offers Keep finished…, whose dialog sets the lane's and a 
 
 // -- An item opens at its address from anywhere (#2740) -----------------------------------------------------------
 
-/** A transfer of the yard as the mirror holds it: what the launcher finds and what `get_entity` answers. */
-const TRANSFER_ROW = {
-  entity_id: "a-yard:reefer-89806319",
+/** A transfer of a source that no longer fills the page, as the mirror still holds it. */
+const GONE_ROW = {
+  entity_id: "z-gone:reefer-1",
   kind: "transfer",
-  source_id: "a-yard",
-  title: "Discharge QWRU 1234567",
+  source_id: "z-gone",
+  title: "Discharge QWRU 7654321",
   updated_at: "2026-12-01T11:59:40Z",
   synced_at: "2026-12-01T12:00:00Z",
   path: "Reefer lane",
   state: null,
 };
 
-/** The fake answering the launcher's `qwru` with the transfer under its kind's name, and the mirror holding `rows`. */
-function holdingTransfers(rows: (typeof TRANSFER_ROW)[]): void {
+/** The fake answering the launcher's `qwru` with `rows` under their kind's name, and the mirror holding them. */
+function holdingTransfers(rows: (typeof GONE_ROW)[]): void {
   const search = installed["search"]!;
   const getEntity = installed["get_entity"]!;
   installFakeTauri({
@@ -948,12 +948,12 @@ const launcher = () => target.querySelector<HTMLElement>('.tf [role="dialog"].tf
 const TRANSFER_ADDRESS = `${PAGE}/a-yard/transfer/reefer-89806319`;
 
 test("an item its kind opens on the page is listed under its kind's name and opens there from the launcher, on no walk", async () => {
-  holdingTransfers([TRANSFER_ROW]);
+  // The fake's mirror holds the yard's transfers of every source whose yard is on, as the real one does after a sync.
   await start("#/inbox");
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
   await until(() => launcher() !== null, "⌘K never opened the launcher");
   const box = launcher()!.querySelector("input")!;
-  box.value = "QWRU";
+  box.value = "QWRU 1234567";
   box.dispatchEvent(new Event("input", { bubbles: true }));
   await until(() => text(launcher()?.querySelector(".tf-ln-res")).includes("Discharge QWRU 1234567"), "the launcher never found the transfer");
   expect([...launcher()!.querySelectorAll(".tf-ln-lab")].map(text)).toContain("Transfers");
@@ -970,7 +970,6 @@ test("an item its kind opens on the page is listed under its kind's name and ope
 });
 
 test("a link to the detail of an item its kind opens on the page goes on to the page, and Back does not return to the link", async () => {
-  holdingTransfers([TRANSFER_ROW]);
   await start("#/inbox");
   location.hash = "#/item/a-yard%3Areefer-89806319";
   await until(() => location.hash === TRANSFER_ADDRESS, `the link stayed at ${location.hash}`);
@@ -981,8 +980,7 @@ test("a link to the detail of an item its kind opens on the page goes on to the 
 
 test("an item of a source that fills no page opens its detail, never a page", async () => {
   // A source removed since: the mirror still holds its transfer, and no page is drawn for it.
-  const gone = { ...TRANSFER_ROW, entity_id: "z-gone:reefer-1", source_id: "z-gone", title: "Discharge QWRU 7654321" };
-  holdingTransfers([gone]);
+  holdingTransfers([GONE_ROW]);
   await start("#/item/z-gone%3Areefer-1");
   await until(() => title().includes("Discharge QWRU 7654321"), "the detail never drew");
   expect(location.hash).toBe("#/item/z-gone%3Areefer-1");

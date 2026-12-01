@@ -15,6 +15,7 @@ import { fakeLog } from "./run-reads";
 import { fakeFavourites, fakeListSearch } from "./smart-lists";
 import { FIXTURE_SOURCES } from "./sources";
 import { fakeTicketViewLines } from "./ticket-views";
+import { fakeYardEntries } from "./views/adapter-page";
 import { FIXTURE_QUEUE } from "./write-queue";
 import { keyOf } from "../../../time/format";
 import { runPairs } from "../../../tf/filter/filter";
@@ -551,7 +552,8 @@ function wordSearch(raw: string, titles: boolean): SearchResponse | null {
     hits.push({ ...hit, rank: 1 - hits.length / 100, excerpts: titles ? [] : fixtureExcerpts("", body, words, 1) });
     byKind.set(hit.kind, hits);
   }
-  for (const entry of CORPUS) {
+  // The yard's transfers (#2740) stand in the mirror beside the corpus, under their kind's name as any item.
+  for (const entry of [...CORPUS, ...fakeYardEntries(FIXTURE_SOURCES)]) {
     if (entry.deleted_at !== null || LEFT_OUT.has(entry.kind) || !wanted(entry.kind)) continue;
     const row = mirrorRow(entry);
     const body = titles || namesOnly(entry.kind) ? "" : entry.body_text;

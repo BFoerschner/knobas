@@ -164,6 +164,29 @@ function transfers(now: number): Transfer[] {
   });
 }
 
+/**
+ * The yard's transfers as the mirror holds them (#2740), for every fixture source whose yard is on: what the launcher
+ * finds and what `get_entity` answers, shaped as the fake corpus's entries (`corpus.ts`), so a transfer opens from
+ * them as from the real mirror. The entity id is `<source>:<key>`, the key the one its row's address names.
+ */
+export function fakeYardEntries(sources: readonly SourceSummary[], now = Date.now()) {
+  return sources
+    .filter((source) => source.adapter_kind === "wasm-fixture" && (source.config as Record<string, unknown> | null)?.["lanes"] === true)
+    .flatMap((source) =>
+      transfers(now).map((one) => ({
+        entity_id: `${source.id}:${one.row.key}`,
+        kind: "transfer",
+        title: one.head.title,
+        updated_at: new Date(one.started).toISOString(),
+        body_text: one.head.sub,
+        author: null,
+        web_url: null,
+        deleted_at: null,
+        payload: { source: source.id, path: one.head.facts[0]![1], chip: { text: one.state, tone: TONE[one.state] } } as Record<string, unknown>,
+      })),
+    );
+}
+
 /** A transfer's address (#2733): a head with its state and step, and facts; a key the yard does not hold says so. */
 function transferPage(key: string, lanes: boolean): SourceView {
   const found = lanes ? transfers(Date.now()).find((one) => one.row.key === key) : undefined;
