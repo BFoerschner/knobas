@@ -385,7 +385,7 @@ Added 2026-11-22 (ADR-0056, `passwords.css`).
 
 ### Dialog footer
 
-Right-aligned, `var(--control-gap)` apart, at the default size. A ghost *Cancel* comes first, then the primary. An extra action (an edit dialog's *Delete*, `.tf-first`) goes on the far left, two of them side by side, and what the primary waits for (`why`) stands just left of *Cancel*. Every dialog has a primary, except a viewer ([Header](#header)), which has no footer.
+Right-aligned, `var(--control-gap)` apart, at the default size. A ghost *Cancel* comes first, then the primary. An extra action (an edit dialog's *Delete*, `.tf-first`) goes on the far left, two of them side by side, and what the primary waits for (`why`) stands just left of *Cancel*. Every dialog has a primary, except a viewer ([Header](#header)), which has no footer. Nor has a dialog of settings whose every pick saves at once, as a pick in Settings does: *Keep finished…* on an adapter page's rail (#2753, amended 2026-12-01). Nothing in it waits for a press, so it has no footer and the scrim closes it, as a viewer's does.
 
 ### Danger
 

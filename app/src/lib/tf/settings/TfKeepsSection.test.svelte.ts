@@ -75,7 +75,7 @@ test("each resting state lists the six choices, starting at the adapter's sugges
   ]);
   expect(done!.value).toBe("1d");
   expect(failed!.value).toBe("30d");
-  expect(target.textContent).toContain("A longer one brings back nothing that has already left the mirror.");
+  expect(target.textContent).toContain("A longer one brings nothing back by itself: what has left the mirror returns only when the source hands it again.");
 });
 
 test("a choice saves at once, and the suggestion is saved as following the adapter", async () => {

@@ -34,4 +34,4 @@ export function keepToSave(keep: Keep, suggested: Keep): Keep | null {
 
 /** What a shorter and a longer keep time do, said once under the choices. */
 export const KEEP_NOTE =
-  "A shorter time takes effect at the next sync. A longer one brings back nothing that has already left the mirror.";
+  "A shorter time takes effect at the next sync. A longer one brings nothing back by itself: what has left the mirror returns only when the source hands it again.";
