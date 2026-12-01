@@ -177,7 +177,7 @@ const PLACES = [
   { name: "inbox", start: "#/time", nav: "inbox", hash: "#/inbox", away: "time", tabs: true },
   // An adapter page (spec #2719, #2755): the fixture's yard (`?fake-page`), drawn from the mirror and then from the
   // source's answer, its watch reading again every 5 s; and a row's press, a transfer's address.
-  { name: "adapter-page", fixture: true, fake: "fake-page", start: "#/time", go: YARD, hash: YARD, away: "time" },
+  { name: "adapter-page", fixture: true, fake: "fake-page", start: "#/time", nav: "wasm-fixture.survey-desk", hash: "#/wasm-fixture.survey-desk", away: "time" },
   { name: "adapter-row", fixture: true, fake: "fake-page", start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, away: "Escape" },
   { name: "code", start: "#/time", nav: "code", hash: "#/code", away: "time", tabs: true },
   { name: "repo", start: "#/code", press: `${shown} a[href^="#/repo/"]`, hash: "#/repo/", away: "Escape", tabs: true },

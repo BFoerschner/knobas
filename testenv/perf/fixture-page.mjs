@@ -2,7 +2,7 @@
 // the running windowless backend's own install command, adds a source of it with its yard on, and syncs it once, so the
 // open and keys budgets can open an adapter page over the real backend. The saved scale database holds no adapter: this
 // is how a budget run gets one, into its own copy, with no other harness. Run again on the same copy it installs and adds
-// nothing twice (a rebuilt fixture updates the install in place), and syncs again.
+// nothing twice (a rebuilt fixture updates the install from the same manifest), and syncs again.
 //
 //   node testenv/perf/fixture-page.mjs --port <backend port> [--root <checkout>]
 //
@@ -11,6 +11,7 @@
 // the wall clock, and it syncs only when asked (a ten-year interval, as the saved sources), so no run lands while the
 // budgets measure. Its page's address is `#/wasm-fixture.survey-desk/perf-yard`. Prints `fixture-page: ready` at the end.
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +44,11 @@ const preview = await invoke("preview_install_adapter", { manifest }).catch((err
 if (!installed) {
   await invoke("install_adapter", { manifest, sha256: preview.confirm_sha256, declined: null });
   console.log(`fixture-page: installed ${KIND} from ${manifest}`);
+} else if (installed.artifact_sha256 !== JSON.parse(readFileSync(manifest, "utf8")).artifact.sha256) {
+  // A fixture rebuilt since the copy's install (an install refuses a kind installed): updated from the same manifest, its origin.
+  const update = await invoke("preview_update_adapter", { kind: KIND });
+  await invoke("update_adapter", { kind: KIND, sha256: update.release.confirm_sha256, declined: null });
+  console.log(`fixture-page: updated ${KIND} from ${manifest}`);
 } else console.log(`fixture-page: ${KIND} is installed already`);
 
 const sources = await invoke("list_sources", {});

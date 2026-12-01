@@ -281,9 +281,12 @@ built fixture (`testenv/fixture-sources.sh --stage`), installs it through the ba
 manifest path is an origin as a URL is), adds the source `perf-yard` with its yard on and a ten-year interval, and syncs
 it once. Run again on the same copy, it installs and adds nothing twice. `open-budget.sh` runs it after
 `just wasm-fixture`, so `just open-budget --real <port>` needs nothing more. A backend started by hand on a clone can
-take it the same way. `adapter-page` opens `#/wasm-fixture.survey-desk/perf-yard` by its address, useful once its table's
-rows are drawn; `adapter-row` presses a row, a transfer's address. The yard moves with the wall clock, a transfer every
-20 s in its busiest lane, so a round's read often brings rows the held read or the mirror's draw lacked.
+take it the same way. `adapter-page` presses the page's nav entry (the copy's one source of it, `perf-yard`), useful once
+its table's rows are drawn; `adapter-row` presses a row, a transfer's address. The yard moves with the wall clock, a
+transfer every 20 s in its busiest lane, so a round's read often brings rows the held read or the mirror's draw lacked.
+They join at the table's top at once, since nobody points at it (ADR-0067, #2745). The place names its table's body
+(`joins`), and a row there pushed down by whole rows, with the body where it was and the rows' order kept, has `joined`
+rather than moved (#2767). Any other move of a row is `moved`, and fails.
 
 A box held unseen in its room (`visibility: hidden`: a detail page's header and tabs waiting for their reads, Backup's
 ticks, a ticket's actions; `docs/decisions/2026-11-17-nothing-moves-once-drawn.md`) is not useful until it shows, so a
