@@ -257,6 +257,8 @@
   {#if page !== undefined && source === undefined}
     <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
   {:else if view === null && reads.failed !== null}
+    <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
+    <div class="tf-acts tf-live-bar">{@render live()}</div>
     <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
   {:else if reads.none}
     <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>

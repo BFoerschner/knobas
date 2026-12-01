@@ -334,6 +334,18 @@ test("a read that fails doubles the wait up to a minute, the control says No ans
   expect(read).toHaveLength(before + 1);
 });
 
+test("an address never read whose source does not answer still has the Live control, saying No answer and counting down (#2744)", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: NOON });
+  installFakeTauri(withFixture(demoHandlers(), () => Promise.reject({ code: "unreachable", message: "the yard does not answer", source_id: "a-yard" })));
+  location.hash = PAGE;
+  app = mount(App, { target, props: {} });
+  await until(() => text(shown()?.querySelector(".tf-cfail")).includes("could not be read"), "the failure never drew");
+  expect(word()).toBe("No answer");
+  expect(live()!.title).toBe("Harbour yard did not answer. Asked again in 10 s.");
+  await pass(10_100);
+  expect(read, "asked again after twice the pace").toHaveLength(2);
+});
+
 test("a page's reads are held to four in flight per source; a tick rides the background lane, the first read and a press are a person's (#2744)", async () => {
   const lanes: boolean[] = [];
   const out: (() => void)[] = [];
