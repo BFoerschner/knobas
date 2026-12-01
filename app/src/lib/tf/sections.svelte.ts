@@ -163,9 +163,8 @@ export interface AddedSection {
 
 /**
  * Add a section at run time, with a nav entry after the built-in sections and before *Link sets* and *Time* (none when
- * `hidden`); returns
- * what takes it away again. Refuses an id or head that is already an address of the shell's: the address would be read
- * as two places. Every reader of the list follows it at once: the nav, the launcher, the addresses, crumbs and `Esc`.
+ * `hidden`); returns what takes it away again. Refuses an id or head that is already an address of the shell's: the
+ * address would be read as two places. Every reader of the list follows it at once: the nav, the launcher, the addresses, crumbs and `Esc`.
  */
 export function addSection(section: AddedSection): () => void {
   const heads = [section.id, ...(section.heads ?? [])];

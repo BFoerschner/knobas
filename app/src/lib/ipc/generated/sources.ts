@@ -2530,7 +2530,15 @@ export type ToneChoice = "ok" | "warn" | "err" | "info" | "muted" | "none";
 /**
  * The live items in one tone.
  */
-export type ToneCount = { tone: Tone, count: number, };
+export type ToneCount = { 
+/**
+ * The tone the items' state chips draw.
+ */
+tone: Tone, 
+/**
+ * How many live items draw it.
+ */
+count: number, };
 
 /**
  * Where a word's resulting tone comes from.

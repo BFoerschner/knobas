@@ -64,8 +64,8 @@ export function pageSwitchName(name: string): string {
 /** What the switch beside it says: where the page stands, and that its addresses open either way. */
 export function pageSwitchLine(name: string, hidden: boolean): string {
   return hidden
-    ? `\u201c${name}\u201d has no entry in the nav. Its addresses still open from the launcher and from links.`
-    : `\u201c${name}\u201d has an entry in the nav.`;
+    ? `${quoted(name)} has no entry in the nav. Its addresses still open from the launcher and from links.`
+    : `${quoted(name)} has an entry in the nav.`;
 }
 
 /**

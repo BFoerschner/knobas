@@ -7,6 +7,7 @@
  * The shell hands this the read ({@link useCountsRead}) and asks ({@link askCounts}); one read is in flight at a time,
  * and asks while it is out make one more read after it, so a burst of refreshes is two reads, not one per refresh.
  */
+import type { Tone } from "../../ipc/entity";
 import type { PageCounts } from "../../ipc/sources";
 import { pageSectionId } from "./address";
 
@@ -51,7 +52,7 @@ export function askCounts(): void {
 export function holdCounts(pages: readonly PageCounts[]): void {
   const next = new Map<string, NavCounts>();
   for (const page of pages) {
-    const of = (tone: string) => page.counts.find((one) => one.tone === tone)?.count ?? 0;
+    const of = (tone: Tone) => page.counts.find((one) => one.tone === tone)?.count ?? 0;
     next.set(pageSectionId(page.role), { warn: of("warn"), err: of("err") });
   }
   // The same counts again (a run that changed nothing waiting or failed): nothing drawn is told.

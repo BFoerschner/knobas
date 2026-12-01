@@ -218,7 +218,9 @@ pub struct PageCounts {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct ToneCount {
+    /// The tone the items' state chips draw.
     pub tone: knobas_source::Tone,
+    /// How many live items draw it.
     pub count: u32,
 }
 

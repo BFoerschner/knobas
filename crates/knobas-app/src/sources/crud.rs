@@ -1648,9 +1648,9 @@ pub async fn fillers(
 }
 
 /// Every installed adapter page (spec #2719, #2725, ADR-0066), in the order
-/// their adapters were installed (#2727): each page a template of the registry declares on a custom role's
-/// claim, with the **enabled** sources that fill that role, as [`fillers`]
-/// answers them, in id order. A page no enabled source fills is answered
+/// their adapters were installed (#2727): each page a template of the
+/// registry declares on a custom role's claim, with the **enabled** sources
+/// that fill that role, as [`fillers`] answers them, in id order. A page no enabled source fills is answered
 /// with none: the nav draws no entry for it, and Settings still lists it.
 /// Each says whether the reader hid its entry ([`super::nav`]). Read per
 /// call, as [`fillers`] is.
@@ -1705,8 +1705,9 @@ pub async fn installed_pages(
     for page in &mut pages {
         page.sources.sort_by(|a, b| a.id.cmp(&b.id));
     }
-    // The order the adapters were installed (#2727), so an install adds its entry after the reader's others; one
-    // adapter's pages in its claims' order. The sort is stable.
+    // The order the adapters were installed (#2727), so an install adds its
+    // entry after the reader's others; one adapter's pages in its claims'
+    // order. The sort is stable.
     let turn = |page: &super::InstalledPage| {
         installed
             .iter()
