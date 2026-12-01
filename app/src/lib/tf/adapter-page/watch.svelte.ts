@@ -91,12 +91,20 @@ export class PageWatch {
 
   /** The milliseconds to the next read by itself, from the last one; `null` while none goes by itself. */
   wait(now: number = Date.now()): number | null {
+    const base = this.every(now);
+    if (base === null) return null;
+    return this.fails === 0 ? base : Math.min(LONGEST_WAIT_MS, base * 2 ** this.fails);
+  }
+
+  /**
+   * The milliseconds between reads by themselves of a source that answers: the pace, or a follow's 2 s; `null` while
+   * none goes by itself. A silent rail source doubles it on its own count (`PageRails.due`, #2770).
+   */
+  every(now: number = Date.now()): number | null {
     const following = now < this.followUntil;
     // A follow is the reader's own write showing it took, as a press is: it reads while paused too.
     if (this.paused && !following) return null;
-    const base = following ? FOLLOW_EVERY_MS : PACE_MS[this.pace];
-    if (base === null) return null;
-    return this.fails === 0 ? base : Math.min(LONGEST_WAIT_MS, base * 2 ** this.fails);
+    return following ? FOLLOW_EVERY_MS : PACE_MS[this.pace];
   }
 
   /** A new address: its first read, a person's, at once. What the last address learned of the source goes with it. */

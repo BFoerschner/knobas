@@ -296,6 +296,32 @@ test("the rail's open sources join the watch: a tick reads them behind, a press 
   expect(rail.at(-1), "a press reads it as a person's").toEqual(["a-yard", false]);
 });
 
+test("a rail source that does not answer is asked half as often each time, up to a minute, while the page's own source keeps its pace; a press asks it at once (#2770)", async () => {
+  const handlers = withFixture(demoHandlers());
+  handlers["add_source"]!({
+    input: { id: "b-yard", display_name: "Second yard", config: { lanes: true }, adapter_kind: "wasm-fixture", base_url: "https://b.example", auth_kind: "Pat", sync_interval_secs: 900, enabled: true },
+  });
+  /** When each of the second yard's rail reads was asked, in seconds since the page drew. */
+  const asked: number[] = [];
+  const pageRail = handlers["page_rail"]!;
+  handlers["page_rail"] = (args) => {
+    if (args["sourceId"] !== "b-yard") return pageRail(args);
+    asked.push(Math.round((Date.now() - NOON.getTime()) / 1_000));
+    return Promise.reject({ code: "unreachable", message: "connection refused", source_id: "b-yard" });
+  };
+  await start(handlers);
+  await until(() => asked.length > 0, "the second yard's rail was never read");
+  const pageReads = read.length;
+  await pass(130_100);
+  expect(read.length - pageReads, "the page's own source answers, read every 5 s").toBe(26);
+  // Asked at the show, then 10 s, 20 s, 40 s after the ask before, then a minute at most.
+  expect(asked).toEqual([0, 10, 30, 70, 130]);
+  press("r");
+  await pass(0);
+  expect(asked.at(-1), "a press asks it at once").toBe(130);
+  expect(asked, "a press asks it at once").toHaveLength(6);
+});
+
 test("a read replaces only what changed, and never a block that holds a field the reader is typing in", async () => {
   let n = 0;
   const answer = (): SourceView => {

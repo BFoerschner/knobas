@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldToFour, unanswered, type ReadHow } from "./watch.svelte";
+import { heldToFour, LONGEST_WAIT_MS, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -288,6 +288,8 @@ export class PageRails {
   #turn = new Map<string, number>();
   /** The sources whose latest read is still out, by that read's turn. */
   #out = new Map<string, number>();
+  /** Each silent source: how many of its rail reads failed in a row, and when the latest of them was asked (#2770). */
+  #silence = new Map<string, { fails: number; asked: number }>();
 
   constructor(ports: RailPorts) {
     this.#ports = ports;
@@ -299,6 +301,7 @@ export class PageRails {
    */
   read(sourceId: string, page: string, behind = false): void {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
+    const asked = Date.now();
     this.#turn.set(sourceId, turn);
     this.#out.set(sourceId, turn);
     /** Land the answer of this turn's read; `false` for one a later read overtook. */
@@ -310,15 +313,30 @@ export class PageRails {
     };
     heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
       (rail) => {
-        if (land(() => ({ rail, failed: null }))) unanswered.delete(sourceId);
+        if (!land(() => ({ rail, failed: null }))) return;
+        unanswered.delete(sourceId);
+        this.#silence.delete(sourceId);
       },
       // The rows last drawn stay, read or drawn from the mirror, and no later draw lands over the failure (#2737). The
       // source's health line says why too.
       (error: unknown) => {
         const why = ipcErrorMessage(error);
-        if (land((was) => ({ rail: was?.rail ?? null, failed: why }))) unanswered.set(sourceId, why);
+        if (!land((was) => ({ rail: was?.rail ?? null, failed: why }))) return;
+        unanswered.set(sourceId, why);
+        this.#silence.set(sourceId, { fails: (this.#silence.get(sourceId)?.fails ?? 0) + 1, asked });
       },
     );
+  }
+
+  /**
+   * Whether the watch's own read (a tick, a follow) asks source `sourceId`'s rail now, with `every` the watch's
+   * milliseconds between reads (user story 48, ADR-0067): a source that answers, each time; a silent one half as often
+   * for each read that failed in a row, counted from when the last was asked, up to a minute. A press asks it whatever
+   * this says.
+   */
+  due(sourceId: string, every: number, now: number = Date.now()): boolean {
+    const silence = this.#silence.get(sourceId);
+    return silence === undefined || now - silence.asked >= Math.min(LONGEST_WAIT_MS, every * 2 ** silence.fails);
   }
 
   /**

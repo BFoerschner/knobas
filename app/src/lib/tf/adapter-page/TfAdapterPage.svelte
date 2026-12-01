@@ -82,7 +82,7 @@
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
-  import { PageWatch, silentSources } from "./watch.svelte";
+  import { LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
@@ -288,8 +288,10 @@
     watch.join((how) => {
       if (how === "first" || page === undefined) return;
       for (const one of railSources) {
-        // A follow after a write is the watch's own as much as a tick: it asks no source whose rail read is still out.
-        if (memory.isShut(one.id) || ((how === "tick" || how === "follow") && rails.reading(one.id))) continue;
+        // A follow after a write is the watch's own as much as a tick: it asks no source whose rail read is still out,
+        // and a silent one only once its wait is over, which doubles with each read that failed (#2770).
+        const own = how === "tick" || how === "follow";
+        if (memory.isShut(one.id) || (own && (rails.reading(one.id) || !rails.due(one.id, watch.every() ?? LONGEST_WAIT_MS)))) continue;
         rails.read(one.id, page.role, railBehind(how, one.id, source?.id ?? null));
       }
     }),
