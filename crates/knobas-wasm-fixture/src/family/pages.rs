@@ -13,7 +13,7 @@
 //!
 //! **The view state** (#2729): the page names one key, `tab`. The yard's
 //! head has two tabs, *Transfers* (`tab` unset) and *Lanes*
-//! (`tab=lanes`), which draws a line per lane (`PAGE_KEYS` in `lib.rs`). The fixture keeps nothing
+//! (`tab=lanes`), which draws a line per lane (`PAGE_STATE_KEYS` in `lib.rs`). The fixture keeps nothing
 //! between two reads: every answer is the address's, read from the clock.
 
 use knobas_adapter_sdk::SourceError;

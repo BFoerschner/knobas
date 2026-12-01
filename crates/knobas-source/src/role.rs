@@ -90,7 +90,7 @@ impl RoleClaim {
     pub fn with_page(mut self, name: &str) -> Self {
         self.page = Some(RolePage {
             name: name.to_owned(),
-            keys: Vec::new(),
+            state_keys: Vec::new(),
         });
         self
     }
@@ -98,10 +98,10 @@ impl RoleClaim {
     /// The claim with its role's page, named `name`, whose view state has
     /// `keys` (#2729).
     #[must_use]
-    pub fn with_page_keys(mut self, name: &str, keys: &[&str]) -> Self {
+    pub fn with_page_state_keys(mut self, name: &str, keys: &[&str]) -> Self {
         self.page = Some(RolePage {
             name: name.to_owned(),
-            keys: keys.iter().map(|&key| key.to_owned()).collect(),
+            state_keys: keys.iter().map(|&key| key.to_owned()).collect(),
         });
         self
     }
@@ -122,10 +122,12 @@ pub struct RolePage {
     /// keys ([`PageAddress::kept`](crate::page::PageAddress::kept)); a key
     /// named nowhere here is dropped. Each is at most [`STATE_KEY_MAX`]
     /// lowercase letters, digits, `-` and `_`, named once, at most
-    /// [`STATE_KEYS_MAX`] of them. Left out when empty.
+    /// [`STATE_KEYS_MAX`] of them. Left out when empty. Not `keys`: the
+    /// keyboard's keys are the shell's, and an adapter declares none
+    /// (ADR-0066).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
-    pub keys: Vec<String>,
+    pub state_keys: Vec<String>,
 }
 
 /// The most characters a page's name has: what the nav entry has room for.
@@ -179,7 +181,7 @@ pub fn check_pages(descriptor: &SourceDescriptor) -> Result<(), String> {
                  page's name is at most {PAGE_NAME_MAX}"
             ));
         }
-        check_keys(role, name, &page.keys)?;
+        check_keys(role, name, &page.state_keys)?;
         seen.push((role, name));
     }
     Ok(())
@@ -1525,7 +1527,7 @@ mod tests {
     fn a_page_names_its_view_state_keys_as_short_words_once() {
         let pages = |keys: &[&str]| {
             let mut d = code_host(
-                vec![RoleClaim::new("forge:desk", []).with_page_keys("Desk", keys)],
+                vec![RoleClaim::new("forge:desk", []).with_page_state_keys("Desk", keys)],
                 "repo",
             );
             d.clone_from.clear();
@@ -1580,10 +1582,10 @@ mod tests {
         let older: RoleClaim =
             serde_json::from_value(serde_json::json!({"role": "forge:desk"})).unwrap();
         assert_eq!(older.page, None);
-        let keyed = RoleClaim::new("forge:desk", []).with_page_keys("Desk", &["tab"]);
+        let keyed = RoleClaim::new("forge:desk", []).with_page_state_keys("Desk", &["tab"]);
         assert_eq!(
             serde_json::to_value(&keyed).unwrap()["page"],
-            serde_json::json!({"name": "Desk", "keys": ["tab"]})
+            serde_json::json!({"name": "Desk", "state_keys": ["tab"]})
         );
     }
 }

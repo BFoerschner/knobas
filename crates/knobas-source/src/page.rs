@@ -56,7 +56,7 @@ impl PageAddress {
     }
 
     /// The address as knobas hands it to the adapter (#2729): only the keys
-    /// its page names ([`RolePage::keys`](crate::role::RolePage::keys)), each
+    /// its page names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), each
     /// value text of at most [`STATE_VALUE_MAX`] characters and not empty, a
     /// key's values once each in one order (sorted), and a key left with none
     /// dropped. So an address pasted with a key the adapter never named, or a

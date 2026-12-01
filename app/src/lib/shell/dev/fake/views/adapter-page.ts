@@ -24,7 +24,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_KEYS: readonly string[] = ["tab"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab"];
 
 /** The yard's tabs: addresses on the key `tab`. */
 const TABS = [
@@ -85,7 +85,7 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
-  const state = Object.fromEntries(Object.entries(address.state ?? {}).filter(([key]) => FIXTURE_PAGE_KEYS.includes(key)));
+  const state = Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key)));
   if (address.path !== "") {
     const facts = Object.entries(state).map(([label, values]) => ({ label, value: values.join(", "), tone: null }));
     return page([

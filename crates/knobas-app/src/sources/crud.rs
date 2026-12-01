@@ -1760,7 +1760,7 @@ fn kept_address(
         .into_iter()
         .find(|claim| claim.role == address.page)
         .and_then(|claim| claim.page)
-        .map(|page| page.keys)
+        .map(|page| page.state_keys)
         .unwrap_or_default();
     address.kept(&keys)
 }

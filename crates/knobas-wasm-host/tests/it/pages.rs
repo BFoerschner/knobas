@@ -32,7 +32,7 @@ fn a_1_9_component_declares_its_custom_role_s_page() {
             "wasm-fixture:survey-desk".to_owned(),
             RolePage {
                 name: "Survey desk".into(),
-                keys: vec!["tab".into()],
+                state_keys: vec!["tab".into()],
             }
         )]
     );

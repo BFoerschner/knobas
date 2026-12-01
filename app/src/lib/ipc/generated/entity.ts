@@ -3740,7 +3740,7 @@ export type PageCrumb = { name: string, path: string | null, };
  * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
  * `key` set to `value`, or with `key` unset where `value` is `None` (the
  * tab the address opens on when it sets nothing). The key is one the page
- * names ([`RolePage::keys`](crate::role::RolePage::keys)).
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)).
  */
 export type PageTab = { name: string, key: string, value: string | null, };
 

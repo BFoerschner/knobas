@@ -280,7 +280,7 @@ pub const PAGE: &str = "Survey desk";
 
 /// The keys of the page's view state (#2729), declared in every build with
 /// the page: `tab`, the yard's open tab (`family::pages`).
-pub const PAGE_KEYS: [&str; 1] = ["tab"];
+pub const PAGE_STATE_KEYS: [&str; 1] = ["tab"];
 
 /// The fixture's one source action (#1407), declared in the descriptor's
 /// `source_actions` and offered on every survey's view and on the page's
@@ -1265,7 +1265,7 @@ impl Adapter for Fixture {
         let mut payload_paths: Vec<_> = builds::payload_paths().into();
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
         let mut roles = vec![
-            RoleClaim::new(ROLE, []).with_page_keys(PAGE, &PAGE_KEYS),
+            RoleClaim::new(ROLE, []).with_page_state_keys(PAGE, &PAGE_STATE_KEYS),
             builds::role(),
         ];
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]

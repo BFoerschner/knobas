@@ -1575,9 +1575,11 @@ name: string,
  * keys ([`PageAddress::kept`](crate::page::PageAddress::kept)); a key
  * named nowhere here is dropped. Each is at most [`STATE_KEY_MAX`]
  * lowercase letters, digits, `-` and `_`, named once, at most
- * [`STATE_KEYS_MAX`] of them. Left out when empty.
+ * [`STATE_KEYS_MAX`] of them. Left out when empty. Not `keys`: the
+ * keyboard's keys are the shell's, and an adapter declares none
+ * (ADR-0066).
  */
-keys?: Array<string>, };
+state_keys?: Array<string>, };
 
 /**
  * One run a role view's *Sync now* started or joined (#2106): the source it

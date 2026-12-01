@@ -264,6 +264,8 @@ Source: `crates/knobas-wasm-host/src/family/follow_up.rs`, `crates/knobas-wasm-h
 {"page": "wasm-fixture:survey-desk", "path": "", "state": {}}
 ```
 
+The view state is by key the values the reader set, `{"tab": ["lanes"], "state": ["failed", "waiting"]}`. The component is handed only the keys its page names in `state_keys` ([descriptor.md](descriptor.md#a-custom-roles-page)), each value not empty and at most 256 characters, a key's values sorted and once each. A page head's `tabs`, `[{"name": string, "key": string, "value": string or null}]`, are addresses: each sets `key` to `value`, or unsets it for null, and keeps the other keys.
+
 The empty path is the page's first address, which its nav entry opens. A path the component does not know is its own view of it, a head saying so, never none. None is no page: another role's, or a component that brings none. A failed read is an error, and the page draws a line naming it under the page's crumbs. It has the adapter's HTTP allowance, under its deadline and memory cap. The page's name and the source's lead the crumbs, so a page head names neither.
 
 The SDK exports it for every component and calls `Adapter::page_view(&self, address)`, which answers none by default. A component built against 1.8.0 or earlier has no such export, and its sources have no page.

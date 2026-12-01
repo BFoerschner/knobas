@@ -30,6 +30,7 @@ An external adapter can sync the items of a system no built-in role fits, such a
 ### Addresses and view state
 
 - **An address is the page, the source, a path the adapter owns, and the view state.** knobas owns the view state (pills, search, range, the open tab, what is picked), keeps it in the address and hands it to every read. Every address can be copied, reloaded and gone back to.
+  *Amended 2026-12-01 (#2729): the page names the keys of its view state in the descriptor, `"page": {"name", "state_keys"}`, constants like its name. knobas hands every read only those keys, a value at most 256 characters, a key's values sorted and once each, so a pasted address with a key the page never named reads as the screen it names, and one screen is held once (ADR-0042). The values are the reader's and live only in the address; the adapter keeps nothing between two reads. The field is not `keys`, which above means the keyboard's.*
 - **A press that needs nothing new from the source is the block's own**: it calls nobody and is answered in the frame after it. A press that changes what is asked of the source changes the address and reads.
 - **A kind may declare the address its items open at.** Such an item opens there from the launcher, a job and a link. A kind that declares none opens its detail as before.
 - **An address need not be an item.** A channel, a check or the page itself has an address without being synced.
