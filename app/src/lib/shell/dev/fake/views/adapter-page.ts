@@ -4,6 +4,10 @@
  * answers it. The page's first address is the yard, with a source whose config sets `"lanes": true`; a source without
  * it says it has no yard; any other path is the fixture's own answer for a place it does not know. A source whose
  * config sets `"fault": "unreachable"` fails the read, as the fixture does.
+ *
+ * The view state (#2729): the page names one key, `tab`, and the backend hands the adapter only that one (a key it did
+ * not name is dropped here too). The yard's head has the tabs *Transfers* and *Lanes*; on *Lanes* it draws a line per
+ * lane. A place it does not know names the state it was handed, a fact per key.
  */
 import type { PageAddress, SourceView, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
@@ -19,8 +23,23 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
   return { type: "page_head", crumbs: [], chip: null, tone: null, sub: null, facts: [], actions: [], ...fields };
 }
 
-/** The yard at the fake's one instant: every state held, a failed transfer among them. */
-function yard(): SourceView {
+/** The keys of the page's view state, as the fixture's descriptor names them. */
+export const FIXTURE_PAGE_KEYS: readonly string[] = ["tab"];
+
+/** The yard's tabs: addresses on the key `tab`. */
+const TABS = [
+  { name: "Transfers", key: "tab", value: null },
+  { name: "Lanes", key: "tab", value: "lanes" },
+];
+
+const LANES: [string, number][] = [
+  ["Reefer lane", 20],
+  ["Feeder lane", 45],
+  ["Rail lane", 90],
+];
+
+/** The yard at the fake's one instant on tab `tab`: every state held, a failed transfer among them. */
+function yard(tab: string | undefined): SourceView {
   const counts: [string, number, "info" | "warn" | "err" | null][] = [
     ["running", 3, "info"],
     ["waiting", 2, "warn"],
@@ -50,8 +69,11 @@ function yard(): SourceView {
           line_comments: "none",
         },
       ],
+      tabs: TABS,
     }),
-    { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false },
+    ...(tab === "lanes"
+      ? LANES.map(([name, every]): ViewBlock => ({ type: "text", text: `${name}: a transfer starts every ${every} seconds.`, markdown: false }))
+      : [{ type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock]),
   ]);
 }
 
@@ -63,9 +85,11 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
+  const state = Object.fromEntries(Object.entries(address.state ?? {}).filter(([key]) => FIXTURE_PAGE_KEYS.includes(key)));
   if (address.path !== "") {
+    const facts = Object.entries(state).map(([label, values]) => ({ label, value: values.join(", "), tone: null }));
     return page([
-      head({ title: "No such place", crumbs: [{ name: address.path, path: null }], sub: `The yard has nothing at "${address.path}".` }),
+      head({ title: "No such place", crumbs: [{ name: address.path, path: null }], sub: `The yard has nothing at "${address.path}".`, facts }),
       { type: "text", text: "Go back to the yard to see its lanes.", markdown: false },
     ]);
   }
@@ -75,5 +99,5 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
       { type: "text", text: 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.', markdown: false },
     ]);
   }
-  return yard();
+  return yard(state["tab"]?.[0]);
 }

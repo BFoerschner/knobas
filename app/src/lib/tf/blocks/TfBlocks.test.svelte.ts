@@ -33,6 +33,7 @@ const HOST: BlockHost = {
   hrefOf: (entityId) => `#/somewhere/${entityId}`,
   hrefOfPath: () => null,
   place: null,
+  viewState: null,
   act: (action) => started.push(action),
 };
 

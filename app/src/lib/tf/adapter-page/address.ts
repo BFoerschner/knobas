@@ -7,8 +7,19 @@
  *
  * `<page>` is the page's section id, its custom role with the colon a dot ({@link pageSectionId}). The path is the
  * adapter's own words: the shell never takes it apart, and keeps it in the address segment by segment, each encoded,
- * so it comes back exactly as the adapter wrote it. The view state is empty here; #2729 keeps it in the address.
+ * so it comes back exactly as the adapter wrote it.
+ *
+ * **The view state** (#2729) follows a `?`, as `key=value` pairs joined by `&`, a key once per value, each part encoded
+ * (`#/<page>/<source>?state=failed&state=waiting&tab=lanes`). knobas owns it: the open tab, the pills, the search, what
+ * is picked. It hands it to every read, so Back, a reload and a pasted address restore the screen. One screen has one
+ * address: keys in order, a key's values sorted and once each, no empty value ({@link viewStateQuery}). The backend
+ * drops a key the page does not name and a value past its bound before the adapter sees them.
  */
+
+import type { PageAddress } from "../../ipc/entity";
+
+/** An address's view state: by key, its values (`PageAddress.state`, `knobas_source::page::ViewState`). */
+export type ViewState = PageAddress["state"];
 
 /**
  * The section id of the page a custom role brings: the role with its colon a dot (`wasm-fixture.survey-desk`). A
@@ -19,20 +30,66 @@ export function pageSectionId(role: string): string {
   return role.replace(":", ".");
 }
 
-/** Where an address on a page stands: its source, `null` for the page's first, and the adapter's path. */
+/** Where an address on a page stands: its source, `null` for the page's first, the adapter's path and the view state. */
 export interface PagePlace {
   source: string | null;
   path: string;
+  state: ViewState;
 }
 
-/** The place an address names, from what follows the page in it (the route's decoded `rest`). */
-export function readPagePlace(rest: readonly string[]): PagePlace {
+/** The place an address names, from what follows the page in it (the route's decoded `rest`) and its view state. */
+export function readPagePlace(rest: readonly string[], query = ""): PagePlace {
   const [source, ...path] = rest;
-  return { source: source === undefined || source === "" ? null : source, path: path.join("/") };
+  return { source: source === undefined || source === "" ? null : source, path: path.join("/"), state: readViewState(query) };
 }
 
-/** The address of `path` on `source`'s page `section`: the source's first address for an empty path. */
-export function pageHash(section: string, source: string, path: string): string {
+/** The address of `path` on `source`'s page `section` with `state`: the source's first address for an empty path. */
+export function pageHash(section: string, source: string, path: string, state: ViewState = {}): string {
   const head = `#/${section}/${encodeURIComponent(source)}`;
-  return path === "" ? head : `${head}/${path.split("/").map(encodeURIComponent).join("/")}`;
+  const at = path === "" ? head : `${head}/${path.split("/").map(encodeURIComponent).join("/")}`;
+  const query = viewStateQuery(state);
+  return query === "" ? at : `${at}?${query}`;
+}
+
+/** `state` as one screen's: keys in order, each key's values sorted and once each, no empty value, no key left with none. */
+export function canonicalState(state: ViewState): ViewState {
+  const out: ViewState = {};
+  for (const key of Object.keys(state).sort()) {
+    const values = [...new Set((state[key] ?? []).filter((value) => value !== ""))].sort();
+    if (key !== "" && values.length > 0) out[key] = values;
+  }
+  return out;
+}
+
+/** The view state's part of an address, after its `?`: `""` for nothing set. */
+export function viewStateQuery(state: ViewState): string {
+  const kept = canonicalState(state);
+  return Object.entries(kept)
+    .flatMap(([key, values]) => values.map((value) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`))
+    .join("&");
+}
+
+/** The view state an address's part after its `?` holds; a pair with no `=`, no key or no value says nothing. */
+export function readViewState(query: string): ViewState {
+  const state: ViewState = {};
+  for (const pair of query.split("&")) {
+    const at = pair.indexOf("=");
+    if (at <= 0) continue;
+    const [key, value] = [decode(pair.slice(0, at)), decode(pair.slice(at + 1))];
+    (state[key] ??= []).push(value);
+  }
+  return canonicalState(state);
+}
+
+/** `state` with key `key` holding `values` instead, or unset for none: the address a tab or a pill goes to. */
+export function withState(state: ViewState, key: string, values: readonly string[]): ViewState {
+  return canonicalState({ ...state, [key]: [...values] });
+}
+
+function decode(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
 }

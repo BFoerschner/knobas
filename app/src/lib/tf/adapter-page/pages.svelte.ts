@@ -3,6 +3,9 @@
  * brings is a section of the shell's while an enabled source fills its role, added to the one list of sections
  * (`../sections.svelte.ts`), so its nav entry stands after the built-in sections and before *Link sets* and *Time*.
  *
+ * Each is opened ahead of its first press, after the built-in sections (#2729): hidden, it sends no request to its
+ * source until it is shown (`TfAdapterPage`).
+ *
  * The shell hands this the answer of `installed_pages` ({@link holdPages}). A page with no enabled source has no entry;
  * a page whose name changed gets its entry again under the new one. The page's component reads the page it draws by its
  * section ({@link installedPage}): its name, its role and its sources, which are what the backend answers per source.
@@ -30,7 +33,7 @@ export function holdPages(pages: readonly InstalledPage[]): void {
   for (const [id, page] of shown) {
     if (entries.has(id)) continue;
     try {
-      entries.set(id, { name: page.name, remove: addSection({ id, name: page.name, detail: "A page an installed adapter brings" }) });
+      entries.set(id, { name: page.name, remove: addSection({ id, name: page.name, detail: "A page an installed adapter brings", ahead: true }) });
     } catch {
       shown.delete(id);
     }

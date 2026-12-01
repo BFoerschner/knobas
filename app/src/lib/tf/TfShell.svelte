@@ -681,8 +681,21 @@
   onReady(ready, () => ports.diffPipelines, (on) => heldDiffPipelines.hold(on));
   // Where Docs opens and the spaces it hides (PR #2479, 2026-11-17): until they answer, Docs' own page and every space.
   onReady(ready, () => ports.docsChoices, (choices) => heldDocsChoices.hold(choices));
-  // The adapter pages (#2726): each a section with a nav entry while an enabled source fills its role.
-  onReady(ready, () => ports.installedPages, (pages) => holdPages(pages));
+  // The adapter pages (#2726): each a section with a nav entry while an enabled source fills its role. Its first answer,
+  // or its refusal, lets the sections opened ahead end (#2729), so a page whose read came late is held too.
+  let pagesHeld: () => void = () => {};
+  const pagesRead = new Promise<void>((resolve) => (pagesHeld = resolve));
+  onReady(
+    ready,
+    () => {
+      const read = ports.installedPages;
+      if (read === undefined) pagesHeld();
+      // Refused, nothing more is added: the loop may end.
+      return read && (() => read().catch((error: unknown) => (pagesHeld(), Promise.reject(error))));
+    },
+    // Held first, so the loop reads the list with the pages in it.
+    (pages) => (holdPages(pages), pagesHeld()),
+  );
   // The runs marked read (ux18): until they answer, every failed run asks, as before there were marks.
   onReady(ready, () => () => runsRead.load(), () => {});
   // Opening a run reads it and writes no activity line (ADR-0063): the counts that follow marks are read again here.
@@ -1185,7 +1198,7 @@
   // So a Docs page kept hidden comes back laid out at Reading's new size (the ux18 Windows pass, Fable's ruling).
   onMount(() => warmDocs());
   // So a section's first press shows a page already built (the ux13-overs pass, 2026-11-15).
-  onMount(() => openAhead(() => lifecycle.ready, () => sectionOf(route), (section) => untrack(() => navHref(section))));
+  onMount(() => openAhead(() => lifecycle.ready, () => sectionOf(route), (section) => untrack(() => navHref(section)), undefined, undefined, pagesRead));
   onMount(() => {
     // Each box's place first, while the last frame's layout is clean: a page the move hides takes it from there.
     const onhash = () => {

@@ -6,7 +6,7 @@
 
   It draws the vocabulary and never learns which adapter drew it: facts, text
   and entity lists, a log as text, an `actions` block as small buttons, and an
-  adapter page's head with its crumbs, title, state chip, facts and toolbar. A
+  adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs. A
   block of a type it has no drawing for is named, not drawn. Every string of a
   block is interpolated, never markup; a text block the source marks Markdown
   goes through the Markdown component, which builds no markup from a string.
@@ -30,6 +30,12 @@
      * and where `Esc` goes, which the breadcrumb's hint names. `null` on a detail, which draws its own breadcrumb.
      */
     place: { lead: readonly Crumb[]; back: EscTarget | null } | null;
+    /**
+     * The view state of the address the view stands on (#2729): a key's values, and the address with a key holding other
+     * values, as a link's `href` (none: the key unset). A page head's tabs read it, and later a filter's pills. `null` on
+     * a detail, which has no view state: its head's tabs are not drawn.
+     */
+    viewState: { values: (key: string) => readonly string[]; href: (key: string, values: readonly string[]) => string } | null;
     /** Start one of the source's actions, pressed in an `actions` block or a page head's toolbar. Never called for a disabled one. */
     act: (action: ViewAction) => void;
   }
@@ -46,7 +52,7 @@
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
-  import { pageCrumbs } from "./page-head";
+  import { pageCrumbs, tabOpen } from "./page-head";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
 </script>
@@ -101,6 +107,17 @@
       {/if}
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
+    {#if block.tabs !== undefined && block.tabs.length > 0 && host.viewState !== null}
+      <!-- Its tabs are addresses (#2729): each sets one key of the view state, and the one the address holds is open. -->
+      {@const state = host.viewState}
+      <nav class="tf-tabs" aria-label={block.title}>
+        {#each block.tabs as tab, t (t)}
+          <a href={state.href(tab.key, tab.value === null ? [] : [tab.value])} aria-current={tabOpen(tab, state.values(tab.key)) ? "page" : undefined}
+            >{tab.name}</a
+          >
+        {/each}
+      </nav>
+    {/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={host.act} /></div>
   {:else}

@@ -138,6 +138,11 @@ export function sectionFilterText(id: string): string {
   return sectionEntry(id)?.filter ?? "";
 }
 
+/** Whether section `id` was added at run time ({@link addSection}): an adapter's page, whose address may carry view state. */
+export function isAddedSection(id: string): boolean {
+  return added.some((one) => one.id === id);
+}
+
 /** The section whose launcher filter is `text`, or `undefined`. */
 export function sectionWithFilter(text: string): Section | undefined {
   return sections().find((one) => one.filter === text)?.id;

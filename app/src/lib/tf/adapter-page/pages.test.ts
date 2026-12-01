@@ -5,7 +5,7 @@
 import { expect, test } from "vitest";
 
 import type { InstalledPage } from "../../ipc/sources";
-import { navSections, sectionName } from "../sections.svelte";
+import { aheadSections, navSections, sectionName } from "../sections.svelte";
 import { holdPages, installedPage } from "./pages.svelte";
 
 const page = (role: string, name: string, sources: string[]): InstalledPage => ({
@@ -34,4 +34,9 @@ test("a page renamed by an update has its entry under the new name, once", () =>
   holdPages([page("wasm-fixture:survey-desk", "Survey dusk", ["yard"])]);
   expect(added()).toEqual(["Assets", "Survey dusk", "Link sets", "Time"]);
   expect(sectionName("wasm-fixture.survey-desk")).toBe("Survey dusk");
+});
+
+test("a page is opened ahead of its first press, after the built-in sections (#2729)", () => {
+  holdPages([page("wasm-fixture:survey-desk", "Survey desk", ["yard"])]);
+  expect(aheadSections().at(-1)).toBe("wasm-fixture.survey-desk");
 });

@@ -10,6 +10,9 @@ import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import App from "../../../App.svelte";
+import type { PageAddress } from "../../ipc/entity";
+import { viewStateQuery } from "../../tf/adapter-page/address";
+import { holdAhead } from "../../tf/kept-pages.svelte";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { until } from "../test-wait";
@@ -17,7 +20,7 @@ import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 
 const PAGE = "#/wasm-fixture.survey-desk";
 
-/** Every `page_view` the app sent, as `<source> <path>`. */
+/** Every `page_view` the app sent, as `<source> <path>`, and `?<view state>` after it when one is set. */
 let read: string[] = [];
 let target: HTMLDivElement;
 let app: Record<string, unknown> | undefined;
@@ -38,7 +41,9 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
   return {
     ...handlers,
     page_view: (args) => {
-      read.push(`${String(args["sourceId"])} ${(args["address"] as { path: string }).path}`);
+      const address = args["address"] as PageAddress;
+      const state = viewStateQuery(address.state);
+      read.push(`${String(args["sourceId"])} ${address.path}${state === "" ? "" : `?${state}`}`);
       return pageView(args);
     },
   };
@@ -149,4 +154,70 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
   await until(() => colourBlind.on, "colour-blind mode never turned on");
   expect(title()).toBe("Yard Failed");
   expect(chip().classList.contains("tf-err"), "the tone colour-blind mode checks").toBe(true);
+});
+
+/** The shown page's tabs, as names, the open one marked `*`. */
+const tabs = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("nav.tf-tabs a") ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
+const lanesDrawn = () => text(shown()?.querySelector(".tf-item-text")) === "Reefer lane: a transfer starts every 20 seconds.";
+const LANES = `${PAGE}/a-yard?tab=lanes`;
+
+test("a tab is an address: a press changes the address and reads, and Back, a reload and a pasted address restore it (#2729)", async () => {
+  await start(PAGE);
+  await until(() => title() === "Yard Failed", "the yard never drew");
+  expect(tabs()).toEqual(["Transfers*", "Lanes"]);
+
+  shown()!.querySelector<HTMLAnchorElement>("nav.tf-tabs a:nth-child(2)")!.click();
+  await until(lanesDrawn, "the Lanes tab never drew");
+  expect(location.hash).toBe(LANES);
+  expect(read).toEqual(["a-yard ", "a-yard ?tab=lanes"]);
+  expect(tabs()).toEqual(["Transfers", "Lanes*"]);
+
+  history.back();
+  await until(() => tabs()[0] === "Transfers*" && !lanesDrawn(), "Back never restored the first tab");
+  expect(location.hash).toBe(PAGE);
+
+  history.forward();
+  await until(lanesDrawn, "Forward never came back to the Lanes tab");
+  unmount(app!);
+  app = undefined;
+  read = [];
+  await start(LANES);
+  await until(lanesDrawn, "a reload never restored the Lanes tab");
+  expect(read).toEqual(["a-yard ?tab=lanes"]);
+
+  location.hash = `${PAGE}/a-yard/nowhere?zz=1&tab=lanes`;
+  await until(() => title() === "No such place", "the pasted address never drew");
+  expect(read.at(-1), "the shell hands the state as the address holds it").toBe("a-yard nowhere?tab=lanes&zz=1");
+  expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text), "the source is handed only the key its page names").toEqual(["tab"]);
+});
+
+test("the nav entry comes back to the address last stood on, and pressed on the page goes to its first address (#2729)", async () => {
+  await start(LANES);
+  await until(lanesDrawn, "the Lanes tab never drew");
+  const page = shown();
+
+  navEntry("Inbox")!.click();
+  await until(() => navEntry("Inbox")!.getAttribute("aria-current") === "page", "Inbox never opened");
+  expect(navEntry("Survey desk")!.getAttribute("href")).toBe(LANES);
+  navEntry("Survey desk")!.click();
+  await until(() => location.hash === LANES && shown() === page, "the entry never came back to the address left");
+  expect(lanesDrawn(), "the page was kept open, as it was drawn").toBe(true);
+  expect(read, "shown again, the address is read again behind what it drew").toEqual(["a-yard ?tab=lanes", "a-yard ?tab=lanes"]);
+
+  expect(navEntry("Survey desk")!.getAttribute("href")).toBe(PAGE);
+  navEntry("Survey desk")!.click();
+  await until(() => location.hash === PAGE && tabs()[0] === "Transfers*", "the entry on the page never went to its first address");
+  expect(read.at(-1)).toBe("a-yard ");
+});
+
+test("opened ahead of its first press, the page sends no request until it is shown (#2729)", async () => {
+  await start("#/inbox");
+  holdAhead(PAGE);
+  await until(() => target.querySelectorAll(".tf-kept[hidden]").length > 0, "the page was never opened ahead");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(read, "hidden, it asks the source nothing").toEqual([]);
+
+  navEntry("Survey desk")!.click();
+  await until(() => title() === "Yard Failed", "the yard never drew");
+  expect(read).toEqual(["a-yard "]);
 });

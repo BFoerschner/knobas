@@ -339,6 +339,7 @@ export type {
   Republication,
   PageAddress,
   PageCrumb,
+  PageTab,
   RuleTicket,
   RunLog,
   RunPreset,

@@ -7,8 +7,11 @@
   The answer is one source's: the backend answers per source, and nothing here filters a row by source. The page's
   name and the source's lead the crumbs, so an adapter names neither. An address knobas could not read draws those
   crumbs and a line that says why; an address the adapter does not know is the adapter's own answer, drawn as any.
-  The view state is empty until #2729 keeps it in the address. A write the page offers is drawn disabled until knobas
-  sends a page's writes (`unsent.ts`).
+  The address carries its view state (#2729), which every read is handed: a tab, and later a pill or a search, is a
+  link to the same address with one key changed, so Back, a reload and a pasted address restore the screen. The page
+  reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing, and it
+  reads the address again when it is shown again. A write the page offers is drawn disabled until knobas sends a
+  page's writes (`unsent.ts`).
 -->
 <script module lang="ts">
   import { pageView } from "../../ipc/sources";
@@ -28,14 +31,16 @@
   import { pageCrumbs } from "../blocks/page-head";
   import type { EscTarget } from "../escape";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { pageHash, readPagePlace } from "./address";
+  import { pageHash, readPagePlace, withState } from "./address";
   import { installedPage } from "./pages.svelte";
   import { unsent } from "./unsent";
 
   let {
     section,
     rest,
+    query = "",
     ready,
+    visible = true,
     back = null,
     ports = BRIDGE,
   }: {
@@ -43,14 +48,18 @@
     section: string;
     /** What follows the page in the address: the source, then the adapter's path. */
     rest: readonly string[];
+    /** The address's view state, what follows its `?` (`address.ts`). */
+    query?: string;
     ready: boolean;
+    /** Whether the page is the one shown: hidden (opened ahead, or kept), it reads nothing. */
+    visible?: boolean;
     /** Where `Esc` goes, which the breadcrumb's hint names; `null` where it does nothing (#2228). */
     back?: EscTarget | null;
     ports?: AdapterPagePorts;
   } = $props();
 
   const page = $derived(installedPage(section));
-  const place = $derived(readPagePlace(rest));
+  const place = $derived(readPagePlace(rest, query));
   /** The source the address names, else the page's first; `undefined` for one that fills no more. */
   const sourceId = $derived(place.source ?? page?.sources[0]?.id ?? null);
   const source = $derived(page?.sources.find((one) => one.id === sourceId));
@@ -59,11 +68,20 @@
   type Answer = { view: SourceView } | { none: true } | { failed: string };
   let answer = $state.raw<Answer | undefined>(undefined);
 
+  /**
+   * The address to read, as its source and its address in one string: a new route that names the same address (the
+   * sections list moved, a kept page shown again) is the same string, and tells the read nothing.
+   */
+  const asking = $derived(page === undefined || source === undefined ? null : JSON.stringify([source.id, { page: page.role, path: place.path, state: place.state }]));
+  /** The address last read: a new one starts blank, the same one read again lands over what is drawn. */
+  let readAt: string | null = null;
+
   $effect(() => {
-    if (!ready || page === undefined || source === undefined) return;
-    const [id, address] = [source.id, { page: page.role, path: place.path, state: {} }];
+    if (!ready || !visible || asking === null) return;
+    const [id, address] = JSON.parse(asking) as [string, PageAddress];
     let live = true;
-    answer = undefined;
+    if (asking !== readAt) answer = undefined;
+    readAt = asking;
     ports.pageView(id, address).then(
       (view) => live && (answer = view === null ? { none: true } : { view: unsent(view) }),
       (error: unknown) => live && (answer = { failed: ipcErrorMessage(error) }),
@@ -86,6 +104,10 @@
     hrefOfPath: (path) => (source === undefined ? null : pageHash(section, source.id, path)),
     get place() {
       return { lead, back };
+    },
+    viewState: {
+      values: (key) => place.state[key] ?? [],
+      href: (key, values) => pageHash(section, source?.id ?? sourceId ?? "", place.path, withState(place.state, key, values)),
     },
     // Never called: every write is drawn disabled until a page's writes are sent (`unsent.ts`).
     act: () => {},

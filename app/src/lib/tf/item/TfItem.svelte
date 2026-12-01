@@ -193,6 +193,7 @@
     // A detail stands on no adapter page: a page head's places draw unlinked, under the detail's own breadcrumb.
     hrefOfPath: () => null,
     place: null,
+    viewState: null,
     act: press,
   };
 </script>

@@ -81,8 +81,8 @@ export const aheadBuilt: Promise<void> = new Promise((resolve) => (built = resol
 /**
  * Opens the sections opened ahead (`sections`, the list's by default) hidden, one at a time, each once the window is
  * `ready()` and `wait` has passed (the reader still and the window idle); never the section `current()` is in, and none
- * under jsdom unless a test hands its own `wait`. Once a session: a section added after the last one is built is not
- * held ahead. Returns a stop for the shell's teardown.
+ * under jsdom unless a test hands its own `wait`. Once a session: a section added after the last one is built and
+ * `added` has settled is not held ahead. Returns a stop for the shell's teardown.
  */
 export function openAhead(
   ready: () => boolean,
@@ -92,6 +92,12 @@ export function openAhead(
   wait: () => Promise<void> = quietAndIdle,
   /** The sections, or what reads them: the list as it stands before each, so one added while the others build is held too. */
   sections: readonly Section[] | (() => readonly Section[]) = aheadSections,
+  /**
+   * Settles once the sections added at run time are read (the installed adapter pages, #2729): the loop waits for it
+   * before it ends, and reads the list once more, so a page whose read answered after the built-in ones were built is
+   * held too. Settle it on a refused read as well, or nothing after the sections is warmed.
+   */
+  added: Promise<unknown> = Promise.resolve(),
 ): () => void {
   if (started || typeof document === "undefined") return () => {};
   if (wait === quietAndIdle && /jsdom/i.test(navigator.userAgent)) return () => {};
@@ -101,9 +107,15 @@ export function openAhead(
   heard();
   void (async () => {
     const done = new Set<Section>();
+    let addedRead = false;
     for (;;) {
       const section = (typeof sections === "function" ? sections() : sections).find((one) => !done.has(one));
-      if (section === undefined) break;
+      if (section === undefined) {
+        if (addedRead) break;
+        await added;
+        addedRead = true;
+        continue;
+      }
       done.add(section);
       await wait();
       while (!stopped && !ready()) {

@@ -14,7 +14,7 @@
  * a deep address belongs to.
  */
 import { fileHash, readRepoRoute, repoHash } from "./repo/repo";
-import { navSections, sectionOfHead, sections, type BuiltInSection, type Section } from "./sections.svelte";
+import { isAddedSection, navSections, sectionOfHead, sections, type BuiltInSection, type Section } from "./sections.svelte";
 
 export type { Section } from "./sections.svelte";
 
@@ -90,6 +90,11 @@ export type TfRoute =
        */
       head: string;
       rest: string[];
+      /**
+       * An added section's view state (an adapter page's, #2729): what follows the address's first `?`, as written.
+       * Absent on every other address, whose `?` stays part of its segment.
+       */
+      query?: string;
     }
   | { view: "item"; id: string }
   | { view: "note"; id: string }
@@ -99,6 +104,13 @@ export type TfRoute =
 
 /** Read an address. Total: every string is some route. */
 export function parseTfHash(hash: string): TfRoute {
+  // An added section's address carries its view state after a `?` (#2729): every `?` of its path is encoded, so the
+  // first raw one starts it. A built-in section's address reads a `?` as part of its segment, as before.
+  const query = hash.indexOf("?");
+  if (query >= 0) {
+    const route = parseTfHash(hash.slice(0, query));
+    if (route.view === "full" && isAddedSection(route.section)) return { ...route, query: hash.slice(query + 1) };
+  }
   const path = hash.replace(/^#\/?/, "");
   const segments = path === "" ? [] : path.split("/").map(decode);
   const head = segments[0] ?? "";
