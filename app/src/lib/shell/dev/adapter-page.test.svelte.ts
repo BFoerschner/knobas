@@ -598,3 +598,107 @@ test("the list reached by its nav entry from a walk's row ends the walk and pick
   expect(drawnRows().filter((row) => row.getAttribute("aria-selected") === "true"), "a nav press is no return to the row").toHaveLength(0);
   expect(document.activeElement === drawnRows()[2]).toBe(false);
 });
+
+// -- The filters (#2734).
+
+const YARD = `${PAGE}/a-yard`;
+const fbar = () => shown()!.querySelector<HTMLElement>(".tf-vf")!;
+/** The pills, as their words and counts, a pressed one marked `*`. */
+const pills = () => [...fbar().querySelectorAll<HTMLButtonElement>(".tf-fchips button")].map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
+const pill = (name: string) => [...fbar().querySelectorAll<HTMLButtonElement>(".tf-fchips button")].find((b) => text(b).startsWith(name))!;
+const searchBox = () => fbar().querySelector<HTMLInputElement>(".tf-fsearch input")!;
+const rangeBox = () => fbar().querySelector<HTMLSelectElement>(".tf-fsel select")!;
+const rowKeys = () => drawnRows().map((row) => row.dataset["key"]);
+
+function typeInto(box: HTMLInputElement, words: string) {
+  box.value = words;
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+test("a pill, the search and the range each change the address and read, the fixture answers the narrowed table, and Back and a reload restore it", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  expect(pills()).toEqual(["Running 3", "Waiting 2", "Failed 1", "Paused 1", "Done 32"]);
+  expect(searchBox().placeholder).toBe("Find a transfer by its key");
+  expect([...rangeBox().options].map((o) => o.text)).toEqual(["Last 30 minutes", "Last 10 minutes", "Last 5 minutes"]);
+  expect(text(fbar().querySelector(".tf-vf-note"))).toBe("The search matches a part of a transfer's key.");
+
+  pill("Failed").click();
+  await until(() => drawnRows().length === 1, "the failed pill never narrowed the table");
+  expect(location.hash).toBe(`${YARD}?state=failed`);
+  expect(read.at(-1), "the read is handed the pill's key").toBe("a-yard ?state=failed");
+  expect(rowKeys()).toEqual(["rail-89806311"]);
+  pill("Waiting").click();
+  await until(() => drawnRows().length === 3, "a second pill never joined the first");
+  expect(location.hash, "several pills are on at once").toBe(`${YARD}?state=failed&state=waiting`);
+  expect(pills().filter((one) => one.endsWith("*"))).toEqual(["Waiting 2*", "Failed 1*"]);
+
+  rangeBox().value = "5m";
+  rangeBox().dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => location.hash === `${YARD}?range=5m&state=failed&state=waiting`, "the range never changed the address");
+  await until(() => drawnRows().length === 1, "the range never narrowed the table");
+  expect(read.at(-1)).toBe("a-yard ?range=5m&state=failed&state=waiting");
+  expect(pills(), "the pills count what the range holds").toEqual(["Running 3", "Waiting 1*", "Failed 0*", "Paused 0", "Done 3"]);
+
+  history.back();
+  await until(() => drawnRows().length === 3 && rangeBox().value === "" && pills()[1] === "Waiting 2*", "Back never restored the range");
+  history.back();
+  await until(() => location.hash === `${YARD}?state=failed` && pills().filter((one) => one.endsWith("*")).join() === "Failed 1*", "Back never restored one pill");
+  expect(drawnRows()).toHaveLength(1);
+
+  typeInto(searchBox(), "reefer");
+  await until(() => location.hash === `${YARD}?q=reefer&state=failed`, "the search never changed the address after its pause");
+  await until(() => text(shown()?.querySelector(".tf-vt-none")) !== "", "the narrowed answer never drew");
+  expect(read.at(-1)).toBe("a-yard ?q=reefer&state=failed");
+  expect(text(shown()!.querySelector(".tf-vt-none")), "the adapter's words: the whole range was searched").toBe(
+    "Searched every transfer of the last 30 minutes: none matches.",
+  );
+
+  unmount(app!);
+  app = undefined;
+  read = [];
+  await start(`${YARD}?q=reefer&state=failed`);
+  await until(() => text(shown()?.querySelector(".tf-vt-none")) !== "", "a reload never restored the narrowed table");
+  expect(read).toEqual(["a-yard ?q=reefer&state=failed"]);
+  expect(searchBox().value).toBe("reefer");
+  expect(pills().filter((one) => one.endsWith("*")), "the pills count the reefer transfers").toEqual(["Failed 0*"]);
+});
+
+test("the words typed in one go are one step back, and Back puts the field's words back", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  searchBox().focus();
+  typeInto(searchBox(), "ree");
+  await until(() => location.hash === `${YARD}?q=ree`, "the first words never reached the address");
+  typeInto(searchBox(), "reefer-8980631");
+  await until(() => location.hash === `${YARD}?q=reefer-8980631`, "the later words never reached the address");
+  await until(() => drawnRows().length === 4, "the search never narrowed the table");
+  expect(document.activeElement, "the field keeps focus while the answers land").toBe(searchBox());
+  history.back();
+  await until(() => location.hash === YARD && drawnRows().length === 39, "Back never left the search");
+  expect(searchBox().value, "the field says what the address holds").toBe("");
+});
+
+test("/ outside a field goes to the search; Enter with one match opens it, and with several picks the first", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  (document.activeElement as HTMLElement | null)?.blur();
+  const slash = new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(slash);
+  expect(slash.defaultPrevented, "the page took the key, so the launcher does not open").toBe(true);
+  expect(document.activeElement).toBe(searchBox());
+  expect(target.querySelector(".tf-launcher, [role=dialog]"), "no launcher over the page").toBeNull();
+
+  typeInto(searchBox(), "reefer");
+  searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until(() => location.hash === `${YARD}?q=reefer` && drawnRows().length === 13, "Enter never searched");
+  await until(() => drawnRows()[0]!.getAttribute("aria-selected") === "true", "the first of several was never picked");
+  expect(document.activeElement, "the arrows go on from it").toBe(drawnRows()[0]);
+  expect(location.hash, "several rows: nothing opens").toBe(`${YARD}?q=reefer`);
+
+  searchBox().focus();
+  typeInto(searchBox(), "89806311");
+  searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until(() => location.hash === rowAddress("rail-89806311"), "Enter never opened the one match");
+  await until(() => title().startsWith("Discharge") || title().startsWith("Load") || title().startsWith("Restow"), "the match never drew");
+});

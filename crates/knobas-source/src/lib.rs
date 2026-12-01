@@ -31,6 +31,7 @@ pub mod credential;
 pub mod diff;
 pub mod docs;
 pub mod file_text;
+pub mod filters;
 pub mod fingerprint;
 pub mod grants;
 pub mod held;

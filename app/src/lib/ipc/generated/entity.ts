@@ -2258,6 +2258,55 @@ complete: boolean, };
 export type FileThread = { path: string, thread: LineThread, };
 
 /**
+ * One pill of a [`Block::Filters`](crate::view::Block::Filters): one value
+ * of key `key`, on while the address holds it. Several pills of one key may
+ * be on at once: a press adds its value to the key's values, or takes it
+ * away.
+ */
+export type FilterPill = { 
+/**
+ * What the pill says: `Failed`.
+ */
+label: string, key: string, value: string, 
+/**
+ * How many of the scope's items the pill would show, drawn after the
+ * label; `None` draws no count. A count, never a string: the shell
+ * says it in its own words.
+ */
+count: number | null, 
+/**
+ * The count's colour; `None` draws it in the plain ink.
+ */
+tone: Tone | null, };
+
+/**
+ * The choice of range of a [`Block::Filters`](crate::view::Block::Filters):
+ * one of `options`, key `key`'s one value.
+ */
+export type FilterRange = { key: string, 
+/**
+ * The word before the choice: `Started`.
+ */
+label: string, 
+/**
+ * In the order drawn. The one whose `value` is `None` is the range
+ * the address has with the key unset.
+ */
+options: Array<RangeOption>, };
+
+/**
+ * The search field of a [`Block::Filters`](crate::view::Block::Filters):
+ * what is typed is key `key`'s one value, set after a short pause or on
+ * `Enter`; an empty field unsets it.
+ */
+export type FilterSearch = { key: string, 
+/**
+ * The field's placeholder and its name for a screen reader: `Find a
+ * transfer by its key`.
+ */
+label: string, };
+
+/**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
  *
  * Where it is and nothing more: knobas runs git only for `status`, `diff`
@@ -4397,6 +4446,16 @@ predicted_at: string,
 working?: WorkingAt, };
 
 /**
+ * One option of a [`FilterRange`]: its words and the value it sets, `None`
+ * for the key unset (the adapter's default range).
+ */
+export type RangeOption = { 
+/**
+ * `Last 30 minutes`.
+ */
+label: string, value: string | null, };
+
+/**
  * Where a reached entity's path came from.
  *
  * Tagged on `kind`; #866's link sets joined as the third arm without
@@ -5744,6 +5803,13 @@ line_comments: LineComments, };
  *   its own words. Rows are drawn in the order given, one height each, and
  *   only those in view are drawn. With no row the table draws `no_match`
  *   where the adapter gave one (a filter is set), else `empty`.
+ * - `filters`: The filters of an adapter page (spec #2719, #2734): pills
+ *   with counts ([`FilterPill`]), a search field ([`FilterSearch`]), a
+ *   choice of range ([`FilterRange`]) and a note, each bound to a key of
+ *   the view state. A press changes the address with that key changed and
+ *   reads it again: the adapter answers the narrowed view. Drawn as a filter
+ *   bar; `/` outside a field goes to its search field. On a detail, which
+ *   has no view state, it draws nothing.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -5882,7 +5948,16 @@ empty: string,
  * set matched nothing. `None` while no filter is set, and `empty`
  * is drawn. Absent on the wire reads as `None`.
  */
-no_match: string | null, };
+no_match: string | null, } | { "type": "filters", 
+/**
+ * In the order drawn; pills of one key draw as one group.
+ */
+pills: Array<FilterPill>, search: FilterSearch | null, range: FilterRange | null, 
+/**
+ * A quiet line after the filters: what the search matches, what
+ * the counts are of. `None` draws none.
+ */
+note: string | null, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

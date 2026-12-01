@@ -32,7 +32,7 @@ fn a_1_9_component_declares_its_custom_role_s_page() {
             "wasm-fixture:survey-desk".to_owned(),
             RolePage {
                 name: "Survey desk".into(),
-                state_keys: vec!["tab".into()],
+                state_keys: vec!["tab".into(), "state".into(), "q".into(), "range".into()],
             }
         )]
     );
@@ -351,6 +351,111 @@ async fn the_view_state_crosses_with_the_address() {
         .expect("the read crosses");
     assert!(with.is_some(), "the read with a state answers the page");
     assert_ne!(with, without);
+}
+
+/// The yard's table and its filters at `state` on the page's first address.
+async fn narrowed(
+    source: &dyn Source,
+    state: &[(&str, &[&str])],
+) -> (Vec<knobas_source::view::TableRow>, Option<String>, Block) {
+    let mut address = PageAddress::new(PAGE, "");
+    for (key, values) in state {
+        address.state.insert(
+            (*key).to_owned(),
+            values.iter().map(|v| (*v).to_owned()).collect(),
+        );
+    }
+    let view = source
+        .page_view(&address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let blocks = &view.sections[0].blocks;
+    let filters = blocks
+        .iter()
+        .find(|b| matches!(b, Block::Filters { .. }))
+        .cloned()
+        .unwrap_or_else(|| panic!("a filters block: {view:?}"));
+    let Some(Block::Table { rows, no_match, .. }) = blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    (rows.clone(), no_match.clone(), filters)
+}
+
+/// The yard's filters (#2734) cross bound to the keys the page names: a
+/// pill per state with its count, a search and a range. Each narrows the
+/// table the fixture answers, several pills at once; with nothing left the
+/// table says, in the fixture's words, that the whole range was searched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_filters_narrow_the_yard_s_table() {
+    use knobas_source::view::ViewValue;
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let state_of = |row: &knobas_source::view::TableRow| match &row.cells[0] {
+        Some(ViewValue::State { word, .. }) => word.clone(),
+        other => panic!("a state cell: {other:?}"),
+    };
+    let (all, no_match, filters) = narrowed(source.as_ref(), &[]).await;
+    assert_eq!(no_match, None, "nothing is set");
+    let Block::Filters {
+        pills,
+        search,
+        range,
+        note,
+    } = filters
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        pills
+            .iter()
+            .map(|p| (p.key.as_str(), p.value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("state", "running"),
+            ("state", "waiting"),
+            ("state", "failed"),
+            ("state", "paused"),
+            ("state", "done")
+        ]
+    );
+    let failed = all.iter().filter(|r| state_of(r) == "failed").count();
+    assert!(failed > 0, "the yard holds a failed transfer at noon");
+    assert_eq!(pills[2].count, Some(failed as u64));
+    assert_eq!(pills[2].tone, Some(Tone::Err));
+    assert_eq!(search.expect("a search").key, "q");
+    let range = range.expect("a range");
+    assert_eq!(range.key, "range");
+    assert_eq!(range.options[0].value, None, "the default is the key unset");
+    assert!(note.is_some());
+
+    let (rows, no_match, _) = narrowed(source.as_ref(), &[("state", &["failed", "waiting"])]).await;
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| ["failed", "waiting"].contains(&state_of(r).as_str())),
+        "{rows:?}"
+    );
+    assert!(rows.len() > failed, "two pills on show both states");
+    assert!(no_match.is_some(), "a filter is set");
+
+    let key = &all[5].key;
+    let (rows, _, _) = narrowed(source.as_ref(), &[("q", &[key.as_str()])]).await;
+    assert_eq!(rows.iter().map(|r| &r.key).collect::<Vec<_>>(), [key]);
+
+    let (rows, _, _) = narrowed(source.as_ref(), &[("range", &["5m"])]).await;
+    assert!(
+        !rows.is_empty() && rows.len() < all.len(),
+        "{} of {}",
+        rows.len(),
+        all.len()
+    );
+
+    let (rows, no_match, _) = narrowed(source.as_ref(), &[("q", &["no-such-transfer"])]).await;
+    assert!(rows.is_empty());
+    assert_eq!(
+        no_match.as_deref(),
+        Some("Searched every transfer of the last 30 minutes: none matches.")
+    );
 }
 
 /// A component built against 1.8.0 or earlier has no `page-views` export,

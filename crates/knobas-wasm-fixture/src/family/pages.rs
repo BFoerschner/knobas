@@ -14,14 +14,16 @@
 //! know, and it answers its own view saying so, with a fact for each key of
 //! the view state it was handed.
 //!
-//! **The view state** (#2729): the page names one key, `tab`. The yard's
-//! head has two tabs, *Transfers* (`tab` unset: the line and the table) and
-//! *Lanes* (`tab=lanes`), which draws a line per lane (`PAGE_STATE_KEYS` in
-//! `lib.rs`). The fixture keeps nothing between two reads: every answer is
+//! **The view state** (#2729): the page names its keys (`PAGE_STATE_KEYS`
+//! in `lib.rs`). `tab`: the yard's head has two tabs, *Transfers* (`tab`
+//! unset: the line, the filters and the table) and *Lanes* (`tab=lanes`),
+//! which draws a line per lane. The filters (#2734): `state`, a pill per
+//! state, several at once; `q`, words a transfer's key holds; `range`, how
+//! far back (`10m`, `5m`; unset is all the yard holds). The fixture keeps nothing between two reads: every answer is
 //! the address's, read from the clock.
 
 use knobas_adapter_sdk::SourceError;
-use knobas_adapter_sdk::spi::page::PageAddress;
+use knobas_adapter_sdk::spi::page::{PageAddress, ViewState};
 use knobas_adapter_sdk::spi::view::SourceView;
 use serde_json::{Value, json};
 
@@ -38,9 +40,8 @@ pub(crate) fn page_view(
         return Ok(None);
     }
     fixture.healthy()?;
-    let tab = address.state.get("tab").and_then(|values| values.first());
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
-        ("", _) => yard(fixture.lanes, tab.map(String::as_str)),
+        ("", _) => yard(fixture.lanes, &address.state),
         (_, Some(key)) => transfer(fixture.lanes, key),
         (_, None) => unknown(address),
     };
@@ -78,9 +79,106 @@ fn tabs() -> Value {
     ])
 }
 
-/// The yard as a whole at `now` on tab `tab`, or the line that this source
-/// has none.
-fn yard(now: Option<i64>, tab: Option<&str>) -> Value {
+/// The yard's ranges (#2734): the value of key `range`, `None` for the
+/// key unset, what each is called, and how far back it reaches in seconds.
+/// The default is all the yard holds.
+const RANGES: [(Option<&str>, &str, i64); 3] = [
+    (None, "Last 30 minutes", lanes::HELD_SECS),
+    (Some("10m"), "Last 10 minutes", 600),
+    (Some("5m"), "Last 5 minutes", 300),
+];
+
+/// The states a pill narrows to (#2734), as the key `state`'s values, with
+/// their pills' words, in the head's order.
+const STATES: [(&str, &str); 5] = [
+    ("running", "Running"),
+    ("waiting", "Waiting"),
+    ("failed", "Failed"),
+    ("paused", "Paused"),
+    ("done", "Done"),
+];
+
+/// What the view state narrows the yard's table to (#2734): the states
+/// pressed (none: every state), the words searched for in a transfer's key,
+/// and the range.
+struct Narrow<'a> {
+    states: &'a [String],
+    search: Option<String>,
+    range: (Option<&'static str>, &'static str, i64),
+}
+
+impl<'a> Narrow<'a> {
+    fn of(state: &'a ViewState) -> Self {
+        let one = |key: &str| state.get(key).and_then(|values| values.first());
+        let range = one("range")
+            .and_then(|value| {
+                RANGES
+                    .into_iter()
+                    .find(|(v, _, _)| *v == Some(value.as_str()))
+            })
+            .unwrap_or(RANGES[0]);
+        Self {
+            states: state.get("state").map_or(&[], Vec::as_slice),
+            search: one("q")
+                .map(|words| words.trim().to_lowercase())
+                .filter(|words| !words.is_empty()),
+            range,
+        }
+    }
+
+    /// Whether the reader set anything: the table then says, with no row,
+    /// that nothing matched, not that the yard is empty.
+    fn set(&self) -> bool {
+        !self.states.is_empty() || self.search.is_some() || self.range.0.is_some()
+    }
+
+    /// Whether `t` is in the range and has the words in its key: what the
+    /// pills count.
+    fn counts(&self, t: &lanes::Held, now: i64) -> bool {
+        t.started >= now - self.range.2
+            && self
+                .search
+                .as_ref()
+                .is_none_or(|words| t.key.contains(words.as_str()))
+    }
+
+    /// Whether `t` is a row of the narrowed table.
+    fn keeps(&self, t: &lanes::Held, now: i64) -> bool {
+        self.counts(t, now) && (self.states.is_empty() || self.states.iter().any(|s| s == t.state))
+    }
+}
+
+/// The yard's filters (#2734) over `counted`, the transfers in the range
+/// that have the words searched for: a pill per state with how many of
+/// them are in it, the search field, the range and a note.
+fn filters(counted: &[&lanes::Held]) -> Value {
+    let pills: Vec<Value> = STATES
+        .iter()
+        .map(|(state, label)| {
+            let n = counted.iter().filter(|t| t.state == *state).count();
+            json!({ "label": label, "key": "state", "value": state, "count": n, "tone": tone(state) })
+        })
+        .collect();
+    let options: Vec<Value> = RANGES
+        .iter()
+        .map(|(value, label, _)| json!({ "label": label, "value": value }))
+        .collect();
+    json!({
+        "type": "filters",
+        "pills": pills,
+        "search": { "key": "q", "label": "Find a transfer by its key" },
+        "range": { "key": "range", "label": "Started", "options": options },
+        "note": "The search matches a part of a transfer's key.",
+    })
+}
+
+/// The yard as a whole at `now`, as the view state `state` narrows it, or
+/// the line that this source has none.
+fn yard(now: Option<i64>, state: &ViewState) -> Value {
+    let tab = state
+        .get("tab")
+        .and_then(|values| values.first())
+        .map(String::as_str);
     let Some(now) = now else {
         return page(vec![
             json!({
@@ -127,10 +225,25 @@ fn yard(now: Option<i64>, tab: Option<&str>) -> Value {
     } else {
         blocks.push(json!({ "type": "text", "markdown": false,
                 "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }));
-        blocks.push(table(
-            lanes::held(now).iter().map(|t| row(t, now)).collect(),
+        let narrow = Narrow::of(state);
+        let held = lanes::held(now);
+        let counted: Vec<&lanes::Held> = held.iter().filter(|t| narrow.counts(t, now)).collect();
+        blocks.push(filters(&counted));
+        let mut table = table(
+            held.iter()
+                .filter(|t| narrow.keeps(t, now))
+                .map(|t| row(t, now))
+                .collect(),
             "No transfer started in the last 30 minutes.",
-        ));
+        );
+        if narrow.set() {
+            // The adapter's words for an empty narrowed table: it searched all of the range, not a page of it.
+            table["no_match"] = json!(format!(
+                "Searched every transfer of the {}: none matches.",
+                narrow.range.1.to_lowercase()
+            ));
+        }
+        blocks.push(table);
     }
     page(blocks)
 }

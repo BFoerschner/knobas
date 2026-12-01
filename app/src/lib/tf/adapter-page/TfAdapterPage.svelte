@@ -32,7 +32,8 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { pageHash, readPagePlace, withState } from "./address";
+  import { pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { inTextField } from "../../shell/keys";
   import { pageVisible } from "../kept-pages.svelte";
@@ -94,6 +95,17 @@
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(view?.sections[0]?.blocks[0]?.type === "page_head");
 
+  /** The address `Enter` was pressed in a filter's search for (#2734), as `asking` spells it, until its answer is drawn. */
+  let entered = $state<string | null>(null);
+
+  /** Go to this address with view state `state`: a new entry, or in place of this one. */
+  function go(state: ViewState, replace: boolean) {
+    const to = pageHash(section, source?.id ?? sourceId ?? "", place.path, state);
+    if (to === location.hash) return;
+    if (replace) replaceAddress(to);
+    else location.hash = to;
+  }
+
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path) => (source === undefined ? null : pageHash(section, source.id, path)),
@@ -103,6 +115,17 @@
     viewState: {
       values: (key) => place.state[key] ?? [],
       href: (key, values) => pageHash(section, source?.id ?? sourceId ?? "", place.path, withState(place.state, key, values)),
+      go: (key, values, replace = false) => go(withState(place.state, key, values), replace),
+      enter: (key, values, replace = false) => {
+        const state = withState(place.state, key, values);
+        if (page !== undefined && source !== undefined) entered = JSON.stringify([source.id, { page: page.role, path: place.path, state }]);
+        go(state, replace);
+      },
+    },
+    entered: () => {
+      if (entered === null || entered !== reads.drawn) return false;
+      entered = null;
+      return true;
     },
     // Never called: every write is drawn disabled until a page's writes are sent (`unsent.ts`).
     act: () => {},

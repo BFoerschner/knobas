@@ -40,3 +40,14 @@
 .tf-vt-prog-muted .tf-vt-prog-v { fill: var(--ink-2); opacity: 1; }
 .tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 @media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }
+
+/* ---------- An adapter page's filters (#2734, `TfBlockFilters.svelte`): the page's filter bar, as every list's ---------- */
+/* In the page's body, under its head: a band of its own, not the sticky one a list page holds at its top. */
+.tf-vf { position: static; margin: 12px 0; padding: 8px 0; background: none; border-bottom: 0; }
+/* A pill's count after its words, in its tone; a pressed pill's in the pressed ink. */
+.tf-vf-n { font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.tf-vf-n.tf-err { color: var(--err); }
+.tf-vf-n.tf-warn { color: var(--warn); }
+.tf-vf-n.tf-ok { color: var(--ok); }
+.tf-vf-n.tf-info { color: var(--info); }
+.tf-vf-note { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }

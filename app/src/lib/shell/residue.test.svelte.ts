@@ -671,6 +671,7 @@ const TfDiffRendered = (await import("../tf/diff/TfDiffRendered.svelte")).defaul
 const TfItem = (await import("../tf/item/TfItem.svelte")).default;
 const TfAdapterPage = (await import("../tf/adapter-page/TfAdapterPage.svelte")).default;
 const TfBlockTable = (await import("../tf/blocks/TfBlockTable.svelte")).default;
+const TfBlockFilters = (await import("../tf/blocks/TfBlockFilters.svelte")).default;
 const { holdPages } = await import("../tf/adapter-page/pages.svelte");
 const TfDetailRefresh = (await import("../tf/TfDetailRefresh.svelte")).default;
 const { createDetailRefresh } = await import("../tf/refresh.svelte");
@@ -3065,6 +3066,31 @@ const CASES: Case[] = [
         },
       }),
     }),
+  },
+  // A page's filters (#2734): the `/` key on the window, and the search's pause left running by words just typed.
+  {
+    name: "TfBlockFilters",
+    source: "lib/tf/blocks/TfBlockFilters.svelte",
+    open: (target) => ({
+      app: mount(TfBlockFilters, {
+        target,
+        props: {
+          block: {
+            type: "filters",
+            pills: [{ label: "Failed", key: "state", value: "failed", count: 1, tone: "err" }],
+            search: { key: "q", label: "Find" },
+            range: null,
+            note: null,
+          },
+          place: { values: () => [], href: () => "#/page/a", go: () => {}, enter: () => {} },
+        },
+      }),
+    }),
+    exercise: (target) => {
+      const box = target.querySelector<HTMLInputElement>("input")!;
+      box.value = "ree";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    },
   },
   // A detail's *Sync now* (#2107): its source's run, listened for on `sync:state`, which never ends here.
   {

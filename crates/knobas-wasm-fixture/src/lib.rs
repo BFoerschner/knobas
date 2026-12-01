@@ -279,8 +279,9 @@ pub const ROLE: &str = "wasm-fixture:survey-desk";
 pub const PAGE: &str = "Survey desk";
 
 /// The keys of the page's view state (#2729), declared in every build with
-/// the page: `tab`, the yard's open tab (`family::pages`).
-pub const PAGE_STATE_KEYS: [&str; 1] = ["tab"];
+/// the page (`family::pages`): `tab`, the yard's open tab; `state`, `q` and
+/// `range`, its filters (#2734).
+pub const PAGE_STATE_KEYS: [&str; 4] = ["tab", "state", "q", "range"];
 
 /// The fixture's one source action (#1407), declared in the descriptor's
 /// `source_actions` and offered on every survey's view and on the page's

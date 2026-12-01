@@ -12,6 +12,7 @@
 
   A row that has an address opens it on a press and on `Enter` (#2733), and the rows that have one go with it as the
   list `J` and `K` step through (`../adapter-page/walk.svelte.ts`). `↑` and `↓` pick a row, which calls nobody.
+  `Enter` in a filter's search opens the one row of its answer, or picks the first of several (#2734).
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
@@ -35,7 +36,7 @@
 </script>
 
 <script lang="ts">
-  import { flushSync, tick } from "svelte";
+  import { flushSync, tick, untrack } from "svelte";
 
   import type { TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
   import { Windowed } from "../../shell/windowed.svelte";
@@ -117,6 +118,17 @@
     const index = left === null ? -1 : rows.findIndex((row) => row.key === left);
     restored = true;
     if (index >= 0) void tick().then(() => pick(index));
+  });
+
+  // `Enter` in a filter's search (#2734), once the answer for its words is drawn: the one row that matches opens, and of
+  // several the first is picked, so the arrows go on from it.
+  $effect(() => {
+    if (host.entered === undefined || !host.entered()) return;
+    untrack(() => {
+      const [first, second] = rows;
+      if (first === undefined) return;
+      void tick().then(() => (second === undefined && opens(first) !== null ? open(first) : pick(0)));
+    });
   });
 </script>
 

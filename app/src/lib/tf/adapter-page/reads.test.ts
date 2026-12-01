@@ -49,3 +49,36 @@ test("a page hidden before its held answer landed asks for it again when shown o
   await vi.waitFor(() => expect(reads.view).not.toBeNull());
   expect(reads.heldAt).toBe("2026-12-01T10:00:00Z");
 });
+
+test("a press that changes only the view state keeps what is drawn until the new address's answer lands (#2734)", async () => {
+  const at = (state: PageAddress["state"]): PageAddress => ({ page: "x:desk", path: "", state });
+  const answers: { resolve: (view: SourceView | null) => void; reject: (error: unknown) => void }[] = [];
+  const held: ((shown: ShownView | null) => void)[] = [];
+  const reads = new PageReads({
+    pageView: () => new Promise<SourceView | null>((resolve, reject) => answers.push({ resolve, reject })),
+    pageHeld: () => new Promise<ShownView | null>((resolve) => held.push(resolve)),
+  });
+  reads.read("a", at({}));
+  held.shift()!(null);
+  answers.shift()!.resolve(view(["head", [text("all")]]));
+  await vi.waitFor(() => expect(reads.drawn).toBe(JSON.stringify(["a", at({})])));
+  const all = reads.view;
+
+  reads.read("a", at({ state: ["failed"] }));
+  expect(reads.view, "the filter bar and the table stay while the narrowed answer is read").toBe(all);
+  expect(reads.drawn, "what is drawn is still the other address's").toBe(JSON.stringify(["a", at({})]));
+  held.shift()!({ ...view(["head", [text("held")]]), held_at: "2026-12-01T10:00:00Z" });
+  await vi.waitFor(() => expect(reads.heldAt).toBe("2026-12-01T10:00:00Z"));
+  expect(reads.drawn, "a held answer of the new address lands over the other's").toBe(JSON.stringify(["a", at({ state: ["failed"] })]));
+  answers.shift()!.resolve(view(["head", [text("failed")]]));
+  await vi.waitFor(() => expect(reads.heldAt).toBeNull());
+
+  reads.read("a", at({ state: ["waiting"] }));
+  held.shift()!(null);
+  answers.shift()!.reject({ code: "unreachable", message: "down" });
+  await vi.waitFor(() => expect(reads.failed).not.toBeNull());
+  expect(reads.view, "a failure draws no other address's answer").toBeNull();
+
+  reads.read("a", { page: "x:desk", path: "elsewhere", state: {} });
+  expect(reads.view, "another path starts blank").toBeNull();
+});
