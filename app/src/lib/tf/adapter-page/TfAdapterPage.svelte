@@ -94,6 +94,10 @@
   $effect(() => {
     if (!ready || !visible || asking === null) return;
     const [id, address] = JSON.parse(asking) as [string, PageAddress];
+    // `Enter` waits for its own address's answer: another address read lets it go, so it never acts on a later visit.
+    untrack(() => {
+      if (entered !== null && entered !== asking) entered = null;
+    });
     reads.read(id, address);
     return () => reads.stop();
   });
@@ -102,13 +106,27 @@
   const rails = new PageRails(untrack(() => ports));
   const memory = new RailMemory(untrack(() => section));
   const railSources = $derived((page?.sources ?? []).map((one) => ({ id: one.id, name: one.display_name })));
-  /** The role and the open sources, in one string: a source shut reads nothing, and one opened again is read. */
-  const railAsking = $derived(page === undefined ? null : JSON.stringify([page.role, railSources.filter((one) => !memory.isShut(one.id)).map((one) => one.id)]));
+  /** The role and every source of the page, in one string: the page reads each open source's rail as it is shown. */
+  const railAsking = $derived(page === undefined ? null : JSON.stringify([page.role, railSources.map((one) => one.id)]));
   $effect(() => {
     if (!ready || !visible || railAsking === null) return;
     const [role, ids] = JSON.parse(railAsking) as [string, string[]];
-    for (const id of ids) rails.read(id, role);
+    // A shut source reads nothing (user story 17).
+    untrack(() => {
+      for (const id of ids) if (!memory.isShut(id)) rails.read(id, role);
+    });
     return () => rails.stop();
+  });
+  /** The sources shut when the rail last looked: one opened since is read, alone, and the others stand as read. */
+  let shutBefore = untrack(() => memory.shut);
+  $effect(() => {
+    const shut = memory.shut;
+    untrack(() => {
+      const opened = shutBefore.filter((id) => !shut.includes(id));
+      shutBefore = shut;
+      if (!ready || !visible || page === undefined) return;
+      for (const id of opened) rails.read(id, page.role);
+    });
   });
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
   const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
@@ -132,6 +150,13 @@
 
   /** The address `Enter` was pressed in a filter's search for (#2734), as `asking` spells it, until its answer is drawn. */
   let entered = $state<string | null>(null);
+  // Its read failed with nothing of it drawn: the `Enter` goes with it, and a later read of the address opens nothing.
+  $effect(() => {
+    if (reads.failed === null) return;
+    untrack(() => {
+      if (entered !== null && reads.drawn !== entered) entered = null;
+    });
+  });
 
   /** Go to this address with view state `state`: a new entry, or in place of this one. */
   function go(state: ViewState, replace: boolean) {

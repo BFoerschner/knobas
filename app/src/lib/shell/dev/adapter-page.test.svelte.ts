@@ -713,6 +713,29 @@ test("/ outside a field goes to the search; Enter with one match opens it, and w
   await until(() => title().startsWith("Discharge") || title().startsWith("Load") || title().startsWith("Restow"), "the match never drew");
 });
 
+test("an Enter whose answer never drew before another address was read acts on no later visit of its address", async () => {
+  await start(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+  const waiting = withHeldBack(1);
+  searchBox().focus();
+  typeInto(searchBox(), "reefer");
+  searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until(() => location.hash === `${YARD}?q=reefer` && waiting.length === 1, "Enter never asked");
+  pill("Failed").click();
+  await until(() => location.hash === `${YARD}?q=reefer&state=failed` && waiting.length === 2, "the pill never asked");
+  while (waiting.length > 0) waiting.shift()!.release();
+  await until(() => text(shown()).includes("none matches"), "the pill's answer never drew");
+  (document.activeElement as HTMLElement | null)?.blur();
+
+  history.back();
+  await until(() => location.hash === `${YARD}?q=reefer` && waiting.length > 0, "Back never asked");
+  while (waiting.length > 0) waiting.shift()!.release();
+  await until(() => drawnRows().length === 13, "the words' answer never drew");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(drawnRows().some((row) => row.getAttribute("aria-selected") === "true"), "no row picked for an Enter left behind").toBe(false);
+  expect(location.hash).toBe(`${YARD}?q=reefer`);
+});
+
 // -- The rail (#2735).
 
 /** The shown page's rail, line by line, indented by depth, the picked row marked `*`. */
@@ -779,9 +802,15 @@ test("a source shuts and opens, folds are kept, and both come back after a reloa
   expect(railText()).toEqual(["Harbour yard*", "  Lanes", "Quay", "Harbour down"]);
   expect(railed.sort(), "the shut source is not read").toEqual(["a-yard", "b-quay"]);
 
+  railed = [];
   railRow("Harbour down").querySelector<HTMLButtonElement>("button")!.click();
   await until(() => railText().length === 5, "the source opened again was never read");
-  expect(railed).toContain("c-down");
+  expect(railed, "the source opened is read, alone: the others stand as read").toEqual(["c-down"]);
+  railed = [];
+  railRow("Quay").querySelector<HTMLButtonElement>("button")!.click();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(railed, "a source shut reads nothing, and neither do the others").toEqual([]);
 });
 
 // -- The rail's counts (#2736).
