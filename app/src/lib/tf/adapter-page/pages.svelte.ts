@@ -7,9 +7,10 @@
  * source until it is shown (`TfAdapterPage`).
  *
  * The shell hands this the answer of `installed_pages` ({@link holdPages}), and again whenever Settings changed what it
- * answers ({@link askPages}). A page with no enabled source has no entry; a page whose name changed gets its entry again
- * under the new one; a page the reader hid has its section and no entry (#2727). The page's component reads the page it draws by its
- * section ({@link installedPage}): its name, its role and its sources, which are what the backend answers per source.
+ * answers or a run ended that may have judged a page's role ({@link askPages}). A page with no source that fills its
+ * role has no entry; a page whose name changed gets its entry again under the new one; a page the reader hid has its
+ * section and no entry (#2727). The page's component reads the page it draws by its section ({@link installedPage}): its
+ * name, its role and its sources, which are what the backend answers per source.
  */
 import type { InstalledPage } from "../../ipc/sources";
 import { addSection } from "../sections.svelte";
@@ -21,6 +22,8 @@ let held = $state.raw<ReadonlyMap<string, InstalledPage>>(new Map());
 const entries = new Map<string, { name: string; hidden: boolean; remove: () => void }>();
 /** Moves when something may have changed which pages there are ({@link askPages}): the shell reads them again. */
 let asked = $state(0);
+/** The last answer named a page, filled or not: only then can a run's end change which entries stand. */
+let declared = false;
 
 /**
  * Hold `pages` as the installed pages: a section for each one an enabled source fills, none for the rest, in the order
@@ -29,6 +32,7 @@ let asked = $state(0);
  * {@link pageSectionId}) gets no section rather than a second meaning.
  */
 export function holdPages(pages: readonly InstalledPage[]): void {
+  declared = pages.length > 0;
   const shown = new Map(pages.filter((page) => page.sources.length > 0).map((page) => [pageSectionId(page.role), page]));
   // The entries kept as they are: the longest run, from the first, that is the answer's in its order, named and
   // hidden as it says. Every entry after it is added again, so a page whose source came back stands in its place.
@@ -71,6 +75,14 @@ export function askPages(): void {
   asked += 1;
 }
 
+/**
+ * Whether an installed adapter brings a page at all, as the last answer said: a window without one asks nothing when a
+ * run ends.
+ */
+export function pagesDeclared(): boolean {
+  return declared;
+}
+
 /** How many times {@link askPages} asked: the shell's read follows it. */
 export function pagesAsked(): number {
   return asked;
@@ -98,4 +110,5 @@ export function forgetPages(): void {
   entries.clear();
   held = new Map();
   asked = 0;
+  declared = false;
 }

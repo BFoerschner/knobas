@@ -108,7 +108,27 @@ test("the source removed takes the entry away", async () => {
   await until(() => navEntry() === undefined, "the entry stayed after its only source went");
 });
 
-test("Settings' switch hides the page's entry; its address still opens from a link and the launcher", async () => {
+test("a run that finds the source no longer fills the role takes the entry away, and one that finds it again brings it back", async () => {
+  await start("#/inbox");
+  const yard = (handlers["list_sources"]!({}) as { id: string; role_misses: { role: string }[] }[]).find((source) => source.id === "a-yard")!;
+  const status = (running: boolean) => ({
+    source_id: "a-yard", running, run_id: 8, started_at: running ? "2026-12-01T12:00:00Z" : null, last_finished_at: "2026-12-01T12:00:00Z",
+    last_outcome: "ok", next_run_at: null, backoff_until: null, last_changed: !running,
+  });
+  const run = () => (bridge.emit("sync:state", status(true)), bridge.emit("sync:state", status(false)));
+
+  yard.role_misses = [{ role: "wasm-fixture:survey-desk" }];
+  try {
+    run();
+    await until(() => navEntry() === undefined, "the entry stayed after a run found its role missed");
+  } finally {
+    yard.role_misses = [];
+  }
+  run();
+  await until(() => navEntry() !== undefined, "the entry never came back once a run found the role filled");
+});
+
+test("Settings' switch hides the page's entry;its address still opens from a link and the launcher", async () => {
   await start("#/settings/sources");
   await until(() => pageSwitch() !== undefined, "Installed adapters never drew the page's switch");
   expect(pageSwitch()!.getAttribute("aria-checked")).toBe("true");

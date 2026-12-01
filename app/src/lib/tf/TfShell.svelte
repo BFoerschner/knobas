@@ -67,7 +67,8 @@
   import { installPipelines, type DiffPipeline } from "./diff/piped";
   import { installCommands } from "../render/command";
   import { installedPages, listSources, pageCounts, syncStatus, type SourceSummary, type SourceSyncStatus } from "../ipc/sources";
-  import { heldPages, holdPages, pageOfSource, pagesAsked } from "./adapter-page/pages.svelte";
+  import { askPages, heldPages, holdPages, pageOfSource, pagesAsked, pagesDeclared } from "./adapter-page/pages.svelte";
+  import { sourceOf } from "./context/items";
   import { askCounts, useCountsRead } from "./adapter-page/counts.svelte";
   import { inbox as sharedInbox, type Inbox } from "../inbox/inbox.svelte";
   import { health as sharedHealth, type Health } from "../shell/health.svelte";
@@ -812,7 +813,11 @@
         sync = [...sync.filter((other) => other.source_id !== row.source_id), row];
         // A finished run may have judged the source's roles (#1199): a role its
         // records missed, or filled again, changes what the surfaces draw.
-        if (was?.running === true && !row.running) askSources();
+        if (was?.running === true && !row.running) {
+          askSources();
+          // So does a page's entry, which stands only while a source fills its role (#2727).
+          if (pagesDeclared()) askPages();
+        }
         // A run that changed a page source's items moves its entry's counts (#2741).
         if (!row.running && row.last_changed === true && pageOfSource(row.source_id) !== undefined) askCounts();
       }),
@@ -821,7 +826,7 @@
     hold(
       ports.listen(EVENTS.itemRefreshed, ({ payload }) => {
         const item = (payload as { entity_id?: unknown }).entity_id;
-        const source = typeof item === "string" ? item.slice(0, Math.max(0, item.indexOf(":"))) : "";
+        const source = typeof item === "string" ? sourceOf(item) : "";
         if (source !== "" && pageOfSource(source) !== undefined) askCounts();
       }),
     );

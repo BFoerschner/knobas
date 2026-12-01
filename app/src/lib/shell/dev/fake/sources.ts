@@ -627,7 +627,8 @@ function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
               // The descriptor's default pace (#2742), else knobas' own.
               pace: claim.page.pace ?? ("15s" as const),
               sources: answeredSources()
-                .filter((source) => source.enabled && source.roles.some((own) => own.role === claim.role))
+                // A source fills the role while it claims it and its last run missed none of its paths (#1199).
+                .filter((source) => source.enabled && fills(source, claim.role))
                 .map((source) => ({ id: source.id, display_name: source.display_name }))
                 .sort((a, b) => a.id.localeCompare(b.id)),
               hidden: hidden.has(claim.role),
