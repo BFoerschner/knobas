@@ -866,6 +866,36 @@ async fn the_rail_of_a_source_s_page_crosses_and_a_lane_scopes_the_table() {
     );
 }
 
+/// A rail read that runs past its deadline, and one that runs past its
+/// memory cap, are each stopped and fail the same way, a protocol error,
+/// whose words say which limit stopped the component (#2737): the page
+/// draws both as a source that did not answer, and the line says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rail_read_stopped_at_a_limit_fails_saying_which() {
+    let adapter = WasmAdapter::load(&knobas_wasm_host::fixture_component())
+        .unwrap()
+        .with_limits(knobas_wasm_host::limits::Limits {
+            deadline: std::time::Duration::from_secs(1),
+            memory_mib: 32,
+            ..knobas_wasm_host::limits::Limits::default()
+        });
+    for (fault, why) in [("spin", "its deadline of 1 s"), ("hog", "its memory cap of 32 MiB")] {
+        let stopped = yard(&adapter, json!({ "lanes": true, "fault": fault }));
+        let started = std::time::Instant::now();
+        match stopped.page_rail(PAGE).await {
+            Err(SourceError::Protocol { message, .. }) => assert!(
+                message.ends_with(&format!("was stopped at {why}")),
+                "{fault}: {message}"
+            ),
+            other => panic!("{fault}: stopped, as a protocol error: {other:?}"),
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{fault} stopped at its limit"
+        );
+    }
+}
+
 /// A component built against 1.8.0 or earlier has no `page-views` export,
 /// still loads, and answers the default: no page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -236,14 +236,6 @@
     reads.stop();
     older.stop();
   });
-  // A silent source is named in the status bar while this page shows its last answer (#2744).
-  $effect(() => {
-    const id = source?.id;
-    const name = source?.display_name ?? id;
-    if (id === undefined || name === undefined || watch.fails === 0 || !visible) return;
-    untrack(() => silentSources.set(id, name));
-    return () => silentSources.delete(id);
-  });
   // ⌘R reads now while the page is shown (#2156's registry): the page's *Refresh* is its *Live* control.
   $effect(() => {
     if (ready && visible && asking !== null) return untrack(() => pageRefresh.add({ kind: "detail", press: () => watch.press() }));
@@ -303,6 +295,30 @@
     }),
   );
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
+  /**
+   * The sources silent while this page is shown, by id with the reader's name: the page's own while its watch's reads
+   * fail and it shows its last answer (#2744), and each source whose rail read failed (#2737). The status bar names them.
+   */
+  const silent = $derived.by(() => {
+    const out = new Map<string, string>();
+    if (!visible) return out;
+    if (source !== undefined && watch.fails > 0) out.set(source.id, source.display_name || source.id);
+    for (const id of rails.silent()) {
+      const one = railSources.find((each) => each.id === id);
+      if (one !== undefined) out.set(id, one.name || id);
+    }
+    return out;
+  });
+  $effect(() => {
+    const now = silent;
+    untrack(() => {
+      for (const [id, name] of now) silentSources.set(id, name);
+    });
+    return () =>
+      untrack(() => {
+        for (const id of now.keys()) silentSources.delete(id);
+      });
+  });
   const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
   /** The parent whose *Keep finished…* dialog is open (#2753), from its rail row's menu. */
   let keeping = $state<{ source: string; parent: string; label: string } | null>(null);
