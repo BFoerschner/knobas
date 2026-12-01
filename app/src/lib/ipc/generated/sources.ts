@@ -2461,8 +2461,8 @@ deleted: number,
 /**
  * Rows a **full** sync tombstoned because this run did not see them
  * (hard-delete reconciliation). Counts only rows of a kind that declared
- * `full_sync_exhaustive` *and* emitted something this run, so it is 0 for
- * an incremental run (unless its adapter walked a kind whole, #2186), for
+ * `full_sync_exhaustive` *and* emitted something this run, so the sweep
+ * adds 0 to it for an incremental run (unless its adapter walked a kind whole, #2186), for
  * a kind that did not declare the flag, and for a
  * kind that declared it and emitted nothing -- see [`SWEEP`].
  *
@@ -2491,7 +2491,8 @@ export type SyncRunRow = { id: number, source_id: string, trigger: SyncTrigger, 
  */
 finished_at: string | null, outcome: SyncOutcome | null, upserted: number, deleted: number, 
 /**
- * Rows the full-sync sweep tombstoned.
+ * Rows the full-sync sweep tombstoned, and the items the run expired
+ * (ADR-0068, #2770): [`RunCounts::swept`].
  */
 swept: number, error: string | null, cursor_after: string | null, };
 
@@ -2511,10 +2512,11 @@ swept: number, error: string | null, cursor_after: string | null, };
  *   credential that quietly loses sight of a project answers with a
  *   smaller corpus and a 200, and a sweeping backfill would read that as
  *   "those items are gone". So unlike every other cursor-less run it
- *   *cannot* have tombstoned anything. Its own spelling because logged as
- *   `manual` it would be indistinguishable from *Sync now*, and when a
- *   suspicious `swept` count needs explaining, this spelling is what
- *   rules a run out.
+ *   *cannot* have swept anything; its `swept` is only what expired
+ *   (ADR-0068, #2770). Its own spelling because logged as `manual` it
+ *   would be indistinguishable from *Sync now*, and when a suspicious
+ *   `swept` count needs explaining, this spelling is what rules the
+ *   sweep out.
  *
  * Stored in `knobas.sync_run.trigger`, whose `sync_run_trigger_chk`
  * allows exactly these spellings -- as last defined, which is 0004 for

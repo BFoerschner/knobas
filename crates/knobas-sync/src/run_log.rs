@@ -24,10 +24,11 @@ knobas_core::closed_vocabulary! {
     ///   credential that quietly loses sight of a project answers with a
     ///   smaller corpus and a 200, and a sweeping backfill would read that as
     ///   "those items are gone". So unlike every other cursor-less run it
-    ///   *cannot* have tombstoned anything. Its own spelling because logged as
-    ///   `manual` it would be indistinguishable from *Sync now*, and when a
-    ///   suspicious `swept` count needs explaining, this spelling is what
-    ///   rules a run out.
+    ///   *cannot* have swept anything; its `swept` is only what expired
+    ///   (ADR-0068, #2770). Its own spelling because logged as `manual` it
+    ///   would be indistinguishable from *Sync now*, and when a suspicious
+    ///   `swept` count needs explaining, this spelling is what rules the
+    ///   sweep out.
     ///
     /// Stored in `knobas.sync_run.trigger`, whose `sync_run_trigger_chk`
     /// allows exactly these spellings -- as last defined, which is 0004 for
@@ -198,7 +199,8 @@ impl SourceSyncStatus {
 pub struct RunCounts {
     pub upserted: i64,
     pub deleted: i64,
-    /// Rows the full-sync sweep tombstoned -- `SyncReport::swept`. Zero for an
+    /// Rows the full-sync sweep tombstoned, plus the items the run expired
+    /// (below) -- `SyncReport::swept`. The sweep adds zero for an
     /// incremental run; rows of a kind that did not declare
     /// `full_sync_exhaustive`, or that emitted nothing this run, never enter
     /// it.
@@ -443,7 +445,8 @@ pub struct SyncRunRow {
     pub outcome: Option<SyncOutcome>,
     pub upserted: i64,
     pub deleted: i64,
-    /// Rows the full-sync sweep tombstoned.
+    /// Rows the full-sync sweep tombstoned, and the items the run expired
+    /// (ADR-0068, #2770): [`RunCounts::swept`].
     pub swept: i64,
     pub error: Option<String>,
     pub cursor_after: Option<String>,

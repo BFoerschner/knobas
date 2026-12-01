@@ -167,7 +167,8 @@ pub async fn write_for_source(
 }
 
 /// Drop the row `key`, there or not: a source's own row when the source is
-/// deleted ([`write_for_source`]).
+/// deleted ([`write_for_source`]), or any row a setting clears to its
+/// default (a page's hidden nav entry, `nav::set_page_hidden`).
 ///
 /// # Errors
 ///
