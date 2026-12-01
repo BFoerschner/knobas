@@ -63,6 +63,12 @@ just frame-budget --real 5411             # the windowless backend on a saved da
 just frame-budget --only monitors,code    # the scenarios whose name holds one of the words
 ```
 
+**An adapter page's table** (`adapter-table`, spec #2719, #2755): the fixture corpus holds the fixture's yard with 3,000
+transfers (`?fake-page=3000`, which `frame-budget.sh` adds to `?fake-scale`), and the case sets the yard's pace to 2 s
+(`set_page_pace`) before it scrolls, so reads land during the scroll. Its lines are the lists', and at 4x and 6x no task
+over 60 ms is the line that the reads landing hold. With the pace at *press* the same scroll measures the table alone.
+The fixture's only: the saved database's yard holds the last half hour, about 150 rows.
+
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
 line's measure, then measure the same commit before the change to see what the change cost.
@@ -268,6 +274,16 @@ left, the backend's time on it, the answer's bytes), which splits an open into w
 page did, and how many of the app pool's connections were idle as the command arrived. The places are the saved
 scale database's (`SCLENG`, a TeamCity pipeline); there is no fixture run. Two things differ from the app: a headless Chrome sends at most six requests to the backend at once, where Tauri's IPC
 has no such limit, and the backend is the example's mock runtime, whose answers are the app's.
+
+**An adapter page** (`adapter-page`, `adapter-row`, spec #2719, #2755). The saved scale database holds no adapter, so the
+nav pages' run installs one into the backend's copy first. `testenv/perf/fixture-page.mjs --port <port>` stages the
+built fixture (`testenv/fixture-sources.sh --stage`), installs it through the backend's own `install_adapter` (a local
+manifest path is an origin as a URL is), adds the source `perf-yard` with its yard on and a ten-year interval, and syncs
+it once. Run again on the same copy, it installs and adds nothing twice. `open-budget.sh` runs it after
+`just wasm-fixture`, so `just open-budget --real <port>` needs nothing more. A backend started by hand on a clone can
+take it the same way. `adapter-page` opens `#/wasm-fixture.survey-desk/perf-yard` by its address, useful once its table's
+rows are drawn; `adapter-row` presses a row, a transfer's address. The yard moves with the wall clock, a transfer every
+20 s in its busiest lane, so a round's read often brings rows the held read or the mirror's draw lacked.
 
 A box held unseen in its room (`visibility: hidden`: a detail page's header and tabs waiting for their reads, Backup's
 ticks, a ticket's actions; `docs/decisions/2026-11-17-nothing-moves-once-drawn.md`) is not useful until it shows, so a
@@ -644,6 +660,10 @@ just moves --only repo,pull-request --sizes 1440x868@1 --throttle 4
 just moves --only tickets-key --sizes "1440x868@1 5120x1440@1"
 ```
 
+**An adapter page** (`adapter-page`, `adapter-row`, #2755) is a fixture place: the dev fake's yard (`?fake-page`), drawn
+from its mirror and then from the source's answer, and a row's press. The fake's yard does not move between reads; the
+real one is in the open budget's places.
+
 **The scroll case** (`columns.mjs`, the code-list-columns pass, 2026-11-20,
 `docs/decisions/2026-11-20-a-windowed-table-sets-its-columns.md`; Björn: "when i scroll the code repositories down the
 width of the columns keeps jumping"). After the places, at each size and throttle, every windowed list is wheeled to its
@@ -697,6 +717,13 @@ and since the render-cost pass (2026-11-14) the 6x lines 200 too, over the media
 browsers on the machine, and a press feels that: a letter's backend read was 54 ms asked alone and 65 to 75 during a
 run, and one letter under *Everything*, which ranks its matches on four processes, slows most when something else has
 the cores. Read a miss of a few ms against the machine's load and the backend's `--timings` before the code.
+
+**An adapter page's keys** (spec #2719, #2755): `adapter-pill` presses a pill of the fixture's yard with `Enter`,
+`adapter-pick` picks the next row with `↓`, and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
+next and the previous row's. `keys-budget.sh` installs the fixture into the backend's copy first (`fixture-page.mjs`,
+*Opening a page*). A pill's rows are the frame after the address's first answer (`page_held`: the held read or the
+mirror's draw). `J` and `K` are timed by a `ready` predicate, the next transfer's title drawn, since whichever of their
+reads lands first draws it. Their lines are Björn's key targets, 100, 200 and 200 ms.
 
 `everything-letter` has lines of its own since the one-letter pass (2026-11-15,
 `docs/decisions/2026-11-15-one-letter-is-answered-by-names.md`): 70, 100 and 130 ms at 1x, 4x and 6x, where it measured

@@ -77,6 +77,8 @@ const nav = (section) => `.tf-nav a[data-section="${section}"], .tf-nav a[href="
 /** The cog, by its name: its link too names the place last shown in Settings. */
 const GEAR = `a.tf-iconbtn[aria-label="Settings"]`;
 const shown = ".tf-kept:not([hidden])";
+/** The fixture's yard, an adapter page, on the source `fixture-page.mjs` adds (#2755). */
+const YARD = "#/wasm-fixture.survey-desk/perf-yard";
 
 /**
  * The places. `start`: the address the app is opened at for a first visit; `press`: what is pressed (a selector,
@@ -139,6 +141,11 @@ const PLACES = [
   { name: "asset", parent: "assets", start: "#/assets", press: `${shown} ol.col[data-col="0"] button.row[data-asset="asset:perf-site"]`, hash: "#/asset/", useful: `ol.col[data-col="1"] button.row`, min: 5, back: "Escape" },
   { name: "standup", parent: "time", start: "#/time", press: `${shown} a[href="#/time/standup"]`, hash: "#/time/standup", useful: ".tf-su-h, .tf-su-body", min: 2, back: `${shown} a[href="#/time"]` },
   { name: "time", start: "#/docs", press: nav("time"), hash: "#/time", useful: ".tf-tm-wrap", min: 1, away: "docs" },
+  // An adapter page (spec #2719, #2755): the fixture's yard on its source `perf-yard`, which `fixture-page.mjs` installs
+  // into the backend's copy, opened by its address, drawn from the mirror and then read; and a row's press, a transfer's
+  // address. Useful when its table's rows are drawn, then its head.
+  { name: "adapter-page", start: "#/time", go: YARD, hash: YARD, useful: `${shown} .tf-vt-body [role=row]`, min: 5, away: "time" },
+  { name: "adapter-row", rounds: ["first", "return"], start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, useful: `${shown} .tf-pv h1`, min: 1, back: "Escape" },
   { name: "settings", start: "#/time", press: GEAR, hash: "#/settings", useful: ".tf-stg-src", min: 3, back: "Escape" },
   // The parts held unseen until their reads answer (the nothing-moves pass, 2026-11-17): usable once they show, as
   // `open-probe.js` counts no box held unseen. A Settings section is pressed from the rail and comes back from Sources;
