@@ -293,6 +293,51 @@ async fn nothing_is_read_while_a_run_of_the_source_is_in_flight() {
     state.scheduler.shutdown().await;
 }
 
+/// The yard's source row told `fault`. Its live instance is built again from
+/// the changed row, and the catch-up's memory is kept: no `forget`.
+async fn fault(state: &SourcesState, fault: &str) {
+    sqlx::query(
+        "update knobas.source_config set config = config || jsonb_build_object('fault', $1::text)
+          where id = 'yard'",
+    )
+    .bind(fault)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+}
+
+/// **A refresh that fails is only a failed read**: it ends the catch-up,
+/// nothing past it is asked, nothing is remembered, and the next read asks
+/// it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_that_fails_ends_the_catch_up_and_is_asked_at_the_next_read() {
+    let state = yard("catch_up_fails").await;
+    let view = read(&state).await;
+    let seen_rows: Vec<SeenRow> = lacking(&state, &view).await.iter().map(seen).collect();
+    assert!(seen_rows.len() > 1, "{seen_rows:?}");
+    let first = seen_rows[0].clone();
+
+    fault(&state, "unreachable").await;
+    let failed = caught(&state, &seen_rows).await;
+    assert_eq!(
+        failed.asked,
+        std::slice::from_ref(&seen_rows[0].entity),
+        "the first one failed and ended it"
+    );
+    assert!(!failed.run_in_flight);
+    assert_eq!(mirrored(&state, &seen_rows[0].entity).await, None);
+
+    fault(&state, "none").await;
+    let next = caught(&state, &seen_rows).await;
+    assert_eq!(
+        next.asked.first(),
+        Some(&seen_rows[0].entity),
+        "asked again at the next read: {next:?}"
+    );
+    assert_eq!(mirrored(&state, &first.entity).await, first.state);
+    state.scheduler.shutdown().await;
+}
+
 /// **No read loops**: an item a row names that a refresh did not bring into
 /// the mirror as the row shows it (the source has it no longer, or its keep
 /// time is past) is asked once for that state, and again only once the row
