@@ -274,8 +274,12 @@
       const closed = shut.filter((id) => !shutBefore.includes(id));
       shutBefore = shut;
       if (!ready || page === undefined) return;
-      // Shut, a source shows the counts of its last sync again, and is read nothing of (#2739).
-      for (const id of closed) rails.draw(id, page.role, true);
+      // Shut, a source shows the counts of its last sync again, and is read nothing of (#2739), so nothing says it does
+      // not answer (#2770).
+      for (const id of closed) {
+        rails.shut(id);
+        rails.draw(id, page.role, true);
+      }
       if (!visible) return;
       for (const id of opened) rails.read(id, page.role);
     });

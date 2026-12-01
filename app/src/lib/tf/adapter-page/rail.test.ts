@@ -76,13 +76,14 @@ test("a silent source keeps the rows last drawn under its top row and the line t
       ),
     ),
   ).toEqual(["Harbour yard", "  (Did not answer: the request timed out)", "  Lanes", "    Reefer lane", "    Rail lane", "Quay"]);
-  // A read past its deadline and a component stopped at its memory cap: one kind of line, its why the backend's.
+  // A read past its deadline and a component stopped at its memory cap: one kind of line, worded as the source's health
+  // line words it (#2770): where it was stopped.
   const stopped = (why: string) => railTree(SECTION, SOURCES.slice(1), answers([["b-quay", { rail: null, failed: why }]]), memory)[1]!.line;
   const deadline = stopped("the external adapter \"wasm-fixture\" was stopped at its deadline of 30 s");
   const memoryCap = stopped("the external adapter \"wasm-fixture\" was stopped at its memory cap of 256 MiB");
   expect([deadline.kind, memoryCap.kind]).toEqual(["note", "note"]);
-  expect(deadline.kind === "note" && deadline.text).toBe('Did not answer: the external adapter "wasm-fixture" was stopped at its deadline of 30 s');
-  expect(memoryCap.kind === "note" && memoryCap.text).toBe('Did not answer: the external adapter "wasm-fixture" was stopped at its memory cap of 256 MiB');
+  expect(deadline.kind === "note" && deadline.text).toBe("Did not answer, stopped at its deadline of 30 s");
+  expect(memoryCap.kind === "note" && memoryCap.text).toBe("Did not answer, stopped at its memory cap of 256 MiB");
 });
 
 test("a failed rail read keeps the rows it had, read or drawn, is silent until one answers, and no draw lands over it (#2737)", async () => {

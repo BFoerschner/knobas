@@ -14,6 +14,7 @@ import type { PageAddress, PageRail, ShownView, SourceView } from "../../ipc/ent
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { holdAhead } from "../../tf/kept-pages.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { unanswered } from "../../tf/adapter-page/watch.svelte";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { until } from "../test-wait";
@@ -1026,6 +1027,25 @@ test("a source that stops answering keeps its rows under a line that says why, t
   await until(() => !railText().some((line) => line.includes("the yard did not answer")), "the line never went");
   await until(() => silent().length === 1, "the status bar still names the yard");
   expect(silent()).toEqual(["Harbour down does not answer"]);
+});
+
+test("a silent source the reader shuts is no longer said not to answer: nobody asks it, so nothing claims it is down (#2770)", async () => {
+  const held = new Map<string, string>();
+  const storage = { getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
+  Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+  const silent = () => [...target.querySelectorAll(".tf-status .tf-silent")].map(text);
+  await start(YARD);
+  await until(() => silent().length === 1, "the status bar never named the silent source");
+  expect(unanswered.get("c-down"), "its health line says it did not answer").toBe("the fixture was told to be unreachable");
+
+  railRow("Harbour down").querySelector<HTMLButtonElement>("button")!.click();
+  flushSync();
+  await until(() => silent().length === 0, "the status bar still names the shut source");
+  expect(unanswered.has("c-down"), "its health line no longer says it did not answer").toBe(false);
+
+  railRow("Harbour down").querySelector<HTMLButtonElement>("button")!.click();
+  await until(() => silent().length === 1, "opened, the source was never asked again");
+  expect(railText().slice(-2)).toEqual(["Harbour down", "  (Did not answer: the fixture was told to be unreachable)"]);
 });
 
 // -- The rail's counts (#2736).

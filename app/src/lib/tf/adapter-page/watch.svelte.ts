@@ -331,6 +331,24 @@ export const silentSources = new SvelteMap<string, string>();
  */
 export const unanswered = new SvelteMap<string, string>();
 
+/**
+ * Where a component was stopped (ADR-0028), out of the host's wording ("... was stopped at its deadline of 600 s" / "its
+ * memory cap of 64 MiB", `Exceeded` in knobas-wasm-host's limits.rs). Null for any other error.
+ */
+export function stoppedAt(error: string | null | undefined): string | null {
+  const m = /was stopped at (its (?:deadline|memory cap) of \d+ (?:s|MiB))/.exec(error ?? "");
+  return m ? m[1]! : null;
+}
+
+/**
+ * That a source did not answer, and why, in the backend's words, or where it was stopped (#2737): the one wording of
+ * `unanswered`, under the source's top row on its page's rail and on its health line in Settings (#2770).
+ */
+export function silentLine(why: string): string {
+  const stopped = stoppedAt(why);
+  return stopped ? `Did not answer, stopped at ${stopped}` : `Did not answer: ${why}`;
+}
+
 /** Tests only: forget the reads out and the silent sources. */
 export function forgetWatch(): void {
   going.clear();

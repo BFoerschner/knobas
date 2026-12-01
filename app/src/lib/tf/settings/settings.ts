@@ -15,6 +15,7 @@ import { ago } from "../../shell/time";
 import { clockLabel, secondsLabel, stampLabel } from "../../time/format";
 import { CI, CODE_HOST, MONITORING, TICKET_SYSTEM, WIKI } from "../roles.svelte";
 import { IDENTITY_FIELD } from "../../sources/new-source";
+import { silentLine, stoppedAt } from "../adapter-page/watch.svelte";
 import type { Walk } from "../../sources/walk";
 
 /** A section of Settings, in prototype-6's order (`STG`). */
@@ -203,16 +204,6 @@ const FAILED: Partial<Record<CredentialHealth["state"], (noun: string) => string
 };
 
 /**
- * The limit an external adapter's call passed, read from the host's fixed
- * wording ("... was stopped at its deadline of 600 s" / "its memory cap of
- * 64 MiB", `Exceeded` in knobas-wasm-host's limits.rs). Null for any other error.
- */
-export function stoppedAt(error: string | null | undefined): string | null {
-  const m = /was stopped at (its (?:deadline|memory cap) of \d+ (?:s|MiB))/.exec(error ?? "");
-  return m ? m[1]! : null;
-}
-
-/**
  * A run the tombstone hold held back (#2702), in a row's or the status bar's
  * words: what it would have removed, or that the removal is accepted. It is
  * logged `unauthorized`, but no sign-in failed, so neither says so.
@@ -250,9 +241,7 @@ export function sourceState(
   if (status?.running) return { tone: "run", text: "Syncing…", failed: false };
   if (!source.enabled) return { tone: "muted", text: "Paused", failed: false };
   // Its page's rail did not answer (#2737): below what a run found wrong, above a run that went right.
-  const stopped = stoppedAt(unanswered);
-  const silent: SourceState | null =
-    unanswered === null ? null : { tone: "warn", text: stopped ? `Did not answer, stopped at ${stopped}` : `Did not answer: ${unanswered}`, failed: false };
+  const silent: SourceState | null = unanswered === null ? null : { tone: "warn", text: silentLine(unanswered), failed: false };
   const finished = status?.last_finished_at ?? source.last_run?.finished_at ?? null;
   if (!finished) return silent ?? { tone: "muted", text: "Not synced yet", failed: false };
   if (health?.state === "unreachable") {

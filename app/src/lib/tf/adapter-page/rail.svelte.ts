@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldToFour, LONGEST_WAIT_MS, unanswered, type ReadHow } from "./watch.svelte";
+import { heldToFour, LONGEST_WAIT_MS, silentLine, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -37,13 +37,6 @@ export interface RailSource {
   id: string;
   name: string;
 }
-
-/**
- * The line under a silent source's top row (#2737): that it did not answer, and why, in the backend's words. A read
- * that passed its deadline and a component that stopped are both a read that failed, drawn the same way; the why tells
- * them apart.
- */
-export const silentLine = (why: string) => `Did not answer: ${why}`;
 
 /**
  * What one source's rail read came to: its rows (`null`: it brings no rail), and why its latest read failed. A failed
@@ -357,6 +350,19 @@ export class PageRails {
       },
       () => {},
     );
+  }
+
+  /**
+   * The reader shut source `sourceId` (user story 17): it is asked nothing from now, so nothing says it does not answer
+   * (#2770). Its rows stay as last drawn, a read of it still out lands nowhere, and opened, it is asked afresh.
+   */
+  shut(sourceId: string): void {
+    this.#turn.set(sourceId, (this.#turn.get(sourceId) ?? 0) + 1);
+    this.#out.delete(sourceId);
+    this.#silence.delete(sourceId);
+    unanswered.delete(sourceId);
+    const was = this.answers.get(sourceId);
+    if (was !== undefined && was.failed !== null) this.answers = new Map(this.answers).set(sourceId, { ...was, failed: null });
   }
 
   /** The sources whose latest rail read failed (#2737): silent, until one answers again. */
