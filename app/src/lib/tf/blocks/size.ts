@@ -3,7 +3,10 @@
  * the shell's one way of turning those numbers into a length. Each number is clamped to its bounds first, so a size out
  * of bounds draws at the nearest bound, and the result is a grid track, applied through the CSSOM by {@link tracks}
  * (CSP refuses an inline style in markup, `shell/house-rules.test.ts`). A table's columns take their widths here, and a
- * block that arranges others its tracks.
+ * block that arranges others its tracks ({@link arranged}), which stack into one column on a narrow window.
+ *
+ * A wrap width means the same everywhere: a least the track keeps, and a share of the room left. An arrangement does not
+ * wrap one column at a time; the whole of it stacks below the shell's width ({@link NARROW}), as the shell's sidebars do.
  */
 import type { Attachment } from "svelte/attachments";
 
@@ -47,5 +50,33 @@ export function tracks(sizes: readonly (Size | null | undefined)[]): Attachment<
   const value = trackList(sizes);
   return (node) => {
     node.style.setProperty("--tf-tracks", value);
+  };
+}
+
+/** The window under which every arrangement stacks in reading order: the width under which the shell's sidebars stack. */
+export const NARROW = "(max-width: 900px)";
+
+/** A side panel's track where the adapter gives none: the room of the shell's own narrow sidebars. */
+export const PANEL: Size = { type: "between", least: 200, most: 280 };
+
+/** An arrangement's tracks: `sizes` in order on a wide window, one column on a narrow one. */
+export function arrangedTracks(sizes: readonly (Size | null | undefined)[], narrow: boolean): string {
+  return narrow ? track(null) : trackList(sizes);
+}
+
+/**
+ * Puts an arrangement's tracks on the element as its `--tf-tracks` ({@link arrangedTracks}), and again whenever the
+ * window crosses {@link NARROW}: columns and a side panel stack in reading order on a narrow window.
+ */
+export function arranged(sizes: readonly (Size | null | undefined)[]): Attachment<HTMLElement> {
+  return (node) => {
+    const query = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
+    const set = (narrow: boolean) => node.style.setProperty("--tf-tracks", arrangedTracks(sizes, narrow));
+    set(query?.matches ?? false);
+    // A stand-in query with no events (a test's) answers once.
+    if (query === null || typeof query.addEventListener !== "function") return;
+    const changed = (event: MediaQueryListEvent) => set(event.matches);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
   };
 }

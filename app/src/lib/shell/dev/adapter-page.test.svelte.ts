@@ -177,7 +177,7 @@ test("the theme, the zoom and colour-blind mode reach the page, whose states are
 
 /** The shown page's tabs, as names, the open one marked `*`. */
 const tabs = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("nav.tf-tabs a") ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
-const lanesDrawn = () => text(shown()?.querySelector(".tf-item-text")) === "Reefer lane: a transfer starts every 20 seconds.";
+const lanesDrawn = () => [...(shown()?.querySelectorAll(".tf-item-text") ?? [])].some((one) => text(one) === "Reefer lane: a transfer starts every 20 seconds.");
 const LANES = `${PAGE}/a-yard?tab=lanes`;
 
 test("a tab is an address: a press changes the address and reads, and Back, a reload and a pasted address restore it (#2729)", async () => {
@@ -208,6 +208,109 @@ test("a tab is an address: a press changes the address and reads, and Back, a re
   await until(() => title() === "No such place", "the pasted address never drew");
   expect(read.at(-1), "the shell hands the state as the address holds it").toBe("a-yard nowhere?tab=lanes&zz=1");
   expect([...shown()!.querySelectorAll(".tf-item-facts dt")].map(text), "the source is handed only the key its page names").toEqual(["tab"]);
+});
+
+/**
+ * The window at `width`, as `(max-width: 900px)` answers it, and every listener told when it crosses: what the shell's
+ * arrangements stack below. Put back after each test.
+ */
+function windowAt(width: number): { resize: (to: number) => void; restore: () => void } {
+  const real = window.matchMedia;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  let now = width;
+  const narrow = () => now <= 900;
+  window.matchMedia = ((query: string) => ({
+    get matches() {
+      return query === "(max-width: 900px)" && narrow();
+    },
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: (_: string, listener: (event: MediaQueryListEvent) => void) => query === "(max-width: 900px)" && listeners.add(listener),
+    removeEventListener: (_: string, listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener),
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  return {
+    resize: (to) => {
+      now = to;
+      for (const listener of [...listeners]) listener({ matches: narrow(), media: "(max-width: 900px)" } as MediaQueryListEvent);
+    },
+    restore: () => (window.matchMedia = real),
+  };
+}
+
+test("the Lanes tab arranges its blocks on the adapter's typed tracks, and stacks them in reading order on a narrow window (#2731)", async () => {
+  const at = windowAt(1440);
+  try {
+    await start(LANES);
+    await until(lanesDrawn, "the Lanes tab never drew");
+    const side = shown()!.querySelector<HTMLElement>(".tf-bside")!;
+    const columns = shown()!.querySelector<HTMLElement>(".tf-bcols")!;
+    expect(side.style.getPropertyValue("--tf-tracks"), "the panel's least and most, then the main block's share").toBe("minmax(180px, 240px) minmax(0, 1fr)");
+    expect(columns.style.getPropertyValue("--tf-tracks"), "a fraction, pixels and a wrap width").toBe("minmax(0, 2fr) 180px minmax(160px, 1fr)");
+    // Reading order: the panel before the main block, the note over the lanes, the lanes left to right.
+    expect([...side.children].map((one) => one.className)).toEqual(["tf-bside-panel", "tf-bside-main"]);
+    expect(text(side.querySelector(".tf-bside-panel .tf-item-text"))).toBe("A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.");
+    expect([...columns.querySelectorAll(".tf-bcol")].map((column) => text(column.querySelector(".tf-item-text")).split(":")[0])).toEqual(["Reefer lane", "Feeder lane", "Rail lane"]);
+    expect([...columns.querySelectorAll(".tf-bcol")].map((column) => [...column.querySelectorAll(".tf-item-facts dt")].map(text))).toEqual([
+      ["running", "waiting", "failed"],
+      ["running", "waiting", "failed"],
+      ["running", "waiting", "failed"],
+    ]);
+
+    // The note: a line in its tone, with the action that answers it, pressed as any of the page's.
+    const note = side.querySelector<HTMLElement>(".tf-bside-main .tf-bnote")!;
+    expect(text(note.querySelector(".tf-bnote-t"))).toBe("The gate is open: each lane starts a transfer at its own pace.");
+    expect([...note.classList].filter((one) => /^tf-(ok|info|warn|err|muted)$/.test(one))).toEqual(["tf-info"]);
+    const close = note.querySelector<HTMLButtonElement>(".tf-trail button")!;
+    expect(text(close)).toBe("Close the gate");
+    close.click();
+    flushSync();
+    expect(text(target.ownerDocument.querySelector(".tf-pr-dialog"))).toContain("Close the yard's gate? No transfer starts until it is opened again.");
+    target.ownerDocument.querySelector<HTMLElement>(".tf-pr-dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    flushSync();
+
+    at.resize(800);
+    expect(side.style.getPropertyValue("--tf-tracks"), "narrow: the panel above the main block").toBe("minmax(0, 1fr)");
+    expect(columns.style.getPropertyValue("--tf-tracks"), "narrow: the lanes under each other").toBe("minmax(0, 1fr)");
+    at.resize(1200);
+    expect(columns.style.getPropertyValue("--tf-tracks"), "wide again").toBe("minmax(0, 2fr) 180px minmax(160px, 1fr)");
+  } finally {
+    at.restore();
+  }
+});
+
+test("a page opened on a narrow window draws its arrangements stacked from the first frame (#2731)", async () => {
+  const at = windowAt(720);
+  try {
+    await start(LANES);
+    await until(lanesDrawn, "the Lanes tab never drew");
+    expect([...shown()!.querySelectorAll<HTMLElement>(".tf-bside, .tf-bcols")].map((one) => one.style.getPropertyValue("--tf-tracks"))).toEqual(["minmax(0, 1fr)", "minmax(0, 1fr)"]);
+  } finally {
+    at.restore();
+  }
+});
+
+test("a block the renderer does not know draws its fallback line, beside the blocks it knows (#2731)", async () => {
+  answering(() => ({
+    sections: [
+      {
+        id: "page",
+        title: "Yard",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", crumbs: [], title: "Yard", chip: null, tone: null, sub: null, facts: [], actions: [] },
+          { type: "stack", blocks: [{ type: "sparkline", points: [1, 2, 3] }, { type: "text", text: "Still drawn.", markdown: false }] },
+        ],
+      },
+    ],
+    actions: [],
+  }));
+  await start(PAGE);
+  await until(() => text(shown()?.querySelector(".tf-item-text")) === "Still drawn.", "the page never drew");
+  expect(text(shown()!.querySelector(".tf-bstack .tf-item-meta"))).toBe("A sparkline block is drawn on its role's page, not here.");
 });
 
 test("the nav entry comes back to the address last stood on, and pressed on the page goes to its first address (#2729)", async () => {

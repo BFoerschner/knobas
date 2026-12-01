@@ -64,3 +64,40 @@ test("every write a view drawn from the mirror offers waits for the source, and 
   expect(table?.type === "table" && table.rows[1]).toEqual({ key: "b", cells: [], path: null });
   expect(text).toEqual({ type: "text", text: "x", markdown: false });
 });
+
+test("a write a note offers, and one inside an arrangement, waits for the source too (#2731)", () => {
+  const view: SourceView = {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Lanes",
+        count: null,
+        deferred: false,
+        blocks: [
+          {
+            type: "side_panel",
+            width: null,
+            panel: { type: "note", text: "The gate is open.", tone: "info", actions: [act("Close the gate…")] },
+            main: {
+              type: "stack",
+              blocks: [{ type: "columns", columns: [{ width: null, block: { type: "actions", actions: [act("Start lane"), act("Stop lane", "Not while it runs.")] } }] }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  // Every action the drawn view holds, wherever it stands, in the order written.
+  const offered: string[] = [];
+  JSON.parse(JSON.stringify(fromSync(view)), (_, value: unknown) => {
+    const one = value as Partial<ViewAction> | null;
+    if (typeof one?.write_op === "string") offered.push(`${one.label}: ${JSON.stringify(one.disabled)}`);
+    return value;
+  });
+  expect(offered).toEqual([
+    `Close the gate…: "${FROM_SYNC}"`,
+    `Start lane: "${FROM_SYNC}"`,
+    'Stop lane: "Not while it runs."',
+  ]);
+});

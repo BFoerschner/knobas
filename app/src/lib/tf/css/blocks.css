@@ -90,3 +90,20 @@
 .tf-live-bar { justify-content: flex-end; margin: 0 22px; }
 /* A page block's box (TfAdapterPage): it draws nothing, so a read can keep the one block that holds unsaved input. */
 .tf-blk { display: contents; }
+
+/* ---------- Blocks that arrange others (#2731, `TfBlocks.svelte`) ---------- */
+/* Columns and a side panel are grids on the adapter's typed tracks (`--tf-tracks`, set by `blocks/size.ts`'s `arranged`),
+   which is one column on a narrow window, so the blocks stack in reading order. A stack is blocks under each other. */
+.tf-bcols, .tf-bside { display: grid; grid-template-columns: var(--tf-tracks, minmax(0, 1fr)); gap: 18px; align-items: start; margin: 12px 0; }
+.tf-bcol, .tf-bside-main { min-width: 0; }
+.tf-bstack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* The panel stays in view while the main block scrolls, bounded by the window and scrolling on its own, so its last
+   block is reachable (#2091); stacked on a narrow window it is a block above the main one, and scrolls with the page. */
+.tf-bside-panel { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--paper); }
+@media (max-width: 900px) { .tf-bside-panel { position: static; max-height: none; overflow-y: visible; } }
+.tf-bcols > .tf-bcol > :first-child, .tf-bside > div > :first-child { margin-top: 0; }
+/* A note (#2731): the app's banner as a line of its own in a page's body, in its tone; none is the neutral line. */
+.tf-bnote { border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); flex-wrap: wrap; }
+.tf-bnote.tf-ok { background: var(--ok-bg); color: var(--ok); }
+.tf-bnote.tf-muted { color: var(--ink-2); }
+.tf-bnote-t { flex: 1 1 auto; min-width: 0; }
