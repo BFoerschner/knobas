@@ -460,6 +460,40 @@ async fn the_rows_a_read_left_out_are_read_behind_by_their_keys() {
     assert_eq!(*lanes.lock().unwrap(), [("rows", Background)]);
 }
 
+/// A read by key hands the source at most `PAGE_ROWS_KEYS_MAX` keys, the
+/// first asked (#2766), as a read past the mirror is held to its most: a
+/// caller that sends more does not send the source thousands. Red before: all
+/// 250 reached the source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_by_key_hands_the_source_at_most_its_most_keys() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let most = knobas_app::sources::crud::PAGE_ROWS_KEYS_MAX;
+    let keys: Vec<String> = (0..most + 50).map(|n| format!("K-{n}")).collect();
+    let sent = keys.clone();
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![(
+                "page_rows",
+                json!({ "sourceId": SRC, "address": { "page": "mock:desk", "path": "", "state": {} }, "keys": sent }),
+            )],
+        )
+    })
+    .await
+    .unwrap();
+    let answered: Vec<&str> = answers[0]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        answered,
+        keys[..most].iter().map(String::as_str).collect::<Vec<_>>()
+    );
+}
+
 /// A watch's catch-up (#2746, ADR-0067) refreshes in the background lane,
 /// whoever's read it follows: it is never a person's. Red before: no
 /// command; with the lane left out, the refresh went as a person's.

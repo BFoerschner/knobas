@@ -1854,7 +1854,9 @@ pub async fn page_older(
 /// #2766, ADR-0067, [`knobas_source::Source::page_rows`]): the rows a read
 /// of the address left out, which the page draws in their new state where
 /// they stood. Stored nowhere and held nowhere: no answer of the address
-/// is changed by it. `None` is no rows by key.
+/// is changed by it. `None` is no rows by key. At most
+/// [`PAGE_ROWS_KEYS_MAX`] keys reach the source, the first asked; the shell
+/// asks no more a read (`LEFT_OUT_MOST`).
 ///
 /// # Errors
 ///
@@ -1873,8 +1875,13 @@ pub async fn page_rows(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
+    let keys = &keys[..keys.len().min(PAGE_ROWS_KEYS_MAX)];
     Ok(lent.source.page_rows(&address, keys).await?)
 }
+
+/// The most keys one read of a table's rows by key hands the source (#2766),
+/// as [`super::page_draw::OLDER_ROWS_MAX`] bounds a read past the mirror.
+pub const PAGE_ROWS_KEYS_MAX: usize = 200;
 
 /// The rail of source `source_id`'s page `page` drawn from the mirror (spec
 /// #2719, #2739, [`knobas_source::Source::rail_draw`]): the rows and counts

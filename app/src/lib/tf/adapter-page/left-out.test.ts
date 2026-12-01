@@ -41,8 +41,8 @@ test("a key the source answers is its new row, one it no longer knows is unknown
   expect(left.of(JSON.stringify(["a", { ...ADDRESS, state: {} }]), "k1"), "another address has none").toBeUndefined();
 });
 
-test("asked again, a key keeps its last answer until the next lands, and a failure mutes only what was waiting", async () => {
-  const { answers, left } = asking();
+test("asked again, a key keeps its last answer until the next lands, and a failure leaves every row as drawn", async () => {
+  const { asked, answers, left } = asking();
   left.ask(AT, ["k1"]);
   answers.shift()!.resolve([row("k1", "done")]);
   await vi.waitFor(() => expect(left.of(AT, "k1")).toEqual({ row: row("k1", "done"), muted: false }));
@@ -50,8 +50,11 @@ test("asked again, a key keeps its last answer until the next lands, and a failu
   expect(left.of(AT, "k1"), "no flicker between two reads").toEqual({ row: row("k1", "done"), muted: false });
   expect(left.of(AT, "k2")).toBe("waiting");
   answers.shift()!.reject(new Error("unreachable"));
-  await vi.waitFor(() => expect(left.of(AT, "k2")).toEqual({ row: null, muted: true }));
+  // Muted only once the source says it no longer knows the key: a failure says nothing of it.
+  await vi.waitFor(() => expect(left.of(AT, "k2"), "drawn as it was, asked again").toBeUndefined());
   expect(left.of(AT, "k1"), "its last answer stands").toEqual({ row: row("k1", "done"), muted: false });
+  left.ask(AT, ["k1", "k2"]);
+  expect(asked.at(-1), "the next read asks it again").toContain("k2");
 });
 
 test("a source with no rows by key mutes every row left out, and is not asked again", async () => {
@@ -108,16 +111,18 @@ test("past the most a read asks, the keys asked least lately go first, so every 
   expect(asked[1]).toHaveLength(LEFT_OUT_MOST);
 });
 
-test("one read by key out at a time: a read that lands while it is out asks nothing, and another address asks at once", async () => {
+test("one read by key out at a time: a read that lands while it is out asks once that one lands, and another address asks at once", async () => {
   const { asked, answers, left } = asking();
   left.ask(AT, ["k1"]);
   left.ask(AT, ["k1", "k2"]);
+  left.ask(AT, ["k1", "k2", "k3"]);
   expect(asked, "the first is still out").toEqual([["k1"]]);
-  expect(left.of(AT, "k2"), "not asked: drawn as it was").toBeUndefined();
+  expect(left.of(AT, "k2"), "not asked yet: drawn as it was").toBeUndefined();
   answers.shift()!.resolve([row("k1")]);
-  await vi.waitFor(() => expect(left.of(AT, "k1")).toEqual({ row: row("k1"), muted: false }));
-  left.ask(AT, ["k1", "k2"]);
-  expect(asked, "asked again once it landed, the key never asked first").toEqual([["k1"], ["k2", "k1"]]);
+  // With no read after (the pace *press*), the keys of the last read that waited are asked the moment it lands.
+  await vi.waitFor(() => expect(asked, "the last that waited, the keys never asked first").toEqual([["k1"], ["k2", "k3", "k1"]]));
+  expect(left.of(AT, "k1")).toEqual({ row: row("k1"), muted: false });
+  expect(left.of(AT, "k2")).toBe("waiting");
   const other = JSON.stringify(["a", { ...ADDRESS, state: { state: ["failed"] } }]);
   const both = new LeftOut({ pageRows: (_source, _address, keys) => (asked.push([...keys]), new Promise(() => {})) });
   both.ask(AT, ["k3"]);

@@ -9,7 +9,8 @@
 //! filter left out, read by their keys (#2766).
 
 use knobas_source::page::{PageAddress, PageRail, PageRecord};
-use knobas_source::view::{SourceView, TableRow};
+use knobas_source::table::TableRow;
+use knobas_source::view::SourceView;
 use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
 

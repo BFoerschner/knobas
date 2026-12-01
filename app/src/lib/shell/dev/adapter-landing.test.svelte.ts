@@ -31,6 +31,10 @@ let moves: (rows: TableRow[]) => TableRow[] = (rows) => rows;
 let knows: (rows: TableRow[]) => TableRow[] = (rows) => rows;
 /** The keys of each `page_rows` asked, in order. */
 let askedByKey: string[][] = [];
+/** While set, a `page_rows` answers only once it settles: the read by key is out. */
+let rowsHeld: Promise<void> | null = null;
+/** Whether the source reads no rows by key, as a component built before 1.9.0. */
+let rowsNone = false;
 
 /** The newest rows the source answers: fewer than a table draws before it windows, so every one is in the DOM. */
 const ROWS = 30;
@@ -65,8 +69,11 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
     },
     page_rows: (args) => {
       askedByKey.push([...(args["keys"] as string[])]);
-      const rows = pageRows(args) as TableRow[] | null;
-      return rows === null ? null : knows(rows);
+      const answer = () => {
+        const rows = rowsNone ? null : (pageRows(args) as TableRow[] | null);
+        return rows === null ? null : knows(rows);
+      };
+      return rowsHeld === null ? answer() : rowsHeld.then(answer);
     },
   };
 }
@@ -75,6 +82,8 @@ beforeEach(() => {
   moves = (rows) => rows;
   knows = (rows) => rows;
   askedByKey = [];
+  rowsHeld = null;
+  rowsNone = false;
   target = document.createElement("div");
   document.body.append(target);
 });
@@ -264,4 +273,36 @@ test("a row that stopped matching the filter is drawn in its new state where it 
   pill("Running").click();
   await until(() => !location.hash.includes("state=") && rowKeys().length > before.length, "unfiltering never drew");
   expect(rowKeys()).not.toContain(finished);
+});
+
+test("while the read by key is out, a row the answer left out is drawn as it was, not muted", async () => {
+  await start(`${YARD}?state=running`);
+  const finished = rowKeys()[0]!;
+  let answer!: () => void;
+  rowsHeld = new Promise((resolve) => (answer = resolve));
+  moves = (rows) => rows.filter((row) => row.key !== finished);
+  knows = (rows) => rows.map((row) => (row.key === finished ? done(row) : row));
+  await pass(PACE);
+  expect(askedByKey, "asked, not answered").toEqual([[finished]]);
+  expect(gone(), "no muted flash while it is out").toEqual([]);
+  expect(stateOf(finished), "drawn as it was").toBe("Running");
+  answer();
+  await pass(0);
+  expect(stateOf(finished), "then in its new state").toBe("Done");
+  expect(gone()).toEqual([]);
+});
+
+test("a source with no rows by key is asked once: the row left out is muted, and the next one left out at once", async () => {
+  await start(`${YARD}?state=running`);
+  const [first, second] = rowKeys();
+  expect(second).toBeDefined();
+  rowsNone = true;
+  moves = (rows) => rows.filter((row) => row.key !== first);
+  await pass(PACE);
+  expect(askedByKey).toEqual([[first]]);
+  expect(gone(), "muted, as last answered").toEqual([first]);
+  moves = (rows) => rows.filter((row) => row.key !== first && row.key !== second);
+  await pass(PACE);
+  expect(askedByKey, "not asked again").toEqual([[first]]);
+  expect(gone()).toEqual([first, second]);
 });
