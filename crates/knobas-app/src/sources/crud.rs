@@ -1681,12 +1681,32 @@ pub async fn page_view(
     let lent = live
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
-    let Some(view) = lent.source.page_view(address).await? else {
+    let address = kept_address(lent.source.as_ref(), address);
+    let Some(view) = lent.source.page_view(&address).await? else {
         return Ok(None);
     };
     finish(pool, registry, view)
         .await
         .map(|(view, _)| Some(view))
+}
+
+/// `address` as the source's adapter is handed it (#2729): only the keys of
+/// the view state its page names in the descriptor, each value bounded
+/// ([`knobas_source::page::PageAddress::kept`]). A role with no page names
+/// none, so its address reaches the adapter with nothing set.
+fn kept_address(
+    source: &dyn knobas_source::Source,
+    address: &knobas_source::page::PageAddress,
+) -> knobas_source::page::PageAddress {
+    let keys = source
+        .descriptor()
+        .roles
+        .into_iter()
+        .find(|claim| claim.role == address.page)
+        .and_then(|claim| claim.page)
+        .map(|page| page.keys)
+        .unwrap_or_default();
+    address.kept(&keys)
 }
 
 /// A role view's *Sync now* (#2106): one incremental run of each **enabled**

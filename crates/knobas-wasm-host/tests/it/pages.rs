@@ -31,7 +31,8 @@ fn a_1_9_component_declares_its_custom_role_s_page() {
         [(
             "wasm-fixture:survey-desk".to_owned(),
             RolePage {
-                name: "Survey desk".into()
+                name: "Survey desk".into(),
+                keys: vec!["tab".into()],
             }
         )]
     );
@@ -107,10 +108,18 @@ async fn a_1_9_component_answers_the_view_of_its_page_s_first_address() {
         sub,
         facts,
         actions,
+        tabs,
     } = head(&view)
     else {
         panic!("the view opens on a page head: {view:?}");
     };
+    // Its tabs cross as addresses on the key the page names (#2729).
+    assert_eq!(
+        tabs.iter()
+            .map(|t| (t.name.as_str(), t.key.as_str(), t.value.as_deref()))
+            .collect::<Vec<_>>(),
+        [("Transfers", "tab", None), ("Lanes", "tab", Some("lanes"))]
+    );
     assert_eq!((crumbs.as_slice(), title.as_str()), (&[][..], "Yard"));
     assert_eq!((chip.as_deref(), *tone), (Some("failed"), Some(Tone::Err)));
     assert!(
@@ -163,8 +172,8 @@ async fn an_unknown_path_is_the_adapter_s_own_answer_and_another_page_is_none() 
     ));
 }
 
-/// The view state crosses with the address: a key the fixture does not
-/// read changes nothing, and the read still answers.
+/// The view state crosses with the address (#2729): the fixture's yard
+/// on its *Lanes* tab is another answer than on its first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_view_state_crosses_with_the_address() {
     let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -176,7 +185,7 @@ async fn the_view_state_crosses_with_the_address() {
         .await
         .expect("the read crosses");
     assert!(with.is_some(), "the read with a state answers the page");
-    assert_eq!(with, without);
+    assert_ne!(with, without);
 }
 
 /// A component built against 1.8.0 or earlier has no `page-views` export,

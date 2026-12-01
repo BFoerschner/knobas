@@ -375,7 +375,8 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   last the address itself. `chip` is the state word drawn beside the
 ///   title, coloured by `tone`, as a row's is. An action queues as a
 ///   toolbar action does, against the item or address the view is of.
-///   Every string is source text, interpolated.
+///   `tabs` are addresses ([`PageTab`], #2729): each sets one key of the
+///   view state. Every string is source text, interpolated.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -509,7 +510,27 @@ pub enum Block {
         /// The toolbar, as [`SourceView::actions`] is a detail's.
         #[serde(default)]
         actions: Vec<ViewAction>,
+        /// The page's tabs (#2729), each an address: the same page, source
+        /// and path with one key of the view state set to one value. The
+        /// shell draws the tab whose value the address holds as the open one,
+        /// and a press changes the address and reads. Left out when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<PageTab>>", optional)]
+        tabs: Vec<PageTab>,
     },
+}
+
+/// One tab of a [`Block::PageHead`] (#2729): the address with view-state key
+/// `key` set to `value`, or with `key` unset where `value` is `None` (the
+/// tab the address opens on when it sets nothing). The key is one the page
+/// names ([`RolePage::keys`](crate::role::RolePage::keys)).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct PageTab {
+    pub name: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 /// One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
@@ -1268,6 +1289,18 @@ mod tests {
                     account: None,
                 }],
                 actions: every_action(),
+                tabs: vec![
+                    PageTab {
+                        name: "Transfers".into(),
+                        key: "tab".into(),
+                        value: None,
+                    },
+                    PageTab {
+                        name: "Lanes".into(),
+                        key: "tab".into(),
+                        value: Some("lanes".into()),
+                    },
+                ],
             },
         ];
         for block in &probes {
@@ -1285,6 +1318,20 @@ mod tests {
             }
         }
         probes
+    }
+
+    /// A page head written before tabs (#2726) reads with none and writes
+    /// back without the key, so an older adapter's answer is unchanged
+    /// (#2729).
+    #[test]
+    fn a_page_head_without_tabs_reads_and_writes_as_before() {
+        let older = serde_json::json!({
+            "type": "page_head", "crumbs": [], "title": "Yard", "chip": null,
+            "tone": null, "sub": null, "facts": [], "actions": [],
+        });
+        let block: Block = serde_json::from_value(older.clone()).unwrap();
+        assert!(matches!(&block, Block::PageHead { tabs, .. } if tabs.is_empty()));
+        assert_eq!(serde_json::to_value(&block).unwrap(), older);
     }
 
     /// Every block, with every field, survives the hop in both directions --

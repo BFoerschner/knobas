@@ -278,6 +278,10 @@ pub const ROLE: &str = "wasm-fixture:survey-desk";
 /// drops it from the older ones, which have no page.
 pub const PAGE: &str = "Survey desk";
 
+/// The keys of the page's view state (#2729), declared in every build with
+/// the page: `tab`, the yard's open tab (`family::pages`).
+pub const PAGE_KEYS: [&str; 1] = ["tab"];
+
 /// The fixture's one source action (#1407), declared in the descriptor's
 /// `source_actions` and offered on every survey's view and on the page's
 /// head. A `static`, not a `const`: a const is copied into each place that
@@ -1260,7 +1264,10 @@ impl Adapter for Fixture {
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
         let mut payload_paths: Vec<_> = builds::payload_paths().into();
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
-        let mut roles = vec![RoleClaim::new(ROLE, []).with_page(PAGE), builds::role()];
+        let mut roles = vec![
+            RoleClaim::new(ROLE, []).with_page_keys(PAGE, &PAGE_KEYS),
+            builds::role(),
+        ];
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
         {
             entity_kinds.push(docs::kind());

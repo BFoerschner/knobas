@@ -3737,6 +3737,14 @@ state: Record<string, string[]>, };
 export type PageCrumb = { name: string, path: string | null, };
 
 /**
+ * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
+ * `key` set to `value`, or with `key` unset where `value` is `None` (the
+ * tab the address opens on when it sets nothing). The key is one the page
+ * names ([`RolePage::keys`](crate::role::RolePage::keys)).
+ */
+export type PageTab = { name: string, key: string, value: string | null, };
+
+/**
  * Which panel a [`DocBlock::Panel`] is.
  */
 export type PanelKind = "info" | "note" | "warning" | "tip";
@@ -5674,7 +5682,8 @@ line_comments: LineComments, };
  *   last the address itself. `chip` is the state word drawn beside the
  *   title, coloured by `tone`, as a row's is. An action queues as a
  *   toolbar action does, against the item or address the view is of.
- *   Every string is source text, interpolated.
+ *   `tabs` are addresses ([`PageTab`], #2729): each sets one key of the
+ *   view state. Every string is source text, interpolated.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -5791,7 +5800,14 @@ facts: Array<Fact>,
 /**
  * The toolbar, as [`SourceView::actions`] is a detail's.
  */
-actions: Array<ViewAction>, };
+actions: Array<ViewAction>, 
+/**
+ * The page's tabs (#2729), each an address: the same page, source
+ * and path with one key of the view state set to one value. The
+ * shell draws the tab whose value the address holds as the open one,
+ * and a press changes the address and reads. Left out when empty.
+ */
+tabs?: Array<PageTab>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

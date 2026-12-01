@@ -144,3 +144,137 @@ async fn a_read_the_source_fails_is_an_error() {
     assert_eq!(ipc.code, knobas_app::IpcErrorCode::Unreachable);
     assert_eq!(ipc.source_id.as_deref(), Some("down"));
 }
+
+/// The address `path` with `state`, one value per key.
+fn at(path: &str, state: &[(&str, &[&str])]) -> PageAddress {
+    let mut address = PageAddress::new(PAGE, path);
+    for (key, values) in state {
+        address.state.insert(
+            (*key).to_owned(),
+            values.iter().map(|&v| v.to_owned()).collect(),
+        );
+    }
+    address
+}
+
+/// The texts of a view's text blocks, in order.
+fn texts(view: &SourceView) -> Vec<&str> {
+    view.sections
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .filter_map(|block| match block {
+            Block::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The view state is handed to the read, and the fixture's answer changes
+/// with it (#2729): the yard's head has two tabs, addresses on the key
+/// `tab`, and the *Lanes* tab draws the lanes where the first draws the
+/// yard's line.
+#[tokio::test]
+async fn the_view_state_is_handed_to_the_read_and_changes_its_answer() {
+    let (pool, registry, _store) = page_source(
+        "page-view-state",
+        &[(
+            "yard",
+            serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    let first = read(&pool, &registry, "yard", &at("", &[]))
+        .await
+        .unwrap()
+        .unwrap();
+    let Block::PageHead { tabs, .. } = &first.sections[0].blocks[0] else {
+        unreachable!()
+    };
+    let tabs: Vec<_> = tabs
+        .iter()
+        .map(|t| (t.name.as_str(), t.key.as_str(), t.value.as_deref()))
+        .collect();
+    assert_eq!(
+        tabs,
+        [("Transfers", "tab", None), ("Lanes", "tab", Some("lanes"))]
+    );
+    let lanes = read(&pool, &registry, "yard", &at("", &[("tab", &["lanes"])]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        texts(&lanes),
+        [
+            "Reefer lane: a transfer starts every 20 seconds.",
+            "Feeder lane: a transfer starts every 45 seconds.",
+            "Rail lane: a transfer starts every 90 seconds.",
+        ]
+    );
+    assert_ne!(texts(&first), texts(&lanes));
+}
+
+/// A key the page did not name never reaches the adapter, nor a value past
+/// the bound (#2729): the fixture's answer for a path it does not know
+/// names the view state it was handed, as a fact per key.
+#[tokio::test]
+async fn a_key_the_page_did_not_name_is_dropped_and_a_value_is_bounded() {
+    let (pool, registry, _store) = page_source(
+        "page-view-keys",
+        &[(
+            "yard",
+            serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    let long = "x".repeat(knobas_source::page::STATE_VALUE_MAX + 1);
+    let lost = read(
+        &pool,
+        &registry,
+        "yard",
+        &at(
+            "nowhere",
+            &[("tab", &["lanes", long.as_str()]), ("zz", &["1"])],
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let Block::PageHead { facts, .. } = &lost.sections[0].blocks[0] else {
+        unreachable!()
+    };
+    let facts: Vec<_> = facts
+        .iter()
+        .map(|f| (f.label.as_str(), f.value.as_str()))
+        .collect();
+    assert_eq!(facts, [("tab", "lanes")]);
+}
+
+/// The fixture keeps nothing of the reader's between two reads (#2729):
+/// the first address read again after another is answered as it was the
+/// first time, through the same built source.
+#[tokio::test]
+async fn the_fixture_keeps_nothing_between_two_reads() {
+    let (pool, registry, _store) = page_source(
+        "page-view-stateless",
+        &[(
+            "yard",
+            serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    let live = knobas_app::sources::live::LiveSources::default();
+    let mut answers = Vec::new();
+    for address in [at("", &[]), at("", &[("tab", &["lanes"])]), at("", &[])] {
+        answers.push(
+            knobas_app::sources::crud::page_view(
+                &pool, &secrets, &registry, &live, "yard", &address,
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+        );
+    }
+    assert_eq!(answers[0], answers[2]);
+    assert_ne!(answers[0], answers[1]);
+}

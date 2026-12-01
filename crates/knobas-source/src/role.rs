@@ -90,6 +90,18 @@ impl RoleClaim {
     pub fn with_page(mut self, name: &str) -> Self {
         self.page = Some(RolePage {
             name: name.to_owned(),
+            keys: Vec::new(),
+        });
+        self
+    }
+
+    /// The claim with its role's page, named `name`, whose view state has
+    /// `keys` (#2729).
+    #[must_use]
+    pub fn with_page_keys(mut self, name: &str, keys: &[&str]) -> Self {
+        self.page = Some(RolePage {
+            name: name.to_owned(),
+            keys: keys.iter().map(|&key| key.to_owned()).collect(),
         });
         self
     }
@@ -104,10 +116,26 @@ pub struct RolePage {
     /// The name the page's nav entry carries, and the install preview
     /// shows: not blank, at most [`PAGE_NAME_MAX`] characters.
     pub name: String,
+    /// The keys of the page's view state (#2729): the open tab, the pills,
+    /// the search, what is picked, each a word the adapter chooses. knobas
+    /// keeps the view state in the address and hands every read only these
+    /// keys ([`PageAddress::kept`](crate::page::PageAddress::kept)); a key
+    /// named nowhere here is dropped. Each is at most [`STATE_KEY_MAX`]
+    /// lowercase letters, digits, `-` and `_`, named once, at most
+    /// [`STATE_KEYS_MAX`] of them. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub keys: Vec<String>,
 }
 
 /// The most characters a page's name has: what the nav entry has room for.
 pub const PAGE_NAME_MAX: usize = 32;
+
+/// The most characters a key of a page's view state has (#2729).
+pub const STATE_KEY_MAX: usize = 32;
+
+/// The most keys a page's view state has (#2729).
+pub const STATE_KEYS_MAX: usize = 16;
 
 /// A descriptor's pages are each a custom role's of its own adapter, one per
 /// role, with a name that is not blank and at most [`PAGE_NAME_MAX`]
@@ -151,7 +179,32 @@ pub fn check_pages(descriptor: &SourceDescriptor) -> Result<(), String> {
                  page's name is at most {PAGE_NAME_MAX}"
             ));
         }
+        check_keys(role, name, &page.keys)?;
         seen.push((role, name));
+    }
+    Ok(())
+}
+
+/// A page's view-state keys are short words, each named once (#2729).
+fn check_keys(role: &str, name: &str, keys: &[String]) -> Result<(), String> {
+    let at = format!("role {role:?}'s page {name:?} names");
+    if keys.len() > STATE_KEYS_MAX {
+        return Err(format!(
+            "{at} {} keys of its view state; a page names at most {STATE_KEYS_MAX}",
+            keys.len()
+        ));
+    }
+    for (n, key) in keys.iter().enumerate() {
+        let word = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+        if key.is_empty() || key.chars().count() > STATE_KEY_MAX || !key.chars().all(word) {
+            return Err(format!(
+                "{at} the key {key:?}; a key of the view state is 1 to {STATE_KEY_MAX} \
+                 lowercase letters, digits, '-' and '_'"
+            ));
+        }
+        if keys[..n].contains(key) {
+            return Err(format!("{at} the key {key:?} twice"));
+        }
     }
     Ok(())
 }
@@ -1465,6 +1518,52 @@ mod tests {
         );
     }
 
+    /// A page names the keys of its view state (#2729): each a short word of
+    /// lowercase letters, digits, `-` and `_`, named once, at most
+    /// [`STATE_KEYS_MAX`] of them.
+    #[test]
+    fn a_page_names_its_view_state_keys_as_short_words_once() {
+        let pages = |keys: &[&str]| {
+            let mut d = code_host(
+                vec![RoleClaim::new("forge:desk", []).with_page_keys("Desk", keys)],
+                "repo",
+            );
+            d.clone_from.clear();
+            check_pages(&d)
+        };
+        assert_eq!(pages(&["tab", "state", "q_1", "picked-row"]), Ok(()));
+        let long = "k".repeat(STATE_KEY_MAX);
+        assert_eq!(pages(&[long.as_str()]), Ok(()));
+        let many: Vec<String> = (0..STATE_KEYS_MAX).map(|n| format!("k{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(pages(&many), Ok(()));
+        for (keys, why) in [
+            (vec![""], r#"the key """#),
+            (vec!["Tab"], r#"the key "Tab""#),
+            (vec!["a b"], r#"the key "a b""#),
+            (vec!["tab", "tab"], r#"the key "tab" twice"#),
+        ] {
+            let refused = pages(&keys).unwrap_err();
+            assert!(
+                refused.starts_with(r#"role "forge:desk"'s page "Desk" names "#),
+                "{refused}"
+            );
+            assert!(refused.contains(why), "{refused}");
+        }
+        let longer = "k".repeat(STATE_KEY_MAX + 1);
+        assert!(pages(&[longer.as_str()]).is_err());
+        let more: Vec<String> = (0..=STATE_KEYS_MAX).map(|n| format!("k{n}")).collect();
+        let more: Vec<&str> = more.iter().map(String::as_str).collect();
+        assert_eq!(
+            pages(&more).unwrap_err(),
+            format!(
+                "role \"forge:desk\"'s page \"Desk\" names {} keys of its view state; a page \
+                 names at most {STATE_KEYS_MAX}",
+                STATE_KEYS_MAX + 1
+            )
+        );
+    }
+
     /// A claim's page crosses as its serde form and is left out when there
     /// is none, so a descriptor without one reads as before.
     #[test]
@@ -1481,5 +1580,10 @@ mod tests {
         let older: RoleClaim =
             serde_json::from_value(serde_json::json!({"role": "forge:desk"})).unwrap();
         assert_eq!(older.page, None);
+        let keyed = RoleClaim::new("forge:desk", []).with_page_keys("Desk", &["tab"]);
+        assert_eq!(
+            serde_json::to_value(&keyed).unwrap()["page"],
+            serde_json::json!({"name": "Desk", "keys": ["tab"]})
+        );
     }
 }

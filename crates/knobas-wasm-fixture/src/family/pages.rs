@@ -8,7 +8,13 @@
 //! The page is about the yard (`lanes.rs`). Its first address, the empty
 //! path, is the yard as a whole: a head with the count of transfers in
 //! each state, and a line on how it moves. Any other path is one the
-//! fixture does not know, and it answers its own view saying so.
+//! fixture does not know, and it answers its own view saying so, with a
+//! fact for each key of the view state it was handed.
+//!
+//! **The view state** (#2729): the page names one key, `tab`. The yard's
+//! head has two tabs, *Transfers* (`tab` unset) and *Lanes*
+//! (`tab=lanes`), which draws a line per lane (`PAGE_KEYS` in `lib.rs`). The fixture keeps nothing
+//! between two reads: every answer is the address's, read from the clock.
 
 use knobas_adapter_sdk::SourceError;
 use knobas_adapter_sdk::spi::page::PageAddress;
@@ -28,10 +34,11 @@ pub(crate) fn page_view(
         return Ok(None);
     }
     fixture.healthy()?;
+    let tab = address.state.get("tab").and_then(|values| values.first());
     let view = if address.path.is_empty() {
-        yard(fixture.lanes)
+        yard(fixture.lanes, tab.map(String::as_str))
     } else {
-        unknown(&address.path)
+        unknown(address)
     };
     Ok(Some(decoded(view)))
 }
@@ -56,8 +63,17 @@ fn tone(state: &str) -> &'static str {
     }
 }
 
-/// The yard as a whole at `now`, or the line that this source has none.
-fn yard(now: Option<i64>) -> Value {
+/// The yard's tabs: addresses on the key `tab`.
+fn tabs() -> Value {
+    json!([
+        { "name": "Transfers", "key": "tab", "value": null },
+        { "name": "Lanes", "key": "tab", "value": "lanes" },
+    ])
+}
+
+/// The yard as a whole at `now` on tab `tab`, or the line that this source
+/// has none.
+fn yard(now: Option<i64>, tab: Option<&str>) -> Value {
     let Some(now) = now else {
         return page(vec![
             json!({
@@ -83,29 +99,43 @@ fn yard(now: Option<i64>) -> Value {
             json!({ "label": state, "value": n.to_string(), "tone": if quiet { Value::Null } else { json!(tone(state)) } })
         })
         .collect();
-    page(vec![
-        json!({
-            "type": "page_head", "crumbs": [], "title": "Yard", "chip": chip, "tone": chip_tone,
-            "sub": format!("{held} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),
-            "facts": facts,
-            "actions": [{
-                "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
-                "disabled": "Pick a transfer to book its repair.",
-                "values": { "id": crate::BOOK_REPAIR },
-            }],
-        }),
-        json!({ "type": "text", "markdown": false,
-                "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }),
-    ])
+    let mut blocks = vec![json!({
+        "type": "page_head", "crumbs": [], "title": "Yard", "chip": chip, "tone": chip_tone,
+        "sub": format!("{held} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),
+        "facts": facts,
+        "actions": [{
+            "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
+            "disabled": "Pick a transfer to book its repair.",
+            "values": { "id": crate::BOOK_REPAIR },
+        }],
+        "tabs": tabs(),
+    })];
+    if tab == Some("lanes") {
+        blocks.extend(lanes::LANES.iter().map(|(_, name, every)| {
+            json!({ "type": "text", "markdown": false,
+                    "text": format!("{name}: a transfer starts every {every} seconds.") })
+        }));
+    } else {
+        blocks.push(json!({ "type": "text", "markdown": false,
+                "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }));
+    }
+    page(blocks)
 }
 
-/// A path the fixture does not know: its own answer, naming it.
-fn unknown(path: &str) -> Value {
+/// A path the fixture does not know: its own answer, naming it and, as a
+/// fact per key, the view state it was handed.
+fn unknown(address: &PageAddress) -> Value {
+    let path = &address.path;
+    let facts: Vec<Value> = address
+        .state
+        .iter()
+        .map(|(key, values)| json!({ "label": key, "value": values.join(", "), "tone": null }))
+        .collect();
     page(vec![
         json!({
             "type": "page_head", "crumbs": [{ "name": path, "path": null }], "title": "No such place",
             "chip": null, "tone": null, "sub": format!("The yard has nothing at \"{path}\"."),
-            "facts": [], "actions": [],
+            "facts": facts, "actions": [],
         }),
         json!({ "type": "text", "markdown": false, "text": "Go back to the yard to see its lanes." }),
     ])

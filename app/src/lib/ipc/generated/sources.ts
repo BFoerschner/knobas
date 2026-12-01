@@ -1567,7 +1567,17 @@ export type RolePage = {
  * The name the page's nav entry carries, and the install preview
  * shows: not blank, at most [`PAGE_NAME_MAX`] characters.
  */
-name: string, };
+name: string, 
+/**
+ * The keys of the page's view state (#2729): the open tab, the pills,
+ * the search, what is picked, each a word the adapter chooses. knobas
+ * keeps the view state in the address and hands every read only these
+ * keys ([`PageAddress::kept`](crate::page::PageAddress::kept)); a key
+ * named nowhere here is dropped. Each is at most [`STATE_KEY_MAX`]
+ * lowercase letters, digits, `-` and `_`, named once, at most
+ * [`STATE_KEYS_MAX`] of them. Left out when empty.
+ */
+keys?: Array<string>, };
 
 /**
  * One run a role view's *Sync now* started or joined (#2106): the source it

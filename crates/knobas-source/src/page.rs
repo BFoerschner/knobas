@@ -54,7 +54,42 @@ impl PageAddress {
             state: ViewState::new(),
         }
     }
+
+    /// The address as knobas hands it to the adapter (#2729): only the keys
+    /// its page names ([`RolePage::keys`](crate::role::RolePage::keys)), each
+    /// value text of at most [`STATE_VALUE_MAX`] characters and not empty, a
+    /// key's values once each in one order (sorted), and a key left with none
+    /// dropped. So an address pasted with a key the adapter never named, or a
+    /// value past the bound, reads as the screen it names, and one screen has
+    /// one held answer (#2730).
+    #[must_use]
+    pub fn kept(&self, keys: &[String]) -> Self {
+        let state = self
+            .state
+            .iter()
+            .filter(|(key, _)| keys.contains(key))
+            .filter_map(|(key, values)| {
+                let mut kept: Vec<String> = values
+                    .iter()
+                    .filter(|v| !v.is_empty() && v.chars().count() <= STATE_VALUE_MAX)
+                    .cloned()
+                    .collect();
+                kept.sort();
+                kept.dedup();
+                (!kept.is_empty()).then(|| (key.clone(), kept))
+            })
+            .collect();
+        Self {
+            page: self.page.clone(),
+            path: self.path.clone(),
+            state,
+        }
+    }
 }
+
+/// The most characters one value of the view state has (#2729): a search's
+/// words, a picked row's key. A longer value is dropped before the read.
+pub const STATE_VALUE_MAX: usize = 256;
 
 #[cfg(test)]
 mod tests {
@@ -76,5 +111,38 @@ mod tests {
         let bare: PageAddress =
             serde_json::from_str(r#"{"page": "x:y", "path": ""}"#).expect("no state decodes");
         assert_eq!(bare, PageAddress::new("x:y", ""));
+    }
+
+    /// What knobas hands the adapter (#2729): only the keys its page names,
+    /// each value text of at most [`STATE_VALUE_MAX`] characters, a key's
+    /// values once each and in one order, and no key left with none.
+    #[test]
+    fn an_address_keeps_the_keys_its_page_names_and_bounded_values() {
+        let keys = ["tab".to_owned(), "state".to_owned()];
+        let mut asked = PageAddress::new("x:y", "lane");
+        asked.state.insert(
+            "state".into(),
+            vec!["waiting".into(), "failed".into(), "waiting".into()],
+        );
+        asked.state.insert("unnamed".into(), vec!["1".into()]);
+        asked.state.insert(
+            "tab".into(),
+            vec!["x".repeat(STATE_VALUE_MAX + 1), String::new()],
+        );
+        let kept = asked.kept(&keys);
+        let mut want = PageAddress::new("x:y", "lane");
+        want.state
+            .insert("state".into(), vec!["failed".into(), "waiting".into()]);
+        assert_eq!(kept, want);
+        let mut longest = PageAddress::new("x:y", "");
+        longest
+            .state
+            .insert("tab".into(), vec!["é".repeat(STATE_VALUE_MAX)]);
+        assert_eq!(
+            longest.kept(&keys),
+            longest,
+            "a bound in characters, not bytes"
+        );
+        assert_eq!(asked.kept(&[]).state, ViewState::new());
     }
 }
