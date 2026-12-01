@@ -165,23 +165,7 @@ impl Source for Runs {
     ) -> Result<Cursor, SourceError> {
         let next = self.next.lock().unwrap().clone();
         for r in &next {
-            sink.item(SyncItem {
-                entity: knobas_core::entity::EntityRef::new(&self.id, &r.key),
-                kind: "run".to_owned(),
-                title: format!("{} {}", r.key, r.state),
-                body_text: String::new(),
-                author: None,
-                updated_at: None,
-                payload: serde_json::json!({
-                    "state": r.state,
-                    "finished": r.finished.map(|t| t.to_rfc3339()),
-                    "flow": r.flow,
-                    "lane": { "key": format!("lane-{}", r.lane) },
-                }),
-                web_url: None,
-                deleted: r.deleted,
-            })
-            .await?;
+            sink.item(self.item(r)).await?;
         }
         let lanes = self.lanes.lock().unwrap().clone();
         for lane in &lanes {
@@ -204,12 +188,46 @@ impl Source for Runs {
         Ok(format!("handed-{}", next.len()))
     }
 
+    /// A run by id, as the source hands it now; one it no longer hands is
+    /// gone.
+    async fn refresh(&self, entity: &str) -> Result<knobas_source::RefreshAnswer, SourceError> {
+        let next = self.next.lock().unwrap().clone();
+        Ok(next
+            .iter()
+            .find(|r| format!("{}:{}", self.id, r.key) == entity)
+            .map_or(knobas_source::RefreshAnswer::Gone, |r| {
+                knobas_source::RefreshAnswer::Item(self.item(r))
+            }))
+    }
+
     async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
         Err(SourceError::protocol("read-only"))
     }
 
     async fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
         Err(SourceError::protocol(format!("no workflow for {entity:?}")))
+    }
+}
+
+impl Runs {
+    /// `r` as the source hands it.
+    fn item(&self, r: &Run) -> SyncItem {
+        SyncItem {
+            entity: knobas_core::entity::EntityRef::new(&self.id, &r.key),
+            kind: "run".to_owned(),
+            title: format!("{} {}", r.key, r.state),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload: serde_json::json!({
+                "state": r.state,
+                "finished": r.finished.map(|t| t.to_rfc3339()),
+                "flow": r.flow,
+                "lane": { "key": format!("lane-{}", r.lane) },
+            }),
+            web_url: None,
+            deleted: r.deleted,
+        }
     }
 }
 
@@ -269,6 +287,24 @@ impl Fixture {
         knobas_sync::expiry::at(
             now,
             knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, &self.source),
+        )
+        .await
+    }
+
+    /// A refresh of the run `key` by id, judged at `now`.
+    async fn refresh_at(
+        &self,
+        now: DateTime<Utc>,
+        key: &str,
+    ) -> Result<knobas_sync::refresh::RefreshOutcome, SyncError> {
+        let mut conn = knobas_db::test_util::test_connector()
+            .await
+            .connect()
+            .await
+            .unwrap();
+        knobas_sync::expiry::at(
+            now,
+            knobas_sync::refresh::refresh_item(&mut conn, &self.source, &self.id(key)),
         )
         .await
     }
@@ -366,6 +402,35 @@ async fn an_item_that_arrives_past_its_keep_time_is_not_written() {
     f.hands(vec![run("new", "done", Some(noon() - Duration::hours(2)))]);
     f.run_at(noon() + Duration::days(1)).await.unwrap();
     assert_eq!(f.held().await, [("new".to_owned(), false, true)]);
+}
+
+/// A refresh is an arrival too (ADR-0031: it goes through the run's item
+/// write): a run read by id past its keep time is expired where the mirror
+/// holds it live and is not written back, and the refresh says it is gone;
+/// read again in a state that is kept, it is live again.
+#[tokio::test]
+async fn a_refresh_past_the_keep_time_expires_the_item_and_writes_nothing() {
+    use knobas_sync::refresh::RefreshOutcome;
+    let f = Fixture::new().await;
+    f.hands(vec![run("r", "done", Some(noon()))]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(f.live().await, ["r"]);
+
+    let read = f.refresh_at(noon() + Duration::days(2), "r").await;
+    assert_eq!(read.unwrap(), RefreshOutcome::Gone);
+    assert_eq!(f.held().await, [("r".to_owned(), false, true)]);
+    let again = f.refresh_at(noon() + Duration::days(2), "r").await;
+    assert_eq!(again.unwrap(), RefreshOutcome::Gone);
+    assert_eq!(
+        f.held().await,
+        [("r".to_owned(), false, true)],
+        "an expired item read again past its day is not brought back"
+    );
+
+    f.hands(vec![run("r", "running", None)]);
+    let rerun = f.refresh_at(noon() + Duration::days(2), "r").await;
+    assert_eq!(rerun.unwrap(), RefreshOutcome::Refreshed);
+    assert_eq!(f.held().await, [("r".to_owned(), true, false)]);
 }
 
 /// An expired item the source hands again in a state that is kept is live
