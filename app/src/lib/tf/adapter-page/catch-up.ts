@@ -5,11 +5,12 @@
  * run of the source holds its lock. So the launcher and the nav's counts are current while the reader looks.
  *
  * A row says which item it names by its `entity` (the adapter's); the shell derives none, and a row without one is
- * left out. Its state is the word its state cell shows. Only the answer's own rows: rows read past the mirror (#2747)
- * name items the mirror lacks by construction, and handing them over would refresh the whole log as the reader
- * scrolls. Only rows on screen: a table's rows outside the scroller's view are left out.
+ * left out. Its state is the word its state cell shows. The answer's own rows, and the rows it left out that the source
+ * answered by their keys (#2766), drawn in their new state: those are the rows whose state changed (#2773). Not rows
+ * read past the mirror (#2747): they name items the mirror lacks by construction, and handing them over would refresh
+ * the whole log as the reader scrolls. Only rows on screen: a table's rows outside the scroller's view are left out.
  */
-import type { SourceView } from "../../ipc/entity";
+import type { SourceView, TableRow } from "../../ipc/entity";
 import type { CaughtUp, SeenRow } from "../../ipc/sources";
 import { everyBlock } from "../blocks/arrange";
 import { heldInFlight } from "./watch.svelte";
@@ -22,9 +23,10 @@ export interface CatchUpPorts {
 /**
  * The rows of `view`'s tables, those an arrangement holds too, whose key is in `onScreen` and that name an item, top
  * first, each item once: its id and the word of the row's state cell (the first column of kind `state`), `null` where it
- * has none.
+ * has none. `byKey` answers each table's rows the source answered by their keys (by its `id`), after the table's own;
+ * without `answer`, only those.
  */
-export function seenRows(view: SourceView, onScreen: ReadonlySet<string>): SeenRow[] {
+export function seenRows(view: SourceView, onScreen: ReadonlySet<string>, byKey: (table: string) => readonly TableRow[] = () => [], answer = true): SeenRow[] {
   const seen: SeenRow[] = [];
   const named = new Set<string>();
   for (const section of view.sections) {
@@ -33,7 +35,7 @@ export function seenRows(view: SourceView, onScreen: ReadonlySet<string>): SeenR
     for (const block of section.blocks.flatMap(everyBlock)) {
       if (block.type !== "table") continue;
       const at = block.columns.findIndex((column) => column.kind === "state");
-      for (const row of block.rows) {
+      for (const row of [...(answer ? block.rows : []), ...byKey(block.id ?? "")]) {
         const entity = row.entity ?? null;
         if (entity === null || !onScreen.has(row.key) || named.has(entity)) continue;
         named.add(entity);

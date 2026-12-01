@@ -64,14 +64,21 @@ export class LeftOut {
     return this.#none.has(this.#place!) ? unknown(undefined) : this.#rows.get(key);
   }
 
+  /** The rows of address `at` the source last answered by their keys and still knows, as drawn: their new state. */
+  answered(at: string | null): TableRow[] {
+    if (at === null || at !== this.#at) return [];
+    return [...this.#rows.values()].flatMap((known) => (typeof known === "object" && known.row !== null && !known.muted ? [known.row] : []));
+  }
+
   /**
    * Ask the source of address `at` (`[source, address]` in one string) for the rows keyed `keys` that its answer just
    * drawn left out: each not answered before waits, drawn as it was, until the source answers; one answered before
    * keeps that answer until then. A new address forgets the last one's. While the address's last ask is out, the keys
    * wait and are asked the moment it lands. At most {@link LEFT_OUT_MOST} keys, those asked least lately first, so past that the rest are
-   * read on the reads after.
+   * read on the reads after. Settles once this ask's answer has landed, `true` where it brought rows; `false` at once
+   * where nothing was asked.
    */
-  ask(at: string, keys: readonly string[]): void {
+  ask(at: string, keys: readonly string[]): Promise<boolean> {
     const [sourceId, address] = JSON.parse(at) as [string, PageAddress];
     if (at !== this.#at) {
       this.#at = at;
@@ -82,10 +89,10 @@ export class LeftOut {
       this.#turn += 1;
     }
     const [turn, place, nth] = [this.#turn, this.#place!, ++this.#asked];
-    if (keys.length === 0 || this.#none.has(place)) return;
+    if (keys.length === 0 || this.#none.has(place)) return Promise.resolve(false);
     if (this.#out === turn) {
       this.#again = keys;
-      return;
+      return Promise.resolve(false);
     }
     // A stable sort: a key never asked (0) before every other, in the table's order.
     const asked = [...keys].sort((a, b) => (this.#askedAt.get(a) ?? 0) - (this.#askedAt.get(b) ?? 0)).slice(0, LEFT_OUT_MOST);
@@ -102,17 +109,17 @@ export class LeftOut {
     const again = () => {
       const keys = this.#again;
       this.#again = null;
-      if (keys !== null && turn === this.#turn && this.#at !== null) this.ask(this.#at, keys);
+      if (keys !== null && turn === this.#turn && this.#at !== null) void this.ask(this.#at, keys);
     };
     // A read of the source as the page's are, so it counts toward their four in flight (#2744).
-    heldInFlight(sourceId, () => this.#ports.pageRows(sourceId, address, this.#table, asked)).then(
+    return heldInFlight(sourceId, () => this.#ports.pageRows(sourceId, address, this.#table, asked)).then(
       (rows) => {
-        if (!lands()) return;
+        if (!lands()) return false;
         if (rows === null) {
           this.#none.add(place);
           this.#rows = new Map();
           this.#again = null;
-          return;
+          return false;
         }
         const answered = new Map(rows.map((row) => [row.key, row]));
         const next = new Map(this.#rows);
@@ -122,13 +129,15 @@ export class LeftOut {
         }
         this.#rows = next;
         again();
+        return rows.length > 0;
       },
       () => {
-        if (!lands()) return;
+        if (!lands()) return false;
         // The rows stay as they were drawn: one answered before keeps that answer, one never answered is drawn as it was,
         // unmuted, and asked again by the next read. Muted only once the source says it no longer knows the key.
         this.#rows = new Map([...this.#rows].filter(([, known]) => known !== "waiting"));
         again();
+        return false;
       },
     );
   }

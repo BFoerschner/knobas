@@ -39,6 +39,8 @@ let shape: (table: ViewBlock) => ViewBlock = (table) => table;
 let rowsHeld: Promise<void> | null = null;
 /** Whether the source reads no rows by key, as a component built before 1.9.0. */
 let rowsNone = false;
+/** The rows each `page_catch_up` handed over (#2746). */
+let caught: { entity: string; state: string | null }[][] = [];
 
 /** The newest rows the source answers: fewer than a table draws before it windows, so every one is in the DOM. */
 const ROWS = 30;
@@ -80,6 +82,10 @@ function withFixture(handlers: Record<string, Handler>): Record<string, Handler>
       };
       return rowsHeld === null ? answer() : rowsHeld.then(answer);
     },
+    page_catch_up: (args) => {
+      caught.push(args["rows"] as (typeof caught)[number]);
+      return { asked: [], run_in_flight: false };
+    },
   };
 }
 
@@ -88,6 +94,7 @@ beforeEach(() => {
   knows = (rows) => rows;
   askedByKey = [];
   askedOfTable = [];
+  caught = [];
   shape = (table) => table;
   rowsHeld = null;
   rowsNone = false;
@@ -336,6 +343,20 @@ test("two tables of one view hold their rows left out apart (#2773): each is ask
   expect(gone(), "the yard's table: not muted").toEqual([]);
   expect(inCopy().classList.contains("tf-vt-gone"), "the copy, which the source reads no rows of: muted, as it was").toBe(true);
   expect(inCopy().querySelector(".tf-vt-state [aria-label]")?.getAttribute("aria-label"), "not the yard's answer").toBe("Running");
+});
+
+test("a row read by its key goes to the catch-up in its new state, so the mirror, the launcher and the counts follow (#2773, S1)", async () => {
+  await start(`${YARD}?state=running`);
+  const finished = rowKeys()[0]!;
+  const entity = `a-yard:${finished}`;
+  await pass(PACE);
+  expect(caught.flat(), "drawn by the answer: handed over as running").toContainEqual({ entity, state: "running" });
+  moves = (rows) => rows.filter((row) => row.key !== finished);
+  knows = (rows) => rows.map((row) => (row.key === finished ? done(row) : row));
+  caught = [];
+  await pass(PACE);
+  expect(stateOf(finished), "read by its key, in its new state").toBe("Done");
+  expect(caught.flat(), "and handed over in it, though the answer left it out").toContainEqual({ entity, state: "done" });
 });
 
 test("while the read by key is out, a row the answer left out is drawn as it was, not muted", async () => {

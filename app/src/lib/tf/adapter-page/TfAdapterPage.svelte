@@ -191,10 +191,12 @@
    * backend, which refreshes those the mirror lacks or holds in another state. Nothing for an answer since replaced, or
    * one drawn from the mirror.
    */
-  function catchUpAfter(id: string, address: PageAddress) {
+  function catchUpAfter(id: string, address: PageAddress, answer = true) {
     const view = reads.view;
-    if (full === null || view === null || reads.synced || reads.drawn !== JSON.stringify([id, address])) return;
-    void catchUp.after(id, address.page, seenRows(view, keysOnScreen(full)));
+    const at = JSON.stringify([id, address]);
+    if (full === null || view === null || reads.synced || reads.drawn !== at) return;
+    // With the rows it left out that the source answered by their keys: their state is what changed (#2773).
+    void catchUp.after(id, address.page, seenRows(view, keysOnScreen(full), (table) => leftOuts.get(table)?.answered(at) ?? [], answer));
   }
   /**
    * The rows a read left out that a table holds, read from the source by their keys (`left-out.svelte.ts`, #2766): one
@@ -215,7 +217,12 @@
   function askLeftOut(id: string, address: PageAddress) {
     const at = JSON.stringify([id, address]);
     if (reads.synced || reads.drawn !== at) return;
-    for (const [table, joined] of leftTables) leftOutOf(table).ask(at, [...new Set([...joined].flatMap((keys) => keys()))]);
+    for (const [table, joined] of leftTables) {
+      // Once drawn, the rows answered by key go to the catch-up too (#2773), in a task of their own as the answer's do.
+      void leftOutOf(table)
+        .ask(at, [...new Set([...joined].flatMap((keys) => keys()))])
+        .then((brought) => brought && tick().then(() => setTimeout(() => catchUpAfter(id, address, false), 0)));
+    }
   }
   /** The source's default pace, which the descriptor names (#2742). */
   const fallback = $derived(page?.pace ?? "15s");
