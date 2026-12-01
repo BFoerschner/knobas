@@ -126,9 +126,11 @@ pub(crate) struct Mirrored {
 }
 
 /// Whether `state`, the word a row shows, is the state the mirror's
-/// `payload` holds: the chip's text or the value it was matched at, trimmed,
-/// in any case. A kind with no state, a row with none, or a payload whose
-/// state no candidate names compares equal: only a missing item is judged.
+/// `payload` holds: the chip's text or a value at one of the kind's state
+/// paths, trimmed, in any case. A value no declared entry names still counts:
+/// the mirror holding `queued` where the row shows `running` is another
+/// state. A kind with no state, a row with none, or a payload with nothing at
+/// its state paths compares equal: only a missing item is judged.
 pub(crate) fn agrees(
     state: Option<&str>,
     payload: &serde_json::Value,
@@ -137,16 +139,17 @@ pub(crate) fn agrees(
     let Some(word) = state.map(str::trim).filter(|word| !word.is_empty()) else {
         return true;
     };
-    let Some(chip) = resolve_state(payload, candidates) else {
-        return true;
-    };
     let same = |one: &str| one.trim().to_lowercase() == word.to_lowercase();
-    same(&chip.text)
-        || candidates.iter().any(|candidate| {
-            at(payload, &candidate.at)
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(same)
-        })
+    let values: Vec<&str> = candidates
+        .iter()
+        .filter_map(|candidate| at(payload, &candidate.at)?.as_str())
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+    let chip = resolve_state(payload, candidates);
+    if chip.is_none() && values.is_empty() {
+        return true;
+    }
+    chip.is_some_and(|chip| same(&chip.text)) || values.into_iter().any(same)
 }
 
 /// Whether a refresh is asked for `row`, given what the mirror holds of it:
@@ -403,6 +406,16 @@ mod tests {
         assert!(
             agrees(Some("running"), &payload, &[]),
             "a kind with no state"
+        );
+        let undeclared = json!({ "state": "queued" });
+        assert!(
+            !agrees(Some("running"), &undeclared, paths),
+            "a value no entry names is still another state"
+        );
+        assert!(agrees(Some("Queued"), &undeclared, paths));
+        assert!(
+            agrees(Some("running"), &json!({ "title": "x" }), paths),
+            "nothing at the state path"
         );
     }
 
