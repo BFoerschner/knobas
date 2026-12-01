@@ -48,13 +48,21 @@ interface=$(sed -n 's/^package knobas:adapter@\([0-9.]*\);$/\1/p' \
     "$repo/crates/knobas-wasm-host/wit/adapter.wit")
 [ -n "$interface" ] || die "no package version in crates/knobas-wasm-host/wit/adapter.wit"
 
+# The kind and version are the fixture descriptor's, read where they are
+# written so a bump there needs nothing here; install refuses a manifest that
+# does not match the descriptor, naming the field.
+fixture_src=$repo/crates/knobas-wasm-fixture/src/lib.rs
+kind=$(sed -n 's/^pub const KIND: &str = "\([^"]*\)";$/\1/p' "$fixture_src")
+version=$(sed -n 's/^ *adapter_version: "\([^"]*\)"\.into(),$/\1/p' "$fixture_src")
+[ -n "$kind" ] && [ "$(printf '%s\n' "$version" | grep -c .)" = 1 ] ||
+    die "no single KIND and adapter_version in crates/knobas-wasm-fixture/src/lib.rs"
+
 release=$repo/target/fixture-demo
 mkdir -p "$release"
 cp "$built" "$release/fixture.wasm"
 sha=$(shasum -a 256 "$release/fixture.wasm" | cut -d' ' -f1)
-# The kind and version are the fixture descriptor's (crates/knobas-wasm-fixture/src/lib.rs).
-jq -n --arg interface "$interface" --arg sha "$sha" \
-    '{adapter_kind: "wasm-fixture", adapter_version: "0.1.0", interface_version: $interface,
+jq -n --arg kind "$kind" --arg version "$version" --arg interface "$interface" --arg sha "$sha" \
+    '{adapter_kind: $kind, adapter_version: $version, interface_version: $interface,
       artifact: {file: "fixture.wasm", sha256: $sha}, hosts: ["{base_url}"]}' \
     >"$release/knobas-adapter.json"
 
@@ -62,8 +70,8 @@ say "building target/debug/knobas-app"
 env -C "$repo" env -u RUSTUP_TOOLCHAIN cargo build -p knobas-app --bin knobas-app --quiet
 
 source_json() { # id name
-    jq -cn --arg id "$1" --arg name "$2" \
-        '{id: $id, adapter_kind: "wasm-fixture", display_name: $name, base_url: "https://yard.example",
+    jq -cn --arg id "$1" --arg name "$2" --arg kind "$kind" \
+        '{id: $id, adapter_kind: $kind, display_name: $name, base_url: "https://yard.example",
           auth_kind: "Pat", config: {lanes: true}, secret: {value: "the fixture reads no token"},
           sync_interval_secs: 60, enabled: true}'
 }
