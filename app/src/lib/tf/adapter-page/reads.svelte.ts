@@ -175,8 +175,8 @@ export function heldBlock(section: string, block: number, ...inner: number[]): s
 }
 
 /**
- * Each block's JSON, once: a block drawn was said when it landed, so a read compares only its own (#2755: a table of
- * thousands of rows said three times a read, whole, held the scroll for a frame or more at 4x).
+ * Each block's JSON, once, and each table row's (#2771): a block drawn was said when it landed, so a read compares only
+ * its own (#2755: a table of thousands of rows said three times a read, whole, held the scroll for a frame or more at 4x).
  */
 let saidOf = new WeakMap<object, string>();
 
@@ -199,42 +199,19 @@ type TableBlock = Extract<ViewBlock, { type: "table" }>;
 /**
  * Table `next` landed over the drawn table `drawn`, row by row (#2771): a row that says what the drawn row of its key
  * says stays the drawn row's own object, so the table compares and draws again only the rows a read changed; with every
- * row and the rest unchanged, the drawn table itself. A watched table of thousands of rows lands every few seconds, and
- * said whole, then each row said again by the table to find what to tint, the landing was a task at the frame budget's
- * 60 ms line at 6x. The rows are compared, not said: the answer's rows are new objects that are said nowhere else.
+ * row and the rest unchanged, the drawn table itself. Each row is said once, as each block is: a drawn row was said when
+ * it landed. Said whole, then each row said again by the table to find what to tint, a watched table of thousands of rows
+ * landed in a task at the frame budget's 60 ms line at 6x.
  */
 function landTable(drawn: TableBlock, next: TableBlock): TableBlock {
   const before = new Map<string, TableBlock["rows"][number]>();
   for (const row of drawn.rows) if (!before.has(row.key)) before.set(row.key, row);
   const rows = next.rows.map((row) => {
     const was = before.get(row.key);
-    return was !== undefined && sameJson(was, row) ? was : row;
+    return was !== undefined && (was === row || said(was) === said(row)) ? was : row;
   });
   const same = rows.length === drawn.rows.length && rows.every((row, n) => row === drawn.rows[n]) && sameBesides(drawn, next, "rows");
   return same ? drawn : { ...next, rows };
-}
-
-/**
- * Whether two values from the bridge say the same, as their JSON would: a field that is `undefined` is one JSON leaves
- * out. Stops at the first difference and allocates nothing.
- */
-function sameJson(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
-    for (let i = 0; i < left.length; i++) if (!sameJson(left[i], right[i])) return false;
-    return true;
-  }
-  const [a, b] = [left as Record<string, unknown>, right as Record<string, unknown>];
-  let fields = 0;
-  for (const key in a) {
-    if (a[key] === undefined) continue;
-    fields += 1;
-    if (!sameJson(a[key], b[key])) return false;
-  }
-  for (const key in b) if (b[key] !== undefined) fields -= 1;
-  return fields === 0;
 }
 
 /** Whether two sections, or two views, say the same apart from what they hold (`blocks`, `sections`). */

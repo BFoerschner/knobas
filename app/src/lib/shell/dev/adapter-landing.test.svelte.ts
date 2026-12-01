@@ -155,28 +155,35 @@ test("a row that changed is redrawn in place and tinted once; the rows that did 
   expect(lit(), "a tint unplayed at the read after next is dropped").toEqual([]);
 });
 
-test("a read says again only the rows it changed: a table of thousands lands every few seconds (#2771)", async () => {
+test("a read says each row once, and the table says again only the rows it changed: thousands land every few seconds (#2771)", async () => {
   await start();
   const keys = rowKeys();
   const changed = keys[3]!;
   /** Each row's container, a cell no other read or ask carries: a JSON that holds it said that row's cells. */
   const containers = new Map(keys.map((key) => [key, text(rowOf(key).querySelector(".tf-vt-cell.tf-vt-mono"))]));
   expect(new Set(containers.values()).size, "a container names its row").toBe(keys.length);
+  // Every answer's rows are new objects, as the bridge hands them.
+  const anew = (rows: TableRow[]) => structuredClone(rows);
+  moves = anew;
+  await pass(PACE);
   const stringify = vi.spyOn(JSON, "stringify");
-  const saidRows = () => keys.filter((key) => stringify.mock.results.some((one) => String(one.value ?? "").includes(containers.get(key)!)));
+  /** How many times the landing said each row: the JSONs that hold its container. */
+  const saidTimes = () => keys.map((key) => stringify.mock.results.filter((one) => String(one.value ?? "").includes(containers.get(key)!)).length);
   // A transfer still under way counts its seconds on in every answer: the table tells whether that is all that moved.
   const counting = keys.filter((key) => rowOf(key).querySelector(".tf-vt-running") !== null);
   expect(counting.length, "some rows count on, most do not").toBeGreaterThan(0);
   expect(counting).not.toContain(changed);
+  const once = (but: string[]) => keys.map((key, n) => (but.includes(key) ? saidTimes()[n]! : 1));
   try {
     await pass(PACE);
     expect(lit(), "the read changed nothing").toEqual([]);
-    expect(saidRows(), "an answer the same as drawn says only the rows still counting").toEqual(counting);
+    expect(saidTimes(), "the answer's rows are said once each, to find them unchanged; only the rows counting on again").toEqual(once(counting));
     stringify.mockClear();
-    moves = (rows) => rows.map((row) => (row.key === changed ? { ...row, cells: row.cells.map((cell) => (cell?.type === "number" ? { type: "number", number: cell.number + 7 } : cell)) } : row));
+    moves = (rows) => anew(rows).map((row) => (row.key === changed ? { ...row, cells: row.cells.map((cell) => (cell?.type === "number" ? { type: "number", number: cell.number + 7 } : cell)) } : row));
     await pass(PACE);
     expect(lit()).toEqual([changed]);
-    expect(saidRows(), "and the changed row").toEqual(keys.filter((key) => key === changed || counting.includes(key)));
+    expect(saidTimes(), "and the changed row again").toEqual(once([...counting, changed]));
+    expect(saidTimes()[3], "the table said the changed row to tint it").toBeGreaterThan(1);
   } finally {
     stringify.mockRestore();
   }
