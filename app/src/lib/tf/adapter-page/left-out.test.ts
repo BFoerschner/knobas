@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 
 import type { TableRow } from "../../ipc/entity";
 import { LEFT_OUT_MOST, LeftOut } from "./left-out.svelte";
-import { forgetWatch, heldToFour } from "./watch.svelte";
+import { forgetWatch, heldInFlight } from "./watch.svelte";
 
 const row = (key: string, word = "done"): TableRow => ({ key, cells: [{ type: "text", text: word }], path: null });
 const ADDRESS = { page: "x:desk", path: "", state: { state: ["running"] } };
@@ -89,7 +89,7 @@ test("a read by key is one of the source's four page reads in flight (#2744)", a
     },
   });
   const out: (() => void)[] = [];
-  for (let n = 0; n < 4; n++) void heldToFour("a", () => new Promise<void>((resolve) => out.push(resolve)));
+  for (let n = 0; n < 4; n++) void heldInFlight("a", () => new Promise<void>((resolve) => out.push(resolve)));
   left.ask(AT, ["k1"]);
   await Promise.resolve();
   expect(asked, "a fifth waits").toEqual([]);

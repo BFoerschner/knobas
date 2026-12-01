@@ -11,7 +11,7 @@
  * Kept for the address drawn alone: another address, the reader's filter, starts again, as the table's places do.
  */
 import type { PageAddress, TableRow } from "../../ipc/entity";
-import { heldToFour } from "./watch.svelte";
+import { heldInFlight } from "./watch.svelte";
 
 /** The most keys one read asks for: a table that holds more is read in turns, the least lately asked first. */
 export const LEFT_OUT_MOST = 200;
@@ -100,7 +100,7 @@ export class LeftOut {
       if (keys !== null && turn === this.#turn && this.#at !== null) this.ask(this.#at, keys);
     };
     // A read of the source as the page's are, so it counts toward their four in flight (#2744).
-    heldToFour(sourceId, () => this.#ports.pageRows(sourceId, address, asked)).then(
+    heldInFlight(sourceId, () => this.#ports.pageRows(sourceId, address, asked)).then(
       (rows) => {
         if (!lands()) return;
         if (rows === null) {
