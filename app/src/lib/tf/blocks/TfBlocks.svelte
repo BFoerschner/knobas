@@ -197,6 +197,9 @@
           >
         {/each}
       </nav>
+    {:else if block.tabs !== undefined && block.tabs.length > 0}
+      <!-- A detail has no view state to keep a tab in: it says so, as a filters block there does (#2770). -->
+      <p class="tf-item-meta">Its tabs are drawn on an adapter's page, not here.</p>
     {/if}
   {:else if block.type === "table"}
     <TfBlockTable {block} {host} />

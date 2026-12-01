@@ -157,6 +157,13 @@ test("on a detail a table draws as on a page, and a filters block, which sets ke
   expect(target.textContent).toContain("A filters block is drawn on an adapter's page, not here.");
 });
 
+test("on a detail a page head's tabs, which set keys a detail has none of, say where they are drawn (#2770, user story 84)", () => {
+  draw([{ ...HEAD, tabs: [{ name: "Transfers", key: "tab", value: null }] }]);
+
+  expect(target.querySelector("nav.tf-tabs")).toBeNull();
+  expect(target.textContent).toContain("Its tabs are drawn on an adapter's page, not here.");
+});
+
 test("every string of a block is text, never markup", () => {
   const evil = "<b>bold</b><img src=x>";
   draw([
