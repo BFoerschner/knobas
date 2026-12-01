@@ -12,6 +12,7 @@
   reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing and draws
   its address from the mirror (#2738). An address never read opens from the mirror at once, as of the last sync, and
   offers no write until the source has answered; one read since the source's items last changed opens from that read.
+  A table's rows past what the mirror keeps are read from the source as the reader nears its end (#2747).
   While
   shown it is watched (`watch.svelte.ts`, #2742, ADR-0067): read again one pace after the last answer, `R` and `⌘R` read
   now, `L` pauses, and the *Live* control in its head says the pace; shown again after the pace it reads once. A read
@@ -25,14 +26,15 @@
   and keeps the counts of its last sync. Builds' rail: it drags in width, and under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { pageHeld, pageRail, pageRailDrawn, pageView } from "../../ipc/sources";
+  import { pageHeld, pageOlder, pageRail, pageRailDrawn, pageView } from "../../ipc/sources";
+  import type { OlderPorts } from "./older.svelte";
   import type { RailPorts } from "./rail.svelte";
   import type { PageReadPorts } from "./reads.svelte";
 
   /** The page's reads, injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts;
+  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder };
 </script>
 
 <script lang="ts">
@@ -51,6 +53,7 @@
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { heldBlock, PageReads } from "./reads.svelte";
+  import { OlderRows } from "./older.svelte";
   import { PageRails, pickedLine, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfRailBar from "../TfRailBar.svelte";
@@ -176,9 +179,12 @@
       reads.draw(id, address);
     });
   });
+  /** The rows of the drawn address's table past what the mirror keeps, read from the source (#2747). */
+  const older = new OlderRows(untrack(() => ports));
   onMount(() => () => {
     watch.stop();
     reads.stop();
+    older.stop();
   });
   // A silent source is named in the status bar while this page shows its last answer (#2744).
   $effect(() => {
@@ -319,6 +325,13 @@
       return walk !== null && walk.list === location.hash ? (walk.rows[walk.at]?.key ?? null) : null;
     },
     live,
+    older: {
+      rows: () => older.rows(reads.drawn),
+      state: () => older.state(reads.drawn),
+      more: (before) => {
+        if (reads.drawn !== null) older.more(reads.drawn, before);
+      },
+    },
   };
 
   /**

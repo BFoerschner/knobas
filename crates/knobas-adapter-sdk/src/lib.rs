@@ -1287,6 +1287,36 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
+    /// The items of `address`'s list older than `before`, the key of its
+    /// table's last row, or empty for a table with no row: then the items
+    /// past what your table's answer lists (1.9.0, #2747): `knobas_source::Source::page_older`.
+    /// Read them from the source, newest first, at most `count`, narrowed by
+    /// the view state as your table is, each the item your sync would have
+    /// emitted: knobas draws them with your [`page_draw`](Adapter::page_draw)
+    /// under the table's rows and stores nothing. Give the table an `older`
+    /// so knobas asks. Fewer than `count` is the start of the history; a
+    /// failed read is an error.
+    ///
+    /// The default is `None`, no older rows, which is what a component built
+    /// against 1.8.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_older(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        let _ = (address, before, count);
+        Ok(None)
+    }
+
     /// The view of `address` as far as the mirror's `records` can draw it,
     /// reading nothing (1.9.0, #2738): `knobas_source::Source::page_draw`.
     /// `records` are the live items of the kinds your page names in `draws`

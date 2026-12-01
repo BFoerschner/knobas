@@ -1728,6 +1728,45 @@ pub async fn page_rail(
     Ok(lent.source.page_rail(page).await?)
 }
 
+/// The rows of `address`'s table on source `source_id` before the row
+/// keyed `before`, read from the source (spec #2719, #2747,
+/// [`knobas_source::Source::page_older`]): the items past what the mirror
+/// keeps, as the sync would have emitted them, drawn as the table's own rows
+/// by the page's draw ([`super::page_draw::older_rows`]) and stored nowhere,
+/// so such an item is in the launcher only once a refresh or a run brings
+/// it. At most `count` (held to [`super::page_draw::OLDER_ROWS_MAX`]); fewer
+/// is the start of the history (`end`). `None` is no older rows.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure, which the table says under
+/// its rows.
+// The app's four handles, then the source and the three parts of its ask.
+#[allow(clippy::too_many_arguments)]
+pub async fn page_older(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    before: &str,
+    count: u32,
+) -> Result<Option<super::PageOlder>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let count = count.clamp(1, super::page_draw::OLDER_ROWS_MAX);
+    let Some(items) = lent.source.page_older(&address, before, count).await? else {
+        return Ok(None);
+    };
+    let end = items.len() < usize::try_from(count).unwrap_or(usize::MAX);
+    let rows = super::page_draw::older_rows(&lent.source, &address, items).await;
+    Ok(Some(super::PageOlder { rows, end }))
+}
+
 /// The rail of source `source_id`'s page `page` drawn from the mirror (spec
 /// #2719, #2739, [`knobas_source::Source::rail_draw`]): the rows and counts
 /// of its last sync, asking the source nothing. What the rail draws for

@@ -27,6 +27,7 @@ import type {
   InstalledAdapter,
   InstalledPage,
   KindStateColours,
+  PageOlder,
   NewSource,
   QueueCounts,
   QueuedWrite,
@@ -64,6 +65,7 @@ export type {
   Frame,
   InstalledAdapter,
   InstalledPage,
+  PageOlder,
   PageSource,
   IpcErrorCode,
   KindPaths,
@@ -228,6 +230,15 @@ export function pageView(sourceId: string, address: PageAddress, behind = false)
  */
 export function pageRail(sourceId: string, page: string, behind = false): Promise<PageRail | null> {
   return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
+}
+
+/**
+ * The rows of `address`'s table on source `sourceId` before the row keyed `before` (empty: a table with no row), read
+ * from the source (spec #2719, #2747): its items past what the mirror keeps, drawn as the table's rows and stored
+ * nowhere, at most `count`; `end` once the source has no older one. `null` is no older rows.
+ */
+export function pageOlder(sourceId: string, address: PageAddress, before: string, count: number): Promise<PageOlder | null> {
+  return invoke<PageOlder | null>("page_older", { sourceId, address, before, count });
 }
 
 /**

@@ -664,7 +664,7 @@ test("a pill, the search and the range each change the address and read, the fix
   await until(() => drawnRows().length === 39, "the table never drew");
   expect(pills()).toEqual(["Running 3", "Waiting 2", "Failed 1", "Paused 1", "Done 32"]);
   expect(searchBox().placeholder).toBe("Find a transfer by its key");
-  expect([...rangeBox().options].map((o) => o.text)).toEqual(["Last 30 minutes", "Last 10 minutes", "Last 5 minutes"]);
+  expect([...rangeBox().options].map((o) => o.text)).toEqual(["Last 30 minutes", "Last 10 minutes", "Last 5 minutes", "Last 2 hours"]);
   expect(text(fbar().querySelector(".tf-vf-note"))).toBe("The search matches a part of a transfer's key.");
 
   pill("Failed").click();
@@ -769,6 +769,67 @@ test("an Enter whose answer never drew before another address was read acts on n
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(drawnRows().some((row) => row.getAttribute("aria-selected") === "true"), "no row picked for an Enter left behind").toBe(false);
   expect(location.hash).toBe(`${YARD}?q=reefer`);
+});
+
+// -- Rows past what the mirror keeps (#2747).
+
+/** How many rows the shown table holds, drawn or not: its grid's row count less the header's. */
+const tableRows = () => Number(table().querySelector("[role=grid]")!.getAttribute("aria-rowcount")) - 1;
+const olderLine = () => text(table().querySelector(".tf-older"));
+
+test("rows past the table are read from the source a page at a time as the reader reaches its end, until the start of its history (#2747)", async () => {
+  const asked: string[] = [];
+  const pageOlder = installed["page_older"]!;
+  installFakeTauri({
+    ...installed,
+    page_older: (args) => {
+      asked.push(String(args["before"]));
+      return pageOlder(args);
+    },
+  });
+  await start(`${YARD}?range=2h`);
+  await until(() => tableRows() === 39 && olderLine() === "Older transfers", "the table never offered its older rows");
+  const last = rowKeys().at(-1);
+  table().querySelector<HTMLButtonElement>(".tf-older button")!.click();
+  await until(() => tableRows() === 89, "the next rows never joined");
+  expect(asked, "read before the table's last row").toEqual([last]);
+  table().querySelector<HTMLButtonElement>(".tf-older button")!.click();
+  await until(() => tableRows() === 139, "the rows after them never joined");
+  table().querySelector<HTMLButtonElement>(".tf-older button")!.click();
+  await until(() => olderLine() === "The start of the yard's log.", "the start of the history was never said");
+  expect(tableRows(), "the yard's 39 and the log's 121 older").toBe(160);
+  expect(asked).toHaveLength(3);
+});
+
+test("a search reaching past the yard asks the source as its end comes into view, and its rows join under the table's and open their address (#2747)", async () => {
+  // A browser's observer: the mark under the table is in view as soon as it is watched.
+  const real = globalThis.IntersectionObserver;
+  class InView {
+    constructor(private readonly seen: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      this.seen([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  Object.defineProperty(globalThis, "IntersectionObserver", { value: InView, configurable: true, writable: true });
+  try {
+    await start(`${YARD}?q=rail&range=2h&state=failed`);
+    await until(() => olderLine() === "The start of the yard's log.", "the search was never asked of the source");
+    const keys = rowKeys();
+    expect(keys.length, "the yard's failed rail transfer and the log's").toBeGreaterThan(1);
+    expect(keys.every((key) => key?.startsWith("rail-")), "narrowed as the table is").toBe(true);
+    const fromLog = drawnRows().at(-1)!;
+    fromLog.click();
+    await until(() => location.hash === `${YARD}/transfer/${fromLog.dataset["key"]}`, "the row never opened its address");
+    await until(() => title() !== "", "the transfer never drew");
+    expect(title()).not.toMatch(/^No such transfer/);
+  } finally {
+    Object.defineProperty(globalThis, "IntersectionObserver", { value: real, configurable: true, writable: true });
+  }
 });
 
 // -- The rail (#2735).

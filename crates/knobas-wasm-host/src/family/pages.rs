@@ -37,6 +37,8 @@ pub(crate) struct Exports {
     page_view: Option<ComponentExportIndex>,
     /// `page-views.page-rail` (1.9.0, #2735).
     page_rail: Option<ComponentExportIndex>,
+    /// `page-views.page-older` (1.9.0, #2747).
+    page_older: Option<ComponentExportIndex>,
     /// `page-draws.page-draw` (1.9.0, #2738).
     page_draw: Option<ComponentExportIndex>,
     /// `page-draws.rail-draw` (1.9.0, #2739).
@@ -49,6 +51,7 @@ impl Exports {
         Ok(Self {
             page_view: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-view")?,
             page_rail: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rail")?,
+            page_older: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-older")?,
             page_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "page-draw")?,
             rail_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "rail-draw")?,
         })
@@ -98,6 +101,31 @@ pub(crate) async fn page_rail(
         answer.map_err(convert::error_from(source.needles()))?,
         "page rail",
     )
+}
+
+/// `page-views.page-older` where the component exports it (#2747), as
+/// [`page_view`] reads; and the trait's default, no older rows, where it
+/// does not. Each item is checked as a synced one is.
+pub(crate) async fn page_older(
+    source: &WasmSource,
+    address: &PageAddress,
+    before: &str,
+    count: u32,
+) -> Result<Option<Vec<knobas_source::SyncItem>>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_older else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<Vec<wit::SyncItem>>, wit::SourceError>,);
+    let (address, before) = (convert::to_json(address), before.to_owned());
+    let answer = source
+        .optional_read::<(wit::Instance, String, String, u32), Answer>(index, |instance| {
+            (instance, address, before, count)
+        })
+        .await?;
+    answer
+        .map_err(convert::error_from(source.needles()))?
+        .map(|items| items.into_iter().map(convert::sync_item).collect())
+        .transpose()
 }
 
 /// `page-draws.page-draw` of `address` from `records` (#2738), a pure

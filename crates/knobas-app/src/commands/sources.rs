@@ -322,6 +322,41 @@ pub async fn page_rail<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The rows of `address`'s table on source `source_id` before the row keyed
+/// `before`, read from the source (spec #2719, #2747,
+/// [`crud::page_older`]): the items past what the mirror keeps, drawn as
+/// the table's rows and stored nowhere; `end` once the source has no older
+/// one. `None` is no older rows.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the table says under its rows;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn page_older<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+    before: String,
+    count: u32,
+) -> Result<Option<crate::sources::PageOlder>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_older(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+        &before,
+        count,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 /// The rail of source `source_id`'s adapter page `page` drawn from the
 /// mirror (spec #2719, #2739, [`crud::page_rail_drawn`]): its rows and the
 /// counts of its last sync, asking the source nothing. `None` where nothing

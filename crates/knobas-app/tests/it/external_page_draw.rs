@@ -289,3 +289,96 @@ async fn the_rail_is_drawn_from_the_last_sync_and_a_source_never_synced_draws_no
         Some(u64::try_from(failed).unwrap()),
     );
 }
+
+/// Rows past what the mirror keeps are read from the source (#2747): the
+/// items before the table's last row, drawn as its rows, a page at a time
+/// until the start of the history; nothing read so is stored, so such an
+/// item is in no answer of the mirror's until a refresh or a run brings it.
+#[tokio::test]
+async fn rows_past_the_mirror_are_read_from_the_source_and_stored_nowhere() {
+    let yard = Yard::new("page-draw-older").await;
+    yard.sync().await;
+    let address = at("", &[("range", &["2h"])]);
+    let table = yard.read(&address).await;
+    let last = row_keys(&table)
+        .into_iter()
+        .min_by_key(|key| started(key))
+        .unwrap();
+    let items_before: i64 = sqlx::query_scalar("select count(*) from sync.item")
+        .fetch_one(&yard.pool)
+        .await
+        .unwrap();
+
+    let older = |before: String, count: u32| {
+        let address = address.clone();
+        let yard = &yard;
+        async move {
+            knobas_app::sources::crud::page_older(
+                &yard.pool,
+                &Yard::secrets(),
+                &yard.registry,
+                &yard.live,
+                "yard",
+                &address,
+                &before,
+                count,
+            )
+            .await
+            .expect("the read runs")
+            .expect("the yard has older rows")
+        }
+    };
+    let page = older(last.clone(), 100).await;
+    assert_eq!(page.rows.len(), 100);
+    assert!(!page.end);
+    assert!(
+        page.rows
+            .iter()
+            .all(|row| started(&row.key) <= started(&last))
+    );
+    assert!(
+        page.rows
+            .iter()
+            .all(|row| row.path == Some(format!("transfer/{}", row.key))),
+        "a row read so opens its address"
+    );
+    let mut before = page.rows.last().unwrap().key.clone();
+    let mut end = false;
+    for _ in 0..10 {
+        let next = older(before.clone(), 100).await;
+        end = next.end;
+        if end {
+            break;
+        }
+        before = next.rows.last().unwrap().key.clone();
+    }
+    assert!(end, "the start of the history is said");
+
+    let items_after: i64 = sqlx::query_scalar("select count(*) from sync.item")
+        .fetch_one(&yard.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        items_after, items_before,
+        "nothing read past the mirror is stored"
+    );
+    let stored: Option<String> =
+        sqlx::query_scalar("select entity_id from sync.item where payload->>'key' = $1")
+            .bind(&page.rows[0].key)
+            .fetch_optional(&yard.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, None);
+}
+
+/// A transfer row's start, from its key: the fixture numbers a lane's
+/// transfers by when they start.
+fn started(key: &str) -> i64 {
+    let (lane, number) = key.rsplit_once('-').unwrap();
+    let every = match lane {
+        "reefer" => 20,
+        "feeder" => 45,
+        _ => 90,
+    };
+    number.parse::<i64>().unwrap() * every
+}

@@ -13,6 +13,10 @@
   A row that has an address opens it on a press and on `Enter` (#2733), and the rows that have one go with it as the
   list `J` and `K` step through (`../adapter-page/walk.svelte.ts`). `↑` and `↓` pick a row, which calls nobody.
   `Enter` in a filter's search opens the one row of its answer, or picks the first of several (#2734).
+
+  A table that says so (`older`, #2747) on a page that reads them has its rows past what the mirror keeps read from the
+  source as the reader nears its end (`../tickets/near-end.ts`), or presses the adapter's *more*: they join under its own
+  rows, a page at a time, until the adapter's *start* line says its history begins there.
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
@@ -48,15 +52,27 @@
   import { clockLabel, runLengthLabel } from "../../time/format";
   import type { BlockHost } from "./TfBlocks.svelte";
   import { tracks } from "./size";
+  import { nearEnd } from "../tickets/near-end";
 
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
   const columns = $derived(block.columns.slice(0, MAX_COLUMNS));
-  /** The rows, a key the adapter gave twice drawn once: a row is kept by its key. */
+  /** Whether the table reads its rows past the mirror (#2747): it says so, and stands on a page that reads them. */
+  const older = $derived(block.older !== undefined && host.older !== undefined ? host.older : null);
+  /**
+   * The rows, then those read past the mirror (#2747), a key given twice drawn once: a row is kept by its key, and the
+   * answer's own row wins.
+   */
   const rows = $derived.by(() => {
     const seen = new Set<string>();
-    return block.rows.filter((row) => !seen.has(row.key) && (seen.add(row.key), true));
+    return [...block.rows, ...(older?.rows() ?? [])].filter((row) => !seen.has(row.key) && (seen.add(row.key), true));
   });
+  const olderState = $derived(older?.state() ?? "end");
+  /** Read the rows before the last drawn, unless a read is out, the history started, or the last read failed. */
+  function reach() {
+    if (older === null || olderState !== "more") return;
+    older.more(rows.at(-1)?.key ?? "");
+  }
   /** One height for every row: two lines where a column holds a key and its second line. */
   const twoLines = $derived(columns.some((column) => column.kind === "key"));
 
@@ -212,4 +228,19 @@
     {/if}
   </div>
   {#if rows.length === 0}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
+  {#if older !== null && block.older !== undefined}
+    <!-- Watched from under the last row: nearing it reads the next rows past the mirror (#2747). -->
+    <div class="tf-older" {@attach nearEnd(reach, () => rows.length)}>
+      {#if typeof olderState === "object"}
+        <p class="tf-dim">Older rows could not be read: {olderState.failed}</p>
+        <button type="button" class="tf-btn tf-sm" onclick={() => older?.more(rows.at(-1)?.key ?? "")}>Try again</button>
+      {:else if olderState === "reading"}
+        <p class="tf-dim">Reading older rows…</p>
+      {:else if olderState === "end"}
+        <p class="tf-dim">{block.older.start}</p>
+      {:else}
+        <button type="button" class="tf-btn tf-sm tf-ghost" onclick={reach}>{block.older.more}</button>
+      {/if}
+    </div>
+  {/if}
 </div>

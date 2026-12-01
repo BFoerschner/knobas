@@ -12,7 +12,7 @@
  * handed, a fact per key.
  */
 import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
-import type { SourceSummary } from "../../../../ipc/sources";
+import type { PageOlder, SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -33,6 +33,8 @@ const RANGES: [string | null, string, number][] = [
   [null, "Last 30 minutes", 1800],
   ["10m", "Last 10 minutes", 600],
   ["5m", "Last 5 minutes", 300],
+  // Past what the yard holds, into its log (#2747): the rows past the table are read from it.
+  ["2h", "Last 2 hours", 7200],
 ];
 
 /** The states a pill narrows to, as the key `state`'s values, with the pills' words. */
@@ -82,9 +84,16 @@ const FLOWS: [string, string[]][] = [
   ["Load", ["Pick", "Lift", "Lash", "Seal", "Sail"]],
   ["Restow", ["Unlash", "Lift", "Lash"]],
 ];
-/** The fates of the yard's 39 transfers, newest first: the head's counts, 3 running, 2 waiting, 1 failed, 1 paused. */
-const FATES: State[] = Array.from({ length: 39 }, (_, i) =>
-  i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done",
+/** How many transfers the yard holds: the newest of its log. */
+const HELD = 39;
+/** How many transfers the yard's log keeps, newest first, back about two hours (#2747): the yard's, then older ones. */
+const LOGGED = 160;
+/**
+ * The fates of the log's transfers, newest first: the yard's 39 give the head's counts, 3 running, 2 waiting, 1 failed,
+ * 1 paused; an older one is done, or failed every twelfth.
+ */
+const FATES: State[] = Array.from({ length: LOGGED }, (_, i) =>
+  i >= HELD ? (i % 12 === 2 ? "failed" : "done") : i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done",
 );
 
 /** The yard's table, as the fixture's (`family/pages.rs`) draws it: a column of each kind. */
@@ -122,8 +131,13 @@ interface Transfer {
   head: { title: string; chip: State; sub: string; facts: [string, string][] };
 }
 
-/** The yard's transfers at `now`, newest first; one that has not ended counts its time on from its start. */
+/** The yard's transfers at `now`, newest first. */
 function transfers(now: number): Transfer[] {
+  return logged(now).slice(0, HELD);
+}
+
+/** The yard's log at `now`, newest first (#2747): the transfers it holds, then older ones; one that has not ended counts its time on from its start. */
+function logged(now: number): Transfer[] {
   return FATES.map((state, i) => {
     const [flow, steps] = FLOWS[i % 3]!;
     const lane = LANES[i % 3]!;
@@ -161,8 +175,11 @@ function transfers(now: number): Transfer[] {
   });
 }
 
-/** A transfer's address (#2733): a head with its state and step, and facts; a key the yard does not hold says so. */
-function transferPage(key: string, lanes: boolean, held: Transfer[] = transfers(Date.now())): SourceView {
+/**
+ * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
+ * as a row read past the mirror does; a key the log does not hold says so.
+ */
+function transferPage(key: string, lanes: boolean, held: Transfer[] = logged(Date.now())): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
   if (found === undefined) {
     return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
@@ -180,19 +197,19 @@ function transferPage(key: string, lanes: boolean, held: Transfer[] = transfers(
  */
 function yard(state: PageAddress["state"], all: Transfer[] = transfers(Date.now())): SourceView {
   const tab = state["tab"]?.[0];
-  const [rangeValue, rangeWords, rangeSecs] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
+  const [rangeValue, rangeWords] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
   const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
-  const scope = state["scope"]?.[0];
   const now = Date.now();
-  const counted = all.filter(
-    (one) => (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words)),
-  );
-  const kept = counted.filter((one) => states.length === 0 || states.includes(one.state));
+  const { counts: inRange, keeps } = narrowing(state, now);
+  const counted = all.filter(inRange);
+  const kept = all.filter(keeps);
   const table = yardTable(
     kept.map((one) => one.row),
     "No transfer started in the last 30 minutes.",
   );
+  // Rows past what the mirror keeps are read from the yard's log as the reader reaches the end (#2747).
+  (table as Extract<ViewBlock, { type: "table" }>).older = { more: "Older transfers", start: "The start of the yard's log." };
   if (rangeValue !== null || words !== "" || states.length > 0) {
     (table as Extract<ViewBlock, { type: "table" }>).no_match = `Searched every transfer of the ${rangeWords.toLowerCase()}: none matches.`;
   }
@@ -236,6 +253,41 @@ function yard(state: PageAddress["state"], all: Transfer[] = transfers(Date.now(
           table,
         ]),
   ]);
+}
+
+/**
+ * What view state `state` narrows the yard's table to at `now`: `counts`, a transfer in the lane picked, the range and
+ * with the words searched for (what the pills count); `keeps`, one of those in a state pressed too (a row).
+ */
+function narrowing(state: PageAddress["state"], now: number): { counts: (one: Transfer) => boolean; keeps: (one: Transfer) => boolean } {
+  const [, , rangeSecs] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
+  const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
+  const states = state["state"] ?? [];
+  const scope = state["scope"]?.[0];
+  const counts = (one: Transfer) =>
+    (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words));
+  return { counts, keeps: (one) => counts(one) && (states.length === 0 || states.includes(one.state)) };
+}
+
+/**
+ * The rows of the yard's table after the row keyed `before` (empty: a table with no row, the log past what the yard
+ * holds), read from its log (#2747), as the fixture's `page_older` answers and the backend draws them: narrowed as the
+ * table is, newest first, at most `count`; `end` once fewer remain. `null` for an address that lists no transfers.
+ */
+export function fakePageOlder(source: SourceSummary | undefined, sourceId: string, address: PageAddress, before: string, count: number): PageOlder | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "") return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return null;
+  const all = logged(Date.now());
+  const from = before === "" ? HELD : all.findIndex((one) => one.row.key === before) + 1;
+  if (from === 0) return null;
+  const { keeps } = narrowing(address.state, Date.now());
+  const rows = all.slice(from).filter(keeps).map((one) => one.row);
+  return { rows: rows.slice(0, count), end: rows.length <= count };
 }
 
 /** The view of `address` on `source`'s page, as the fixture answers it; `null` for another page. */

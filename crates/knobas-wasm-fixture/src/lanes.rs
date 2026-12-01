@@ -63,6 +63,11 @@ pub const STEP_SECS: i64 = 10;
 /// How far back the yard holds transfers: half an hour.
 pub const HELD_SECS: i64 = 1800;
 
+/// How far back the yard's log reaches (#2747): two hours. A transfer older
+/// than the yard holds is still read from it, past what the mirror keeps,
+/// and its address opens; before the log's start there is none.
+pub const HISTORY_SECS: i64 = 7200;
+
 /// How many of each lane's newest transfers a full sync keeps, whatever
 /// their state.
 pub const KEEP_NEWEST: usize = 5;
@@ -509,6 +514,69 @@ impl Transfer {
             manifest: 800 + (seed >> 34) % 120_000,
         }
     }
+}
+
+/// The transfer keyed `key` as the yard's log has it at `now` (#2747): one
+/// the yard holds or one older, back to the log's start. `None` for a key of
+/// none, or one past the log.
+#[cfg_attr(feature = "v1_8", allow(dead_code))]
+pub fn logged(key: &str, now: i64) -> Option<Held> {
+    let transfer = transfer_of(key)?;
+    let started = transfer.started();
+    (started <= now && started > now - HISTORY_SECS).then(|| {
+        let standing = transfer.standing(now);
+        transfer.shown(standing.state, standing.step, standing.finished)
+    })
+}
+
+/// Every transfer of the yard's log at `now` listed after the one keyed
+/// `before` in the table's order (newest first, a tie in lane order) and
+/// started after `after`, newest first, each as the page lists it and
+/// as the sync would have emitted it for `source` (#2747). An empty
+/// `before` is a table with no row: the log past what the yard holds. `None`
+/// for a `before` that keys no transfer.
+#[cfg_attr(feature = "v1_8", allow(dead_code))]
+pub fn logged_before(
+    source: &str,
+    now: i64,
+    before: &str,
+    after: i64,
+) -> Option<Vec<(Held, SyncItem)>> {
+    // Where the table's order stands: after the row keyed `before`, or for a table with no row (an empty `before`),
+    // past what the yard holds.
+    let (until, lane) = if before.is_empty() {
+        (now - HELD_SECS, None)
+    } else {
+        let last = transfer_of(before)?;
+        (last.started(), Some(last.lane))
+    };
+    // The yard holds what started after `now - HELD_SECS`; its log, what started after `now - HISTORY_SECS`.
+    let after = after.max(now - HISTORY_SECS);
+    let mut all: Vec<Transfer> = (0..LANES.len())
+        .flat_map(|lane| started_between(lane, after, until))
+        .filter(|t| t.started() < until || lane.is_none_or(|last| t.lane > last))
+        .collect();
+    all.sort_by_key(|t| (std::cmp::Reverse(t.started()), t.lane));
+    Some(
+        all.into_iter()
+            .map(|t| {
+                let standing = t.standing(now);
+                (
+                    t.shown(standing.state, standing.step, standing.finished),
+                    t.item(source, now),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The transfer a key names: its lane and number.
+fn transfer_of(key: &str) -> Option<Transfer> {
+    let (lane, number) = key.rsplit_once('-')?;
+    Some(Transfer {
+        lane: LANES.iter().position(|l| l.0 == lane)?,
+        number: number.parse().ok()?,
+    })
 }
 
 /// One transfer or lane by its key, as the yard holds it at `now`: `None`

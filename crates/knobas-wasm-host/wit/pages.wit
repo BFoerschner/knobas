@@ -21,7 +21,7 @@ world pages-imports {
 /// `knobas_source::Source::page_view`, a read of the source; and the rail of
 /// one source's page (#2735).
 interface page-views {
-    use types.{json, instance, source-error};
+    use types.{json, instance, source-error, sync-item};
 
     /// The view of `address` (`knobas_source::page::PageAddress`'s JSON:
     /// `{"page": role, "path": string, "state": {key: [value]}}`), read from
@@ -38,6 +38,17 @@ interface page-views {
     /// own source's rows and is never told of its siblings. It has the
     /// adapter's HTTP allowance; a failed read is an error.
     page-rail: func(instance: instance, page: string) -> result<option<json>, source-error>;
+
+    /// The items of `address`'s list older than `before`, the key of its
+    /// table's last row, empty for a table with no row and then the items
+    /// past what its answer lists (#2747): `knobas_source::Source::page_older`, a
+    /// read of the source, newest first, at most `count`, narrowed by the
+    /// view state, each as the sync would have emitted it. knobas draws
+    /// them with `page-draws.page-draw` under the table's rows and stores
+    /// nothing. Fewer than `count` is the start of the history; none is no
+    /// older rows. It has the adapter's HTTP allowance; a failed read is an
+    /// error.
+    page-older: func(instance: instance, address: json, before: string, count: u32) -> result<option<list<sync-item>>, source-error>;
 }
 
 /// The page and its rail drawn from the mirror before the source answers

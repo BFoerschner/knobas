@@ -90,6 +90,7 @@ Spec #2719, #2738: an adapter page (ADR-0066) is held as any page is, by its add
 - **Nothing drawn from the mirror offers a write** until the source's answer has landed: the shell draws every action of a drawn view disabled, saying it waits for the source.
 - **Opened ahead or kept hidden**, the page draws its address this way and asks the source nothing until it is shown.
 - **The rail** (#2739) is drawn the same way, `Source::rail_draw` handed the same records: for every source as the page opens, so after a restart the tree stands before any source answers, and for a source the reader shut, which is read nothing of and keeps the counts of its last sync on its top row. A source that never synced draws its top row alone.
+- **Rows past what the mirror keeps** (#2747) are read from the source as the reader nears a table's end, `Source::page_older`, and drawn by the page's own draw: a search or a range that reaches past the mirror is asked of the source this way. Nothing read so is held or stored.
 - Measured on an M2 Pro under load (debug build of the host's tests, five-minute load 40): 300 records drew in 10 to 18 ms, 1,000 in 30 to 35 ms.
 
 ## Rejected

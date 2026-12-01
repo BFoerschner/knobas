@@ -14,8 +14,9 @@
 -->
 <script module lang="ts">
   import type { Snippet } from "svelte";
-  import type { ViewAction } from "../../ipc/entity";
+  import type { TableRow, ViewAction } from "../../ipc/entity";
   import type { EscTarget } from "../escape";
+  import type { OlderState } from "../adapter-page/older.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
 
@@ -72,6 +73,19 @@
      * stands. Absent on a detail, which is not watched.
      */
     live?: Snippet | undefined;
+    /**
+     * A table's rows past what the mirror keeps (#2747), read from the source as the reader reaches its end: the rows
+     * read so far for the address drawn, where the reading stands, and the read of the next before the row keyed
+     * `before` (empty: a table with no row). Absent on a detail, whose tables read nothing more.
+     */
+    older?: OlderHost | undefined;
+  }
+
+  /** What a table that reads its older rows asks of its page (#2747). */
+  export interface OlderHost {
+    rows: () => readonly TableRow[];
+    state: () => OlderState;
+    more: (before: string) => void;
   }
 
   /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */

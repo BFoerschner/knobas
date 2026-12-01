@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakePageDraw, fakePageRail, fakePageView, fakeRailDraw } from "./views/adapter-page";
+import { FIXTURE_PAGE_STATE_KEYS, fakePageDraw, fakePageOlder, fakePageRail, fakePageView, fakeRailDraw } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -920,6 +920,11 @@ export function handlers(): Handlers {
     page_rail: (args) => {
       const id = String(args["sourceId"] ?? "");
       return fakePageRail(answeredSources().find((source) => source.id === id), id, String(args["page"] ?? ""));
+    },
+    // The rows of a page's table past the mirror (#2747), read from the fixture's log.
+    page_older: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      return fakePageOlder(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["before"] ?? ""), Number(args["count"] ?? 50));
     },
     // The rail drawn from the fake mirror (#2739), asking the source nothing.
     page_rail_drawn: (args) => fakeRailDraw(answeredSources().find((source) => source.id === String(args["sourceId"] ?? "")), String(args["page"] ?? "")),

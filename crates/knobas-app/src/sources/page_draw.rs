@@ -83,6 +83,45 @@ pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) ->
         .collect()
 }
 
+/// The most rows one read past the mirror asks for (#2747).
+pub(crate) const OLDER_ROWS_MAX: u32 = 200;
+
+/// The rows of the first table `address` draws from `items`, the source's
+/// items past the mirror as its sync would have emitted them (#2747): drawn
+/// with the page's own draw, stored nowhere. Empty where the adapter draws
+/// nothing of them. Off the async workers, as [`draw`].
+pub(crate) async fn older_rows(
+    source: &Arc<dyn Source>,
+    address: &PageAddress,
+    items: Vec<knobas_source::SyncItem>,
+) -> Vec<knobas_source::view::TableRow> {
+    let records: Vec<PageRecord> = items
+        .into_iter()
+        .filter(|item| !item.deleted)
+        .map(|item| PageRecord {
+            id: item.entity.to_string(),
+            kind: item.kind,
+            payload: item.payload,
+        })
+        .collect();
+    if records.is_empty() {
+        return Vec::new();
+    }
+    let (source, address) = (Arc::clone(source), address.clone());
+    let view = tokio::task::spawn_blocking(move || source.page_draw(&address, &records))
+        .await
+        .ok()
+        .flatten();
+    view.into_iter()
+        .flat_map(|view| view.sections)
+        .flat_map(|section| section.blocks)
+        .find_map(|block| match block {
+            knobas_source::view::Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// The rail of page `role` of source `source_id` drawn from the mirror's
 /// records of the page's kinds (#2739): `None` where the page draws from no
 /// kind, the source never synced and the mirror holds none of its records,

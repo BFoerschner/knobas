@@ -407,6 +407,19 @@ pub struct PageSource {
     pub display_name: String,
 }
 
+/// The rows of an adapter page's table past what the mirror keeps (spec
+/// #2719, #2747): the source's items before the table's last row, drawn as
+/// the table draws its own, and whether the source has no older one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[cfg_attr(feature = "test-util", derive(serde::Deserialize))]
+#[ts(export_to = "sources.ts")]
+pub struct PageOlder {
+    /// Newest first, to join under the table's rows.
+    pub rows: Vec<knobas_source::view::TableRow>,
+    /// The source answered fewer than were asked: the start of the history.
+    pub end: bool,
+}
+
 /// One row of the sources view.
 #[derive(Debug, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]

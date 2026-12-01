@@ -24,6 +24,26 @@ impl<A: Adapter> Guest for A {
             .map_err(error_to_wit)
     }
 
+    /// `page-views.page-older` (#2747): the address decoded, the adapter's
+    /// items as the sync would have emitted them, none for no older rows.
+    fn page_older(
+        instance: wit::Instance,
+        address: String,
+        before: String,
+        count: u32,
+    ) -> Result<Option<Vec<wit::SyncItem>>, wit::SourceError> {
+        let address: knobas_source::page::PageAddress =
+            from_json(&address, "page address").map_err(error_to_wit)?;
+        Adapter::page_older(
+            &A::new(convert::instance(instance)),
+            &address,
+            &before,
+            count,
+        )
+        .map(|items| items.map(|items| items.into_iter().map(convert::item).collect()))
+        .map_err(error_to_wit)
+    }
+
     /// `page-views.page-rail` (#2735): the adapter's rail encoded as
     /// `PageRail`'s JSON, none for no rail.
     fn page_rail(

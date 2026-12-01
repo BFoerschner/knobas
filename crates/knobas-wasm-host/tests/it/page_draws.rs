@@ -215,6 +215,154 @@ async fn the_rail_drawn_from_the_mirror_is_the_rail_the_source_answers() {
     );
 }
 
+// -- Rows past what the mirror keeps (#2747): `page-views.page-older`.
+
+/// The started instant a transfer row's key names, in unix seconds: the
+/// fixture numbers each lane's transfers by their start.
+fn started_of(key: &str) -> i64 {
+    let (lane, number) = key.rsplit_once('-').unwrap();
+    let every = match lane {
+        "reefer" => 20,
+        "feeder" => 45,
+        "rail" => 90,
+        other => panic!("no lane {other}"),
+    };
+    number.parse::<i64>().unwrap() * every
+}
+
+const NOON_SECS: i64 = 1_796_126_400;
+
+/// Past the yard's table, with the range reaching back two hours, the log's
+/// older transfers are read a page at a time, each before the last, as the
+/// sync would emit them, and drawn as the table's own rows; the page short
+/// of what was asked is the log's start. A row read so opens its address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_past_the_table_are_read_from_the_source_until_the_start_of_its_history() {
+    let source = yard(&knobas_wasm_host::load_fixture());
+    let address = at("", &[("range", &["2h"])]);
+    let read = source.page_view(&address).await.unwrap().unwrap();
+    let mut last = rows(&read).last().unwrap().key.clone();
+    let mut pages = 0;
+    let mut older = 0;
+    loop {
+        let items = source
+            .page_older(&address, &last, 100)
+            .await
+            .expect("the read crosses")
+            .expect("the yard has a log");
+        assert!(
+            items
+                .iter()
+                .all(|item| item.kind == "transfer" && !item.deleted)
+        );
+        let records: Vec<PageRecord> = items
+            .iter()
+            .map(|item| PageRecord {
+                id: item.entity.to_string(),
+                kind: item.kind.clone(),
+                payload: item.payload.clone(),
+            })
+            .collect();
+        let drawn = if records.is_empty() {
+            Vec::new()
+        } else {
+            rows(&source.page_draw(&address, &records).expect("drawn")).to_vec()
+        };
+        assert_eq!(drawn.len(), items.len(), "each item drawn as a row");
+        for row in &drawn {
+            assert!(
+                started_of(&row.key) <= started_of(&last),
+                "{} after {last}",
+                row.key
+            );
+            assert!(
+                started_of(&row.key) > NOON_SECS - 7200,
+                "{} is past the log",
+                row.key
+            );
+        }
+        older += drawn.len();
+        pages += 1;
+        if items.len() < 100 {
+            break;
+        }
+        last = drawn.last().unwrap().key.clone();
+        assert!(pages < 20, "the log never started");
+    }
+    // Two hours of the three lanes, less the half hour the yard's table lists.
+    assert_eq!(older + rows(&read).len(), 360 + 160 + 80);
+    assert!(pages > 1, "read a page at a time");
+
+    let oldest = format!("transfer/{last}");
+    let opened = source.page_view(&at(&oldest, &[])).await.unwrap().unwrap();
+    let Block::PageHead { title, .. } = &opened.sections[0].blocks[0] else {
+        panic!("a head");
+    };
+    assert_ne!(
+        title, "No such transfer",
+        "a row read past the mirror opens its address"
+    );
+}
+
+/// The view state narrows the older rows as it narrows the table: within
+/// the default half hour there is nothing older than the table's last row,
+/// and a search reaches back through the log for its words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_view_state_narrows_the_rows_read_past_the_table() {
+    let source = yard(&knobas_wasm_host::load_fixture());
+    let plain = source.page_view(&at("", &[])).await.unwrap().unwrap();
+    let last = rows(&plain).last().unwrap().key.clone();
+    let none = source
+        .page_older(&at("", &[]), &last, 50)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        none.is_empty(),
+        "the default range holds nothing older than the yard"
+    );
+
+    let searched = at(
+        "",
+        &[("range", &["2h"]), ("q", &["rail"]), ("state", &["failed"])],
+    );
+    let items = source
+        .page_older(&searched, &last, 50)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!items.is_empty(), "failed rail transfers are in the log");
+    for item in &items {
+        assert_eq!(item.payload["lane"]["key"], "lane-rail");
+        assert_eq!(item.payload["state"], "failed");
+    }
+    // A table with no row (an empty `before`) is read past what the yard holds: a search the yard has no row for
+    // still finds the log's.
+    let gone = at(
+        "",
+        &[("range", &["2h"]), ("q", &["rail"]), ("state", &["failed"])],
+    );
+    let from_start = source.page_older(&gone, "", 50).await.unwrap().unwrap();
+    assert_eq!(
+        from_start.first().map(|item| item.entity.to_string()),
+        items.first().map(|item| item.entity.to_string())
+    );
+    assert!(
+        from_start
+            .iter()
+            .all(|item| started_of(item.payload["key"].as_str().unwrap()) <= NOON_SECS - 1800),
+        "past what the yard holds"
+    );
+    assert!(
+        source
+            .page_older(&at("transfer/x", &[]), &last, 50)
+            .await
+            .unwrap()
+            .is_none(),
+        "an address that lists no transfers has no older rows"
+    );
+}
+
 /// A component built against 1.8.0 answers the default: nothing drawn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_older_component_draws_nothing() {
@@ -224,6 +372,13 @@ async fn an_older_component_draws_nothing() {
     assert!(!records.is_empty());
     assert_eq!(source.page_draw(&at("", &[]), &records), None);
     assert_eq!(source.rail_draw(PAGE, &records), None);
+    assert!(
+        source
+            .page_older(&at("", &[("range", &["2h"])]), "reefer-1", 10)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// What a draw costs for a scope of a few hundred records (the spec's *Not

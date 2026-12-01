@@ -5310,6 +5310,26 @@ label: string, kind: ColumnKind,
 width: Size | null, };
 
 /**
+ * That a [`Block::Table`](crate::view::Block::Table) reads its rows past
+ * what the mirror keeps from the source (spec #2719, #2747): as the reader
+ * scrolls to its end, or its end is in view, knobas asks
+ * [`Source::page_older`](crate::Source::page_older) for the items before
+ * its last row and draws them under it, until the source says there are
+ * no more. The adapter's words for the two things the shell says of it.
+ */
+export type TableOlder = { 
+/**
+ * The press that reads the next rows where the end is not reached by
+ * scrolling (`"Older transfers"`).
+ */
+more: string, 
+/**
+ * The line said once the source has no older row (`"The start of the
+ * yard's history."`).
+ */
+start: string, };
+
+/**
  * One row of a [`Block::Table`](crate::view::Block::Table). Every row is
  * one height, whatever its cells hold.
  */
@@ -6051,7 +6071,13 @@ empty: string,
  * set matched nothing. `None` while no filter is set, and `empty`
  * is drawn. Absent on the wire reads as `None`.
  */
-no_match: string | null, } | { "type": "filters", 
+no_match: string | null, 
+/**
+ * The rows past what the mirror keeps are read from the source as
+ * the reader reaches the table's end (#2747), on an adapter page.
+ * `None`, the default, is a table whose rows are all its answer's.
+ */
+older?: TableOlder, } | { "type": "filters", 
 /**
  * In the order drawn; pills of one key draw as one group.
  */

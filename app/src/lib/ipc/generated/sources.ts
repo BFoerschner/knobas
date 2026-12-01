@@ -1,5 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
-import type { KindInfo, Pace, Tone } from "./entity";
+import type { KindInfo, Pace, TableRow, Tone } from "./entity";
 import type { Offers } from "./passwords";
 
 /**
@@ -1250,6 +1250,21 @@ export type NewSource = { id: string, adapter_kind: string, display_name: string
  * the adapter's `by_hand_by_default`; absent means a schedule.
  */
 sync_by_hand?: boolean, enabled: boolean, };
+
+/**
+ * The rows of an adapter page's table past what the mirror keeps (spec
+ * #2719, #2747): the source's items before the table's last row, drawn as
+ * the table draws its own, and whether the source has no older one.
+ */
+export type PageOlder = { 
+/**
+ * Newest first, to join under the table's rows.
+ */
+rows: Array<TableRow>, 
+/**
+ * The source answered fewer than were asked: the start of the history.
+ */
+end: boolean, };
 
 /**
  * A source an adapter page is drawn for: an enabled filler of its role.

@@ -1,0 +1,82 @@
+/**
+ * **The rows of a page's table past what the mirror keeps** (spec #2719, #2747): read from the source as the reader
+ * reaches the table's end, a page at a time (`page_older`), each answer the source's items before the table's last row
+ * drawn as its rows, joining under it, until the source says its history starts there. Nothing read so is kept but here,
+ * for the address drawn: another address, a pill or a search, starts again from its own table.
+ */
+import { ipcErrorMessage } from "../../ipc";
+import type { PageAddress, TableRow } from "../../ipc/entity";
+import type { PageOlder } from "../../ipc/sources";
+
+/** How many rows one read past the table asks for. */
+export const OLDER_PAGE = 50;
+
+/** Where the reading of older rows stands: more to read, a read out, the start of the history, or why the last failed. */
+export type OlderState = "more" | "reading" | "end" | { failed: string };
+
+/** The read, injectable so a test needs no bridge. */
+export interface OlderPorts {
+  pageOlder: (sourceId: string, address: PageAddress, before: string, count: number) => Promise<PageOlder | null>;
+}
+
+export class OlderRows {
+  /** The address the rows below are read for, as `[source, address]` in one string. */
+  #at = $state<string | null>(null);
+  #rows = $state.raw<readonly TableRow[]>([]);
+  #state = $state<OlderState>("more");
+  #turn = 0;
+  readonly #ports: OlderPorts;
+
+  constructor(ports: OlderPorts) {
+    this.#ports = ports;
+  }
+
+  /** The rows read past the table of address `at`, newest first; none for another address. */
+  rows(at: string | null): readonly TableRow[] {
+    return at !== null && at === this.#at ? this.#rows : [];
+  }
+
+  /** Where the reading for address `at` stands. */
+  state(at: string | null): OlderState {
+    return at !== null && at === this.#at ? this.#state : "more";
+  }
+
+  /**
+   * Read the rows of address `at` (`[source, address]` in one string) before the row keyed `before` (empty: a table
+   * with no row): nothing while a read is out or the history has started; a new address starts again.
+   */
+  more(at: string, before: string): void {
+    if (at !== this.#at) {
+      this.#at = at;
+      this.#rows = [];
+      this.#state = "more";
+      this.#turn += 1;
+    }
+    if (this.#state === "reading" || this.#state === "end") return;
+    const turn = ++this.#turn;
+    this.#state = "reading";
+    const [sourceId, address] = JSON.parse(at) as [string, PageAddress];
+    this.#ports.pageOlder(sourceId, address, before, OLDER_PAGE).then(
+      (older) => {
+        if (turn !== this.#turn) return;
+        if (older === null) {
+          this.#state = "end";
+          return;
+        }
+        const seen = new Set(this.#rows.map((row) => row.key));
+        this.#rows = [...this.#rows, ...older.rows.filter((row) => !seen.has(row.key))];
+        this.#state = older.end ? "end" : "more";
+      },
+      (error: unknown) => {
+        if (turn !== this.#turn) return;
+        this.#state = { failed: ipcErrorMessage(error) };
+      },
+    );
+  }
+
+  /** Let no read under way land. */
+  stop(): void {
+    this.#turn += 1;
+    if (this.#state === "reading") this.#state = "more";
+  }
+}

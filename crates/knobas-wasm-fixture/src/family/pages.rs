@@ -24,9 +24,9 @@
 //! the rail opens ([`page_rail`]). The fixture keeps nothing between two reads: every answer is
 //! the address's, read from the clock.
 
-use knobas_adapter_sdk::SourceError;
 use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
 use knobas_adapter_sdk::spi::view::SourceView;
+use knobas_adapter_sdk::{SourceError, SyncItem};
 use serde_json::{Value, json};
 
 use crate::{Fixture, ROLE, decoded, lanes};
@@ -46,10 +46,53 @@ pub(crate) fn page_view(
     let held = held.as_ref().map(|(now, held)| (*now, held.as_slice()));
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
         ("", _) => yard(held, &address.state),
-        (_, Some(key)) => transfer(held.map(|(_, held)| held), key),
+        (_, Some(key)) => {
+            // One the yard no longer holds opens from its log (#2747), as a row read past the mirror does.
+            let found = held.and_then(|(now, held)| {
+                held.iter()
+                    .find(|t| t.key == key)
+                    .cloned()
+                    .or_else(|| lanes::logged(key, now))
+            });
+            transfer(found.as_ref(), key)
+        }
         (_, None) => unknown(address),
     };
     Ok(Some(decoded(view)))
+}
+
+/// The transfers of the yard's table after the row keyed `before`, read
+/// from the yard's log (#2747): what the table lists past what the mirror
+/// keeps, narrowed by the view state as the table is, newest first, at most
+/// `count`, each as the sync would have emitted it. Back to the log's start,
+/// two hours; fewer than `count` is its start. `None` for a page that is not
+/// the fixture's, an address that lists no transfers, and a `before` that
+/// keys none. A faulted fixture fails the read.
+pub(crate) fn page_older(
+    fixture: &Fixture,
+    address: &PageAddress,
+    before: &str,
+    count: u32,
+) -> Result<Option<Vec<SyncItem>>, SourceError> {
+    if address.page != ROLE || !address.path.is_empty() {
+        return Ok(None);
+    }
+    fixture.healthy()?;
+    let Some(now) = fixture.lanes else {
+        return Ok(None);
+    };
+    let narrow = Narrow::of(&address.state);
+    let Some(logged) = lanes::logged_before(&fixture.id, now, before, now - narrow.range.2) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        logged
+            .into_iter()
+            .filter(|(t, _)| narrow.keeps(t, now))
+            .take(usize::try_from(count).unwrap_or(usize::MAX))
+            .map(|(_, item)| item)
+            .collect(),
+    ))
 }
 
 /// The view of `address` as far as `records`, the mirror's transfers, draw
@@ -76,7 +119,9 @@ pub(crate) fn page_draw(
     let now = fixture.lanes;
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
         ("", _) => yard(now.map(|now| (now, held.as_slice())), &address.state),
-        (_, Some(key)) if held.iter().any(|t| t.key == key) => transfer(Some(&held), key),
+        (_, Some(key)) if held.iter().any(|t| t.key == key) => {
+            transfer(held.iter().find(|t| t.key == key), key)
+        }
         _ => return None,
     };
     Some(decoded(view))
@@ -206,11 +251,13 @@ fn tabs() -> Value {
 
 /// The yard's ranges (#2734): the value of key `range`, `None` for the
 /// key unset, what each is called, and how far back it reaches in seconds.
-/// The default is all the yard holds.
-const RANGES: [(Option<&str>, &str, i64); 3] = [
+/// The default is all the yard holds; the last reaches past it, into the
+/// yard's log (#2747), whose rows the table reads past the mirror.
+const RANGES: [(Option<&str>, &str, i64); 4] = [
     (None, "Last 30 minutes", lanes::HELD_SECS),
     (Some("10m"), "Last 10 minutes", 600),
     (Some("5m"), "Last 5 minutes", 300),
+    (Some("2h"), "Last 2 hours", lanes::HISTORY_SECS),
 ];
 
 /// The states a pill narrows to (#2734), as the key `state`'s values, with
@@ -375,6 +422,9 @@ fn yard(yard: Option<(i64, &[lanes::Held])>, state: &ViewState) -> Value {
                 .collect(),
             "No transfer started in the last 30 minutes.",
         );
+        // Rows past what the mirror keeps are read from the yard's log as the reader reaches the end (#2747).
+        table["older"] =
+            json!({ "more": "Older transfers", "start": "The start of the yard's log." });
         if narrow.set() {
             // The adapter's words for an empty narrowed table: it searched all of the range, not a page of it.
             table["no_match"] = json!(format!(
@@ -438,12 +488,12 @@ fn row(t: &lanes::Held, now: i64) -> Value {
 }
 
 /// One transfer's address (#2733): a head with its state and step, and
-/// facts, from `held`, the transfers the yard holds. A transfer it no
-/// longer holds, or a key of none, says so.
+/// facts, `found` as the yard's log has it. A key the log has no transfer
+/// of says so.
 /// A transfer's address names a pace of its own (#2743): every 2 seconds, a
 /// running thing followed closely, over the reader's choice for the source.
-fn transfer(held: Option<&[lanes::Held]>, key: &str) -> Value {
-    let Some(t) = held.and_then(|held| held.iter().find(|t| t.key == key)) else {
+fn transfer(found: Option<&lanes::Held>, key: &str) -> Value {
+    let Some(t) = found else {
         return page(vec![json!({
             "type": "page_head", "crumbs": [{ "name": key, "path": null }], "title": "No such transfer",
             "chip": null, "tone": null, "sub": format!("The yard holds no transfer \"{key}\"."),

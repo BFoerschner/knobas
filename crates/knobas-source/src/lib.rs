@@ -3123,6 +3123,30 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
+    /// The items of `address`'s list older than `before` (spec #2719,
+    /// #2747): the rows past what the mirror keeps, read from the source as
+    /// the reader reaches the end of a table that says so
+    /// ([`TableOlder`](view::TableOlder)), newest first, at most `count`,
+    /// narrowed by the address's view state as its table is. `before` is
+    /// the key of the table's last row; empty for a table with no row, and
+    /// then the items past what its answer lists. Each is the [`SyncItem`] the sync
+    /// would have emitted for it, so knobas draws them with
+    /// [`page_draw`](Source::page_draw) under the table's rows; nothing is
+    /// stored, and such an item is in the launcher only once a refresh or a
+    /// run brings it. Fewer than `count` is the start of the history.
+    ///
+    /// `Ok(None)`, the default, is no older rows. A failed read is an
+    /// error, which the table says under its rows.
+    async fn page_older(
+        &self,
+        address: &page::PageAddress,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        let _ = (address, before, count);
+        Ok(None)
+    }
+
     /// The view of `address` as far as the mirror's records can draw it,
     /// reading nothing (spec #2719, #2738, ADR-0042): what the page shows
     /// for an address never read, or read before its source's items last

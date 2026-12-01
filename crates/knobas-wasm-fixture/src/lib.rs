@@ -2360,6 +2360,24 @@ impl Adapter for Fixture {
         family::pages::page_rail(self, page)
     }
 
+    /// The yard's table past what the mirror keeps, from its log (#2747).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_older(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        family::pages::page_older(self, address, before, count)
+    }
+
     /// The page drawn from the mirror's transfers (#2738).
     #[cfg(not(any(
         feature = "v1_0",

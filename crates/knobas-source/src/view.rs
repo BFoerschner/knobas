@@ -19,7 +19,7 @@ pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
 pub use crate::filters::{FilterPill, FilterRange, FilterSearch, RangeOption};
-pub use crate::table::{ColumnKind, Size, TableColumn, TableRow, ViewValue};
+pub use crate::table::{ColumnKind, Size, TableColumn, TableOlder, TableRow, ViewValue};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
 /// it, so an age an adapter writes into a row's `meta` reads the same as a
@@ -555,6 +555,12 @@ pub enum Block {
         /// is drawn. Absent on the wire reads as `None`.
         #[serde(default)]
         no_match: Option<String>,
+        /// The rows past what the mirror keeps are read from the source as
+        /// the reader reaches the table's end (#2747), on an adapter page.
+        /// `None`, the default, is a table whose rows are all its answer's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        older: Option<TableOlder>,
     },
     Filters {
         /// In the order drawn; pills of one key draw as one group.
@@ -1445,6 +1451,10 @@ mod tests {
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
+                older: Some(TableOlder {
+                    more: "Older transfers".into(),
+                    start: "The start of the yard's history.".into(),
+                }),
             },
             Block::Filters {
                 pills: vec![FilterPill {
@@ -1579,6 +1589,7 @@ mod tests {
             rows,
             empty,
             no_match,
+            older,
         } = serde_json::from_value(wire).unwrap()
         else {
             panic!("not a table");
@@ -1594,6 +1605,7 @@ mod tests {
         );
         assert_eq!(rows[0].path, None, "a row with no address is plain");
         assert_eq!((empty.as_str(), no_match), ("Nothing yet.", None));
+        assert_eq!(older, None, "absent reads as no older rows");
     }
 
     /// Issue #2030: a write the credential cannot make is drawn disabled with

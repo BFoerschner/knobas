@@ -1209,6 +1209,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // The rail of a source's page drawn from the mirror (spec #2719,
         // #2739), appended at the foot (§10.8).
         commands::sources::page_rail_drawn,
+        // The rows of a page's table past the mirror (spec #2719, #2747),
+        // appended at the foot (§10.8).
+        commands::sources::page_older,
     ]
 }
 

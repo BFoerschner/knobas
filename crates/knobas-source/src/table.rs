@@ -113,6 +113,23 @@ pub struct TableColumn {
     pub width: Option<Size>,
 }
 
+/// That a [`Block::Table`](crate::view::Block::Table) reads its rows past
+/// what the mirror keeps from the source (spec #2719, #2747): as the reader
+/// scrolls to its end, or its end is in view, knobas asks
+/// [`Source::page_older`](crate::Source::page_older) for the items before
+/// its last row and draws them under it, until the source says there are
+/// no more. The adapter's words for the two things the shell says of it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct TableOlder {
+    /// The press that reads the next rows where the end is not reached by
+    /// scrolling (`"Older transfers"`).
+    pub more: String,
+    /// The line said once the source has no older row (`"The start of the
+    /// yard's history."`).
+    pub start: String,
+}
+
 /// One row of a [`Block::Table`](crate::view::Block::Table). Every row is
 /// one height, whatever its cells hold.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
