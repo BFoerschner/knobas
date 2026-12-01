@@ -62,3 +62,12 @@ test("an item opens its detail where its kind declares no address, its source fi
   holdPages([]);
   expect(itemHash({ entity_id: "yard:reefer-1", kind: "transfer" })).toBe("#/item/yard%3Areefer-1");
 });
+
+test("a source that fills two pages opens each kind on the page that opens it (#2740)", () => {
+  holdPages([
+    page("harbour:desk", "Desk", ["yard"], { transfer: "transfer/{key}" }),
+    page("harbour:quay", "Quay", ["yard"], { berth: "berth/{key}" }),
+  ]);
+  expect(itemHash({ entity_id: "yard:reefer-1", kind: "transfer" })).toBe("#/harbour.desk/yard/transfer/reefer-1");
+  expect(itemHash({ entity_id: "yard:b-4", kind: "berth" })).toBe("#/harbour.quay/yard/berth/b-4");
+});
