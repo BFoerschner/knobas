@@ -21,7 +21,9 @@ let held = $state.raw<ReadonlyMap<string, InstalledPage>>(new Map());
  * that opens the kind and the path it is declared at, holding `{key}` once. Only a page the shell holds is here, so an
  * item never opens a dead page; a source that fills two pages opens each kind on the page that declares it.
  */
-let opening: { of: ReadonlyMap<string, InstalledPage>; by: Map<string, Map<string, { section: string; path: string }>> } | null = null;
+/** Where a kind of a source opens: the section of the page, and the path, holding `{key}` once. */
+type ItemPlace = { section: string; path: string };
+let opening: { of: ReadonlyMap<string, InstalledPage>; by: Map<string, Map<string, ItemPlace>> } | null = null;
 /** How each entry is taken away again, by section id. */
 const entries = new Map<string, { name: string; remove: () => void }>();
 
@@ -49,13 +51,13 @@ export function holdPages(pages: readonly InstalledPage[]): void {
 }
 
 /** {@link opening} for the pages held now, built again only when {@link held} is another answer. */
-function openingNow(): Map<string, Map<string, { section: string; path: string }>> {
+function openingNow(): Map<string, Map<string, ItemPlace>> {
   const pages = held;
   if (opening?.of === pages) return opening.by;
-  const by = new Map<string, Map<string, { section: string; path: string }>>();
+  const by = new Map<string, Map<string, ItemPlace>>();
   for (const [section, page] of pages) {
     for (const source of page.sources) {
-      const kinds = by.get(source.id) ?? new Map<string, { section: string; path: string }>();
+      const kinds = by.get(source.id) ?? new Map<string, ItemPlace>();
       for (const [kind, path] of Object.entries(page.item_paths)) if (!kinds.has(kind)) kinds.set(kind, { section, path });
       by.set(source.id, kinds);
     }
@@ -83,6 +85,29 @@ export function itemPageHash(entityId: string, kind: string): string | null {
   const place = by.get(source)?.get(kind);
   if (place === undefined || !place.path.includes(KEY)) return null;
   return pageHash(place.section, source, place.path.replace(KEY, () => entityId.slice(at + 1)));
+}
+
+/**
+ * **The item an address on a page is** (#2740), the other way round from {@link itemPageHash}: on page `section`, the
+ * source and path of `rest` (the route's decoded segments after the section), the entity id of the one item whose kind
+ * opens at that path, or `null`. An address two kinds' paths could both be is no one item's.
+ */
+export function itemAtPage(section: string, rest: readonly string[]): string | null {
+  const [source, ...segments] = rest;
+  if (source === undefined || source === "" || segments.length === 0) return null;
+  const path = segments.join("/");
+  const keys: string[] = [];
+  for (const place of openingNow().get(source)?.values() ?? []) {
+    if (place.section !== section) continue;
+    const at = place.path.indexOf(KEY);
+    if (at < 0) continue;
+    const before = place.path.slice(0, at);
+    const after = place.path.slice(at + KEY.length);
+    if (path.length > before.length + after.length && path.startsWith(before) && path.endsWith(after)) {
+      keys.push(path.slice(before.length, path.length - after.length));
+    }
+  }
+  return keys.length === 1 ? `${source}:${keys[0]}` : null;
 }
 
 /** The page drawn at section `id`, while it has an entry. */

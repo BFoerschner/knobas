@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 import type { InstalledPage } from "../../ipc/sources";
 import { aheadSections, navSections, sectionName } from "../sections.svelte";
 import { itemHash } from "../job/job";
+import { thingOfHash } from "../context/thing";
 import { holdPages, installedPage } from "./pages.svelte";
 
 const page = (role: string, name: string, sources: string[], item_paths: Record<string, string> = {}): InstalledPage => ({
@@ -70,4 +71,31 @@ test("a source that fills two pages opens each kind on the page that opens it (#
   ]);
   expect(itemHash({ entity_id: "yard:reefer-1", kind: "transfer" })).toBe("#/harbour.desk/yard/transfer/reefer-1");
   expect(itemHash({ entity_id: "yard:b-4", kind: "berth" })).toBe("#/harbour.quay/yard/berth/b-4");
+  // Each address is its item only on the page that opens the kind.
+  expect(thingOfHash("#/harbour.quay/yard/berth/b-4")).toEqual({ kind: "item", id: "yard:b-4", hash: "#/harbour.quay/yard/berth/b-4" });
+  expect(thingOfHash("#/harbour.quay/yard/transfer/reefer-1")).toBeNull();
+  expect(thingOfHash("#/harbour.desk/yard/berth/b-4")).toBeNull();
+});
+
+test("an item's address on a page is the item to a right-click, as its detail's was (#2740)", () => {
+  holdPages([page("wasm-fixture:survey-desk", "Survey desk", ["yard"], { transfer: "transfer/{key}" })]);
+  const item = (id: string, hash: string) => ({ kind: "item", id, hash });
+  expect(thingOfHash("#/wasm-fixture.survey-desk/yard/transfer/reefer-1")).toEqual(
+    item("yard:reefer-1", "#/wasm-fixture.survey-desk/yard/transfer/reefer-1"),
+  );
+  // Its view state is the page's, not the item's; a key holding `/` comes back whole.
+  expect(thingOfHash("#/wasm-fixture.survey-desk/yard/transfer/a%20b/c?tab=log")).toEqual(
+    item("yard:a b/c", "#/wasm-fixture.survey-desk/yard/transfer/a%20b/c"),
+  );
+  // An address that is no item's, a source that fills no page, a page that is not held.
+  expect(thingOfHash("#/wasm-fixture.survey-desk/yard/lane/reefer")).toBeNull();
+  expect(thingOfHash("#/wasm-fixture.survey-desk/yard")).toBeNull();
+  expect(thingOfHash("#/wasm-fixture.survey-desk/gone/transfer/reefer-1")).toBeNull();
+  expect(thingOfHash("#/other.desk/yard/transfer/reefer-1")).toBeNull();
+});
+
+test("an address two kinds' paths could both be is no one item's (#2740)", () => {
+  holdPages([page("wasm-fixture:survey-desk", "Survey desk", ["yard"], { transfer: "transfer/{key}", lane: "{key}" })]);
+  expect(thingOfHash("#/wasm-fixture.survey-desk/yard/transfer/reefer-1")).toBeNull();
+  expect(thingOfHash("#/wasm-fixture.survey-desk/yard/reefer")).toEqual({ kind: "item", id: "yard:reefer", hash: "#/wasm-fixture.survey-desk/yard/reefer" });
 });
