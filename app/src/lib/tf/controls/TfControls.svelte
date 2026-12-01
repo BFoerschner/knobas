@@ -14,6 +14,8 @@
   import { createApps } from "../openin/apps.svelte";
   import { filterKeys } from "../filter-keys";
   import type { CheckoutView } from "../../ipc/entity";
+  import TfLive from "../adapter-page/TfLive.svelte";
+  import { PageWatch } from "../adapter-page/watch.svelte";
 
   let layout = $state<"board" | "list">("board");
   let mine = $state(true);
@@ -32,6 +34,8 @@
     clone_command: null,
     tree: { status: "read", branch: "main", head: null, upstream: null, ahead: 1, behind: 0, changed: 2, untracked: 0, conflicted: 0 },
   };
+  /** An adapter page's watch that never reads: the *Live* control at its rest. */
+  const specimenWatch = new PageWatch({ read: () => Promise.resolve("gone") });
   const specimenApps = createApps({
     checkoutSettings: () => Promise.reject(new Error("the specimen has no applications")),
     setCheckoutApplications: () => Promise.reject(new Error("the specimen saves nothing")),
@@ -51,6 +55,17 @@
       <button type="button" class="tf-btn tf-danger">Delete</button>
       <button type="button" class="tf-btn tf-ghost">Open in Gitea</button>
       <button type="button" class="tf-btn">Sync now</button>
+    </div>
+  </header>
+
+  <header class="tf-fhead">
+    <div>
+      <h2>An adapter page's head</h2>
+      <div class="tf-sub">Its actions, then the Live control where Refresh stands.</div>
+    </div>
+    <div class="tf-acts">
+      <button type="button" class="tf-btn">Book repair</button>
+      <TfLive watch={specimenWatch} source="Harbour yard" sourceId="specimen" fallback="5s" choice={null} own={null} />
     </div>
   </header>
 
