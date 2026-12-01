@@ -168,15 +168,30 @@ async fn a_write_to_a_page_s_address_goes_through_the_queue_named_by_its_page() 
         Some("open")
     );
     let target = first.target("yard");
+    // As the shell builds it: the address in the fields, under the key
+    // knobas keeps for it, as JSON.
     let gate = |entity: &str, page: &str| {
+        let address = json!({ "page": page, "path": "", "state": { "not-a-key": ["x"] } });
         json!({ "SourceAction": {
-            "entity": entity, "id": "close_gate", "fields": {},
-            "address": { "page": page, "path": "", "state": { "not-a-key": ["x"] } },
+            "entity": entity, "id": "close_gate",
+            "fields": { (knobas_source::ADDRESS_FIELD): address.to_string() },
         } })
     };
 
     let wrong = write_queue::submit_in_background(&state, gate("yard:elsewhere", PAGE)).await;
     assert!(wrong.is_err(), "a target not the address's own: {wrong:?}");
+    let garbled = write_queue::submit_in_background(
+        &state,
+        json!({ "SourceAction": {
+            "entity": target, "id": "close_gate",
+            "fields": { (knobas_source::ADDRESS_FIELD): "the yard" },
+        } }),
+    )
+    .await;
+    assert!(
+        garbled.is_err(),
+        "a field that holds no address: {garbled:?}"
+    );
     let nowhere = write_queue::submit_in_background(
         &state,
         gate(
@@ -204,9 +219,11 @@ async fn a_write_to_a_page_s_address_goes_through_the_queue_named_by_its_page() 
         "{}",
         queued.target_snapshot
     );
+    let handed: knobas_source::WriteOp =
+        serde_json::from_value(queued.payload.clone()).expect("a write");
     assert_eq!(
-        queued.payload["SourceAction"]["address"]["state"],
-        json!({}),
+        handed.address(),
+        Some(first.clone()),
         "only the keys the page names reach the adapter"
     );
     assert_eq!(settled(&state, queued.id).await, WriteState::Sent);

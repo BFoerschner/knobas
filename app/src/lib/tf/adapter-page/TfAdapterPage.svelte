@@ -60,7 +60,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { addressTarget, pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, pageHash, readPagePlace, withAddress, withState, type ViewState } from "./address";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { inTextField } from "../../shell/keys";
@@ -386,12 +386,6 @@
       if (mine !== undefined) return `${mine.text} ${mine.state}`;
     }
     return null;
-  }
-
-  /** `payload` carrying the address it was pressed on, for a source action that targets one (#2749). */
-  function withAddress(payload: WriteOpPayload | null, address: PageAddress | null): WriteOpPayload | null {
-    if (payload === null || address === null || !("SourceAction" in payload)) return payload;
-    return { SourceAction: { ...payload.SourceAction, address } };
   }
 
   /** The writes of this page's echoes already sent: a read asked now shows what they wrote. */

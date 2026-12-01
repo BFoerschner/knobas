@@ -1727,13 +1727,8 @@ impl Adapter for Fixture {
             feature = "v1_7",
             feature = "v1_8"
         )))]
-        if let WriteOp::SourceAction {
-            entity,
-            id,
-            address,
-            ..
-        } = &op
-            && let Some(written) = family::pages::write(self, entity, id, address.as_ref())
+        if let WriteOp::SourceAction { entity, id, .. } = &op
+            && let Some(written) = family::pages::write(self, entity, id, op.address().as_ref())
         {
             return written;
         }

@@ -827,10 +827,20 @@ pub(crate) async fn submittable(
     // address's own under the source, so the queue orders it by the place.
     if let WriteOp::SourceAction {
         entity: target,
-        address: Some(address),
+        fields,
         ..
     } = &mut op
+        && fields.contains_key(knobas_source::ADDRESS_FIELD)
     {
+        let address: knobas_source::page::PageAddress = fields
+            .get(knobas_source::ADDRESS_FIELD)
+            .and_then(|text| serde_json::from_str(text).ok())
+            .ok_or_else(|| {
+                IpcError::invalid(format!(
+                    "the field {:?} of a write to {target:?} holds no page address",
+                    knobas_source::ADDRESS_FIELD
+                ))
+            })?;
         let page = template
             .roles
             .iter()
@@ -842,7 +852,7 @@ pub(crate) async fn submittable(
                     source.id, address.page
                 ))
             })?;
-        *address = address.kept(&page.state_keys);
+        let address = address.kept(&page.state_keys);
         let wanted = address.target(&source.id);
         if *target != wanted {
             return Err(IpcError::invalid(format!(
@@ -850,6 +860,10 @@ pub(crate) async fn submittable(
                 address.path
             )));
         }
+        fields.insert(
+            knobas_source::ADDRESS_FIELD.to_owned(),
+            knobas_source::address_field(&address),
+        );
     }
     let (instance, reasons) =
         match crate::sources::crud::instance_offers(secrets, registry, &source).await {

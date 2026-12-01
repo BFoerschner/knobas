@@ -280,7 +280,6 @@ fn known_write_ops(src_id: &str) -> Vec<(&'static str, crate::WriteOp)> {
             entity: target.clone(),
             id: UNDECLARED_SOURCE_ACTION.into(),
             fields: std::collections::BTreeMap::new(),
-            address: None,
         },
         // A reply, a resolve and a review request (#2277, #2303) would each
         // speak on somebody's pull request. The target is no pull request's
@@ -1847,7 +1846,6 @@ async fn check_source_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
             entity: format!("{}:contract-battery", d.id),
             id: UNDECLARED_SOURCE_ACTION.into(),
             fields: std::collections::BTreeMap::new(),
-            address: None,
         })
         .await;
     assert!(

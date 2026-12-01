@@ -842,7 +842,7 @@ async fn snapshot(
     amended: Option<i64>,
 ) -> Result<serde_json::Value, FlushError> {
     if let Some(address) = op.address() {
-        return Ok(address_snapshot(deps, op, entity, address).await);
+        return Ok(address_snapshot(deps, op, entity, &address).await);
     }
     let (mut snapshot, _) = project_now(deps, op, entity, payload).await?;
     if op.delivery().projection.reads_declared_status() {

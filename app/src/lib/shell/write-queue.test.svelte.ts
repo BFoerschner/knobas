@@ -381,7 +381,7 @@ test("#2749: a write to a page's address names the page and the address's title,
   const row = (snapshot: unknown): WordedRow => ({
     op: "source_action",
     entity_id: target,
-    payload: { SourceAction: { entity: target, id: "close_gate", fields: {}, address } },
+    payload: { SourceAction: { entity: target, id: "close_gate", fields: { "knobas:address": JSON.stringify(address) } } },
     target_snapshot: snapshot,
   });
   expect(words(row({ op: "source_action", live: false, address, page: "Survey desk", title: "Yard" }))).toBe("Action on Survey desk › Yard");

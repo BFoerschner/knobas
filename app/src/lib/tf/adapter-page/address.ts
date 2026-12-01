@@ -17,6 +17,7 @@
  */
 
 import type { PageAddress } from "../../ipc/entity";
+import type { WriteOpPayload } from "../../ipc/sources";
 
 /** An address's view state: by key, its values (`PageAddress.state`, `knobas_source::page::ViewState`). */
 export type ViewState = PageAddress["state"];
@@ -50,6 +51,32 @@ export function readPagePlace(rest: readonly string[], query = ""): PagePlace {
  */
 export function addressTarget(source: string, address: Pick<PageAddress, "page" | "path">): string {
   return `${source}:${address.page}/${address.path}`;
+}
+
+/**
+ * The key of a source action's fields that carries the address it was pressed on, as JSON, where it targets that rather
+ * than an item (#2749): `ADDRESS_FIELD` in `knobas-source`. A field of its own on the write would break an adapter's
+ * Rust that names the variant's fields, so the address rides with the dialog's answers.
+ */
+export const ADDRESS_FIELD = "knobas:address";
+
+/** `payload` carrying `address`, the address it was pressed on, for a source action that targets one (#2749). */
+export function withAddress(payload: WriteOpPayload | null, address: PageAddress | null): WriteOpPayload | null {
+  if (payload === null || address === null || !("SourceAction" in payload)) return payload;
+  const action = payload.SourceAction;
+  return { SourceAction: { ...action, fields: { ...action.fields, [ADDRESS_FIELD]: JSON.stringify(address) } } };
+}
+
+/** The address a source action's `fields` carry (#2749), or `null` for one on an item. */
+export function addressOfWrite(fields: unknown): PageAddress | null {
+  const text = typeof fields === "object" && fields !== null ? (fields as Record<string, unknown>)[ADDRESS_FIELD] : undefined;
+  if (typeof text !== "string") return null;
+  try {
+    const address = JSON.parse(text) as Partial<PageAddress> | null;
+    return typeof address?.page === "string" && typeof address.path === "string" ? { page: address.page, path: address.path, state: address.state ?? {} } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The address of `path` on `source`'s page `section` with `state`: the source's first address for an empty path. */

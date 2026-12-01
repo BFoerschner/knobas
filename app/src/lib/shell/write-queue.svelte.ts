@@ -38,6 +38,7 @@ import {
   type WriteState,
 } from "../ipc/sources";
 import { minutesOf } from "../time/week";
+import { addressOfWrite } from "../tf/adapter-page/address";
 
 /**
  * Whether the queue panel is open. Module-level for one reason: a toast about
@@ -515,7 +516,7 @@ export function writeWords(
       case "SourceAction":
         // One pressed on a page's address (#2749) names the page and the address's title, which its snapshot carries:
         // the mirror holds no item there to look a title up by.
-        if (op?.["address"] !== undefined && op["address"] !== null) return addressWords(row.target_snapshot);
+        if (addressOfWrite(op?.["fields"]) !== null) return addressWords(row.target_snapshot);
         return titled("Action on", "An action on an item");
       case "ReplyToThread":
         return [{ text: "Reply on " }, key];

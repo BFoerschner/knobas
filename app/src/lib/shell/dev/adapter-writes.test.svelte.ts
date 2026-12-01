@@ -202,8 +202,7 @@ test("#2749: an action that names no item targets the address it was pressed on,
       SourceAction: {
         entity: "a-yard:wasm-fixture:survey-desk/",
         id: "close_gate",
-        fields: {},
-        address: { page: "wasm-fixture:survey-desk", path: "", state: {} },
+        fields: { "knobas:address": JSON.stringify({ page: "wasm-fixture:survey-desk", path: "", state: {} }) },
       },
     },
   ]);

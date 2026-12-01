@@ -1332,7 +1332,6 @@ async fn an_op_the_source_does_not_declare_is_refused_without_reaching_it() {
             entity: pull.to_string(),
             id: "close_forever".to_owned(),
             fields: std::collections::BTreeMap::new(),
-            address: None,
         },
     )
     .await
@@ -1630,7 +1629,6 @@ async fn add_label(h: &Harness, pull: &EntityRef, label: &str) -> store::QueuedW
             entity: pull.to_string(),
             id: "add_label".to_owned(),
             fields: [("label".to_owned(), label.to_owned())].into(),
-            address: None,
         },
     )
     .await
@@ -1719,11 +1717,13 @@ async fn a_source_action_on_an_address_is_never_held_for_its_target_but_held_una
     let mut address = knobas_source::page::PageAddress::new("mock:desk", "");
     address.state.insert("tab".into(), vec!["lanes".into()]);
     let target = address.target(&h.source);
-    let to = |label: &str| WriteOp::SourceAction {
-        entity: target.clone(),
-        id: "add_label".to_owned(),
-        fields: [("label".to_owned(), label.to_owned())].into(),
-        address: Some(address.clone()),
+    let to = |label: &str| {
+        WriteOp::source_action_at(
+            &h.source,
+            &address,
+            "add_label",
+            [("label".to_owned(), label.to_owned())].into(),
+        )
     };
 
     h.answer(Answer::Unreachable);
@@ -1741,7 +1741,7 @@ async fn a_source_action_on_an_address_is_never_held_for_its_target_but_held_una
     let handed = h.written.lock().unwrap()[0].clone();
     assert_eq!(
         handed.address(),
-        Some(&address),
+        Some(address.clone()),
         "the adapter is handed the address"
     );
 

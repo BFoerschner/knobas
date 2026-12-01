@@ -1495,21 +1495,15 @@ pub enum WriteOp {
         id: String,
         /// The answers of the dialog the adapter declared, by field name. The
         /// shell copies `id` and these from the action and never reads them.
+        ///
+        /// An action pressed on a page's address, where it targets no item
+        /// (#2749, ADR-0066 *Writes from a page*), also carries that address
+        /// here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
+        /// [`WriteOp::source_action_at`] builds such a write. In a field and
+        /// not a field of the variant's own, so that Rust code built against
+        /// an earlier SDK that names this variant's fields still builds.
         #[serde(default)]
         fields: std::collections::BTreeMap<String, String>,
-        /// The page address the action was pressed on, where it targets no
-        /// item (#2749, ADR-0066 *Writes from a page*): a channel, a check,
-        /// the page itself. `entity` is then that address's
-        /// [`target`](page::PageAddress::target) under the source, which the
-        /// queue orders by, and the address goes to the adapter as the shell
-        /// read it, its view state the page's own keys. Such a write is
-        /// never held for a changed target, as the mirror holds no record of
-        /// an address to compare; it is held when sent and never answered,
-        /// as every source action is. `None`, and absent on the wire, for an
-        /// action on an item, as before.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        address: Option<page::PageAddress>,
     },
     /// Identifier `"reply_to_thread"`. Answer one review thread on a pull
     /// request's diff (spec #2234 step 6d, issue #2277). `entity` is the
@@ -1570,6 +1564,27 @@ pub enum WriteOp {
 /// [`source_actions`](SourceDescriptor::source_actions), and a view's action
 /// names as its `write_op`.
 pub const SOURCE_ACTION: &str = "source_action";
+
+/// The key of [`WriteOp::SourceAction`]'s `fields` that carries the page
+/// address the action was pressed on, as [`page::PageAddress`] in JSON,
+/// where the action targets that address rather than an item (#2749,
+/// ADR-0066 *Writes from a page*): a channel, a check, the page itself. The
+/// action's `entity` is then the address's
+/// [`target`](page::PageAddress::target) under the source, which the queue
+/// orders by, and the address goes to the adapter as the shell read it, its
+/// view state the page's own keys. Such a write is never held for a changed
+/// target, as the mirror holds no record of an address to compare; it is
+/// held when sent and never answered, as every source action is. Absent for
+/// an action on an item. A dialog's field is never named this: the `knobas:`
+/// prefix is knobas's own.
+pub const ADDRESS_FIELD: &str = "knobas:address";
+
+/// `address` as [`ADDRESS_FIELD`] holds it: the address in JSON.
+#[must_use]
+pub fn address_field(address: &page::PageAddress) -> String {
+    // Plain strings and lists of them: nothing in an address fails to encode.
+    serde_json::to_string(address).unwrap_or_default()
+}
 
 /// The [`view::ViewAction::values`] key a source action's `id` is fixed
 /// under, which is also its field's name in [`WriteOp::SourceAction`]: so
@@ -2106,14 +2121,36 @@ impl WriteOp {
     }
 
     /// The page address a [`WriteOp::SourceAction`] was pressed on, where it
-    /// targets one rather than an item (#2749): what the queue holds it to,
-    /// and what tells the flush and the read-back there is no item to
-    /// compare or read. `None` for every other write.
+    /// targets one rather than an item (#2749): its [`ADDRESS_FIELD`] read
+    /// back. What the queue holds it to, and what tells the flush and the
+    /// read-back there is no item to compare or read. `None` for every other
+    /// write, and for a field that holds no address.
     #[must_use]
-    pub fn address(&self) -> Option<&page::PageAddress> {
+    pub fn address(&self) -> Option<page::PageAddress> {
         match self {
-            WriteOp::SourceAction { address, .. } => address.as_ref(),
+            WriteOp::SourceAction { fields, .. } => fields
+                .get(ADDRESS_FIELD)
+                .and_then(|text| serde_json::from_str(text).ok()),
             _ => None,
+        }
+    }
+
+    /// The source action `id` pressed on `address` of source `source`
+    /// (#2749): its target is the address's
+    /// [`target`](page::PageAddress::target), and `fields`, the dialog's
+    /// answers, carry the address under [`ADDRESS_FIELD`].
+    #[must_use]
+    pub fn source_action_at(
+        source: &str,
+        address: &page::PageAddress,
+        id: impl Into<String>,
+        mut fields: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        fields.insert(ADDRESS_FIELD.to_owned(), address_field(address));
+        WriteOp::SourceAction {
+            entity: address.target(source),
+            id: id.into(),
+            fields,
         }
     }
 
@@ -3668,7 +3705,6 @@ pub(crate) mod tests {
                 entity: "gitea:tidewater/payout-service#142".into(),
                 id: "add_label".into(),
                 fields: [("label".to_owned(), "7".to_owned())].into(),
-                address: None,
             },
             WriteOp::ReplyToThread {
                 entity: "gitea:tidewater/payout-service#142".into(),
@@ -3765,44 +3801,54 @@ pub(crate) mod tests {
         );
     }
 
-    /// A source action (#1194, ADR-0029) crosses as its id and its fields,
-    /// the dialog's answers by name, and nothing knobas reads: the wire shape
-    /// is pinned here because the shell builds it and the adapter reads it,
-    /// and neither may guess the other's spelling. Absent `fields` reads as
-    /// none, an action with no dialog.
     /// #2749: a source action pressed on a page's address carries the
-    /// address beside its target, and one on an item carries none and
-    /// encodes as before.
+    /// address in its fields, under [`ADDRESS_FIELD`], beside the dialog's
+    /// answers, with its target the address's; one on an item carries none
+    /// and encodes as before. The variant keeps the three fields it was
+    /// released with, so an adapter's `SourceAction { entity, id, fields }`
+    /// still matches.
     #[test]
     fn a_source_action_on_an_address_carries_it() {
-        let address = page::PageAddress::new("gitea:desk", "lanes");
-        let op = WriteOp::SourceAction {
-            entity: address.target("gitea"),
-            id: "close_gate".into(),
-            fields: std::collections::BTreeMap::new(),
-            address: Some(address.clone()),
+        let mut address = page::PageAddress::new("gitea:desk", "lanes");
+        address.state.insert("tab".into(), vec!["open".into()]);
+        let op = WriteOp::source_action_at(
+            "gitea",
+            &address,
+            "close_gate",
+            [("why".to_owned(), "storm".to_owned())].into(),
+        );
+        let WriteOp::SourceAction { entity, id, fields } = &op else {
+            panic!("a source action: {op:?}");
         };
+        assert_eq!(
+            (entity.as_str(), id.as_str()),
+            ("gitea:gitea:desk/lanes", "close_gate")
+        );
+        assert_eq!(fields["why"], "storm", "the dialog's answers stay");
         let wire = serde_json::to_value(&op).unwrap();
         assert_eq!(
             wire,
             serde_json::json!({ "SourceAction": {
-                "entity": "gitea:gitea:desk/lanes", "id": "close_gate", "fields": {},
-                "address": { "page": "gitea:desk", "path": "lanes", "state": {} },
+                "entity": "gitea:gitea:desk/lanes", "id": "close_gate",
+                "fields": {
+                    "knobas:address": r#"{"page":"gitea:desk","path":"lanes","state":{"tab":["open"]}}"#,
+                    "why": "storm",
+                },
             } })
         );
         let back: WriteOp = serde_json::from_value(wire).unwrap();
-        assert_eq!(back.address(), Some(&address));
+        assert_eq!(back.address(), Some(address));
         assert_eq!(back.target(), "gitea:gitea:desk/lanes");
         let on_item: WriteOp = serde_json::from_value(serde_json::json!({
             "SourceAction": { "entity": "gitea:o/r#1", "id": "add_label" }
         }))
         .unwrap();
         assert_eq!(on_item.address(), None);
-        assert!(
-            serde_json::to_value(&on_item).unwrap()["SourceAction"]
-                .get("address")
-                .is_none()
-        );
+        let not_one: WriteOp = serde_json::from_value(serde_json::json!({
+            "SourceAction": { "entity": "gitea:o/r#1", "id": "add_label", "fields": { "knobas:address": "lanes" } }
+        }))
+        .unwrap();
+        assert_eq!(not_one.address(), None, "a field that holds no address");
         assert_eq!(
             WriteOp::DeleteBranch {
                 entity: "gitea:o/r:main".into()
@@ -3812,13 +3858,17 @@ pub(crate) mod tests {
         );
     }
 
+    /// A source action (#1194, ADR-0029) crosses as its id and its fields,
+    /// the dialog's answers by name, and nothing knobas reads: the wire shape
+    /// is pinned here because the shell builds it and the adapter reads it,
+    /// and neither may guess the other's spelling. Absent `fields` reads as
+    /// none, an action with no dialog.
     #[test]
     fn a_source_action_is_its_id_and_its_fields_by_name() {
         let op = WriteOp::SourceAction {
             entity: "gitea:o/r#1".into(),
             id: "add_label".into(),
             fields: [("label".to_owned(), "7".to_owned())].into(),
-            address: None,
         };
         assert_eq!(op.identifier(), "source_action");
         let wire = serde_json::to_value(&op).unwrap();

@@ -74,7 +74,6 @@ async fn a_guest_is_never_handed_a_write_it_does_not_declare() {
             entity: "surveys:survey-1".to_owned(),
             id: "scrap_crane".to_owned(),
             fields: fields.clone(),
-            address: None,
         })
         .await;
     assert_eq!(
@@ -91,7 +90,6 @@ async fn a_guest_is_never_handed_a_write_it_does_not_declare() {
             entity: "surveys:survey-1".to_owned(),
             id: "book_repair".to_owned(),
             fields,
-            address: None,
         })
         .await
         .expect("the declared action crosses");

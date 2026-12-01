@@ -415,7 +415,6 @@ async fn a_row_s_action_lands_and_the_next_read_shows_its_state() {
         entity: entity.clone(),
         id: id.to_owned(),
         fields: std::collections::BTreeMap::new(),
-        address: None,
     };
     let refused = source.write(act("resume_transfer")).await;
     assert!(
@@ -453,11 +452,8 @@ async fn the_yard_s_gate_is_written_to_its_address() {
     use knobas_source::WriteOp;
     let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
     let first = PageAddress::new(PAGE, "");
-    let gate = |id: &str, at: &PageAddress| WriteOp::SourceAction {
-        entity: at.target("yard"),
-        id: id.to_owned(),
-        fields: std::collections::BTreeMap::new(),
-        address: Some(at.clone()),
+    let gate = |id: &str, at: &PageAddress| {
+        WriteOp::source_action_at("yard", at, id, std::collections::BTreeMap::new())
     };
     let elsewhere = source
         .write(gate(

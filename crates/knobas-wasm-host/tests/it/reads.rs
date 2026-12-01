@@ -157,7 +157,6 @@ async fn a_survey_s_view_offers_its_declared_source_action_and_the_fixture_perfo
             entity: "surveys:survey-1".to_owned(),
             id: "book_repair".to_owned(),
             fields: fields.clone(),
-            address: None,
         })
         .await;
     assert!(
@@ -169,7 +168,6 @@ async fn a_survey_s_view_offers_its_declared_source_action_and_the_fixture_perfo
             entity: "surveys:survey-1".to_owned(),
             id: "scrap_crane".to_owned(),
             fields,
-            address: None,
         })
         .await;
     assert!(

@@ -5779,7 +5779,6 @@ async fn a_label_is_added_to_a_pull_request_through_its_source_action() {
                 entity: id.clone(),
                 id: action_id,
                 fields,
-                address: None,
             })
             .await
             .expect("Gitea takes the label");

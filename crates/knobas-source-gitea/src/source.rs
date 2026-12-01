@@ -537,9 +537,7 @@ impl Source for GiteaSource {
                     WriteReceipt::id(crate::keys::commit_key(&owner, &repo, &oid))
                 }))
             }
-            WriteOp::SourceAction {
-                entity, id, fields, ..
-            } => {
+            WriteOp::SourceAction { entity, id, fields } => {
                 // The id first: one this adapter does not declare is refused
                 // whatever it targets (battery clause 11).
                 if id != crate::SOURCE_ACTION_ADD_LABEL {

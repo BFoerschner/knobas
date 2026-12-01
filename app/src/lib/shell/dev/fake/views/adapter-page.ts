@@ -22,6 +22,7 @@ import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Table
 import type { SourceSummary } from "../../../../ipc/sources";
 import { keepSeed } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
+import { addressOfWrite } from "../../../../tf/adapter-page/address";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -162,11 +163,12 @@ function rowActions(state: State, key: string, at: string): ViewAction[] {
  * refuses it; `null` for a write that is no row action of the yard.
  */
 export function fakeYardAction(payload: unknown): { apply: () => void } | { refused: string } | null {
-  const op = (payload as { SourceAction?: { entity?: string; id?: string; address?: PageAddress } } | null)?.SourceAction;
+  const op = (payload as { SourceAction?: { entity?: string; id?: string; fields?: Record<string, string> } } | null)?.SourceAction;
   // The gate (#2749): written to the yard's address, the page's first, and to nothing else.
   if (op?.id === "close_gate" || op?.id === "open_gate") {
     const closing = op.id === "close_gate";
-    if (op.address?.page !== FIXTURE_PAGE_ROLE || op.address.path !== "") return { refused: `${op.id} is written to the yard's address` };
+    const address = addressOfWrite(op.fields);
+    if (address?.page !== FIXTURE_PAGE_ROLE || address.path !== "") return { refused: `${op.id} is written to the yard's address` };
     if (closing === GATE.has("closed")) return { refused: `the yard's gate is ${closing ? "closed" : "open"} already` };
     return { apply: () => (closing ? GATE.add("closed") : GATE.delete("closed")) };
   }

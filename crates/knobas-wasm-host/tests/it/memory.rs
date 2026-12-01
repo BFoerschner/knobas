@@ -207,7 +207,6 @@ async fn the_fixture_asks_who_it_is_once_across_a_sync_a_write_and_a_refresh() {
             entity: "berths:survey-1".to_owned(),
             id: "book_repair".to_owned(),
             fields: BTreeMap::from([("day".to_owned(), "Tuesday".to_owned())]),
-            address: None,
         })
         .await
         .expect("the declared action crosses");

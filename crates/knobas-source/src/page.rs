@@ -64,7 +64,8 @@ impl PageAddress {
     /// queue orders writes per target, so writes pressed at one place keep
     /// their order whatever the reader had set: the view state is how the
     /// reader looks at the place, not what is written to, and goes to the
-    /// adapter with the address ([`WriteOp::SourceAction`]'s `address`).
+    /// adapter with the address (in [`WriteOp::SourceAction`]'s fields, under
+    /// [`ADDRESS_FIELD`](crate::ADDRESS_FIELD)).
     ///
     /// [`WriteOp::SourceAction`]: crate::WriteOp::SourceAction
     #[must_use]

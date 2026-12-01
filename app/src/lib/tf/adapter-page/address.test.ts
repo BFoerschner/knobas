@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 
 import { parseTfHash } from "../route";
 import { addSection, forgetAddedSections } from "../sections.svelte";
-import { addressTarget, pageHash, pageSectionId, readPagePlace, readViewState, withState, type ViewState } from "./address";
+import { ADDRESS_FIELD, addressOfWrite, addressTarget, pageHash, pageSectionId, readPagePlace, readViewState, withAddress, withState, type ViewState } from "./address";
 
 afterEach(() => forgetAddedSections());
 
@@ -75,4 +75,20 @@ test("#2749: a write pressed on an address targets its place under its source, a
   // The vector `PageAddress::target`'s test pins in `crates/knobas-source/src/page.rs`.
   expect(addressTarget("yard", { page: "wasm-fixture:survey-desk", path: "transfer/reefer-1" })).toBe("yard:wasm-fixture:survey-desk/transfer/reefer-1");
   expect(addressTarget("yard", { page: "wasm-fixture:survey-desk", path: "" })).toBe("yard:wasm-fixture:survey-desk/");
+});
+
+test("#2749: a source action carries its address in its fields, beside the dialog's answers, as the backend reads it", () => {
+  // The key and spelling `ADDRESS_FIELD` and `WriteOp::address` pin in `crates/knobas-source/src/lib.rs`.
+  expect(ADDRESS_FIELD).toBe("knobas:address");
+  const at = { page: "wasm-fixture:survey-desk", path: "", state: { tab: ["lanes"] } };
+  const payload = withAddress({ SourceAction: { entity: "yard:wasm-fixture:survey-desk/", id: "close_gate", fields: { why: "storm" } } }, at);
+  expect(payload).toEqual({
+    SourceAction: { entity: "yard:wasm-fixture:survey-desk/", id: "close_gate", fields: { why: "storm", "knobas:address": '{"page":"wasm-fixture:survey-desk","path":"","state":{"tab":["lanes"]}}' } },
+  });
+  expect(addressOfWrite(payload !== null && "SourceAction" in payload ? payload.SourceAction.fields : null)).toEqual(at);
+  // One on an item carries none, and nothing but a source action takes one.
+  expect(withAddress({ SourceAction: { entity: "yard:reefer-1", id: "pause_transfer", fields: {} } }, null)).toEqual({ SourceAction: { entity: "yard:reefer-1", id: "pause_transfer", fields: {} } });
+  expect(withAddress({ Comment: { entity: "yard:reefer-1", body: "hi" } }, at)).toEqual({ Comment: { entity: "yard:reefer-1", body: "hi" } });
+  expect(addressOfWrite({})).toBeNull();
+  expect(addressOfWrite({ [ADDRESS_FIELD]: "the yard" }), "a field that holds no address").toBeNull();
 });

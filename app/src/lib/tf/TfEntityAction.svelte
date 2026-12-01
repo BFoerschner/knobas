@@ -23,6 +23,7 @@
   import { toastQueued, type WriteSource } from "../shell/queued-toast";
   import { push } from "../shell/toasts.svelte";
   import { actionName, actionPayload, answeredAsDrawn, initialValues, missingFields } from "../detail/view/actions";
+  import { withAddress } from "./adapter-page/address";
   import { drafts } from "./drafts.svelte";
   import { noteCreate } from "./pr/creating.svelte";
   import { heldRow } from "../ipc/answer-cache";
@@ -109,8 +110,7 @@
       cancel();
       return;
     }
-    const built = actionPayload(action, entityId, values);
-    const payload = built !== null && address !== null && "SourceAction" in built ? { SourceAction: { ...built.SourceAction, address } } : built;
+    const payload = withAddress(actionPayload(action, entityId, values), address);
     if (payload === null) {
       push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });
       return;

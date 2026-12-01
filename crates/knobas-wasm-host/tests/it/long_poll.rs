@@ -326,7 +326,6 @@ fn book_repair(survey: &str) -> WriteOp {
         entity: format!("surveys:{survey}"),
         id: "book_repair".into(),
         fields: std::collections::BTreeMap::new(),
-        address: None,
     }
 }
 
