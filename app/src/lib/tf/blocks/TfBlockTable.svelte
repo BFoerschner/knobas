@@ -138,8 +138,12 @@
   let pointerOn = $state(false);
   let focusIn = $state(false);
   const shown = pageVisible();
+  // A page hidden has no reader on its list. The browser sends no `focusout` when it hides the focused row, so a pick would
+  // go on holding new rows after the reader left; a row focused on the way back sets it again.
   $effect(() => {
-    if (!shown()) pointerOn = false;
+    if (shown()) return;
+    pointerOn = false;
+    focusIn = false;
   });
   /** The reader is on the list: new rows wait. */
   const onList = $derived(pointerOn || (picked !== null && focusIn));
@@ -151,7 +155,8 @@
   /**
    * The rows a read changed or brought since the read before, each tinted once (#2745): by key, the turn of the read
    * that did it, which alternates the tint's two names so a row changed again plays it again. Not on the first draw;
-   * and over the mirror's draw (#2738), which keeps only some of the rows, a row the draw lacked is not new.
+   * and over the mirror's draw (#2738), which keeps only some of the rows, a row the draw lacked is not new. A tint
+   * still unplayed at the read after next (its row windowed out before it ended) is dropped, so it never plays late.
    */
   let lit = $state.raw<ReadonlyMap<string, number>>(new Map());
   let turn = 0;
@@ -173,13 +178,13 @@
         return;
       }
       turn += 1;
-      const next = new Map(lit);
+      const next = new Map([...lit].filter(([, of]) => of === turn - 1));
       for (const [key, was] of now) {
         const before = seen.get(key);
         if (before !== was && (before !== undefined || !overDraw)) next.set(key, turn);
         seen.set(key, was);
       }
-      if (next.size !== lit.size || [...next].some(([key, at]) => lit.get(key) !== at)) lit = next;
+      if (next.size !== lit.size || [...next].some(([key, of]) => lit.get(key) !== of)) lit = next;
     });
   });
   /**
@@ -190,7 +195,7 @@
   function said(row: TableRow): string {
     return JSON.stringify(row.cells.map((cell) => (cell?.type === "duration" && cell.since !== null ? { ...cell, seconds: 0 } : cell)));
   }
-  /** The tint played out: a row windowed out and drawn again is not tinted twice. */
+  /** The tint played out: a row windowed out after it and drawn again is not tinted twice. */
   function played(event: AnimationEvent, key: string) {
     if (event.target !== event.currentTarget || !event.animationName.startsWith("tf-vt-lit") || !lit.has(key)) return;
     const next = new Map(lit);

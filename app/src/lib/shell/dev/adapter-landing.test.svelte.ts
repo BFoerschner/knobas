@@ -124,8 +124,13 @@ test("a row that changed is redrawn in place and tinted once; the rows that did 
   expect(rowKeys(), "no row moved").toEqual(before);
   expect(rowOf(changed), "the same row, redrawn in place").toBe(node);
   expect(lit()).toEqual([changed]);
+  const tint = rowOf(changed).className;
   await pass(PACE);
   expect(lit(), "the same answer again tints nothing new").toEqual([changed]);
+  expect(rowOf(changed).className, "and does not play the tint again").toBe(tint);
+  // jsdom plays no animation, so no tint here ends: as a row windowed out before its tint ended, it is not left to play late.
+  await pass(PACE);
+  expect(lit(), "a tint unplayed at the read after next is dropped").toEqual([]);
 });
 
 test("new rows join at once while the pointer is off the list and no row is picked, where they sort, and are tinted", async () => {
@@ -164,6 +169,26 @@ test("while a row is picked new rows wait, and join once the reader leaves the l
   expect(rowKeys(), "they wait while a row is picked").toEqual(before);
   pill("Running").focus();
   flushSync();
+  expect(rowKeys(), "the reader is off the list: they join").toEqual(["NEW-1", ...before]);
+});
+
+test("a pick holds nothing once its page is hidden: back on the page, new rows join while the reader is off the list", async () => {
+  await start();
+  const before = rowKeys();
+  const first = drawnRows()[0]!;
+  first.focus();
+  first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(drawnRows()[1]!.getAttribute("aria-selected")).toBe("true");
+  // Away and back by the address, which moves no focus: the browser hides the focused row and sends no `focusout`.
+  const page = shown()!;
+  location.hash = "#/time";
+  await until(() => page.hidden, "the page was never hidden");
+  moves = (rows) => [fresh(rows[0]!, "NEW-1"), ...rows];
+  location.hash = YARD;
+  await until(() => shown() === page, "the page never came back");
+  await pass(PACE);
+  await pass(PACE);
   expect(rowKeys(), "the reader is off the list: they join").toEqual(["NEW-1", ...before]);
 });
 
