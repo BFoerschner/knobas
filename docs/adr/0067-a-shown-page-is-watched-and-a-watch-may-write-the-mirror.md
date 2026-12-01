@@ -6,6 +6,8 @@ status: accepted
 
 Widens [ADR-0042](0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md) and [ADR-0031](0031-refresh-is-an-optional-read-of-one-item-serialized-behind-the-run.md), for [adapter pages](../../CONTEXT.md#adapter-page) ([ADR-0066](0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)). Spec #2719, origin #2635, the grilling of 2026-11-30 over the clickdummy in `mockups/orchestra/`. Accepted with #2720 (2026-11-30).
 
+*Amended 2026-12-01 (#2766): the new state of a row that stopped matching the filter is read from the source by its key. The adapter filters, so its answer for the address leaves the row out and cannot say its state. After each read of the address that answered, the page asks the adapter for the rows its tables hold that the answer left out (`Source::page_rows`, `page-views.page-rows` in `knobas:adapter@1.9.0`), as the mockup reads each process that left its list by id. The read goes in the background lane and counts toward the source's four in flight. Each row the adapter answers is drawn in its new state where it stood, tinted where that changed it. A key the adapter no longer knows is muted, as last answered; so is every such row of an adapter that reads no rows by key, which is the default.*
+
 ## Why
 
 knobas reads a source in two ways: the sync, every few minutes, and a page's one read behind what it drew (ADR-0042). A list that changes every few seconds, such as an integration server's processes, has neither. The reader would press ⌘R again and again, and the list would jump under the pointer each time. And only a run or a refresh writes the mirror, so the launcher and the counts lag behind what the page has just shown.
