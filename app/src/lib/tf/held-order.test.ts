@@ -80,6 +80,12 @@ test("a drawn row keeps the group it drew in until the person acts", () => {
   ]);
 });
 
+test("a key the first answer gives twice stands where it was last given from the next read on", () => {
+  const hold = new HeldOrder<Row>((r) => r.id);
+  hold.place([row("a"), row("b"), row("a")], "x");
+  expect(ids(hold.place([row("a"), row("b")], "x").rows)).toEqual(["b", "a"]);
+});
+
 test("nothing is held before a list has a row", () => {
   const hold = new HeldOrder<Row>((r) => r.id);
   expect(hold.place([], "x").rows).toEqual([]);

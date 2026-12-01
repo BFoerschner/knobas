@@ -73,6 +73,16 @@ test("a table whose rows are all unchanged, in new objects, is the drawn block (
   expect((renamed.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>).columns[0]!.label).toBe("Name");
 });
 
+test("a table whose last row left lands without it, its other rows the drawn ones (#2771)", () => {
+  const row = (key: string): TableRow => ({ key, cells: [{ type: "text", text: key }], path: null });
+  const table = (keys: string[]): ViewBlock => ({ type: "table", columns: [{ label: "Word", kind: "text", width: null }], rows: keys.map(row), empty: "None.", no_match: null });
+  const drawn = view(["page", [table(["a", "b", "c"])]]);
+  const landed = landOver(drawn, view(["page", [table(["a", "b"])]]));
+  const rows = (one: SourceView) => (one.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>).rows;
+  expect(rows(landed).map((one) => one.key)).toEqual(["a", "b"]);
+  expect(rows(landed)[1]).toBe(rows(drawn)[1]);
+});
+
 test("the same answer again is what is drawn; with nothing drawn it is the new one", () => {
   const drawn = view(["head", [text("a")]]);
   expect(landOver(drawn, view(["head", [text("a")]]))).toBe(drawn);
