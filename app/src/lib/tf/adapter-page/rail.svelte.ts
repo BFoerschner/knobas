@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { heldInFlight, LONGEST_WAIT_MS, silentLine, unanswered, type ReadHow } from "./watch.svelte";
+import { backedOff, heldInFlight, silentLine, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -329,7 +329,7 @@ export class PageRails {
    */
   due(sourceId: string, every: number, now: number = Date.now()): boolean {
     const silence = this.#silence.get(sourceId);
-    return silence === undefined || now - silence.asked >= Math.min(LONGEST_WAIT_MS, every * 2 ** silence.fails);
+    return silence === undefined || now - silence.asked >= backedOff(every, silence.fails);
   }
 
   /**

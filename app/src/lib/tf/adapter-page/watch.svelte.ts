@@ -55,6 +55,11 @@ export const FOLLOW_FOR_MS = 20_000;
 /** A silent source's wait doubles up to this. */
 export const LONGEST_WAIT_MS = 60_000;
 
+/** The wait between reads of a source whose last `fails` reads failed in a row, `every` its wait while it answers: half as often for each, up to a minute (user story 48). */
+export function backedOff(every: number, fails: number): number {
+  return fails === 0 ? every : Math.min(LONGEST_WAIT_MS, every * 2 ** fails);
+}
+
 export interface WatchPorts {
   /** Read the address in front; settles when the read has ended. */
   read: (how: ReadHow) => Promise<Landed>;
@@ -96,7 +101,7 @@ export class PageWatch {
   wait(now: number = Date.now()): number | null {
     const base = this.every(now);
     if (base === null) return null;
-    return this.fails === 0 ? base : Math.min(LONGEST_WAIT_MS, base * 2 ** this.fails);
+    return backedOff(base, this.fails);
   }
 
   /**
