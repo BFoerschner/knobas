@@ -20,7 +20,7 @@
  */
 import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
-import { keepSeed } from "../../fake-seed";
+import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 
@@ -196,12 +196,22 @@ function transfers(now: number, sourceId: string): Transfer[] {
   return logged(now, sourceId).slice(0, HELD);
 }
 
+/**
+ * When the yard was first read: its transfers started before it and stay started then, as the fixture's start on the
+ * clock and not on the read (#2745: a read again changes no row that did not change). Reset after every test.
+ */
+let yardAt: number | null = null;
+onFakeReset(() => {
+  yardAt = null;
+});
+
 /** The yard's log at `now`, newest first (#2747): the transfers it holds, then older ones; one that has not ended counts its time on from its start. */
 function logged(now: number, sourceId: string): Transfer[] {
+  const at0 = (yardAt ??= now);
   return FATES.map((fate, i) => {
     const [flow, steps] = FLOWS[i % 3]!;
     const lane = LANES[i % 3]!;
-    const started = now - (i === 0 ? 20 : i * 45 + 25) * 1000;
+    const started = at0 - (i === 0 ? 20 : i * 45 + 25) * 1000;
     const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
     // Where its fate left it; a landed row action sets its state, not its step.
     const state = HOLDS.get(key) ?? fate;
