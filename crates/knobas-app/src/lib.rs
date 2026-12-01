@@ -1202,6 +1202,10 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // The rail of a source's page (spec #2719, #2735), appended at the
         // foot (§10.8).
         commands::sources::page_rail,
+        // A source's keep times (spec #2719, #2752), appended at the foot
+        // (§10.8).
+        commands::sources::source_keeps,
+        commands::sources::set_source_keep,
     ]
 }
 

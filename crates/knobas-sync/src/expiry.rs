@@ -59,18 +59,218 @@ macro_rules! exempt {
     };
 }
 
-/// The keep time an item of an expiring kind rests for.
+/// The `knobas.setting` key of a source's keep times (#2752): a settings
+/// row keyed by its source, carried in a backup with the `knobas` schema and
+/// dropped with the source ([`forget`]).
+#[must_use]
+pub fn setting_key(source_id: &str) -> String {
+    format!("expiry.keep.{source_id}")
+}
+
+/// A source's keep times as the reader set them, by kind: what its settings
+/// row holds. A state with no entry at a level inherits from the next one
+/// out, and the adapter's suggestion is the last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KeepSettings {
+    #[serde(default)]
+    pub kinds: BTreeMap<String, KindKeepSettings>,
+}
+
+/// One kind's keep times at the three levels.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KindKeepSettings {
+    /// The source's, by resting state.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source: BTreeMap<String, Keep>,
+    /// Each parent's, by the parent's entity id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parents: BTreeMap<String, ParentKeepSettings>,
+}
+
+/// One parent's keep times, and each of its groups'.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ParentKeepSettings {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keep: BTreeMap<String, Keep>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, BTreeMap<String, Keep>>,
+}
+
+impl KindKeepSettings {
+    fn is_empty(&self) -> bool {
+        self.source.is_empty() && self.parents.is_empty()
+    }
+}
+
+impl ParentKeepSettings {
+    fn is_empty(&self) -> bool {
+        self.keep.is_empty() && self.groups.is_empty()
+    }
+}
+
+/// Where a keep time is set (ADR-0068): for the source, for one parent, or
+/// for one group inside a parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepScope {
+    Source,
+    /// A parent, by its entity id.
+    Parent(String),
+    /// A group, by its name, inside a parent.
+    Group {
+        parent: String,
+        group: String,
+    },
+}
+
+impl KeepSettings {
+    /// The value set at `scope` for `state` of `kind`, if any.
+    #[must_use]
+    pub fn at(&self, kind: &str, scope: &KeepScope, state: &str) -> Option<Keep> {
+        let kind = self.kinds.get(kind)?;
+        match scope {
+            KeepScope::Source => kind.source.get(state).copied(),
+            KeepScope::Parent(parent) => kind.parents.get(parent)?.keep.get(state).copied(),
+            KeepScope::Group { parent, group } => kind
+                .parents
+                .get(parent)?
+                .groups
+                .get(group)?
+                .get(state)
+                .copied(),
+        }
+    }
+
+    /// Set `state` of `kind` at `scope` to `keep`, or put it back to inherit
+    /// with `None`. Empty levels are dropped.
+    pub fn set(&mut self, kind: &str, scope: &KeepScope, state: &str, keep: Option<Keep>) {
+        let entry = self.kinds.entry(kind.to_owned()).or_default();
+        let map = match scope {
+            KeepScope::Source => &mut entry.source,
+            KeepScope::Parent(parent) => &mut entry.parents.entry(parent.clone()).or_default().keep,
+            KeepScope::Group { parent, group } => entry
+                .parents
+                .entry(parent.clone())
+                .or_default()
+                .groups
+                .entry(group.clone())
+                .or_default(),
+        };
+        match keep {
+            Some(keep) => {
+                map.insert(state.to_owned(), keep);
+            }
+            None => {
+                map.remove(state);
+            }
+        }
+        for parent in entry.parents.values_mut() {
+            parent.groups.retain(|_, states| !states.is_empty());
+        }
+        entry.parents.retain(|_, parent| !parent.is_empty());
+        self.kinds.retain(|_, kind| !kind.is_empty());
+    }
+}
+
+/// A source's keep times.
 ///
-/// The reader's settings are read in later work (the source, a parent, a
-/// group); the adapter's suggestion is where each starts.
+/// # Errors
+///
+/// The database's. A row that does not read as keep times reads as none.
+pub async fn settings<'c>(
+    db: impl sqlx::PgExecutor<'c>,
+    source_id: &str,
+) -> Result<KeepSettings, sqlx::Error> {
+    let value: Option<serde_json::Value> =
+        sqlx::query_scalar("select value from knobas.setting where key = $1")
+            .bind(setting_key(source_id))
+            .fetch_optional(db)
+            .await?;
+    Ok(value
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+/// Set one keep time of a source (`None`: inherit), and answer the source's
+/// keep times after it. The next run applies it.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn set_keep(
+    pool: &PgPool,
+    source_id: &str,
+    kind: &str,
+    scope: &KeepScope,
+    state: &str,
+    keep: Option<Keep>,
+) -> Result<KeepSettings, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // One writer at a time per source's row: the read and the write below
+    // are one change.
+    sqlx::query("select pg_advisory_xact_lock(hashtext($1))")
+        .bind(setting_key(source_id))
+        .execute(&mut *tx)
+        .await?;
+    let mut kept = settings(&mut *tx, source_id).await?;
+    kept.set(kind, scope, state, keep);
+    store(&mut tx, source_id, &kept).await?;
+    tx.commit().await?;
+    Ok(kept)
+}
+
+async fn store(
+    conn: &mut PgConnection,
+    source_id: &str,
+    kept: &KeepSettings,
+) -> Result<(), sqlx::Error> {
+    if kept.kinds.is_empty() {
+        sqlx::query("delete from knobas.setting where key = $1")
+            .bind(setting_key(source_id))
+            .execute(conn)
+            .await?;
+    } else {
+        sqlx::query(
+            "insert into knobas.setting (key, value) values ($1, $2)
+             on conflict (key) do update set value = excluded.value, updated_at = now()",
+        )
+        .bind(setting_key(source_id))
+        .bind(serde_json::to_value(kept).expect("keep settings serialize"))
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Drop a removed source's keep times.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn forget(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("delete from knobas.setting where key = $1")
+        .bind(setting_key(source_id))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The keep time an item of an expiring kind rests for: the nearest the
+/// reader set, then the adapter's suggestion.
 #[derive(Debug, Clone, Default)]
-pub struct Keeps;
+pub struct Keeps {
+    settings: KeepSettings,
+}
 
 impl Keeps {
     /// The keep time for `resting`, an item of `paths.kind`.
     #[must_use]
     pub fn keep(&self, paths: &KindPaths, resting: &Resting) -> Option<Keep> {
-        paths.expiry.as_ref()?.suggested(&resting.value)
+        let suggested = paths.expiry.as_ref()?.suggested(&resting.value)?;
+        Some(
+            self.settings
+                .at(&paths.kind, &KeepScope::Source, &resting.value)
+                .unwrap_or(suggested),
+        )
     }
 }
 
@@ -115,7 +315,9 @@ impl Enforce {
             .collect();
         Ok(Self {
             kinds,
-            keeps: Keeps,
+            keeps: Keeps {
+                settings: settings(&mut *conn, source_id).await?,
+            },
             now: now(),
         })
     }

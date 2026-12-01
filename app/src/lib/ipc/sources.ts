@@ -26,6 +26,8 @@ import type {
   EntityRefresh,
   InstalledAdapter,
   InstalledPage,
+  Keep,
+  KindKeeps,
   KindStateColours,
   NewSource,
   QueueCounts,
@@ -66,6 +68,9 @@ export type {
   InstalledPage,
   PageSource,
   IpcErrorCode,
+  Keep,
+  KindKeeps,
+  StateKeep,
   KindPaths,
   ListPath,
   Markup,
@@ -224,6 +229,22 @@ export function pageView(sourceId: string, address: PageAddress): Promise<Source
  */
 export function pageRail(sourceId: string, page: string): Promise<PageRail | null> {
   return invoke<PageRail | null>("page_rail", { sourceId, page });
+}
+
+/**
+ * Each expiring kind of source `sourceId` with each resting state's keep time (#2752, ADR-0068): what its page in
+ * Settings lists. Empty for a source of an adapter with no expiring kind.
+ */
+export function sourceKeeps(sourceId: string): Promise<KindKeeps[]> {
+  return invoke<KindKeeps[]>("source_keeps", { sourceId });
+}
+
+/**
+ * Set how long source `sourceId` keeps `state` of `kind`, or put it back to the adapter's suggestion with `null`
+ * (#2752), answering its keep times after it. The next run applies it; a longer time brings nothing back by itself.
+ */
+export function setSourceKeep(sourceId: string, kind: string, state: string, keep: Keep | null): Promise<KindKeeps[]> {
+  return invoke<KindKeeps[]>("set_source_keep", { sourceId, kind, state, keep });
 }
 
 /**

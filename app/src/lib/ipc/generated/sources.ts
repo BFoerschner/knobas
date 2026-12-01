@@ -506,6 +506,22 @@ sources: Array<PageSource>, };
 export type IpcErrorCode = "unauthorized" | "unreachable" | "not_found" | "conflict" | "invalid" | "not_ready" | "internal";
 
 /**
+ * How long an item resting in a state is kept: the reader's six choices,
+ * which are also what an adapter may suggest.
+ */
+export type Keep = "none" | "1d" | "7d" | "30d" | "90d" | "forever";
+
+/**
+ * One expiring kind of a source, with each resting state's keep time: what
+ * the source's page in Settings lists.
+ */
+export type KindKeeps = { kind: string, 
+/**
+ * The kind's plural, as the page names it: *Transfers*.
+ */
+plural: string, states: Array<StateKeep>, };
+
+/**
  * What one adapter's records of one entity kind carry, and where.
  *
  * **Per kind**, because the answer is: a TeamCity *build* names its project
@@ -2013,7 +2029,10 @@ roles: Array<RoleClaim>,
  * these roles for the source and offers none of their optional reads
  * (`tf/roles.svelte.ts`), and its health line names each path. Only
  * roles still in [`roles`](Self::roles); empty when every claimed role
- * is filled or not judged yet.
+ * is filled or not judged yet. After them, a kind whose items expire
+ * and whose finished instant or group missed (#2751), under the role
+ * word `expiry` (`knobas_sync::expiry::MISS_ROLE`, which no role is
+ * called): its expiry is off, and the health line names the path.
  */
 role_misses: Array<RoleMiss>, 
 /**
@@ -2097,6 +2116,27 @@ last_changed: boolean | null, };
  * Where and how the credential goes on a request for the instance.
  */
 export type Spelling = { "scheme": string } | { "basic": string } | { "header": string } | { "query": string };
+
+/**
+ * One resting state and its keep time at the source.
+ */
+export type StateKeep = { 
+/**
+ * The state's value, as its chip says it: `done`.
+ */
+value: string, 
+/**
+ * The chip's tone.
+ */
+tone: Tone | null, 
+/**
+ * What the adapter suggests: where the choice starts.
+ */
+suggested: Keep, 
+/**
+ * What the reader set for the source; `None` keeps the suggestion.
+ */
+keep: Keep | null, };
 
 /**
  * Where a row's **state** sits, and the values it is drawn for (#666).

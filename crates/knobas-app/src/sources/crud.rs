@@ -549,6 +549,8 @@ pub async fn delete(
     crate::site::forget_settings(pool, id).await?;
     // Its *Open matching links in knobas* handoff setting (ADR-0061).
     crate::link_handoff::forget_settings(pool, id).await?;
+    // Its keep times (#2752, ADR-0068).
+    knobas_sync::expiry::forget(pool, id).await?;
     Ok(())
 }
 

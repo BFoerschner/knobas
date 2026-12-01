@@ -172,6 +172,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_held",
   // The rail of a source's page (#2735): the source's own read, never kept here.
   "page_rail",
+  // A source's keep times (#2752): a settings row no kept read answers.
+  "source_keeps",
   "standup_publish_target",
   "list_contexts",
   "entity_view",

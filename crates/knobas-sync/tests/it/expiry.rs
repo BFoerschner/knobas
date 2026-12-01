@@ -430,3 +430,83 @@ async fn a_finished_instant_no_record_resolves_turns_expiry_off() {
         }]
     );
 }
+
+/// The reader's keep times for the source (#2752): a longer one than the
+/// suggestion holds a done run past its day; *do not keep* never writes a
+/// failed one; and a value put back to the suggestion keeps a day again.
+#[tokio::test]
+async fn the_source_s_keep_times_beat_the_adapter_s_suggestion() {
+    use knobas_sync::expiry::{KeepScope, set_keep};
+    let f = Fixture::new().await;
+    set_keep(
+        &f.pool,
+        &f.source.id,
+        "run",
+        &KeepScope::Source,
+        "done",
+        Some(Keep::Week),
+    )
+    .await
+    .unwrap();
+    set_keep(
+        &f.pool,
+        &f.source.id,
+        "run",
+        &KeepScope::Source,
+        "failed",
+        Some(Keep::DoNotKeep),
+    )
+    .await
+    .unwrap();
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("failed", "failed", Some(noon())),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(f.live().await, ["done"], "a failed run is never written");
+
+    f.hands(Vec::new());
+    f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(f.live().await, ["done"], "kept a week");
+
+    // Back to the suggestion: a shorter time takes effect at the next run.
+    set_keep(
+        &f.pool,
+        &f.source.id,
+        "run",
+        &KeepScope::Source,
+        "done",
+        None,
+    )
+    .await
+    .unwrap();
+    f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(f.live().await, Vec::<String>::new());
+
+    // A longer one brings nothing back by itself.
+    set_keep(
+        &f.pool,
+        &f.source.id,
+        "run",
+        &KeepScope::Source,
+        "done",
+        Some(Keep::Forever),
+    )
+    .await
+    .unwrap();
+    f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(f.live().await, Vec::<String>::new());
+    assert_eq!(
+        knobas_sync::expiry::settings(&f.pool, &f.source.id)
+            .await
+            .unwrap()
+            .kinds["run"]
+            .source,
+        [
+            ("done".to_owned(), Keep::Forever),
+            ("failed".to_owned(), Keep::DoNotKeep)
+        ]
+        .into_iter()
+        .collect()
+    );
+}

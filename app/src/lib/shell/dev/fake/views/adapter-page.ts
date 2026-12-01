@@ -12,7 +12,7 @@
  * handed, a fact per key.
  */
 import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewBlock } from "../../../../ipc/entity";
-import type { SourceSummary } from "../../../../ipc/sources";
+import type { Keep, KindKeeps, SourceSummary } from "../../../../ipc/sources";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -300,4 +300,17 @@ export function fakePageRail(source: SourceSummary | undefined, sourceId: string
     rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false, counts: counts(all, null) }],
     counts: counts(all, null),
   };
+}
+
+/**
+ * A source's keep times (#2752), as the backend answers `source_keeps`: the fixture's transfers rest when done
+ * (a day suggested) or failed (a week), with what the reader set in this window. Any other adapter has none.
+ */
+export function fakeKeeps(sources: readonly SourceSummary[], kept: ReadonlyMap<string, ReadonlyMap<string, Keep>>, sourceId: string): KindKeeps[] {
+  const source = sources.find((one) => one.id === sourceId);
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture") return [];
+  const set = kept.get(sourceId);
+  const state = (value: string, tone: Tone, suggested: Keep) => ({ value, tone, suggested, keep: set?.get(`transfer\0${value}`) ?? null });
+  return [{ kind: "transfer", plural: "Transfers", states: [state("done", "ok", "1d"), state("failed", "err", "7d")] }];
 }

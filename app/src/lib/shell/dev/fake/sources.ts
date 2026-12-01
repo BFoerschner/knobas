@@ -3,7 +3,7 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { fills } from "../../../tf/roles.svelte";
@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { PageAddress, ShownView } from "../../../ipc/entity";
-import { FIXTURE_PAGE_STATE_KEYS, fakePageRail, fakePageView } from "./views/adapter-page";
+import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageRail, fakePageView } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -892,6 +892,7 @@ function heldPageKey(sourceId: string, address: PageAddress): string {
 export function handlers(): Handlers {
   // The page answers held (#2730), per window: by source, path and the view state as the adapter is handed it.
   const heldPages = new Map<string, ShownView>();
+  const keeps = new Map<string, Map<string, Keep>>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -914,6 +915,18 @@ export function handlers(): Handlers {
     page_rail: (args) => {
       const id = String(args["sourceId"] ?? "");
       return fakePageRail(answeredSources().find((source) => source.id === id), id, String(args["page"] ?? ""));
+    },
+    // A source's keep times (#2752): the fixture's transfers rest when done or failed.
+    source_keeps: (args) => fakeKeeps(answeredSources(), keeps, String(args["sourceId"] ?? "")),
+    set_source_keep: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const at = `${String(args["kind"] ?? "")}\0${String(args["state"] ?? "")}`;
+      const kept = keeps.get(id) ?? new Map<string, Keep>();
+      const keep = (args["keep"] ?? null) as Keep | null;
+      if (keep === null) kept.delete(at);
+      else kept.set(at, keep);
+      keeps.set(id, kept);
+      return fakeKeeps(answeredSources(), keeps, id);
     },
     // The last answer `page_view` read for the address (#2730), or `null`.
     page_held: (args) => heldPages.get(heldPageKey(String(args["sourceId"] ?? ""), args["address"] as PageAddress)) ?? null,
