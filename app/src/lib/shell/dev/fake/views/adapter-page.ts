@@ -521,6 +521,23 @@ export function fakePageOlder(source: SourceSummary | undefined, sourceId: strin
   return { rows: rows.slice(0, count), end: rows.length <= count };
 }
 
+/**
+ * The yard's rows keyed `keys` (#2766), as the fixture's `page_rows` answers them: each transfer the yard holds as its
+ * table draws the row, whatever the view state narrows, in the order asked; a key the yard holds none of is left out.
+ * `null` for an address that lists no transfers.
+ */
+export function fakePageRows(source: SourceSummary | undefined, sourceId: string, address: PageAddress, keys: readonly string[]): TableRow[] | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "") return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return null;
+  const held = new Map(transfers(Date.now(), sourceId).map((one) => [one.row.key, one.row]));
+  return keys.flatMap((key) => held.get(key) ?? []);
+}
+
 /** The view of `address` on `source`'s page, as the fixture answers it; `null` for another page. */
 export function fakePageView(source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null {
   if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };

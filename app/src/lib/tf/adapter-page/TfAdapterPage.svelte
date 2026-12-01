@@ -37,16 +37,17 @@
 -->
 <script module lang="ts">
   import { submitWrite } from "../../ipc/entity";
-  import { pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageView, type QueuedWrite, type WriteOpPayload } from "../../ipc/sources";
+  import { pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView, type QueuedWrite, type WriteOpPayload } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
+  import type { LeftOutPorts } from "./left-out.svelte";
   import type { OlderPorts } from "./older.svelte";
   import type { RailPorts } from "./rail.svelte";
   import type { PageReadPorts } from "./reads.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & { submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite> };
+  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & { submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite> };
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, submitWrite: (payload) => submitWrite(payload) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, submitWrite: (payload) => submitWrite(payload) };
 </script>
 
 <script lang="ts">
@@ -73,6 +74,7 @@
   import { installedPage } from "./pages.svelte";
   import { heldBlock, PageReads } from "./reads.svelte";
   import { OlderRows } from "./older.svelte";
+  import { LeftOut } from "./left-out.svelte";
   import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
@@ -167,8 +169,12 @@
       return reads.read(id, address, how).then((landed) => {
         if (landed === "answered") {
           settle(sent);
-          // Once the answer is drawn, the rows it put on screen bring the mirror up to date (#2746).
-          void tick().then(() => catchUpAfter(id, address));
+          // Once the answer is drawn, the rows it put on screen bring the mirror up to date (#2746), and the rows it left
+          // out that a table still holds are read by their keys (#2766).
+          void tick().then(() => {
+            catchUpAfter(id, address);
+            askLeftOut(id, address);
+          });
         }
         return landed;
       });
@@ -187,6 +193,19 @@
     const view = reads.view;
     if (full === null || view === null || reads.synced || reads.drawn !== JSON.stringify([id, address])) return;
     void catchUp.after(id, address.page, seenRows(view, keysOnScreen(full)));
+  }
+  /** The rows a read left out that a table holds, read from the source by their keys (`left-out.svelte.ts`, #2766). */
+  const leftOut = new LeftOut(untrack(() => ports));
+  /** Each watched table's rows the answer drawn left out (`BlockHost.leftOut`), wherever an arrangement put it. */
+  const leftTables = new Set<() => readonly string[]>();
+  /**
+   * After the source's answer for `address` of source `id` is drawn: the rows its tables hold that it left out are asked
+   * of the source by their keys. Nothing for an answer since replaced, or one drawn from the mirror.
+   */
+  function askLeftOut(id: string, address: PageAddress) {
+    const at = JSON.stringify([id, address]);
+    if (reads.synced || reads.drawn !== at) return;
+    leftOut.ask(at, [...new Set([...leftTables].flatMap((keys) => keys()))]);
   }
   /** The source's default pace, which the descriptor names (#2742). */
   const fallback = $derived(page?.pace ?? "15s");
@@ -240,6 +259,7 @@
     watch.stop();
     reads.stop();
     older.stop();
+    leftOut.stop();
   });
   // ⌘R reads now while the page is shown (#2156's registry): the page's *Refresh* is its *Live* control.
   $effect(() => {
@@ -524,6 +544,13 @@
     live,
     drawn: () => reads.drawn,
     synced: () => reads.synced,
+    leftOut: {
+      join: (keys) => {
+        leftTables.add(keys);
+        return () => leftTables.delete(keys);
+      },
+      of: (key) => leftOut.of(reads.drawn, key),
+    },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
       rows: () => older.rows(reads.drawn),

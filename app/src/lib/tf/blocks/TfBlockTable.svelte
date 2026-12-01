@@ -22,8 +22,9 @@
   for its lists (`../held-order.svelte.ts`) without its *Show N new*: a row drawn keeps its place, and is tinted once
   where the read changed it; new rows join where they sort at once while the reader is off the table (the pointer off
   it, and no row picked with the focus in it), and wait while they are on it, joining the moment they leave; a row the
-  answer no longer holds stays where it was, muted, until the reader filters again (a new address drawn). Scrolled
-  down, rows joining above leave the rows in view where they are (`Windowed`'s anchor). On an item's detail, which is
+  answer no longer holds stays where it was until the reader filters again (a new address drawn): the page reads it from
+  the source by its key (#2766), and it is drawn as answered, in its new state, tinted where that changed it, or muted,
+  as last answered, where the source no longer knows it. Scrolled down, rows joining above leave the rows in view where they are (`Windowed`'s anchor). On an item's detail, which is
   not watched, rows land as answered.
 
   A row's actions (#2748) stand at its end, in a column of their own of a fixed width, so a row that gains or loses one
@@ -102,11 +103,29 @@
     const present = new Set(answered.map((row) => row.key));
     return new Set(placed.rows.filter((row) => !present.has(row.key)).map((row) => row.key));
   });
+  // The page asks the source for the rows the answer left out, by their keys, after each read (#2766).
+  $effect(() => host.leftOut?.join(() => [...gone]));
+  /** What the page knows of a row the answer left out: asked, or as the source last answered it by its key. */
+  const known = (key: string) => (gone.has(key) ? host.leftOut?.of(key) : undefined);
+  /** The rows the answer left out as the source answered them by their keys: their new state. */
+  const leftRows = $derived(
+    new Map(
+      [...gone].flatMap((key) => {
+        const one = known(key);
+        return typeof one === "object" && one.row !== null ? [[key, one.row] as const] : [];
+      }),
+    ),
+  );
+  /** Muted: a row the answer left out that the source no longer knows, or that no read by key could bring. */
+  const muted = (key: string) => {
+    const one = known(key);
+    return gone.has(key) && (host.leftOut === undefined || (typeof one === "object" && one.muted));
+  };
   /**
-   * The rows in their places, then those read past the mirror (#2747), a key given twice drawn once: the answer's own
-   * row wins.
+   * The rows in their places, a row the answer left out as the source answered it by its key, then those read past the
+   * mirror (#2747), a key given twice drawn once: the answer's own row wins.
    */
-  const rows = $derived(once([...(placed?.rows ?? answered), ...(older?.rows() ?? [])]));
+  const rows = $derived(once([...(placed?.rows ?? answered).map((row) => leftRows.get(row.key) ?? row), ...(older?.rows() ?? [])]));
   const olderState = $derived(older?.state() ?? "end");
   /** Read the rows before the last drawn, unless a read is out, the history started, or the last read failed. */
   function reach() {
@@ -185,6 +204,23 @@
         seen.set(key, was);
       }
       if (next.size !== lit.size || [...next].some(([key, of]) => lit.get(key) !== of)) lit = next;
+    });
+  });
+  // A row the answer left out, answered by its key (#2766), is tinted where that changed it, with the read it followed,
+  // so it lasts as long as that read's tints do.
+  $effect(() => {
+    const answers = leftRows;
+    const at = basis;
+    untrack(() => {
+      if (seen === null || seenFor !== at) return;
+      let next: Map<string, number> | null = null;
+      for (const [key, row] of answers) {
+        const now = said(row);
+        if (seen.get(key) === now) continue;
+        seen.set(key, now);
+        (next ??= new Map(lit)).set(key, turn);
+      }
+      if (next !== null) lit = next;
     });
   });
   /**
@@ -315,7 +351,7 @@
   <div
     class={["tf-vt-row", tint !== undefined && `tf-vt-lit-${tint % 2}`]}
     class:tf-row={path !== null}
-    class:tf-vt-gone={gone.has(row.key)}
+    class:tf-vt-gone={muted(row.key)}
     class:tf-vt-picked={row.key === picked}
     role="row"
     aria-rowindex={index + 2}

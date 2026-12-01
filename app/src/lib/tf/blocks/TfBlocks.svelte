@@ -20,6 +20,7 @@
   import type { TableRow, ViewAction } from "../../ipc/entity";
   import type { EscTarget } from "../escape";
   import type { OlderState } from "../adapter-page/older.svelte";
+  import type { LeftOutRow } from "../adapter-page/left-out.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
 
@@ -110,6 +111,19 @@
     drawn?: () => string | null;
     /** Whether what is drawn is the mirror's draw (#2738), as of the last sync: it keeps only some of the rows. */
     synced?: () => boolean;
+    /**
+     * The rows a read left out that a watched table still holds (#2766, ADR-0067), read from the source by their keys.
+     * Absent on a detail, which holds no such row.
+     */
+    leftOut?: LeftOutHost | undefined;
+  }
+
+  /** What a watched table asks of its page for the rows a read left out (#2766). */
+  export interface LeftOutHost {
+    /** The table joins with the keys of its rows the answer drawn left out, asked after each read; answers its leave. */
+    join: (keys: () => readonly string[]) => () => void;
+    /** What the page knows of the row keyed `key` that the answer drawn left out. */
+    of: (key: string) => LeftOutRow | undefined;
   }
 
   /** What a table that reads its older rows asks of its page (#2747). */
