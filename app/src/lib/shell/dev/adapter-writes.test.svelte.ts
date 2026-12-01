@@ -274,7 +274,7 @@ test("#2770: a page switch in Settings that could not be saved says so and shows
   pace.dispatchEvent(new Event("change", { bubbles: true }));
   await pass(0);
   expect(pace.value, "back to what is stored").toBe("5s");
-  expect(toasts(), "never that it took").not.toContain("every 1m");
+  expect(toasts(), "never that it took").not.toContain("every minute while it is shown");
 });
 
 test("#2750: an action that declares a dialog asks in the adapter's sentence once, switch on or off", async () => {
