@@ -10,6 +10,8 @@
  * One instance per page: {@link PageReads.read} with a new address starts blank; with the same one it reads the source
  * again behind what is drawn (the page shown again; later the watch, #2742, and `R`).
  */
+import { untrack } from "svelte";
+
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
 import { unsent } from "./unsent";
@@ -44,18 +46,25 @@ export class PageReads {
     this.#ports = ports;
   }
 
-  /** Read `address` on `sourceId`: a new address starts blank and asks for its held answer beside the source. */
+  /**
+   * Read `address` on `sourceId`: a new address starts blank and asks for its held answer beside the source. The same
+   * address with nothing drawn yet asks for it again: a page hidden before its held answer landed let that one go.
+   */
   read(sourceId: string, address: PageAddress): void {
     const turn = ++this.#turn;
     const at = JSON.stringify([sourceId, address]);
     let landed = false;
-    if (at !== this.#at) {
+    const fresh = at !== this.#at;
+    if (fresh) {
       this.#at = at;
       this.#drawnAt = null;
       this.view = null;
       this.none = false;
       this.failed = null;
       this.heldAt = null;
+    }
+    // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
+    if (fresh || untrack(() => this.view === null)) {
       this.#ports.pageHeld(sourceId, address).then(
         (held) => {
           if (turn !== this.#turn || landed || held === null || this.view !== null) return;
