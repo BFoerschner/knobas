@@ -39,6 +39,8 @@ fn a_1_9_component_declares_its_custom_role_s_page() {
                     "range".into(),
                     "scope".into()
                 ],
+                // Its default pace crosses with it (#2742).
+                pace: Some(knobas_source::page::Pace::FiveSeconds),
             }
         )]
     );
@@ -151,10 +153,12 @@ async fn a_1_9_component_answers_the_view_of_its_page_s_first_address() {
         facts,
         actions,
         tabs,
+        pace,
     } = head(&view)
     else {
         panic!("the view opens on a page head: {view:?}");
     };
+    assert_eq!(*pace, None, "the yard reads at the reader's pace (#2743)");
     // Its tabs cross as addresses on the key the page names (#2729).
     assert_eq!(
         tabs.iter()
@@ -312,11 +316,17 @@ async fn a_row_opens_its_transfer_s_address_with_a_head_and_facts() {
         tone,
         sub,
         facts,
+        pace,
         ..
     } = head(&one)
     else {
         panic!("a page head: {one:?}");
     };
+    assert_eq!(
+        *pace,
+        Some(knobas_source::page::Pace::TwoSeconds),
+        "a transfer names a pace of its own (#2743)"
+    );
     assert_eq!(crumbs[0].name, rows[0].key);
     assert!(
         ["Discharge ", "Load ", "Restow "]
@@ -343,10 +353,11 @@ async fn a_row_opens_its_transfer_s_address_with_a_head_and_facts() {
         .await
         .expect("the read crosses")
         .expect("still answered");
-    let Block::PageHead { title, .. } = head(&gone) else {
+    let Block::PageHead { title, pace, .. } = head(&gone) else {
         panic!("a page head: {gone:?}");
     };
     assert_eq!(title, "No such transfer");
+    assert_eq!(*pace, None, "nothing to follow closely");
 }
 
 /// A path the fixture does not know is answered with its own view, naming

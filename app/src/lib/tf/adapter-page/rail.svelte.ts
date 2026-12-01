@@ -11,6 +11,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
+import { heldToFour } from "./watch.svelte";
 
 /** The deepest a row of an adapter's rail is drawn, below its source's row: the rail's indents run out past it. */
 export const RAIL_DEPTH = 7;
@@ -248,7 +249,8 @@ function sameValues(one: readonly string[], other: readonly string[]): boolean {
 
 /** The page's reads of its sources' rails, injectable so a test needs no bridge. */
 export interface RailPorts {
-  pageRail: (sourceId: string, page: string) => Promise<PageRail | null>;
+  /** `behind`: the watch's tick, in the background lane (#2744); a press and the rail's own reads are a person's. */
+  pageRail: (sourceId: string, page: string, behind: boolean) => Promise<PageRail | null>;
 }
 
 /** Each source's rail, read once per {@link PageRails.read}; an answer of an earlier read lands nowhere. */
@@ -256,23 +258,35 @@ export class PageRails {
   answers = $state.raw<ReadonlyMap<string, RailAnswer>>(new Map());
   readonly #ports: RailPorts;
   #turn = new Map<string, number>();
+  /** The sources whose latest read is still out, by that read's turn. */
+  #out = new Map<string, number>();
 
   constructor(ports: RailPorts) {
     this.#ports = ports;
   }
 
-  /** Read source `sourceId`'s rail of page `page` (its role), and draw it when it lands. */
-  read(sourceId: string, page: string): void {
+  /**
+   * Read source `sourceId`'s rail of page `page` (its role), and draw it when it lands. It counts toward the four of the
+   * source's page reads in flight (`heldToFour`, #2744), and `behind` sends it in the background lane, as a tick.
+   */
+  read(sourceId: string, page: string, behind = false): void {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
     this.#turn.set(sourceId, turn);
+    this.#out.set(sourceId, turn);
     const land = (answer: RailAnswer) => {
+      if (this.#out.get(sourceId) === turn) this.#out.delete(sourceId);
       if (this.#turn.get(sourceId) !== turn) return;
       this.answers = new Map(this.answers).set(sourceId, answer);
     };
-    this.#ports.pageRail(sourceId, page).then(
+    heldToFour(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
       (rail) => land({ rail, failed: null }),
       (error: unknown) => land({ rail: null, failed: ipcErrorMessage(error) }),
     );
+  }
+
+  /** Whether the latest read of `sourceId`'s rail is still out: the watch's tick asks none beside it. */
+  reading(sourceId: string): boolean {
+    return this.#out.has(sourceId);
   }
 
   /** Let no read under way land: the page is gone, or hidden. */

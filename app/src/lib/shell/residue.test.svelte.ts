@@ -317,6 +317,8 @@ vi.mock("../ipc/sources", () => ({
   pageView: () => deferred(null),
   pageHeld: () => deferred(null),
   pageRail: () => deferred(null),
+  pagePace: () => deferred(null),
+  setPagePace: (_id: string, pace: unknown) => deferred(pace),
   sourceKeeps: () => deferred([]),
   setSourceKeep: () => deferred([]),
   parentKeeps: () => deferred([]),
@@ -675,6 +677,8 @@ const TfFindBar = (await import("../tf/TfFindBar.svelte")).default;
 const TfDiffRendered = (await import("../tf/diff/TfDiffRendered.svelte")).default;
 const TfItem = (await import("../tf/item/TfItem.svelte")).default;
 const TfAdapterPage = (await import("../tf/adapter-page/TfAdapterPage.svelte")).default;
+const TfLive = (await import("../tf/adapter-page/TfLive.svelte")).default;
+const { PageWatch } = await import("../tf/adapter-page/watch.svelte");
 const TfBlockTable = (await import("../tf/blocks/TfBlockTable.svelte")).default;
 const TfBlockFilters = (await import("../tf/blocks/TfBlockFilters.svelte")).default;
 const { holdPages } = await import("../tf/adapter-page/pages.svelte");
@@ -3032,7 +3036,7 @@ const CASES: Case[] = [
     name: "TfAdapterPage",
     source: "lib/tf/adapter-page/TfAdapterPage.svelte",
     open: (target) => {
-      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", sources: [{ id: "yard", display_name: "Harbour yard" }] }]);
+      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }] }]);
       return {
         app: mount(TfAdapterPage, {
           target,
@@ -3055,6 +3059,18 @@ const CASES: Case[] = [
         }),
       };
     },
+  },
+  // A page's *Live* control (#2742, #2743): its menu open, asking when the source last synced, answering late.
+  {
+    name: "TfLive",
+    source: "lib/tf/adapter-page/TfLive.svelte",
+    open: (target) => ({
+      app: mount(TfLive, {
+        target,
+        props: { watch: new PageWatch({ read: () => deferred("answered" as const) }), source: "Harbour yard", sourceId: "yard", fallback: "5s", choice: null, own: null },
+      }),
+    }),
+    exercise: (target) => target.querySelector<HTMLButtonElement>("button.tf-live")?.click(),
   },
   // A page's table (#2732, #2733): a running row's clock ticking, and the row left on a walk back picked and focused.
   {

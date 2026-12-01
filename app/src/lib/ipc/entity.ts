@@ -339,6 +339,7 @@ export type {
   Republication,
   PageAddress,
   PageCrumb,
+  Pace,
   PageTab,
   ColumnKind,
   Size,

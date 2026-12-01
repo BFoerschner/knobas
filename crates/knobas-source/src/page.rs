@@ -171,9 +171,83 @@ pub struct RailCount {
 /// words, a picked row's key. A longer value is dropped before the read.
 pub const STATE_VALUE_MAX: usize = 256;
 
+/// How often a shown page is read again by itself (spec #2719, #2742,
+/// ADR-0067): the watch's pace. One of the five the reader picks from in the
+/// *Live* control, so an adapter, a view and a reader all name a pace the
+/// menu offers. On the wire as `"2s"`, `"5s"`, `"15s"`, `"1m"` and
+/// `"press"`.
+///
+/// A source's default is its page's ([`RolePage::pace`](crate::role::RolePage::pace)),
+/// [`Pace::FALLBACK`] where the descriptor names none; a page head may name
+/// one of its own ([`Block::PageHead`](crate::view::Block::PageHead)'s
+/// `pace`), which wins while that view is shown.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
+#[ts(export_to = "entity.ts")]
+pub enum Pace {
+    /// Every 2 seconds: a running thing followed closely.
+    #[serde(rename = "2s")]
+    TwoSeconds,
+    /// Every 5 seconds.
+    #[serde(rename = "5s")]
+    FiveSeconds,
+    /// Every 15 seconds.
+    #[serde(rename = "15s")]
+    FifteenSeconds,
+    /// Every minute.
+    #[serde(rename = "1m")]
+    Minute,
+    /// Never by itself: only when the reader presses `R`.
+    #[serde(rename = "press")]
+    OnPress,
+}
+
+impl Pace {
+    /// A source's default where its page names none: every 15 seconds, the
+    /// gentlest pace that still reads by itself, since knobas does not know
+    /// what the server can bear (ADR-0067: the right default is the
+    /// adapter's to settle).
+    pub const FALLBACK: Self = Self::FifteenSeconds;
+
+    /// The seconds between two reads; `None` for [`Pace::OnPress`].
+    #[must_use]
+    pub fn seconds(self) -> Option<u32> {
+        match self {
+            Self::TwoSeconds => Some(2),
+            Self::FiveSeconds => Some(5),
+            Self::FifteenSeconds => Some(15),
+            Self::Minute => Some(60),
+            Self::OnPress => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The paces cross as the menu's own words, and nothing else decodes.
+    #[test]
+    fn a_pace_crosses_as_its_short_word() {
+        let all = [
+            (Pace::TwoSeconds, "2s", Some(2)),
+            (Pace::FiveSeconds, "5s", Some(5)),
+            (Pace::FifteenSeconds, "15s", Some(15)),
+            (Pace::Minute, "1m", Some(60)),
+            (Pace::OnPress, "press", None),
+        ];
+        for (pace, word, seconds) in all {
+            assert_eq!(serde_json::to_value(pace).unwrap(), serde_json::json!(word));
+            assert_eq!(
+                serde_json::from_value::<Pace>(serde_json::json!(word)).unwrap(),
+                pace
+            );
+            assert_eq!(pace.seconds(), seconds);
+        }
+        assert!(serde_json::from_value::<Pace>(serde_json::json!("3s")).is_err());
+        assert_eq!(Pace::FALLBACK, Pace::FifteenSeconds);
+    }
 
     /// The JSON the WIT carries, written out: a component reads these keys.
     #[test]

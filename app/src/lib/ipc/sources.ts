@@ -48,7 +48,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { PageAddress, PageRail, ShownView, SourceView } from "./generated/entity";
+import type { Pace, PageAddress, PageRail, ShownView, SourceView } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -222,18 +222,22 @@ export function installedPages(): Promise<InstalledPage[]> {
 /**
  * The view of `address` on source `sourceId`'s adapter page (spec #2719,
  * #2726): that one source's answer, read live and kept nowhere. `null` is no
- * page; a path the adapter does not know is its own view of it.
+ * page; a path the adapter does not know is its own view of it. `behind`
+ * (#2744): the watch's tick, in the background lane, standing aside for a
+ * person's reads of the same server; the first read of an address and a
+ * pressed read are a person's.
  */
-export function pageView(sourceId: string, address: PageAddress): Promise<SourceView | null> {
-  return invoke<SourceView | null>("page_view", { sourceId, address });
+export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
+  return invoke<SourceView | null>("page_view", { sourceId, address, behind });
 }
 
 /**
  * The rail of source `sourceId`'s adapter page `page`, its custom role (spec #2719, #2735): that source's rows alone,
- * read live; `null` for no rail. The page stacks every source's rail into one tree.
+ * read live; `null` for no rail. The page stacks every source's rail into one tree. `behind` (#2744): the watch's
+ * tick, in the background lane, as `pageView`'s.
  */
-export function pageRail(sourceId: string, page: string): Promise<PageRail | null> {
-  return invoke<PageRail | null>("page_rail", { sourceId, page });
+export function pageRail(sourceId: string, page: string, behind = false): Promise<PageRail | null> {
+  return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
 }
 
 /**
@@ -275,6 +279,19 @@ export function setParentKeep(sourceId: string, parent: string, group: string | 
  */
 export function pageHeld(sourceId: string, address: PageAddress): Promise<ShownView | null> {
   return invoke<ShownView | null>("page_held", { sourceId, address });
+}
+
+/**
+ * The pace the reader chose for source `sourceId`'s adapter page (#2743, ADR-0067), or `null` for the source's default
+ * (`InstalledPage.pace`). A setting row keyed by the source, carried in a backup.
+ */
+export function pagePace(sourceId: string): Promise<Pace | null> {
+  return invoke<Pace | null>("page_pace", { id: sourceId });
+}
+
+/** Store the reader's pace for source `sourceId`'s page, `null` for its default; answers what is now stored. */
+export function setPagePace(sourceId: string, pace: Pace | null): Promise<Pace | null> {
+  return invoke<Pace | null>("set_page_pace", { id: sourceId, pace });
 }
 
 /** Check every installed adapter for a newer release; changes no install. */

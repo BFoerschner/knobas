@@ -169,7 +169,8 @@ function transferPage(key: string, lanes: boolean): SourceView {
   }
   const { title, chip, sub, facts } = found.head;
   return page([
-    head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], facts: facts.map(([label, value]) => ({ label, value, tone: null })) }),
+    // A transfer's address names a pace of its own (#2743), as the fixture's does.
+    head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], facts: facts.map(([label, value]) => ({ label, value, tone: null })), pace: "2s" }),
   ]);
 }
 

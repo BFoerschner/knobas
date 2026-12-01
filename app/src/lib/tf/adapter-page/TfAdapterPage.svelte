@@ -9,8 +9,10 @@
   crumbs and a line that says why; an address the adapter does not know is the adapter's own answer, drawn as any.
   The address carries its view state (#2729), which every read is handed: a tab, and later a pill or a search, is a
   link to the same address with one key changed, so Back, a reload and a pasted address restore the screen. The page
-  reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing, and it
-  reads the address again when it is shown again. A write the page offers is drawn disabled until knobas sends a
+  reads only while it is shown: opened ahead of its first press, or kept hidden, it sends the source nothing. While
+  shown it is watched (`watch.svelte.ts`, #2742, ADR-0067): read again one pace after the last answer, `R` and `⌘R` read
+  now, `L` pauses, and the *Live* control in its head says the pace; shown again after the pace it reads once. A read
+  replaces only what changed, and never a section that holds a field the reader is typing in. A write the page offers is drawn disabled until knobas sends a
   page's writes (`unsent.ts`). A table's row opens its address, and there `J` and `K` step through the rows of the
   list it was opened from and `Esc` goes back to it (`walk.svelte.ts`, #2733).
 
@@ -44,7 +46,7 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
-  import { PageReads } from "./reads.svelte";
+  import { heldBlock, PageReads } from "./reads.svelte";
   import { PageRails, pickedLine, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
@@ -53,6 +55,10 @@
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
+  import { PageWatch, silentSources } from "./watch.svelte";
+  import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
+  import TfLive from "./TfLive.svelte";
+  import { pageRefresh } from "../page-refresh.svelte";
 
   let {
     section,
@@ -83,24 +89,94 @@
   const sourceId = $derived(place.source ?? page?.sources[0]?.id ?? null);
   const source = $derived(page?.sources.find((one) => one.id === sourceId));
 
+  /**
+   * The fields the reader typed into and has not left: a read keeps the block that holds one as drawn, and the rest of
+   * its section lands (`landOver`). A field in no block keeps its whole section. A field no longer drawn holds nothing.
+   */
+  const typing = new Set<HTMLElement>();
+  function unsaved(): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (const field of typing) {
+      if (!field.isConnected) {
+        typing.delete(field);
+        continue;
+      }
+      const id = field.closest<HTMLElement>("section[data-section]")?.dataset["section"];
+      if (id === undefined) continue;
+      const block = field.closest<HTMLElement>(".tf-blk[data-block]")?.dataset["block"];
+      ids.add(block === undefined ? id : heldBlock(id, Number(block)));
+    }
+    return ids;
+  }
+  function typed(event: Event) {
+    if (event.target instanceof HTMLElement && inTextField(event.target)) typing.add(event.target);
+  }
+  function left(event: FocusEvent) {
+    if (event.target instanceof HTMLElement) typing.delete(event.target);
+  }
+
   /** What the page draws, from the held answer and the source (`reads.svelte.ts`). */
-  const reads = new PageReads(untrack(() => ports));
+  const reads = new PageReads(untrack(() => ports), unsaved);
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the
    * sections list moved, a kept page shown again) is the same string, and tells the read nothing.
    */
   const asking = $derived(page === undefined || source === undefined ? null : JSON.stringify([source.id, { page: page.role, path: place.path, state: place.state }]));
-  // A new address starts blank and draws its held answer at once; the same one shown again is read behind what it drew.
+  /** The address the watch reads, the one last started. */
+  let reading: [string, PageAddress] | null = null;
+  /** The watch (`watch.svelte.ts`): the address in front read again by itself while it is shown. */
+  const watch = new PageWatch({ read: (how) => (reading === null ? Promise.resolve("gone") : reads.read(reading[0], reading[1], how)) });
+  /** The source's default pace, which the descriptor names (#2742). */
+  const fallback = $derived(page?.pace ?? "15s");
+  /** The reader's choice for the source (#2743): `null` for none, `undefined` until read. */
+  const choice = $derived(source === undefined ? undefined : chosenPace(source.id));
+  /** The pace in force: the view's own while it names one, else the reader's choice, else the source's default. */
+  const pace = $derived(paceInForce(viewPace(reads.view), choice, fallback));
   $effect(() => {
-    if (!ready || !visible || asking === null) return;
-    const [id, address] = JSON.parse(asking) as [string, PageAddress];
-    // `Enter` waits for its own address's answer: another address read lets it go, so it never acts on a later visit.
+    const now = pace.pace;
+    untrack(() => watch.setPace(now));
+  });
+  /** Whether the window is shown: hidden, nothing is read. */
+  let windowShown = $state(typeof document === "undefined" || document.visibilityState !== "hidden");
+  onMount(() => {
+    const seen = () => (windowShown = document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  });
+  // A new address starts blank, draws its held answer at once and is read at once, a person's read. Shown again, the
+  // watch reads it once if its last read is older than the pace.
+  let started: string | null = null;
+  $effect(() => {
+    const on = ready && visible && asking !== null;
+    const shownNow = on && windowShown;
     untrack(() => {
-      if (entered !== null && entered !== asking) entered = null;
+      // Not while the window is hidden either: a new address is read once the reader can see it.
+      if (shownNow && asking !== started) {
+        started = asking;
+        reading = JSON.parse(asking!) as [string, PageAddress];
+        // `Enter` waits for its own address's answer: another address read lets it go, so it never acts on a later visit.
+        if (entered !== null && entered !== asking) entered = null;
+        watch.start();
+      }
+      watch.show(shownNow);
     });
-    reads.read(id, address);
-    return () => reads.stop();
+  });
+  onMount(() => () => {
+    watch.stop();
+    reads.stop();
+  });
+  // A silent source is named in the status bar while this page shows its last answer (#2744).
+  $effect(() => {
+    const id = source?.id;
+    const name = source?.display_name ?? id;
+    if (id === undefined || name === undefined || watch.fails === 0 || !visible) return;
+    untrack(() => silentSources.set(id, name));
+    return () => silentSources.delete(id);
+  });
+  // ⌘R reads now while the page is shown (#2156's registry): the page's *Refresh* is its *Live* control.
+  $effect(() => {
+    if (ready && visible && asking !== null) return untrack(() => pageRefresh.add({ kind: "detail", press: () => watch.press() }));
   });
 
   // ---- the rail (#2735): every source a top row, each source's rows its own adapter's answer ----
@@ -129,6 +205,18 @@
       for (const id of opened) rails.read(id, page.role);
     });
   });
+  // The rail's open sources join the watch's reads (#2742): a press reads them now, a tick behind (#2744), and a tick
+  // asks no source whose last rail read is still out. A first read leaves them to the rail's own reads above, which
+  // read on a show and on an opened source; a filter changes no rail.
+  onMount(() =>
+    watch.join((how) => {
+      if (how === "first" || page === undefined) return;
+      for (const one of railSources) {
+        if (memory.isShut(one.id) || (how === "tick" && rails.reading(one.id))) continue;
+        rails.read(one.id, page.role, how === "tick");
+      }
+    }),
+  );
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
   const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
   /** The parent whose *Keep finished…* dialog is open (#2753), from its rail row's menu. */
@@ -205,6 +293,7 @@
       const walk = currentWalk();
       return walk !== null && walk.list === location.hash ? (walk.rows[walk.at]?.key ?? null) : null;
     },
+    live,
   };
 
   /**
@@ -229,45 +318,65 @@
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
-      const by = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
-      const on = walk;
-      if (by === 0 || !shown() || on === null) return;
+      const key = event.key.toLowerCase();
+      if (!["j", "k", "r", "l"].includes(key) || !shown()) return;
+      // A held `R` or `L` is one press; a held `J` or `K` walks on, as before.
+      if (event.repeat && (key === "r" || key === "l")) return;
       const at = document.activeElement;
       if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
+      // `R` reads now and `L` pauses or goes on (ADR-0067): the address in front, and nothing else.
+      if (key === "r" || key === "l") {
+        if (asking === null) return;
+        event.preventDefault();
+        if (key === "r") watch.press();
+        else watch.toggle();
+        return;
+      }
+      const on = walk;
+      if (on === null) return;
       event.preventDefault();
-      stepWalk(by, (row) => pageHash(on.section, on.source, row.path));
+      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path));
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);
   });
 </script>
 
+{#snippet live()}<TfLive
+    {watch}
+    source={source?.display_name ?? sourceId ?? ""}
+    sourceId={source?.id ?? sourceId ?? ""}
+    {fallback}
+    choice={choice ?? null}
+    own={pace.whose === "view" ? pace.pace : null}
+  />{/snippet}
+
 <div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
   <TfSideEdge side="page-rail" />
   <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
   <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} />
   <TfScroller class="tf-bmain">
-    <div class="tf-full">
+    <div class="tf-full" oninput={typed} onfocusout={left}>
       {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
       {#if page !== undefined && source === undefined}
         <p class="tf-cfail">No enabled source called {sourceId} fills {page.name}.</p>
       {:else if view === null && reads.failed !== null}
+        <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
+        <div class="tf-acts tf-live-bar">{@render live()}</div>
         <p class="tf-cfail">{source?.display_name} could not be read: {reads.failed}</p>
       {:else if reads.none}
         <p class="tf-cfail">{source?.display_name} has no page {page?.name}.</p>
       {:else if view !== null}
         <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
         {@const note = { heldAt: reads.heldAt, source: source?.display_name ?? sourceId ?? "", failed: reads.failed }}
-        {#if !headed}<TfHeldNote {...note} />{/if}
+        {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
         {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
-          <section aria-label={shown.title}>
-            {#if n === 0 && headed}
-              <TfBlocks blocks={shown.blocks.slice(0, 1)} {host} />
-              <TfHeldNote {...note} />
-              <TfBlocks blocks={shown.blocks.slice(1)} {host} />
-            {:else}
-              <TfBlocks blocks={shown.blocks} {host} />
-            {/if}
+          <section aria-label={shown.title} data-section={shown.id}>
+            <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
+            {#each shown.blocks as block, b (b)}
+              <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} {host} /></div>
+              {#if b === 0 && n === 0 && headed}<TfHeldNote {...note} />{/if}
+            {/each}
           </section>
         {/each}
       {/if}

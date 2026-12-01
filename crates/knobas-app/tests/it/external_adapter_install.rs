@@ -1159,7 +1159,8 @@ async fn a_preview_names_the_page_the_adapter_adds_and_the_confirm_covers_it() {
 /// The installed pages, each with the enabled sources that fill its role
 /// (#2725): the fixture's page is answered once it is installed, with no
 /// source yet; then with the source that fills its custom role, and not the
-/// one switched off. Settings' row of the adapter names its page.
+/// one switched off. Settings' row of the adapter names its page, and the
+/// page carries the descriptor's default pace (#2742).
 #[tokio::test]
 async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() {
     use knobas_app::sources::{InstalledPage, PageSource};
@@ -1174,6 +1175,8 @@ async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() 
         role: "wasm-fixture:survey-desk".into(),
         name: "Survey desk".into(),
         adapter_kind: "wasm-fixture".into(),
+        // The descriptor's default pace (#2742), not knobas' fallback.
+        pace: knobas_source::page::Pace::FiveSeconds,
         sources,
     };
     assert_eq!(read().await.unwrap(), [page(Vec::new())]);

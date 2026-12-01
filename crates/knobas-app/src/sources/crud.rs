@@ -549,6 +549,8 @@ pub async fn delete(
     crate::site::forget_settings(pool, id).await?;
     // Its *Open matching links in knobas* handoff setting (ADR-0061).
     crate::link_handoff::forget_settings(pool, id).await?;
+    // The pace the reader chose for its page (#2743).
+    super::pace::forget(pool, id).await?;
     // Its keep times (#2752, ADR-0068).
     knobas_sync::expiry::forget(pool, id).await?;
     Ok(())
@@ -1641,7 +1643,7 @@ pub async fn installed_pages(
     pool: &PgPool,
     registry: &dyn AdapterRegistry,
 ) -> Result<Vec<super::InstalledPage>, sqlx::Error> {
-    let declared: Vec<(String, String, String)> = registry
+    let declared: Vec<(String, knobas_source::role::RolePage, String)> = registry
         .descriptors()
         .into_iter()
         .flat_map(|template| {
@@ -1649,7 +1651,7 @@ pub async fn installed_pages(
             template
                 .roles
                 .into_iter()
-                .filter_map(move |claim| Some((claim.role, claim.page?.name, kind.clone())))
+                .filter_map(move |claim| Some((claim.role, claim.page?, kind.clone())))
         })
         .collect();
     if declared.is_empty() {
@@ -1660,10 +1662,11 @@ pub async fn installed_pages(
     let mut pages: Vec<super::InstalledPage> = declared
         .iter()
         .zip(scopes)
-        .map(|((role, name, adapter_kind), scope)| super::InstalledPage {
+        .map(|((role, page, adapter_kind), scope)| super::InstalledPage {
             role: role.clone(),
-            name: name.clone(),
+            name: page.name.clone(),
             adapter_kind: adapter_kind.clone(),
+            pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
             sources: rows
                 .iter()
                 .filter(|row| row.enabled && scope.sources.contains(&row.id))

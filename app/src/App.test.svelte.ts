@@ -134,6 +134,8 @@ vi.mock("./lib/ipc/sources", () => ({
   pageView: () => Promise.resolve(null),
   pageHeld: () => Promise.resolve(null),
   pageRail: () => Promise.resolve(null),
+  pagePace: () => Promise.resolve(null),
+  setPagePace: (_id: string, pace: unknown) => Promise.resolve(pace),
   // A source's keep times (#2752): its adapter has no expiring kind here.
   sourceKeeps: () => Promise.resolve([]),
   setSourceKeep: () => Promise.resolve([]),

@@ -283,6 +283,12 @@ pub const PAGE: &str = "Survey desk";
 /// `range`, its filters (#2734); `scope`, the lane the rail picked (#2735).
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
 
+/// How often the page is read again while it is shown, by default (#2742):
+/// every 5 seconds, the mockup's pace, which is not knobas' own fallback, so
+/// the descriptor's default is the one a test sees.
+pub const PAGE_PACE: knobas_adapter_sdk::spi::page::Pace =
+    knobas_adapter_sdk::spi::page::Pace::FiveSeconds;
+
 /// The fixture's one source action (#1407), declared in the descriptor's
 /// `source_actions` and offered on every survey's view and on the page's
 /// head. A `static`, not a `const`: a const is copied into each place that
@@ -1266,7 +1272,9 @@ impl Adapter for Fixture {
         let mut payload_paths: Vec<_> = builds::payload_paths().into();
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
         let mut roles = vec![
-            RoleClaim::new(ROLE, []).with_page_state_keys(PAGE, &PAGE_STATE_KEYS),
+            RoleClaim::new(ROLE, [])
+                .with_page_state_keys(PAGE, &PAGE_STATE_KEYS)
+                .with_page_pace(PAGE_PACE),
             builds::role(),
         ];
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]

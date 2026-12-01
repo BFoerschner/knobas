@@ -3765,6 +3765,20 @@ item?: string | null, };
 export type OpenObjectKind = "repository" | "file" | "commit" | "range" | "pull_request" | "api_spec";
 
 /**
+ * How often a shown page is read again by itself (spec #2719, #2742,
+ * ADR-0067): the watch's pace. One of the five the reader picks from in the
+ * *Live* control, so an adapter, a view and a reader all name a pace the
+ * menu offers. On the wire as `"2s"`, `"5s"`, `"15s"`, `"1m"` and
+ * `"press"`.
+ *
+ * A source's default is its page's ([`RolePage::pace`](crate::role::RolePage::pace)),
+ * [`Pace::FALLBACK`] where the descriptor names none; a page head may name
+ * one of its own ([`Block::PageHead`](crate::view::Block::PageHead)'s
+ * `pace`), which wins while that view is shown.
+ */
+export type Pace = "2s" | "5s" | "15s" | "1m" | "press";
+
+/**
  * One address on a page, less its source (spec #2719, ADR-0066).
  */
 export type PageAddress = { 
@@ -6013,7 +6027,15 @@ actions: Array<ViewAction>,
  * shell draws the tab whose value the address holds as the open one,
  * and a press changes the address and reads. Left out when empty.
  */
-tabs?: Array<PageTab>, } | { "type": "table", columns: Array<TableColumn>, 
+tabs?: Array<PageTab>, 
+/**
+ * A pace of the view's own (#2743, ADR-0067): while this view is
+ * shown the watch reads it at this pace, over the reader's choice
+ * and the source's default, and the *Live* control says so. A
+ * running thing followed closely names `2s`; a form names `1m` or
+ * `press`. Left out when unset.
+ */
+pace?: Pace, } | { "type": "table", columns: Array<TableColumn>, 
 /**
  * In the order the adapter lists them; the shell keeps it.
  */

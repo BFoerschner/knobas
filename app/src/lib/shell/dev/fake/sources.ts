@@ -10,7 +10,7 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { PageAddress, ShownView } from "../../../ipc/entity";
+import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
 import { FIXTURE_PAGE_STATE_KEYS, fakeKeeps, fakePageRail, fakePageView, fakeParentKeeps } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
@@ -492,7 +492,7 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
   min_sync_interval_secs: 60,
   by_hand_by_default: false,
   // Its custom role brings the page *Survey desk* (#2725), as the real fixture's does.
-  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[], page: { name: "Survey desk" } }],
+  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[], page: { name: "Survey desk", pace: "5s" as const } }],
   // Its one write is its source action, *Book repair…* (#1407).
   write_ops: ["source_action"],
   entity_kinds: [{ id: "survey", label: "Survey", plural: "Surveys", monogram: "SV", full_sync_exhaustive: true }],
@@ -623,6 +623,8 @@ function installedPages(): InstalledPage[] {
               role: claim.role,
               name: claim.page.name,
               adapter_kind: template.adapter_kind,
+              // The descriptor's default pace (#2742), else knobas' own.
+              pace: claim.page.pace ?? ("15s" as const),
               sources: answeredSources()
                 .filter((source) => source.enabled && source.roles.some((own) => own.role === claim.role))
                 .map((source) => ({ id: source.id, display_name: source.display_name }))
@@ -892,6 +894,8 @@ function heldPageKey(sourceId: string, address: PageAddress): string {
 export function handlers(): Handlers {
   // The page answers held (#2730), per window: by source, path and the view state as the adapter is handed it.
   const heldPages = new Map<string, ShownView>();
+  // The reader's pace per source (#2743), per window as the held answers are.
+  const pagePaces = new Map<string, Pace>();
   const keeps = new Map<string, Map<string, Keep>>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
@@ -944,6 +948,15 @@ export function handlers(): Handlers {
     },
     // The last answer `page_view` read for the address (#2730), or `null`.
     page_held: (args) => heldPages.get(heldPageKey(String(args["sourceId"] ?? ""), args["address"] as PageAddress)) ?? null,
+    // The reader's pace for a source's page (#2743): a setting row per source, none until chosen.
+    page_pace: (args) => pagePaces.get(String(args["id"] ?? "")) ?? null,
+    set_page_pace: (args) => {
+      const id = String(args["id"] ?? "");
+      const pace = (args["pace"] ?? null) as Pace | null;
+      if (pace === null) pagePaces.delete(id);
+      else pagePaces.set(id, pace);
+      return pace;
+    },
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),

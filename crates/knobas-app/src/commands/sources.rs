@@ -252,23 +252,35 @@ pub async fn installed_pages<R: tauri::Runtime>(
 /// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
 /// maps, which the page draws under its crumbs;
 /// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+///
+/// `behind` (optional, additive; #2744, ADR-0067): the watch's tick, which
+/// nobody waits on. Its requests go in the background lane
+/// (`knobas_http::behind`), standing aside for a person's reads of the same
+/// server; the first read of an address and a pressed read are a person's.
+/// The cap of four in flight per source is kept by the page that issues the
+/// reads, so the HTTP crate is unchanged.
 #[tauri::command]
 pub async fn page_view<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     address: knobas_source::page::PageAddress,
+    behind: Option<bool>,
 ) -> Result<Option<knobas_source::view::SourceView>, IpcError> {
     let state = crate::sources::state(&app)?;
-    crud::page_view(
+    let read = crud::page_view(
         &state.pool,
         &state.secrets,
         &state.registry,
         &state.live,
         &source_id,
         &address,
-    )
-    .await
-    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    );
+    let answer = if behind == Some(true) {
+        knobas_http::behind(read).await
+    } else {
+        read.await
+    };
+    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
 /// The rail of source `source_id`'s adapter page `page`, the custom role
@@ -281,23 +293,33 @@ pub async fn page_view<R: tauri::Runtime>(
 /// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
 /// maps, which the rail says on the source's own row;
 /// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+///
+/// `behind` (optional, additive; #2742, #2744, ADR-0067): the watch's tick,
+/// which reads the rail's open sources with the page, in the background lane
+/// (`knobas_http::behind`), as [`page_view`]'s. The rail's own reads and a
+/// press are a person's.
 #[tauri::command]
 pub async fn page_rail<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     page: String,
+    behind: Option<bool>,
 ) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
     let state = crate::sources::state(&app)?;
-    crud::page_rail(
+    let read = crud::page_rail(
         &state.pool,
         &state.secrets,
         &state.registry,
         &state.live,
         &source_id,
         &page,
-    )
-    .await
-    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    );
+    let answer = if behind == Some(true) {
+        knobas_http::behind(read).await
+    } else {
+        read.await
+    };
+    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
 /// The last answer read for `address` on source `source_id`'s adapter page
@@ -327,6 +349,41 @@ pub async fn page_held<R: tauri::Runtime>(
     )
     .await
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The pace the reader chose for source `id`'s adapter page (spec #2719,
+/// #2743, ADR-0067), or `None` for the source's default
+/// ([`crate::sources::pace::page_pace`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_pace(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+) -> Result<Option<knobas_source::page::Pace>, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::pace::page_pace(&pool, &id).await
+}
+
+/// Store the reader's pace for source `id`'s adapter page, `None` for the
+/// source's default, and answer what is now stored, so the *Live* menu and
+/// Settings draw what the database holds.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_pace(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    pace: Option<knobas_source::page::Pace>,
+) -> Result<Option<knobas_source::page::Pace>, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::pace::set_page_pace(&pool, &id, pace).await
 }
 
 /// Check every installed adapter for a newer release (#1209), on demand.
@@ -1415,7 +1472,7 @@ mod tests {
             "sources",
             MIRROR,
             "app/src/lib/ipc/sources.ts",
-            34,
+            36,
         );
     }
 }

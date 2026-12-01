@@ -14,6 +14,10 @@
   credential gives up its words next, never its *Re-enter password*, and the
   queue control never shrinks.
 
+  A source a shown adapter page found silent (#2744) is named after the
+  healthy run, in warn tone, while its page keeps its last answer under the
+  held line: *Harbour yard does not answer*.
+
   Drawn from what the shell hands it; the readings are `status.ts`'s.
 -->
 <script lang="ts">
@@ -34,6 +38,7 @@
     zoom = windowZoom,
     clip = clipNow,
     onclearclip = () => void clipboardClear().catch(() => {}),
+    silent = [],
   }: {
     readings: SourceReading[];
     /** Writes still waiting to be sent. */
@@ -46,6 +51,8 @@
     /** What the clipboard holds for knobas (ADR-0056): a secret it put there, until it clears. */
     clip?: () => ClipState;
     onclearclip?: () => void;
+    /** The names of the sources a shown page's watch found silent (`adapter-page/watch.svelte.ts`). */
+    silent?: readonly string[];
   } = $props();
   const held = $derived(clip());
   const clipUntil = $derived(held.until ? Date.parse(held.until) : 0);
@@ -64,6 +71,9 @@
       {:else}{#each healthy as reading (reading.id)}<span class={`tf-read tf-${reading.tone}`}>{reading.text}</span>{/each}{/if}
     </span>
   {/if}
+  {#each silent as name (name)}
+    <span class="tf-read tf-warn tf-silent" title="A live read of {name} found no answer. The page keeps what it last read.">{name} does not answer</span>
+  {/each}
   {#each failed as reading (reading.id)}
     <span class="tf-bad">
       <span class="tf-bad-t" title={reading.text}>{reading.text}</span>

@@ -1,5 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
-import type { KindInfo, Tone } from "./entity";
+import type { KindInfo, Pace, Tone } from "./entity";
 import type { Offers } from "./passwords";
 
 /**
@@ -477,6 +477,13 @@ name: string,
  * The adapter that declares it.
  */
 adapter_kind: string, 
+/**
+ * How often its sources are read again while the page is shown, unless
+ * the reader chose otherwise (#2742, ADR-0067): the descriptor's
+ * default, else [`Pace::FALLBACK`](knobas_source::page::Pace::FALLBACK).
+ * The *Live* control marks it as the source's default.
+ */
+pace: Pace, 
 /**
  * The enabled sources that fill the role, in id order; empty when none
  * does, and the nav then draws no entry for it.
@@ -1636,7 +1643,14 @@ name: string,
  * keyboard's keys are the shell's, and an adapter declares none
  * (ADR-0066).
  */
-state_keys?: Array<string>, };
+state_keys?: Array<string>, 
+/**
+ * How often the page is read again while it is shown (#2742,
+ * ADR-0067): the source's default pace, which the *Live* control marks
+ * and the reader may change per source. `None` is
+ * [`Pace::FALLBACK`](crate::page::Pace::FALLBACK). Left out when unset.
+ */
+pace?: Pace, };
 
 /**
  * One run a role view's *Sync now* started or joined (#2106): the source it

@@ -2,11 +2,12 @@
  * The rail's tree (#2735): every source a top row in the sources' order, its adapter's rows under it, folds and shut
  * sources as the reader left them, and the row picked the one whose address the page stands on.
  */
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import type { PageRail } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
-import { countText, pickedLine, RAIL_ROWS, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
+import { countText, PageRails, pickedLine, RAIL_ROWS, railCells, RailMemory, railTree, type RailAnswer } from "./rail.svelte";
+import { forgetWatch, heldToFour } from "./watch.svelte";
 
 const SECTION = "wasm-fixture.survey-desk";
 const SOURCES = [
@@ -117,4 +118,30 @@ test("a row's counts stand in three fixed columns, each its tone's bubble and th
   ]);
   expect(cells[2]!.href).toBe("#/wasm-fixture.survey-desk/a-yard?scope=rail&state=err");
   expect(railCells(SECTION, "a-yard", [count("err", 1)]).slice(1), "a column with no count is empty, and kept").toEqual([null, null]);
+});
+
+test("a rail's reads count toward the page's four in flight per source, say whether one is out, and a tick's goes behind (#2742, #2744)", async () => {
+  forgetWatch();
+  const asked: [string, boolean][] = [];
+  const out: (() => void)[] = [];
+  const rails = new PageRails({
+    pageRail: (sourceId, _page, behind) => {
+      asked.push([sourceId, behind]);
+      return new Promise<PageRail | null>((resolve) => out.push(() => resolve({ rows: [], counts: [] })));
+    },
+  });
+  for (let n = 0; n < 3; n++) void heldToFour("a", () => new Promise<void>(() => {}));
+  rails.read("a", "x:desk", true);
+  rails.read("b", "x:desk");
+  expect(rails.reading("a")).toBe(true);
+  expect(asked, "three page reads and the rail make four").toEqual([["a", true], ["b", false]]);
+  rails.read("a", "x:desk");
+  await Promise.resolve();
+  expect(asked, "a fifth waits").toHaveLength(2);
+  out.shift()!();
+  await vi.waitFor(() => expect(asked).toHaveLength(3));
+  out.shift()!();
+  await vi.waitFor(() => expect(rails.reading("b")).toBe(false));
+  expect(rails.reading("a"), "the second read of a is still out").toBe(true);
+  forgetWatch();
 });

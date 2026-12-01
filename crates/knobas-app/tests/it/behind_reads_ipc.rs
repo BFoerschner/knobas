@@ -85,6 +85,34 @@ impl Source for Fake {
     ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
         Ok(None)
     }
+    async fn page_view(
+        &self,
+        address: &knobas_source::page::PageAddress,
+    ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("page", knobas_http::current_lane()));
+        Ok(Some(knobas_source::view::SourceView::new(vec![
+            knobas_source::view::ViewSection {
+                id: "page".to_owned(),
+                title: address.path.clone(),
+                count: None,
+                deferred: false,
+                blocks: Vec::new(),
+            },
+        ])))
+    }
+    async fn page_rail(
+        &self,
+        _page: &str,
+    ) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("rail", knobas_http::current_lane()));
+        Ok(Some(knobas_source::page::PageRail::default()))
+    }
     async fn reachable_transitions(&self, _entity: &str) -> Result<Vec<String>, SourceError> {
         self.lanes
             .lock()
@@ -198,7 +226,9 @@ fn invoke(
         .invoke_handler(tauri::generate_handler![
             knobas_app::commands::entity::reachable_transitions,
             knobas_app::commands::entity::ticket_fields,
-            knobas_app::commands::entity::field_options
+            knobas_app::commands::entity::field_options,
+            knobas_app::commands::sources::page_view,
+            knobas_app::commands::sources::page_rail
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("mock app");
@@ -282,5 +312,76 @@ async fn a_read_ahead_of_a_press_goes_behind_and_a_persons_goes_first() {
             ("fields", Interactive),
             ("options", Interactive),
         ]
+    );
+}
+
+/// The watch's tick of an adapter page goes in the background lane (#2744,
+/// ADR-0067): `page_view` with `behind: true` stands aside for a person's
+/// reads of the same server; the first read of an address and a pressed
+/// read, without it or with `false`, are a person's. Red before: the
+/// command took no `behind` and every read was a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_s_tick_of_a_page_goes_behind_and_a_persons_read_goes_first() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let address = json!({ "page": "mock:desk", "path": "yard" });
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![
+                ("page_view", json!({ "sourceId": SRC, "address": address })),
+                (
+                    "page_view",
+                    json!({ "sourceId": SRC, "address": address, "behind": true }),
+                ),
+                (
+                    "page_view",
+                    json!({ "sourceId": SRC, "address": address, "behind": false }),
+                ),
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    for answer in &answers {
+        assert_eq!(answer["sections"][0]["title"], "yard", "{answer}");
+    }
+    use knobas_http::Lane::{Background, Interactive};
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [
+            ("page", Interactive),
+            ("page", Background),
+            ("page", Interactive)
+        ]
+    );
+}
+
+/// The rail's open sources join the watch's tick (#2742, #2744): `page_rail`
+/// with `behind: true` goes in the background lane, as the page's tick does;
+/// without it, the rail's own read and a press, it is a person's. Red before:
+/// the command took no `behind` and every rail read was a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_s_tick_of_a_rail_goes_behind_and_a_persons_read_goes_first() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![
+                ("page_rail", json!({ "sourceId": SRC, "page": "mock:desk" })),
+                (
+                    "page_rail",
+                    json!({ "sourceId": SRC, "page": "mock:desk", "behind": true }),
+                ),
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    use knobas_http::Lane::{Background, Interactive};
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [("rail", Interactive), ("rail", Background)]
     );
 }

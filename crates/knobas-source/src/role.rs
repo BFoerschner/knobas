@@ -91,6 +91,7 @@ impl RoleClaim {
         self.page = Some(RolePage {
             name: name.to_owned(),
             state_keys: Vec::new(),
+            pace: None,
         });
         self
     }
@@ -102,7 +103,18 @@ impl RoleClaim {
         self.page = Some(RolePage {
             name: name.to_owned(),
             state_keys: keys.iter().map(|&key| key.to_owned()).collect(),
+            pace: None,
         });
+        self
+    }
+
+    /// The claim with its page read again at `pace` by default (#2742).
+    /// Nothing for a claim with no page.
+    #[must_use]
+    pub fn with_page_pace(mut self, pace: crate::page::Pace) -> Self {
+        if let Some(page) = self.page.as_mut() {
+            page.pace = Some(pace);
+        }
         self
     }
 }
@@ -128,6 +140,13 @@ pub struct RolePage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub state_keys: Vec<String>,
+    /// How often the page is read again while it is shown (#2742,
+    /// ADR-0067): the source's default pace, which the *Live* control marks
+    /// and the reader may change per source. `None` is
+    /// [`Pace::FALLBACK`](crate::page::Pace::FALLBACK). Left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pace: Option<crate::page::Pace>,
 }
 
 /// The most characters a page's name has: what the nav entry has room for.
@@ -1586,6 +1605,23 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&keyed).unwrap()["page"],
             serde_json::json!({"name": "Desk", "state_keys": ["tab"]})
+        );
+        // The page's default pace (#2742): its short word, left out when unset.
+        let paced = RoleClaim::new("forge:desk", [])
+            .with_page("Desk")
+            .with_page_pace(crate::page::Pace::FiveSeconds);
+        let json = serde_json::to_value(&paced).unwrap();
+        assert_eq!(
+            json["page"],
+            serde_json::json!({"name": "Desk", "pace": "5s"})
+        );
+        assert_eq!(serde_json::from_value::<RoleClaim>(json).unwrap(), paced);
+        assert_eq!(
+            RoleClaim::new("forge:desk", [])
+                .with_page_pace(crate::page::Pace::Minute)
+                .page,
+            None,
+            "a claim with no page has no pace"
         );
     }
 }

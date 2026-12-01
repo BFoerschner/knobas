@@ -376,6 +376,8 @@ fn row(t: &lanes::Held, now: i64) -> Value {
 
 /// One transfer's address (#2733): a head with its state and step, and
 /// facts. A transfer the yard no longer holds, or a key of none, says so.
+/// A transfer's address names a pace of its own (#2743): every 2 seconds, a
+/// running thing followed closely, over the reader's choice for the source.
 fn transfer(now: Option<i64>, key: &str) -> Value {
     let Some(t) = now.and_then(|now| lanes::held(now).into_iter().find(|t| t.key == key)) else {
         return page(vec![json!({
@@ -396,6 +398,7 @@ fn transfer(now: Option<i64>, key: &str) -> Value {
             fact("Bay", t.bay.to_string()),
         ],
         "actions": [],
+        "pace": "2s",
     })])
 }
 
