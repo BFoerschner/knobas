@@ -110,7 +110,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 30 | a kind that expires declares its finished instant, resting states of its own state map and a well-formed group, and the finished instant and the group resolve on a resting record |
 | 31 | a kind that opens on a page names a page a role it claims declares and a path holding `{key}` once, and `page-view` answers a view at the address of its first record |
 | 32 | each tone a kind counts on the nav is one its own state map draws, named once |
-| 33 | the tables of each view `page-view` answers at a page's first address and at clause 31's addresses name themselves apart: at most one names no `id`, and no two share one ([pages.md](pages.md#table)) |
+| 33 | the tables of each view `page-view` answers at a page's first address and at clause 31's addresses name themselves apart: at most one names no `id`, and no two share one ([pages.md](pages.md#table)). knobas' host fails the read of a view that breaks it, so a page's first address whose `page-view` fails fails the clause too |
 
 ## Writes
 

@@ -995,6 +995,10 @@ where
     //     table of a view names no `id` and no two share one -- see
     //     `SourceView::check_tables`. Held on the first address of each page
     //     and on the addresses clause 31 opens, wherever the source answers.
+    //     The external host refuses such a view as a failed read
+    //     (`family::pages::page_view`), and that is how the battery sees an
+    //     external adapter's, so a page's first address whose read fails
+    //     fails here too.
     let mut addresses: Vec<crate::page::PageAddress> = d
         .roles
         .iter()
@@ -1013,10 +1017,14 @@ where
         }
     }
     for address in addresses {
-        if let Ok(Some(view)) = s.page_view(&address).await
-            && let Err(error) = view.check_tables()
-        {
-            panic!("page_view of {address:?}: {error}");
+        match s.page_view(&address).await {
+            Ok(Some(view)) => {
+                if let Err(error) = view.check_tables() {
+                    panic!("page_view of {address:?}: {error}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => panic!("page_view of {address:?} fails: {error}"),
         }
     }
 }
@@ -3417,6 +3425,9 @@ mod tests {
         DrawsTwoTablesNamedApart,
         /// The same two tables, neither naming itself (clause 33).
         DrawsTwoTablesNamingNone,
+        /// The same two tables behind the external host, which fails the
+        /// read of such a view (clause 33).
+        DrawsTwoTablesNamingNoneBehindTheHost,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Declares `Capability::Refresh` and reads its item back as the
@@ -3562,6 +3573,7 @@ mod tests {
                         Behavior::DeclaresAPage
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
+                        | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -4104,6 +4116,16 @@ mod tests {
             &self,
             address: &crate::page::PageAddress,
         ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            if self.behavior == Behavior::DrawsTwoTablesNamingNoneBehindTheHost
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                // As `knobas-wasm-host`'s `family::pages::page_view` refuses it.
+                return Err(SourceError::protocol(
+                    "test adapter: page view of \"\": two tables name no `id`: every table of a \
+                     view but one names itself",
+                ));
+            }
             let two = match self.behavior {
                 Behavior::DrawsTwoTablesNamedApart => Some("steps"),
                 Behavior::DrawsTwoTablesNamingNone => Some(""),
@@ -4774,6 +4796,17 @@ mod tests {
         rejects(
             Behavior::DrawsTwoTablesNamingNone,
             "two tables name no `id`: every table of a view but one names itself",
+        )
+        .await;
+    }
+
+    /// Through the external host, which is how an adapter with a page runs
+    /// the battery, such a view is a failed read: clause 33 fails on it too.
+    #[tokio::test]
+    async fn rejects_a_page_whose_read_the_host_fails_for_its_tables() {
+        rejects(
+            Behavior::DrawsTwoTablesNamingNoneBehindTheHost,
+            "fails: protocol: test adapter: page view of \"\": two tables name no `id`",
         )
         .await;
     }
