@@ -82,6 +82,25 @@ const PAGE = `
   const atOnce = (mine) => { const ends = mine.filter((x) => x.end !== null).map((x) => x.end); if (!ends.length) return mine; const first = Math.min(...ends); return mine.filter((x) => x.start <= first); };
   // A key that sends no read (Docs' spaces filter, which narrows what the page holds): its rows are the first frame that changed after it.
   const answeredAt = (r) => { if (r.reads.length === 0) return r.key; const mine = atOnce(calls.filter((x) => r.key !== null && x.start >= r.key && r.reads.some(([cmd, holds, lacks]) => x.cmd === cmd && (!holds || x.what.includes(holds)) && (!lacks || !x.what.includes(lacks))))); return mine.length && mine.every((x) => x.end !== null) ? Math.max(...mine.map((x) => x.end)) : null; };
+  /** How many rows stand before \`e\` in its watched list's body (a case's \`joins\`). */
+  const rowsAbove = (body, e) => (body === null ? 0 : [...body.querySelectorAll("[role=row]")].indexOf(e));
+  /** A row's place: its box, and where it stands in a watched list's body. */
+  const place = (e) => {
+    const b = e.getBoundingClientRect();
+    const body = run?.joins ? e.closest(run.joins) : null;
+    return [e, b.top, b.left, b.height, body, body?.getBoundingClientRect().top ?? null, rowsAbove(body, e)];
+  };
+  /**
+   * A watched list's row pushed down by the rows that came in above it, a row's height each, its body where it was: new
+   * rows joining while the reader is off the list (spec #2719, ADR-0067), not a move (#2767, as \`open-probe.js\`).
+   */
+  const joined = (r, [e, top, left, height, body, bodyTop, above]) => {
+    if (!r.joins || body === null || !e.isConnected || !body.isConnected || height < 4) return false;
+    const b = e.getBoundingClientRect();
+    if (Math.abs(b.left - left) > 1 || Math.abs(body.getBoundingClientRect().top - bodyTop) > 1) return false;
+    const came = rowsAbove(body, e) - above;
+    return came > 0 && Math.abs(b.top - top - came * height) <= 1;
+  };
   const tick = (t) => {
     if (!run || run.done) return;
     frames.push(t);
@@ -90,19 +109,22 @@ const PAGE = `
     if (r.ready && r.readyAt === null && r.key !== null) { try { if (r.ready()) r.readyAt = t; } catch {} }
     if (r.snap === null) {
       const at = r.ready ? r.readyAt : answeredAt(r);
-      if (at !== null && r.changes.some((c) => c >= at)) r.snap = [...r.el.querySelectorAll(ROWS)].filter(onScreen).map((e) => [e, e.getBoundingClientRect().top, e.getBoundingClientRect().left]);
-    } else if (r.snap.some(([e, top, left]) => !e.isConnected || Math.abs(e.getBoundingClientRect().top - top) > 1 || Math.abs(e.getBoundingClientRect().left - left) > 1)) {
-      r.movedFrames += 1;
-      r.snap = r.snap.filter(([e]) => e.isConnected).map(([e]) => [e, e.getBoundingClientRect().top, e.getBoundingClientRect().left]);
+      if (at !== null && r.changes.some((c) => c >= at)) r.snap = [...r.el.querySelectorAll(ROWS)].filter(onScreen).map(place);
+    } else {
+      const moved = r.snap.filter((s) => !s[0].isConnected || Math.abs(s[0].getBoundingClientRect().top - s[1]) > 1 || Math.abs(s[0].getBoundingClientRect().left - s[2]) > 1);
+      if (moved.length) {
+        if (!moved.every((s) => joined(r, s))) r.movedFrames += 1;
+        r.snap = r.snap.filter(([e]) => e.isConnected).map(([e]) => place(e));
+      }
     }
     requestAnimationFrame(tick);
   };
   window.__keys = {
-    arm(expect, root, reads, ready = null) {
+    arm(expect, root, reads, ready = null, joins = null) {
       calls.length = 0;
       frames.length = 0;
       const el = root.split(", ").map((sel) => document.querySelector(sel)).find(Boolean);
-      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0, ready: ready ? new Function("return (" + ready + ")") : null, readyAt: null };
+      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0, ready: ready ? new Function("return (" + ready + ")") : null, readyAt: null, joins };
       const r = run;
       const name = (n) => { const e = n.nodeType === 1 ? n : n.parentElement; return e ? e.tagName.toLowerCase() + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\s+/).join(".") : "") : "?"; };
       r.what = [];
@@ -291,6 +313,7 @@ const yardPill = (before) => `${yard}
   const pill = [...document.querySelectorAll(".tf-kept:not([hidden]) .tf-vf .tf-fchips button")].find((b) => b.textContent.trim().startsWith(${JSON.stringify(before)}));
   if (!pill) throw new Error("no pill " + ${JSON.stringify(before)});
   pill.focus();
+  window.__pillFrom = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((row) => row.dataset.key).join(" ");
   return true;`;
 /** The yard with its row `before` (from 0) picked and focused, as the arrows leave it (#2733). */
 const yardRow = (before) => `${yard}
@@ -312,6 +335,8 @@ const yardWalk = (before) => `${yard}
   document.activeElement?.blur?.();
   window.__walkFrom = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1").textContent;
   return true;`;
+/** The pressed pill's rows drawn: the table holds other rows than before the key. */
+const PILLED = `(() => { const keys = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((row) => row.dataset.key).join(" "); return keys !== "" && keys !== window.__pillFrom; })()`;
 /** The next transfer's address drawn: its head's title, another than the one the key left. */
 const WALKED = `(() => { const h = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1"); return !!h && h.textContent.trim() !== "" && h.textContent !== window.__walkFrom; })()`;
 // A new address's first answer is what knobas holds of it, the held read or the mirror's draw (ADR-0067): that is the
@@ -321,8 +346,8 @@ const ADAPTER_READS = [["page_held"]];
 const ADAPTER_ROOT = ".tf-kept:not([hidden]) .tf-pv";
 
 const CASES = [
-  { name: "adapter-pill", presses: [["Running", "Enter"], ["Waiting", "Enter"], ["Failed", "Enter"], ["Paused", "Enter"], ["Done", "Enter"]], setup: yardPill, root: ADAPTER_ROOT, reads: ADAPTER_READS },
-  { name: "adapter-pick", presses: [["0", "ArrowDown"], ["3", "ArrowDown"], ["7", "ArrowDown"], ["1", "ArrowDown"], ["5", "ArrowDown"], ["9", "ArrowDown"], ["2", "ArrowDown"]], setup: yardRow, root: ADAPTER_ROOT, reads: [] },
+  { name: "adapter-pill", presses: [["Running", "Enter"], ["Waiting", "Enter"], ["Failed", "Enter"], ["Paused", "Enter"], ["Done", "Enter"]], setup: yardPill, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: PILLED, joins: ".tf-vt-body" },
+  { name: "adapter-pick", presses: [["0", "ArrowDown"], ["3", "ArrowDown"], ["7", "ArrowDown"], ["1", "ArrowDown"], ["5", "ArrowDown"], ["9", "ArrowDown"], ["2", "ArrowDown"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], joins: ".tf-vt-body" },
   { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
@@ -468,7 +493,7 @@ for (const rate of throttles) {
           await js(`(async () => { ${k.setup(before)} })()`);
           await cpu(rate);
           await sleep(400);
-          if (!(await js(`__keys.arm(${JSON.stringify(key)}, ${JSON.stringify(k.root)}, ${JSON.stringify(k.reads)}, ${JSON.stringify(k.ready ?? null)})`))) throw new Error("no root");
+          if (!(await js(`__keys.arm(${JSON.stringify(key)}, ${JSON.stringify(k.root)}, ${JSON.stringify(k.reads)}, ${JSON.stringify(k.ready ?? null)}, ${JSON.stringify(k.joins ?? null)})`))) throw new Error("no root");
           await press(key);
           await sleep(settleMs);
           const r = await js("__keys.result()");

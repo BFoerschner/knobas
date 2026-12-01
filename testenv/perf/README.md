@@ -724,9 +724,11 @@ the cores. Read a miss of a few ms against the machine's load and the backend's 
 **An adapter page's keys** (spec #2719, #2755): `adapter-pill` presses a pill of the fixture's yard with `Enter`,
 `adapter-pick` picks the next row with `↓`, and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
 next and the previous row's. `keys-budget.sh` installs the fixture into the backend's copy first (`fixture-page.mjs`,
-*Opening a page*). A pill's rows are the frame after the address's first answer (`page_held`: the held read or the
-mirror's draw). `J` and `K` are timed by a `ready` predicate, the next transfer's title drawn, since whichever of their
-reads lands first draws it. Their lines are Björn's key targets, 100, 200 and 200 ms.
+*Opening a page*). Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
+`J`'s and `K`'s, the next transfer's title drawn. Whichever of the page's reads lands first draws them, and a pill's rows
+were drawn before `page_held` answered in some presses, which timed to its answer then drew nothing. The pill's and the
+pick's table counts a row pushed down by rows joining above it as no move, as `open-probe.js` does (#2767). Their lines
+are Björn's key targets, 100, 200 and 200 ms.
 
 `everything-letter` has lines of its own since the one-letter pass (2026-11-15,
 `docs/decisions/2026-11-15-one-letter-is-answered-by-names.md`): 70, 100 and 130 ms at 1x, 4x and 6x, where it measured
