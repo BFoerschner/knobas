@@ -57,6 +57,12 @@ impl Yard {
 
     /// A run of the yard from its stored cursor: the first is a full sync.
     async fn sync(&self) {
+        self.sync_judged_at(noon()).await;
+    }
+
+    /// [`Yard::sync`] with the engine judging expiry at `engine` (#2751),
+    /// the yard itself still at noon.
+    async fn sync_judged_at(&self, engine: chrono::DateTime<chrono::Utc>) {
         let source = self
             .registry
             .build(knobas_source::instance::SourceInstance {
@@ -71,12 +77,8 @@ impl Yard {
             })
             .expect("the yard builds");
         let mut conn = self.connector.connect().await.unwrap();
-        // The engine judges expiry at the fixture's own pinned instant (#2751).
-        let noon = chrono::DateTime::parse_from_rfc3339(NOON)
-            .unwrap()
-            .with_timezone(&chrono::Utc);
         knobas_sync::expiry::at(
-            noon,
+            engine,
             knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, source.as_ref()),
         )
         .await
@@ -131,6 +133,14 @@ impl Yard {
         keys.sort();
         keys
     }
+}
+
+/// Noon, the yard's pinned instant, which the engine judges expiry at too
+/// unless a test says otherwise (#2751).
+fn noon() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(NOON)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
 }
 
 fn at(path: &str, state: &[(&str, &[&str])]) -> PageAddress {
@@ -388,4 +398,45 @@ fn started(key: &str) -> i64 {
         _ => 90,
     };
     number.parse::<i64>().unwrap() * every
+}
+
+/// An expired item is still found by searching the page, read from the
+/// source (user story 73, #2751): a done transfer past its keep time leaves
+/// the mirror, so the page's draw of a search for it lists nothing, and
+/// the source's answer to the same search lists it.
+#[tokio::test]
+async fn an_expired_transfer_is_found_by_searching_the_page_read_from_the_source() {
+    let yard = Yard::new("page-draw-expired").await;
+    yard.sync().await;
+    let key = yard
+        .mirrored(&["done"])
+        .await
+        .into_iter()
+        .next()
+        .expect("the sync keeps a done transfer");
+
+    // Two days on, the engine finds every done transfer past its day.
+    yard.sync_judged_at(noon() + chrono::Duration::days(2))
+        .await;
+    let expired: bool = sqlx::query_scalar("select expired from knobas.entity where id = $1")
+        .bind(format!("yard:{key}"))
+        .fetch_one(&yard.pool)
+        .await
+        .unwrap();
+    assert!(expired, "{key} left the mirror as expired");
+
+    let search = at("", &[("q", &[key.as_str()])]);
+    let drawn = yard
+        .first(&search)
+        .await
+        .expect("the search is drawn from the mirror");
+    assert!(drawn.drawn);
+    assert!(
+        !row_keys(&drawn.view).contains(&key),
+        "the mirror no longer holds it"
+    );
+    assert!(
+        row_keys(&yard.read(&search).await).contains(&key),
+        "the source's answer to the search finds it"
+    );
 }

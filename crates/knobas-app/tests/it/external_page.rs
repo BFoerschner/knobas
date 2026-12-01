@@ -91,7 +91,8 @@ async fn each_source_answers_the_view_of_its_own_address() {
         unreachable!()
     };
     assert_eq!(chip.as_deref(), Some("failed"));
-    assert_eq!(facts.len(), 5, "a count per state: {facts:?}");
+    // A count per state, and the gate (#2749).
+    assert_eq!(facts.len(), 6, "a count per state and the gate: {facts:?}");
 
     let quay = read(&pool, &registry, "quay", &first)
         .await
