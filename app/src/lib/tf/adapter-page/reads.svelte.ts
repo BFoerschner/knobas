@@ -172,23 +172,43 @@ export function heldBlock(section: string, block: number): string {
 }
 
 /**
+ * Each block's JSON, once: a block drawn was said when it landed, so a read compares only its own (#2755: a table of
+ * thousands of rows said three times a read, whole, held the scroll for a frame or more at 4x).
+ */
+const saidOf = new WeakMap<object, string>();
+function said(value: object): string {
+  let text = saidOf.get(value);
+  if (text === undefined) {
+    text = JSON.stringify(value);
+    saidOf.set(value, text);
+  }
+  return text;
+}
+
+/** Whether two sections, or two views, say the same apart from what they hold (`blocks`, `sections`). */
+const sameBesides = (left: object, right: object, key: string) => JSON.stringify({ ...left, [key]: null }) === JSON.stringify({ ...right, [key]: null });
+
+/**
  * `next` with every section and block that is unchanged from `drawn` kept as `drawn`'s own object, so what is drawn
  * from it is not drawn again: a new answer replaces only where it differs. What `kept` names stays as drawn whatever
  * the answer says of it, a block ({@link heldBlock}) or a whole section: it holds a field the reader is typing in. The
- * rest of its section lands, so a search field held does not hold the table beside it.
+ * rest of its section lands, so a search field held does not hold the table beside it. Blocks are compared one by one,
+ * each said once; a section, and the view, are unchanged when all they hold is and nothing else of them changed.
  */
 export function landOver(drawn: SourceView | null, next: SourceView, kept: ReadonlySet<string> = new Set()): SourceView {
   if (drawn === null) return next;
-  const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
   const sections = next.sections.map((section) => {
     const was = drawn.sections.find((one) => one.id === section.id);
     if (was === undefined) return section;
-    if (same(was, section) || kept.has(section.id)) return was;
+    if (kept.has(section.id)) return was;
     const keep = (block: ViewBlock, n: number) => {
       const old = was.blocks[n];
-      return old !== undefined && (same(old, block) || kept.has(heldBlock(section.id, n))) ? old : block;
+      return old !== undefined && (kept.has(heldBlock(section.id, n)) || said(old) === said(block)) ? old : block;
     };
-    return { ...section, blocks: section.blocks.map(keep) };
+    const blocks = section.blocks.map(keep);
+    const same = blocks.length === was.blocks.length && blocks.every((block, n) => block === was.blocks[n]) && sameBesides(was, section, "blocks");
+    return same ? was : { ...section, blocks };
   });
-  return same(drawn, next) ? drawn : { ...next, sections };
+  const same = sections.length === drawn.sections.length && sections.every((section, n) => section === drawn.sections[n]) && sameBesides(drawn, next, "sections");
+  return same ? drawn : { ...next, sections };
 }
