@@ -1554,6 +1554,16 @@ live-everything *args:
 live-demo: (live-sources "")
     just demo
 
+# The way an adapter's page is shown (spec #2719): the fixture adapter built
+# when stale, installed on the demo profile from its manifest (once), and a
+# source of it with its yard on, `fixture-yard`; `--second` adds
+# `fixture-quay` too, for the rail. No server: the fixture makes its data up.
+# Quit any demo knobas first. testenv/README.md *The fixture as a source*.
+# `just demo` with the fixture adapter installed and a source of it.
+fixture-demo *args: wasm-fixture
+    testenv/fixture-sources.sh {{ args }}
+    just demo
+
 # testenv/README.md, *Björn's scale*: `just seed-scale jira`, `... confluence`,
 # `... teamcity`, `... gitea`, `... forgejo`, `... kuma`, each with `--count N`
 # for another size or `--plan-only` for the plan's numbers without a server.
