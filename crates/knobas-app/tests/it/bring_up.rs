@@ -160,6 +160,89 @@ async fn a_retried_bring_up_that_refuses_a_loaded_adapter_unloads_it() {
     );
 }
 
+/// #2774: bring-up loads the installed adapters (#1202) **before** it stores
+/// the declarations, and before the scheduler starts over them: a bring-up
+/// that skipped the load would leave an installed adapter missing after
+/// every restart. It stored the declarations first, without the installed
+/// ones, and the
+/// first command after `Ready` stored them again with them: two changes at
+/// every start, each recomputing what the declarations reach (22 and 27 s
+/// on Björn's scale), and the second dropping every ticket's card after the
+/// fill had written them, where an installed adapter declares tickets as the
+/// fixture does. The Tickets board then read every ticket's payload until
+/// the next start, which did the same again.
+#[tokio::test(flavor = "multi_thread")]
+async fn bring_up_loads_the_installed_adapters_before_it_stores_the_declarations() {
+    let (pool, connector) = scratch("bring-up-declares-installed").await;
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    install_fixture(
+        &pool,
+        &Registry::default(),
+        &install::store_dir(&profile.dir),
+    )
+    .await;
+    let jira = crate::item_card::source(&pool, "jira").await;
+    crate::item_card::upsert(&pool, &jira, &crate::item_card::jira_tickets()).await;
+
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    assert_eq!(
+        bring_up(&app, &profile, &connector, &registry),
+        DbState::Ready
+    );
+    let stored: Vec<String> =
+        sqlx::query_scalar("select adapter_kind from sync.parent_declaration")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        stored.contains(&"wasm-fixture".to_owned()),
+        "at Ready the stored declarations are the registry's, the installed adapter's \
+         included: {stored:?}"
+    );
+    let built =
+        app.state::<SourcesState>()
+            .registry
+            .build(knobas_source::instance::SourceInstance {
+                id: "surveys".to_owned(),
+                kind: "wasm-fixture".to_owned(),
+                display_name: "Harbour surveys".to_owned(),
+                base_url: "https://surveys.example".to_owned(),
+                auth: Some(AuthMethod::Pat),
+                secret: None,
+                account: None,
+                config: serde_json::json!({ "fault": "none" }),
+            });
+    if let Err(error) = built {
+        panic!("the scheduler's registry must hold the installed fixture: {error}");
+    }
+
+    // Bring-up's fill, then a command's own store of the declarations.
+    let whole = async || -> bool {
+        sqlx::query_scalar("select exists (select from sync.card_whole where source_id = $1)")
+            .bind(&jira)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !whole().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("bring-up's fill makes the Jira tickets' cards whole");
+    knobas_app::commands::search::declare(&pool, &registry)
+        .await
+        .unwrap();
+    assert!(
+        whole().await,
+        "a command after Ready changes no declaration, so no card is dropped"
+    );
+    shutdown(&app);
+}
+
 /// #278: a timer that outlived the last process is closed **before** the
 /// state reads `Ready`, because `Ready` is when the shell makes its first
 /// `current_timer` read and would draw a clock that ran all night.
@@ -286,6 +369,7 @@ async fn bring_up_reports_starting_with_the_step_once_the_schema_is_up() {
         [
             "starting: closing any timer left running",
             "starting: interrupting start-work steps a quit left running",
+            "starting: loading the installed adapters",
             "starting: storing the adapters' declarations",
             "starting: opening the files index",
             "starting: starting the sync engine",

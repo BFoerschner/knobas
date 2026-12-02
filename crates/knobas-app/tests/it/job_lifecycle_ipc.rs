@@ -341,7 +341,6 @@ async fn bring_up_archives_the_contexts_of_jobs_already_done_and_a_second_does_n
                     connections: connector,
                     secrets: std::sync::Arc::new(knobas_secrets::MemoryStore::new()),
                     registry: Registry::for_process(),
-                    store: std::env::temp_dir().join("knobas-1501-no-adapters"),
                 };
                 let state = knobas_app::sources::bring_up(&handle, deps)
                     .await

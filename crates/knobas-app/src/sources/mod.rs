@@ -664,7 +664,6 @@ pub async fn start<R: tauri::Runtime>(
             connections: connector.clone(),
             secrets: secret_store(profile, *app.state::<SecretStoreKind>()),
             registry: registry.clone(),
-            store: install::store_dir(&profile.dir),
             suggestions,
         },
     )
@@ -705,11 +704,9 @@ pub struct BringUp {
     /// Where each run takes its dedicated connection, on the same database.
     pub connections: knobas_db::embedded::Connector,
     pub secrets: Arc<dyn SecretStore>,
-    /// The registry the installed adapters load into: the process's
+    /// The registry, the installed adapters loaded into it: the process's
     /// ([`Registry::for_process`]) in the app.
     pub registry: Registry,
-    /// The installed adapters' artifact store ([`install::store_dir`]).
-    pub store: std::path::PathBuf,
     /// The process's one suggestion pass, requested after a run that ends
     /// OK and wrote to the mirror
     /// ([`SuggestOnSync`](crate::suggestion_pass::SuggestOnSync), #1485):
@@ -717,23 +714,20 @@ pub struct BringUp {
     pub suggestions: crate::suggestion_pass::SuggestionPass,
 }
 
-/// [`start`]'s body below the database handle: load the installed external
-/// adapters (#1202), then start the scheduler over the registry that holds
-/// them. A refused adapter is logged and recorded on the registry; it does
-/// not fail bring-up.
+/// [`start`]'s body below the database handle: start the scheduler over
+/// the registry, which holds the installed external adapters (#1202)
+/// already. The app's bring-up loads them ([`install::load_installed`])
+/// before it stores the declarations, so the stored copy is the registry's
+/// from the start (#2774; `tests/it/bring_up.rs` is the witness).
 ///
-/// Split from `start` so a test can drive it without an `EmbeddedDb`: the
-/// load must run here, or an installed adapter is gone after a restart
-/// (`tests/it/external_adapter_install.rs` is the witness).
+/// Split from `start` so a test can drive it without an `EmbeddedDb`.
 ///
 /// # Errors
-/// [`SourcesError::Db`] if the installed adapters cannot be read or the
-/// scheduler's startup reconciliation fails.
+/// [`SourcesError::Db`] if the scheduler's startup reconciliation fails.
 pub async fn bring_up<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     deps: BringUp,
 ) -> Result<SourcesState, SourcesError> {
-    install::load_installed(&deps.pool, &deps.registry, &deps.store).await?;
     archive_done_contexts(&deps.pool, &deps.registry).await;
     let registry: Arc<dyn knobas_sync::scheduler::AdapterRegistry> = Arc::new(deps.registry);
     // One set for the background sends and the owed-link resolutions, which
@@ -957,6 +951,73 @@ pub fn shutdown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             bound_s = knobas_sync::scheduler::QUIT_BOUND.as_secs(),
             "the sync scheduler did not stop in time: quitting without it"
         );
+    }
+}
+
+/// After an adapter was installed, updated or uninstalled while the app runs
+/// (#2774): store the declarations the registry now has, and fill again the
+/// stored copies the change dropped ([`fill_declared`]), as bring-up does.
+///
+/// A change to the declarations that reaches tickets drops every ticket's
+/// card, every source's (migration `0075`), and the next command's own
+/// store of them made that change. Only bring-up filled them, so the Tickets
+/// board read every ticket's payload until the next start: 750 ms a read
+/// where it read 33 off the cards, on Björn's scale. A command spawns this
+/// rather than waiting on it: at that scale storing a changed declaration
+/// recomputes what it reaches for about 25 s. Failures are logged; the next
+/// command stores the declarations again and the next start fills.
+pub async fn adapters_changed(pool: &PgPool, registry: &Registry) {
+    if let Err(error) = crate::commands::search::declare(pool, registry).await {
+        tracing::warn!(
+            ?error,
+            "the changed adapters' declarations could not be stored"
+        );
+        return;
+    }
+    fill_declared(pool).await;
+}
+
+/// [`adapters_changed`] in the background, for a command that answers now.
+pub fn spawn_adapters_changed(pool: &PgPool, registry: &Registry) {
+    let (pool, registry) = (pool.clone(), registry.clone());
+    tauri::async_runtime::spawn(async move { adapters_changed(&pool, &registry).await });
+}
+
+/// Fill the stored copies the declarations are read under, for the items
+/// that have none (each fill is one read when none is owed): each ticket's
+/// card (migration `0075`), then what a list draws of every item (`0081`),
+/// then what Builds reads of a run (`0088`), one after another so no two
+/// run at once. Bring-up runs it after it stores the declarations, and
+/// [`adapters_changed`] after an adapter changed them. A failed fill is
+/// logged; until an item is filled its reads walk its payload, the same
+/// answer.
+pub async fn fill_declared(pool: &PgPool) {
+    let started = std::time::Instant::now();
+    match knobas_core::item_card::fill(pool).await {
+        Ok(batches) => tracing::info!(
+            batches,
+            ms = started.elapsed().as_millis(),
+            "the tickets' cards are filled"
+        ),
+        Err(error) => tracing::warn!(%error, "the tickets' cards could not all be filled"),
+    }
+    let started = std::time::Instant::now();
+    match knobas_core::item_row::fill(pool).await {
+        Ok(batches) => tracing::info!(
+            batches,
+            ms = started.elapsed().as_millis(),
+            "the lists' rows are filled"
+        ),
+        Err(error) => tracing::warn!(%error, "the lists' rows could not all be filled"),
+    }
+    let started = std::time::Instant::now();
+    match knobas_core::item_run::fill(pool).await {
+        Ok(batches) => tracing::info!(
+            batches,
+            ms = started.elapsed().as_millis(),
+            "the runs' rows are filled"
+        ),
+        Err(error) => tracing::warn!(%error, "the runs' rows could not all be filled"),
     }
 }
 

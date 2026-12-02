@@ -1523,6 +1523,22 @@ async fn bring_up_app<R: tauri::Runtime>(
             Ok(count) => tracing::info!(count, "start-work steps interrupted by a quit"),
             Err(error) => tracing::error!(%error, "the interrupted-step sweep failed"),
         }
+        step("loading the installed adapters");
+        // The installed external adapters (#1202) into the registry, before
+        // their declarations are stored below and before the scheduler
+        // starts over it. Stored first without them, the first command after
+        // `Ready` stored them again with them: two declaration changes at
+        // every start, each recomputing what they reach (22 and 27 s on
+        // Björn's scale), and the second dropping every ticket's card after
+        // the fill had written them (#2774). A refused adapter is logged and
+        // recorded on the registry; only an unreadable table fails bring-up.
+        sources::install::load_installed(
+            &pool,
+            &registry,
+            &sources::install::store_dir(&profile.dir),
+        )
+        .await
+        .map_err(sources::SourcesError::Db)?;
         step("storing the adapters' declarations");
         // The adapters' declarations, into the database before the first
         // sync writes an item (#627): the item trigger resolves each row's
@@ -1555,39 +1571,11 @@ async fn bring_up_app<R: tauri::Runtime>(
         let fill_pool = pool.clone();
         let words_picker = lifecycle.picker().clone();
         tokio::spawn(async move {
-            let started = std::time::Instant::now();
-            match knobas_core::item_card::fill(&fill_pool).await {
-                Ok(batches) => tracing::info!(
-                    batches,
-                    ms = started.elapsed().as_millis(),
-                    "the tickets' cards are filled"
-                ),
-                Err(error) => tracing::warn!(%error, "the tickets' cards could not all be filled"),
-            }
-            // Then what a list draws of every item (migration `0081`), the
-            // same way and for the same two reasons: after the cards, so the
-            // two fills never run at once.
-            let started = std::time::Instant::now();
-            match knobas_core::item_row::fill(&fill_pool).await {
-                Ok(batches) => tracing::info!(
-                    batches,
-                    ms = started.elapsed().as_millis(),
-                    "the lists' rows are filled"
-                ),
-                Err(error) => tracing::warn!(%error, "the lists' rows could not all be filled"),
-            }
-            // Then what Builds reads of a run and a commit's sha (migration
-            // `0088`), the same way: Builds walks a run's payload until its
-            // batch has run.
-            let started = std::time::Instant::now();
-            match knobas_core::item_run::fill(&fill_pool).await {
-                Ok(batches) => tracing::info!(
-                    batches,
-                    ms = started.elapsed().as_millis(),
-                    "the runs' rows are filled"
-                ),
-                Err(error) => tracing::warn!(%error, "the runs' rows could not all be filled"),
-            }
+            // The cards, then what a list draws of every item (migration
+            // `0081`), then what Builds reads of a run and a commit's sha
+            // (`0088`), the same way and for the same two reasons, one after
+            // another so no two fills run at once.
+            sources::fill_declared(&fill_pool).await;
             // Then what the launcher reads of a match beside its vector
             // (migration `0084`), for the rows written before it: last, the
             // longest of the three and the one no page waits on, since the

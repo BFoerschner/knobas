@@ -185,7 +185,7 @@ pub async fn install_adapter<R: tauri::Runtime>(
 ) -> Result<crate::sources::install::InstalledAdapter, IpcError> {
     let state = crate::sources::state(&app)?;
     let registry = state.installable().ok_or_else(not_installable)?;
-    crate::sources::install::install_for_profile(
+    let installed = crate::sources::install::install_for_profile(
         &state.pool,
         &registry,
         &profile.dir,
@@ -194,7 +194,9 @@ pub async fn install_adapter<R: tauri::Runtime>(
         &declined.unwrap_or_default(),
     )
     .await
-    .map_err(|error| error.to_ipc())
+    .map_err(|error| error.to_ipc())?;
+    crate::sources::spawn_adapters_changed(&state.pool, &registry);
+    Ok(installed)
 }
 
 /// What `install_adapter` would install from `manifest` (#2031): every check
@@ -653,7 +655,7 @@ pub async fn update_adapter<R: tauri::Runtime>(
     let installs = installs(&state, &profile.dir)?;
     let declined = knobas_wasm_host::permission::parse_ids(&declined.unwrap_or_default())
         .map_err(|error| crate::sources::install::InstallError::from(error).to_ipc())?;
-    crate::sources::installed::update(
+    let updated = crate::sources::installed::update(
         &state.pool,
         &installs.registry,
         &state.live,
@@ -664,7 +666,9 @@ pub async fn update_adapter<R: tauri::Runtime>(
         &declined,
     )
     .await
-    .map_err(|error| error.to_ipc())
+    .map_err(|error| error.to_ipc())?;
+    crate::sources::spawn_adapters_changed(&state.pool, &installs.registry);
+    Ok(updated)
 }
 
 /// Switch an installed adapter's optional permission `permission` on or off
@@ -748,6 +752,9 @@ pub async fn uninstall_adapter<R: tauri::Runtime>(
             .scheduler
             .forget_source(&removal.source_id, Purge::from(removal.purge_items))
             .await;
+    }
+    if outcome.is_ok() {
+        crate::sources::spawn_adapters_changed(&state.pool, &installs.registry);
     }
     outcome.map(drop).map_err(|error| error.to_ipc())
 }
