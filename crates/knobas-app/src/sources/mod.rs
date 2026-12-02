@@ -988,10 +988,14 @@ pub fn spawn_adapters_changed(pool: &PgPool, registry: &Registry) {
 /// that have none (each fill is one read when none is owed): each ticket's
 /// card (migration `0075`), then what a list draws of every item (`0081`),
 /// then what Builds reads of a run (`0088`), one after another so no two
-/// run at once. Bring-up runs it after it stores the declarations, and
-/// [`adapters_changed`] after an adapter changed them. A failed fill is
-/// logged; until an item is filled its reads walk its payload, the same
-/// answer.
+/// of one call run at once. Bring-up runs it after it stores the
+/// declarations, and [`adapters_changed`] after an adapter changed them, so
+/// two calls can overlap (an install right after `Ready`, or two installs):
+/// each batch takes the item triggers' key shared and writes only the rows
+/// no one wrote, and a declaration change takes it exclusive, so they
+/// interleave and both end with every row written under the stored
+/// declarations (`tests/it/item_card.rs`). A failed fill is logged; until
+/// an item is filled its reads walk its payload, the same answer.
 pub async fn fill_declared(pool: &PgPool) {
     let started = std::time::Instant::now();
     match knobas_core::item_card::fill(pool).await {

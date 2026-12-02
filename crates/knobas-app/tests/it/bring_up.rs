@@ -164,12 +164,11 @@ async fn a_retried_bring_up_that_refuses_a_loaded_adapter_unloads_it() {
 /// the declarations, and before the scheduler starts over them: a bring-up
 /// that skipped the load would leave an installed adapter missing after
 /// every restart. It stored the declarations first, without the installed
-/// ones, and the
-/// first command after `Ready` stored them again with them: two changes at
-/// every start, each recomputing what the declarations reach (22 and 27 s
-/// on Björn's scale), and the second dropping every ticket's card after the
-/// fill had written them, where an installed adapter declares tickets as the
-/// fixture does. The Tickets board then read every ticket's payload until
+/// ones, and the first command after `Ready` stored them again with them:
+/// two changes at every start, each recomputing what the declarations reach
+/// (22 and 27 s on Björn's scale), and the second dropping every ticket's
+/// card after the fill had written them, where an installed adapter
+/// declares tickets as the fixture does. The Tickets board then read every ticket's payload until
 /// the next start, which did the same again.
 #[tokio::test(flavor = "multi_thread")]
 async fn bring_up_loads_the_installed_adapters_before_it_stores_the_declarations() {
