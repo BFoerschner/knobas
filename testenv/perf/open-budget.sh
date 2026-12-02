@@ -5,7 +5,7 @@
 # open's first useful frame or its settling is over its line in `budget-open.json`, or a row moved after it drew.
 #
 #   testenv/perf/open-budget.sh --real <port> [--inner [--no-big]] [--forge <ms>] [--syncing <source>] [--throttle 1,4,6]
-#                               [--only a,b] [--sizes "WxH@s ..." | none] [--out <dir>] [--trace <dir> [--trace-places a,b]]
+#                               [--only a,b] [--sizes "WxH@s ..." | none] [--out <dir>] [--trace <dir> [--trace-places a,b] [--trace-cpu]]
 #   testenv/perf/open-budget.sh --real <port> --moves [--keep-compares]
 #
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs); the places are its
@@ -35,7 +35,8 @@
 #                at 125 % (2560x1440@1.25, the most CSS pixels at a fractional scale); `none` runs 1440x868@1 alone.
 #                The inner pages and the extremes run at 1440x868@1 unless --sizes names sizes for them
 # --trace <dir>  every size's run records the heap before each press, and traces the rounds of the places
-#                --trace-places names (every place without it) into <dir> (`open.mjs --trace`; `trace-open.mjs` reads them)
+#                --trace-places names (every place without it) into <dir> (`open.mjs --trace`; `trace-open.mjs` reads them);
+#                --trace-cpu samples the JavaScript in them too
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -48,6 +49,7 @@ while [ $# -gt 0 ]; do
     --out) out=$2; shift 2 ;;
     --trace) trace+=(--trace "$2"); shift 2 ;;
     --trace-places) trace+=(--trace-places "$2"); shift 2 ;;
+    --trace-cpu) trace+=(--trace-cpu); shift ;;
     --sizes) sizes=$2; shift 2 ;;
     --inner) inner=1; shift ;;
     --no-big) nobig=1; shift ;;
@@ -57,13 +59,13 @@ while [ $# -gt 0 ]; do
     --keep-extremes) keep=1; shift ;;
     --moves) moves=1; shift ;;
     --keep-compares) keepcmp=1; shift ;;
-    *) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 # The nav pages and the inner pages at 1x, 4x and 6x (Björn's three lines, 2026-11-14; the inner pages' 6x items since
 # the inner-6x pass, 2026-11-15); the extremes at 1x and 4x, the throttles their items name.
 [ -n "$throttle" ] || { if [ -n "$extremes" ]; then throttle="1,4"; else throttle="1,4,6"; fi; }
-[ -n "$real" ] || { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$real" ] || { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ -z "$extremes" ] || [ -z "$inner" ] || { echo "open-budget: --extremes and --inner are two runs" >&2; exit 2; }
 [ -z "$forge" ] || [ -n "$inner" ] || { echo "open-budget: --forge measures the inner pages: add --inner" >&2; exit 2; }
 [ -z "$nobig" ] || [ -n "$inner" ] || { echo "open-budget: --no-big leaves out the inner pages' big folders: add --inner" >&2; exit 2; }

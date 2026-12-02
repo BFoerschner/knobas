@@ -5,7 +5,7 @@
 //
 //   node testenv/perf/open.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--rounds first,return]
 //                               [--attach <debug port>] [--check budget-open.json --lines real] [--set nav|inner] [--items inner-items.json]
-//                               [--no-big-folders] [--set extremes [--no-seed] [--keep-extremes]] [--trace <dir> [--trace-places a,b]]
+//                               [--no-big-folders] [--set extremes [--no-seed] [--keep-extremes]] [--trace <dir> [--trace-places a,b] [--trace-cpu]]
 //
 // --set   `nav` (the default): the nav pages and the detail pages their rows open; `inner` (the inner-pages pass,
 //         2026-11-12): a repository's landing and tabs, files, a commit, Compare, *New pull request*, a pull request's
