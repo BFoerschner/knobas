@@ -243,6 +243,93 @@ async fn bring_up_loads_the_installed_adapters_before_it_stores_the_declarations
     shutdown(&app);
 }
 
+/// #2774: the install and uninstall commands themselves store the changed
+/// declarations and fill the cards that change dropped, in the background
+/// (`sources::spawn_adapters_changed`). Without that, the Jira tickets'
+/// cards stayed dropped after the fixture was installed through the command,
+/// as the speed budgets install it, and the Tickets board walked every
+/// ticket's payload until the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_install_and_uninstall_commands_fill_the_cards_their_change_dropped() {
+    let (pool, connector) = scratch("bring-up-install-command-fills").await;
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    let jira = crate::item_card::source(&pool, "jira").await;
+    crate::item_card::upsert(&pool, &jira, &crate::item_card::jira_tickets()).await;
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    assert_eq!(
+        bring_up(&app, &profile, &connector, &registry),
+        DbState::Ready
+    );
+    // In one snapshot: whether the fixture's declaration is stored, and
+    // whether the Jira tickets' cards are whole under what is stored.
+    let state = async || -> (bool, bool) {
+        sqlx::query_as(
+            "select exists (select from sync.parent_declaration where adapter_kind = 'wasm-fixture'),
+                    exists (select from sync.card_whole where source_id = $1)",
+        )
+        .bind(&jira)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let until = async |wanted: (bool, bool), what: &str| {
+        let waited = tokio::time::timeout(Duration::from_secs(60), async {
+            while state().await != wanted {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{what}: {:?}", state().await);
+    };
+    until((false, true), "bring-up's fill makes the Jira cards whole").await;
+
+    let artifact = crate::external_adapter_install::fixture_bytes();
+    let (_release, path) = crate::external_adapter_install::release(
+        &artifact,
+        &crate::external_adapter_install::manifest_for(&artifact).to_string(),
+    );
+    let path = path.to_str().unwrap().to_owned();
+    let confirmed = install::preview_install(
+        &registry,
+        &knobas_app::sources::remote::Endpoints::default(),
+        &path,
+    )
+    .await
+    .unwrap()
+    .confirm_sha256;
+    knobas_app::commands::sources::install_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        path,
+        confirmed,
+        None,
+    )
+    .await
+    .unwrap();
+    until(
+        (true, true),
+        "after the install command the fixture's declaration is stored and the cards are whole again",
+    )
+    .await;
+
+    knobas_app::commands::sources::uninstall_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        "wasm-fixture".to_owned(),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    until(
+        (false, true),
+        "after the uninstall command the fixture's declaration is gone and the cards are whole again",
+    )
+    .await;
+    shutdown(&app);
+}
+
 /// #278: a timer that outlived the last process is closed **before** the
 /// state reads `Ready`, because `Ready` is when the shell makes its first
 /// `current_timer` read and would draw a clock that ran all night.
