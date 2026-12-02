@@ -1082,6 +1082,41 @@ async fn an_adapter_installed_while_the_app_runs_has_the_cards_filled_again() {
     );
 }
 
+/// #2774: two adapter changes close together (an install, then another,
+/// before the first's background store and fill are done) run their
+/// [`knobas_app::sources::adapters_changed`] at once. The database keeps
+/// them apart: the second store waits on the first's declaration row, the
+/// declaration trigger takes the cards' key exclusive while each fill batch
+/// takes it shared, and a batch writes only the cards no one wrote. Both
+/// end, nothing deadlocks, and the cards are whole under what is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_adapter_changes_at_once_both_end_with_the_cards_whole() {
+    // Its own database: it changes the declarations every other test binds.
+    let pool = scratch("item-card-two-changes-at-once").await;
+    let jira = source(&pool, "jira").await;
+    upsert(&pool, &jira, &jira_tickets()).await;
+    mark_whole(&pool).await;
+    let registry = Registry::default();
+    registry.add(knobas_wasm_host::load_fixture()).unwrap();
+    let both = async {
+        tokio::join!(
+            knobas_app::sources::adapters_changed(&pool, &registry),
+            knobas_app::sources::adapters_changed(&pool, &registry),
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), both)
+        .await
+        .expect("both changes end");
+    let declared = knobas_app::sources::paths::declared_paths(&pool, &registry)
+        .await
+        .unwrap()
+        .as_param();
+    assert!(
+        is_whole(&pool, &jira, &declared).await,
+        "the cards are whole under the stored declarations"
+    );
+}
+
 /// Mark the whole sources (`sync.mark_cards_whole`, migration `0089`), again
 /// while another test's write holds the key it takes or does nothing under.
 pub(crate) async fn mark_whole(pool: &PgPool) {

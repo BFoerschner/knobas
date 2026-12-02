@@ -634,13 +634,14 @@ pub fn to_ipc(error: &SourcesError, source_id: Option<&str>) -> crate::IpcError 
 ///
 /// # Errors
 /// [`SourcesError::Bringup`] if the scheduler cannot open its pool, and
-/// [`SourcesError::Db`] if the installed adapters cannot be read or the
-/// scheduler's startup reconciliation fails. Both mean the
-/// database is not usable, which the caller reports as a failed bring-up.
+/// [`SourcesError::Db`] if the scheduler's startup reconciliation fails.
+/// Both mean the database is not usable, which the caller reports as a
+/// failed bring-up.
 ///
-/// `registry` is the list the installed adapters load into: the process's
-/// ([`Registry::for_process`]) in the app, which a retried bring-up finds
-/// already holding them. `suggestions` is the process's one suggestion pass
+/// `registry` already holds the installed adapters: the process's
+/// ([`Registry::for_process`]) in the app, which the app's bring-up loaded
+/// them into ([`install::load_installed`]) before it stored the
+/// declarations (#2774). `suggestions` is the process's one suggestion pass
 /// (#1485): the scheduler requests it after every OK run.
 pub async fn start<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,

@@ -330,6 +330,114 @@ async fn the_install_and_uninstall_commands_fill_the_cards_their_change_dropped(
     shutdown(&app);
 }
 
+/// #2774: the update command, like install and uninstall, stores the
+/// declarations the new release brings and fills the cards that change
+/// dropped. The fixture's 1.7.0 build stands in for the installed release
+/// and its current build for the newer one: the two declare their tickets
+/// differently (the current one records mentions, ties and a board), so the
+/// update changes the stored declaration. A local install's update reads
+/// the release again from where it was installed, so the newer build is
+/// written over the first one there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_update_command_fills_the_cards_its_change_dropped() {
+    let (pool, connector) = scratch("bring-up-update-command-fills").await;
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    let jira = crate::item_card::source(&pool, "jira").await;
+    crate::item_card::upsert(&pool, &jira, &crate::item_card::jira_tickets()).await;
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    assert_eq!(
+        bring_up(&app, &profile, &connector, &registry),
+        DbState::Ready
+    );
+    // In one snapshot: the fixture's stored declaration, and whether the
+    // Jira tickets' cards are whole under what is stored.
+    type Snapshot = (Option<serde_json::Value>, bool);
+    let state = async || -> Snapshot {
+        sqlx::query_as(
+            "select (select payload_paths from sync.parent_declaration
+                      where adapter_kind = 'wasm-fixture'),
+                    exists (select from sync.card_whole where source_id = $1)",
+        )
+        .bind(&jira)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let until = async |done: &dyn Fn(&Snapshot) -> bool, what: &str| {
+        let waited = tokio::time::timeout(Duration::from_secs(60), async {
+            while !done(&state().await) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{what}: {:?}", state().await);
+        state().await
+    };
+
+    let older = std::fs::read(knobas_wasm_host::fixture_component_v1_7()).unwrap();
+    let mut manifest = crate::external_adapter_install::manifest_for(&older);
+    manifest["interface_version"] = "1.7.0".into();
+    let (dir, path) = crate::external_adapter_install::release(&older, &manifest.to_string());
+    let path = path.to_str().unwrap().to_owned();
+    let confirmed = install::preview_install(
+        &registry,
+        &knobas_app::sources::remote::Endpoints::default(),
+        &path,
+    )
+    .await
+    .unwrap()
+    .confirm_sha256;
+    knobas_app::commands::sources::install_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        path,
+        confirmed,
+        None,
+    )
+    .await
+    .unwrap();
+    let (first, _) = until(
+        &|(stored, whole)| stored.is_some() && *whole,
+        "after the install the 1.7.0 build's declaration is stored and the cards are whole",
+    )
+    .await;
+
+    let newer = crate::external_adapter_install::fixture_bytes();
+    let manifest = crate::external_adapter_install::manifest_for(&newer);
+    std::fs::write(dir.path().join("fixture.wasm"), &newer).unwrap();
+    std::fs::write(
+        dir.path().join(knobas_wasm_host::manifest::FILE_NAME),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let confirmed = knobas_app::commands::sources::preview_update_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        "wasm-fixture".to_owned(),
+    )
+    .await
+    .unwrap()
+    .release
+    .confirm_sha256;
+    knobas_app::commands::sources::update_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        "wasm-fixture".to_owned(),
+        confirmed,
+        None,
+    )
+    .await
+    .unwrap();
+    until(
+        &|(stored, whole)| stored.is_some() && *stored != first && *whole,
+        "after the update command the newer build's declaration is stored and the cards are whole again",
+    )
+    .await;
+    shutdown(&app);
+}
+
 /// #278: a timer that outlived the last process is closed **before** the
 /// state reads `Ready`, because `Ready` is when the shell makes its first
 /// `current_timer` read and would draw a clock that ran all night.
