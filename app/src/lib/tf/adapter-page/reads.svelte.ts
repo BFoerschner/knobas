@@ -111,15 +111,15 @@ export class PageReads {
    */
   draw(sourceId: string, address: PageAddress): void {
     const turn = ++this.#turn;
-    this.#first(sourceId, address, JSON.stringify([sourceId, address]), turn, { landed: false });
+    this.#first(sourceId, address, JSON.stringify([sourceId, address]), turn, null);
   }
 
   /**
    * Start the address `at` when it is new (blank, unless only its view state moved), and ask for its first answer when
    * it is new or nothing is drawn: it lands while the source has not answered (`source.landed`) and nothing of `at` is
-   * drawn.
+   * drawn. `source` is `null` where nothing of the source is read ({@link PageReads.draw}).
    */
-  #first(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean }): void {
+  #first(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean } | null): void {
     const fresh = at !== this.#at;
     if (fresh) {
       // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
@@ -139,15 +139,16 @@ export class PageReads {
     }
     // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
     if (fresh || untrack(() => this.view === null)) {
-      this.#ports.pageHeld(sourceId, address).then(
-        // Drawn a task later (#2775): the source's answer, asked beside it, is often in hand by then and lands first, so
-        // the held answer is never drawn only to be redrawn. Under the source's answer a held answer twenty minutes old
-        // redrew every row a new one sorted between: a 2560 x 1440 first open at 6x drew at 311 to 350 ms, against 238
-        // to 248 with the source's answer drawn alone.
-        (held) => new Promise<ShownView | null>((resolve) => setTimeout(() => resolve(held), 0)),
-      ).then(
+      const asked = this.#ports.pageHeld(sourceId, address);
+      // Drawn a task later where the source is read beside it (#2775): the source's answer is often in hand by then and
+      // lands first, so the held answer is never drawn only to be redrawn. Under the source's answer a held answer twenty
+      // minutes old redrew every row a new one sorted between: a 2560 x 1440 first open at 6x drew at 311 to 350 ms,
+      // against 238 to 248 with the source's answer drawn alone. A page drawn ahead of its press reads no source: at once.
+      const later =
+        source === null ? asked : asked.then((held) => new Promise<ShownView | null>((resolve) => setTimeout(() => resolve(held), 0)));
+      later.then(
         (held) => {
-          if (turn !== this.#turn || source.landed || held === null || (this.view !== null && this.drawn === at)) return;
+          if (turn !== this.#turn || source?.landed === true || held === null || (this.view !== null && this.drawn === at)) return;
           const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
           this.#drawnAt = heldAt ?? null;
           this.view = drawn === true ? fromSync(view) : view;

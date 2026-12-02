@@ -176,6 +176,16 @@ test("a held answer that lands after the source failed draws under the failure (
   expect(reads.heldAt).toBe("2026-12-01T10:00:00Z");
 });
 
+test("a page drawn ahead of its press draws its held answer in the task it lands: no source answer to give way to (#2775)", async () => {
+  const address: PageAddress = { page: "x:desk", path: "", state: {} };
+  const held: ShownView = { ...view(["page", [text("held")]]), held_at: "2026-12-01T10:00:00Z" };
+  const reads = new PageReads({ pageView: () => new Promise<SourceView | null>(() => {}), pageHeld: () => Promise.resolve(held) });
+  reads.draw("a", address);
+  // Microtasks only: no timer runs, so a held answer put off to a later task has not drawn.
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  expect(reads.view?.sections[0]?.blocks[0]).toEqual(text("held"));
+});
+
 test("a held answer still draws at once while the source has not answered", async () => {
   const address: PageAddress = { page: "x:desk", path: "", state: {} };
   const held: ShownView = { ...view(["page", [text("held")]]), held_at: "2026-12-01T10:00:00Z" };
