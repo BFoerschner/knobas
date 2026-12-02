@@ -203,9 +203,20 @@
    * for each table of the view, by its `id` (#2773), so each asks for its own rows and lands them in itself alone.
    */
   const leftOuts = new Map<string, LeftOut>();
+  /**
+   * Moves each time a table's {@link LeftOut} or {@link OlderRows} is made. Each is made where it first reads or writes,
+   * never where a table only looks (`BlockHost`'s `of`, `rows`, `state`): state made inside a `$derived` is not a
+   * dependency of that derived, so a table that made its {@link OlderRows} while drawing never drew the rows it read
+   * later (#2775, on an address with no held answer). A look before the helper exists reads this instead, and again when
+   * it is made.
+   */
+  let made = $state(0);
   function leftOutOf(table: string): LeftOut {
     let one = leftOuts.get(table);
-    if (one === undefined) leftOuts.set(table, (one = new LeftOut(untrack(() => ports), table)));
+    if (one === undefined) {
+      leftOuts.set(table, (one = new LeftOut(untrack(() => ports), table)));
+      made += 1;
+    }
     return one;
   }
   /** Each watched table's rows the answer drawn left out (`BlockHost.leftOut`), by table, wherever an arrangement put it. */
@@ -278,8 +289,16 @@
   const olders = new Map<string, OlderRows>();
   function olderOf(table: string): OlderRows {
     let one = olders.get(table);
-    if (one === undefined) olders.set(table, (one = new OlderRows(untrack(() => ports), table)));
+    if (one === undefined) {
+      olders.set(table, (one = new OlderRows(untrack(() => ports), table)));
+      made += 1;
+    }
     return one;
+  }
+  /** A table's {@link OlderRows} or {@link LeftOut} where it has one, without making it: what a table's look reads. */
+  function lookIn<T>(helpers: Map<string, T>, table: string): T | undefined {
+    void made;
+    return helpers.get(table);
   }
   onMount(() => () => {
     watch.stop();
@@ -584,12 +603,12 @@
         joined.add(keys);
         return () => joined.delete(keys);
       },
-      of: (table, key) => leftOutOf(table).of(reads.drawn, key),
+      of: (table, key) => lookIn(leftOuts, table)?.of(reads.drawn, key),
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
-      rows: (table) => olderOf(table).rows(reads.drawn),
-      state: (table) => (reads.synced ? "waiting" : olderOf(table).state(reads.drawn)),
+      rows: (table) => lookIn(olders, table)?.rows(reads.drawn) ?? [],
+      state: (table) => (reads.synced ? "waiting" : (lookIn(olders, table)?.state(reads.drawn) ?? "more")),
       more: (table, before) => {
         if (reads.drawn !== null && !reads.synced) olderOf(table).more(reads.drawn, before);
       },

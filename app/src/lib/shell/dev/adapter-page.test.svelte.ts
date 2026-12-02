@@ -906,6 +906,16 @@ test("rows past the table are read from the source a page at a time as the reade
   expect(asked).toHaveLength(3);
 });
 
+test("rows past the table join it on an address with no held answer, whose table draws first from the source's answer (#2775)", async () => {
+  // The table's first draw is the source's answer: the table reads its older rows before any were asked for, and the
+  // rows read later must reach it all the same.
+  installFakeTauri({ ...installed, page_held: () => null });
+  await start(`${YARD}?range=2h`);
+  await until(() => tableRows() === 39 && olderLine() === "Older transfers", "the table never offered its older rows");
+  table().querySelector<HTMLButtonElement>(".tf-older button")!.click();
+  await until(() => tableRows() === 89, "the next rows never joined");
+});
+
 /** A browser's observer, whose every mark is in view as soon as it is watched; the real one back when called. */
 function inView(): () => void {
   const real = globalThis.IntersectionObserver;
