@@ -168,6 +168,8 @@
       const lt = longs.filter((l) => l.t >= p - 5 && l.t <= settled);
       return {
         hash: location.hash,
+        // The press on the page's clock (`performance.now()`), for `open.mjs --trace`'s marks.
+        pressAt: r.press,
         firstFrameMs: ms(r.firstFrame),
         usefulMs: ms(r.usefulAt),
         drawnMs: ms(r.drawnAt),

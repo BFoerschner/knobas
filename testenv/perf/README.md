@@ -288,6 +288,19 @@ They join at the table's top at once, since nobody points at it (ADR-0067, #2745
 (`joins`), and a row there pushed down by whole rows, with the body where it was and the rows' order kept, has `joined`
 rather than moved (#2767). Any other move of a row is `moved`, and fails.
 
+**Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
+`localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
+`--trace-places` names (every place without it) under a Chrome trace with V8's and Blink's GC events, one file a round
+(`<size>-<rate>x-<place>-<round>.json`, which DevTools opens), marked `open:press`, `open:useful` and `open:drawn` at the
+probe's times. `--trace-cpu` samples the JavaScript too, which slows the open. `node testenv/perf/trace-open.mjs
+<trace>...` prints, from the press to the drawn frame, the main thread's busy time by kind (script, style, layout,
+paint, GC), every GC with the heap before and after, and each task of 10 ms or more with what it holds.
+
+```bash
+just open-budget --real 5411 --throttle 6 --sizes 2560x1440@1.25 --trace "$TMPDIR/traces" --trace-places adapter-page
+node testenv/perf/trace-open.mjs "$TMPDIR/traces/2560x1440@1.25-6x-adapter-page-first.json"
+```
+
 A box held unseen in its room (`visibility: hidden`: a detail page's header and tabs waiting for their reads, Backup's
 ticks, a ticket's actions; `docs/decisions/2026-11-17-nothing-moves-once-drawn.md`) is not useful until it shows, so a
 hold counts in the time it delays. The places held that way have their own: Settings › Backup and Renderers, Sets, and
