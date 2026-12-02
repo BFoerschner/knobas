@@ -89,7 +89,8 @@ export class PageReads {
       },
       (error: unknown): Landed => {
         if (turn !== this.#turn) return "gone";
-        source.landed = true;
+        // Not `source.landed`: a held answer that comes after the failure still draws, under it (ADR-0042). Drawn a task
+        // later (#2775), it would otherwise be lost to a source that fails at once, as an unreachable one does.
         this.failed = ipcErrorMessage(error);
         // Another address's answer, kept while this one was read, is not drawn under its failure.
         if (this.drawn !== at) {

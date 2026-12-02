@@ -159,6 +159,23 @@ test("a held answer that lands with the source's answer already in hand is not d
   ).toBe(false);
 });
 
+test("a held answer that lands after the source failed draws under the failure (#2775, ADR-0042)", async () => {
+  const address: PageAddress = { page: "x:desk", path: "", state: {} };
+  const held: ShownView = { ...view(["page", [text("held")]]), held_at: "2026-12-01T10:00:00Z" };
+  // The source fails in the task after the held answer comes, before the held answer is drawn a task later: a source
+  // the backend fails at once, an unreachable one, must still show what knobas last read.
+  const reads = new PageReads({
+    pageView: () => new Promise<SourceView | null>((_, reject) => setTimeout(() => reject({ code: "unreachable", message: "down" }), 0)),
+    pageHeld: () => Promise.resolve(held),
+  });
+  await expect(reads.read("a", address)).resolves.toBe("failed");
+  await vi.waitFor(() => expect(reads.view?.sections[0]?.blocks[0], "the held answer draws all the same").toEqual(text("held")), {
+    timeout: 100,
+  });
+  expect(reads.failed, "and the held line says the failure").not.toBeNull();
+  expect(reads.heldAt).toBe("2026-12-01T10:00:00Z");
+});
+
 test("a held answer still draws at once while the source has not answered", async () => {
   const address: PageAddress = { page: "x:desk", path: "", state: {} };
   const held: ShownView = { ...view(["page", [text("held")]]), held_at: "2026-12-01T10:00:00Z" };
