@@ -2,7 +2,8 @@
  * **An adapter page's reads of its address** (#2726, #2730, ADR-0042): what the page draws and how it came to be.
  *
  * An address read before draws at once from the last answer knobas read for it (`page_held`), under the held line
- * that says from when, while the source is read behind it (`page_view`). The source's answer then lands over what is
+ * that says from when, while the source is read behind it (`page_view`); a task later, so a source that has answered
+ * by then draws alone (#2775). The source's answer then lands over what is
  * drawn, replacing only what differs ({@link landOver}), so an unchanged block keeps its element. A read that fails
  * behind a drawn answer keeps the answer and says the failure in the held line. An address never read, or read before
  * its source's items last changed, draws from the mirror where the adapter draws one (#2738): the same `page_held`
@@ -138,6 +139,12 @@ export class PageReads {
     // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
     if (fresh || untrack(() => this.view === null)) {
       this.#ports.pageHeld(sourceId, address).then(
+        // Drawn a task later (#2775): the source's answer, asked beside it, is often in hand by then and lands first, so
+        // the held answer is never drawn only to be redrawn. Under the source's answer a held answer twenty minutes old
+        // redrew every row a new one sorted between: a 2560 x 1440 first open at 6x drew at 311 to 350 ms, against 238
+        // to 248 with the source's answer drawn alone.
+        (held) => new Promise<ShownView | null>((resolve) => setTimeout(() => resolve(held), 0)),
+      ).then(
         (held) => {
           if (turn !== this.#turn || source.landed || held === null || (this.view !== null && this.drawn === at)) return;
           const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;

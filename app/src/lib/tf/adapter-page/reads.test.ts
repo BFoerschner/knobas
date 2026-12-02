@@ -136,6 +136,34 @@ test("a page hidden before its held answer landed asks for it again when shown o
   expect(reads.heldAt).toBe("2026-12-01T10:00:00Z");
 });
 
+test("a held answer that lands with the source's answer already in hand is not drawn under it (#2775)", async () => {
+  const address: PageAddress = { page: "x:desk", path: "", state: {} };
+  const held: ShownView = { ...view(["page", [text("held twenty minutes ago")]]), held_at: "2026-12-01T10:00:00Z" };
+  const now = view(["page", [text("now")]]);
+  // Both reads answered at once, as a page's two reads to a backend that holds both are: the held one first.
+  const reads = new PageReads({ pageView: () => Promise.resolve(now), pageHeld: () => Promise.resolve(held) });
+  // Every answer the page is handed to draw.
+  const drawn = vi.spyOn(reads, "view", "set");
+  await expect(reads.read("a", address)).resolves.toBe("answered");
+  // Long enough for a held answer put off to a later task to land, had it been drawn.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(reads.view, "the source's answer is drawn").toEqual(now);
+  expect(reads.heldAt).toBeNull();
+  expect(
+    drawn.mock.calls.some(([one]) => one?.sections[0]?.blocks[0] === held.sections[0]!.blocks[0]),
+    "the held answer, older than what is in hand, never drew: a landing over it would redraw what changed since",
+  ).toBe(false);
+});
+
+test("a held answer still draws at once while the source has not answered", async () => {
+  const address: PageAddress = { page: "x:desk", path: "", state: {} };
+  const held: ShownView = { ...view(["page", [text("held")]]), held_at: "2026-12-01T10:00:00Z" };
+  const reads = new PageReads({ pageView: () => new Promise<SourceView | null>(() => {}), pageHeld: () => Promise.resolve(held) });
+  void reads.read("a", address);
+  await vi.waitFor(() => expect(reads.view?.sections[0]?.blocks[0]).toEqual(text("held")), { timeout: 100 });
+  expect(reads.heldAt).toBe("2026-12-01T10:00:00Z");
+});
+
 test("a press that changes only the view state keeps what is drawn until the new address's answer lands (#2734)", async () => {
   const at = (state: PageAddress["state"]): PageAddress => ({ page: "x:desk", path: "", state });
   const answers: { resolve: (view: SourceView | null) => void; reject: (error: unknown) => void }[] = [];
