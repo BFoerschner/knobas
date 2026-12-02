@@ -140,8 +140,12 @@ test("a held answer that lands with the source's answer already in hand is not d
   const address: PageAddress = { page: "x:desk", path: "", state: {} };
   const held: ShownView = { ...view(["page", [text("held twenty minutes ago")]]), held_at: "2026-12-01T10:00:00Z" };
   const now = view(["page", [text("now")]]);
-  // Both reads answered at once, as a page's two reads to a backend that holds both are: the held one first.
-  const reads = new PageReads({ pageView: () => Promise.resolve(now), pageHeld: () => Promise.resolve(held) });
+  // Both reads answered at once, as a page's two reads to a backend that holds both are: the held one in this task, the
+  // source's in the next, already queued when the held one lands (each answer comes in a task of its own).
+  const reads = new PageReads({
+    pageView: () => new Promise<SourceView | null>((resolve) => setTimeout(() => resolve(now), 0)),
+    pageHeld: () => Promise.resolve(held),
+  });
   // Every answer the page is handed to draw.
   const drawn = vi.spyOn(reads, "view", "set");
   await expect(reads.read("a", address)).resolves.toBe("answered");
