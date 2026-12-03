@@ -453,7 +453,10 @@ pub async fn restore(state: &BackupState, file: &str) -> Result<(), ExportError>
 /// [`crate::sources::installed::reinstall_restored`]). Best-effort, for
 /// [`settle_restored_sources`]' reason: the archive is in, and an adapter
 /// refused here is recorded on the registry with its reason, which
-/// Settings shows, while the rest of the restore stands.
+/// Settings shows, while the rest of the restore stands. Then their
+/// declarations are stored and the copies that change dropped filled again,
+/// in the background, as after an install
+/// ([`crate::sources::spawn_adapters_changed`], #2774).
 async fn reinstall_restored_adapters(state: &BackupState) {
     let Some(adapters) = &state.adapters else {
         return;
@@ -468,6 +471,7 @@ async fn reinstall_restored_adapters(state: &BackupState) {
     {
         tracing::warn!(%error, "the restore finished, but its external adapters were not read");
     }
+    crate::sources::spawn_adapters_changed(&state.pool, &adapters.registry);
 }
 
 /// Bring every source the archive brought into line with *this* machine.

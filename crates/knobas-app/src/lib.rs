@@ -1194,6 +1194,50 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // Accept a run the tombstone hold held back (#2702), appended at the
         // foot (§10.8).
         commands::sources::accept_tombstones,
+        // The installed adapter pages (spec #2719, #2725), appended at the
+        // foot (§10.8).
+        commands::sources::installed_pages,
+        commands::sources::page_view,
+        commands::sources::page_held,
+        // The rail of a source's page (spec #2719, #2735), appended at the
+        // foot (§10.8).
+        commands::sources::page_rail,
+        // The reader's pace for a source's page (spec #2719, #2743),
+        // appended at the foot (§10.8).
+        commands::sources::page_pace,
+        commands::sources::set_page_pace,
+        // A source's keep times (spec #2719, #2752), appended at the foot
+        // (§10.8).
+        commands::sources::source_keeps,
+        commands::sources::set_source_keep,
+        // A parent's and a group's keep times, set on the adapter page (spec
+        // #2719, #2753), appended at the foot (§10.8).
+        commands::sources::parent_keeps,
+        commands::sources::set_parent_keep,
+        // The rail of a source's page drawn from the mirror (spec #2719,
+        // #2739), appended at the foot (§10.8).
+        commands::sources::page_rail_drawn,
+        // The rows of a page's table past the mirror (spec #2719, #2747),
+        // appended at the foot (§10.8).
+        commands::sources::page_older,
+        // *Ask before every write*, per source (spec #2719, #2750),
+        // appended at the foot (§10.8).
+        commands::sources::page_asks_first,
+        commands::sources::set_page_asks_first,
+        // A page's nav entry hidden or shown (spec #2719, #2727), appended at
+        // the foot (§10.8).
+        commands::sources::set_page_hidden,
+        // A page's nav counts and the switch per source (spec #2719, #2741),
+        // appended at the foot (§10.8).
+        commands::sources::page_counts,
+        commands::sources::counted_on_nav,
+        commands::sources::set_counted_on_nav,
+        // A watch brings the mirror up to date (spec #2719, #2746), appended
+        // at the foot (§10.8).
+        commands::sources::page_catch_up,
+        // The rows a watch's read left out, read by their keys (spec #2719,
+        // #2766), appended at the foot (§10.8).
+        commands::sources::page_rows,
     ]
 }
 
@@ -1479,6 +1523,22 @@ async fn bring_up_app<R: tauri::Runtime>(
             Ok(count) => tracing::info!(count, "start-work steps interrupted by a quit"),
             Err(error) => tracing::error!(%error, "the interrupted-step sweep failed"),
         }
+        step("loading the installed adapters");
+        // The installed external adapters (#1202) into the registry, before
+        // their declarations are stored below and before the scheduler
+        // starts over it. Stored first without them, the first command after
+        // `Ready` stored them again with them: two declaration changes at
+        // every start, each recomputing what they reach (22 and 27 s on
+        // Björn's scale), and the second dropping every ticket's card after
+        // the fill had written them (#2774). A refused adapter is logged and
+        // recorded on the registry; only an unreadable table fails bring-up.
+        sources::install::load_installed(
+            &pool,
+            &registry,
+            &sources::install::store_dir(&profile.dir),
+        )
+        .await
+        .map_err(sources::SourcesError::Db)?;
         step("storing the adapters' declarations");
         // The adapters' declarations, into the database before the first
         // sync writes an item (#627): the item trigger resolves each row's
@@ -1511,39 +1571,11 @@ async fn bring_up_app<R: tauri::Runtime>(
         let fill_pool = pool.clone();
         let words_picker = lifecycle.picker().clone();
         tokio::spawn(async move {
-            let started = std::time::Instant::now();
-            match knobas_core::item_card::fill(&fill_pool).await {
-                Ok(batches) => tracing::info!(
-                    batches,
-                    ms = started.elapsed().as_millis(),
-                    "the tickets' cards are filled"
-                ),
-                Err(error) => tracing::warn!(%error, "the tickets' cards could not all be filled"),
-            }
-            // Then what a list draws of every item (migration `0081`), the
-            // same way and for the same two reasons: after the cards, so the
-            // two fills never run at once.
-            let started = std::time::Instant::now();
-            match knobas_core::item_row::fill(&fill_pool).await {
-                Ok(batches) => tracing::info!(
-                    batches,
-                    ms = started.elapsed().as_millis(),
-                    "the lists' rows are filled"
-                ),
-                Err(error) => tracing::warn!(%error, "the lists' rows could not all be filled"),
-            }
-            // Then what Builds reads of a run and a commit's sha (migration
-            // `0088`), the same way: Builds walks a run's payload until its
-            // batch has run.
-            let started = std::time::Instant::now();
-            match knobas_core::item_run::fill(&fill_pool).await {
-                Ok(batches) => tracing::info!(
-                    batches,
-                    ms = started.elapsed().as_millis(),
-                    "the runs' rows are filled"
-                ),
-                Err(error) => tracing::warn!(%error, "the runs' rows could not all be filled"),
-            }
+            // The cards, then what a list draws of every item (migration
+            // `0081`), then what Builds reads of a run and a commit's sha
+            // (`0088`), the same way and for the same two reasons, one after
+            // another so no two fills run at once.
+            sources::fill_declared(&fill_pool).await;
             // Then what the launcher reads of a match beside its vector
             // (migration `0084`), for the rows written before it: last, the
             // longest of the three and the one no page waits on, since the

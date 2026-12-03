@@ -1,4 +1,5 @@
-//! The families of `knobas:adapter@1.8.0` (spec #2638), one module each,
+//! The families of `knobas:adapter@1.8.0` (spec #2638) and 1.9.0 (spec
+//! #2719), one module each,
 //! as `wit/` has one file each: a later function touches its family's
 //! module, and this one only lists them.
 
@@ -12,6 +13,7 @@ pub(crate) mod code_reads;
 pub(crate) mod credentials;
 pub(crate) mod follow_up;
 pub(crate) mod memory;
+pub(crate) mod pages;
 pub(crate) mod passwords;
 pub(crate) mod refusals;
 pub(crate) mod sink_notes;
@@ -20,8 +22,8 @@ pub(crate) mod sink_notes;
 #[derive(Debug, Default)]
 #[expect(
     dead_code,
-    reason = "sink notes, credentials and memory export nothing yet: their fields stay \
-              empty until a family's first export crosses (spec #2638)"
+    reason = "sink notes, credentials and memory export nothing yet: their fields \
+              stay empty until a family's first export crosses (spec #2638)"
 )]
 pub(crate) struct Families {
     pub(crate) refusals: refusals::Exports,
@@ -32,6 +34,7 @@ pub(crate) struct Families {
     pub(crate) credentials: credentials::Exports,
     pub(crate) memory: memory::Exports,
     pub(crate) follow_up: follow_up::Exports,
+    pub(crate) pages: pages::Exports,
 }
 
 impl Families {
@@ -46,6 +49,7 @@ impl Families {
             credentials: credentials::Exports::lookup(component)?,
             memory: memory::Exports::lookup(component)?,
             follow_up: follow_up::Exports::lookup(component)?,
+            pages: pages::Exports::lookup(component)?,
         })
     }
 }
@@ -61,5 +65,6 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     credentials::trim(version, descriptor);
     memory::trim(version, descriptor);
     follow_up::trim(version, descriptor);
+    pages::trim(version, descriptor);
     crate::declared_paths::trim(version, descriptor);
 }

@@ -150,6 +150,8 @@ const SOURCE = { press: `${shown} .tf-pre-bar button`, text: "Source" };
 const ATTACHED = "#/ticket/mock%3APAY-228";
 /** The fixture's Jira-like ticket whose fields the dev fake answers (`fake/ticket-fields.ts`). */
 const TICKET = "#/ticket/mock%3APAY-231";
+/** The fixture's yard, an adapter page, on the dev fake's source `yard` (`?fake-page`, #2755). */
+const YARD = "#/wasm-fixture.survey-desk/yard";
 const PLACES = [
   { name: "tickets", start: "#/time", nav: "tickets", hash: "#/tickets", away: "time", tabs: true },
   { name: "tickets-list", start: "#/tickets", press: `${shown} button, ${shown} [role=tab]`, text: "List", hash: "#/tickets", away: "time", returnBy: { nav: "tickets" } },
@@ -173,6 +175,10 @@ const PLACES = [
     // The summary's field takes two Escs, the first leaving the field (`inlineEditor`): its `hash` asks `leave` for the second.
   ].map(([field, press, ready]) => ({ name: `ticket-edit-${field}`, fixture: true, start: TICKET, press, hash: field === "title" ? TICKET : null, ready, away: "Escape" })),
   { name: "inbox", start: "#/time", nav: "inbox", hash: "#/inbox", away: "time", tabs: true },
+  // An adapter page (spec #2719, #2755): the fixture's yard (`?fake-page`), drawn from the mirror and then from the
+  // source's answer, its watch reading again every 5 s; and a row's press, a transfer's address.
+  { name: "adapter-page", fixture: true, fake: "fake-page", start: "#/time", nav: "wasm-fixture.survey-desk", hash: "#/wasm-fixture.survey-desk", away: "time" },
+  { name: "adapter-row", fixture: true, fake: "fake-page", start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, away: "Escape" },
   { name: "code", start: "#/time", nav: "code", hash: "#/code", away: "time", tabs: true },
   { name: "repo", start: "#/code", press: `${shown} a[href^="#/repo/"]`, hash: "#/repo/", away: "Escape", tabs: true },
   // Compare pressed once the landing has been looked at (its tab above, built ahead while the reader is still), and

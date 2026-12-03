@@ -185,7 +185,7 @@ pub async fn install_adapter<R: tauri::Runtime>(
 ) -> Result<crate::sources::install::InstalledAdapter, IpcError> {
     let state = crate::sources::state(&app)?;
     let registry = state.installable().ok_or_else(not_installable)?;
-    crate::sources::install::install_for_profile(
+    let installed = crate::sources::install::install_for_profile(
         &state.pool,
         &registry,
         &profile.dir,
@@ -194,7 +194,9 @@ pub async fn install_adapter<R: tauri::Runtime>(
         &declined.unwrap_or_default(),
     )
     .await
-    .map_err(|error| error.to_ipc())
+    .map_err(|error| error.to_ipc())?;
+    crate::sources::spawn_adapters_changed(&state.pool, &registry);
+    Ok(installed)
 }
 
 /// What `install_adapter` would install from `manifest` (#2031): every check
@@ -227,6 +229,397 @@ pub async fn list_installed_adapters<R: tauri::Runtime>(
     crate::sources::installed::list(&state.pool, &installs.registry)
         .await
         .map_err(IpcError::internal)
+}
+
+/// Every installed adapter page (spec #2719, #2725), each with the enabled
+/// sources that fill its custom role ([`crud::installed_pages`]): what the
+/// nav draws an entry for, and Settings lists. A read; changes nothing.
+#[tauri::command]
+pub async fn installed_pages<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Vec<crate::sources::InstalledPage>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::installed_pages(&state.pool, state.registry.as_ref())
+        .await
+        .map_err(IpcError::internal)
+}
+
+/// The view of `address` on source `source_id`'s adapter page (spec #2719,
+/// #2726, [`crud::page_view`]): one source's answer, read live. `None` is no
+/// page.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the page draws under its crumbs;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+///
+/// `behind` (optional, additive; #2744, ADR-0067): the watch's tick, which
+/// nobody waits on. Its requests go in the background lane
+/// (`knobas_http::behind`), standing aside for a person's reads of the same
+/// server; the first read of an address and a pressed read are a person's.
+/// The cap of four in flight per source is kept by the page that issues the
+/// reads, so the HTTP crate is unchanged.
+#[tauri::command]
+pub async fn page_view<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+    behind: Option<bool>,
+) -> Result<Option<knobas_source::view::SourceView>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let read = crud::page_view(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+    );
+    let answer = if behind == Some(true) {
+        knobas_http::behind(read).await
+    } else {
+        read.await
+    };
+    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The rail of source `source_id`'s adapter page `page`, the custom role
+/// (spec #2719, #2735, [`crud::page_rail`]): one source's rows, read live.
+/// `None` is no rail. The page stacks every source's answer into one tree.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the rail says on the source's own row;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+///
+/// `behind` (optional, additive; #2742, #2744, ADR-0067): the watch's tick,
+/// which reads the rail's open sources with the page, in the background lane
+/// (`knobas_http::behind`), as [`page_view`]'s. The rail's own reads and a
+/// press are a person's.
+#[tauri::command]
+pub async fn page_rail<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    page: String,
+    behind: Option<bool>,
+) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let read = crud::page_rail(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &page,
+    );
+    let answer = if behind == Some(true) {
+        knobas_http::behind(read).await
+    } else {
+        read.await
+    };
+    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The rows of `address`'s table `table` (its `id`, empty for the table that
+/// names none, #2773) on source `source_id` before the row keyed
+/// `before`, read from the source (spec #2719, #2747,
+/// [`crud::page_older`]): the items past what the mirror keeps, drawn as
+/// the table's rows and stored nowhere; `end` once the source has no older
+/// one. `None` is no older rows.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the table says under its rows;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn page_older<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+    table: String,
+    before: String,
+    count: u32,
+) -> Result<Option<crate::sources::PageOlder>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_older(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+        &table,
+        &before,
+        count,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The rows of `address`'s table `table` (its `id`, empty for the table
+/// that names none, #2773) on source `source_id` keyed `keys` (spec
+/// #2719, #2766, ADR-0067, [`crud::page_rows`]): the rows a watch's read of
+/// the address left out, because they stopped matching the reader's
+/// filter, read from the source by key so the page draws each in its new
+/// state where it stood. A key the source no longer knows is left out.
+/// Always in the background lane (`knobas_http::behind`), whoever's read it
+/// follows, as a catch-up is: nobody waits on it. `None` is no rows by key.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the page says nowhere;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn page_rows<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+    table: String,
+    keys: Vec<String>,
+) -> Result<Option<Vec<knobas_source::table::TableRow>>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    knobas_http::behind(crud::page_rows(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+        &table,
+        &keys,
+    ))
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// After a watch's read of source `source_id`'s page `page` (spec #2719,
+/// #2746, ADR-0067, [`catch_up`](crate::sources::catch_up::catch_up)): the
+/// rows on screen that name an item, top first, compared with the mirror,
+/// and the items it lacks or holds in another state refreshed, a few a read,
+/// in the background lane, and none while a run of the source holds its
+/// lock.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under; the build's
+/// failures; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady)
+/// before bring-up. A refresh that fails is no error: it is tried again at
+/// the next read.
+#[tauri::command]
+pub async fn page_catch_up<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    page: String,
+    rows: Vec<crate::sources::catch_up::SeenRow>,
+) -> Result<crate::sources::catch_up::CaughtUp, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::catch_up::catch_up(&state, &source_id, &page, rows).await
+}
+
+/// The rail of source `source_id`'s adapter page `page` drawn from the
+/// mirror (spec #2719, #2739, [`crud::page_rail_drawn`]): its rows and the
+/// counts of its last sync, asking the source nothing. `None` where nothing
+/// is drawn, and the source's row stands alone.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under; the build's
+/// failures; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady)
+/// before bring-up.
+#[tauri::command]
+pub async fn page_rail_drawn<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    page: String,
+) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_rail_drawn(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &page,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The last answer read for `address` on source `source_id`'s adapter page
+/// (#2730, [`crud::page_held`]): held between sessions, with when it was
+/// read; `None` where none is held. Asks the source nothing: the page draws
+/// it at once and reads [`page_view`] behind it.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under; the build's
+/// failures; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady)
+/// before bring-up.
+#[tauri::command]
+pub async fn page_held<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+) -> Result<Option<crate::sources::live::ShownView>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_held(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The pace the reader chose for source `id`'s adapter page (spec #2719,
+/// #2743, ADR-0067), or `None` for the source's default
+/// ([`crate::sources::pace::page_pace`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_pace(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+) -> Result<Option<knobas_source::page::Pace>, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::pace::page_pace(&pool, &id).await
+}
+
+/// Store the reader's pace for source `id`'s adapter page, `None` for the
+/// source's default, and answer what is now stored, so the *Live* menu and
+/// Settings draw what the database holds.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_pace(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    pace: Option<knobas_source::page::Pace>,
+) -> Result<Option<knobas_source::page::Pace>, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::pace::set_page_pace(&pool, &id, pace).await
+}
+
+/// Whether every write from an adapter page to source `id` asks first (spec
+/// #2719, #2750), the reader's *Ask before every write*; off by default
+/// ([`crate::sources::asks::asks_first`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_asks_first(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::asks::asks_first(&pool, &id).await
+}
+
+/// Turn source `id`'s *Ask before every write* on or off, and answer what is
+/// now stored, so Settings and the page draw what the database holds.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_asks_first(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    on: bool,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::asks::set_asks_first(&pool, &id, on).await
+}
+
+/// Hide the nav entry of the page of custom role `role`, or show it again
+/// (spec #2719, #2727, [`crate::sources::nav::set_page_hidden`]), and answer
+/// whether it is now hidden. The page's addresses open either way.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for a role no
+/// installed adapter brings a page for,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_hidden<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    role: String,
+    hidden: bool,
+) -> Result<bool, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::nav::set_page_hidden(&state.pool, state.registry.as_ref(), &role, hidden).await
+}
+
+/// Every installed page's counts for its nav entry (spec #2719, #2741,
+/// [`crate::sources::nav::page_counts`]): the mirror's live items in each
+/// tone a kind counts on the nav, over the sources switched on. A read of
+/// the mirror; no source is asked.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_counts<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Vec<crate::sources::nav::PageCounts>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::nav::page_counts(&state.pool, state.registry.as_ref())
+        .await
+        .map_err(IpcError::internal)
+}
+
+/// Whether source `id`'s items count on its page's nav entry (spec #2719,
+/// #2741): *Count on the navigation*, on by default.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn counted_on_nav(lifecycle: State<'_, Lifecycle>, id: String) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::nav::counted_on_nav(&pool, &id).await
+}
+
+/// Switch whether source `id`'s items count on its page's nav entry, and
+/// answer whether they now do.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for an unknown
+/// source, [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the
+/// write fails.
+#[tauri::command]
+pub async fn set_counted_on_nav(
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    on: bool,
+) -> Result<bool, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::nav::set_counted_on_nav(&pool, &id, on).await
 }
 
 /// Check every installed adapter for a newer release (#1209), on demand.
@@ -262,7 +655,7 @@ pub async fn update_adapter<R: tauri::Runtime>(
     let installs = installs(&state, &profile.dir)?;
     let declined = knobas_wasm_host::permission::parse_ids(&declined.unwrap_or_default())
         .map_err(|error| crate::sources::install::InstallError::from(error).to_ipc())?;
-    crate::sources::installed::update(
+    let updated = crate::sources::installed::update(
         &state.pool,
         &installs.registry,
         &state.live,
@@ -273,7 +666,9 @@ pub async fn update_adapter<R: tauri::Runtime>(
         &declined,
     )
     .await
-    .map_err(|error| error.to_ipc())
+    .map_err(|error| error.to_ipc())?;
+    crate::sources::spawn_adapters_changed(&state.pool, &installs.registry);
+    Ok(updated)
 }
 
 /// Switch an installed adapter's optional permission `permission` on or off
@@ -357,6 +752,9 @@ pub async fn uninstall_adapter<R: tauri::Runtime>(
             .scheduler
             .forget_source(&removal.source_id, Purge::from(removal.purge_items))
             .await;
+    }
+    if outcome.is_ok() {
+        crate::sources::spawn_adapters_changed(&state.pool, &installs.registry);
     }
     outcome.map(drop).map_err(|error| error.to_ipc())
 }
@@ -1315,7 +1713,111 @@ mod tests {
             "sources",
             MIRROR,
             "app/src/lib/ipc/sources.ts",
-            34,
+            36,
         );
     }
+}
+
+/// Each expiring kind of source `source_id` with each resting state's keep
+/// time (#2752, ADR-0068): what its page in Settings lists. Empty for a
+/// source of an adapter with no expiring kind.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn source_keeps<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+) -> Result<Vec<crate::sources::keeps::KindKeeps>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::keeps::source_keeps(&state.pool, state.registry.as_ref(), &source_id)
+        .await
+        .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// Set how long source `source_id` keeps `state` of `kind`, or put it back
+/// to the adapter's suggestion with `null` (#2752), and answer its keep
+/// times after it. The next run applies it.
+///
+/// # Errors
+///
+/// `not_found` for an unknown source; `invalid` for a state that does not
+/// rest; [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before
+/// bring-up.
+#[tauri::command]
+pub async fn set_source_keep<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    kind: String,
+    state: String,
+    keep: Option<knobas_source::expiry::Keep>,
+) -> Result<Vec<crate::sources::keeps::KindKeeps>, IpcError> {
+    let sources = crate::sources::state(&app)?;
+    crate::sources::keeps::set_source_keep(
+        &sources.pool,
+        sources.registry.as_ref(),
+        &source_id,
+        &kind,
+        &state,
+        keep,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// The keep times for parent `parent` (an entity id) of source `source_id`,
+/// and for each group seen under it, per expiring kind under it (#2753):
+/// what the adapter page's *Keep finished…* dialog lists.
+///
+/// # Errors
+///
+/// `not_found` for an unknown source or a parent it does not hold;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn parent_keeps<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    parent: String,
+) -> Result<Vec<crate::sources::keeps::ParentKindKeeps>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::keeps::parent_keeps(&state.pool, state.registry.as_ref(), &source_id, &parent)
+        .await
+        .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
+/// Set how long parent `parent`, or the group `group` inside it, keeps
+/// `state` of `kind`, or put it back to inherit with `null` (#2753), and
+/// answer the parent's keep times after it. The next run applies it.
+///
+/// # Errors
+///
+/// `not_found` for an unknown source or parent; `invalid` for a kind not
+/// under the parent, a state that does not rest or a blank group;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn set_parent_keep<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    parent: String,
+    group: Option<String>,
+    kind: String,
+    state: String,
+    keep: Option<knobas_source::expiry::Keep>,
+) -> Result<Vec<crate::sources::keeps::ParentKindKeeps>, IpcError> {
+    let sources = crate::sources::state(&app)?;
+    crate::sources::keeps::set_parent_keep(
+        &sources.pool,
+        sources.registry.as_ref(),
+        &source_id,
+        &parent,
+        group.as_deref(),
+        &kind,
+        &state,
+        keep,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }

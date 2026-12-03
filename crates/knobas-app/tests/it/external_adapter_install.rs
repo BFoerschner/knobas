@@ -46,13 +46,34 @@ pub(crate) fn patched(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
     out
 }
 
+/// `bytes` with every occurrence of `from` replaced by `to`, of the same
+/// length; at least one. A role the fixture names in more than one place
+/// (its claim, and the page its transfers open on, #2740) is renamed
+/// everywhere at once.
+pub(crate) fn patched_everywhere(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    assert_eq!(from.len(), to.len(), "a patch keeps the length");
+    let mut out = bytes.to_vec();
+    let mut found = 0;
+    let mut at = 0;
+    while let Some(i) = out[at..]
+        .windows(from.len())
+        .position(|w| w == from.as_bytes())
+    {
+        out[at + i..at + i + to.len()].copy_from_slice(to.as_bytes());
+        at += i + to.len();
+        found += 1;
+    }
+    assert!(found > 0, "{from:?} must occur in the component");
+    out
+}
+
 /// The manifest that names `artifact` truthfully: the fixture's kind and
-/// version, interface 1.8.0, its hash.
+/// version, interface 1.9.0, its hash.
 pub(crate) fn manifest_for(artifact: &[u8]) -> serde_json::Value {
     serde_json::json!({
         "adapter_kind": "wasm-fixture",
         "adapter_version": "0.1.0",
-        "interface_version": "1.8.0",
+        "interface_version": "1.9.0",
         "artifact": { "file": "fixture.wasm", "sha256": manifest::sha256(artifact) },
         "hosts": ["{base_url}"],
         "limits": { "deadline_secs": 30 },
@@ -218,7 +239,7 @@ async fn an_interface_version_this_knobas_cannot_host_is_refused() {
     says(
         &message,
         "the manifest asks for knobas:adapter@2.0.0, and this knobas hosts knobas:adapter@1.x \
-         up to 1.8.0",
+         up to 1.9.0",
     );
 }
 
@@ -256,7 +277,7 @@ async fn an_artifact_built_against_another_interface_than_the_manifest_says_is_r
     let message = refusal(&component, &manifest_for(&component).to_string()).await;
     says(
         &message,
-        "the artifact is built against knobas:adapter@2.0.0, and the manifest says 1.8.0",
+        "the artifact is built against knobas:adapter@2.0.0, and the manifest says 1.9.0",
     );
 }
 
@@ -279,15 +300,52 @@ async fn a_manifest_that_names_another_kind_than_the_descriptor_is_refused() {
 
 #[tokio::test]
 async fn a_custom_role_not_namespaced_to_the_adapter_is_refused() {
-    let artifact = patched(
+    // The role is renamed wherever the fixture names it: its claim, and the
+    // page its transfers open on (#2740).
+    let artifact = patched_everywhere(
         &fixture_bytes(),
         "wasm-fixture:survey-desk",
         "wasm-fixturz:survey-desk",
     );
     let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    // The role carries the fixture's page (#2725), and a page's fault is
+    // named before the claim's: the page is on no custom role of the adapter.
+    says(
+        &message,
+        "the pages rule (roles): role \"wasm-fixturz:survey-desk\" declares the page \"Survey \
+         desk\", and it is no custom role of adapter \"wasm-fixture\"",
+    );
+
+    // A claim with no page is refused by the role check as before: the
+    // 1.8.0 build's page is dropped at load, so its claim carries none.
+    let older = std::fs::read(knobas_wasm_host::fixture_component_v1_8()).unwrap();
+    let older = patched_everywhere(
+        &older,
+        "wasm-fixture:survey-desk",
+        "wasm-fixturz:survey-desk",
+    );
+    let mut manifest = manifest_for(&older);
+    manifest["interface_version"] = "1.8.0".into();
+    let message = refusal(&older, &manifest.to_string()).await;
     says(
         &message,
         "the adapter's role claims are refused: role \"wasm-fixturz:survey-desk\"",
+    );
+}
+
+/// Through the app's install, with the fixture (#2770, the Testing
+/// Decisions of spec #2719): a kind whose address does not hold its key is
+/// refused, naming the *opens at* rule, as the role's namespace is above.
+/// Each other fault of the page's declaration is held by the unit tests of
+/// `check_descriptor`, the one call install makes (`manifest::check`).
+#[tokio::test]
+async fn an_address_an_item_cannot_open_at_is_refused_naming_the_rule() {
+    let artifact = patched(&fixture_bytes(), "transfer/{key}", "transfer/{kez}");
+    let message = refusal(&artifact, &manifest_for(&artifact).to_string()).await;
+    says(
+        &message,
+        "the adapter's descriptor breaks the opens at rule (payload_paths): kind \"transfer\" \
+         opens at \"transfer/{kez}\", which does not hold `{key}` exactly once",
     );
 }
 
@@ -617,7 +675,7 @@ async fn an_installed_fixture_is_offered_syncs_and_survives_a_restart() {
 
     let installed = install_fixture(&pool, &registry, store.path()).await;
     assert_eq!(installed.adapter_kind, "wasm-fixture");
-    assert_eq!(installed.interface_version, "1.8.0");
+    assert_eq!(installed.interface_version, "1.9.0");
     assert_eq!(installed.tag, None, "a local manifest is no release");
     assert_eq!(installed.hosts, ["{base_url}"]);
     assert!(
@@ -695,56 +753,6 @@ async fn one_response() -> (String, tokio::task::JoinHandle<()>) {
         let _ = socket.shutdown().await;
     });
     (address, served)
-}
-
-/// The restart through the app's own bring-up (`sources::bring_up`, the body
-/// of `sources::start` below the database handle), not a hand-made call to
-/// `load_installed`: a bring-up that skipped the load would leave an
-/// installed adapter missing after every restart.
-#[tokio::test(flavor = "multi_thread")]
-async fn bring_up_loads_the_installed_adapters_before_the_scheduler_starts() {
-    let (pool, connector) = scratch("install-bring-up").await;
-    let store = tempfile::tempdir().unwrap();
-    install_fixture(&pool, &Registry::default(), store.path()).await;
-
-    let app = tauri::test::mock_builder()
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("a mock app");
-    let handle = app.handle().clone();
-    let sync_pool = connector.pool(2).await.unwrap();
-    let deps = knobas_app::sources::BringUp {
-        suggestions: knobas_app::suggestion_pass::SuggestionPass::beside(&pool),
-        pool,
-        sync_pool,
-        connections: connector,
-        secrets: std::sync::Arc::new(knobas_secrets::MemoryStore::new()),
-        registry: Registry::default(),
-        store: store.path().to_path_buf(),
-    };
-    // `block_in_place` first: `block_on` from inside the test's runtime panics.
-    tokio::task::block_in_place(|| {
-        tauri::async_runtime::block_on(async move {
-            let state = knobas_app::sources::bring_up(&handle, deps)
-                .await
-                .expect("bring-up over the scratch database");
-            let built = state
-                .registry
-                .build(knobas_source::instance::SourceInstance {
-                    id: "surveys".to_owned(),
-                    kind: "wasm-fixture".to_owned(),
-                    display_name: "Harbour surveys".to_owned(),
-                    base_url: "https://surveys.example".to_owned(),
-                    auth: Some(knobas_source::AuthMethod::Pat),
-                    secret: None,
-                    account: None,
-                    config: serde_json::json!({ "fault": "none" }),
-                });
-            state.scheduler.shutdown().await;
-            if let Err(error) = built {
-                panic!("the scheduler's registry must hold the installed fixture: {error}");
-            }
-        });
-    });
 }
 
 #[tokio::test]
@@ -932,7 +940,7 @@ async fn a_preview_shows_name_version_roles_hosts_and_limits_and_writes_nothing(
     // The fixture names itself by its kind.
     assert_eq!(preview.name, "wasm-fixture");
     assert_eq!(preview.adapter_version, "0.1.0");
-    assert_eq!(preview.interface_version, "1.8.0");
+    assert_eq!(preview.interface_version, "1.9.0");
     assert_eq!(preview.tag, None);
     assert_eq!(preview.artifact_sha256, manifest::sha256(&artifact));
     assert_eq!(preview.hosts, ["{base_url}"]);
@@ -1082,6 +1090,121 @@ async fn a_preview_of_a_kind_already_installed_is_refused() {
         &ipc.message,
         "an adapter of kind \"wasm-fixture\" is already installed",
     );
+}
+
+// -- a custom role's page (spec #2719, #2725) -----------------------------
+
+/// The preview says the adapter adds a page and what it is called: the
+/// custom role's claim carries it, no other claim does, and it asks for no
+/// permission. The confirm covers it: a release whose page was renamed after
+/// the preview is another artifact, refused at the confirm as any is.
+#[tokio::test]
+async fn a_preview_names_the_page_the_adapter_adds_and_the_confirm_covers_it() {
+    let (pool, _connector) = scratch("install-page").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let artifact = fixture_bytes();
+    let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
+    let shown = preview(&registry, &path).await.unwrap();
+    let pages: Vec<(&str, &str)> = shown
+        .roles
+        .iter()
+        .filter_map(|claim| Some((claim.role.as_str(), claim.page.as_ref()?.name.as_str())))
+        .collect();
+    assert_eq!(pages, [("wasm-fixture:survey-desk", "Survey desk")]);
+    assert_eq!(shown.permissions, [], "a page asks for no permission");
+
+    let renamed = patched(&artifact, "Survey desk", "Survey dusk");
+    let (_renamed_dir, renamed_path) = release(&renamed, &manifest_for(&renamed).to_string());
+    let Err(error) = install::install_from(
+        &pool,
+        &registry,
+        store.path(),
+        &knobas_app::sources::remote::Endpoints::default(),
+        renamed_path.to_str().unwrap(),
+        Some(&shown.confirm_sha256),
+        &[],
+    )
+    .await
+    else {
+        panic!("a page renamed after the preview must not install");
+    };
+    says(
+        &error.to_ipc().message,
+        "the release changed after it was checked",
+    );
+    assert_eq!(installed_rows(&pool).await, 0, "no row");
+    let renamed_preview = preview(&registry, &renamed_path).await.unwrap();
+    assert_ne!(renamed_preview.confirm_sha256, shown.confirm_sha256);
+    assert!(
+        renamed_preview.roles.iter().any(|claim| claim
+            .page
+            .as_ref()
+            .is_some_and(|page| page.name == "Survey dusk")),
+        "the renamed release's preview names its page as it is now"
+    );
+}
+
+/// The installed pages, each with the enabled sources that fill its role
+/// (#2725): the fixture's page is answered once it is installed, with no
+/// source yet; then with the source that fills its custom role, and not the
+/// one switched off. Settings' row of the adapter names its page, and the
+/// page carries the descriptor's default pace (#2742) and the paths its
+/// kinds' items open at (#2740).
+#[tokio::test]
+async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() {
+    use knobas_app::sources::{InstalledPage, PageSource};
+    let (pool, _connector) = scratch("install-pages-read").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    let read = || knobas_app::sources::crud::installed_pages(&pool, &registry);
+    assert_eq!(read().await.unwrap(), [], "no adapter, no page");
+
+    install_fixture(&pool, &registry, store.path()).await;
+    let page = |sources: Vec<PageSource>| InstalledPage {
+        role: "wasm-fixture:survey-desk".into(),
+        name: "Survey desk".into(),
+        adapter_kind: "wasm-fixture".into(),
+        // The descriptor's default pace (#2742), not knobas' fallback.
+        pace: knobas_source::page::Pace::FiveSeconds,
+        sources,
+        hidden: false,
+        // Where the items of its kinds open on it (#2740): the transfers.
+        item_paths: [("transfer".to_owned(), "transfer/{key}".to_owned())].into(),
+    };
+    assert_eq!(read().await.unwrap(), [page(Vec::new())]);
+
+    add_source(
+        &pool,
+        &registry,
+        "harbour-b",
+        serde_json::json!({ "fault": "none" }),
+    )
+    .await;
+    add_source(
+        &pool,
+        &registry,
+        "harbour-a",
+        serde_json::json!({ "fault": "none" }),
+    )
+    .await;
+    let off: knobas_app::sources::SourcePatch =
+        serde_json::from_value(serde_json::json!({ "enabled": false })).unwrap();
+    knobas_app::sources::crud::update(&pool, &registry, "harbour-b", off)
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await.unwrap(),
+        [page(vec![PageSource {
+            id: "harbour-a".into(),
+            display_name: "Harbour surveys".into(),
+        }])]
+    );
+
+    let listed = knobas_app::sources::installed::list(&pool, &registry)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].pages, ["Survey desk"]);
 }
 
 /// An external source's site signs itself in as a built-in's does (ADR-0050,

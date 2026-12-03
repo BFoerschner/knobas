@@ -217,6 +217,8 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     knobas_source::diff::FileThread::export_all(cfg)?;
     knobas_source::diff::LineComment::export_all(cfg)?;
     knobas_source::view::Block::export_all(cfg)?;
+    knobas_source::page::PageAddress::export_all(cfg)?;
+    knobas_source::page::PageRail::export_all(cfg)?;
     knobas_source::view::Crumb::export_all(cfg)?;
     knobas_source::view::EntryKind::export_all(cfg)?;
     knobas_source::grants::WriteAsk::export_all(cfg)?;
@@ -400,7 +402,14 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     knobas_source::SourceDescriptor::export_all(cfg)?;
     crate::sources::SourceSummary::export_all(cfg)?;
     crate::sources::RoleRun::export_all(cfg)?;
+    crate::sources::InstalledPage::export_all(cfg)?;
+    crate::sources::nav::PageCounts::export_all(cfg)?;
+    crate::sources::keeps::KindKeeps::export_all(cfg)?;
+    crate::sources::keeps::ParentKindKeeps::export_all(cfg)?;
+    crate::sources::PageOlder::export_all(cfg)?;
     crate::sources::refresh::EntityRefresh::export_all(cfg)?;
+    crate::sources::catch_up::SeenRow::export_all(cfg)?;
+    crate::sources::catch_up::CaughtUp::export_all(cfg)?;
     crate::sources::NewSource::export_all(cfg)?;
     crate::sources::SourcePatch::export_all(cfg)?;
     crate::sources::SourceDraft::export_all(cfg)?;

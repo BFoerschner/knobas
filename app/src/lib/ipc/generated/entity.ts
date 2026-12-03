@@ -911,6 +911,26 @@ language: string | null,
 teams: Array<string>, };
 
 /**
+ * One column of a [`Block::Columns`](crate::view::Block::Columns): its track
+ * and the block it holds (a [`Block::Stack`](crate::view::Block::Stack) for
+ * several).
+ *
+ * `width` is the column's track: pixels, a fraction of the room the fixed
+ * tracks leave, a least and a most, or a wrap width, which is a least the
+ * column keeps and a share of the rest, as a table's column takes it. `None`
+ * (left out on the wire) is one fraction.
+ */
+export type Column = { width: Size | null, block: ViewBlock, };
+
+/**
+ * The kind of a [`TableColumn`]: what its cells hold, which sets how the
+ * column aligns (numbers, instants, durations and sizes right) and how its
+ * header reads. A cell holding another kind of value is drawn as its own
+ * value says.
+ */
+export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps";
+
+/**
  * How a reader comments on a [`Block::Diff`]'s lines (issue #709).
  */
 export type Commenting = { 
@@ -2248,6 +2268,55 @@ complete: boolean, };
  * the diff's own outdated list, never dropped.
  */
 export type FileThread = { path: string, thread: LineThread, };
+
+/**
+ * One pill of a [`Block::Filters`](crate::view::Block::Filters): one value
+ * of key `key`, on while the address holds it. Several pills of one key may
+ * be on at once: a press adds its value to the key's values, or takes it
+ * away.
+ */
+export type FilterPill = { 
+/**
+ * What the pill says: `Failed`.
+ */
+label: string, key: string, value: string, 
+/**
+ * How many of the scope's items the pill would show, drawn after the
+ * label; `None` draws no count. A count, never a string: the shell
+ * says it in its own words.
+ */
+count: number | null, 
+/**
+ * The count's colour; `None` draws it in the plain ink.
+ */
+tone: Tone | null, };
+
+/**
+ * The choice of range of a [`Block::Filters`](crate::view::Block::Filters):
+ * one of `options`, key `key`'s one value.
+ */
+export type FilterRange = { key: string, 
+/**
+ * The word before the choice: `Started`.
+ */
+label: string, 
+/**
+ * In the order drawn. The one whose `value` is `None` is the range
+ * the address has with the key unset.
+ */
+options: Array<RangeOption>, };
+
+/**
+ * The search field of a [`Block::Filters`](crate::view::Block::Filters):
+ * what is typed is key `key`'s one value, set after a short pause or on
+ * `Enter`; an empty field unsets it.
+ */
+export type FilterSearch = { key: string, 
+/**
+ * The field's placeholder and its name for a screen reader: `Find a
+ * transfer by its key`.
+ */
+label: string, };
 
 /**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
@@ -3708,6 +3777,75 @@ item?: string | null, };
 export type OpenObjectKind = "repository" | "file" | "commit" | "range" | "pull_request" | "api_spec";
 
 /**
+ * How often a shown page is read again by itself (spec #2719, #2742,
+ * ADR-0067): the watch's pace. One of the five the reader picks from in the
+ * *Live* control, so an adapter, a view and a reader all name a pace the
+ * menu offers. On the wire as `"2s"`, `"5s"`, `"15s"`, `"1m"` and
+ * `"press"`.
+ *
+ * A source's default is its page's ([`RolePage::pace`](crate::role::RolePage::pace)),
+ * [`Pace::FALLBACK`] where the descriptor names none; a page head may name
+ * one of its own ([`Block::PageHead`](crate::view::Block::PageHead)'s
+ * `pace`), which wins while that view is shown.
+ */
+export type Pace = "2s" | "5s" | "15s" | "1m" | "press";
+
+/**
+ * One address on a page, less its source (spec #2719, ADR-0066).
+ */
+export type PageAddress = { 
+/**
+ * The custom role whose page this is, as its claim names it
+ * (`wasm-fixture:survey-desk`).
+ */
+page: string, 
+/**
+ * The path the adapter owns: its own words, which knobas never takes
+ * apart, keeps in the address as written, and hands back. Empty is the
+ * page's first address, which its nav entry opens.
+ */
+path: string, 
+/**
+ * The view state, empty when nothing is set. Absent on the wire reads
+ * as empty.
+ */
+state: Record<string, string[]>, };
+
+/**
+ * One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
+ * below the source, by its name and the path of its address on the same
+ * page and source. `None` links nowhere: the address itself, or a place
+ * with no address of its own.
+ */
+export type PageCrumb = { name: string, path: string | null, };
+
+/**
+ * The rail of one source's page (spec #2719, #2735): what
+ * [`Source::page_rail`](crate::Source::page_rail) answers. knobas stacks the
+ * rails of every source that fills the role into one tree, each source a
+ * top row it names itself, so an adapter answers its own source's rows and
+ * never knows of its siblings.
+ */
+export type PageRail = { 
+/**
+ * The rows under the source's own top row, in the order drawn.
+ */
+rows: Array<RailRow>, 
+/**
+ * The counts on the source's own top row (#2736), as a row's are:
+ * the whole source's, as the adapter counts them.
+ */
+counts: Array<RailCount>, };
+
+/**
+ * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
+ * `key` set to `value`, or with `key` unset where `value` is `None` (the
+ * tab the address opens on when it sets nothing). The key is one the page
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)).
+ */
+export type PageTab = { name: string, key: string, value: string | null, };
+
+/**
  * Which panel a [`DocBlock::Panel`] is.
  */
 export type PanelKind = "info" | "note" | "warning" | "tip";
@@ -4158,6 +4296,23 @@ cell: string | null, };
 export type PullRequestWorktree = { repo_entity_id: string, number: number, path: string, closed: boolean, };
 
 /**
+ * One count of a [`RailRow`] (#2736): how many of the row's items are in
+ * a state, drawn as a bubble in `tone`, and the way in: a press opens
+ * `path` with `state`, the row's scope with that state's pill on.
+ */
+export type RailCount = { tone: Tone, 
+/**
+ * A zero draws nothing and keeps its column; past 999 it draws
+ * *999+*.
+ */
+count: number, 
+/**
+ * What it counts, as its title says it: `3 failed transfers in
+ * Reefer lane`.
+ */
+title: string, path: string, state: Record<string, string[]>, };
+
+/**
  * One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
  * without its strip, which the rail has not drawn since 2026-11-13. The
  * whole list was 571 KB at Björn's scale, most of it the twelve runs of
@@ -4176,6 +4331,51 @@ export type RailPipeline = { entity_id: string, source_id: string, source_name: 
  * The chain of groups it sits in, outermost first, as [`PipelineRow::path`].
  */
 path: Array<string>, pinned: boolean, web_url: string | null, recent: Array<RunRow>, commits: Array<string>, };
+
+/**
+ * One row of a [`PageRail`]: a scope of the page, whose address shows its
+ * items, and the rows under it.
+ */
+export type RailRow = { 
+/**
+ * The row's identity among its siblings, the same on the next read:
+ * what the shell remembers a fold by.
+ */
+key: string, label: string, 
+/**
+ * The row's mark, coloured by the tone of what is in it; `None` draws
+ * none.
+ */
+tone: Tone | null, 
+/**
+ * The address the row opens, on the same page and source: its path
+ * and its view state (the scope picked is a key of it). The shell marks
+ * the row whose address the page stands on as picked.
+ */
+path: string, state: Record<string, string[]>, 
+/**
+ * The rows under it, which fold under it. Empty for a leaf.
+ */
+rows: Array<RailRow>, 
+/**
+ * Whether the row's fold starts shut, until the reader opens it. The
+ * reader's own choice is remembered over it.
+ */
+folded: boolean, 
+/**
+ * Up to three counts (#2736), drawn in fixed columns down the rail,
+ * one column each by its place in the list: keep a column's tone the
+ * same on every row, and give a zero rather than leave one out, so the
+ * columns line up. A group row's counts are the adapter's own: the
+ * shell sums nothing. Past three are not drawn.
+ */
+counts: Array<RailCount>, 
+/**
+ * The item the row is a scope of, by entity id, where it is one: a
+ * parent of an expiring kind's items (#2753), whose menu then offers
+ * *Keep finished…*. Off the wire when `None`.
+ */
+entity?: string, };
 
 /**
  * One commit of a [`DiffRange`]: its whole sha, its subject and a quiet
@@ -4350,6 +4550,16 @@ predicted_at: string,
  * epoch. Absent on every other answer.
  */
 working?: WorkingAt, };
+
+/**
+ * One option of a [`FilterRange`]: its words and the value it sets, `None`
+ * for the key unset (the adapter's default range).
+ */
+export type RangeOption = { 
+/**
+ * `Last 30 minutes`.
+ */
+label: string, value: string | null, };
 
 /**
  * Where a reached entity's path came from.
@@ -4793,7 +5003,14 @@ unsynced?: Array<Unsynced>,
  * its folders are read from the source as before. Absent on the wire
  * otherwise.
  */
-tree_unkept?: number, sections: Array<ViewSection>, 
+tree_unkept?: number, 
+/**
+ * Drawn from the mirror's records, not read (#2738, ADR-0042): the
+ * view an adapter's page draws with no network, as of the sync at
+ * `held_at`, which the page says, and whose actions it offers none of
+ * until the source has answered. Absent on the wire when not.
+ */
+drawn?: boolean, sections: Array<ViewSection>, 
 /**
  * What a reader can do to the entity, drawn as a toolbar between the
  * detail's header and the tabs, on every tab (issue #702, spec #701).
@@ -4829,6 +5046,14 @@ text: string, tone: Tone, };
  * Issue #815.
  */
 export type SignalKind = "failing-build" | "blocker" | "open-pr" | "review-for-me";
+
+/**
+ * A length the adapter gives as numbers, never as a style (spec #2719,
+ * *Blocks*): a table column's width, and the track of a block that
+ * arranges others. The shell clamps each number to its bounds and applies
+ * it in its one way of setting a length.
+ */
+export type Size = { "type": "pixels", px: number, } | { "type": "fraction", fr: number, } | { "type": "between", least: number, most: number | null, } | { "type": "wrap", px: number, };
 
 /**
  * Which source an entity came from, as the detail view names it.
@@ -5087,6 +5312,82 @@ more: Array<SuggestionMore>, };
  * row, and a header cell opening a body row heads that row (a header column).
  */
 export type TableCell = { header: boolean, blocks: Array<DocBlock>, colspan: number, rowspan: number, };
+
+/**
+ * One column of a [`Block::Table`](crate::view::Block::Table).
+ */
+export type TableColumn = { 
+/**
+ * The header. Empty draws none, as a state column's.
+ */
+label: string, kind: ColumnKind, 
+/**
+ * The column's width; `None` is one fraction of the room the fixed
+ * widths leave.
+ */
+width: Size | null, };
+
+/**
+ * That a [`Block::Table`](crate::view::Block::Table) reads its rows past
+ * what the mirror keeps from the source (spec #2719, #2747): as the reader
+ * scrolls to its end, or its end is in view, knobas asks
+ * [`Source::page_older`](crate::Source::page_older) for the items before
+ * its last row and draws them under it, until the source says there are
+ * no more. The adapter's words for the two things the shell says of it.
+ */
+export type TableOlder = { 
+/**
+ * The press that reads the next rows where the end is not reached by
+ * scrolling (`"Older transfers"`).
+ */
+more: string, 
+/**
+ * The line said once the source has no older row (`"The start of the
+ * yard's history."`).
+ */
+start: string, };
+
+/**
+ * One row of a [`Block::Table`](crate::view::Block::Table). Every row is
+ * one height, whatever its cells hold.
+ */
+export type TableRow = { 
+/**
+ * The row's identity, unique in the table and the same on the next
+ * read while it is the same row (an item's key): what the shell keeps a
+ * drawn row by.
+ */
+key: string, 
+/**
+ * One value a column, in the columns' order; `None` draws an empty
+ * cell, and so does a column past the row's last value.
+ */
+cells: Array<ViewValue | null>, 
+/**
+ * The path of the address the row opens, on the same page and source
+ * (#2733): a press or `Enter` opens it, and from there `J` and `K` step
+ * through the rows of the table that have one, in its order. `None` is
+ * a plain row. Absent on the wire reads as `None`.
+ */
+path: string | null, 
+/**
+ * The item the row is (#2748), as an entity id: what the row's actions
+ * target unless one names another (a [`ViewAction::entity`]), and what
+ * the shell finds the row's echo by. `None` is a row that is no item;
+ * its actions target the item they name, or else the page address the
+ * row stands on (#2749). Left out when unset.
+ *
+ * [`ViewAction::entity`]: crate::view::ViewAction::entity
+ */
+entity?: string, 
+/**
+ * The row's actions (#2748): source actions drawn at the row's end, in
+ * the room of one row, each queued through the write queue as a
+ * toolbar's is. One the row cannot take now is drawn disabled with its
+ * `disabled` reason; one that can never apply to it is left out. Left
+ * out when empty.
+ */
+actions?: Array<ViewAction>, };
 
 /**
  * How [`PipeStep::Take`] reads the bytes it cuts out of the file.
@@ -5637,6 +5938,43 @@ line_comments: LineComments, };
  *   hint: it highlights every file's text (#2254), and may draw a Markdown
  *   file rendered, with the raw text a toggle away.
  *
+ * - `page_head`: The head of an address on an adapter page (spec #2719,
+ *   ADR-0066): its crumbs, a title with a state chip, a sub line, facts and
+ *   a toolbar of actions, drawn as a page's header is. The shell draws the
+ *   page's name and the source's before `crumbs`, so an adapter names
+ *   neither: each crumb is a place below the source, a [`PageCrumb`], the
+ *   last the address itself. `chip` is the state word drawn beside the
+ *   title, coloured by `tone`, as a row's is. An action queues as a
+ *   toolbar action does, against the item or address the view is of.
+ *   `tabs` are addresses ([`PageTab`], #2729): each sets one key of the
+ *   view state. Every string is source text, interpolated.
+ * - `table`: A table of an adapter page (spec #2719, #2732): typed
+ *   [`TableColumn`]s, each with a [`ColumnKind`] and a typed [`Size`] for
+ *   its width, and [`TableRow`]s of typed [`ViewValue`]s the shell says in
+ *   its own words. Rows are drawn in the order given, one height each, and
+ *   only those in view are drawn. With no row the table draws `no_match`
+ *   where the adapter gave one (a filter is set), else `empty`. A view
+ *   that holds several names each apart by its `id` (#2773), which the
+ *   reads of one table's rows name.
+ * - `columns`, `stack`, `side_panel`: Blocks that arrange others (spec
+ *   #2719, #2731; [`crate::arrange`]). `columns` puts blocks side by side,
+ *   each [`Column`] holding one block on a typed track ([`Size`]); `stack`
+ *   puts blocks under each other, which is how several stand in one column;
+ *   `side_panel` keeps `panel` in view, on a typed `width`, while `main`
+ *   scrolls beside it. None draws anything of its own, and below the width
+ *   the shell chooses each stacks its blocks in reading order.
+ * - `note`: A line with a tone and actions (spec #2719, #2731): what asks for
+ *   a look, such as a gate that is closed, with the writes that answer it.
+ *   `tone` `None` is the neutral line; each action queues as an actions
+ *   block's does.
+ * - `filters`: The filters of an adapter page (spec #2719, #2734): pills
+ *   with counts ([`FilterPill`]), a search field ([`FilterSearch`]), a
+ *   choice of range ([`FilterRange`]) and a note, each bound to a key of
+ *   the view state. A press changes the address with that key changed and
+ *   reads it again: the adapter answers the narrowed view. Drawn as a filter
+ *   bar; `/` outside a field goes to its search field. On a detail, which
+ *   has no view state, it draws nothing.
+ *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
  */
@@ -5726,7 +6064,92 @@ sha: string | null,
  * then reads at the entity's moving reference. Absent on the wire
  * reads as `None`.
  */
-commit: string | null, };
+commit: string | null, } | { "type": "page_head", 
+/**
+ * The places from the source down to this address, top first; the
+ * shell draws the page's and the source's name before them. Empty
+ * draws those two alone.
+ */
+crumbs: Array<PageCrumb>, title: string, 
+/**
+ * The state word drawn as a chip beside the title. `None` draws none.
+ */
+chip: string | null, 
+/**
+ * The chip's colour; `None` draws the neutral chip.
+ */
+tone: Tone | null, 
+/**
+ * The quiet line under the title. `None` draws none.
+ */
+sub: string | null, 
+/**
+ * Label and value pairs, drawn as a facts block draws them.
+ */
+facts: Array<Fact>, 
+/**
+ * The toolbar, as [`SourceView::actions`] is a detail's.
+ */
+actions: Array<ViewAction>, 
+/**
+ * The page's tabs (#2729), each an address: the same page, source
+ * and path with one key of the view state set to one value. The
+ * shell draws the tab whose value the address holds as the open one,
+ * and a press changes the address and reads. Left out when empty.
+ */
+tabs?: Array<PageTab>, 
+/**
+ * A pace of the view's own (#2743, ADR-0067): while this view is
+ * shown the watch reads it at this pace, over the reader's choice
+ * and the source's default, and the *Live* control says so. A
+ * running thing followed closely names `2s`; a form names `1m` or
+ * `press`. Left out when unset.
+ */
+pace?: Pace, } | { "type": "table", 
+/**
+ * Which table of the view this is (#2773): what a read by key
+ * ([`Source::page_rows`](crate::Source::page_rows)) and a read past
+ * the mirror ([`Source::page_older`](crate::Source::page_older))
+ * name, so the adapter answers for this table and the shell lands
+ * the rows in it. Empty, the default, for a view's one table; with
+ * several, every table but one names itself, each apart from the
+ * others ([`SourceView::check_tables`]). Left out when empty.
+ */
+id?: string, columns: Array<TableColumn>, 
+/**
+ * In the order the adapter lists them; the shell keeps it.
+ */
+rows: Array<TableRow>, 
+/**
+ * The line drawn when there is no row and no filter is set: what
+ * the scope holds is nothing.
+ */
+empty: string, 
+/**
+ * The line drawn when there is no row because the filter the reader
+ * set matched nothing. `None` while no filter is set, and `empty`
+ * is drawn. Absent on the wire reads as `None`.
+ */
+no_match: string | null, 
+/**
+ * The rows past what the mirror keeps are read from the source as
+ * the reader reaches the table's end (#2747), on an adapter page.
+ * `None`, the default, is a table whose rows are all its answer's.
+ */
+older?: TableOlder, } | { "type": "filters", 
+/**
+ * In the order drawn; pills of one key draw as one group.
+ */
+pills: Array<FilterPill>, search: FilterSearch | null, range: FilterRange | null, 
+/**
+ * A quiet line after the filters: what the search matches, what
+ * the counts are of. `None` draws none.
+ */
+note: string | null, } | { "type": "columns", columns: Array<Column>, } | { "type": "stack", blocks: Array<ViewBlock>, } | { "type": "side_panel", 
+/**
+ * The panel's track; `None` is the shell's own width for a panel.
+ */
+width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell
@@ -5794,6 +6217,16 @@ count: number | null,
  * Whether `blocks` is read on first open rather than with the view.
  */
 deferred: boolean, blocks: Array<ViewBlock>, };
+
+/**
+ * A value the shell says in its own words: one cell of a
+ * [`Block::Table`](crate::view::Block::Table), and what a fact may come to
+ * carry beside its string (spec #2719: a typed fact value is an added
+ * optional field).
+ *
+ * Every string in it is source text, interpolated.
+ */
+export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, };
 
 /**
  * Where the working tree stood when an answer was read: what the page keeps

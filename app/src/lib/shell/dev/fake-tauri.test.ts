@@ -1272,6 +1272,28 @@ test("the fake installs going without an optional permission, lists what the ada
   handlers["uninstall_adapter"]!({ kind: "wasm-fixture", removals: [] });
 });
 
+test("the fake answers the installed pages with the enabled sources that fill each (#2725)", () => {
+  const handlers = demoHandlers();
+  expect(handlers["installed_pages"]!({})).toEqual([]);
+  const manifest = "/releases/harbour/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as {
+    confirm_sha256: string;
+    roles: { role: string; page?: { name: string } }[];
+  };
+  expect(preview.roles.find((claim) => claim.page !== undefined)).toEqual({ role: "wasm-fixture:survey-desk", reads: [], page: { name: "Survey desk", pace: "5s" } });
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  const fixture = { adapter_kind: "wasm-fixture", base_url: "https://surveys.example", auth_kind: "Pat", config: {}, sync_interval_secs: 900 };
+  handlers["add_source"]!({ input: { ...fixture, id: "harbour-b", display_name: "Harbour B", enabled: false } });
+  handlers["add_source"]!({ input: { ...fixture, id: "harbour-a", display_name: "Harbour A", enabled: true } });
+  expect(handlers["installed_pages"]!({})).toEqual([
+    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "harbour-a", display_name: "Harbour A" }], item_paths: { transfer: "transfer/{key}" }, hidden: false },
+  ]);
+  type Row = { adapter_kind: string; pages: string[] };
+  expect((handlers["list_installed_adapters"]!({}) as Row[]).find((row) => row.adapter_kind === "wasm-fixture")!.pages).toEqual(["Survey desk"]);
+  handlers["uninstall_adapter"]!({ kind: "wasm-fixture", removals: [] });
+  expect(handlers["installed_pages"]!({})).toEqual([]);
+});
+
 test("the fake answers each static rule an installed adapter breaks: one an older knobas installed, under pre-rules/ (#2658)", () => {
   const handlers = demoHandlers();
   type Row = { adapter_kind: string; refused: string | null; fails: string[] };

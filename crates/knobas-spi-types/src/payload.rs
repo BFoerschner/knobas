@@ -863,6 +863,67 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ListPath>>", optional)]
     pub view_keys: Vec<ListPath>,
+    /// That this kind's items **expire** (ADR-0068, #2751): where an item's
+    /// finished instant is, which values of [`state`](Self::state) rest with
+    /// the keep time the adapter suggests for each, and optionally a group.
+    /// The parent is [`parent`](Self::parent). knobas removes an item that
+    /// rested longer than its state is kept for. `None` for every kind whose
+    /// items stay. Off the wire when `None`; left out of the TypeScript
+    /// mirror, since the shell reads keep times through their own command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub expiry: Option<crate::expiry::Expiry>,
+    /// The tones of this kind's [`state`](Self::state) chip whose items
+    /// **count on the nav** (spec #2719, #2741): the entry of the page of the
+    /// adapter's custom role shows how many of the kind's live items stand
+    /// in each, counted from the mirror (`warn` in amber, `err` in red).
+    /// Each must be a tone the kind's state map draws (battery clause 32,
+    /// `contract::check_nav_counts`). Empty for a kind that counts nowhere.
+    /// Off the wire when empty; left out of the TypeScript mirror, since the
+    /// shell reads the counts through their own command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub nav_counts: Vec<crate::tone::Tone>,
+    /// The address this kind's items **open at** (spec #2719, #2740,
+    /// ADR-0066): a page the adapter brings and a path on it built from the
+    /// item's key. An item of such a kind opens there from the launcher, a
+    /// job's row and a link, rather than its detail. `None` for every kind
+    /// whose items open their detail. Off the wire when `None`; left out of
+    /// the TypeScript mirror, since the shell reads it through
+    /// `installed_pages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub opens_at: Option<OpensAt>,
+}
+
+/// Where the items of a kind open (spec #2719, #2740): a constant of the
+/// descriptor, which the item's key completes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpensAt {
+    /// The page: a custom role of the adapter's that declares one
+    /// (`wasm-fixture:survey-desk`).
+    pub page: String,
+    /// The path on that page, holding [`OpensAt::KEY`] once, which the
+    /// item's key takes the place of (`transfer/{key}`). The adapter's own
+    /// words, as a page's path always is; no view state.
+    pub path: String,
+}
+
+impl OpensAt {
+    /// The placeholder the path holds once: the item's key at its source
+    /// ([`EntityRef::key`](crate::entity::EntityRef)).
+    pub const KEY: &'static str = "{key}";
+
+    /// The path an item of key `key` opens at: the template with `{key}`
+    /// replaced. `None` for an empty key or a path without `{key}`.
+    #[must_use]
+    pub fn path_of(&self, key: &str) -> Option<String> {
+        if key.is_empty() {
+            return None;
+        }
+        let (before, after) = self.path.split_once(Self::KEY)?;
+        Some(format!("{before}{key}{after}"))
+    }
 }
 
 /// Where a record keeps **the links its source records** to other records

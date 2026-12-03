@@ -770,7 +770,7 @@ pub(crate) async fn submittable(
     registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
     payload: serde_json::Value,
 ) -> Result<(WriteOp, String), IpcError> {
-    let op: WriteOp = serde_json::from_value(payload)
+    let mut op: WriteOp = serde_json::from_value(payload)
         .map_err(|error| IpcError::invalid(format!("not a write operation: {error}")))?;
     let entity = knobas_core::entity::EntityRef::parse(op.target())
         .map_err(|error| IpcError::invalid(error.to_string()))?;
@@ -821,6 +821,48 @@ pub(crate) async fn submittable(
                 source.id, source.adapter_kind
             ))
         })?;
+    // **A write pressed on a page's address** (#2749): the page must be one
+    // the source's adapter brings, the address goes to the adapter as a read
+    // of it is handed (only the keys its page names), and the target is the
+    // address's own under the source, so the queue orders it by the place.
+    let pressed_on = op.address();
+    if let WriteOp::SourceAction {
+        entity: target,
+        fields,
+        ..
+    } = &mut op
+        && fields.contains_key(knobas_source::ADDRESS_FIELD)
+    {
+        let address = pressed_on.ok_or_else(|| {
+            IpcError::invalid(format!(
+                "the field {:?} of a write to {target:?} holds no page address",
+                knobas_source::ADDRESS_FIELD
+            ))
+        })?;
+        let page = template
+            .roles
+            .iter()
+            .find(|claim| claim.role == address.page)
+            .and_then(|claim| claim.page.as_ref())
+            .ok_or_else(|| {
+                IpcError::invalid(format!(
+                    "source {:?} has no page {:?} to write to",
+                    source.id, address.page
+                ))
+            })?;
+        let address = address.kept(&page.state_keys);
+        let wanted = address.target(&source.id);
+        if *target != wanted {
+            return Err(IpcError::invalid(format!(
+                "a write pressed on {:?} targets {wanted:?}, not {target:?}",
+                address.path
+            )));
+        }
+        fields.insert(
+            knobas_source::ADDRESS_FIELD.to_owned(),
+            knobas_source::address_field(&address),
+        );
+    }
     let (instance, reasons) =
         match crate::sources::crud::instance_offers(secrets, registry, &source).await {
             crate::sources::crud::InstanceOffers::Ops(ops, reasons) => (ops, reasons),
@@ -914,6 +956,24 @@ pub(crate) async fn after_landing(
     scheduler: &Scheduler,
     write: &QueuedWrite,
 ) -> Vec<super::effects::EffectRead> {
+    // A write to a page's address (#2749) has no item to read back, follow
+    // or look at again: its target is a place, which the mirror holds no
+    // record of. The page that pressed it reads the address every 2 s for
+    // 20 s once it landed (ADR-0066, the watch's follow); the run of its
+    // source still follows, for what it moved among the source's items.
+    if serde_json::from_value::<WriteOp>(write.payload.clone())
+        .is_ok_and(|op| op.address().is_some())
+    {
+        if let Err(error) = scheduler.sync_after_write(&write.source_id).await {
+            tracing::warn!(
+                source = %write.source_id,
+                write_id = write.id,
+                %error,
+                "a write to a page's address landed but the mirror could not be re-read for it"
+            );
+        }
+        return Vec::new();
+    }
     let entity = read_back(&scheduler.deps().pool, write).await;
     let refresh = crate::sources::refresh::refresh(
         scheduler,

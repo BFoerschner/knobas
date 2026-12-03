@@ -5,6 +5,8 @@
 //! lives here, with tests, because a `#[tauri::command]` cannot be called from
 //! one.
 
+pub mod asks;
+pub mod catch_up;
 pub mod crud;
 pub mod demo;
 pub mod effects;
@@ -13,8 +15,12 @@ pub mod follow_run;
 pub mod held;
 pub mod install;
 pub mod installed;
+pub mod keeps;
 pub mod live;
 pub mod look_again;
+pub mod nav;
+pub mod pace;
+pub(crate) mod page_draw;
 pub mod paths;
 pub mod pick_on_sync;
 pub mod progress;
@@ -374,6 +380,60 @@ pub struct RoleRun {
     pub run_id: i64,
 }
 
+/// One installed adapter page (spec #2719, #2725, ADR-0066): a custom
+/// role's page as its adapter declares it, and the enabled sources that fill
+/// the role, which the page is drawn for. What the nav and Settings list the
+/// pages from ([`crud::installed_pages`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct InstalledPage {
+    /// The custom role the page belongs to (`wasm-fixture:survey-desk`).
+    pub role: String,
+    /// The name its nav entry carries.
+    pub name: String,
+    /// The adapter that declares it.
+    pub adapter_kind: String,
+    /// How often its sources are read again while the page is shown, unless
+    /// the reader chose otherwise (#2742, ADR-0067): the descriptor's
+    /// default, else [`Pace::FALLBACK`](knobas_source::page::Pace::FALLBACK).
+    /// The *Live* control marks it as the source's default.
+    pub pace: knobas_source::page::Pace,
+    /// The enabled sources that fill the role, in id order; empty when none
+    /// does, and the nav then draws no entry for it.
+    pub sources: Vec<PageSource>,
+    /// The reader hid its nav entry in Settings (#2727, [`nav`]): the page
+    /// keeps its addresses, which the launcher and a link still open.
+    pub hidden: bool,
+    /// The kinds whose items open on this page (#2740), each with the path
+    /// its items open at, holding `{key}` once: what the adapter declares
+    /// as each kind's [`opens_at`](knobas_source::KindPaths::opens_at). An
+    /// item of one of these kinds, of one of [`Self::sources`], opens there
+    /// rather than on its detail; the shell puts the item's key in `{key}`'s
+    /// place.
+    pub item_paths: std::collections::BTreeMap<String, String>,
+}
+
+/// A source an adapter page is drawn for: an enabled filler of its role.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct PageSource {
+    pub id: String,
+    pub display_name: String,
+}
+
+/// The rows of an adapter page's table past what the mirror keeps (spec
+/// #2719, #2747): the source's items before the table's last row, drawn as
+/// the table draws its own, and whether the source has no older one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[cfg_attr(feature = "test-util", derive(serde::Deserialize))]
+#[ts(export_to = "sources.ts")]
+pub struct PageOlder {
+    /// Newest first, to join under the table's rows.
+    pub rows: Vec<knobas_source::view::TableRow>,
+    /// The source answered fewer than were asked: the start of the history.
+    pub end: bool,
+}
+
 /// One row of the sources view.
 #[derive(Debug, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
@@ -431,7 +491,10 @@ pub struct SourceSummary {
     /// these roles for the source and offers none of their optional reads
     /// (`tf/roles.svelte.ts`), and its health line names each path. Only
     /// roles still in [`roles`](Self::roles); empty when every claimed role
-    /// is filled or not judged yet.
+    /// is filled or not judged yet. After them, a kind whose items expire
+    /// and whose finished instant or group missed (#2751), under the role
+    /// word `expiry` (`knobas_sync::expiry::MISS_ROLE`, which no role is
+    /// called): its expiry is off, and the health line names the path.
     pub role_misses: Vec<knobas_source::role::data::RoleMiss>,
     /// The writes the adapter declares, from its descriptor template like
     /// `kinds` (ADR-0054): the board asks a ticket where it can go, and
@@ -571,13 +634,14 @@ pub fn to_ipc(error: &SourcesError, source_id: Option<&str>) -> crate::IpcError 
 ///
 /// # Errors
 /// [`SourcesError::Bringup`] if the scheduler cannot open its pool, and
-/// [`SourcesError::Db`] if the installed adapters cannot be read or the
-/// scheduler's startup reconciliation fails. Both mean the
-/// database is not usable, which the caller reports as a failed bring-up.
+/// [`SourcesError::Db`] if the scheduler's startup reconciliation fails.
+/// Both mean the database is not usable, which the caller reports as a
+/// failed bring-up.
 ///
-/// `registry` is the list the installed adapters load into: the process's
-/// ([`Registry::for_process`]) in the app, which a retried bring-up finds
-/// already holding them. `suggestions` is the process's one suggestion pass
+/// `registry` already holds the installed adapters: the process's
+/// ([`Registry::for_process`]) in the app, which the app's bring-up loaded
+/// them into ([`install::load_installed`]) before it stored the
+/// declarations (#2774). `suggestions` is the process's one suggestion pass
 /// (#1485): the scheduler requests it after every OK run.
 pub async fn start<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -601,7 +665,6 @@ pub async fn start<R: tauri::Runtime>(
             connections: connector.clone(),
             secrets: secret_store(profile, *app.state::<SecretStoreKind>()),
             registry: registry.clone(),
-            store: install::store_dir(&profile.dir),
             suggestions,
         },
     )
@@ -642,11 +705,9 @@ pub struct BringUp {
     /// Where each run takes its dedicated connection, on the same database.
     pub connections: knobas_db::embedded::Connector,
     pub secrets: Arc<dyn SecretStore>,
-    /// The registry the installed adapters load into: the process's
+    /// The registry, the installed adapters loaded into it: the process's
     /// ([`Registry::for_process`]) in the app.
     pub registry: Registry,
-    /// The installed adapters' artifact store ([`install::store_dir`]).
-    pub store: std::path::PathBuf,
     /// The process's one suggestion pass, requested after a run that ends
     /// OK and wrote to the mirror
     /// ([`SuggestOnSync`](crate::suggestion_pass::SuggestOnSync), #1485):
@@ -654,23 +715,20 @@ pub struct BringUp {
     pub suggestions: crate::suggestion_pass::SuggestionPass,
 }
 
-/// [`start`]'s body below the database handle: load the installed external
-/// adapters (#1202), then start the scheduler over the registry that holds
-/// them. A refused adapter is logged and recorded on the registry; it does
-/// not fail bring-up.
+/// [`start`]'s body below the database handle: start the scheduler over
+/// the registry, which holds the installed external adapters (#1202)
+/// already. The app's bring-up loads them ([`install::load_installed`])
+/// before it stores the declarations, so the stored copy is the registry's
+/// from the start (#2774; `tests/it/bring_up.rs` is the witness).
 ///
-/// Split from `start` so a test can drive it without an `EmbeddedDb`: the
-/// load must run here, or an installed adapter is gone after a restart
-/// (`tests/it/external_adapter_install.rs` is the witness).
+/// Split from `start` so a test can drive it without an `EmbeddedDb`.
 ///
 /// # Errors
-/// [`SourcesError::Db`] if the installed adapters cannot be read or the
-/// scheduler's startup reconciliation fails.
+/// [`SourcesError::Db`] if the scheduler's startup reconciliation fails.
 pub async fn bring_up<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     deps: BringUp,
 ) -> Result<SourcesState, SourcesError> {
-    install::load_installed(&deps.pool, &deps.registry, &deps.store).await?;
     archive_done_contexts(&deps.pool, &deps.registry).await;
     let registry: Arc<dyn knobas_sync::scheduler::AdapterRegistry> = Arc::new(deps.registry);
     // One set for the background sends and the owed-link resolutions, which
@@ -894,6 +952,77 @@ pub fn shutdown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             bound_s = knobas_sync::scheduler::QUIT_BOUND.as_secs(),
             "the sync scheduler did not stop in time: quitting without it"
         );
+    }
+}
+
+/// After an adapter was installed, updated or uninstalled while the app runs
+/// (#2774): store the declarations the registry now has, and fill again the
+/// stored copies the change dropped ([`fill_declared`]), as bring-up does.
+///
+/// A change to the declarations that reaches tickets drops every ticket's
+/// card, every source's (migration `0075`), and the next command's own
+/// store of them made that change. Only bring-up filled them, so the Tickets
+/// board read every ticket's payload until the next start: 750 ms a read
+/// where it read 33 off the cards, on Björn's scale. A command spawns this
+/// rather than waiting on it: at that scale storing a changed declaration
+/// recomputes what it reaches for about 25 s. Failures are logged; the next
+/// command stores the declarations again and the next start fills.
+pub async fn adapters_changed(pool: &PgPool, registry: &Registry) {
+    if let Err(error) = crate::commands::search::declare(pool, registry).await {
+        tracing::warn!(
+            ?error,
+            "the changed adapters' declarations could not be stored"
+        );
+        return;
+    }
+    fill_declared(pool).await;
+}
+
+/// [`adapters_changed`] in the background, for a command that answers now.
+pub fn spawn_adapters_changed(pool: &PgPool, registry: &Registry) {
+    let (pool, registry) = (pool.clone(), registry.clone());
+    tauri::async_runtime::spawn(async move { adapters_changed(&pool, &registry).await });
+}
+
+/// Fill the stored copies the declarations are read under, for the items
+/// that have none (each fill is one read when none is owed): each ticket's
+/// card (migration `0075`), then what a list draws of every item (`0081`),
+/// then what Builds reads of a run (`0088`), one after another so no two
+/// of one call run at once. Bring-up runs it after it stores the
+/// declarations, and [`adapters_changed`] after an adapter changed them, so
+/// two calls can overlap (an install right after `Ready`, or two installs):
+/// each batch takes the item triggers' key shared and writes only the rows
+/// no one wrote, and a declaration change takes it exclusive, so they
+/// interleave and both end with every row written under the stored
+/// declarations (`tests/it/item_card.rs`). A failed fill is logged; until
+/// an item is filled its reads walk its payload, the same answer.
+pub async fn fill_declared(pool: &PgPool) {
+    let started = std::time::Instant::now();
+    match knobas_core::item_card::fill(pool).await {
+        Ok(batches) => tracing::info!(
+            batches,
+            ms = started.elapsed().as_millis(),
+            "the tickets' cards are filled"
+        ),
+        Err(error) => tracing::warn!(%error, "the tickets' cards could not all be filled"),
+    }
+    let started = std::time::Instant::now();
+    match knobas_core::item_row::fill(pool).await {
+        Ok(batches) => tracing::info!(
+            batches,
+            ms = started.elapsed().as_millis(),
+            "the lists' rows are filled"
+        ),
+        Err(error) => tracing::warn!(%error, "the lists' rows could not all be filled"),
+    }
+    let started = std::time::Instant::now();
+    match knobas_core::item_run::fill(pool).await {
+        Ok(batches) => tracing::info!(
+            batches,
+            ms = started.elapsed().as_millis(),
+            "the runs' rows are filled"
+        ),
+        Err(error) => tracing::warn!(%error, "the runs' rows could not all be filled"),
     }
 }
 

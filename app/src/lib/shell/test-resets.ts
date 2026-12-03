@@ -54,6 +54,28 @@ export const RESETS: Record<string, () => Promise<void>> = {
   // Each attached list's read of the view, for a landing (the compare-jump pass, 2026-11-17): a list leaves it as it is
   // torn down; one a test left attached is let go, so the next test's landing reads none of it.
   "shell/windowed.svelte.ts#viewReads": async () => (await import("./windowed.svelte")).forgetViewReads(),
+  // The sections added at run time (#2722): a test's added section would give the next one's nav an entry it never added.
+  "tf/sections.svelte.ts#added": async () => (await import("../tf/sections.svelte")).forgetAddedSections(),
+  // The installed adapter pages and their entries (#2726): a test's page would give the next one's nav its entry.
+  "tf/adapter-page/pages.svelte.ts#held": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/pages.svelte.ts#entries": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/pages.svelte.ts#asked": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  "tf/adapter-page/pages.svelte.ts#declared": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  // The counts on a page's entry (#2741) and the read the shell handed: a test's counts would draw in the next one.
+  "tf/adapter-page/counts.svelte.ts#held": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
+  "tf/adapter-page/counts.svelte.ts#reading": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
+  "tf/adapter-page/counts.svelte.ts#again": async () => (await import("../tf/adapter-page/counts.svelte")).forgetCounts(),
+  "tf/adapter-page/pages.svelte.ts#opening": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
+  // Each block's JSON once (#2755): a memo by object, which each test starts without.
+  "tf/adapter-page/reads.svelte.ts#saidOf": async () => (await import("../tf/adapter-page/reads.svelte")).forgetSaid(),
+  "tf/adapter-page/walk.svelte.ts#walk": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
+  "tf/adapter-page/walk.svelte.ts#going": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
+  "tf/adapter-page/paces.svelte.ts#chosen": async () => (await import("../tf/adapter-page/paces.svelte")).forgetPaces(),
+  "tf/adapter-page/asks.svelte.ts#switched": async () => (await import("../tf/adapter-page/asks.svelte")).forgetAsks(),
+  "tf/adapter-page/watch.svelte.ts#going": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
+  "tf/adapter-page/watch.svelte.ts#queued": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
+  "tf/adapter-page/watch.svelte.ts#silentSources": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
+  "tf/adapter-page/watch.svelte.ts#unanswered": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   // How many dialogs are open (PR #2479): a test that left one drawn would keep the toasts lowered for the next.
   "tf/modals.svelte.ts#modals": async () => {
     (await import("../tf/modals.svelte")).modals.open = 0;

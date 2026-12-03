@@ -1,0 +1,126 @@
+/* ---------- the blocks of an adapter page (spec #2719) ---------- */
+/* The table (#2732): a grid whose tracks are the adapter's typed sizes (`--tf-tracks`, set by `blocks/size.ts`), the same
+   on the header and on every row, so a column stands under its header whatever its cells hold. */
+.tf-vt { background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+.tf-vt-row { display: grid; grid-template-columns: var(--tf-tracks, auto); align-items: center; column-gap: 0; }
+.tf-vt-cell { min-width: 0; padding: 0 10px; overflow: hidden; white-space: nowrap; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vt-head { border-bottom: 1px solid var(--rule); background: var(--sheet-2); }
+.tf-vt-head .tf-vt-cell { padding-block: 7px; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
+.tf-vt-body { display: flex; flex-direction: column; }
+/* Every row is one height, whatever its cells hold; a table with a key column, of two lines. */
+.tf-vt-body > .tf-vt-row { height: 36px; border-bottom: 1px solid var(--rule-2); }
+/* Each row a paint layer of its own (#2768): the table sits in Builds' scroller, whose clip stays unpositioned for WebView2
+   (builds.css), so its rows shared the page's paint layer, and each frame's scrollbar repaint and each row swap walked
+   every drawn row's ten cells (3,000 transfers scrolled at 50 fps at 6x). Positioned, a swap paints the rows it adds and the
+   rest replay as they were. No z-index, so no row is a stacking context. A focused row's ring reaches past its box, and a
+   later row paints after it, so the focused row is lifted: its ring draws whole over a hovered or tinted row after it,
+   where that row's background used to hide the ring's foot. A row's own controls keep their rings inside the row. */
+.tf-vt-body > .tf-vt-row { position: relative; }
+.tf-vt-body > .tf-vt-row:focus-visible { z-index: 1; }
+.tf-vt-two .tf-vt-body > .tf-vt-row { height: 46px; }
+.tf-vt-body > .tf-vt-row:last-child { border-bottom: 0; }
+/* A row that opens its address answers the pointer; the picked row (the arrows', and the one left on a walk back) is
+   marked as a list's current row is, a rule inside its left edge. */
+.tf-vt-body > .tf-vt-row.tf-row:hover { background: var(--sheet-2); }
+.tf-vt-body > .tf-vt-row.tf-vt-picked { background: var(--sheet-2); box-shadow: inset 2px 0 0 var(--ink); }
+/* A read lands without moving a row (#2745). A row it changed or brought is tinted once, as a run a read brings to
+   Builds; two names, so a row changed again plays it again. A row the answer no longer holds stays where it was in
+   `--muted`, not by opacity, so no tone moves (as a held link's row). */
+.tf-vt-body > .tf-vt-row.tf-vt-lit-0 { animation: tf-vt-lit-0 2.4s ease-out 1; }
+.tf-vt-body > .tf-vt-row.tf-vt-lit-1 { animation: tf-vt-lit-1 2.4s ease-out 1; }
+@keyframes tf-vt-lit-0 { from { background-color: var(--info-bg); } to { background-color: transparent; } }
+@keyframes tf-vt-lit-1 { from { background-color: var(--info-bg); } to { background-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .tf-vt-body > .tf-vt-row:is(.tf-vt-lit-0, .tf-vt-lit-1) { animation: none; } }
+.tf-vt-body > .tf-vt-row.tf-vt-gone > .tf-vt-cell:not(.tf-vt-acts), .tf-vt-gone .tf-vt-second { color: var(--muted); }
+/* Figures read down a column by their last digit. */
+.tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
+/* A row's actions and the echo of a write pressed there (#2748): at the row's end, in the room of one row. */
+.tf-vt-acts { display: flex; justify-content: flex-end; align-items: center; gap: var(--control-gap); }
+.tf-vt-state .tf-rg { display: block; }
+.tf-vt-mono { --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vt-key { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.tf-vt-second { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+/* Steps, one mark each (the mockup's run strip): passed, the one it is at in its tone, to come. */
+.tf-vt-pips { display: inline-flex; gap: 2px; vertical-align: middle; }
+.tf-vt-pips i { width: 7px; height: 7px; border-radius: 1.5px; background: var(--rule); }
+.tf-vt-pips .tf-vt-pip-ok { background: var(--ok); opacity: .55; }
+.tf-vt-pips .tf-vt-pip-info { background: var(--info); animation: tf-pulse 1.4s ease-in-out infinite; }
+.tf-vt-pips .tf-vt-pip-warn { background: var(--warn); }
+.tf-vt-pips .tf-vt-pip-err { background: var(--err); }
+.tf-vt-pips .tf-vt-pip-muted { background: var(--ink-2); }
+/* Past ten steps, one bar that fills, as wide as six marks, with the step it is at beside it. */
+.tf-vt-steps { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.tf-vt-prog { flex: none; width: 52px; height: 7px; border-radius: 2px; }
+.tf-vt-prog-t { fill: var(--rule); }
+.tf-vt-prog-v { fill: var(--ok); opacity: .55; }
+.tf-vt-prog-info .tf-vt-prog-v { fill: var(--info); opacity: 1; }
+.tf-vt-prog-warn .tf-vt-prog-v { fill: var(--warn); opacity: 1; }
+.tf-vt-prog-err .tf-vt-prog-v { fill: var(--err); opacity: 1; }
+.tf-vt-prog-muted .tf-vt-prog-v { fill: var(--ink-2); opacity: 1; }
+.tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+@media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }
+
+/* ---------- An adapter page's filters (#2734, `TfBlockFilters.svelte`): the page's filter bar, as every list's ---------- */
+/* In the page's body, under its head: a band of its own, not the sticky one a list page holds at its top. */
+.tf-vf { position: static; margin: 12px 0; padding: 8px 0; background: none; border-bottom: 0; }
+/* A pill's count after its words, in its tone; a pressed pill's in the pressed ink. */
+.tf-vf-n { font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.tf-vf-n.tf-err { color: var(--err); }
+.tf-vf-n.tf-warn { color: var(--warn); }
+.tf-vf-n.tf-ok { color: var(--ok); }
+.tf-vf-n.tf-info { color: var(--info); }
+.tf-vf-note { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+
+/* ---------- An adapter page's rail (#2735, `TfPageRail.svelte`): Builds' rail beside the page's own column ---------- */
+/* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it
+   stacks and folds behind its bar (`.tf-railbar`, chrome.css), and its rows are `.tf-pl`'s (builds.css). */
+.tf-pv { position: relative; display: grid; grid-template-columns: var(--side-page-rail, 280px) minmax(0, 1fr); height: 100%; }
+.tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
+@media (max-width: 1240px) { .tf-pv { grid-template-columns: var(--side-page-rail, 240px) minmax(0, 1fr); } }
+@media (max-width: 900px) { .tf-pv { grid-template-columns: 1fr; height: auto; } }
+/* A row's name opens its address and takes the row's room; the chevron before it folds it, or shuts a source. */
+.tf-prl-row { cursor: default; }
+.tf-prl-nm { flex: 1 1 auto; color: inherit; text-decoration: none; }
+.tf-prl-fold, .tf-prl-gap { flex: none; width: 12px; height: 12px; }
+.tf-prl-fold { display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; color: var(--ink-2); cursor: pointer; }
+.tf-prl-fold::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.tf-prl-fold[aria-expanded="true"]::before { transform: rotate(45deg); }
+.tf-prl-row[aria-current="true"] .tf-prl-fold { color: inherit; }
+.tf-prl-note { padding-left: 22px; }
+/* The count columns (#2736): three of Builds' bubbles, each wide enough for *999+*, a zero holding its room unseen. */
+.tf-prl-ub { grid-template-columns: repeat(3, calc(26px * var(--fs))); }
+.tf-prl-ub a.tf-ub { text-decoration: none; }
+.tf-prl-ub a.tf-ub:hover { outline: 1px solid currentColor; outline-offset: -1px; }
+
+/* ---------- the shell's *Live* control on an adapter page (#2742, ADR-0067) ---------- */
+/* Where a page's *Refresh* stands: a ring that empties toward the next read, then the pace. Its word keeps the room of
+   its widest, so *Paused* and *No answer* move nothing beside it. */
+.tf-live { gap: 6px; font-variant-numeric: tabular-nums; }
+.tf-live-ring { width: 14px; height: 14px; flex: none; fill: none; stroke-width: 2.4; }
+.tf-live-track { stroke: var(--rule); }
+.tf-live-left { stroke: var(--info); }
+.tf-live-off .tf-live-left { stroke: none; }
+.tf-live-off .tf-live-w { color: var(--ink-2); }
+.tf-live-bad .tf-live-left { stroke: var(--warn); }
+.tf-live-bad .tf-live-w { color: var(--warn); font-weight: 600; }
+/* An answer with no head of its own draws the control above its sections, at the right. */
+.tf-live-bar { justify-content: flex-end; margin: 0 22px; }
+/* A page block's box (TfAdapterPage): it draws nothing, so a read can keep the one block that holds unsaved input. */
+.tf-blk { display: contents; }
+
+/* ---------- Blocks that arrange others (#2731, `TfBlocks.svelte`) ---------- */
+/* Columns and a side panel are grids on the adapter's typed tracks (`--tf-tracks`, set by `blocks/size.ts`'s `arranged`),
+   which is one column on a narrow window, so the blocks stack in reading order. A stack is blocks under each other. */
+.tf-bcols, .tf-bside { display: grid; grid-template-columns: var(--tf-tracks, minmax(0, 1fr)); gap: 18px; align-items: start; margin: 12px 0; }
+.tf-bcol, .tf-bside-main { min-width: 0; }
+.tf-bstack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* The panel stays in view while the main block scrolls, bounded by the window and scrolling on its own, so its last
+   block is reachable (#2091); stacked on a narrow window it is a block above the main one, and scrolls with the page. */
+.tf-bside-panel { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--paper); }
+@media (max-width: 900px) { .tf-bside-panel { position: static; max-height: none; overflow-y: visible; } }
+.tf-bcols > .tf-bcol > :first-child, .tf-bside > div > :first-child { margin-top: 0; }
+/* A note (#2731): the app's banner as a line of its own in a page's body, in its tone; none is the neutral line. */
+.tf-bnote { border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); flex-wrap: wrap; }
+.tf-bnote.tf-ok { background: var(--ok-bg); color: var(--ok); }
+.tf-bnote.tf-muted { color: var(--ink-2); }
+.tf-bnote-t { flex: 1 1 auto; min-width: 0; }

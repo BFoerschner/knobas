@@ -1,0 +1,693 @@
+//! Expiry (ADR-0068, #2751): a kind whose adapter declares that its items
+//! expire loses an item that has rested in a state longer than that state
+//! is kept for, though the source still has it.
+//!
+//! knobas enforces it, because an adapter has no view of the mirror. Twice
+//! in a run, inside its transaction:
+//!
+//! * **On arrival** ([`Enforce::arrived`]): an item already past its keep
+//!   time is not written, so *do not keep* never writes a finished item. One
+//!   the mirror holds live is expired there instead.
+//! * **After the run** ([`Enforce::expire_past`]), over the mirror the run left: a
+//!   live item past its keep time is expired. A shorter keep time takes
+//!   effect here; a longer one brings nothing back by itself.
+//!
+//! Expired is a tombstone (`knobas.entity.deleted_at`) with the mark
+//! `knobas.entity.expired` (migration `0110`), so the item leaves every
+//! reader's view as a tombstoned one does, and the tombstone hold (#2702)
+//! does not count it. An item that is linked, or anchors a job's context,
+//! never expires. An expired item the source hands again in a state that is
+//! kept is written as any item is, and is live again.
+//!
+//! The first sync's data check ([`ExpiryCheck`]) must resolve the finished
+//! instant and the group on the records: a miss turns expiry off for the
+//! kind and the health line names the path ([`misses`]).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use knobas_source::expiry::{ExpiryCheck, ExpiryVerdict, Keep, Resting};
+use knobas_source::{KindPaths, SyncItem};
+use sqlx::{PgConnection, PgPool};
+
+#[cfg(feature = "test-util")]
+tokio::task_local! {
+    /// The instant expiry is judged at, where a test pins it ([`at`]).
+    static CLOCK: DateTime<Utc>;
+}
+
+/// Run `work` with expiry judged at `now` rather than the wall clock: how a
+/// test runs the clock forward with a source whose own clock it pinned.
+/// Only runs inside `work`'s own task see it. Tests only (`test-util`).
+#[cfg(feature = "test-util")]
+pub async fn at<F: std::future::Future>(now: DateTime<Utc>, work: F) -> F::Output {
+    CLOCK.scope(now, work).await
+}
+
+/// The instant expiry is judged at: the wall clock, or a test's (`at`).
+#[must_use]
+pub fn now() -> DateTime<Utc> {
+    #[cfg(feature = "test-util")]
+    if let Ok(now) = CLOCK.try_with(|now| *now) {
+        return now;
+    }
+    Utc::now()
+}
+
+/// Whether the entity `e` is linked or anchors a job's context: such an
+/// item never expires. Linked means a confirmed link: a proposal nobody
+/// confirmed is not one (#2769), and `knobas.confirmed_link` holds only
+/// live, confirmed rows.
+macro_rules! exempt {
+    () => {
+        "(exists (select 1 from knobas.confirmed_link l
+                   where l.from_id = e.id or l.to_id = e.id)
+          or exists (select 1 from knobas.context c where c.anchor_id = e.id))"
+    };
+}
+
+/// The `knobas.setting` key of a source's keep times (#2752): a settings
+/// row keyed by its source, carried in a backup with the `knobas` schema and
+/// dropped with the source ([`forget`]).
+#[must_use]
+pub fn setting_key(source_id: &str) -> String {
+    format!("expiry.keep.{source_id}")
+}
+
+/// A source's keep times as the reader set them, by kind: what its settings
+/// row holds. A state with no entry at a level inherits from the next one
+/// out, and the adapter's suggestion is the last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KeepSettings {
+    #[serde(default)]
+    pub kinds: BTreeMap<String, KindKeepSettings>,
+}
+
+/// One kind's keep times at the three levels.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KindKeepSettings {
+    /// The source's, by resting state.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source: BTreeMap<String, Keep>,
+    /// Each parent's, by the parent's entity id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parents: BTreeMap<String, ParentKeepSettings>,
+}
+
+/// One parent's keep times, and each of its groups'.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ParentKeepSettings {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keep: BTreeMap<String, Keep>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, BTreeMap<String, Keep>>,
+}
+
+impl KindKeepSettings {
+    fn is_empty(&self) -> bool {
+        self.source.is_empty() && self.parents.is_empty()
+    }
+}
+
+impl ParentKeepSettings {
+    fn is_empty(&self) -> bool {
+        self.keep.is_empty() && self.groups.is_empty()
+    }
+}
+
+/// Where a keep time is set (ADR-0068): for the source, for one parent, or
+/// for one group inside a parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepScope {
+    Source,
+    /// A parent, by its entity id.
+    Parent(String),
+    /// A group, by its name, inside a parent.
+    Group {
+        parent: String,
+        group: String,
+    },
+}
+
+impl KeepSettings {
+    /// The value set at `scope` for `state` of `kind`, if any.
+    #[must_use]
+    pub fn at(&self, kind: &str, scope: &KeepScope, state: &str) -> Option<Keep> {
+        let kind = self.kinds.get(kind)?;
+        match scope {
+            KeepScope::Source => kind.source.get(state).copied(),
+            KeepScope::Parent(parent) => kind.parents.get(parent)?.keep.get(state).copied(),
+            KeepScope::Group { parent, group } => kind
+                .parents
+                .get(parent)?
+                .groups
+                .get(group)?
+                .get(state)
+                .copied(),
+        }
+    }
+
+    /// Set `state` of `kind` at `scope` to `keep`, or put it back to inherit
+    /// with `None`. Empty levels are dropped.
+    pub fn set(&mut self, kind: &str, scope: &KeepScope, state: &str, keep: Option<Keep>) {
+        let entry = self.kinds.entry(kind.to_owned()).or_default();
+        let map = match scope {
+            KeepScope::Source => &mut entry.source,
+            KeepScope::Parent(parent) => &mut entry.parents.entry(parent.clone()).or_default().keep,
+            KeepScope::Group { parent, group } => entry
+                .parents
+                .entry(parent.clone())
+                .or_default()
+                .groups
+                .entry(group.clone())
+                .or_default(),
+        };
+        match keep {
+            Some(keep) => {
+                map.insert(state.to_owned(), keep);
+            }
+            None => {
+                map.remove(state);
+            }
+        }
+        for parent in entry.parents.values_mut() {
+            parent.groups.retain(|_, states| !states.is_empty());
+        }
+        entry.parents.retain(|_, parent| !parent.is_empty());
+        self.kinds.retain(|_, kind| !kind.is_empty());
+    }
+}
+
+/// A source's keep times.
+///
+/// # Errors
+///
+/// The database's. A row that does not read as keep times reads as none.
+pub async fn settings<'c>(
+    db: impl sqlx::PgExecutor<'c>,
+    source_id: &str,
+) -> Result<KeepSettings, sqlx::Error> {
+    let value: Option<serde_json::Value> =
+        sqlx::query_scalar("select value from knobas.setting where key = $1")
+            .bind(setting_key(source_id))
+            .fetch_optional(db)
+            .await?;
+    Ok(value
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+/// Set one keep time of a source (`None`: inherit), and answer the source's
+/// keep times after it. The next run applies it.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn set_keep(
+    pool: &PgPool,
+    source_id: &str,
+    kind: &str,
+    scope: &KeepScope,
+    state: &str,
+    keep: Option<Keep>,
+) -> Result<KeepSettings, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // One writer at a time per source's row: the read and the write below
+    // are one change.
+    lock(&mut tx, source_id).await?;
+    let mut kept = settings(&mut *tx, source_id).await?;
+    kept.set(kind, scope, state, keep);
+    store(&mut tx, source_id, &kept).await?;
+    tx.commit().await?;
+    Ok(kept)
+}
+
+/// Hold the lock on `source_id`'s keep times until the transaction ends.
+///
+/// The two-key form, in a space of its own: a run's lock is the one-key
+/// `hashtext(source id)`, which a key's hash could otherwise collide with
+/// and make a person's choice wait out another source's run.
+async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("select pg_advisory_xact_lock(hashtext('expiry.keep'), hashtext($1))")
+        .bind(source_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn store(
+    conn: &mut PgConnection,
+    source_id: &str,
+    kept: &KeepSettings,
+) -> Result<(), sqlx::Error> {
+    if kept.kinds.is_empty() {
+        sqlx::query("delete from knobas.setting where key = $1")
+            .bind(setting_key(source_id))
+            .execute(conn)
+            .await?;
+    } else {
+        sqlx::query(
+            "insert into knobas.setting (key, value) values ($1, $2)
+             on conflict (key) do update set value = excluded.value, updated_at = now()",
+        )
+        .bind(setting_key(source_id))
+        .bind(serde_json::to_value(kept).expect("keep settings serialize"))
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Drop a removed source's keep times.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn forget(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("delete from knobas.setting where key = $1")
+        .bind(setting_key(source_id))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The keep time an item of an expiring kind rests for: the nearest the
+/// reader set, then the adapter's suggestion.
+#[derive(Debug, Clone, Default)]
+pub struct Keeps {
+    source_id: String,
+    settings: KeepSettings,
+}
+
+/// Where the keep time an item rests for comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "sources.ts")]
+pub enum KeepFrom {
+    /// The adapter's suggestion: nothing nearer is set.
+    Adapter,
+    /// The source's, in Settings.
+    Source,
+    /// The parent's, on the adapter page.
+    Parent,
+    /// The group's inside its parent.
+    Group,
+}
+
+impl Keeps {
+    /// The keep times of `source_id`, from its settings.
+    #[must_use]
+    pub fn new(source_id: &str, settings: KeepSettings) -> Self {
+        Self {
+            source_id: source_id.to_owned(),
+            settings,
+        }
+    }
+
+    /// The keep time for `resting`, an item of `paths.kind` whose record is
+    /// `payload`: its group's inside its parent, its parent's, the source's,
+    /// then the adapter's suggestion.
+    #[must_use]
+    pub fn keep(
+        &self,
+        paths: &KindPaths,
+        resting: &Resting,
+        payload: &serde_json::Value,
+    ) -> Option<Keep> {
+        let parent = knobas_core::payload::resolve_parent_key(payload, &paths.parent)
+            .map(|key| format!("{}:{key}", self.source_id));
+        self.resolve(
+            paths,
+            &resting.value,
+            parent.as_deref(),
+            resting.group.as_deref(),
+        )
+        .map(|(keep, _)| keep)
+    }
+
+    /// The keep time of `state` of `paths.kind` for an item under `parent`
+    /// in `group`, and where it comes from.
+    #[must_use]
+    pub fn resolve(
+        &self,
+        paths: &KindPaths,
+        state: &str,
+        parent: Option<&str>,
+        group: Option<&str>,
+    ) -> Option<(Keep, KeepFrom)> {
+        let suggested = paths.expiry.as_ref()?.suggested(state)?;
+        let kind = paths.kind.as_str();
+        let at = |scope: KeepScope| self.settings.at(kind, &scope, state);
+        let nearest = parent
+            .zip(group)
+            .and_then(|(parent, group)| {
+                at(KeepScope::Group {
+                    parent: parent.to_owned(),
+                    group: group.to_owned(),
+                })
+                .map(|k| (k, KeepFrom::Group))
+            })
+            .or_else(|| {
+                parent.and_then(|parent| {
+                    at(KeepScope::Parent(parent.to_owned())).map(|k| (k, KeepFrom::Parent))
+                })
+            })
+            .or_else(|| at(KeepScope::Source).map(|k| (k, KeepFrom::Source)));
+        Some(nearest.unwrap_or((suggested, KeepFrom::Adapter)))
+    }
+}
+
+/// The expiring kinds of a run whose expiry is on, and the keep times.
+#[derive(Debug, Clone, Default)]
+pub struct Enforce {
+    kinds: HashMap<String, KindPaths>,
+    keeps: Keeps,
+    now: DateTime<Utc>,
+}
+
+impl Enforce {
+    /// What a run of `source_id` enforces: every kind `descriptor` declares
+    /// expiring whose data check has not missed.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn load(
+        conn: &mut PgConnection,
+        source_id: &str,
+        descriptor_paths: &[KindPaths],
+    ) -> Result<Self, sqlx::Error> {
+        let expiring: Vec<&KindPaths> = descriptor_paths
+            .iter()
+            .filter(|paths| paths.expiry.is_some())
+            .collect();
+        if expiring.is_empty() {
+            return Ok(Self::default());
+        }
+        let missed: Vec<String> = sqlx::query_scalar(
+            "select kind from sync.expiry_check
+              where source_id = $1 and missed_path is not null",
+        )
+        .bind(source_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let kinds = expiring
+            .into_iter()
+            .filter(|paths| !missed.contains(&paths.kind))
+            .map(|paths| (paths.kind.clone(), paths.clone()))
+            .collect();
+        Ok(Self {
+            kinds,
+            keeps: Keeps::new(source_id, settings(&mut *conn, source_id).await?),
+            now: now(),
+        })
+    }
+
+    /// Turn expiry off for each kind a verdict of this run missed, before
+    /// the run's own expiry ([`Self::expire_past`]).
+    pub fn judged(&mut self, verdicts: &[ExpiryVerdict]) {
+        for verdict in verdicts.iter().filter(|v| v.miss.is_some()) {
+            self.kinds.remove(&verdict.kind);
+        }
+    }
+
+    /// Whether this run expires anything at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+
+    /// Whether an item of `kind` with `payload` is past its keep time.
+    #[must_use]
+    pub fn past(&self, kind: &str, payload: &serde_json::Value) -> bool {
+        let Some(paths) = self.kinds.get(kind) else {
+            return false;
+        };
+        let Some(expiry) = &paths.expiry else {
+            return false;
+        };
+        let Some(resting) = expiry.resting(&paths.state, payload) else {
+            return false;
+        };
+        self.keeps
+            .keep(paths, &resting, payload)
+            .is_some_and(|keep| keep.expired(resting.finished, self.now))
+    }
+
+    /// On arrival: take out of `batch` each live item past its keep time
+    /// that is not exempt, and expire it where the mirror holds it live.
+    /// Answers the kinds of the items taken out, which arrived all the same,
+    /// and how many live copies expired.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn arrived(
+        &self,
+        conn: &mut PgConnection,
+        batch: &mut BTreeMap<String, SyncItem>,
+    ) -> Result<Arrived, sqlx::Error> {
+        if self.is_empty() {
+            return Ok(Arrived::default());
+        }
+        let past: Vec<String> = batch
+            .iter()
+            .filter(|(_, item)| !item.deleted && self.past(&item.kind, &item.payload))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if past.is_empty() {
+            return Ok(Arrived::default());
+        }
+        let exempt: Vec<String> = sqlx::query_scalar(concat!(
+            "select e.id from knobas.entity e where e.id = any($1) and ",
+            exempt!()
+        ))
+        .bind(&past)
+        .fetch_all(&mut *conn)
+        .await?;
+        let gone: Vec<String> = past.into_iter().filter(|id| !exempt.contains(id)).collect();
+        let mut kinds = HashSet::new();
+        for id in &gone {
+            if let Some(item) = batch.remove(id) {
+                kinds.insert(item.kind);
+            }
+        }
+        let expired = expire(conn, &gone).await?;
+        Ok(Arrived { kinds, expired })
+    }
+
+    /// After the run: expire every live item of the source's expiring kinds
+    /// that is past its keep time and not exempt. Answers how many.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn expire_past(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<u64, sqlx::Error> {
+        if self.is_empty() {
+            return Ok(0);
+        }
+        let kinds: Vec<&str> = self.kinds.keys().map(String::as_str).collect();
+        let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(concat!(
+            "select i.entity_id, i.kind, i.payload
+               from sync.item i
+               join knobas.entity e on e.id = i.entity_id
+              where i.source_id = $1 and i.kind = any($2)
+                and e.deleted_at is null and not ",
+            exempt!()
+        ))
+        .bind(source_id)
+        .bind(&kinds)
+        .fetch_all(&mut *conn)
+        .await?;
+        let gone: Vec<String> = rows
+            .into_iter()
+            .filter(|(_, kind, payload)| self.past(kind, payload))
+            .map(|(id, _, _)| id)
+            .collect();
+        expire(conn, &gone).await
+    }
+}
+
+/// What [`Enforce::arrived`] took out of a batch.
+#[derive(Debug, Default)]
+pub struct Arrived {
+    /// The kinds of the items taken out, which arrived all the same.
+    pub kinds: HashSet<String>,
+    /// How many live mirror copies of them expired.
+    pub expired: u64,
+}
+
+/// Drop the keep times of every parent of `source_id` that is no longer a
+/// live item (#2753): a parent that no longer exists takes its settings
+/// with it. Run at the end of each run, in its transaction.
+///
+/// The row's lock is taken only when a parent is gone, and is then held to
+/// the run's commit: a person's choice made meanwhile waits for it. Every
+/// other run reads the row and takes nothing.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn forget_gone_parents(
+    conn: &mut PgConnection,
+    source_id: &str,
+) -> Result<(), sqlx::Error> {
+    let unlocked = settings(&mut *conn, source_id).await?;
+    if gone_parents(&mut *conn, &unlocked).await?.is_empty() {
+        return Ok(());
+    }
+    lock(conn, source_id).await?;
+    // Read again under the lock: a choice may have landed since.
+    let mut kept = settings(&mut *conn, source_id).await?;
+    let gone = gone_parents(&mut *conn, &kept).await?;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    for kind in kept.kinds.values_mut() {
+        kind.parents.retain(|parent, _| !gone.contains(parent));
+    }
+    kept.kinds.retain(|_, kind| !kind.is_empty());
+    store(conn, source_id, &kept).await
+}
+
+/// The parents `kept` holds settings for that are no longer live items.
+async fn gone_parents(
+    conn: &mut PgConnection,
+    kept: &KeepSettings,
+) -> Result<HashSet<String>, sqlx::Error> {
+    let parents: Vec<String> = kept
+        .kinds
+        .values()
+        .flat_map(|kind| kind.parents.keys().cloned())
+        .collect();
+    if parents.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let live: Vec<String> = sqlx::query_scalar(
+        "select id from knobas.entity where id = any($1) and deleted_at is null",
+    )
+    .bind(&parents)
+    .fetch_all(conn)
+    .await?;
+    Ok(parents
+        .into_iter()
+        .filter(|parent| !live.contains(parent))
+        .collect())
+}
+
+/// Mark `ids` expired where they are live: a tombstone stamped as a run's
+/// tombstones are, with the mark.
+async fn expire(conn: &mut PgConnection, ids: &[String]) -> Result<u64, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    Ok(sqlx::query(
+        "update knobas.entity set deleted_at = now(), expired = true
+          where id = any($1) and deleted_at is null",
+    )
+    .bind(ids)
+    .execute(conn)
+    .await?
+    .rows_affected())
+}
+
+/// A run's data check of its expiring kinds, `check`, or `None` when none
+/// is left to judge: every one of them already passed.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn wanted(
+    conn: &mut PgConnection,
+    source_id: &str,
+    check: ExpiryCheck,
+) -> Result<Option<ExpiryCheck>, sqlx::Error> {
+    if check.is_empty() {
+        return Ok(None);
+    }
+    let passed: Vec<String> = sqlx::query_scalar(
+        "select kind from sync.expiry_check where source_id = $1 and missed_path is null",
+    )
+    .bind(source_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let unjudged = check.kinds().any(|kind| !passed.iter().any(|p| p == kind));
+    Ok(unjudged.then_some(check))
+}
+
+/// Keep a run's verdicts: a miss is kept, a complete pass is kept, and a
+/// pass on a kind that missed before clears the miss. Writes nothing for a
+/// source with no configuration row.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn record(
+    conn: &mut PgConnection,
+    source_id: &str,
+    verdicts: &[ExpiryVerdict],
+) -> Result<(), sqlx::Error> {
+    for verdict in verdicts {
+        let (field, path) = match &verdict.miss {
+            Some(miss) => (Some(&miss.field), Some(&miss.path)),
+            None if verdict.complete => (None, None),
+            None => continue,
+        };
+        sqlx::query(
+            "insert into sync.expiry_check (source_id, kind, missed_field, missed_path)
+             select $1, $2, $3, $4
+              where exists (select 1 from knobas.source_config where id = $1)
+             on conflict (source_id, kind) do update
+                set missed_field = excluded.missed_field,
+                    missed_path = excluded.missed_path,
+                    checked_at = now()",
+        )
+        .bind(source_id)
+        .bind(&verdict.kind)
+        .bind(field)
+        .bind(path)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The role word an expiring kind's miss is listed under among a source's
+/// role misses (`SourceSummary.role_misses`): no role is called so, since a
+/// built-in role is a word of the list and a custom one has a colon.
+pub const MISS_ROLE: &str = "expiry";
+
+/// One expiring kind whose declared path missed: what the health line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Miss {
+    pub kind: String,
+    pub field: String,
+    pub path: String,
+}
+
+/// Every standing miss, by source.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn misses(pool: &PgPool) -> Result<HashMap<String, Vec<Miss>>, sqlx::Error> {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "select source_id, kind, missed_field, missed_path
+           from sync.expiry_check
+          where missed_path is not null
+          order by source_id, kind",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut out: HashMap<String, Vec<Miss>> = HashMap::new();
+    for (source_id, kind, field, path) in rows {
+        out.entry(source_id)
+            .or_default()
+            .push(Miss { kind, field, path });
+    }
+    Ok(out)
+}

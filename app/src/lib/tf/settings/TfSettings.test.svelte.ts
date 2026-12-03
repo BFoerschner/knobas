@@ -170,6 +170,10 @@ function ports(over: Partial<SettingsPorts> = {}): SettingsPorts {
     previewUpdateAdapter: vi.fn(() => Promise.reject(new Error("not in this test"))),
     updateAdapter: vi.fn(() => Promise.reject(new Error("not in this test"))),
     switchAdapterPermission: vi.fn(() => Promise.reject(new Error("not in this test"))),
+    installedPages: vi.fn(() => Promise.resolve([])),
+    setPageHidden: vi.fn(() => Promise.reject(new Error("not in this test"))),
+    countedOnNav: vi.fn(() => Promise.resolve(true)),
+    setCountedOnNav: vi.fn(() => Promise.reject(new Error("not in this test"))),
     uninstallAdapter: vi.fn(() => Promise.resolve()),
     listen: vi.fn(() => Promise.resolve(() => {})),
     ticketViews: vi.fn(() => Promise.resolve(JIRA_VIEWS.map((row) => ({ ...row })))),
@@ -723,7 +727,7 @@ function previewAnswer(): AdapterPreview {
     confirm_sha256: "c".repeat(64),
     hosts: ["{base_url}", "api.example.com", "{mirror}"],
     roles: [
-      { role: "wasm-fixture:survey-desk", reads: [] },
+      { role: "wasm-fixture:survey-desk", reads: [], page: { name: "Survey desk" } },
       { role: "ci", reads: ["run_log"] },
     ],
     limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 256, memory_asked: false, kept_kib: 1024, kept_asked: false },
@@ -881,6 +885,8 @@ test("Add a source shows an adapter's roles, hosts and limits before it installs
     ["Version", "0.1.0 · no release"],
     ["From", "/releases/knobas-adapter.json"],
     ["Roles", "wasm-fixture:survey-desk, CI"],
+    // Its custom role's page (#2725), which asks for no permission.
+    ["Pages", "It adds the page \u201cSurvey desk\u201d to the nav."],
     ["Hosts", "It may reach this source's address, api.example.com and the host in its mirror setting, and no other host."],
     ["Permissions", "None"],
     ["Limits", "30s of running time per call (asked for), 256 MiB of memory (the default), 1 MiB kept per source between calls (the default)"],
@@ -908,7 +914,7 @@ test("Add a source shows each permission an adapter asks for beside its hosts, a
   await settle();
 
   const terms = [...confirmDialog().querySelectorAll(".tf-facts dt")].map((dt) => dt.textContent);
-  expect(terms.slice(3, 5)).toEqual(["Hosts", "Permissions"]);
+  expect(terms.slice(4, 6)).toEqual(["Hosts", "Permissions"]);
   expect([...confirmDialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
     "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
     "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d",
@@ -1802,6 +1808,7 @@ function adapterRow(over: Partial<AdapterStatus> = {}): AdapterStatus {
     fails: [],
     permissions: [],
     update: null,
+    pages: [],
     ...over,
   };
 }
@@ -2060,6 +2067,13 @@ test("an adapter installed before a rule existed runs, and its row names each ru
   const lines = [...row.querySelectorAll<HTMLElement>(".tf-ext-fails")].map((line) => line.textContent?.trim());
   expect(lines).toEqual(fails.map((fail) => `Breaks ${fail}`));
   expect(row.textContent).not.toContain("Refused");
+});
+
+test("an installed adapter's row names the page it adds to the nav, and one with none names none (#2725)", async () => {
+  await open([], ports({ listInstalledAdapters: vi.fn(() => Promise.resolve([adapterRow({ pages: ["Survey desk"] }), adapterRow({ adapter_kind: "quay", name: "Quay" })])) }));
+  const [paged, plain] = [...adaptersSection().querySelectorAll<HTMLElement>(".tf-ext-row")];
+  expect(paged!.querySelector(".tf-ext-pages")?.textContent).toBe("It adds the page \u201cSurvey desk\u201d to the nav.");
+  expect(plain!.querySelector(".tf-ext-pages")).toBeNull();
 });
 
 test("an adapter that keeps every rule draws no rule line (#2658)", async () => {

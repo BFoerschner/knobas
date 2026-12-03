@@ -17,7 +17,11 @@
   that dialog, on until switched off; a permission the installed release
   asked for keeps the reader's choice and is said, not asked again (#2660).
 
-  Each row lists the permissions the adapter asks for, in knobas' words with
+  Each row names the pages the adapter adds to the nav (#2725), with a
+  switch per page that hides its entry (#2727): hidden, the page's
+  addresses still open from the launcher and from a link, and the switch
+  goes when the adapter is uninstalled. It lists
+  the permissions the adapter asks for, in knobas' words with
   the author's sentence, and whether it holds each (#2661). An optional one
   has a switch: a press stores the choice and the backend builds the
   adapter's sources again, so the component sees it on its next call. A
@@ -40,10 +44,11 @@
 -->
 <script lang="ts">
   import { ipcErrorMessage } from "../../ipc";
-  import type { AdapterStatus, HeldPermission, UpdatePreview } from "../../ipc/sources";
+  import type { AdapterStatus, HeldPermission, InstalledPage, UpdatePreview } from "../../ipc/sources";
+  import { askPages } from "../adapter-page/pages.svelte";
   import { push } from "../../shell/toasts.svelte";
   import type { Layers } from "../layers.svelte";
-  import { permissionLine, permissionSwitchName, updateChanges } from "./adapter-preview";
+  import { pageNamesLine, pageSwitchLine, pageSwitchName, permissionLine, permissionSwitchName, updateChanges } from "./adapter-preview";
   import TfAdapterFacts from "./TfAdapterFacts.svelte";
   import TfDialog from "./TfDialog.svelte";
   import type { SettingsPorts } from "./ports";
@@ -63,6 +68,8 @@
       | "updateAdapter"
       | "switchAdapterPermission"
       | "uninstallAdapter"
+      | "installedPages"
+      | "setPageHidden"
     >;
     layers: Layers;
     /** Moves when an install may have added a row (*Add a source* closed). */
@@ -74,6 +81,10 @@
   } = $props();
 
   let rows = $state<AdapterStatus[]>([]);
+  /** The pages the installed adapters bring, each with whether its entry is hidden (#2727). */
+  let pages = $state<InstalledPage[]>([]);
+  /** Whether a page's switch is being stored: one at a time. */
+  let hiding = $state(false);
   let checking = $state(false);
   let updating = $state<string | null>(null);
   /** The update whose changes *Update <name> to <release>?* shows, and what changed. */
@@ -95,10 +106,41 @@
         if (!dead) rows = answer;
       })
       .catch(() => {});
+    readPages(() => dead);
     return () => {
       dead = true;
     };
   });
+
+  /** The pages `row`'s adapter brings, each with its switch. */
+  function pagesOf(row: AdapterStatus): InstalledPage[] {
+    return pages.filter((page) => page.adapter_kind === row.adapter_kind);
+  }
+
+  /** The pages read again: an install, update or uninstall changes which there are. */
+  function readPages(dead: () => boolean = () => false) {
+    ports
+      .installedPages()
+      .then((answer) => {
+        if (!dead()) pages = answer;
+      })
+      .catch(() => {});
+  }
+
+  /** A page's switch: stored, then the nav reads its entries again, so the entry goes or comes at once. */
+  async function hide(page: InstalledPage) {
+    if (hiding) return;
+    hiding = true;
+    try {
+      const hidden = await ports.setPageHidden(page.role, !page.hidden);
+      pages = pages.map((one) => (one.role === page.role ? { ...one, hidden } : one));
+      askPages();
+    } catch (cause) {
+      push({ text: `Could not change ${page.name}'s entry: ${ipcErrorMessage(cause)}`, tone: "err" });
+    } finally {
+      hiding = false;
+    }
+  }
 
   /** A sentence that opens with a backend reason capitalises knobas' own word only. */
   function capital(text: string): string {
@@ -166,6 +208,7 @@
     try {
       const next = await ports.updateAdapter(row.adapter_kind, preview.release.confirm_sha256, declined);
       rows = rows.map((r) => (r.adapter_kind === next.adapter_kind ? next : r));
+      readPages();
       onchanged();
       push({ text: `Updated ${next.name} to ${release(next)}` });
     } catch (cause) {
@@ -211,6 +254,7 @@
         row.sources.map((source) => ({ source_id: source.id, purge_items: purge[source.id] === true })),
       );
       rows = rows.filter((r) => r.adapter_kind !== row.adapter_kind);
+      pages = pages.filter((page) => page.adapter_kind !== row.adapter_kind);
       push({ text: `Uninstalled ${row.name}` });
     } catch (cause) {
       push({ text: `Could not uninstall ${row.name}: ${ipcErrorMessage(cause)}`, tone: "err" });
@@ -239,6 +283,26 @@
             {#if said !== null}
               <!-- Text: a reason quotes what the release and the checks wrote. -->
               <span class="tf-stg-si {said.err ? 'tf-stg-errt' : ''}">{said.text}</span>
+            {/if}
+            {#if row.pages.length > 0}
+              <!-- Text: a page's name is the adapter author's, quoted. -->
+              <span class="tf-stg-si tf-ext-pages">{pageNamesLine(row.pages)}</span>
+            {/if}
+            {#if pagesOf(row).length > 0}
+              <ul class="tf-ext-perms tf-ext-held tf-ext-sws">
+                {#each pagesOf(row) as page (page.role)}
+                  <li class="tf-ext-perm-sw">
+                    <button
+                      class="tf-stg-sw"
+                      role="switch"
+                      aria-checked={!page.hidden}
+                      aria-label={pageSwitchName(page.name)}
+                      aria-disabled={hiding}
+                      onclick={() => void hide(page)}><i></i></button
+                    ><span>{pageSwitchLine(page.name, page.hidden)}</span>
+                  </li>
+                {/each}
+              </ul>
             {/if}
             {#each row.fails as fail (fail)}
               <!-- Text: the check's own sentence, naming the rule and the declaration (#2658). -->

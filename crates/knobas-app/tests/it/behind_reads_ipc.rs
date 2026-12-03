@@ -60,7 +60,22 @@ impl Source for Fake {
             .find(|d| d.adapter_kind == "mock")
             .expect("the mock is compiled in");
         d.id = self.instance.id.clone();
+        // Every kind read one item at a time, so a watch's catch-up asks for
+        // an item the mirror has never held (#2746).
+        if !d.capabilities.contains(&knobas_source::Capability::Refresh) {
+            d.capabilities.push(knobas_source::Capability::Refresh);
+        }
+        for kind in &mut d.entity_kinds {
+            kind.refreshes = true;
+        }
         d
+    }
+    async fn refresh(&self, _entity: &str) -> Result<knobas_source::RefreshAnswer, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("refresh", knobas_http::current_lane()));
+        Ok(knobas_source::RefreshAnswer::Gone)
     }
     async fn test_connection(&self) -> Result<knobas_source::ConnectionInfo, SourceError> {
         Ok(knobas_source::ConnectionInfo::default())
@@ -84,6 +99,60 @@ impl Source for Fake {
         _section: Option<&str>,
     ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
         Ok(None)
+    }
+    async fn page_view(
+        &self,
+        address: &knobas_source::page::PageAddress,
+    ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("page", knobas_http::current_lane()));
+        Ok(Some(knobas_source::view::SourceView::new(vec![
+            knobas_source::view::ViewSection {
+                id: "page".to_owned(),
+                title: address.path.clone(),
+                count: None,
+                deferred: false,
+                blocks: Vec::new(),
+            },
+        ])))
+    }
+    async fn page_rail(
+        &self,
+        _page: &str,
+    ) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("rail", knobas_http::current_lane()));
+        Ok(Some(knobas_source::page::PageRail::default()))
+    }
+    async fn page_rows(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        table: &str,
+        keys: &[String],
+    ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourceError> {
+        self.lanes
+            .lock()
+            .unwrap()
+            .push(("rows", knobas_http::current_lane()));
+        // The keys it knows, each a row that says the path and the table it was asked on; `gone` it no longer knows.
+        Ok(Some(
+            keys.iter()
+                .filter(|key| *key != "gone")
+                .map(|key| knobas_source::table::TableRow {
+                    key: key.clone(),
+                    cells: vec![Some(knobas_source::view::ViewValue::Text {
+                        text: format!("{} {table}", address.path),
+                    })],
+                    path: None,
+                    entity: None,
+                    actions: Vec::new(),
+                })
+                .collect(),
+        ))
     }
     async fn reachable_transitions(&self, _entity: &str) -> Result<Vec<String>, SourceError> {
         self.lanes
@@ -198,7 +267,11 @@ fn invoke(
         .invoke_handler(tauri::generate_handler![
             knobas_app::commands::entity::reachable_transitions,
             knobas_app::commands::entity::ticket_fields,
-            knobas_app::commands::entity::field_options
+            knobas_app::commands::entity::field_options,
+            knobas_app::commands::sources::page_view,
+            knobas_app::commands::sources::page_rail,
+            knobas_app::commands::sources::page_rows,
+            knobas_app::commands::sources::page_catch_up
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("mock app");
@@ -282,5 +355,171 @@ async fn a_read_ahead_of_a_press_goes_behind_and_a_persons_goes_first() {
             ("fields", Interactive),
             ("options", Interactive),
         ]
+    );
+}
+
+/// The watch's tick of an adapter page goes in the background lane (#2744,
+/// ADR-0067): `page_view` with `behind: true` stands aside for a person's
+/// reads of the same server; the first read of an address and a pressed
+/// read, without it or with `false`, are a person's. Red before: the
+/// command took no `behind` and every read was a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_s_tick_of_a_page_goes_behind_and_a_persons_read_goes_first() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let address = json!({ "page": "mock:desk", "path": "yard" });
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![
+                ("page_view", json!({ "sourceId": SRC, "address": address })),
+                (
+                    "page_view",
+                    json!({ "sourceId": SRC, "address": address, "behind": true }),
+                ),
+                (
+                    "page_view",
+                    json!({ "sourceId": SRC, "address": address, "behind": false }),
+                ),
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    for answer in &answers {
+        assert_eq!(answer["sections"][0]["title"], "yard", "{answer}");
+    }
+    use knobas_http::Lane::{Background, Interactive};
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [
+            ("page", Interactive),
+            ("page", Background),
+            ("page", Interactive)
+        ]
+    );
+}
+
+/// The rail's open sources join the watch's tick (#2742, #2744): `page_rail`
+/// with `behind: true` goes in the background lane, as the page's tick does;
+/// without it, the rail's own read and a press, it is a person's. Red before:
+/// the command took no `behind` and every rail read was a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_s_tick_of_a_rail_goes_behind_and_a_persons_read_goes_first() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![
+                ("page_rail", json!({ "sourceId": SRC, "page": "mock:desk" })),
+                (
+                    "page_rail",
+                    json!({ "sourceId": SRC, "page": "mock:desk", "behind": true }),
+                ),
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    use knobas_http::Lane::{Background, Interactive};
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [("rail", Interactive), ("rail", Background)]
+    );
+}
+
+/// The rows a watch's read left out, read by their keys (#2766, ADR-0067),
+/// go in the background lane whoever's read they follow, and answer the
+/// adapter's rows: the keys it knows, each as the table it names (#2773)
+/// draws it. Red before: no command.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_a_read_left_out_are_read_behind_by_their_keys() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![(
+                "page_rows",
+                json!({ "sourceId": SRC,
+                        "address": { "page": "mock:desk", "path": "yard", "state": { "state": ["running"] } },
+                        "table": "berths", "keys": ["BERTH-1", "gone", "BERTH-2"] }),
+            )],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        answers[0],
+        json!([
+            { "key": "BERTH-1", "cells": [{ "type": "text", "text": "yard berths" }], "path": null },
+            { "key": "BERTH-2", "cells": [{ "type": "text", "text": "yard berths" }], "path": null },
+        ])
+    );
+    use knobas_http::Lane::Background;
+    assert_eq!(*lanes.lock().unwrap(), [("rows", Background)]);
+}
+
+/// A read by key hands the source at most `PAGE_ROWS_KEYS_MAX` keys, the
+/// first asked (#2766), as a read past the mirror is held to its most: a
+/// caller that sends more does not send the source thousands. Red before: all
+/// 250 reached the source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_by_key_hands_the_source_at_most_its_most_keys() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let most = knobas_app::sources::crud::PAGE_ROWS_KEYS_MAX;
+    let keys: Vec<String> = (0..most + 50).map(|n| format!("K-{n}")).collect();
+    let sent = keys.clone();
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![(
+                "page_rows",
+                json!({ "sourceId": SRC, "address": { "page": "mock:desk", "path": "", "state": {} }, "table": "", "keys": sent }),
+            )],
+        )
+    })
+    .await
+    .unwrap();
+    let answered: Vec<&str> = answers[0]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        answered,
+        keys[..most].iter().map(String::as_str).collect::<Vec<_>>()
+    );
+}
+
+/// A watch's catch-up (#2746, ADR-0067) refreshes in the background lane,
+/// whoever's read it follows: it is never a person's. Red before: no
+/// command; with the lane left out, the refresh went as a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_s_catch_up_refreshes_behind() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![(
+                "page_catch_up",
+                json!({ "sourceId": SRC, "page": "mock:desk",
+                        "rows": [{ "entity": format!("{SRC}:BERTH-9"), "state": "running" }] }),
+            )],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        answers[0],
+        json!({ "asked": [format!("{SRC}:BERTH-9")], "run_in_flight": false })
+    );
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [("refresh", knobas_http::Lane::Background)]
     );
 }

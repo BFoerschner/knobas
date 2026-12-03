@@ -400,6 +400,7 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
             passwords::READ_SECRET.into(),
             passwords::ENTRY_ATTACHMENTS.into(),
         ],
+        page: None,
     });
     descriptor.passwords = Some(offers());
 }

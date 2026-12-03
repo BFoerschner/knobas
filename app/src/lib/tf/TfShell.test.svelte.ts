@@ -21,7 +21,7 @@ import { sessionFilter, sessionValue } from "./filter/filter-state.svelte";
 import { scopedTicket } from "./job/scoped.svelte";
 import { goAcross, goLaunched, goWithoutOpener, replaceAddress } from "./opener";
 import type { SettingsPorts } from "./settings/ports";
-import { NAV, SECTION_NAME } from "./route";
+import { addSection, navSections, sectionName } from "./sections.svelte";
 import { chosenJob } from "./job/chosen.svelte";
 import TfShell, { type TfShellPorts } from "./TfShell.svelte";
 import { createKeys, type KeyStore } from "../launcher/keys.svelte";
@@ -419,7 +419,7 @@ function escHint(): string | null {
 test("Esc on every nav entry's top page and on Settings does nothing, and no breadcrumb names it", async () => {
   start();
   const tops = [
-    ...NAV.map((section) => `#/${section}`),
+    ...navSections().map((section) => `#/${section}`),
     "#/tickets/view-1",
     // All pipelines is Builds' own page (#2570, Ruling 12).
     "#/builds/recent",
@@ -1453,6 +1453,29 @@ test("the nav reads Tickets first and the rest in order, with no Job entry (spec
   expect(target.querySelector(".tf-top [aria-label='Settings']"), "Settings is the cog, not a nav entry").not.toBeNull();
 });
 
+test("a section added at run time has a nav entry before Link sets, its name in crumbs and Back to, and a place its entry comes back to (#2722)", async () => {
+  start({ nav: windowNav });
+  await at("#/inbox");
+  // Added once the shell is up, as an adapter's page is once its source is read.
+  addSection({ id: "orchestra", name: "Orchestra", detail: "Processes and their runs" });
+  flushSync();
+  const names = seen<HTMLAnchorElement>(".tf-nav a").map((a) => a.firstChild?.textContent?.trim());
+  expect(names).toEqual(["Tickets", "Inbox", "Code", "Builds", "Docs", "Secrets", "Monitors", "Assets", "Orchestra", "Link sets", "Time"]);
+  expect(navEntry("Orchestra").getAttribute("href")).toBe("#/orchestra");
+
+  await reached("#/orchestra/xwiki/process/p-1");
+  expect(target.querySelector(".tf-nav a[aria-current]")?.firstChild?.textContent?.trim()).toBe("Orchestra");
+  expect(seen(".tf-crumbs")[0]?.textContent).toContain("Orchestra");
+  expect(escHint()).toBe("Back to Orchestra Esc");
+
+  await at("#/inbox");
+  expect(navEntry("Orchestra").getAttribute("href"), "the entry comes back to where the reader stood").toBe("#/orchestra/xwiki/process/p-1");
+  navEntry("Orchestra").click();
+  await settle();
+  expect(location.hash).toBe("#/orchestra/xwiki/process/p-1");
+  expect(navEntry("Orchestra").getAttribute("href"), "inside it, the entry is the way to its own page").toBe("#/orchestra");
+});
+
 /** Whether a bare `#/job` with no chosen job was let stand: home with none chosen is All tickets (2026-11-20). */
 function emptyHome(): boolean {
   return location.hash === "#/job";
@@ -2425,7 +2448,7 @@ test("an item of a custom-role source opens its block view, and the role gets no
   const nav = target.querySelector('nav[aria-label="Main"]')!;
   const entries = [...nav.querySelectorAll("a")];
   // Each entry's name, before its count or Builds' bubble with its words.
-  expect(entries.map((a) => a.firstChild?.textContent?.trim())).toEqual(NAV.map((section) => SECTION_NAME[section]));
+  expect(entries.map((a) => a.firstChild?.textContent?.trim())).toEqual(navSections().map((section) => sectionName(section)));
   expect(nav.textContent).not.toMatch(/survey/i);
   expect(entries.filter((a) => a.getAttribute("aria-current") === "page")).toEqual([]);
 });

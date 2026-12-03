@@ -1,0 +1,252 @@
+//! Pages, a family of `knobas:adapter@1.9.0` (spec #2719): a custom role's page, which the adapter composes from blocks and knobas draws.
+//!
+//! The host's half of `wit/pages.wit` (ADR-0066). The page's declaration
+//! is a constant in the descriptor, a custom role's claim's `page` (#2725),
+//! so nothing crosses the WIT for it: this module drops it from a component
+//! built before [`PAGES_FROM`], which could not have declared it. The page's
+//! reads and draws join [`Exports`] as they cross: the view of an address
+//! (#2726) first, then the rail of a source's page (#2735), and the rows a
+//! filter left out, read by their keys (#2766).
+
+use knobas_source::page::{PageAddress, PageRail, PageRecord};
+use knobas_source::table::TableRow;
+use knobas_source::view::SourceView;
+use knobas_source::{SourceDescriptor, SourceError};
+use wasmtime::component::{Component, ComponentExportIndex};
+
+use crate::source::WasmSource;
+use crate::{LoadError, Version, convert, wit};
+
+/// The interface the view of an address is exported in.
+const PAGE_VIEWS_EXPORT: &str = "knobas:adapter/page-views";
+
+/// The interface the page's draws from the mirror are exported in (#2738).
+const PAGE_DRAWS_EXPORT: &str = "knobas:adapter/page-draws";
+
+/// The version from which a custom role's page is read (#2725): a
+/// component built [`Version::before`] it has every claim's page dropped.
+/// The one place 1.9.0 is spelled for that gate.
+pub(crate) const PAGES_FROM: Version = Version {
+    major: 1,
+    minor: 9,
+    patch: 0,
+};
+
+/// The family's optional exports, as the component exports them.
+#[derive(Debug, Default)]
+pub(crate) struct Exports {
+    /// `page-views.page-view` (1.9.0, #2726).
+    page_view: Option<ComponentExportIndex>,
+    /// `page-views.page-rail` (1.9.0, #2735).
+    page_rail: Option<ComponentExportIndex>,
+    /// `page-views.page-older` (1.9.0, #2747).
+    page_older: Option<ComponentExportIndex>,
+    /// `page-views.page-rows` (1.9.0, #2766).
+    page_rows: Option<ComponentExportIndex>,
+    /// `page-draws.page-draw` (1.9.0, #2738).
+    page_draw: Option<ComponentExportIndex>,
+    /// `page-draws.rail-draw` (1.9.0, #2739).
+    rail_draw: Option<ComponentExportIndex>,
+}
+
+impl Exports {
+    /// Find the family's exports in `component` (`crate::optional_export`).
+    pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
+        Ok(Self {
+            page_view: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-view")?,
+            page_rail: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rail")?,
+            page_older: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-older")?,
+            page_rows: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rows")?,
+            page_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "page-draw")?,
+            rail_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "rail-draw")?,
+        })
+    }
+}
+
+/// `page-views.page-view` where the component exports it (#2726), on a
+/// fresh instance within the adapter's deadline and memory cap and with its
+/// HTTP allowance; and the trait's default, no page, where it does not: a
+/// component built against 1.8.0 or earlier. An answer that does not decode
+/// fails the read, naming the adapter, and so does a view whose tables do not
+/// name themselves apart (#2773, `SourceView::check_tables`): a read of one
+/// table's rows could not say which it is of.
+pub(crate) async fn page_view(
+    source: &WasmSource,
+    address: &PageAddress,
+) -> Result<Option<SourceView>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_view else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let (path, address) = (&address.path, convert::to_json(address));
+    let answer = source
+        .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, address))
+        .await?;
+    let view: Option<SourceView> = source.decode_named(
+        answer.map_err(convert::error_from(source.needles()))?,
+        "page view",
+    )?;
+    if let Some(Err(error)) = view.as_ref().map(SourceView::check_tables) {
+        return Err(SourceError::protocol(format!(
+            "{} adapter: page view of {:?}: {error}",
+            source.adapter().kind(),
+            path
+        )));
+    }
+    Ok(view)
+}
+
+/// `page-views.page-rail` where the component exports it (#2735), as
+/// [`page_view`] reads; and the trait's default, no rail, where it does not.
+/// The component is handed its own source and the page, and nothing of the
+/// other sources that fill the role.
+pub(crate) async fn page_rail(
+    source: &WasmSource,
+    page: &str,
+) -> Result<Option<PageRail>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_rail else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let page = page.to_owned();
+    let answer = source
+        .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, page))
+        .await?;
+    source.decode_named(
+        answer.map_err(convert::error_from(source.needles()))?,
+        "page rail",
+    )
+}
+
+/// `page-views.page-older` where the component exports it (#2747), as
+/// [`page_view`] reads; and the trait's default, no older rows, where it
+/// does not. Each item is checked as a synced one is. `table` names the
+/// table the rows are of (#2773).
+pub(crate) async fn page_older(
+    source: &WasmSource,
+    address: &PageAddress,
+    table: &str,
+    before: &str,
+    count: u32,
+) -> Result<Option<Vec<knobas_source::SyncItem>>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_older else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<Vec<wit::SyncItem>>, wit::SourceError>,);
+    let (address, table, before) = (
+        convert::to_json(address),
+        table.to_owned(),
+        before.to_owned(),
+    );
+    let answer = source
+        .optional_read::<(wit::Instance, String, String, String, u32), Answer>(index, |instance| {
+            (instance, address, table, before, count)
+        })
+        .await?;
+    answer
+        .map_err(convert::error_from(source.needles()))?
+        .map(|items| items.into_iter().map(convert::sync_item).collect())
+        .transpose()
+}
+
+/// `page-views.page-rows` where the component exports it (#2766), as
+/// [`page_view`] reads; and the trait's default, no rows by key, where it
+/// does not. An answer that does not decode fails the read, naming the
+/// adapter. `table` names the table the rows are of (#2773).
+pub(crate) async fn page_rows(
+    source: &WasmSource,
+    address: &PageAddress,
+    table: &str,
+    keys: &[String],
+) -> Result<Option<Vec<TableRow>>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_rows else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let (address, table, keys) = (convert::to_json(address), table.to_owned(), keys.to_vec());
+    let answer = source
+        .optional_read::<(wit::Instance, String, String, Vec<String>), Answer>(index, |instance| {
+            (instance, address, table, keys)
+        })
+        .await?;
+    source.decode_named(
+        answer.map_err(convert::error_from(source.needles()))?,
+        "page rows",
+    )
+}
+
+/// `page-draws.page-draw` of `address` from `records` (#2738), a pure
+/// drawing call ([`super::code_reads::pure`]): `None` where the component
+/// exports none, draws nothing, the call fails, or the view's tables do not
+/// name themselves apart (#2773), and the page waits for the source.
+pub(crate) fn page_draw(
+    source: &WasmSource,
+    address: &PageAddress,
+    records: &[PageRecord],
+) -> Option<SourceView> {
+    let index = source.adapter().inner.families.pages.page_draw?;
+    let params = (
+        source.instance().clone(),
+        convert::to_json(address),
+        records.iter().map(convert::to_json).collect::<Vec<_>>(),
+    );
+    let view: SourceView = super::code_reads::pure(
+        source,
+        Some(index),
+        "page-draw",
+        params,
+        &format!("drawing page address {:?} from the mirror", address.path),
+        "the page waits for the source",
+    )?;
+    if let Err(error) = view.check_tables() {
+        tracing::warn!(
+            adapter = source.adapter().kind(),
+            "drawing page address {:?} from the mirror: {error}; the page waits for the source",
+            address.path
+        );
+        return None;
+    }
+    Some(view)
+}
+
+/// `page-draws.rail-draw` of page `page` from `records` (#2739), a pure
+/// drawing call as [`page_draw`] is: `None` where the component exports
+/// none, draws nothing, or the call fails, and the source's row stands
+/// alone until it answers.
+pub(crate) fn rail_draw(
+    source: &WasmSource,
+    page: &str,
+    records: &[PageRecord],
+) -> Option<PageRail> {
+    let index = source.adapter().inner.families.pages.rail_draw?;
+    let params = (
+        source.instance().clone(),
+        page.to_owned(),
+        records.iter().map(convert::to_json).collect::<Vec<_>>(),
+    );
+    super::code_reads::pure(
+        source,
+        Some(index),
+        "rail-draw",
+        params,
+        &format!("drawing the rail of page {page:?} from the mirror"),
+        "the source's row stands alone until it answers",
+    )
+}
+
+/// Drop from `descriptor` what a component built against `version` could
+/// not have declared: each claim's page, each kind's expiry (#2751), where
+/// its items open (#2740) and the tones it counts on the nav (#2741), before
+/// 1.9.0.
+pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
+    if version.before(PAGES_FROM) {
+        for claim in &mut descriptor.roles {
+            claim.page = None;
+        }
+        for paths in &mut descriptor.payload_paths {
+            paths.expiry = None;
+            paths.opens_at = None;
+            paths.nav_counts.clear();
+        }
+    }
+}

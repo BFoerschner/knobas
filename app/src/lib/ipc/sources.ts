@@ -23,15 +23,23 @@ import type {
   ConnectionReport,
   CredentialHealth,
   DbStats,
+  CaughtUp,
   EntityRefresh,
   InstalledAdapter,
+  InstalledPage,
+  PageCounts,
+  Keep,
+  KindKeeps,
   KindStateColours,
+  PageOlder,
   NewSource,
+  ParentKindKeeps,
   QueueCounts,
   QueuedWrite,
   Removal,
   RoleRun,
   SecretInput,
+  SeenRow,
   SourceDescriptor,
   SourceDraft,
   SourcePatch,
@@ -44,6 +52,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
+import type { Pace, PageAddress, PageRail, ShownView, SourceView, TableRow } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -61,7 +70,19 @@ export type {
   DbStats,
   Frame,
   InstalledAdapter,
+  InstalledPage,
+  PageCounts,
+  PageOlder,
+  PageSource,
+  ToneCount,
   IpcErrorCode,
+  Keep,
+  KeepFrom,
+  KindKeeps,
+  LevelKeep,
+  ParentKindKeeps,
+  ScopeKeeps,
+  StateKeep,
   KindPaths,
   ListPath,
   Markup,
@@ -77,6 +98,8 @@ export type {
   QueueCounts,
   QueuedWrite,
   EntityRefresh,
+  CaughtUp,
+  SeenRow,
   RefreshEnd,
   RefreshEnded,
   LookingAgain,
@@ -89,6 +112,7 @@ export type {
   ReviewVerdict,
   RoleClaim,
   RoleMiss,
+  RolePage,
   RoleRun,
   SecretAccount,
   SecretInput,
@@ -193,6 +217,170 @@ export function installAdapter(manifest: string, sha256: string, declined: strin
 
 export function listInstalledAdapters(): Promise<AdapterStatus[]> {
   return invoke<AdapterStatus[]>("list_installed_adapters");
+}
+
+/**
+ * Every installed adapter page (spec #2719, #2725), each with the enabled
+ * sources that fill its custom role, in the order their adapters were
+ * installed (#2727): what the nav draws an entry for (one with no source, or
+ * hidden, gets none) and Settings lists. Changes nothing.
+ */
+export function installedPages(): Promise<InstalledPage[]> {
+  return invoke<InstalledPage[]>("installed_pages");
+}
+
+/**
+ * Hide the nav entry of the page of custom role `role`, or show it again (#2727); answers whether it is now hidden. A
+ * setting row keyed by the page's role, carried in a backup and dropped when its adapter is uninstalled. The page's
+ * addresses open either way.
+ */
+export function setPageHidden(role: string, hidden: boolean): Promise<boolean> {
+  return invoke<boolean>("set_page_hidden", { role, hidden });
+}
+
+/**
+ * Every installed page's counts for its nav entry (#2741): the mirror's live items in each tone a kind of its adapter
+ * counts on the nav, over its sources whose *Count on the navigation* is on. Reads the mirror; asks no source.
+ */
+export function pageCounts(): Promise<PageCounts[]> {
+  return invoke<PageCounts[]>("page_counts");
+}
+
+/** Whether source `sourceId`'s items count on its page's nav entry (#2741): on by default. */
+export function countedOnNav(sourceId: string): Promise<boolean> {
+  return invoke<boolean>("counted_on_nav", { id: sourceId });
+}
+
+/** Switch whether source `sourceId`'s items count on its page's nav entry; answers whether they now do. */
+export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean> {
+  return invoke<boolean>("set_counted_on_nav", { id: sourceId, on });
+}
+
+/**
+ * The view of `address` on source `sourceId`'s adapter page (spec #2719,
+ * #2726): that one source's answer, read live and kept nowhere. `null` is no
+ * page; a path the adapter does not know is its own view of it. `behind`
+ * (#2744): the watch's tick, in the background lane, standing aside for a
+ * person's reads of the same server; the first read of an address and a
+ * pressed read are a person's.
+ */
+export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
+  return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+}
+
+/**
+ * The rail of source `sourceId`'s adapter page `page`, its custom role (spec #2719, #2735): that source's rows alone,
+ * read live; `null` for no rail. The page stacks every source's rail into one tree. `behind` (#2744): the watch's
+ * tick, in the background lane, as `pageView`'s.
+ */
+export function pageRail(sourceId: string, page: string, behind = false): Promise<PageRail | null> {
+  return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
+}
+
+/**
+ * Each expiring kind of source `sourceId` with each resting state's keep time (#2752, ADR-0068): what its page in
+ * Settings lists. Empty for a source of an adapter with no expiring kind.
+ */
+export function sourceKeeps(sourceId: string): Promise<KindKeeps[]> {
+  return invoke<KindKeeps[]>("source_keeps", { sourceId });
+}
+
+/**
+ * Set how long source `sourceId` keeps `state` of `kind`, or put it back to the adapter's suggestion with `null`
+ * (#2752), answering its keep times after it. The next run applies it; a longer time brings nothing back by itself.
+ */
+export function setSourceKeep(sourceId: string, kind: string, state: string, keep: Keep | null): Promise<KindKeeps[]> {
+  return invoke<KindKeeps[]>("set_source_keep", { sourceId, kind, state, keep });
+}
+
+/**
+ * The keep times for parent `parent` (an entity id) of source `sourceId` and for each group seen under it, per
+ * expiring kind under it (#2753): what the adapter page's *Keep finished…* dialog lists, with where each comes from.
+ */
+export function parentKeeps(sourceId: string, parent: string): Promise<ParentKindKeeps[]> {
+  return invoke<ParentKindKeeps[]>("parent_keeps", { sourceId, parent });
+}
+
+/**
+ * Set how long `parent`, or group `group` inside it, keeps `state` of `kind`, or put it back to inherit with `null`
+ * (#2753), answering the parent's keep times after it. The next run applies it.
+ */
+export function setParentKeep(sourceId: string, parent: string, group: string | null, kind: string, state: string, keep: Keep | null): Promise<ParentKindKeeps[]> {
+  return invoke<ParentKindKeeps[]>("set_parent_keep", { sourceId, parent, group, kind, state, keep });
+}
+
+/**
+ * The rows of `address`'s table `table` (its `id`, empty for the table that names none, #2773) on source `sourceId`
+ * before the row keyed `before` (empty: a table with no row), read from the source (spec #2719, #2747): its items past
+ * what the mirror keeps, drawn as that table's rows and stored nowhere, at most `count`; `end` once the source has no
+ * older one. `null` is no older rows.
+ */
+export function pageOlder(sourceId: string, address: PageAddress, table: string, before: string, count: number): Promise<PageOlder | null> {
+  return invoke<PageOlder | null>("page_older", { sourceId, address, table, before, count });
+}
+
+/**
+ * The rows of `address`'s table `table` (its `id`, empty for the table that names none, #2773) on source `sourceId`
+ * keyed `keys`, read from the source whatever the address's view state narrows (spec #2719, #2766, ADR-0067): the rows a
+ * watch's read of the address left out, each as that table draws it, a key the source no longer knows left out. Always
+ * in the background lane. `null` is no rows by key.
+ */
+export function pageRows(sourceId: string, address: PageAddress, table: string, keys: readonly string[]): Promise<TableRow[] | null> {
+  return invoke<TableRow[] | null>("page_rows", { sourceId, address, table, keys });
+}
+
+/**
+ * After a watch's read of source `sourceId`'s page `page` (spec #2719, #2746, ADR-0067): the rows on screen that name an
+ * item, top first. The backend compares each with the mirror and refreshes the items it lacks or holds in another state,
+ * a few a read, in the background lane, none while a run of the source holds its lock; what it moved tells
+ * `item:refreshed`, as any refresh.
+ */
+export function pageCatchUp(sourceId: string, page: string, rows: SeenRow[]): Promise<CaughtUp> {
+  return invoke<CaughtUp>("page_catch_up", { sourceId, page, rows });
+}
+
+/**
+ * The rail of source `sourceId`'s adapter page `page` drawn from the mirror (spec #2719, #2739): its rows and the
+ * counts of its last sync, asking the source nothing; `null` where nothing is drawn (a source that never synced, an
+ * adapter that draws nothing from the mirror), and the source's row stands alone.
+ */
+export function pageRailDrawn(sourceId: string, page: string): Promise<PageRail | null> {
+  return invoke<PageRail | null>("page_rail_drawn", { sourceId, page });
+}
+
+/**
+ * The last answer read for `address` on source `sourceId`'s adapter page (#2730, ADR-0042), with when it was read
+ * (`held_at`): held between sessions by the address and its view state. `null` where none is held. Asks the source
+ * nothing: the page draws it at once and reads {@link pageView} behind it.
+ */
+export function pageHeld(sourceId: string, address: PageAddress): Promise<ShownView | null> {
+  return invoke<ShownView | null>("page_held", { sourceId, address });
+}
+
+/**
+ * The pace the reader chose for source `sourceId`'s adapter page (#2743, ADR-0067), or `null` for the source's default
+ * (`InstalledPage.pace`). A setting row keyed by the source, carried in a backup.
+ */
+export function pagePace(sourceId: string): Promise<Pace | null> {
+  return invoke<Pace | null>("page_pace", { id: sourceId });
+}
+
+/** Store the reader's pace for source `sourceId`'s page, `null` for its default; answers what is now stored. */
+export function setPagePace(sourceId: string, pace: Pace | null): Promise<Pace | null> {
+  return invoke<Pace | null>("set_page_pace", { id: sourceId, pace });
+}
+
+/**
+ * Whether every write from an adapter page to source `sourceId` asks first (#2750), the reader's *Ask before every
+ * write*: off by default. A setting row keyed by the source, carried in a backup.
+ */
+export function pageAsksFirst(sourceId: string): Promise<boolean> {
+  return invoke<boolean>("page_asks_first", { id: sourceId });
+}
+
+/** Turn source `sourceId`'s *Ask before every write* on or off; answers what is now stored. */
+export function setPageAsksFirst(sourceId: string, on: boolean): Promise<boolean> {
+  return invoke<boolean>("set_page_asks_first", { id: sourceId, on });
 }
 
 /** Check every installed adapter for a newer release; changes no install. */
@@ -328,8 +516,8 @@ export function watchSync(sourceId: string, progress: Channel<SyncProgress>): Pr
  * It is the longest run a source ever does, and it deliberately tombstones
  * nothing — the reasoning is on `knobas_sync::run_backfill`. That is also why
  * it appears in {@link listSyncRuns} under its own trigger, `"backfill"`,
- * rather than as a `"manual"` run: it is the one run whose `swept` is always
- * zero, so the log has to say which run it was.
+ * rather than as a `"manual"` run: it is the one run whose `swept` counts no
+ * sweep, only what expired (#2770), so the log has to say which run it was.
  */
 export function backfillSource(sourceId: string): Promise<number> {
   return invoke<number>("backfill_source", { sourceId });

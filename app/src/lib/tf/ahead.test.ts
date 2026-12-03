@@ -115,3 +115,20 @@ test("what warms after the sections waits for them: aheadBuilt settles once the 
     fresh.forgetAhead();
   }
 });
+
+test("a section added once the installed pages are read is held too, however late they answer (#2729)", async () => {
+  const { wait, pass } = gate();
+  let list: Section[] = ["tickets"];
+  let answered: () => void = () => {};
+  const pagesRead = new Promise<void>((resolve) => (answered = resolve));
+  openAhead(() => true, () => null, undefined, wait, () => list, pagesRead);
+  await pass();
+  expect(takeAhead()).toEqual(["#/tickets"]);
+  await pass();
+  expect(takeAhead(), "the loop waits for the pages' read").toEqual([]);
+  list = ["tickets", "wasm-fixture.survey-desk"];
+  answered();
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  await pass();
+  expect(takeAhead()).toEqual(["#/wasm-fixture.survey-desk"]);
+});

@@ -214,6 +214,7 @@
       case "inbox":
       case "space":
       case "pipeline-folder":
+      case "scope":
       // A generated folder's file reads nothing: it is on this disk, kept by knobas (ADR-0060 amended 2026-11-25).
       case "made":
         break;

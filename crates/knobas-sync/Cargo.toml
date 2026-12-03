@@ -43,7 +43,14 @@ tokio-util = { version = "0.7", default-features = false }
 # line failed is reported here rather than as a failed sync.
 tracing = "0.1"
 
+[features]
+# The test clock of expiry (`expiry::at`): a test runs the engine's clock
+# forward with a source whose own clock it pinned. Never in the app's build.
+test-util = []
+
 [dev-dependencies]
+# This crate's own tests read the test clock.
+knobas-sync = { path = ".", features = ["test-util"] }
 # A real PostgreSQL, and the reference adapter to sync out of it.
 knobas-db = { path = "../knobas-db", features = ["test-util"] }
 # A real send the local rate limit holds past a shortened budget (#1729).

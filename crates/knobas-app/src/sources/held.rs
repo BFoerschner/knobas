@@ -10,5 +10,25 @@
 //! the sync held that no page drew.
 
 pub use knobas_sync::held_read::{
-    BOUND, FILES_ROW_CAP, ROW_CAP, forget, get, put, recipe, row_cap, view_ask,
+    BOUND, FILES_ROW_CAP, ROW_CAP, bound_entity, forget, get, put, recipe, row_cap, view_ask,
 };
+
+/// The most addresses of one page held per source (#2730), the oldest read
+/// going first: a reader's tabs, filters and places of a few days.
+pub const PAGE_HELD_COUNT: i64 = 64;
+
+/// The most bytes of one page's held answers per source (#2730), the oldest
+/// going first. Each answer is also under [`ROW_CAP`].
+pub const PAGE_HELD_BYTES: i64 = 8 * 1024 * 1024;
+
+/// What an adapter page's answers are held under (#2730), in the store's
+/// own key, so no migration was needed: the entity is the page's role, and
+/// the ask is `page:` and the address's path and view state, as the adapter
+/// was handed them ([`PageAddress::kept`]), so one screen has one row. No
+/// view's ask starts `page:`.
+///
+/// [`PageAddress::kept`]: knobas_source::page::PageAddress::kept
+///
+/// Both live in `knobas_sync::held_read` since #2749: the write queue names a
+/// write to an address by the title of the answer held for it.
+pub use knobas_sync::held_read::{PAGE_ASK, page_ask};

@@ -312,6 +312,27 @@ vi.mock("../ipc/sources", () => ({
   testSource: () => deferred({ ok: true, account: null, server_version: null, secret_expires_at: null, error: null, code: null, elapsed_ms: 1, detail: null, discovered: {} }),
   reindexFts: () => deferred(undefined),
   pendingWrites: () => deferred([]),
+  // The installed adapter pages and a page's view (#2726): none installed.
+  installedPages: () => deferred([]),
+  setPageHidden: () => deferred(false),
+  pageCounts: () => deferred([]),
+  countedOnNav: () => deferred(true),
+  setCountedOnNav: (_id: string, on: unknown) => deferred(on),
+  pageView: () => deferred(null),
+  pageHeld: () => deferred(null),
+  pageRail: () => deferred(null),
+  pageRailDrawn: () => deferred(null),
+  pageOlder: () => deferred(null),
+  pageRows: () => deferred(null),
+  pageCatchUp: () => deferred({ asked: [], run_in_flight: false }),
+  pagePace: () => deferred(null),
+  setPagePace: (_id: string, pace: unknown) => deferred(pace),
+  sourceKeeps: () => deferred([]),
+  setSourceKeep: () => deferred([]),
+  parentKeeps: () => deferred([]),
+  setParentKeep: () => deferred([]),
+  pageAsksFirst: () => deferred(false),
+  setPageAsksFirst: (_id: string, on: unknown) => deferred(on),
 }));
 
 /**
@@ -665,6 +686,12 @@ const TfDiffView = (await import("../tf/diff/TfDiffView.svelte")).default;
 const TfFindBar = (await import("../tf/TfFindBar.svelte")).default;
 const TfDiffRendered = (await import("../tf/diff/TfDiffRendered.svelte")).default;
 const TfItem = (await import("../tf/item/TfItem.svelte")).default;
+const TfAdapterPage = (await import("../tf/adapter-page/TfAdapterPage.svelte")).default;
+const TfLive = (await import("../tf/adapter-page/TfLive.svelte")).default;
+const { PageWatch } = await import("../tf/adapter-page/watch.svelte");
+const TfBlockTable = (await import("../tf/blocks/TfBlockTable.svelte")).default;
+const TfBlockFilters = (await import("../tf/blocks/TfBlockFilters.svelte")).default;
+const { holdPages } = await import("../tf/adapter-page/pages.svelte");
 const TfDetailRefresh = (await import("../tf/TfDetailRefresh.svelte")).default;
 const { createDetailRefresh } = await import("../tf/refresh.svelte");
 const { refreshProbe } = await import("../tf/refresh.fixture");
@@ -726,6 +753,8 @@ const TfPwFile = (await import("../tf/passwords/TfPwFile.svelte")).default;
 const { model: passwordModel } = await import("../tf/passwords/model");
 const TfPasswordsSection = (await import("../tf/settings/TfPasswordsSection.svelte")).default;
 const TfLinkHandoffSection = (await import("../tf/settings/TfLinkHandoffSection.svelte")).default;
+const TfKeepsSection = (await import("../tf/settings/TfKeepsSection.svelte")).default;
+const TfKeepDialog = (await import("../tf/adapter-page/TfKeepDialog.svelte")).default;
 
 /** The Passwords page's reads (ADR-0056), answering late: one source, one folder, one entry with a code. */
 function passwordPorts() {
@@ -828,6 +857,10 @@ function settingsPorts() {
     updateAdapter: () => new Promise<never>(() => {}),
     switchAdapterPermission: () => new Promise<never>(() => {}),
     uninstallAdapter: () => new Promise<never>(() => {}),
+    installedPages: () => deferred([]),
+    setPageHidden: () => new Promise<never>(() => {}),
+    countedOnNav: () => deferred(true),
+    setCountedOnNav: () => new Promise<never>(() => {}),
     listen: (event: string, handler: (event: { payload: unknown }) => void) => mockedListen(event, handler),
     ticketViews: () => deferred([]),
     hideSavedView: () => deferred(undefined),
@@ -3012,6 +3045,98 @@ const CASES: Case[] = [
       }),
     }),
   },
+  // An adapter page (#2726): the installed page held, and its source's view of the address, answering late.
+  {
+    name: "TfAdapterPage",
+    source: "lib/tf/adapter-page/TfAdapterPage.svelte",
+    open: (target) => {
+      holdPages([{ role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }], item_paths: {}, hidden: false }]);
+      return {
+        app: mount(TfAdapterPage, {
+          target,
+          props: {
+            section: "wasm-fixture.survey-desk",
+            rest: [],
+            ready: true,
+            ports: {
+              pageView: () =>
+                deferred({
+                  sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [{ type: "page_head", crumbs: [], title: "Yard", chip: null, tone: null, sub: null, facts: [], actions: [] }] }],
+                  actions: [],
+                } as never),
+              // Its held answer (#2730), answering late too.
+              pageHeld: () => deferred(null as never),
+              // Its source's rail (#2735), answering late too.
+              pageRail: () => deferred(null as never),
+              pageRailDrawn: () => deferred(null as never),
+              pageOlder: () => deferred(null as never),
+              pageRows: () => deferred(null as never),
+              pageCatchUp: () => deferred(null as never),
+              // Its write queue (#2748), asked nothing here.
+              submitWrite: () => deferred(null as never),
+            },
+          },
+        }),
+      };
+    },
+  },
+  // A page's *Live* control (#2742, #2743): its menu open, asking when the source last synced, answering late.
+  {
+    name: "TfLive",
+    source: "lib/tf/adapter-page/TfLive.svelte",
+    open: (target) => ({
+      app: mount(TfLive, {
+        target,
+        props: { watch: new PageWatch({ read: () => deferred("answered" as const) }), source: "Harbour yard", sourceId: "yard", fallback: "5s", choice: null, own: null },
+      }),
+    }),
+    exercise: (target) => target.querySelector<HTMLButtonElement>("button.tf-live")?.click(),
+  },
+  // A page's table (#2732, #2733): a running row's clock ticking, and the row left on a walk back picked and focused.
+  {
+    name: "TfBlockTable",
+    source: "lib/tf/blocks/TfBlockTable.svelte",
+    open: (target) => ({
+      app: mount(TfBlockTable, {
+        target,
+        props: {
+          block: {
+            type: "table",
+            columns: [{ label: "Took", kind: "duration", width: null }],
+            rows: [{ key: "a", path: "transfer/a", cells: [{ type: "duration", seconds: 4, since: new Date().toISOString() }] }],
+            empty: "Nothing.",
+            no_match: null,
+          },
+          host: { hrefOf: () => "#", hrefOfPath: () => "#/page/a", place: null, viewState: null, act: () => {}, openRow: () => {}, leftRow: () => "a" },
+        },
+      }),
+    }),
+  },
+  // A page's filters (#2734): the `/` key on the window, and the search's pause left running by words just typed.
+  {
+    name: "TfBlockFilters",
+    source: "lib/tf/blocks/TfBlockFilters.svelte",
+    open: (target) => ({
+      app: mount(TfBlockFilters, {
+        target,
+        props: {
+          block: {
+            type: "filters",
+            pills: [{ label: "Failed", key: "state", value: "failed", count: 1, tone: "err" }],
+            search: { key: "q", label: "Find" },
+            range: null,
+            note: null,
+          },
+          place: { values: () => [], href: () => "#/page/a", go: () => {}, enter: () => {} },
+        },
+      }),
+    }),
+    exercise: (target) => {
+      const box = target.querySelector<HTMLInputElement>("input")!;
+      box.value = "ree";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+  },
   // A detail's *Sync now* (#2107): its source's run, listened for on `sync:state`, which never ends here.
   {
     name: "TfDetailRefresh",
@@ -4191,6 +4316,52 @@ const CASES: Case[] = [
           source: "jira",
           name: "Tidewater Jira",
           openInside: false,
+        },
+      }),
+    }),
+  },
+  {
+    // A source's keep times (#2752): its read answers late.
+    name: "TfKeepsSection",
+    source: "lib/tf/settings/TfKeepsSection.svelte",
+    open: (target) => ({
+      app: mount(TfKeepsSection, {
+        target,
+        props: {
+          source: "yard",
+          name: "Harbour yard",
+          ports: {
+            read: () => deferred([{ kind: "transfer", plural: "Transfers", states: [{ value: "done", tone: "ok", suggested: "1d", keep: null }] }]),
+            save: () => deferred([]),
+          },
+        },
+      }),
+    }),
+  },
+  {
+    // *Keep finished…* on a lane (#2753): its read answers late.
+    name: "TfKeepDialog",
+    source: "lib/tf/adapter-page/TfKeepDialog.svelte",
+    open: (target) => ({
+      app: mount(TfKeepDialog, {
+        target,
+        props: {
+          source: "yard",
+          parent: "yard:lane-reefer",
+          label: "Reefer lane",
+          onclose: () => {},
+          ports: {
+            read: () =>
+              deferred([
+                {
+                  kind: "transfer",
+                  plural: "Transfers",
+                  group_label: "Flow",
+                  scopes: [{ group: null, states: [{ value: "done", tone: "ok", keep: null, inherited: "1d", from: "adapter" }] }],
+                },
+              ]),
+            save: () => deferred([]),
+          },
         },
       }),
     }),

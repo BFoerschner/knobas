@@ -1407,7 +1407,7 @@ async fn phases_of(fault: Option<fn() -> SourceError>) -> (Vec<String>, Vec<Stri
 ///
 /// Ratified by Björn 2026-08-28 alongside the non-sweeping rule, and the two
 /// are one decision: a backfill is the only run that is *forbidden* to
-/// tombstone, so its `swept` count is `0` by construction. The question anybody
+/// sweep, so its `swept` counts only what expired (ADR-0068, #2770). The question anybody
 /// asks of a surprising tombstone count in the diagnostics list is which run
 /// produced it, and a backfill logged as `manual` is indistinguishable from
 /// *Sync now* -- so that question has no answer, and a reader would credit a

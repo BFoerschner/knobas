@@ -1031,3 +1031,68 @@ test("passwords: ?pw-second adds a second filler, an external vault whose Settin
   // Without the switch the page has Pleasant alone.
   expect(((demoHandlers() as Calls)["passwords_held"]!({}) as { sources: unknown[] }).sources).toHaveLength(1);
 });
+
+test("an adapter page: ?fake-page installs the fixture with a source whose page_view answers the yard (#2726)", async () => {
+  const sources = await import("./fake/sources");
+  sources.seed(new URLSearchParams("fake-page"));
+  const h = demoHandlers(new URLSearchParams("fake-page")) as Calls;
+  expect(h["installed_pages"]!({})).toEqual([
+    { role: "wasm-fixture:survey-desk", name: "Survey desk", adapter_kind: "wasm-fixture", pace: "5s", sources: [{ id: "yard", display_name: "Harbour yard" }], item_paths: { transfer: "transfer/{key}" }, hidden: false },
+  ]);
+  const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } }) as SourceView;
+  expect(view.sections[0]!.blocks[0]).toMatchObject({ type: "page_head", title: "Yard", chip: "failed", tone: "err" });
+  expect(h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:other", path: "", state: {} } })).toBeNull();
+  expect(() => h["page_view"]!({ sourceId: "nobody", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } })).toThrow();
+});
+
+test("?fake-page=<n> holds n transfers in the yard, every one in its default range, the same at each read (#2755)", async () => {
+  const sources = await import("./fake/sources");
+  sources.seed(new URLSearchParams("fake-page=3000"));
+  const h = demoHandlers(new URLSearchParams("fake-page=3000")) as Calls;
+  const rowsOf = () => {
+    const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } }) as SourceView;
+    const table = view.sections[0]!.blocks.find((block) => block.type === "table") as { rows: { key: string; cells: unknown[] }[] };
+    return table.rows;
+  };
+  const first = rowsOf();
+  expect(first).toHaveLength(3000);
+  expect(new Set(first.map((row) => row.key)).size, "every key its own").toBe(3000);
+  const instants = (rows: { cells: unknown[] }[]) => rows.map((row) => JSON.stringify(row.cells.find((cell) => (cell as { type: string }).type === "instant")));
+  expect(instants(rowsOf()), "a read again starts no transfer anew").toEqual(instants(first));
+});
+
+test("?fake-page-joins=<n> brings n new transfers above the rest at each read of the yard, and none to a filtered one (#2773)", async () => {
+  const sources = await import("./fake/sources");
+  sources.seed(new URLSearchParams("fake-page=300&fake-page-joins=4"));
+  const h = demoHandlers(new URLSearchParams("fake-page=300&fake-page-joins=4")) as Calls;
+  const keysOf = (state: Record<string, string[]> = {}) => {
+    const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state } }) as SourceView;
+    const table = view.sections[0]!.blocks.find((block) => block.type === "table") as { rows: { key: string }[] };
+    return table.rows.map((row) => row.key);
+  };
+  const first = keysOf();
+  expect(first.slice(0, 5)).toEqual(["joined-4", "joined-3", "joined-2", "joined-1", first[4]]);
+  const second = keysOf();
+  expect(second.slice(0, 9), "four more above the four before").toEqual(["joined-8", "joined-7", "joined-6", "joined-5", "joined-4", "joined-3", "joined-2", "joined-1", first[4]]);
+  expect(second.slice(8), "the rest as they were").toEqual(first.slice(4));
+  expect(keysOf({ state: ["failed"] }).some((key) => key.startsWith("joined-")), "a filtered read brings none").toBe(false);
+});
+
+test("a row action landed on the fake yard is in its next read, the log built once notwithstanding (#2748, #2755)", async () => {
+  const sources = await import("./fake/sources");
+  const { fakeYardAction } = await import("./fake/views/adapter-page");
+  sources.seed(new URLSearchParams("fake-page"));
+  const h = demoHandlers(new URLSearchParams("fake-page")) as Calls;
+  const stateOf = (key: string) => {
+    const view = h["page_view"]!({ sourceId: "yard", address: { page: "wasm-fixture:survey-desk", path: "", state: {} } }) as SourceView;
+    const table = view.sections[0]!.blocks.find((block) => block.type === "table") as { rows: { key: string; cells: { type: string; word?: string }[] }[] };
+    return table.rows.find((row) => row.key === key)?.cells.find((cell) => cell.type === "state")?.word;
+  };
+  const running = "reefer-89806319";
+  expect(stateOf(running)).toBe("running");
+  const act = fakeYardAction({ SourceAction: { entity: `yard:${running}`, id: "pause_transfer", fields: {} } });
+  expect(act).toHaveProperty("apply");
+  expect(stateOf(running), "read while the write waits in the queue").toBe("running");
+  (act as { apply: () => void }).apply();
+  expect(stateOf(running), "the hold is in the next read").toBe("paused");
+});

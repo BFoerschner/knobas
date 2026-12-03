@@ -331,6 +331,14 @@ async fn a_newer_tag_shows_update_available_and_nothing_changes_until_the_reader
     assert_eq!(list[0].artifact_sha256, sha_of(&first));
     assert!(!install::artifact_path(store.path(), &sha_of(&newer)).exists());
 
+    let installed_at = || {
+        sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "select installed_at from knobas.external_adapter where adapter_kind = 'wasm-fixture'",
+        )
+        .fetch_one(&pool)
+    };
+    let first_installed = installed_at().await.unwrap();
+
     let updated = installed::update(
         &pool,
         &registry,
@@ -352,6 +360,11 @@ async fn a_newer_tag_shows_update_available_and_nothing_changes_until_the_reader
         "the old artifact goes once nothing pins it"
     );
     assert!(builds(&registry));
+    assert_eq!(
+        installed_at().await.unwrap(),
+        first_installed,
+        "an update keeps the adapter's place in the install order, its page's nav entry with it (#2727)"
+    );
 
     // And a restart loads the updated pin.
     let restarted = Registry::default();
@@ -863,6 +876,43 @@ async fn a_backup_restored_on_a_fresh_profile_reinstalls_the_adapter_at_its_tag_
     assert!(install::artifact_path(store.path(), &sha_of(&release)).is_file());
     assert!(builds(&registry));
     assert_eq!(source_ids(&fresh.pool).await, ["quay"]);
+}
+
+/// #2774: the adapters a restore reinstalls change the registry while the
+/// app runs, as an install does, so the restore stores their declarations
+/// itself and fills what that change dropped. Left to the next command's
+/// store, a sync of the restored sources that wrote first had its tickets'
+/// cards dropped by it, and nothing filled them before the next start.
+#[tokio::test]
+async fn a_restore_stores_the_reinstalled_adapters_declarations() {
+    let forge = Forge::start().await;
+    forge.publish("v0.1.0", &fixture_bytes(), |_| {}).await;
+    let (file, old_archives) = old_machine("restore-declares-old", &forge).await;
+
+    let registry = Registry::default();
+    let (fresh, archives, _store) =
+        backup_service("restore-declares-fresh", &registry, &forge).await;
+    std::fs::copy(old_archives.path().join(&file), archives.path().join(&file)).unwrap();
+    knobas_app::backup::restore(&fresh, &file)
+        .await
+        .expect("the restore");
+
+    let declared = || {
+        sqlx::query_scalar::<_, bool>(
+            "select exists (select from sync.parent_declaration where adapter_kind = 'wasm-fixture')",
+        )
+        .fetch_one(&fresh.pool)
+    };
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !declared().await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        waited.is_ok(),
+        "the restore stores the reinstalled fixture's declaration"
+    );
 }
 
 #[tokio::test]

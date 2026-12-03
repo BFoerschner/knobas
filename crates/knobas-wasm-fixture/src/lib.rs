@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.8.0`. It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.9.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -134,6 +134,13 @@
 //!   does, the config key the board declares as naming its projects (#2686).
 //! * **The monitor** (1.8.0, #2686, [`monitors`]): with `"monitor": true` a
 //!   quay lamp, whose declared address is at `beam.on`.
+//! * **The yard** (1.8.0, #2724, [`lanes`]): with `"lanes": true` three lanes
+//!   follow the rest, and the transfers under them start, walk their steps
+//!   and end by the clock the component reads, or the instant **`"now"`**
+//!   pins. Its sync keeps what is running or asks for a person and the newest
+//!   few of each lane, and a run from a cursor (`<items>@<seconds>`) reads
+//!   the running ones again until they have ended. The older builds have
+//!   neither.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -225,6 +232,14 @@ mod fetch;
     feature = "v1_6",
     feature = "v1_7"
 )))]
+mod lanes;
+#[cfg(not(any(
+    feature = "v1_0",
+    feature = "v1_3",
+    feature = "v1_5",
+    feature = "v1_6",
+    feature = "v1_7"
+)))]
 mod long_poll;
 #[cfg(not(any(
     feature = "v1_0",
@@ -258,9 +273,28 @@ pub const KIND: &str = "wasm-fixture";
 /// namespaced to the adapter).
 pub const ROLE: &str = "wasm-fixture:survey-desk";
 
+/// The name of [`ROLE`]'s adapter page (spec #2719, #2725): its nav entry's.
+/// Declared by every build; the host reads it from a 1.9.0 component and
+/// drops it from the older ones, which have no page.
+pub const PAGE: &str = "Survey desk";
+
+/// The keys of the page's view state (#2729), declared in every build with
+/// the page (`family::pages`): `tab`, the yard's open tab; `state`, `q` and
+/// `range`, its filters (#2734); `scope`, the lane the rail picked (#2735).
+pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
+
+/// How often the page is read again while it is shown, by default (#2742):
+/// every 5 seconds, the mockup's pace, which is not knobas' own fallback, so
+/// the descriptor's default is the one a test sees.
+pub const PAGE_PACE: knobas_adapter_sdk::spi::page::Pace =
+    knobas_adapter_sdk::spi::page::Pace::FiveSeconds;
+
 /// The fixture's one source action (#1407), declared in the descriptor's
-/// `source_actions` and offered on every survey's view.
-pub const BOOK_REPAIR: &str = "book_repair";
+/// `source_actions` and offered on every survey's view and on the page's
+/// head. A `static`, not a `const`: a const is copied into each place that
+/// uses it, and the install tests patch its one occurrence in the component
+/// (`external_adapter_install::patched`).
+pub static BOOK_REPAIR: &str = "book_repair";
 
 /// Its website's front page, after the base URL (ux30, the descriptor's
 /// `web_links`).
@@ -351,6 +385,19 @@ pub struct Fixture {
         allow(dead_code)
     )]
     monitor: bool,
+    /// The instant the yard stands at, when the config says `"lanes": true`
+    /// (#2724, [`lanes`]); `None` without the yard.
+    #[cfg_attr(
+        any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ),
+        allow(dead_code)
+    )]
+    lanes: Option<i64>,
     /// Whether the corpus holds the code host's records (#2671).
     #[cfg_attr(
         any(
@@ -659,6 +706,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "docs_breach",
                 "tickets",
                 "monitor",
+                "lanes",
+                "now",
                 "harbours",
                 "refusal_standing",
                 "view_standing",
@@ -702,6 +751,35 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
             "config fault {other:?} is not one the fixture knows"
         )),
     }
+}
+
+/// The instant the yard stands at (#2724): `None` without `"lanes": true`
+/// or in a build older than 1.8.0, and an error naming a `"now"` that is no
+/// instant.
+fn yard_clock(config: &serde_json::Value) -> Result<Option<i64>, String> {
+    if !config
+        .get("lanes")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    )))]
+    return lanes::now(config).map(Some);
+    #[cfg(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ))]
+    Ok(None)
 }
 
 impl Fixture {
@@ -838,6 +916,18 @@ impl Fixture {
         }
         if family::passwords::is_vault() {
             items.extend(family::passwords::items(&self.id));
+        }
+        // The yard's lanes (#2724); its transfers move, so the sync hands
+        // them past the counted corpus.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if self.lanes.is_some() {
+            items.extend(lanes::lanes(&self.id));
         }
         items
     }
@@ -1012,8 +1102,11 @@ impl Adapter for Fixture {
                 .and_then(fetch::SpinBeside::parse),
             between_bytes_ms: None,
         };
+        let yard = yard_clock(config);
         Self {
-            fault: read_fault(&instance.config),
+            fault: read_fault(&instance.config)
+                .and_then(|fault| yard.as_ref().map(|_| fault).map_err(Clone::clone)),
+            lanes: yard.ok().flatten(),
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),
@@ -1179,10 +1272,9 @@ impl Adapter for Fixture {
         let mut payload_paths: Vec<_> = builds::payload_paths().into();
         #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
         let mut roles = vec![
-            RoleClaim {
-                role: ROLE.into(),
-                reads: Vec::new(),
-            },
+            RoleClaim::new(ROLE, [])
+                .with_page_state_keys(PAGE, &PAGE_STATE_KEYS)
+                .with_page_pace(PAGE_PACE),
             builds::role(),
         ];
         #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
@@ -1210,6 +1302,11 @@ impl Adapter for Fixture {
             payload_paths.push(tickets::board_paths());
             entity_kinds.push(monitors::kind());
             payload_paths.push(monitors::payload_paths());
+            // The yard (#2724).
+            entity_kinds.extend(lanes::kinds());
+            payload_paths.push(lanes::payload_paths());
+            // The page is drawn from the mirror's transfers (#2738).
+            roles[0] = roles[0].clone().with_page_draws(&[lanes::TRANSFER]);
         }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
@@ -1358,6 +1455,8 @@ impl Adapter for Fixture {
                 "type": "integer", "minimum": 1, "default": 4, "title": "Request burst"
             });
             properties["monitor"] = serde_json::json!({ "type": "boolean" });
+            properties["lanes"] = serde_json::json!({ "type": "boolean" });
+            properties["now"] = serde_json::json!({ "type": "string", "format": "date-time" });
             // The harbours the source syncs (#2686), the key the board
             // declares as naming its projects.
             properties["harbours"] = serde_json::json!({
@@ -1443,22 +1542,92 @@ impl Adapter for Fixture {
             feature = "v1_7"
         ))]
         let gone: Vec<&str> = Vec::new();
-        let from = match cursor.as_deref() {
-            None => 0,
-            Some(c) => c
-                .parse::<usize>()
-                .ok()
-                .filter(|n| *n <= self.corpus().len())
-                .ok_or_else(|| {
-                    SourceError::protocol(format!("cursor {c:?} is not one the fixture wrote"))
-                })?,
+        // `<items>`, or with the yard `<items>@<seconds>`: the instant the
+        // run that wrote it read (#2724).
+        #[cfg_attr(
+            any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            ),
+            allow(unused_variables)
+        )]
+        let (from, read_at) = match cursor.as_deref() {
+            None => (0, None),
+            Some(c) => {
+                let bad =
+                    || SourceError::protocol(format!("cursor {c:?} is not one the fixture wrote"));
+                let (count, at) = match c.split_once('@') {
+                    Some((count, at)) => (count, Some(at)),
+                    None => (c, None),
+                };
+                let from = count
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n <= self.corpus().len())
+                    .ok_or_else(bad)?;
+                let read_at = at
+                    .map(|at| at.parse::<i64>().map_err(|_| bad()))
+                    .transpose()?;
+                (from, read_at)
+            }
         };
         self.client.before_sync()?;
         let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
         let corpus = self.corpus();
         let total = corpus.len();
-        let walk = self.sink_notes.walk(corpus, from);
+        #[cfg_attr(
+            any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            ),
+            allow(unused_mut)
+        )]
+        let mut walk = self.sink_notes.walk(corpus, from);
+        // The yard's transfers (#2724): what a full sync keeps, or what moved
+        // since the instant the cursor was read.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(now) = self.lanes {
+            #[allow(unused_mut)]
+            let mut yard = match read_at {
+                Some(at) => lanes::since(&self.id, at, now),
+                None => lanes::full(&self.id, now),
+            };
+            // With the state a landed row action set (#2748).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7",
+                feature = "v1_8"
+            )))]
+            yard.iter_mut().for_each(family::pages::hold_item);
+            walk.extend(yard);
+        }
         let of = walk.len() as u64;
+        #[cfg_attr(
+            any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            ),
+            allow(unused_variables)
+        )]
+        let quiet = walk.is_empty() && gone.is_empty();
         for (done, item) in (0u64..).zip(walk) {
             if item.kind == "survey" && gone.contains(&item.entity.key.as_str()) {
                 continue;
@@ -1510,6 +1679,21 @@ impl Adapter for Fixture {
             feature = "v1_7"
         )))]
         self.sink_notes.tell(sink);
+        // With the yard, a run that handed nothing hands its cursor back, as
+        // battery clause 2 asks; any other carries the instant it read.
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(now) = self.lanes {
+            return Ok(match cursor {
+                Some(cursor) if quiet => cursor,
+                _ => format!("{total}@{now}"),
+            });
+        }
         Ok(total.to_string())
     }
 
@@ -1535,6 +1719,20 @@ impl Adapter for Fixture {
             return Ok(WriteReceipt {
                 remote_id: Some(format!("performed {}", op.identifier())),
             });
+        }
+        // A transfer's row actions and the yard's gate on the page (#2748, #2749).
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7",
+            feature = "v1_8"
+        )))]
+        if let WriteOp::SourceAction { entity, id, .. } = &op
+            && let Some(written) = family::pages::write(self, entity, id, op.address().as_ref())
+        {
+            return written;
         }
         match op {
             WriteOp::SourceAction { entity, id, .. }
@@ -2121,6 +2319,30 @@ impl Adapter for Fixture {
         if key == builds::OLDER_RUN {
             return Ok(RefreshAnswer::Item(self.run(builds::OLDER_RUN, "41")));
         }
+        // A lane or a transfer of the yard, as it stands now (#2724).
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
+            // With the state a landed row action set (#2748).
+            #[cfg(not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7",
+                feature = "v1_8"
+            )))]
+            let found = found.map(|mut item| {
+                family::pages::hold_item(&mut item);
+                item
+            });
+            return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
+        }
         // A vault's kinds are not refreshed (`passwords::kind_infos`).
         match self
             .corpus()
@@ -2143,6 +2365,109 @@ impl Adapter for Fixture {
             }
             found => Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item)),
         }
+    }
+
+    /// The page *Survey desk*'s view of an address (#2726): the yard.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_view(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        family::pages::page_view(self, address)
+    }
+
+    /// The rail of the yard's page (#2735).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_rail(
+        &self,
+        page: &str,
+    ) -> Result<Option<knobas_adapter_sdk::spi::page::PageRail>, SourceError> {
+        family::pages::page_rail(self, page)
+    }
+
+    /// The yard's table past what the mirror keeps, from its log (#2747).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_older(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        table: &str,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        family::pages::page_older(self, address, table, before, count)
+    }
+
+    /// The yard's rows a filter left out, by their keys (#2766).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_rows(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        table: &str,
+        keys: &[String],
+    ) -> Result<Option<Vec<knobas_adapter_sdk::spi::table::TableRow>>, SourceError> {
+        family::pages::page_rows(self, address, table, keys)
+    }
+
+    /// The page drawn from the mirror's transfers (#2738).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_draw(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        family::pages::page_draw(self, address, records)
+    }
+
+    /// The yard's rail drawn from the mirror's transfers (#2739).
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+    ) -> Option<knobas_adapter_sdk::spi::page::PageRail> {
+        family::pages::rail_draw(self, page, records)
     }
 
     /// The notes a view left under `"behind"` (#2666).

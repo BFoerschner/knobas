@@ -22,6 +22,8 @@
 import { parseTfHash } from "../route";
 import { placeOf, spaceAt, spaceId, spaceTitle } from "../docs/docs";
 import { heldTree } from "../docs/tree-store";
+import { itemAtPage } from "../adapter-page/pages.svelte";
+import { pageHash } from "../adapter-page/address";
 
 export type Thing =
   /** An item of a source, opened at its address. `kind` is the address's kind, not the source's word. */
@@ -66,6 +68,11 @@ export type Thing =
   | { kind: "value"; repoId: string; path: string; line: number; link: boolean; does: ValueDoes }
   /** A branch drawn as a row of a repository's Branches tab: its name, not an entity. */
   | { kind: "branch-name"; repoId: string; name: string }
+  /**
+   * A scope of an adapter page's rail (#2753): `keep` opens the shell's *Keep finished…* dialog where the scope is a
+   * parent of an expiring kind's items (its row names the item), `null` otherwise.
+   */
+  | { kind: "scope"; label: string; keep: (() => void) | null }
   /** A test of a run, by its name. */
   | { kind: "test"; name: string }
   /** A link to a page on the web, in synced text or drawn by the app. */
@@ -179,8 +186,11 @@ export function thingOfHash(hash: string): Thing | null {
       if (second === "commits" && more[0]) return { kind: "commit", id: more[0], repoId: first, hash: `${at("repo", first)}/commits/${encodeURIComponent(more[0])}` };
       return { kind: "repo", id: first, hash: at("repo", first) };
     }
-    default:
-      return null;
+    default: {
+      // An item's own address on an adapter's page (#2740) is the item, as its detail's was: an item has one place.
+      const item = itemAtPage(route.section, route.rest);
+      return item === null ? null : { kind: "item", id: item, hash: pageHash(route.section, route.rest[0]!, route.rest.slice(1).join("/")) };
+    }
   }
 }
 

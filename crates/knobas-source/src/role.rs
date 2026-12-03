@@ -51,7 +51,8 @@ pub const PASSWORDS: &str = crate::passwords::PASSWORDS;
 /// kind that declares it (`grafana:dashboard-host`). `reads` names the live
 /// reads the source answers for the role: every read the role requires, and
 /// whichever of its optional reads the source has. A custom role has no
-/// reads of its own; its view is the `view` read.
+/// reads of its own; its view is the `view` read. A custom role may declare
+/// its [`page`](Self::page) (spec #2719, ADR-0066).
 ///
 /// Plain serde data, like everything crossing the SPI (spec §3a).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -62,6 +63,16 @@ pub struct RoleClaim {
     /// (`run_log`).
     #[serde(default)]
     pub reads: Vec<String>,
+    /// The custom role's [adapter page](RolePage) (spec #2719, #2725,
+    /// ADR-0066): a section of the nav, shared by every source that fills
+    /// the role. Only a custom role of the adapter has one, at most one
+    /// ([`check_pages`]). `#[serde(default)]` and left out when `None`, so a
+    /// descriptor that predates it -- an external adapter's built against
+    /// `knobas:adapter` before 1.9.0 among them, whose page the host drops --
+    /// decodes and encodes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub page: Option<RolePage>,
 }
 
 impl RoleClaim {
@@ -70,8 +81,206 @@ impl RoleClaim {
         Self {
             role: role.to_owned(),
             reads: reads.into_iter().map(str::to_owned).collect(),
+            page: None,
         }
     }
+
+    /// The claim with its role's page, named `name` (#2725).
+    #[must_use]
+    pub fn with_page(mut self, name: &str) -> Self {
+        self.page = Some(RolePage {
+            name: name.to_owned(),
+            state_keys: Vec::new(),
+            pace: None,
+            draws: Vec::new(),
+        });
+        self
+    }
+
+    /// The claim with its role's page, named `name`, whose view state has
+    /// `keys` (#2729).
+    #[must_use]
+    pub fn with_page_state_keys(mut self, name: &str, keys: &[&str]) -> Self {
+        self.page = Some(RolePage {
+            name: name.to_owned(),
+            state_keys: keys.iter().map(|&key| key.to_owned()).collect(),
+            pace: None,
+            draws: Vec::new(),
+        });
+        self
+    }
+
+    /// The claim with its page read again at `pace` by default (#2742).
+    /// Nothing for a claim with no page.
+    #[must_use]
+    pub fn with_page_pace(mut self, pace: crate::page::Pace) -> Self {
+        if let Some(page) = self.page.as_mut() {
+            page.pace = Some(pace);
+        }
+        self
+    }
+
+    /// The claim with its page drawn from the mirror's records of `kinds`
+    /// (#2738). Nothing for a claim with no page.
+    #[must_use]
+    pub fn with_page_draws(mut self, kinds: &[&str]) -> Self {
+        if let Some(page) = self.page.as_mut() {
+            page.draws = kinds.iter().map(|&kind| kind.to_owned()).collect();
+        }
+        self
+    }
+}
+
+/// A custom role's page (spec #2719, #2725, ADR-0066): what its adapter
+/// declares of it as a constant. The page's addresses and their views are
+/// reads of the source; this is what knobas knows without asking.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct RolePage {
+    /// The name the page's nav entry carries, and the install preview
+    /// shows: not blank, at most [`PAGE_NAME_MAX`] characters.
+    pub name: String,
+    /// The keys of the page's view state (#2729): the open tab, the pills,
+    /// the search, what is picked, each a word the adapter chooses. knobas
+    /// keeps the view state in the address and hands every read only these
+    /// keys ([`PageAddress::kept`](crate::page::PageAddress::kept)); a key
+    /// named nowhere here is dropped. Each is at most [`STATE_KEY_MAX`]
+    /// lowercase letters, digits, `-` and `_`, named once, at most
+    /// [`STATE_KEYS_MAX`] of them. Left out when empty. Not `keys`: the
+    /// keyboard's keys are the shell's, and an adapter declares none
+    /// (ADR-0066).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub state_keys: Vec<String>,
+    /// How often the page is read again while it is shown (#2742,
+    /// ADR-0067): the source's default pace, which the *Live* control marks
+    /// and the reader may change per source. `None` is
+    /// [`Pace::FALLBACK`](crate::page::Pace::FALLBACK). Left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pace: Option<crate::page::Pace>,
+    /// The kinds whose mirror records the page's draws with no network are
+    /// handed (#2738, ADR-0042): how an address names the records it draws
+    /// from. Every address of the page is drawn from the live records of
+    /// these kinds of its source, newest first, at most
+    /// [`PAGE_DRAW_RECORDS`](crate::page::PAGE_DRAW_RECORDS) of them, as the
+    /// sync wrote them ([`Source::page_draw`](crate::Source::page_draw)).
+    /// Each a kind the descriptor declares, named once. Empty, the default,
+    /// is a page knobas draws nothing of from the mirror: it waits for the
+    /// source, as before. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub draws: Vec<String>,
+}
+
+/// The most characters a page's name has: what the nav entry has room for.
+pub const PAGE_NAME_MAX: usize = 32;
+
+/// The most characters a key of a page's view state has (#2729).
+pub const STATE_KEY_MAX: usize = 32;
+
+/// The most keys a page's view state has (#2729).
+pub const STATE_KEYS_MAX: usize = 16;
+
+/// A descriptor's pages are each a custom role's of its own adapter, one per
+/// role, with a name that is not blank and at most [`PAGE_NAME_MAX`]
+/// characters (#2725, ADR-0066). Static, like [`check`]: install holds it
+/// as its *pages* rule, and the battery as clause 29. It runs before
+/// [`check`] at install, so a page on another adapter's role or on a role
+/// claimed twice is refused for its page.
+///
+/// # Errors
+///
+/// A sentence naming the role, the page and the fault.
+pub fn check_pages(descriptor: &SourceDescriptor) -> Result<(), String> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for claim in &descriptor.roles {
+        let Some(page) = &claim.page else { continue };
+        let (role, name) = (claim.role.as_str(), page.name.as_str());
+        if minimum(role).is_some() {
+            return Err(format!(
+                "role {role:?} declares the page {name:?}, and only a custom role has a page"
+            ));
+        }
+        if !is_custom(role, &descriptor.adapter_kind) {
+            return Err(format!(
+                "role {role:?} declares the page {name:?}, and it is no custom role of adapter \
+                 {kind:?} ({kind}:<name>)",
+                kind = descriptor.adapter_kind
+            ));
+        }
+        if let Some((_, first)) = seen.iter().find(|(other, _)| *other == role) {
+            return Err(format!(
+                "role {role:?} declares two pages, {first:?} and {name:?}; a role has one"
+            ));
+        }
+        if name.trim().is_empty() {
+            return Err(format!("role {role:?} declares a page with a blank name"));
+        }
+        let length = name.chars().count();
+        if length > PAGE_NAME_MAX {
+            return Err(format!(
+                "role {role:?} declares the page {name:?}, whose name is {length} characters; a \
+                 page's name is at most {PAGE_NAME_MAX}"
+            ));
+        }
+        check_keys(role, name, &page.state_keys)?;
+        check_draws(role, name, &page.draws, descriptor)?;
+        seen.push((role, name));
+    }
+    Ok(())
+}
+
+/// The kinds a page is drawn from are the descriptor's, each named once
+/// (#2738).
+fn check_draws(
+    role: &str,
+    name: &str,
+    draws: &[String],
+    descriptor: &SourceDescriptor,
+) -> Result<(), String> {
+    for (n, kind) in draws.iter().enumerate() {
+        if !descriptor
+            .entity_kinds
+            .iter()
+            .any(|declared| declared.id == *kind)
+        {
+            return Err(format!(
+                "role {role:?}'s page {name:?} is drawn from kind {kind:?}, which the \
+                 descriptor does not declare"
+            ));
+        }
+        if draws[..n].contains(kind) {
+            return Err(format!(
+                "role {role:?}'s page {name:?} names kind {kind:?} to draw from twice"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A page's view-state keys are short words, each named once (#2729).
+fn check_keys(role: &str, name: &str, keys: &[String]) -> Result<(), String> {
+    let at = format!("role {role:?}'s page {name:?} names");
+    if keys.len() > STATE_KEYS_MAX {
+        return Err(format!(
+            "{at} {} keys of its view state; a page names at most {STATE_KEYS_MAX}",
+            keys.len()
+        ));
+    }
+    for (n, key) in keys.iter().enumerate() {
+        let word = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+        if key.is_empty() || key.chars().count() > STATE_KEY_MAX || !key.chars().all(word) {
+            return Err(format!(
+                "{at} the key {key:?}; a key of the view state is 1 to {STATE_KEY_MAX} \
+                 lowercase letters, digits, '-' and '_'"
+            ));
+        }
+        if keys[..n].contains(key) {
+            return Err(format!("{at} the key {key:?} twice"));
+        }
+    }
+    Ok(())
 }
 
 /// How a minimum names a kind: by its id, or by the [`Frame`] a kind declares
@@ -1337,5 +1546,163 @@ mod tests {
         let mut nothing = unclaimed;
         nothing.clone_from.clear();
         assert_eq!(check(&nothing), Ok(()));
+    }
+
+    /// A page (spec #2719, #2725) belongs to a custom role of the adapter,
+    /// one per role, with a name its nav entry can carry: each fault is
+    /// refused naming the role, the page and what is wrong.
+    #[test]
+    fn a_page_is_a_custom_role_s_one_and_named() {
+        let pages = |claims: Vec<RoleClaim>| {
+            let mut d = code_host(claims, "repo");
+            d.clone_from.clear();
+            check_pages(&d)
+        };
+        let desk = || RoleClaim::new("forge:desk", []);
+        assert_eq!(pages(vec![desk().with_page("Desk")]), Ok(()));
+        assert_eq!(pages(vec![desk()]), Ok(()), "a custom role needs no page");
+        assert_eq!(
+            pages(vec![desk().with_page(&"x".repeat(PAGE_NAME_MAX))]),
+            Ok(())
+        );
+        let refused = |claims: Vec<RoleClaim>| pages(claims).unwrap_err();
+        assert_eq!(
+            refused(vec![code_host_claim().with_page("Repos")]),
+            r#"role "code-host" declares the page "Repos", and only a custom role has a page"#
+        );
+        assert_eq!(
+            refused(vec![RoleClaim::new("grafana:desk", []).with_page("Desk")]),
+            r#"role "grafana:desk" declares the page "Desk", and it is no custom role of adapter "forge" (forge:<name>)"#
+        );
+        assert_eq!(
+            refused(vec![desk().with_page("Desk"), desk().with_page("Counter")]),
+            r#"role "forge:desk" declares two pages, "Desk" and "Counter"; a role has one"#
+        );
+        assert_eq!(
+            refused(vec![desk().with_page("  ")]),
+            r#"role "forge:desk" declares a page with a blank name"#
+        );
+        assert_eq!(
+            refused(vec![desk().with_page(&"x".repeat(PAGE_NAME_MAX + 1))]),
+            format!(
+                "role \"forge:desk\" declares the page \"{}\", whose name is 33 characters; \
+                 a page's name is at most 32",
+                "x".repeat(PAGE_NAME_MAX + 1)
+            )
+        );
+    }
+
+    /// A page is drawn from kinds the descriptor declares, each named once
+    /// (#2738): the records knobas hands its draw.
+    #[test]
+    fn a_page_is_drawn_from_declared_kinds_named_once() {
+        let pages = |kinds: &[&str]| {
+            let mut d = code_host(
+                vec![
+                    RoleClaim::new("forge:desk", [])
+                        .with_page("Desk")
+                        .with_page_draws(kinds),
+                ],
+                "repo",
+            );
+            d.clone_from.clear();
+            check_pages(&d)
+        };
+        assert_eq!(pages(&[]), Ok(()), "a page need draw from nothing");
+        assert_eq!(pages(&["pr", "branch"]), Ok(()));
+        assert_eq!(
+            pages(&["pr", "berth"]).unwrap_err(),
+            r#"role "forge:desk"'s page "Desk" is drawn from kind "berth", which the descriptor does not declare"#
+        );
+        assert_eq!(
+            pages(&["pr", "pr"]).unwrap_err(),
+            r#"role "forge:desk"'s page "Desk" names kind "pr" to draw from twice"#
+        );
+    }
+
+    /// A page names the keys of its view state (#2729): each a short word of
+    /// lowercase letters, digits, `-` and `_`, named once, at most
+    /// [`STATE_KEYS_MAX`] of them.
+    #[test]
+    fn a_page_names_its_view_state_keys_as_short_words_once() {
+        let pages = |keys: &[&str]| {
+            let mut d = code_host(
+                vec![RoleClaim::new("forge:desk", []).with_page_state_keys("Desk", keys)],
+                "repo",
+            );
+            d.clone_from.clear();
+            check_pages(&d)
+        };
+        assert_eq!(pages(&["tab", "state", "q_1", "picked-row"]), Ok(()));
+        let long = "k".repeat(STATE_KEY_MAX);
+        assert_eq!(pages(&[long.as_str()]), Ok(()));
+        let many: Vec<String> = (0..STATE_KEYS_MAX).map(|n| format!("k{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(pages(&many), Ok(()));
+        for (keys, why) in [
+            (vec![""], r#"the key """#),
+            (vec!["Tab"], r#"the key "Tab""#),
+            (vec!["a b"], r#"the key "a b""#),
+            (vec!["tab", "tab"], r#"the key "tab" twice"#),
+        ] {
+            let refused = pages(&keys).unwrap_err();
+            assert!(
+                refused.starts_with(r#"role "forge:desk"'s page "Desk" names "#),
+                "{refused}"
+            );
+            assert!(refused.contains(why), "{refused}");
+        }
+        let longer = "k".repeat(STATE_KEY_MAX + 1);
+        assert!(pages(&[longer.as_str()]).is_err());
+        let more: Vec<String> = (0..=STATE_KEYS_MAX).map(|n| format!("k{n}")).collect();
+        let more: Vec<&str> = more.iter().map(String::as_str).collect();
+        assert_eq!(
+            pages(&more).unwrap_err(),
+            format!(
+                "role \"forge:desk\"'s page \"Desk\" names {} keys of its view state; a page \
+                 names at most {STATE_KEYS_MAX}",
+                STATE_KEYS_MAX + 1
+            )
+        );
+    }
+
+    /// A claim's page crosses as its serde form and is left out when there
+    /// is none, so a descriptor without one reads as before.
+    #[test]
+    fn a_claim_s_page_serializes_only_when_declared() {
+        let bare = serde_json::to_value(RoleClaim::new("forge:desk", [])).unwrap();
+        assert_eq!(bare, serde_json::json!({"role": "forge:desk", "reads": []}));
+        let paged = RoleClaim::new("forge:desk", []).with_page("Desk");
+        let json = serde_json::to_value(&paged).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"role": "forge:desk", "reads": [], "page": {"name": "Desk"}})
+        );
+        assert_eq!(serde_json::from_value::<RoleClaim>(json).unwrap(), paged);
+        let older: RoleClaim =
+            serde_json::from_value(serde_json::json!({"role": "forge:desk"})).unwrap();
+        assert_eq!(older.page, None);
+        let keyed = RoleClaim::new("forge:desk", []).with_page_state_keys("Desk", &["tab"]);
+        assert_eq!(
+            serde_json::to_value(&keyed).unwrap()["page"],
+            serde_json::json!({"name": "Desk", "state_keys": ["tab"]})
+        );
+        // The page's default pace (#2742): its short word, left out when unset.
+        let paced = RoleClaim::new("forge:desk", [])
+            .with_page("Desk")
+            .with_page_pace(crate::page::Pace::FiveSeconds);
+        let json = serde_json::to_value(&paced).unwrap();
+        assert_eq!(
+            json["page"],
+            serde_json::json!({"name": "Desk", "pace": "5s"})
+        );
+        assert_eq!(serde_json::from_value::<RoleClaim>(json).unwrap(), paced);
+        assert_eq!(
+            RoleClaim::new("forge:desk", [])
+                .with_page_pace(crate::page::Pace::Minute)
+                .page,
+            None,
+            "a claim with no page has no pace"
+        );
     }
 }

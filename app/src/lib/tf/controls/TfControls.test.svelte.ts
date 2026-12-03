@@ -49,7 +49,8 @@ test.each(NAMED)("the specimen draws the %s (%s)", (_, selector) => {
 });
 
 test("the header's actions come primary first, then the others, then a ghost Open in, then Sync now last", () => {
-  const acts = [...target.querySelectorAll(".tf-fhead .tf-acts > *")];
+  // The first header, the canonical one; the adapter page's head after it ends in its *Live* control.
+  const acts = [...target.querySelector(".tf-fhead .tf-acts")!.children];
   expect(acts.length).toBeGreaterThanOrEqual(4);
   expect(acts[0]!.classList.contains("tf-primary")).toBe(true);
   const openIn = acts.at(-2)!;

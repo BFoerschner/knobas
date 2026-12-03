@@ -288,6 +288,18 @@ test("a folder of the Builds rail offers Mark N runs as read across everything u
   expect(item(on(0), "copy-name")).toMatchObject({ act: { do: "copy", text: "Payout › Release" } });
 });
 
+test("a scope of an adapter page that is a parent offers Keep finished…, and its name to copy (#2753)", () => {
+  let kept = 0;
+  const parent = menuFor({ kind: "scope", label: "Reefer lane", keep: () => (kept += 1) }, null, ctx());
+  expect(ids(parent)).toEqual(["keep", "|", "copy-name"]);
+  const keep = item(parent, "keep");
+  expect(keep.label).toBe("Keep finished…");
+  if (keep.act?.do === "run") keep.act.run();
+  expect(kept).toBe(1);
+  expect(item(parent, "copy-name")).toMatchObject({ act: { do: "copy", text: "Reefer lane" } });
+  expect(ids(menuFor({ kind: "scope", label: "Lanes", keep: null }, null, ctx()))).toEqual(["copy-name"]);
+});
+
 test("a pipeline offers Mark all as read among what it does (ux18)", () => {
   const entries = menuFor({ kind: "pipeline", id: "tc:Pay", hash: "#/builds/tc%3APay" }, null, ctx({ runs: { isRead: () => false } }));
   expect(item(entries, "read-all")).toMatchObject({ label: "Mark all as read", act: { do: "pipeline-read", id: "tc:Pay" } });

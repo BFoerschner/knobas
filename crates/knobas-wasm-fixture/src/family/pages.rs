@@ -1,0 +1,836 @@
+//! Pages, a family of `knobas:adapter@1.9.0` (spec #2719): the page *Survey desk* that the fixture's custom role brings.
+//!
+//! What the fixture does for this family. Its `Adapter` method in `lib.rs`
+//! calls into here in one line, under a `cfg` for the current world; the
+//! page itself is declared on the role's claim in every build
+//! (`RoleClaim::with_page`), and the host drops it before 1.9.0.
+//!
+//! The page is about the yard (`lanes.rs`). Its first address, the empty
+//! path, is the yard as a whole: a head with the count of transfers in
+//! each state, a line on how it moves, and a table of every transfer it
+//! holds, newest first, with a column of each kind a table draws. A
+//! transfer's row opens its address, `transfer/<key>`: a head with its
+//! state and step, and facts. Any other path is one the fixture does not
+//! know, and it answers its own view saying so, with a fact for each key of
+//! the view state it was handed.
+//!
+//! **The view state** (#2729): the page names its keys (`PAGE_STATE_KEYS`
+//! in `lib.rs`). `tab`: the yard's head has two tabs, *Transfers* (`tab`
+//! unset: the line, the filters and the table) and *Lanes* (`tab=lanes`),
+//! which draws a line per lane. The filters (#2734): `state`, a pill per
+//! state, several at once; `q`, words a transfer's key holds; `range`, how
+//! far back (`10m`, `5m`; unset is all the yard holds). The rail (#2735):
+//! `scope`, the lane whose transfers the table lists, which a lane's row in
+//! the rail opens ([`page_rail`]). The fixture keeps nothing of the view
+//! state between two reads: every answer is the address's, read from the
+//! clock.
+//!
+//! **Writes** (#2748): a transfer's row carries its item and its actions,
+//! each a source action. *Pause* a running one and *Resume* a paused one
+//! ask nothing; *Retry…* a failed one asks in a sentence. A waiting one's
+//! *Pause* is drawn disabled with the fixture's reason, and a done one has
+//! none. A write that lands is kept in the source's kept memory
+//! ([`HOLD`]), so the next read of the page, a refresh of the transfer and
+//! the sync all show the state it set.
+//!
+//! **A write to the address** (#2749): the yard's head carries *Close the
+//! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
+//! Neither names an item: the yard's gate is no item the fixture syncs, so
+//! each targets the address it is pressed on, and the head's fact *gate*
+//! shows what the last one that landed set.
+
+use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
+use knobas_adapter_sdk::spi::table::TableRow;
+use knobas_adapter_sdk::spi::view::SourceView;
+use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem, WriteReceipt, memory};
+use serde_json::{Value, json};
+
+use crate::{Fixture, ROLE, decoded, lanes};
+
+/// The view of `address` (#2726): `None` for a page that is not the
+/// fixture's, the yard for the empty path, and the fixture's own answer for
+/// a path it does not know. A faulted fixture fails the read.
+pub(crate) fn page_view(
+    fixture: &Fixture,
+    address: &PageAddress,
+) -> Result<Option<SourceView>, SourceError> {
+    if address.page != ROLE {
+        return Ok(None);
+    }
+    fixture.healthy()?;
+    let held = fixture.lanes.map(|now| (now, held(now)));
+    let held = held.as_ref().map(|(now, held)| (*now, held.as_slice()));
+    let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
+        ("", _) => yard(&fixture.id, held, &address.state),
+        (_, Some(key)) => {
+            // One the yard no longer holds opens from its log (#2747), as a row read past the mirror does.
+            let found = held.and_then(|(now, held)| {
+                held.iter()
+                    .find(|t| t.key == key)
+                    .cloned()
+                    .or_else(|| lanes::logged(key, now))
+            });
+            transfer(&fixture.id, found.as_ref(), key)
+        }
+        // Two tables that name no `id` (#2773): a view the host refuses.
+        (TWO_UNNAMED, None) => {
+            let twin = || table(Vec::new(), "Nothing here.");
+            page(vec![
+                json!({ "type": "side_panel", "panel": twin(), "main": twin() }),
+            ])
+        }
+        (_, None) => unknown(address),
+    };
+    Ok(Some(decoded(view)))
+}
+
+/// The transfers of the yard's table after the row keyed `before`, read
+/// from the yard's log (#2747): what the table lists past what the mirror
+/// keeps, narrowed by the view state as the table is, newest first, at most
+/// `count`, each as the sync would have emitted it. Back to the log's start,
+/// two hours; fewer than `count` is its start. `None` for a page that is not
+/// the fixture's, an address that lists no transfers, a table other than the
+/// yard's, which names none (#2773), and a `before` that keys none. A faulted
+/// fixture fails the read.
+pub(crate) fn page_older(
+    fixture: &Fixture,
+    address: &PageAddress,
+    table: &str,
+    before: &str,
+    count: u32,
+) -> Result<Option<Vec<SyncItem>>, SourceError> {
+    if address.page != ROLE || !address.path.is_empty() || !table.is_empty() {
+        return Ok(None);
+    }
+    fixture.healthy()?;
+    let Some(now) = fixture.lanes else {
+        return Ok(None);
+    };
+    let narrow = Narrow::of(&address.state);
+    let Some(logged) = lanes::logged_before(&fixture.id, now, before, now - narrow.range.2) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        logged
+            .into_iter()
+            .filter(|(t, _)| narrow.keeps(t, now))
+            .take(usize::try_from(count).unwrap_or(usize::MAX))
+            .map(|(_, mut item)| {
+                // As the sync would emit it: with the state a landed write set (#2748).
+                hold_item(&mut item);
+                item
+            })
+            .collect(),
+    ))
+}
+
+/// The yard's rows keyed `keys` (#2766): each transfer the yard holds as
+/// its table draws the row, whatever the view state narrows, in the order
+/// asked; a key the yard holds no transfer of is left out. `None` for a
+/// page that is not the fixture's, an address that lists no transfers and a
+/// table other than the yard's, which names none (#2773). A faulted fixture
+/// fails the read.
+pub(crate) fn page_rows(
+    fixture: &Fixture,
+    address: &PageAddress,
+    table: &str,
+    keys: &[String],
+) -> Result<Option<Vec<TableRow>>, SourceError> {
+    if address.page != ROLE || !address.path.is_empty() || !table.is_empty() {
+        return Ok(None);
+    }
+    fixture.healthy()?;
+    let Some(now) = fixture.lanes else {
+        return Ok(None);
+    };
+    let all = held(now);
+    let rows = keys
+        .iter()
+        .filter_map(|key| all.iter().find(|t| t.key == *key))
+        .map(|t| decoded(row(&fixture.id, t, now)))
+        .collect();
+    Ok(Some(rows))
+}
+
+/// The view of `address` as far as `records`, the mirror's transfers, draw
+/// it (#2738): the yard from the transfers the sync kept, each as it stood
+/// when the sync wrote it, drawn with the blocks [`page_view`] draws; a
+/// transfer's address from its record. `None` for a page that is not the
+/// fixture's, a transfer the mirror does not hold, and a path the fixture
+/// does not know: the page waits for the source. A pure draw: a faulted
+/// fixture draws what its mirror holds all the same.
+pub(crate) fn page_draw(
+    fixture: &Fixture,
+    address: &PageAddress,
+    records: &[PageRecord],
+) -> Option<SourceView> {
+    if address.page != ROLE {
+        return None;
+    }
+    let held = lanes::recorded(
+        records
+            .iter()
+            .filter(|record| record.kind == lanes::TRANSFER)
+            .map(|record| &record.payload),
+    );
+    let now = fixture.lanes;
+    let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
+        ("", _) => yard(
+            &fixture.id,
+            now.map(|now| (now, held.as_slice())),
+            &address.state,
+        ),
+        (_, Some(key)) if held.iter().any(|t| t.key == key) => {
+            transfer(&fixture.id, held.iter().find(|t| t.key == key), key)
+        }
+        _ => return None,
+    };
+    Some(decoded(view))
+}
+
+/// The rail of the fixture's page (#2735): `None` for a page that is not
+/// the fixture's; a group *Lanes*, which opens the yard's *Lanes* tab, and
+/// under it a row per lane, which opens the yard's table scoped to that
+/// lane (`scope=<lane key>`). Each row's mark is the tone of the state that
+/// most asks for a person among the transfers it holds, and its counts
+/// (#2736) are its running, waiting and failed transfers, each opening its
+/// scope with that state's pill on. A source with no
+/// yard has a rail of no rows. It names its own source's lanes and nothing
+/// of any other source. A faulted fixture fails the read; one told to
+/// `spin` or `hog` runs past its deadline or its memory cap and is stopped
+/// there (#2737: a silent source's rail says why).
+pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail>, SourceError> {
+    if page != ROLE {
+        return Ok(None);
+    }
+    match fixture.fault {
+        Ok(crate::Fault::Spin) => crate::spin(),
+        Ok(crate::Fault::Hog) => crate::hog(),
+        _ => {}
+    }
+    fixture.healthy()?;
+    let Some(now) = fixture.lanes else {
+        return Ok(Some(PageRail::default()));
+    };
+    Ok(Some(rail(&fixture.id, &held(now))))
+}
+
+/// The rail of the fixture's page drawn from `records`, the mirror's
+/// transfers (#2739): the rows and counts [`page_rail`] answers, over the
+/// transfers the sync kept, each as it stood when the sync wrote it. `None`
+/// for a page that is not the fixture's. A pure draw: a faulted fixture
+/// draws what its mirror holds all the same.
+pub(crate) fn rail_draw(fixture: &Fixture, page: &str, records: &[PageRecord]) -> Option<PageRail> {
+    if page != ROLE {
+        return None;
+    }
+    let held = lanes::recorded(
+        records
+            .iter()
+            .filter(|record| record.kind == lanes::TRANSFER)
+            .map(|record| &record.payload),
+    );
+    Some(rail(&fixture.id, &held))
+}
+
+/// The yard's rail over `held`: the group *Lanes*, and under it a row per
+/// lane, each with its mark and its counts.
+fn rail(source: &str, held: &[lanes::Held]) -> PageRail {
+    let mark = |of: &[&lanes::Held]| {
+        ["failed", "waiting", "running"]
+            .into_iter()
+            .find(|state| of.iter().any(|t| t.state == *state))
+            .map(tone)
+    };
+    let rows: Vec<Value> = lanes::LANES
+        .iter()
+        .map(|(key, name, _)| {
+            let in_lane: Vec<&lanes::Held> = held.iter().filter(|t| t.lane_key == *key).collect();
+            json!({
+                "key": key, "label": name, "tone": mark(&in_lane), "path": "", "state": { "scope": [key] },
+                "counts": counts(&in_lane, Some((key, name))),
+                // The lane is the transfers' parent (#2753): its menu offers *Keep finished…*.
+                "entity": format!("{source}:lane-{key}"),
+            })
+        })
+        .collect();
+    let all: Vec<&lanes::Held> = held.iter().collect();
+    decoded(json!({
+        "rows": [{
+            "key": "lanes", "label": "Lanes", "tone": mark(&all), "path": "", "state": { "tab": ["lanes"] },
+            "rows": rows, "folded": false, "counts": counts(&all, None),
+        }],
+        "counts": counts(&all, None),
+    }))
+}
+
+/// The rail's three counts of `of` (#2736), in fixed columns: running,
+/// waiting, failed. Each opens the yard's table in `lane` (its key and
+/// name; `None` for the whole yard) with that state's pill on.
+fn counts(of: &[&lanes::Held], lane: Option<(&str, &str)>) -> Vec<Value> {
+    ["running", "waiting", "failed"]
+        .into_iter()
+        .map(|state| {
+            let n = of.iter().filter(|t| t.state == state).count();
+            let noun = if n == 1 { "transfer" } else { "transfers" };
+            let (title, scope) = match lane {
+                Some((key, name)) => (
+                    format!("{n} {state} {noun} in {name}"),
+                    json!({ "scope": [key], "state": [state] }),
+                ),
+                None => (
+                    format!("{n} {state} {noun} in the yard"),
+                    json!({ "state": [state] }),
+                ),
+            };
+            json!({ "tone": tone(state), "count": n, "title": title, "path": "", "state": scope })
+        })
+        .collect()
+}
+
+/// What a transfer's address starts with; its key follows (#2733).
+const TRANSFER: &str = "transfer/";
+
+/// An address whose view holds two tables that name no `id` (#2773), which
+/// the host refuses: a read of one table's rows could not say which.
+const TWO_UNNAMED: &str = "two-unnamed-tables";
+
+/// The source actions on a transfer's row (#2748), declared in the
+/// descriptor beside [`crate::BOOK_REPAIR`]: what each is called, the state
+/// it may be taken in, and the state it sets.
+pub(crate) const PAUSE: &str = "pause_transfer";
+pub(crate) const RESUME: &str = "resume_transfer";
+pub(crate) const RETRY: &str = "retry_transfer";
+const ACTS: [(&str, &str, &str); 3] = [
+    (PAUSE, "running", "paused"),
+    (RESUME, "paused", "running"),
+    (RETRY, "failed", "running"),
+];
+
+/// What a transfer's kept state is kept under in the source's kept
+/// memory; its key follows.
+const HOLD: &str = "yard-hold:";
+
+/// The yard's gate (#2749): source actions on the yard's address, which is
+/// no item, and what a closed gate is kept under in the kept memory.
+pub(crate) const CLOSE_GATE: &str = "close_gate";
+pub(crate) const OPEN_GATE: &str = "open_gate";
+const GATE: &str = "yard-gate";
+
+/// Whether the yard's gate is closed, as the last gate write that landed
+/// left it.
+fn gate_closed() -> bool {
+    memory::get_text(GATE).is_some_and(|kept| kept == "closed")
+}
+
+/// This family's keys in the fixture's descriptor: the row's actions.
+pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
+    descriptor
+        .source_actions
+        .extend(ACTS.iter().map(|(id, _, _)| (*id).to_owned()));
+    descriptor
+        .source_actions
+        .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
+}
+
+/// The state a landed write set on transfer `key`, if one did.
+fn kept_state(key: &str) -> Option<&'static str> {
+    let kept = memory::get_text(&format!("{HOLD}{key}"))?;
+    ["paused", "running"].into_iter().find(|s| *s == kept)
+}
+
+/// Every transfer the yard holds at `now`, with the state a landed write
+/// set on it in place of the clock's: a running one has no end yet.
+fn held(now: i64) -> Vec<lanes::Held> {
+    let mut all = lanes::held(now);
+    for t in &mut all {
+        if let Some(state) = kept_state(&t.key) {
+            t.state = state;
+            t.finished = None;
+        }
+    }
+    all
+}
+
+/// A transfer's item (a sync's, a refresh's) with the state a landed write
+/// set on it, as the page draws it.
+pub(crate) fn hold_item(item: &mut SyncItem) {
+    if item.kind != lanes::TRANSFER {
+        return;
+    }
+    if let Some(state) = kept_state(&item.entity.key) {
+        item.payload["state"] = json!(state);
+        item.payload["finished"] = Value::Null;
+    }
+}
+
+/// Perform source action `id` on `entity` (#2748): `None` for an action
+/// that is not a row's, so the caller goes on. A transfer the yard does
+/// not hold, or one not in the state the action is taken in, is refused
+/// with the fixture's reason; a landed one keeps the state it set.
+pub(crate) fn write(
+    fixture: &Fixture,
+    entity: &str,
+    id: &str,
+    address: Option<&PageAddress>,
+) -> Option<Result<WriteReceipt, SourceError>> {
+    if id == CLOSE_GATE || id == OPEN_GATE {
+        return Some(gate(fixture, id, address));
+    }
+    let (_, from, to) = ACTS.iter().find(|(act, _, _)| *act == id)?;
+    Some((|| {
+        fixture.healthy()?;
+        let key = fixture.key(entity).unwrap_or_default();
+        let Some(t) = fixture
+            .lanes
+            .and_then(|now| held(now).into_iter().find(|t| t.key == key))
+        else {
+            return Err(SourceError::protocol(format!(
+                "the yard holds no transfer {entity:?}"
+            )));
+        };
+        if t.state != *from {
+            return Err(SourceError::protocol(format!(
+                "{id} takes a {from} transfer, and {key} is {}",
+                t.state
+            )));
+        }
+        memory::set_text(&format!("{HOLD}{key}"), to).map_err(SourceError::protocol)?;
+        Ok(WriteReceipt { remote_id: None })
+    })())
+}
+
+/// Close or open the yard's gate (#2749): a write to the yard's address, the
+/// page's first, and to nothing else; one that would set the state the gate
+/// is in is refused with the fixture's reason.
+fn gate(
+    fixture: &Fixture,
+    id: &str,
+    address: Option<&PageAddress>,
+) -> Result<WriteReceipt, SourceError> {
+    fixture.healthy()?;
+    if !address.is_some_and(|a| a.page == ROLE && a.path.is_empty()) {
+        return Err(SourceError::protocol(format!(
+            "{id} is written to the yard's address, not to {address:?}"
+        )));
+    }
+    let closing = id == CLOSE_GATE;
+    if closing == gate_closed() {
+        let state = if closing { "closed" } else { "open" };
+        return Err(SourceError::protocol(format!(
+            "the yard's gate is {state} already"
+        )));
+    }
+    if closing {
+        memory::set_text(GATE, "closed").map_err(SourceError::protocol)?;
+    } else {
+        memory::remove(GATE);
+    }
+    Ok(WriteReceipt { remote_id: None })
+}
+
+/// A row's actions in transfer `t`'s state: the one the state may take,
+/// drawn disabled with the reason where it cannot be taken now, none where
+/// none can ever apply.
+fn row_actions(t: &lanes::Held) -> Value {
+    let act = |label: &str, id: &str| json!({ "write_op": "source_action", "label": label, "fields": [], "confirm": null, "values": { "id": id } });
+    match t.state {
+        "running" => json!([act("Pause", PAUSE)]),
+        "paused" => json!([act("Resume", RESUME)]),
+        "failed" => {
+            let mut retry = act("Retry…", RETRY);
+            retry["confirm"] = json!(format!(
+                "Retry {} from {}? It runs the step again with what it had.",
+                t.key, t.step_name
+            ));
+            json!([retry])
+        }
+        "waiting" => {
+            let mut pause = act("Pause", PAUSE);
+            pause["disabled"] = json!("A waiting transfer can be paused once the yard lets it go.");
+            json!([pause])
+        }
+        _ => json!([]),
+    }
+}
+
+/// One section holding `blocks`.
+fn page(blocks: Vec<Value>) -> Value {
+    json!({
+        "sections": [{ "id": "page", "title": "Yard", "count": null, "deferred": false, "blocks": blocks }],
+        "actions": [],
+    })
+}
+
+/// The tone a state's chip and fact take, as the transfer kind's state map
+/// declares them.
+fn tone(state: &str) -> &'static str {
+    match state {
+        "running" => "info",
+        "waiting" => "warn",
+        "failed" => "err",
+        "done" => "ok",
+        _ => "muted",
+    }
+}
+
+/// The yard's tabs: addresses on the key `tab`.
+fn tabs() -> Value {
+    json!([
+        { "name": "Transfers", "key": "tab", "value": null },
+        { "name": "Lanes", "key": "tab", "value": "lanes" },
+    ])
+}
+
+/// The yard's ranges (#2734): the value of key `range`, `None` for the
+/// key unset, what each is called, and how far back it reaches in seconds.
+/// The default is all the yard holds; the last reaches past it, into the
+/// yard's log (#2747), whose rows the table reads past the mirror.
+const RANGES: [(Option<&str>, &str, i64); 4] = [
+    (None, "Last 30 minutes", lanes::HELD_SECS),
+    (Some("10m"), "Last 10 minutes", 600),
+    (Some("5m"), "Last 5 minutes", 300),
+    (Some("2h"), "Last 2 hours", lanes::HISTORY_SECS),
+];
+
+/// The states a pill narrows to (#2734), as the key `state`'s values, with
+/// their pills' words, in the head's order.
+const STATES: [(&str, &str); 5] = [
+    ("running", "Running"),
+    ("waiting", "Waiting"),
+    ("failed", "Failed"),
+    ("paused", "Paused"),
+    ("done", "Done"),
+];
+
+/// What the view state narrows the yard's table to (#2734): the states
+/// pressed (none: every state), the words searched for in a transfer's key,
+/// and the range.
+struct Narrow<'a> {
+    /// The lane the rail picked (#2735), by its key; `None` for the yard.
+    scope: Option<&'a str>,
+    states: &'a [String],
+    search: Option<String>,
+    range: (Option<&'static str>, &'static str, i64),
+}
+
+impl<'a> Narrow<'a> {
+    fn of(state: &'a ViewState) -> Self {
+        let one = |key: &str| state.get(key).and_then(|values| values.first());
+        let range = one("range")
+            .and_then(|value| {
+                RANGES
+                    .into_iter()
+                    .find(|(v, _, _)| *v == Some(value.as_str()))
+            })
+            .unwrap_or(RANGES[0]);
+        Self {
+            scope: one("scope").map(String::as_str),
+            states: state.get("state").map_or(&[], Vec::as_slice),
+            search: one("q")
+                .map(|words| words.trim().to_lowercase())
+                .filter(|words| !words.is_empty()),
+            range,
+        }
+    }
+
+    /// Whether the reader set anything: the table then says, with no row,
+    /// that nothing matched, not that the yard is empty.
+    fn set(&self) -> bool {
+        !self.states.is_empty() || self.search.is_some() || self.range.0.is_some()
+    }
+
+    /// Whether `t` is in the lane picked, in the range and has the words in
+    /// its key: what the pills count.
+    fn counts(&self, t: &lanes::Held, now: i64) -> bool {
+        self.scope.is_none_or(|lane| t.lane_key == lane)
+            && t.started >= now - self.range.2
+            && self
+                .search
+                .as_ref()
+                .is_none_or(|words| t.key.contains(words.as_str()))
+    }
+
+    /// Whether `t` is a row of the narrowed table.
+    fn keeps(&self, t: &lanes::Held, now: i64) -> bool {
+        self.counts(t, now) && (self.states.is_empty() || self.states.iter().any(|s| s == t.state))
+    }
+}
+
+/// The yard's filters (#2734) over `counted`, the transfers in the range
+/// that have the words searched for: a pill per state with how many of
+/// them are in it, the search field, the range and a note.
+fn filters(counted: &[&lanes::Held]) -> Value {
+    let pills: Vec<Value> = STATES
+        .iter()
+        .map(|(state, label)| {
+            let n = counted.iter().filter(|t| t.state == *state).count();
+            json!({ "label": label, "key": "state", "value": state, "count": n, "tone": tone(state) })
+        })
+        .collect();
+    let options: Vec<Value> = RANGES
+        .iter()
+        .map(|(value, label, _)| json!({ "label": label, "value": value }))
+        .collect();
+    json!({
+        "type": "filters",
+        "pills": pills,
+        "search": { "key": "q", "label": "Find a transfer by its key" },
+        "range": { "key": "range", "label": "Started", "options": options },
+        "note": "The search matches a part of a transfer's key.",
+    })
+}
+
+/// The yard as a whole at `now`, listing `transfers` (what it holds, or
+/// what the mirror keeps of it), as the view state `state` narrows it; or
+/// the line that this source has none.
+fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) -> Value {
+    let tab = state
+        .get("tab")
+        .and_then(|values| values.first())
+        .map(String::as_str);
+    let Some(yard) = yard else {
+        return page(vec![
+            json!({
+                "type": "page_head", "crumbs": [], "title": "Yard", "chip": "off", "tone": "muted",
+                "sub": "This source has no yard.", "facts": [], "actions": [],
+            }),
+            table(
+                Vec::new(),
+                "Its config does not set \"lanes\": true, so it syncs no lanes and no transfers.",
+            ),
+        ]);
+    };
+    let (now, all) = yard;
+    let counts: Vec<(&str, usize)> = STATES
+        .iter()
+        .map(|(state, _)| (*state, all.iter().filter(|t| t.state == *state).count()))
+        .collect();
+    let held_count = all.len();
+    // The chip says what asks for a person first: a failed transfer, then one that waits.
+    let held_in = |state: &str| counts.iter().any(|(s, n)| *s == state && *n > 0);
+    let (chip, chip_tone) = match ["failed", "waiting"].into_iter().find(|s| held_in(s)) {
+        Some(state) => (state, tone(state)),
+        None => ("running", "info"),
+    };
+    let mut facts: Vec<Value> = counts
+        .iter()
+        .map(|(state, n)| {
+            let quiet = *n == 0 || matches!(*state, "done" | "paused");
+            json!({ "label": state, "value": n.to_string(), "tone": if quiet { Value::Null } else { json!(tone(state)) } })
+        })
+        .collect();
+    let closed = gate_closed();
+    facts.push(json!({ "label": "gate", "value": if closed { "closed" } else { "open" }, "tone": if closed { json!("warn") } else { Value::Null } }));
+    // The gate's write targets the address it is pressed on: it names no item (#2749).
+    let gate_action = if closed {
+        json!({ "write_op": "source_action", "label": "Open the gate", "fields": [], "confirm": null, "values": { "id": OPEN_GATE } })
+    } else {
+        json!({ "write_op": "source_action", "label": "Close the gate…", "fields": [],
+                "confirm": "Close the yard's gate? No transfer starts until it is opened again.", "values": { "id": CLOSE_GATE } })
+    };
+    let mut blocks = vec![json!({
+        "type": "page_head", "crumbs": [], "title": "Yard", "chip": chip, "tone": chip_tone,
+        "sub": format!("{held_count} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),
+        "facts": facts,
+        "actions": [{
+            "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
+            "disabled": "Pick a transfer to book its repair.",
+            "values": { "id": crate::BOOK_REPAIR },
+        }, gate_action.clone()],
+        "tabs": tabs(),
+    })];
+    if tab == Some("lanes") {
+        blocks.push(lanes_tab(all, closed, gate_action));
+    } else {
+        blocks.push(json!({ "type": "text", "markdown": false,
+                "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }));
+        let narrow = Narrow::of(state);
+        let counted: Vec<&lanes::Held> = all.iter().filter(|t| narrow.counts(t, now)).collect();
+        blocks.push(filters(&counted));
+        let mut table = table(
+            all.iter()
+                .filter(|t| narrow.keeps(t, now))
+                .map(|t| row(source, t, now))
+                .collect(),
+            "No transfer started in the last 30 minutes.",
+        );
+        // Rows past what the mirror keeps are read from the yard's log as the reader reaches the end (#2747).
+        table["older"] =
+            json!({ "more": "Older transfers", "start": "The start of the yard's log." });
+        if narrow.set() {
+            // The adapter's words for an empty narrowed table: it searched all of the range, not a page of it.
+            table["no_match"] = json!(format!(
+                "Searched every transfer of the {}: none matches.",
+                narrow.range.1.to_lowercase()
+            ));
+        }
+        blocks.push(table);
+    }
+    page(blocks)
+}
+
+/// The *Lanes* tab (#2731), arranged: a side panel holding the yard's facts,
+/// beside a note on the gate, with its tone and the gate's action, over a
+/// column per lane, each its pace and its counts, on a track of each kind.
+fn lanes_tab(all: &[lanes::Held], closed: bool, gate_action: Value) -> Value {
+    // A fraction, pixels and a wrap width: what the reader's window shares out.
+    let tracks = [
+        json!({ "type": "fraction", "fr": 2 }),
+        json!({ "type": "pixels", "px": 180 }),
+        json!({ "type": "wrap", "px": 160 }),
+    ];
+    let columns: Vec<Value> = lanes::LANES
+        .iter()
+        .zip(tracks)
+        .map(|((key, name, every), width)| {
+            let in_lane = |state: &str| {
+                all.iter()
+                    .filter(|t| t.lane_key == *key && t.state == state)
+                    .count()
+                    .to_string()
+            };
+            let facts: Vec<Value> = ["running", "waiting", "failed"]
+                .into_iter()
+                .map(|state| json!({ "label": state, "value": in_lane(state), "tone": null }))
+                .collect();
+            json!({ "width": width, "block": { "type": "stack", "blocks": [
+                { "type": "text", "markdown": false,
+                  "text": format!("{name}: a transfer starts every {every} seconds.") },
+                { "type": "facts", "facts": facts },
+            ] } })
+        })
+        .collect();
+    let note = if closed {
+        json!({ "type": "note", "tone": "warn", "actions": [gate_action],
+                "text": "The gate is closed: no transfer starts until it is opened." })
+    } else {
+        json!({ "type": "note", "tone": "info", "actions": [gate_action],
+                "text": "The gate is open: each lane starts a transfer at its own pace." })
+    };
+    json!({
+        "type": "side_panel",
+        "width": { "type": "between", "least": 180, "most": 240 },
+        "panel": { "type": "stack", "blocks": [
+            { "type": "facts", "facts": [
+                { "label": "lanes", "value": lanes::LANES.len().to_string(), "tone": null },
+                { "label": "held", "value": all.len().to_string(), "tone": null },
+            ] },
+            { "type": "text", "markdown": false,
+              "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." },
+        ] },
+        "main": { "type": "stack", "blocks": [note, { "type": "columns", "columns": columns }] },
+    })
+}
+
+/// The yard's table (#2732): a column of each kind the table draws, over
+/// `rows`, and the line it draws with none.
+fn table(rows: Vec<Value>, empty: &str) -> Value {
+    let px = |px: u32| json!({ "type": "pixels", "px": px });
+    json!({
+        "type": "table",
+        "columns": [
+            { "label": "", "kind": "state", "width": px(26) },
+            { "label": "Transfer", "kind": "key", "width": { "type": "between", "least": 150, "most": 210 } },
+            { "label": "Container", "kind": "mono", "width": px(128) },
+            { "label": "Flow", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
+            { "label": "Step", "kind": "steps", "width": px(84) },
+            { "label": "At", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
+            { "label": "Bay", "kind": "number", "width": px(56) },
+            { "label": "Manifest", "kind": "size", "width": px(84) },
+            { "label": "Started", "kind": "instant", "width": px(84) },
+            { "label": "Took", "kind": "duration", "width": px(84) },
+        ],
+        "rows": rows,
+        "empty": empty,
+        "no_match": null,
+    })
+}
+
+/// One transfer's row at `now`. A transfer that has not ended counts its
+/// time on from its start.
+fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
+    let tone = tone(t.state);
+    let (step, took, since) = match t.finished {
+        Some(end) => (t.step, end - t.started, Value::Null),
+        None => (t.step, now - t.started, json!(lanes::spelled(t.started))),
+    };
+    json!({
+        "key": t.key,
+        "path": format!("{TRANSFER}{}", t.key),
+        "entity": format!("{source}:{}", t.key),
+        "actions": row_actions(t),
+        "cells": [
+            { "type": "state", "word": t.state, "tone": tone },
+            { "type": "key", "key": t.key, "second": t.lane },
+            { "type": "mono", "text": t.container },
+            { "type": "text", "text": t.flow },
+            { "type": "steps", "step": step, "of": t.steps, "tone": tone },
+            { "type": "text", "text": t.step_name },
+            { "type": "number", "number": t.bay },
+            { "type": "size", "bytes": t.manifest },
+            { "type": "instant", "at": lanes::spelled(t.started) },
+            { "type": "duration", "seconds": took.max(0), "since": since },
+        ],
+    })
+}
+
+/// One transfer's address (#2733): a head with its state and step, and
+/// facts, `found` as the yard's log has it. A key the log has no transfer
+/// of says so.
+/// A transfer's address names a pace of its own (#2743): every 2 seconds, a
+/// running thing followed closely, over the reader's choice for the source.
+fn transfer(source: &str, found: Option<&lanes::Held>, key: &str) -> Value {
+    let Some(t) = found else {
+        return page(vec![json!({
+            "type": "page_head", "crumbs": [{ "name": key, "path": null }], "title": "No such transfer",
+            "chip": null, "tone": null, "sub": format!("The yard holds no transfer \"{key}\"."),
+            "facts": [], "actions": [],
+        })]);
+    };
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    page(vec![json!({
+        "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
+        "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
+        "sub": format!("At {}, step {} of {}", t.step_name, t.step, t.steps),
+        "facts": [
+            fact("Lane", t.lane.to_owned()),
+            fact("Flow", t.flow.to_owned()),
+            fact("Container", t.container.clone()),
+            fact("Bay", t.bay.to_string()),
+        ],
+        "actions": head_actions(source, t),
+        "pace": "2s",
+    })])
+}
+
+/// A transfer's toolbar on its own address: its row's actions, each naming
+/// the transfer, since the address is no item.
+fn head_actions(source: &str, t: &lanes::Held) -> Value {
+    let mut actions = row_actions(t);
+    if let Some(all) = actions.as_array_mut() {
+        for action in all {
+            action["entity"] = json!(format!("{source}:{}", t.key));
+        }
+    }
+    actions
+}
+
+/// A path the fixture does not know: its own answer, naming it and, as a
+/// fact per key, the view state it was handed.
+fn unknown(address: &PageAddress) -> Value {
+    let path = &address.path;
+    let facts: Vec<Value> = address
+        .state
+        .iter()
+        .map(|(key, values)| json!({ "label": key, "value": values.join(", "), "tone": null }))
+        .collect();
+    page(vec![
+        json!({
+            "type": "page_head", "crumbs": [{ "name": path, "path": null }], "title": "No such place",
+            "chip": null, "tone": null, "sub": format!("The yard has nothing at \"{path}\"."),
+            "facts": facts, "actions": [],
+        }),
+        json!({ "type": "text", "markdown": false, "text": "Go back to the yard to see its lanes." }),
+    ])
+}

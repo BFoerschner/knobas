@@ -1,0 +1,80 @@
+---
+status: accepted
+---
+
+# A shown page is watched, and a watch may write the mirror
+
+Widens [ADR-0042](0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md) and [ADR-0031](0031-refresh-is-an-optional-read-of-one-item-serialized-behind-the-run.md), for [adapter pages](../../CONTEXT.md#adapter-page) ([ADR-0066](0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)). Spec #2719, origin #2635, the grilling of 2026-11-30 over the clickdummy in `mockups/orchestra/`. Accepted with #2720 (2026-11-30).
+
+*Amended 2026-12-01 (#2766): the new state of a row that stopped matching the filter is read from the source by its key. The adapter filters, so its answer for the address leaves the row out and cannot say its state. After each read of the address that answered, the page asks the adapter for the rows its tables hold that the answer left out (`Source::page_rows`, `page-views.page-rows` in `knobas:adapter@1.9.0`), as the mockup reads each process that left its list by id. The read goes in the background lane and counts toward the source's four in flight. Each row the adapter answers is drawn in its new state where it stood, tinted where that changed it. A key the adapter no longer knows is muted, as last answered; so is every such row of an adapter that reads no rows by key, which is the default.*
+
+## Why
+
+knobas reads a source in two ways: the sync, every few minutes, and a page's one read behind what it drew (ADR-0042). A list that changes every few seconds, such as an integration server's processes, has neither. The reader would press ⌘R again and again, and the list would jump under the pointer each time. And only a run or a refresh writes the mirror, so the launcher and the counts lag behind what the page has just shown.
+
+## Decided
+
+### Three reads
+
+| | When | What | Kept |
+|---|---|---|---|
+| **The sync** | on the source's schedule, whether anyone looks or not | what the adapter keeps of each kind | the mirror |
+| **The [watch](../../CONTEXT.md#watch)** | at a pace, only while the page is shown | the address in front, and nothing else | in memory as any live read (ADR-0032), and held as a page's read (ADR-0042) |
+| **A read on a press** | never by itself | one thing the reader asked for, such as a message's content | nowhere |
+
+- **What the sync keeps of a kind is the adapter's business.** A watch is never a full sync.
+
+### A page opens from the mirror
+
+- **A page opens at once from the mirror**, through the draw with no network, and says that it is as of the last sync. Only a read never made waits for the source.
+- **Where knobas holds a read of that address** made since the source's items last changed, it draws that and says from when (ADR-0042). The last read of an address is held as any page's is, by its address and its view state.
+- **The watch then reads the source** for the address in front and lands over what is drawn, replacing only what changed.
+- **A filter is drawn from the mirror first** and then asked of the source. Rows older than what the mirror keeps are read from the source as the reader scrolls or searches.
+
+### The watch's rules
+
+- **The shell runs it**, for the one page in front, while the window is visible. Nothing is read while the window is hidden or another page is in front, and one read is made on the reader's return.
+- **The pace is the reader's choice per source**: 2 s, 5 s, 15 s, a minute, or only on a press. The source's default is a constant in its descriptor. A view's answer may name a pace of its own, which overrides both while that view is shown.
+- **`L` pauses. `R` and `⌘R` read now.** Either reads the address in front and nothing else.
+- **After a write from the page, the pace is 2 s for 20 s.**
+- **A source that does not answer is asked half as often each time, up to a minute.** The page keeps its last answer under ADR-0042's held line, and the status bar names the source.
+- **A page's reads are held to four in flight per source**, where the watch issues them. A tick rides the background lane. The first read of an address and a pressed read are a person's.
+- **No read replaces a form field that holds unsaved input.**
+- **The *Live* control stands where a page's *Refresh* stands.** It says the pace and counts down to the next read. Its menu says the pace, that this is not the sync and when the source last synced, and offers *Read now* and *Sync now*.
+
+### Nothing moves under the reader
+
+- **A table lands a read by the rule the app already has for its own lists** (`app/src/lib/tf/held-order.svelte.ts`, `land-in-place.ts`), without the *Show N new* button. A changed row is redrawn in place and tinted once. A row that stopped matching the filter stays, in its new state, until the reader filters again. New rows join at once while the reader is off the list, and wait while the pointer is on it or a row is picked.
+- **Scrolled down, new rows join above** and the rows in view keep their place.
+- **Every row is one height**, so a row that gains an action does not grow. A running row's duration counts between reads.
+
+### A watch may write the mirror
+
+- **After a watch's read, each row that names an item is compared with the mirror.** An item the mirror lacks, or holds in another state than the row shows, is [refreshed](../../CONTEXT.md#refresh) (ADR-0031), so the launcher and the nav's counts are current while the reader looks.
+- **Only rows on screen, in the background lane, and not while a run of the source is in flight.** A refresh a watch asks for takes the source's lock only if it is free, as the reader's *Refresh* does (ADR-0031, amended 2026-11-12), and otherwise skips. It never waits for a run and never makes one stand aside, as a landed write's read-back does (ADR-0031, amended 2026-11-24), so it never competes with the sync.
+- **Only for a kind the adapter can read one item of.** Otherwise the next run brings it.
+- **The watch writes nothing itself.** The refresh is the one path that puts a single item into the mirror outside a run.
+
+### No Inbox entry and no notification
+
+- **An adapter page raises no Inbox entry and no desktop notification** for its items, whether a watch saw them or a refresh or a run wrote them. The nav's counts (ADR-0066) are the signal. A source's failed sign-in is raised as for any source.
+
+## Rejected
+
+- **A shorter sync interval in place of a watch.** A run reads the whole source whether anyone looks; a watch reads what is on screen, which is cheap enough to repeat every few seconds and costs nothing while nobody looks.
+- **A watch that writes its rows into the mirror itself.** A row is a view's answer, shaped for drawing. The mirror takes what a run or a refresh emits, with links on arrival and the rest of a run's per-item work (ADR-0031).
+- **A *Show N new* button.** Björn, 2026-11-30: "it's bad". New rows join when the reader is off the list instead, with nothing to press.
+- **An Inbox entry for what a watch sees.** A watch that saw a process stop would put it in the Inbox within seconds of a glance at the page, and not at all while the page is shut. The nav's counts say the same from the mirror whether the page is open or not.
+
+## Where this differs from the mockup's README
+
+- A watch writes the mirror, through a refresh of the items it sees and the mirror lacks. This answers the README's open question 1.
+- Nothing goes to the Inbox. The README lists the Inbox among what the sync's mirror feeds.
+
+## Consequences
+
+- ADR-0020's rule 1 (a view is read when the detail opens) is amended in place, with a dated note, by the ticket that builds the watch: a view on an adapter page is read again at the watch's pace. ADR-0031 is amended on who refreshes, and ADR-0042 on a page address being held and drawn from the mirror.
+- The cap of four is kept in the app, where the watch issues its reads. The HTTP crate does not change.
+- The IPC schema gains reads for a view and for older rows, and the per-source default pace setting, carried in a backup and dropped with its source (contract §10.8).
+- A migration is owed for the held read of a page address only if the held read's key cannot take an address as it is. #2730 settled it: the key takes one as it is, and no migration was needed (ADR-0042's note).
+- Open until a real server is read, and the adapter's spec to settle: the right default pace.

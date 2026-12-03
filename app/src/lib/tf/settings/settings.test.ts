@@ -93,6 +93,30 @@ test("a row says Synced, Sign-in failed or what else holds it, with a dot in the
   });
 });
 
+test("a source whose page's rail did not answer says why on its health line, naming the limit it was stopped at (#2737)", () => {
+  const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [] };
+  expect(sourceState(source, health("ok"), status(), NOW, 'the external adapter "x" was stopped at its deadline of 30 s')).toEqual({
+    tone: "warn",
+    text: "Did not answer, stopped at its deadline of 30 s",
+    failed: false,
+  });
+  expect(sourceState(source, health("ok"), status(), NOW, 'the external adapter "x" was stopped at its memory cap of 256 MiB').text).toBe(
+    "Did not answer, stopped at its memory cap of 256 MiB",
+  );
+  // Never synced, it says so over *Not synced yet*.
+  expect(sourceState(source, health("ok"), null, NOW, "no route to host").text).toBe("Did not answer: no route to host");
+  // What only a person can fix, and a run in flight, still come first.
+  expect(sourceState(source, health("unauthorized"), status(), NOW, "no route to host").text).toBe("Sign-in failed");
+  expect(sourceState(source, health("ok"), status({ running: true }), NOW, "no route to host").text).toBe("Syncing…");
+  expect(sourceState(source, health("ok"), status(), NOW, null).text).toBe("Synced 4 min ago");
+  // What a run found wrong it leaves standing; a run that went right with a note it stands over.
+  expect(sourceState(source, health("unreachable"), status(), NOW, "no route to host").text).toBe("Unreachable, synced 4 min ago");
+  expect(sourceState(source, health("ok"), status({ last_outcome: "error" }), NOW, "no route to host").text).toBe("Failed 4 min ago");
+  expect(sourceState(source, { ...health("ok"), detail: "boards unavailable" }, status(), NOW, "no route to host").text).toBe(
+    "Did not answer: no route to host",
+  );
+});
+
 test("a run held back for removing most of a kind says so on its row, not Sign-in failed (#2702)", () => {
   const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [] };
   const hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
@@ -318,6 +342,16 @@ test("a source whose records missed a role's path says which role and which path
     "Not drawn as a ticket system: no ticket resolves priority at fields.priority.name. Its tickets stay searchable and linkable.",
   ]);
   expect(roleMissLines({ kinds: [ticket], role_misses: [] })).toEqual([]);
+});
+
+test("an expiring kind whose finished instant missed says its expiry is off and the path (#2751)", () => {
+  const transfer = { id: "transfer", label: "Transfer", plural: "Transfers", monogram: "TF", full_sync_exhaustive: false };
+  const miss = { role: "expiry", kind: "transfer", field: "finished", path: "ended" };
+  expect(roleMissLines({ kinds: [transfer], role_misses: [miss] })).toEqual([
+    "Finished transfers stay in the mirror: no transfer resolves finished at ended.",
+  ]);
+  const source = { enabled: true, last_run: null, auth_kind: null, role_misses: [miss] };
+  expect(sourceState(source, health("ok"), status(), NOW).text).toBe("Synced 4 min ago, expiry off (ended)");
 });
 
 // #1477: Backfill is also the way out of a sync that stopped on a position the

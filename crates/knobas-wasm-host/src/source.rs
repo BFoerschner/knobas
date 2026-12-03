@@ -1726,6 +1726,61 @@ impl Source for WasmSource {
     ) -> Result<Option<view::FileBytes>, SourceError> {
         crate::family::byte_reads::attachment_bytes(self, entity, url, cap).await
     }
+
+    /// `page-views.page-view` (1.9.0, #2726): `family::pages`.
+    async fn page_view(
+        &self,
+        address: &knobas_source::page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        crate::family::pages::page_view(self, address).await
+    }
+
+    /// `page-views.page-rail` (1.9.0, #2735): `family::pages`.
+    async fn page_rail(
+        &self,
+        page: &str,
+    ) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
+        crate::family::pages::page_rail(self, page).await
+    }
+
+    /// `page-views.page-older` (1.9.0, #2747): `family::pages`.
+    async fn page_older(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        table: &str,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        crate::family::pages::page_older(self, address, table, before, count).await
+    }
+
+    /// `page-views.page-rows` (1.9.0, #2766): `family::pages`.
+    async fn page_rows(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        table: &str,
+        keys: &[String],
+    ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourceError> {
+        crate::family::pages::page_rows(self, address, table, keys).await
+    }
+
+    /// `page-draws.page-draw` (1.9.0, #2738): `family::pages`.
+    fn page_draw(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        crate::family::pages::page_draw(self, address, records)
+    }
+
+    /// `page-draws.rail-draw` (1.9.0, #2739): `family::pages`.
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<knobas_source::page::PageRail> {
+        crate::family::pages::rail_draw(self, page, records)
+    }
 }
 
 impl WasmSource {

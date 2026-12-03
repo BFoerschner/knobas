@@ -606,6 +606,13 @@ function thingEntries(thing: Thing, ctx: MenuContext, facts: MenuFacts): Entry[]
       return grouped(ctx.runs === undefined ? [] : readRuns(thing.unread, thing.pipelines), [
         { id: "copy-name", label: "Copy name", act: { do: "copy", text: thing.name, said: "Copied the name" } },
       ]);
+    case "scope": {
+      // A rail scope that is a parent (#2753): how long its finished items stay, set in the shell's dialog.
+      const keep = thing.keep;
+      return grouped(keep === null ? [] : [{ id: "keep", label: "Keep finished…", act: { do: "run", run: () => keep() } }], [
+        { id: "copy-name", label: "Copy name", act: { do: "copy", text: thing.label, said: "Copied the name" } },
+      ]);
+    }
     case "test":
       return [{ id: "copy-name", label: "Copy name", hint: thing.name, act: { do: "copy", text: thing.name, said: "Copied the test's name" } }];
     case "web": {

@@ -3,7 +3,9 @@
 //!
 //! A view is a list of [`ViewSection`]s, each a list of typed [`Block`]s from
 //! one fixed vocabulary -- facts, text, an entity list, a diff, a log,
-//! settings, actions, a directory and a file. The shell draws the vocabulary and never learns which adapter
+//! settings, actions, a directory and a file; for an adapter page, a page
+//! head, a table, filters, a note, and blocks that arrange others (columns, a
+//! stack, a side panel). The shell draws the vocabulary and never learns which adapter
 //! drew a block, which is what keeps spec §3a's promise: a GitLab adapter that
 //! answers with a diff block gets the diff viewer on day one.
 //!
@@ -15,9 +17,12 @@
 //! interpolates it and never renders it as markup (ADR-0020 rule 5).
 
 pub use crate::Tone;
+pub use crate::arrange::Column;
 pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
+pub use crate::filters::{FilterPill, FilterRange, FilterSearch, RangeOption};
+pub use crate::table::{ColumnKind, Size, TableColumn, TableOlder, TableRow, ViewValue};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
 /// it, so an age an adapter writes into a row's `meta` reads the same as a
@@ -156,11 +161,16 @@ impl SourceView {
             }
         }
         disable(&mut self.actions, &mut refused);
-        for block in self.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+        // Every block, those an arrangement holds too (#2731).
+        self.each_block_mut(|block| {
             // No wildcard arm: a block that comes to carry a write is a
             // decision here, not one this walk misses.
             match block {
-                Block::Actions { actions } => disable(actions, &mut refused),
+                Block::Actions { actions }
+                | Block::PageHead { actions, .. }
+                | Block::Note { actions, .. } => {
+                    disable(actions, &mut refused);
+                }
                 Block::Settings {
                     write_op, values, ..
                 } => {
@@ -189,13 +199,69 @@ impl SourceView {
                         }
                     }
                 }
+                // A row's actions (#2748), each disabled as a toolbar's is.
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        disable(&mut row.actions, &mut refused);
+                    }
+                }
                 Block::Facts { .. }
                 | Block::Text { .. }
                 | Block::Entities { .. }
                 | Block::Log { .. }
                 | Block::Tree { .. }
-                | Block::File { .. } => {}
+                | Block::File { .. }
+                | Block::Filters { .. }
+                // What it arranges is walked on its own.
+                | Block::Columns { .. }
+                | Block::Stack { .. }
+                | Block::SidePanel { .. } => {}
             }
+        });
+    }
+
+    /// Every block of every section, those an arrangement holds too (#2731):
+    /// each before the blocks it arranges, in reading order.
+    #[must_use]
+    pub fn every_block(&self) -> Vec<&Block> {
+        self.sections
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .flat_map(Block::every_block)
+            .collect()
+    }
+
+    /// Whether the view's tables, those an arrangement holds too, name
+    /// themselves apart (#2773): a read by key or past the mirror names the
+    /// table it is of by its `id`, so at most one table names none and no
+    /// two share a name. A view that breaks it is not drawn: the external
+    /// host fails the read naming the adapter, and battery clause 33 fails.
+    ///
+    /// # Errors
+    ///
+    /// The first name two tables share, in words.
+    pub fn check_tables(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for block in self.every_block() {
+            let Block::Table { id, .. } = block else {
+                continue;
+            };
+            if !seen.insert(id.as_str()) {
+                return Err(if id.is_empty() {
+                    "two tables name no `id`: every table of a view but one names itself".to_owned()
+                } else {
+                    format!("two tables are named {id:?}: each table of a view names itself apart")
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls `f` on every block of every section, as
+    /// [`SourceView::every_block`] lists them.
+    pub fn each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
+        for block in self.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+            block.each_block_mut(&mut f);
         }
     }
 }
@@ -365,6 +431,43 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   hint: it highlights every file's text (#2254), and may draw a Markdown
 ///   file rendered, with the raw text a toggle away.
 ///
+/// - `page_head`: The head of an address on an adapter page (spec #2719,
+///   ADR-0066): its crumbs, a title with a state chip, a sub line, facts and
+///   a toolbar of actions, drawn as a page's header is. The shell draws the
+///   page's name and the source's before `crumbs`, so an adapter names
+///   neither: each crumb is a place below the source, a [`PageCrumb`], the
+///   last the address itself. `chip` is the state word drawn beside the
+///   title, coloured by `tone`, as a row's is. An action queues as a
+///   toolbar action does, against the item or address the view is of.
+///   `tabs` are addresses ([`PageTab`], #2729): each sets one key of the
+///   view state. Every string is source text, interpolated.
+/// - `table`: A table of an adapter page (spec #2719, #2732): typed
+///   [`TableColumn`]s, each with a [`ColumnKind`] and a typed [`Size`] for
+///   its width, and [`TableRow`]s of typed [`ViewValue`]s the shell says in
+///   its own words. Rows are drawn in the order given, one height each, and
+///   only those in view are drawn. With no row the table draws `no_match`
+///   where the adapter gave one (a filter is set), else `empty`. A view
+///   that holds several names each apart by its `id` (#2773), which the
+///   reads of one table's rows name.
+/// - `columns`, `stack`, `side_panel`: Blocks that arrange others (spec
+///   #2719, #2731; [`crate::arrange`]). `columns` puts blocks side by side,
+///   each [`Column`] holding one block on a typed track ([`Size`]); `stack`
+///   puts blocks under each other, which is how several stand in one column;
+///   `side_panel` keeps `panel` in view, on a typed `width`, while `main`
+///   scrolls beside it. None draws anything of its own, and below the width
+///   the shell chooses each stacks its blocks in reading order.
+/// - `note`: A line with a tone and actions (spec #2719, #2731): what asks for
+///   a look, such as a gate that is closed, with the writes that answer it.
+///   `tone` `None` is the neutral line; each action queues as an actions
+///   block's does.
+/// - `filters`: The filters of an adapter page (spec #2719, #2734): pills
+///   with counts ([`FilterPill`]), a search field ([`FilterSearch`]), a
+///   choice of range ([`FilterRange`]) and a note, each bound to a key of
+///   the view state. A press changes the address with that key changed and
+///   reads it again: the adapter answers the narrowed view. Drawn as a filter
+///   bar; `/` outside a field goes to its search field. On a detail, which
+///   has no view state, it draws nothing.
+///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -479,6 +582,201 @@ pub enum Block {
         #[serde(default)]
         commit: Option<String>,
     },
+    PageHead {
+        /// The places from the source down to this address, top first; the
+        /// shell draws the page's and the source's name before them. Empty
+        /// draws those two alone.
+        crumbs: Vec<PageCrumb>,
+        title: String,
+        /// The state word drawn as a chip beside the title. `None` draws none.
+        chip: Option<String>,
+        /// The chip's colour; `None` draws the neutral chip.
+        tone: Option<Tone>,
+        /// The quiet line under the title. `None` draws none.
+        sub: Option<String>,
+        /// Label and value pairs, drawn as a facts block draws them.
+        #[serde(default)]
+        facts: Vec<Fact>,
+        /// The toolbar, as [`SourceView::actions`] is a detail's.
+        #[serde(default)]
+        actions: Vec<ViewAction>,
+        /// The page's tabs (#2729), each an address: the same page, source
+        /// and path with one key of the view state set to one value. The
+        /// shell draws the tab whose value the address holds as the open one,
+        /// and a press changes the address and reads. Left out when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<PageTab>>", optional)]
+        tabs: Vec<PageTab>,
+        /// A pace of the view's own (#2743, ADR-0067): while this view is
+        /// shown the watch reads it at this pace, over the reader's choice
+        /// and the source's default, and the *Live* control says so. A
+        /// running thing followed closely names `2s`; a form names `1m` or
+        /// `press`. Left out when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pace: Option<crate::page::Pace>,
+    },
+    Table {
+        /// Which table of the view this is (#2773): what a read by key
+        /// ([`Source::page_rows`](crate::Source::page_rows)) and a read past
+        /// the mirror ([`Source::page_older`](crate::Source::page_older))
+        /// name, so the adapter answers for this table and the shell lands
+        /// the rows in it. Empty, the default, for a view's one table; with
+        /// several, every table but one names itself, each apart from the
+        /// others ([`SourceView::check_tables`]). Left out when empty.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[ts(as = "Option<String>", optional)]
+        id: String,
+        columns: Vec<TableColumn>,
+        /// In the order the adapter lists them; the shell keeps it.
+        rows: Vec<TableRow>,
+        /// The line drawn when there is no row and no filter is set: what
+        /// the scope holds is nothing.
+        empty: String,
+        /// The line drawn when there is no row because the filter the reader
+        /// set matched nothing. `None` while no filter is set, and `empty`
+        /// is drawn. Absent on the wire reads as `None`.
+        #[serde(default)]
+        no_match: Option<String>,
+        /// The rows past what the mirror keeps are read from the source as
+        /// the reader reaches the table's end (#2747), on an adapter page.
+        /// `None`, the default, is a table whose rows are all its answer's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        older: Option<TableOlder>,
+    },
+    Filters {
+        /// In the order drawn; pills of one key draw as one group.
+        #[serde(default)]
+        pills: Vec<FilterPill>,
+        #[serde(default)]
+        search: Option<FilterSearch>,
+        #[serde(default)]
+        range: Option<FilterRange>,
+        /// A quiet line after the filters: what the search matches, what
+        /// the counts are of. `None` draws none.
+        #[serde(default)]
+        note: Option<String>,
+    },
+    Columns {
+        columns: Vec<Column>,
+    },
+    Stack {
+        blocks: Vec<Block>,
+    },
+    SidePanel {
+        /// The panel's track; `None` is the shell's own width for a panel.
+        #[serde(default)]
+        width: Option<Size>,
+        #[ts(as = "Block")]
+        panel: Box<Block>,
+        #[ts(as = "Block")]
+        main: Box<Block>,
+    },
+    Note {
+        text: String,
+        #[serde(default)]
+        tone: Option<Tone>,
+        #[serde(default)]
+        actions: Vec<ViewAction>,
+    },
+}
+
+impl Block {
+    /// The blocks this one arranges, in reading order: a column's each, a
+    /// stack's, a side panel's panel then its main block. Empty for every
+    /// block that arranges none.
+    #[must_use]
+    pub fn arranged(&self) -> Vec<&Block> {
+        match self {
+            Block::Columns { columns } => columns.iter().map(|c| &*c.block).collect(),
+            Block::Stack { blocks } => blocks.iter().collect(),
+            Block::SidePanel { panel, main, .. } => vec![&**panel, &**main],
+            // No wildcard arm (#2773): a block that comes to arrange others
+            // is a decision here, not one every walk silently skips.
+            Block::Facts { .. }
+            | Block::Text { .. }
+            | Block::Entities { .. }
+            | Block::Diff { .. }
+            | Block::Log { .. }
+            | Block::Settings { .. }
+            | Block::Actions { .. }
+            | Block::Tree { .. }
+            | Block::File { .. }
+            | Block::PageHead { .. }
+            | Block::Table { .. }
+            | Block::Filters { .. }
+            | Block::Note { .. } => Vec::new(),
+        }
+    }
+
+    /// [`Block::arranged`], to change.
+    pub fn arranged_mut(&mut self) -> Vec<&mut Block> {
+        match self {
+            Block::Columns { columns } => columns.iter_mut().map(|c| &mut *c.block).collect(),
+            Block::Stack { blocks } => blocks.iter_mut().collect(),
+            Block::SidePanel { panel, main, .. } => vec![&mut **panel, &mut **main],
+            // No wildcard arm (#2773): a block that comes to arrange others
+            // is a decision here, not one every walk silently skips.
+            Block::Facts { .. }
+            | Block::Text { .. }
+            | Block::Entities { .. }
+            | Block::Diff { .. }
+            | Block::Log { .. }
+            | Block::Settings { .. }
+            | Block::Actions { .. }
+            | Block::Tree { .. }
+            | Block::File { .. }
+            | Block::PageHead { .. }
+            | Block::Table { .. }
+            | Block::Filters { .. }
+            | Block::Note { .. } => Vec::new(),
+        }
+    }
+
+    /// This block and every block it arranges, at any depth: each before the
+    /// blocks it arranges, in reading order.
+    #[must_use]
+    pub fn every_block(&self) -> Vec<&Block> {
+        let mut all = vec![self];
+        for inner in self.arranged() {
+            all.extend(inner.every_block());
+        }
+        all
+    }
+
+    /// Calls `f` on this block and on every block it arranges, in the order
+    /// [`Block::every_block`] lists them.
+    pub fn each_block_mut(&mut self, f: &mut impl FnMut(&mut Block)) {
+        f(self);
+        for inner in self.arranged_mut() {
+            inner.each_block_mut(f);
+        }
+    }
+}
+
+/// One tab of a [`Block::PageHead`] (#2729): the address with view-state key
+/// `key` set to `value`, or with `key` unset where `value` is `None` (the
+/// tab the address opens on when it sets nothing). The key is one the page
+/// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct PageTab {
+    pub name: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
+/// below the source, by its name and the path of its address on the same
+/// page and source. `None` links nowhere: the address itself, or a place
+/// with no address of its own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct PageCrumb {
+    pub name: String,
+    pub path: Option<String>,
 }
 
 /// The most bytes one [`Source::file_bytes`](crate::Source::file_bytes)
@@ -1204,10 +1502,230 @@ mod tests {
                 sha: Some("8c2ac7f1e6c4a3b2d1e0f9a8b7c6d5e4f3a2b1c0".into()),
                 commit: Some("1f0e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c".into()),
             },
+            Block::PageHead {
+                crumbs: vec![
+                    PageCrumb {
+                        name: "Reefer lane".into(),
+                        path: Some("lane/reefer".into()),
+                    },
+                    PageCrumb {
+                        name: "reefer-89806319".into(),
+                        path: None,
+                    },
+                ],
+                title: "Discharge QWRU 1234567".into(),
+                chip: Some("running".into()),
+                tone: Some(Tone::Info),
+                sub: Some("Step 3 of 4: Lift".into()),
+                facts: vec![Fact {
+                    label: "Lane".into(),
+                    value: "Reefer lane".into(),
+                    tone: Some(Tone::Warn),
+                    account: None,
+                }],
+                actions: every_action(),
+                tabs: vec![
+                    PageTab {
+                        name: "Transfers".into(),
+                        key: "tab".into(),
+                        value: None,
+                    },
+                    PageTab {
+                        name: "Lanes".into(),
+                        key: "tab".into(),
+                        value: Some("lanes".into()),
+                    },
+                ],
+                pace: Some(crate::page::Pace::TwoSeconds),
+            },
+            Block::Table {
+                id: String::new(),
+                columns: vec![
+                    TableColumn {
+                        label: String::new(),
+                        kind: ColumnKind::State,
+                        width: Some(Size::Pixels { px: 26 }),
+                    },
+                    TableColumn {
+                        label: "Transfer".into(),
+                        kind: ColumnKind::Key,
+                        width: Some(Size::Between {
+                            least: 160,
+                            most: Some(220),
+                        }),
+                    },
+                    TableColumn {
+                        label: "Lane".into(),
+                        kind: ColumnKind::Text,
+                        width: Some(Size::Fraction { fr: 2 }),
+                    },
+                    TableColumn {
+                        label: "Container".into(),
+                        kind: ColumnKind::Mono,
+                        width: Some(Size::Wrap { px: 120 }),
+                    },
+                    TableColumn {
+                        label: "Step".into(),
+                        kind: ColumnKind::Steps,
+                        width: Some(Size::Between {
+                            least: 90,
+                            most: None,
+                        }),
+                    },
+                    TableColumn {
+                        label: "Moves".into(),
+                        kind: ColumnKind::Number,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Started".into(),
+                        kind: ColumnKind::Instant,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Took".into(),
+                        kind: ColumnKind::Duration,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Manifest".into(),
+                        kind: ColumnKind::Size,
+                        width: None,
+                    },
+                ],
+                rows: vec![TableRow {
+                    key: "reefer-89806319".into(),
+                    cells: vec![
+                        Some(ViewValue::State {
+                            word: "running".into(),
+                            tone: Tone::Info,
+                        }),
+                        Some(ViewValue::Key {
+                            key: "reefer-89806319".into(),
+                            second: Some("Discharge".into()),
+                        }),
+                        Some(ViewValue::Text {
+                            text: "Reefer lane".into(),
+                        }),
+                        Some(ViewValue::Mono {
+                            text: "QWRU 1234567".into(),
+                        }),
+                        Some(ViewValue::Steps {
+                            step: 3,
+                            of: 4,
+                            tone: Tone::Info,
+                        }),
+                        Some(ViewValue::Number { number: -2 }),
+                        Some(ViewValue::Instant {
+                            at: "2026-12-01T11:59:40Z".into(),
+                        }),
+                        Some(ViewValue::Duration {
+                            seconds: 20,
+                            since: Some("2026-12-01T11:59:40Z".into()),
+                        }),
+                        Some(ViewValue::Size { bytes: 2048 }),
+                        None,
+                    ],
+                    path: Some("transfer/reefer-89806319".into()),
+                    entity: Some("yard:reefer-89806319".into()),
+                    actions: vec![ViewAction {
+                        write_op: crate::SOURCE_ACTION.into(),
+                        label: "Pause".into(),
+                        fields: Vec::new(),
+                        confirm: None,
+                        primary: false,
+                        danger: false,
+                        disabled: None,
+                        with_settings: false,
+                        values: std::collections::BTreeMap::from([(
+                            "id".to_owned(),
+                            "pause_transfer".to_owned(),
+                        )]),
+                        entity: None,
+                        line_comments: LineComments::None,
+                    }],
+                }],
+                empty: "No transfer started in the last 30 minutes.".into(),
+                no_match: Some("No transfer is in that state.".into()),
+                older: Some(TableOlder {
+                    more: "Older transfers".into(),
+                    start: "The start of the yard's history.".into(),
+                }),
+            },
+            Block::Filters {
+                pills: vec![FilterPill {
+                    label: "Failed".into(),
+                    key: "state".into(),
+                    value: "failed".into(),
+                    count: Some(1_204),
+                    tone: Some(Tone::Err),
+                }],
+                search: Some(FilterSearch {
+                    key: "q".into(),
+                    label: "Find a transfer by its key".into(),
+                }),
+                range: Some(FilterRange {
+                    key: "range".into(),
+                    label: "Started".into(),
+                    options: vec![
+                        RangeOption {
+                            label: "Last 30 minutes".into(),
+                            value: None,
+                        },
+                        RangeOption {
+                            label: "Last 10 minutes".into(),
+                            value: Some("10m".into()),
+                        },
+                    ],
+                }),
+                note: Some("The search matches a part of a transfer's key.".into()),
+            },
+            Block::Note {
+                text: "The gate is closed.".into(),
+                tone: Some(Tone::Warn),
+                actions: vec![ViewAction::new("source_action", "Open the gate")],
+            },
+            Block::Stack {
+                blocks: vec![Block::Text {
+                    text: "Reefer lane".into(),
+                    markdown: false,
+                }],
+            },
+            Block::Columns {
+                columns: vec![
+                    Column {
+                        width: Some(Size::Fraction { fr: 2 }),
+                        block: Box::new(Block::Facts { facts: vec![] }),
+                    },
+                    Column {
+                        width: None,
+                        block: Box::new(Block::Stack { blocks: vec![] }),
+                    },
+                ],
+            },
+            Block::SidePanel {
+                width: Some(Size::Between {
+                    least: 200,
+                    most: Some(280),
+                }),
+                panel: Box::new(Block::Facts { facts: vec![] }),
+                main: Box::new(Block::Note {
+                    text: "Nothing waits.".into(),
+                    tone: None,
+                    actions: vec![],
+                }),
+            },
         ];
         for block in &probes {
             match block {
-                Block::Facts { .. }
+                Block::Note { .. }
+                | Block::Stack { .. }
+                | Block::Columns { .. }
+                | Block::SidePanel { .. }
+                | Block::Filters { .. }
+                | Block::Table { .. }
+                | Block::PageHead { .. }
+                | Block::Facts { .. }
                 | Block::Text { .. }
                 | Block::Entities { .. }
                 | Block::Diff { .. }
@@ -1219,6 +1737,40 @@ mod tests {
             }
         }
         probes
+    }
+
+    /// A page head written before tabs (#2726) reads with none and writes
+    /// back without the key, so an older adapter's answer is unchanged
+    /// (#2729).
+    #[test]
+    fn a_page_head_without_tabs_reads_and_writes_as_before() {
+        let older = serde_json::json!({
+            "type": "page_head", "crumbs": [], "title": "Yard", "chip": null,
+            "tone": null, "sub": null, "facts": [], "actions": [],
+        });
+        let block: Block = serde_json::from_value(older.clone()).unwrap();
+        assert!(matches!(&block, Block::PageHead { tabs, .. } if tabs.is_empty()));
+        assert!(matches!(&block, Block::PageHead { pace: None, .. }));
+        assert_eq!(serde_json::to_value(&block).unwrap(), older);
+    }
+
+    /// A page head may name a pace of its own (#2743): `"pace": "2s"` on the
+    /// wire, left out when unset.
+    #[test]
+    fn a_page_head_names_its_pace_as_its_short_word() {
+        let named = serde_json::json!({
+            "type": "page_head", "crumbs": [], "title": "Transfer", "chip": null,
+            "tone": null, "sub": null, "facts": [], "actions": [], "pace": "2s",
+        });
+        let block: Block = serde_json::from_value(named.clone()).unwrap();
+        assert!(matches!(
+            &block,
+            Block::PageHead {
+                pace: Some(crate::page::Pace::TwoSeconds),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&block).unwrap(), named);
     }
 
     /// Every block, with every field, survives the hop in both directions --
@@ -1247,7 +1799,110 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 9, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 16, "a block lost its probe");
+    }
+
+    /// #2773: a read by key or past the mirror names the table it is of, so
+    /// the tables of one view, those an arrangement holds too, name
+    /// themselves apart. One table may name none; a second that names none,
+    /// or two of one name, is a fault that says which.
+    #[test]
+    fn the_tables_of_a_view_name_themselves_apart() {
+        let table = |id: Option<&str>| {
+            let mut wire = serde_json::json!({
+                "type": "table", "columns": [], "rows": [], "empty": "",
+            });
+            if let Some(id) = id {
+                wire["id"] = id.into();
+            }
+            serde_json::from_value::<Block>(wire).unwrap()
+        };
+        let view = |blocks: Vec<Block>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks,
+            }])
+        };
+        let panel = |panel: Block, main: Block| Block::SidePanel {
+            width: None,
+            panel: Box::new(panel),
+            main: Box::new(main),
+        };
+        assert_eq!(view(vec![table(None)]).check_tables(), Ok(()));
+        assert_eq!(
+            view(vec![panel(table(Some("steps")), table(None))]).check_tables(),
+            Ok(()),
+            "one table names none, the other names itself"
+        );
+        assert_eq!(
+            view(vec![panel(table(None), table(None))]).check_tables(),
+            Err("two tables name no `id`: every table of a view but one names itself".to_owned())
+        );
+        assert_eq!(
+            view(vec![
+                table(Some("steps")),
+                panel(table(None), table(Some("steps")))
+            ])
+            .check_tables(),
+            Err(
+                "two tables are named \"steps\": each table of a view names itself apart"
+                    .to_owned()
+            )
+        );
+        let Block::Table { id, .. } = table(None) else {
+            unreachable!()
+        };
+        assert_eq!(id, "", "absent reads as the table that names none");
+        assert_eq!(
+            serde_json::to_value(table(None)).unwrap().get("id"),
+            None,
+            "and is left out again"
+        );
+    }
+
+    /// Spec #2719, #2732: a table as an adapter writes it, with the optional
+    /// fields left out, reads as a table with none of them, and every typed
+    /// value and size is spelled by its `type`.
+    #[test]
+    fn a_table_reads_from_the_wire_with_its_optional_fields_left_out() {
+        let wire = serde_json::json!({
+            "type": "table",
+            "columns": [
+                { "label": "", "kind": "state" },
+                { "label": "Took", "kind": "duration", "width": { "type": "pixels", "px": 90 } },
+            ],
+            "rows": [{ "key": "a", "cells": [
+                { "type": "state", "word": "done", "tone": "ok" },
+                { "type": "duration", "seconds": 48 },
+            ] }],
+            "empty": "Nothing yet.",
+        });
+        let Block::Table {
+            id: _,
+            columns,
+            rows,
+            empty,
+            no_match,
+            older,
+        } = serde_json::from_value(wire).unwrap()
+        else {
+            panic!("not a table");
+        };
+        assert_eq!(columns[0].width, None);
+        assert_eq!(columns[1].width, Some(Size::Pixels { px: 90 }));
+        assert_eq!(
+            rows[0].cells[1],
+            Some(ViewValue::Duration {
+                seconds: 48,
+                since: None
+            })
+        );
+        assert_eq!(rows[0].path, None, "a row with no address is plain");
+        assert_eq!((empty.as_str(), no_match), ("Nothing yet.", None));
+        assert_eq!(older, None, "absent reads as no older rows");
     }
 
     /// Issue #2030: a write the credential cannot make is drawn disabled with
@@ -1314,6 +1969,39 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// #2748: a table row's actions are writes the view offers too, so a
+    /// write the credential cannot make is disabled on every row with the
+    /// reason, and a row whose actions it can make is left as drawn.
+    #[test]
+    fn a_refused_write_is_disabled_on_a_table_s_rows() {
+        let table = |view: &SourceView| {
+            view.sections[0]
+                .blocks
+                .iter()
+                .find_map(|b| match b {
+                    Block::Table { rows, .. } => Some(rows.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: every_block(),
+        }]);
+        let before = table(&view);
+        assert_eq!(before[0].actions[0].disabled, None, "{before:?}");
+        view.refuse_writes(|_| None);
+        assert_eq!(table(&view), before, "a write it can make is untouched");
+        view.refuse_writes(|op| (op == crate::SOURCE_ACTION).then(|| "Read only".to_owned()));
+        assert_eq!(
+            table(&view)[0].actions[0].disabled.as_deref(),
+            Some("Read only")
+        );
     }
 
     /// A tree and a file on the wire, as the TypeScript mirror reads them:
@@ -1740,6 +2428,128 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Standing::Live).unwrap(),
             serde_json::json!("live")
+        );
+    }
+
+    /// Spec #2719, #2731: blocks that arrange others, as an adapter writes
+    /// them: a side panel beside a main block, a stack under it, columns of
+    /// typed tracks, and a note with a tone and an action. A track or a tone
+    /// left out reads as none.
+    #[test]
+    fn an_arrangement_reads_from_the_wire_as_an_adapter_writes_it() {
+        let wire = serde_json::json!({
+            "type": "side_panel",
+            "width": { "type": "pixels", "px": 240 },
+            "panel": { "type": "facts", "facts": [] },
+            "main": { "type": "stack", "blocks": [
+                { "type": "note", "text": "The gate is open." },
+                { "type": "columns", "columns": [
+                    { "width": { "type": "fraction", "fr": 2 }, "block": { "type": "text", "text": "Reefer", "markdown": false } },
+                    { "block": { "type": "note", "text": "Rail is slow.", "tone": "warn",
+                                 "actions": [{ "write_op": "source_action", "label": "Close the gate…" }] } },
+                ] },
+            ] },
+        });
+        let block: Block = serde_json::from_value(wire).unwrap();
+        let Block::SidePanel { width, panel, main } = &block else {
+            panic!("not a side panel: {block:?}");
+        };
+        assert_eq!(*width, Some(Size::Pixels { px: 240 }));
+        assert!(matches!(**panel, Block::Facts { .. }));
+        let Block::Stack { blocks } = &**main else {
+            panic!("the main block is not a stack");
+        };
+        assert!(
+            matches!(&blocks[0], Block::Note { tone: None, actions, .. } if actions.is_empty()),
+            "a note with no tone and no action: {:?}",
+            blocks[0]
+        );
+        let Block::Columns { columns } = &blocks[1] else {
+            panic!("no columns");
+        };
+        assert_eq!(columns[0].width, Some(Size::Fraction { fr: 2 }));
+        assert_eq!(columns[1].width, None, "a track left out is none");
+        assert!(matches!(
+            &*columns[1].block,
+            Block::Note { tone: Some(Tone::Warn), actions, .. } if actions[0].label == "Close the gate…"
+        ));
+        // Depth first, in reading order: the panel, then the main column's.
+        let kinds: Vec<&str> = block
+            .every_block()
+            .iter()
+            .map(|b| match b {
+                Block::SidePanel { .. } => "side_panel",
+                Block::Facts { .. } => "facts",
+                Block::Stack { .. } => "stack",
+                Block::Note { .. } => "note",
+                Block::Columns { .. } => "columns",
+                Block::Text { .. } => "text",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "side_panel",
+                "facts",
+                "stack",
+                "note",
+                "columns",
+                "text",
+                "note"
+            ]
+        );
+    }
+
+    /// #2731: a write the credential cannot make is disabled wherever the
+    /// view offers it, inside an arrangement as at the top, and on a note.
+    #[test]
+    fn a_refused_write_is_disabled_inside_an_arrangement_and_on_a_note() {
+        let refusable = |label: &str| ViewAction::new("submit_review", label);
+        let mut view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![Block::SidePanel {
+                width: None,
+                panel: Box::new(Block::Note {
+                    text: "Reviews wait.".into(),
+                    tone: Some(Tone::Info),
+                    actions: vec![refusable("Review…")],
+                }),
+                main: Box::new(Block::Columns {
+                    columns: vec![Column {
+                        width: Some(Size::Wrap { px: 200 }),
+                        block: Box::new(Block::Stack {
+                            blocks: vec![Block::Actions {
+                                actions: vec![
+                                    refusable("Approve…"),
+                                    ViewAction::new("merge", "Merge…"),
+                                ],
+                            }],
+                        }),
+                    }],
+                }),
+            }],
+        }]);
+        view.refuse_writes(|op| (op == "submit_review").then(|| "No write scope".to_owned()));
+        let offered: Vec<(String, Option<String>)> = view
+            .every_block()
+            .into_iter()
+            .flat_map(|b| match b {
+                Block::Note { actions, .. } | Block::Actions { actions } => actions.clone(),
+                _ => Vec::new(),
+            })
+            .map(|a| (a.label, a.disabled))
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                ("Review…".to_owned(), Some("No write scope".to_owned())),
+                ("Approve…".to_owned(), Some("No write scope".to_owned())),
+                ("Merge…".to_owned(), None),
+            ]
         );
     }
 }

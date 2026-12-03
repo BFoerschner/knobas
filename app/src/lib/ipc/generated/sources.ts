@@ -1,5 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
-import type { KindInfo, Tone } from "./entity";
+import type { KindInfo, Pace, TableRow, Tone } from "./entity";
 import type { Offers } from "./passwords";
 
 /**
@@ -122,7 +122,13 @@ permissions: Array<HeldPermission>,
 /**
  * The last update check; `None` before one ran.
  */
-update: UpdateCheck | null, };
+update: UpdateCheck | null, 
+/**
+ * The name of each page its descriptor declares on a custom role's
+ * claim (spec #2719, #2725), in claim order; empty for an adapter
+ * refused at load, whose descriptor was never read.
+ */
+pages: Array<string>, };
 
 /**
  * Whom an [`EditTicket`](WriteOp::EditTicket) assigns: `"nobody"`, or
@@ -226,6 +232,19 @@ export type AuthState = "ok" | "unauthorized" | "unreachable" | "missing_secret"
  * source's own parameter lists have.
  */
 export type BuildParameter = { name: string, value: string, };
+
+/**
+ * What one catch-up did.
+ */
+export type CaughtUp = { 
+/**
+ * The items a refresh was asked for, in order, whatever each answered.
+ */
+asked: Array<string>, 
+/**
+ * A run of the source held its lock: nothing more was read.
+ */
+run_in_flight: boolean, };
 
 /**
  * Which typed address of an instance a repository is cloned from: the
@@ -453,6 +472,52 @@ export type InstalledAdapter = { adapter_kind: string, adapter_version: string, 
 tag: string | null, artifact_sha256: string, hosts: Array<string>, template: SourceDescriptor, };
 
 /**
+ * One installed adapter page (spec #2719, #2725, ADR-0066): a custom
+ * role's page as its adapter declares it, and the enabled sources that fill
+ * the role, which the page is drawn for. What the nav and Settings list the
+ * pages from ([`crud::installed_pages`]).
+ */
+export type InstalledPage = { 
+/**
+ * The custom role the page belongs to (`wasm-fixture:survey-desk`).
+ */
+role: string, 
+/**
+ * The name its nav entry carries.
+ */
+name: string, 
+/**
+ * The adapter that declares it.
+ */
+adapter_kind: string, 
+/**
+ * How often its sources are read again while the page is shown, unless
+ * the reader chose otherwise (#2742, ADR-0067): the descriptor's
+ * default, else [`Pace::FALLBACK`](knobas_source::page::Pace::FALLBACK).
+ * The *Live* control marks it as the source's default.
+ */
+pace: Pace, 
+/**
+ * The enabled sources that fill the role, in id order; empty when none
+ * does, and the nav then draws no entry for it.
+ */
+sources: Array<PageSource>, 
+/**
+ * The reader hid its nav entry in Settings (#2727, [`nav`]): the page
+ * keeps its addresses, which the launcher and a link still open.
+ */
+hidden: boolean, 
+/**
+ * The kinds whose items open on this page (#2740), each with the path
+ * its items open at, holding `{key}` once: what the adapter declares
+ * as each kind's [`opens_at`](knobas_source::KindPaths::opens_at). An
+ * item of one of these kinds, of one of [`Self::sources`], opens there
+ * rather than on its detail; the shell puts the item's key in `{key}`'s
+ * place.
+ */
+item_paths: { [key in string]: string }, };
+
+/**
  * The failure classes the frontend branches on.
  *
  * - `unauthorized`: the remote system refused the credential (401/403). A
@@ -473,6 +538,27 @@ tag: string | null, artifact_sha256: string, hosts: Array<string>, template: Sou
  * type's and a field's doc but not a variant's (#1325).
  */
 export type IpcErrorCode = "unauthorized" | "unreachable" | "not_found" | "conflict" | "invalid" | "not_ready" | "internal";
+
+/**
+ * How long an item resting in a state is kept: the reader's six choices,
+ * which are also what an adapter may suggest.
+ */
+export type Keep = "none" | "1d" | "7d" | "30d" | "90d" | "forever";
+
+/**
+ * Where the keep time an item rests for comes from.
+ */
+export type KeepFrom = "adapter" | "source" | "parent" | "group";
+
+/**
+ * One expiring kind of a source, with each resting state's keep time: what
+ * the source's page in Settings lists.
+ */
+export type KindKeeps = { kind: string, 
+/**
+ * The kind's plural, as the page names it: *Transfers*.
+ */
+plural: string, states: Array<StateKeep>, };
 
 /**
  * What one adapter's records of one entity kind carry, and where.
@@ -1062,6 +1148,23 @@ has_category: boolean, };
 export type LabelChange = { add: Array<string>, remove: Array<string>, };
 
 /**
+ * One resting state's keep time at a scope, and what it inherits.
+ */
+export type LevelKeep = { value: string, tone: Tone | null, 
+/**
+ * Set at this scope; `None` inherits.
+ */
+keep: Keep | null, 
+/**
+ * What applies at this scope when nothing is set here.
+ */
+inherited: Keep, 
+/**
+ * Where `inherited` comes from.
+ */
+from: KeepFrom, };
+
+/**
  * Where a record keeps **the links its source records** to other records
  * (#2685), and what each says: the other end, which way the link points,
  * and its type.
@@ -1212,6 +1315,60 @@ export type NewSource = { id: string, adapter_kind: string, display_name: string
  * the adapter's `by_hand_by_default`; absent means a schedule.
  */
 sync_by_hand?: boolean, enabled: boolean, };
+
+/**
+ * One page's counts: for each tone a kind of its adapter counts on the
+ * nav, the live items in that tone.
+ */
+export type PageCounts = { 
+/**
+ * The custom role the page belongs to.
+ */
+role: string, 
+/**
+ * Each counted tone once, in the order the kinds declare them; none
+ * for a page whose adapter counts nothing.
+ */
+counts: Array<ToneCount>, };
+
+/**
+ * The rows of an adapter page's table past what the mirror keeps (spec
+ * #2719, #2747): the source's items before the table's last row, drawn as
+ * the table draws its own, and whether the source has no older one.
+ */
+export type PageOlder = { 
+/**
+ * Newest first, to join under the table's rows.
+ */
+rows: Array<TableRow>, 
+/**
+ * The source answered fewer than were asked: the start of the history.
+ */
+end: boolean, };
+
+/**
+ * A source an adapter page is drawn for: an enabled filler of its role.
+ */
+export type PageSource = { id: string, display_name: string, };
+
+/**
+ * One expiring kind under a parent, with a keep time per resting state for
+ * the parent and for each group seen under it (#2753): what the adapter
+ * page's *Keep finished…* dialog lists.
+ */
+export type ParentKindKeeps = { kind: string, 
+/**
+ * The kind's plural: *Transfers*.
+ */
+plural: string, 
+/**
+ * What a group is called (*Flow*), where the kind declares groups.
+ */
+group_label: string | null, 
+/**
+ * The parent itself first (`group` `null`), then each group by name.
+ */
+scopes: Array<ScopeKeeps>, };
 
 /**
  * Where an item's **parent** sits in its payload, and the names that parent
@@ -1475,7 +1632,8 @@ export type ReviewVerdict = "approve" | "request_changes" | "comment";
  * kind that declares it (`grafana:dashboard-host`). `reads` names the live
  * reads the source answers for the role: every read the role requires, and
  * whichever of its optional reads the source has. A custom role has no
- * reads of its own; its view is the `view` read.
+ * reads of its own; its view is the `view` read. A custom role may declare
+ * its [`page`](Self::page) (spec #2719, ADR-0066).
  *
  * Plain serde data, like everything crossing the SPI (spec §3a).
  */
@@ -1484,7 +1642,17 @@ export type RoleClaim = { role: string,
  * The live reads the source answers for the role, by identifier
  * (`run_log`).
  */
-reads: Array<string>, };
+reads: Array<string>, 
+/**
+ * The custom role's [adapter page](RolePage) (spec #2719, #2725,
+ * ADR-0066): a section of the nav, shared by every source that fills
+ * the role. Only a custom role of the adapter has one, at most one
+ * ([`check_pages`]). `#[serde(default)]` and left out when `None`, so a
+ * descriptor that predates it -- an external adapter's built against
+ * `knobas:adapter` before 1.9.0 among them, whose page the host drops --
+ * decodes and encodes as before.
+ */
+page?: RolePage, };
 
 /**
  * One declared path of a claimed role that missed on the records the
@@ -1511,10 +1679,66 @@ field: string,
 path: string, };
 
 /**
+ * A custom role's page (spec #2719, #2725, ADR-0066): what its adapter
+ * declares of it as a constant. The page's addresses and their views are
+ * reads of the source; this is what knobas knows without asking.
+ */
+export type RolePage = { 
+/**
+ * The name the page's nav entry carries, and the install preview
+ * shows: not blank, at most [`PAGE_NAME_MAX`] characters.
+ */
+name: string, 
+/**
+ * The keys of the page's view state (#2729): the open tab, the pills,
+ * the search, what is picked, each a word the adapter chooses. knobas
+ * keeps the view state in the address and hands every read only these
+ * keys ([`PageAddress::kept`](crate::page::PageAddress::kept)); a key
+ * named nowhere here is dropped. Each is at most [`STATE_KEY_MAX`]
+ * lowercase letters, digits, `-` and `_`, named once, at most
+ * [`STATE_KEYS_MAX`] of them. Left out when empty. Not `keys`: the
+ * keyboard's keys are the shell's, and an adapter declares none
+ * (ADR-0066).
+ */
+state_keys?: Array<string>, 
+/**
+ * How often the page is read again while it is shown (#2742,
+ * ADR-0067): the source's default pace, which the *Live* control marks
+ * and the reader may change per source. `None` is
+ * [`Pace::FALLBACK`](crate::page::Pace::FALLBACK). Left out when unset.
+ */
+pace?: Pace, 
+/**
+ * The kinds whose mirror records the page's draws with no network are
+ * handed (#2738, ADR-0042): how an address names the records it draws
+ * from. Every address of the page is drawn from the live records of
+ * these kinds of its source, newest first, at most
+ * [`PAGE_DRAW_RECORDS`](crate::page::PAGE_DRAW_RECORDS) of them, as the
+ * sync wrote them ([`Source::page_draw`](crate::Source::page_draw)).
+ * Each a kind the descriptor declares, named once. Empty, the default,
+ * is a page knobas draws nothing of from the mirror: it waits for the
+ * source, as before. Left out when empty.
+ */
+draws?: Array<string>, };
+
+/**
  * One run a role view's *Sync now* started or joined (#2106): the source it
  * runs, and the run's id, which its `sync:state` events name.
  */
 export type RoleRun = { source_id: string, run_id: number, };
+
+/**
+ * The keep times set for one scope: the parent, or one group inside it.
+ */
+export type ScopeKeeps = { 
+/**
+ * The group's name; `None` is the parent itself.
+ */
+group: string | null, 
+/**
+ * One per resting state, in the declaration's order.
+ */
+states: Array<LevelKeep>, };
 
 /**
  * A typed account on its way in -- the wire twin of
@@ -1547,6 +1771,21 @@ export type SecretInput = { value?: string | null,
  * and pauses none of them.
  */
 account?: SecretAccount | null, };
+
+/**
+ * A row on screen after a watch's read that names an item.
+ */
+export type SeenRow = { 
+/**
+ * The item the row is, as an entity id (`TableRow::entity`).
+ */
+entity: string, 
+/**
+ * The word the row's state cell shows (`ViewValue::State::word`);
+ * `None` for a row with no state cell, which is compared only by
+ * whether the mirror holds the item.
+ */
+state: string | null, };
 
 /**
  * One source's line of [`DbStats`].
@@ -1942,7 +2181,10 @@ roles: Array<RoleClaim>,
  * these roles for the source and offers none of their optional reads
  * (`tf/roles.svelte.ts`), and its health line names each path. Only
  * roles still in [`roles`](Self::roles); empty when every claimed role
- * is filled or not judged yet.
+ * is filled or not judged yet. After them, a kind whose items expire
+ * and whose finished instant or group missed (#2751), under the role
+ * word `expiry` (`knobas_sync::expiry::MISS_ROLE`, which no role is
+ * called): its expiry is off, and the health line names the path.
  */
 role_misses: Array<RoleMiss>, 
 /**
@@ -2026,6 +2268,27 @@ last_changed: boolean | null, };
  * Where and how the credential goes on a request for the instance.
  */
 export type Spelling = { "scheme": string } | { "basic": string } | { "header": string } | { "query": string };
+
+/**
+ * One resting state and its keep time at the source.
+ */
+export type StateKeep = { 
+/**
+ * The state's value, as its chip says it: `done`.
+ */
+value: string, 
+/**
+ * The chip's tone.
+ */
+tone: Tone | null, 
+/**
+ * What the adapter suggests: where the choice starts.
+ */
+suggested: Keep, 
+/**
+ * What the reader set for the source; `None` keeps the suggestion.
+ */
+keep: Keep | null, };
 
 /**
  * Where a row's **state** sits, and the values it is drawn for (#666).
@@ -2198,14 +2461,19 @@ deleted: number,
 /**
  * Rows a **full** sync tombstoned because this run did not see them
  * (hard-delete reconciliation). Counts only rows of a kind that declared
- * `full_sync_exhaustive` *and* emitted something this run, so it is 0 for
- * an incremental run (unless its adapter walked a kind whole, #2186), for
+ * `full_sync_exhaustive` *and* emitted something this run, so the sweep
+ * adds 0 to it for an incremental run (unless its adapter walked a kind whole, #2186), for
  * a kind that did not declare the flag, and for a
  * kind that declared it and emitted nothing -- see [`SWEEP`].
  *
  * A run over a source with both kinds of kind reports one number for the
  * exhaustive half; the budgeted half is never in it. What that leaves
  * unreachable is on [`run_once`], under *Limitations*.
+ *
+ * Also counts the items this run **expired** (#2751, ADR-0068), on
+ * arrival and after the run, whatever the run's kind (#2770): like the
+ * sweep's, a tombstone the adapter never handed, and a change to the
+ * mirror that `last_changed` and the activity line must see.
  */
 swept: number, 
 /**
@@ -2223,7 +2491,8 @@ export type SyncRunRow = { id: number, source_id: string, trigger: SyncTrigger, 
  */
 finished_at: string | null, outcome: SyncOutcome | null, upserted: number, deleted: number, 
 /**
- * Rows the full-sync sweep tombstoned.
+ * Rows the full-sync sweep tombstoned, and the items the run expired
+ * (ADR-0068, #2770): [`RunCounts::swept`].
  */
 swept: number, error: string | null, cursor_after: string | null, };
 
@@ -2243,10 +2512,11 @@ swept: number, error: string | null, cursor_after: string | null, };
  *   credential that quietly loses sight of a project answers with a
  *   smaller corpus and a 200, and a sweeping backfill would read that as
  *   "those items are gone". So unlike every other cursor-less run it
- *   *cannot* have tombstoned anything. Its own spelling because logged as
- *   `manual` it would be indistinguishable from *Sync now*, and when a
- *   suspicious `swept` count needs explaining, this spelling is what
- *   rules a run out.
+ *   *cannot* have swept anything; its `swept` is only what expired
+ *   (ADR-0068, #2770). Its own spelling because logged as `manual` it
+ *   would be indistinguishable from *Sync now*, and when a suspicious
+ *   `swept` count needs explaining, this spelling is what rules the
+ *   sweep out.
  *
  * Stored in `knobas.sync_run.trigger`, whose `sync_run_trigger_chk`
  * allows exactly these spellings -- as last defined, which is 0004 for
@@ -2300,6 +2570,19 @@ accepted: boolean, };
  * colour*. On the wire the tone's own lowercase word, or `"none"`.
  */
 export type ToneChoice = "ok" | "warn" | "err" | "info" | "muted" | "none";
+
+/**
+ * The live items in one tone.
+ */
+export type ToneCount = { 
+/**
+ * The tone the items' state chips draw.
+ */
+tone: Tone, 
+/**
+ * How many live items draw it.
+ */
+count: number, };
 
 /**
  * Where a word's resulting tone comes from.
@@ -2849,7 +3132,15 @@ base_sha: string, } } | { "SourceAction": { entity: string,
 id: string, 
 /**
  * The answers of the dialog the adapter declared, by field name. The
- * shell copies `id` and these from the action and never reads them.
+ * shell copies `id` and these from the action and never reads them,
+ * but for [`ADDRESS_FIELD`], which is knobas's own.
+ *
+ * An action pressed on a page's address, where it targets no item
+ * (#2749, ADR-0066 *Writes from a page*), also carries that address
+ * here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
+ * [`WriteOp::source_action_at`] builds such a write. In a field and
+ * not a field of the variant's own, so that Rust code built against
+ * an earlier SDK that names this variant's fields still builds.
  */
 fields: { [key in string]: string }, } } | { "ReplyToThread": { 
 /**

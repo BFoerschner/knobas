@@ -46,10 +46,25 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] `sections` has one entry per top-level heading of `blocks`, from 1, each with text or a refusal; `edit_section` refuses the same sections for the same reasons.
 - [ ] A part you cannot draw is a placeholder, not dropped.
 
+## A page
+
+Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0.
+
+- [ ] The claim's `page` has a `name`; `state_keys` names every key a tab, pill, search, range, rail row or count sets; `pace` is one the server bears; `draws` names the kinds the page is drawn from ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
+- [ ] `page-view` answers the page's first address, every path you hand out, and an unknown path with a head of its own, a page head first; none only for another role's page.
+- [ ] `page-rail` answers your source's own rows, and the counts in fixed columns, a zero rather than one left out.
+- [ ] A view with several tables gives every table but one an `id`, each its own; a row's `key` is unique within its table.
+- [ ] `page-rows` answers each key you still know as the table `table` names draws its row, whatever the address's view state narrows, and leaves out a key you no longer know.
+- [ ] `page-older`, if a table names `older`, answers the items of the table `table` names before `before`, newest first, narrowed as that table is, and fewer than `count` at the start.
+- [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
+- [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
+- [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
+- [ ] `knobas-adapter-check` passes and names the page ([testing.md](testing.md#static-what-install-checks)).
+
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to fourteen rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to eighteen rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
   - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
@@ -63,7 +78,11 @@ For a person before a tag, and for an agent building an adapter end to end: work
   - [ ] **search aliases**: each of `search_aliases` is a lowercase letter then lowercase letters, digits and `-`, at most 32 characters, listed once;
   - [ ] **held shape**: a `held_shape` names a declared kind, `section` and `open` are not blank, and each path names at least one key and no blank one ([reference/descriptor.md](reference/descriptor.md#held_shape));
   - [ ] **config projects**: a kind's `config_projects` names a `config_schema` property typed as an array, and only a saved-view kind declares one ([reference/descriptor.md](reference/descriptor.md));
-  - [ ] **saved view paths**: `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` sit only on a saved-view kind, and each path names non-blank keys ([reference/descriptor.md](reference/descriptor.md)).
+  - [ ] **saved view paths**: `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` sit only on a saved-view kind, and each path names non-blank keys ([reference/descriptor.md](reference/descriptor.md));
+  - [ ] **pages**: a `page` sits only on a claim of the adapter's own custom role, one per role, with a name that is not blank and at most 32 characters ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
+  - [ ] **expiry**: a kind whose items expire declares where its finished instant is, at least one resting state, each a value of its own state map and none twice, and a group, if it has one, with a label of at most 32 characters and a path ([reference/descriptor.md](reference/descriptor.md#a-kind-whose-items-expire)).
+  - [ ] **opens at**: a kind whose items open on a page names a page a role it claims declares, and a path of plain segments holding `{key}` once, with no `?` or `#` ([reference/descriptor.md](reference/descriptor.md#where-a-kinds-items-open)).
+  - [ ] **nav counts**: each tone a kind counts on the nav is one its own state map draws, named once ([reference/descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)).
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
 - [ ] Installed once into a real knobas from the local manifest, a source added, *Test connection* run, a sync looked at.
@@ -107,5 +126,9 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor breaks the held shape rule (held_shape): …` | a kind the descriptor does not declare, a blank `section` or `open`, or an empty path or a blank key |
 | `the adapter's descriptor breaks the config projects rule (payload_paths): …` | name a `config_schema` property typed `array`, and declare `config_projects` on the saved-view kind only |
 | `the adapter's descriptor breaks the saved view paths rule (payload_paths): …` | declare `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` on a saved-view kind only, with non-blank keys |
+| `the adapter's descriptor breaks the pages rule (roles): …` | a page on a built-in role or on a role that is not your adapter's own custom role, two pages on one role, or a name that is blank or over 32 characters |
+| `the adapter's descriptor breaks the expiry rule (payload_paths): …` | an expiring kind with no path to its finished instant, no resting state, a resting state its state map does not name or names twice, or a group with a blank label or no path |
+| `the adapter's descriptor breaks the opens at rule (payload_paths): …` | a kind that opens on a page no role it claims declares, or at a path without `{key}` once, with `?` or `#`, a space, a backslash, or an empty, `.` or `..` segment |
+| `the adapter's descriptor breaks the nav counts rule (payload_paths): …` | a kind that counts a tone on the nav its state map does not draw, counts one twice, or is not a kind the descriptor declares |
 
 A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.

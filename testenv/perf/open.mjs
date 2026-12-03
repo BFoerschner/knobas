@@ -5,7 +5,7 @@
 //
 //   node testenv/perf/open.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--rounds first,return]
 //                               [--attach <debug port>] [--check budget-open.json --lines real] [--set nav|inner] [--items inner-items.json]
-//                               [--no-big-folders] [--set extremes [--no-seed] [--keep-extremes]]
+//                               [--no-big-folders] [--set extremes [--no-seed] [--keep-extremes]] [--trace <dir> [--trace-places a,b] [--trace-cpu]]
 //
 // --set   `nav` (the default): the nav pages and the detail pages their rows open; `inner` (the inner-pages pass,
 //         2026-11-12): a repository's landing and tabs, files, a commit, Compare, *New pull request*, a pull request's
@@ -31,9 +31,9 @@
 // Per place and round it prints and saves: the first frame, the first frame with useful content (the place's rows,
 // nothing waiting), settled (the page's DOM quiet 700 ms after that), the rows that moved after the first useful
 // frame, and every IPC call between the press and settled with its start and end.
-import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { attach, failedLine, isStalled, launch, runCase, sizeFrom, unlessStalled, viewport, sleep } from "./cdp.mjs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { attach, failedLine, isStalled, launch, runCase, sizeFrom, tracer, unlessStalled, viewport, sleep } from "./cdp.mjs";
 import * as bigFolders from "./big-folders.mjs";
 import * as bigCompare from "./big-compare.mjs";
 import * as extremes from "./extremes.mjs";
@@ -52,6 +52,12 @@ const check = opt("--check");
 const firstAfter = Number(opt("--first-after", "6000"));
 const lines = opt("--lines") ?? "real";
 const set = opt("--set") ?? "nav";
+/** `--trace <dir>`: each round of the places `--trace-places` names (every place without it) under a Chrome trace (`measure`). */
+const traceDir = opt("--trace");
+const tracePlaces = opt("--trace-places")?.split(",") ?? null;
+/** `--trace-cpu`: the traces sample the JavaScript too (V8's CPU profiler), which costs the open some time. */
+const traceCpu = args.includes("--trace-cpu");
+if (traceDir) mkdirSync(traceDir, { recursive: true });
 const items = JSON.parse(readFileSync(opt("--items") ?? new URL("./inner-items.json", import.meta.url), "utf8"));
 if (!app) { console.log("open.mjs: --app <url> is required"); process.exit(2); }
 // Taken away in the reverse of the order they were made: each puts back the Gitea source's owners and the clones root it
@@ -77,6 +83,9 @@ const nav = (section) => `.tf-nav a[data-section="${section}"], .tf-nav a[href="
 /** The cog, by its name: its link too names the place last shown in Settings. */
 const GEAR = `a.tf-iconbtn[aria-label="Settings"]`;
 const shown = ".tf-kept:not([hidden])";
+/** The fixture's page, its nav entry's section (#2727), and its yard on the source `fixture-page.mjs` adds (#2755). */
+const PAGE = "wasm-fixture.survey-desk";
+const YARD = `#/${PAGE}/perf-yard`;
 
 /**
  * The places. `start`: the address the app is opened at for a first visit; `press`: what is pressed (a selector,
@@ -139,6 +148,12 @@ const PLACES = [
   { name: "asset", parent: "assets", start: "#/assets", press: `${shown} ol.col[data-col="0"] button.row[data-asset="asset:perf-site"]`, hash: "#/asset/", useful: `ol.col[data-col="1"] button.row`, min: 5, back: "Escape" },
   { name: "standup", parent: "time", start: "#/time", press: `${shown} a[href="#/time/standup"]`, hash: "#/time/standup", useful: ".tf-su-h, .tf-su-body", min: 2, back: `${shown} a[href="#/time"]` },
   { name: "time", start: "#/docs", press: nav("time"), hash: "#/time", useful: ".tf-tm-wrap", min: 1, away: "docs" },
+  // An adapter page (spec #2719, #2755): the fixture's yard on its source `perf-yard`, which `fixture-page.mjs` installs
+  // into the backend's copy, opened by its nav entry (#2727; the copy's one source of the page), drawn from the mirror and
+  // then read; and a row's press, a transfer's address. Useful when its table's rows are drawn, then its head. Its table is
+  // watched: new transfers join at its top while nobody points (ADR-0067, #2745), which is `joined`, not moved (#2767).
+  { name: "adapter-page", start: "#/time", press: nav(PAGE), hash: `#/${PAGE}`, useful: `${shown} .tf-vt-body [role=row]`, min: 5, joins: ".tf-vt-body", away: "time" },
+  { name: "adapter-row", rounds: ["first", "return"], start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, useful: `${shown} .tf-pv h1`, min: 1, back: "Escape" },
   { name: "settings", start: "#/time", press: GEAR, hash: "#/settings", useful: ".tf-stg-src", min: 3, back: "Escape" },
   // The parts held unseen until their reads answer (the nothing-moves pass, 2026-11-17): usable once they show, as
   // `open-probe.js` counts no box held unseen. A Settings section is pressed from the rail and comes back from Sources;
@@ -276,6 +291,11 @@ await c.send("Emulation.setFocusEmulationEnabled", { enabled: true });
 await viewport(c, size);
 for (const view of windowViews) await js(`window.__TAURI_INTERNALS__.invoke("save_ticket_view", ${JSON.stringify({ view })})`);
 const cpu = (rate) => c.send("Emulation.setCPUThrottlingRate", { rate });
+const tr = tracer(c);
+/** What a traced open records: the main thread's tasks as DevTools shows them, and every GC, V8's and Blink's. */
+const TRACE = ["devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame", "toplevel", "v8.gc", "disabled-by-default-v8.gc", "cppgc", "blink.user_timing"];
+if (traceCpu) TRACE.push("disabled-by-default-v8.cpu_profiler");
+if (traceDir) await c.send("Performance.enable");
 
 /** Until the shown page's DOM has been quiet `ms`, at most `limit`. */
 async function quiet(ms = 1200, limit = 20000) {
@@ -321,14 +341,40 @@ async function key({ key, code, modifiers = 0, windowsVirtualKeyCode = 0 }) {
 }
 const ESCAPE = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 };
 
-async function measure(place) {
+/**
+ * One open, measured. With `--trace <dir>`, the heap as it stood before the press goes in the result (`heap`), and a
+ * place among `--trace-places` (every place when that is left out) runs the round under a Chrome trace with the GC
+ * events (#2775), written to `<dir>/<size>-<rate>x-<place>-<round>.json`, with `open:press`, `open:useful` and
+ * `open:drawn` marks at the probe's times, for `trace-open.mjs` or DevTools.
+ */
+async function measure(place, round = null, rate = null) {
+  if (!traceDir || round === null) return await open(place);
+  const metrics = Object.fromEntries((await c.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
+  // What the window keeps between starts (`localStorage`): a run of many places leaves more of it than one place's.
+  const stored = await js(`Object.keys(localStorage).map((k) => [k, (localStorage.getItem(k) ?? "").length])`).catch(() => []);
+  const heap = { usedMB: Math.round(metrics.JSHeapUsedSize / 1e5) / 10, totalMB: Math.round(metrics.JSHeapTotalSize / 1e5) / 10, documents: metrics.Documents, nodes: metrics.Nodes, listeners: metrics.JSEventListeners, stored: Object.fromEntries(stored) };
+  if (tracePlaces && !tracePlaces.includes(place.name)) return { ...(await open(place)), heap };
+  await tr.start(TRACE);
+  let r;
+  try {
+    r = await open(place);
+    // The probe's times as user-timing marks, so the trace shows where the open began, was useful and was drawn.
+    await js(`(() => { const r = ${JSON.stringify({ press: r.pressAt, useful: r.usefulMs, drawn: r.drawnMs })}; if (r.press === null) return 0; performance.mark("open:press", { startTime: r.press }); for (const k of ["useful", "drawn"]) if (r[k] !== null) performance.mark("open:" + k, { startTime: r.press + r[k] }); return 1; })()`);
+  } finally {
+    const events = await tr.stop();
+    writeFileSync(join(traceDir, `${size.name}-${rate}x-${place.name}-${round}.json`), JSON.stringify({ traceEvents: events }));
+  }
+  return { ...r, heap };
+}
+
+async function open(place) {
   // A folder a round came back to still open is folded first, so the press opens it.
   if (place.undo && (await js(`!!document.querySelector(${JSON.stringify(place.undo)})`))) { await press(place.undo); await quiet(800); }
   // A place that opens what its row names (`titled`) is useful once that name is drawn, not an earlier one.
   const at = place.key || place.go ? null : await find(place.press);
   const titled = place.titled ? at.text : null;
   const maxMs = place.inner ? 30000 : 12000;
-  await js(`__open.arm(${JSON.stringify({ useful: place.useful, min: place.min, hash: place.hash, anyKey: !!place.key, anywhere: !!place.anywhere, titled, marks: place.marks ?? {}, maxMs })})`);
+  await js(`__open.arm(${JSON.stringify({ useful: place.useful, min: place.min, hash: place.hash, anyKey: !!place.key, anywhere: !!place.anywhere, titled, marks: place.marks ?? {}, joins: place.joins ?? null, maxMs })})`);
   if (place.go) await js(`__open.go(${JSON.stringify(place.go)})`);
   else if (place.key) {
     await key(place.key);
@@ -359,7 +405,7 @@ async function leave(how) {
 
 const results = { app, at: new Date().toISOString(), size: size.name, throttles, places: [] };
 const save = () => writeFileSync(out, JSON.stringify(results, null, 1));
-const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}`;
+const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}${r.joined ? `, joined ${r.joined}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}${r.heap ? `, heap ${r.heap.usedMB} of ${r.heap.totalMB} MB, ${r.heap.documents} documents` : ""}`;
 
 for (const rate of throttles) {
   for (const place of placesAt(rate).filter(picked)) {
@@ -391,7 +437,7 @@ for (const rate of throttles) {
         await cpu(rate);
         const has = (round) => rounds.includes(round) && (!place.rounds || place.rounds.includes(round));
         if (has("first") && !place.returnsOnly) {
-          entry.first = await measure(place);
+          entry.first = await measure(place, "first", rate);
           console.log(`${rate}x ${place.name} first: ${say(entry.first)}`);
           await quiet(1000);
         }
@@ -401,7 +447,7 @@ for (const rate of throttles) {
           else if (place.back) await leave(place.back);
           else await leave(nav(place.away));
           if (place.setup) await leave(place.setup);
-          entry.return = await measure(place);
+          entry.return = await measure(place, "return", rate);
           console.log(`${rate}x ${place.name} return: ${say(entry.return)}`);
           await quiet(1000);
         }
@@ -428,7 +474,7 @@ for (const rate of throttles) {
           }
           else if (!place.away && place.back) { /* a place pressed from anywhere */ }
           if (place.setup) { await press(place.setup); await quiet(1200); }
-          entry[round] = await measure(place);
+          entry[round] = await measure(place, round, rate);
           console.log(`${rate}x ${place.name} ${round}: ${say(entry[round])}`);
           await quiet(1000);
         }
@@ -454,14 +500,14 @@ async function innerRounds(place, rate, entry) {
   }
   await cpu(rate);
   if (rounds.includes("first")) {
-    entry.first = await measure(place);
+    entry.first = await measure(place, "first", rate);
     console.log(`${rate}x ${place.name} first: ${say(entry.first)}`);
     await quiet(1000);
   }
   if (rounds.includes("return")) {
     if (!rounds.includes("first")) { await measure(place); await quiet(1000); }
     await leaveInner(place);
-    entry.return = await measure(place);
+    entry.return = await measure(place, "return", rate);
     console.log(`${rate}x ${place.name} return: ${say(entry.return)}`);
     await quiet(1000);
   }
@@ -474,7 +520,7 @@ async function innerRounds(place, rate, entry) {
     for (const section of tour) { await press(section === "settings" ? GEAR : nav(section)); await quiet(900); }
     if (round === "synced") { await js(SYNCED); await quiet(1500); }
     await goTo(place.start);
-    entry[round] = await measure(place);
+    entry[round] = await measure(place, round, rate);
     console.log(`${rate}x ${place.name} ${round}: ${say(entry[round])}`);
     await quiet(1000);
   }

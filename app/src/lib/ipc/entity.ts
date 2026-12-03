@@ -10,6 +10,7 @@
  */
 import { invoke } from "./invoke";
 import { viewDate } from "../time/format";
+import { mapBlocks } from "../tf/blocks/arrange";
 import type {
   ArchiveIndex,
   MarkScope,
@@ -337,6 +338,22 @@ export type {
   RepoBuilds,
   RepoPipelineRow,
   Republication,
+  PageAddress,
+  PageCrumb,
+  Pace,
+  PageTab,
+  ColumnKind,
+  Size,
+  TableColumn,
+  TableRow,
+  ViewValue,
+  FilterPill,
+  PageRail,
+  RailRow,
+  RailCount,
+  FilterSearch,
+  FilterRange,
+  RangeOption,
   RuleTicket,
   RunLog,
   RunPreset,
@@ -1087,8 +1104,11 @@ function withDateWords<V extends SourceView>(view: V | null): V | null {
     ...view,
     sections: view.sections.map((section) => ({
       ...section,
-      blocks: section.blocks.map((block) =>
-        block.type === "entities" ? { ...block, rows: block.rows.map((row) => (row.meta === null ? row : { ...row, meta: viewDate(row.meta, now) })) } : block,
+      // Every entity list, those an arrangement holds too (#2731).
+      blocks: section.blocks.map((outer) =>
+        mapBlocks(outer, (block) =>
+          block.type === "entities" ? { ...block, rows: block.rows.map((row) => (row.meta === null ? row : { ...row, meta: viewDate(row.meta, now) })) } : block,
+        ),
       ),
     })),
   };

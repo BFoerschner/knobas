@@ -7,12 +7,17 @@
 // word's last (the long-words pass, 2026-11-16: `everything-four-letters`, `everything-five-letters` and
 // `everything-word`, each of a word half the scale mirror holds). The `tickets-expanded-*` cases
 // press the same on a board whose every column had its *Show more* pressed four times (`EXPAND_PAGES`): 1,243 cards
-// on the scale database, the board the Windows pass measured (2026-11-14).
+// on the scale database, the board the Windows pass measured (2026-11-14). The `adapter-*` cases (spec #2719, #2755) are
+// an adapter page's keys, on the fixture's yard that `fixture-page.mjs` installs into the backend's copy: a pill pressed
+// with `Enter`, `↓` picking the next row, and `J` and `K` stepping to the next and the previous row's address.
 //
 //   node testenv/perf/keys.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--repeat 5] [--attach <port>]
 //                              [--check budget.json --lines real]
 //
 // Each case is set up, then its key is pressed as real input over the DevTools protocol (`Input.dispatchKeyEvent`).
+// A case may say when its answer is drawn (`ready`, a predicate run every frame): then `rows` is the first frame after
+// the key in which it holds, whatever reads drew it (`J` and `K`: the next transfer's title, from the held read, the
+// mirror's draw or the source's answer, whichever lands first).
 // In the page it records, from the key's own event time:
 //   rows     the first frame drawn after the reads the key sent at once have answered and their rows are in the DOM:
 //            what a person sees as the answer to the key. A read sent after the first of them answered is the page's
@@ -71,31 +76,55 @@ const PAGE = `
   let run = null;
   addEventListener("keydown", (e) => { if (run && run.key === null && e.key === run.expect) run.key = e.timeStamp; }, true);
   const frames = [];
-  const ROWS = "[data-entity], [role=option]";
+  const ROWS = "[data-entity], [role=option], .tf-vt-body > [role=row]";
   const onScreen = (e) => { const b = e.getBoundingClientRect(); return b.height > 0 && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth; };
   /** The reads the key sent at once: every one sent before the first of them answered (rows, in the header). */
   const atOnce = (mine) => { const ends = mine.filter((x) => x.end !== null).map((x) => x.end); if (!ends.length) return mine; const first = Math.min(...ends); return mine.filter((x) => x.start <= first); };
   // A key that sends no read (Docs' spaces filter, which narrows what the page holds): its rows are the first frame that changed after it.
   const answeredAt = (r) => { if (r.reads.length === 0) return r.key; const mine = atOnce(calls.filter((x) => r.key !== null && x.start >= r.key && r.reads.some(([cmd, holds, lacks]) => x.cmd === cmd && (!holds || x.what.includes(holds)) && (!lacks || !x.what.includes(lacks))))); return mine.length && mine.every((x) => x.end !== null) ? Math.max(...mine.map((x) => x.end)) : null; };
+  /** How many rows stand before \`e\` in its watched list's body (a case's \`joins\`). */
+  const rowsAbove = (body, e) => (body === null ? 0 : [...body.querySelectorAll("[role=row]")].indexOf(e));
+  /** A row's place: its box, and where it stands in a watched list's body. */
+  const place = (e) => {
+    const b = e.getBoundingClientRect();
+    const body = run?.joins ? e.closest(run.joins) : null;
+    return [e, b.top, b.left, b.height, body, body?.getBoundingClientRect().top ?? null, rowsAbove(body, e)];
+  };
+  /**
+   * A watched list's row pushed down by the rows that came in above it, a row's height each, its body where it was: new
+   * rows joining while the reader is off the list (spec #2719, ADR-0067), not a move (#2767, as \`open-probe.js\`).
+   */
+  const joined = (r, [e, top, left, height, body, bodyTop, above]) => {
+    if (!r.joins || body === null || !e.isConnected || !body.isConnected || height < 4) return false;
+    const b = e.getBoundingClientRect();
+    if (Math.abs(b.left - left) > 1 || Math.abs(body.getBoundingClientRect().top - bodyTop) > 1) return false;
+    const came = rowsAbove(body, e) - above;
+    return came > 0 && Math.abs(b.top - top - came * height) <= 1;
+  };
   const tick = (t) => {
     if (!run || run.done) return;
     frames.push(t);
     const r = run;
+    // A case that says when its answer is drawn (\`ready\`): the first frame after the key in which it holds.
+    if (r.ready && r.readyAt === null && r.key !== null) { try { if (r.ready()) r.readyAt = t; } catch {} }
     if (r.snap === null) {
-      const at = answeredAt(r);
-      if (at !== null && r.changes.some((c) => c >= at)) r.snap = [...r.el.querySelectorAll(ROWS)].filter(onScreen).map((e) => [e, e.getBoundingClientRect().top, e.getBoundingClientRect().left]);
-    } else if (r.snap.some(([e, top, left]) => !e.isConnected || Math.abs(e.getBoundingClientRect().top - top) > 1 || Math.abs(e.getBoundingClientRect().left - left) > 1)) {
-      r.movedFrames += 1;
-      r.snap = r.snap.filter(([e]) => e.isConnected).map(([e]) => [e, e.getBoundingClientRect().top, e.getBoundingClientRect().left]);
+      const at = r.ready ? r.readyAt : answeredAt(r);
+      if (at !== null && r.changes.some((c) => c >= at)) r.snap = [...r.el.querySelectorAll(ROWS)].filter(onScreen).map(place);
+    } else {
+      const moved = r.snap.filter((s) => !s[0].isConnected || Math.abs(s[0].getBoundingClientRect().top - s[1]) > 1 || Math.abs(s[0].getBoundingClientRect().left - s[2]) > 1);
+      if (moved.length) {
+        if (!moved.every((s) => joined(r, s))) r.movedFrames += 1;
+        r.snap = r.snap.filter(([e]) => e.isConnected).map(([e]) => place(e));
+      }
     }
     requestAnimationFrame(tick);
   };
   window.__keys = {
-    arm(expect, root, reads) {
+    arm(expect, root, reads, ready = null, joins = null) {
       calls.length = 0;
       frames.length = 0;
       const el = root.split(", ").map((sel) => document.querySelector(sel)).find(Boolean);
-      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0 };
+      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0, ready: ready ? new Function("return (" + ready + ")") : null, readyAt: null, joins };
       const r = run;
       const name = (n) => { const e = n.nodeType === 1 ? n : n.parentElement; return e ? e.tagName.toLowerCase() + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\s+/).join(".") : "") : "?"; };
       r.what = [];
@@ -114,8 +143,8 @@ const PAGE = `
       const lastEnd = r.reads.length === 0 ? r.key : answered.length ? Math.max(...answered.map((x) => x.end)) : null;
       const after = (t) => frames.find((f) => f >= t) ?? null;
       const changesAfter = lastEnd === null ? [] : r.changes.filter((t) => t >= lastEnd);
-      const firstChange = changesAfter[0] ?? null;
-      const rowsFrame = firstChange === null ? null : after(firstChange);
+      const firstChange = r.ready ? r.readyAt : (changesAfter[0] ?? null);
+      const rowsFrame = firstChange === null ? null : r.ready ? firstChange : after(firstChange);
       const lastChange = r.changes.length ? after(r.changes[r.changes.length - 1]) : null;
       const rel = (t) => (t === null ? null : Math.round((t - r.key) * 10) / 10);
       return {
@@ -271,7 +300,56 @@ const recentFilter = (before) => `
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
   return true;`;
+/** The fixture's yard, an adapter page, on the source `fixture-page.mjs` adds (#2755). */
+const YARD = "#/wasm-fixture.survey-desk/perf-yard";
+const YARD_ROWS = ".tf-kept:not([hidden]) .tf-vt-body [role=row]";
+/** The yard, unfiltered, its rows drawn. */
+const yard = `
+  if (location.hash !== ${JSON.stringify(YARD)}) location.hash = ${JSON.stringify(YARD)};
+  ${until(vis(YARD_ROWS))}
+  ${sleepIn(1200)}`;
+/** The yard with its pill `before` focused, the key that presses it next (#2734's pills). */
+const yardPill = (before) => `${yard}
+  const pill = [...document.querySelectorAll(".tf-kept:not([hidden]) .tf-vf .tf-fchips button")].find((b) => b.textContent.trim().startsWith(${JSON.stringify(before)}));
+  if (!pill) throw new Error("no pill " + ${JSON.stringify(before)});
+  pill.focus();
+  window.__pillFrom = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((row) => row.dataset.key).join(" ");
+  return true;`;
+/** The yard with its row `before` (from 0) picked and focused, as the arrows leave it (#2733). */
+const yardRow = (before) => `${yard}
+  const row = document.querySelectorAll(${JSON.stringify(YARD_ROWS)})[${Number(before)}];
+  row.click();
+  ${until(`!location.hash.startsWith(${JSON.stringify(YARD)}) || location.hash !== ${JSON.stringify(YARD)}`)}
+  history.back();
+  ${until(vis(YARD_ROWS))}
+  ${sleepIn(800)}
+  const picked = document.querySelector(".tf-kept:not([hidden]) .tf-vt-body [role=row].tf-vt-picked");
+  if (!picked) throw new Error("no row picked on the walk back");
+  picked.focus();
+  return true;`;
+/** A transfer's address opened from the yard's row `before`, so `J` and `K` walk the yard's rows (#2733). */
+const yardWalk = (before) => `${yard}
+  document.querySelectorAll(${JSON.stringify(YARD_ROWS)})[${Number(before)}].click();
+  ${until(`location.hash.startsWith(${JSON.stringify(`${YARD}/`)}) && !!document.querySelector(".tf-kept:not([hidden]) .tf-pv h1")`)}
+  ${sleepIn(1200)}
+  document.activeElement?.blur?.();
+  window.__walkFrom = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1").textContent;
+  return true;`;
+/** The pressed pill's rows drawn: the table holds other rows than before the key. */
+const PILLED = `(() => { const keys = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((row) => row.dataset.key).join(" "); return keys !== "" && keys !== window.__pillFrom; })()`;
+/** The next transfer's address drawn: its head's title, another than the one the key left. */
+const WALKED = `(() => { const h = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1"); return !!h && h.textContent.trim() !== "" && h.textContent !== window.__walkFrom; })()`;
+// A new address's first answer is what knobas holds of it, the held read or the mirror's draw (ADR-0067): that is the
+// answer a key waits for. The source's own answer lands over it and often draws nothing new, which the probe, reading
+// an answer off the change it makes, would count as a press that drew nothing.
+const ADAPTER_READS = [["page_held"]];
+const ADAPTER_ROOT = ".tf-kept:not([hidden]) .tf-pv";
+
 const CASES = [
+  { name: "adapter-pill", presses: [["Running", "Enter"], ["Waiting", "Enter"], ["Failed", "Enter"], ["Paused", "Enter"], ["Done", "Enter"]], setup: yardPill, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: PILLED, joins: ".tf-vt-body" },
+  { name: "adapter-pick", presses: [["0", "ArrowDown"], ["3", "ArrowDown"], ["7", "ArrowDown"], ["1", "ArrowDown"], ["5", "ArrowDown"], ["9", "ArrowDown"], ["2", "ArrowDown"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], joins: ".tf-vt-body" },
+  { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
+  { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
   { name: "tickets-not-project", presses: [["-project:PA", "Y"], ["-project:OP", "S"], ["-project:SCLDAT", "A"], ["-project:SCLMO", "B"], ["-project:SCLSE", "C"], ["-project:SCLWE", "B"], ["-project:SCLOP", "S"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
   { name: "tickets-not-priority", presses: [["-priority:Hig", "h"], ["-priority:Lo", "w"], ["-priority:Mediu", "m"], ["-priority:Highes", "t"], ["-priority:Lowes", "t"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
@@ -366,6 +444,14 @@ async function press(key) {
     await c.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: 8 });
     return;
   }
+  // `Enter` presses a focused button (a pill), the arrows pick a row: keys with a code of their own and no letter's.
+  const named = { Enter: [13, "\r"], ArrowDown: [40, null], ArrowUp: [38, null] }[key];
+  if (named) {
+    const [vk, text] = named;
+    await c.send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) });
+    await c.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: vk });
+    return;
+  }
   const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key;
   const vk = key.toUpperCase().charCodeAt(0);
   await c.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, text: key, unmodifiedText: key, windowsVirtualKeyCode: vk });
@@ -407,7 +493,7 @@ for (const rate of throttles) {
           await js(`(async () => { ${k.setup(before)} })()`);
           await cpu(rate);
           await sleep(400);
-          if (!(await js(`__keys.arm(${JSON.stringify(key)}, ${JSON.stringify(k.root)}, ${JSON.stringify(k.reads)})`))) throw new Error("no root");
+          if (!(await js(`__keys.arm(${JSON.stringify(key)}, ${JSON.stringify(k.root)}, ${JSON.stringify(k.reads)}, ${JSON.stringify(k.ready ?? null)}, ${JSON.stringify(k.joins ?? null)})`))) throw new Error("no root");
           await press(key);
           await sleep(settleMs);
           const r = await js("__keys.result()");

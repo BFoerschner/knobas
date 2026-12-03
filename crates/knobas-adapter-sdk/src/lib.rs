@@ -166,9 +166,23 @@ use knobas_source::{pipeline, run, view};
     feature = "v1_3",
     feature = "v1_5",
     feature = "v1_6",
-    feature = "v1_7"
+    feature = "v1_7",
+    feature = "v1_8"
 )))]
 pub const INTERFACE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The `knobas:adapter` version this SDK builds against: the frozen 1.8.0
+/// world, under the `v1_8` feature.
+#[cfg(all(
+    feature = "v1_8",
+    not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7"
+    ))
+))]
+pub const INTERFACE_VERSION: &str = "1.8.0";
 /// The `knobas:adapter` version this SDK builds against: the frozen 1.7.0
 /// world, under the `v1_7` feature.
 #[cfg(all(
@@ -205,11 +219,31 @@ pub mod bindings {
         feature = "v1_3",
         feature = "v1_5",
         feature = "v1_6",
-        feature = "v1_7"
+        feature = "v1_7",
+        feature = "v1_8"
     )))]
     wit_bindgen::generate!({
         world: "adapter",
         path: "../knobas-wasm-host/wit",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
+    #[cfg(all(
+        feature = "v1_8",
+        not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        ))
+    ))]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.8.0",
         pub_export_macro: true,
         export_macro_name: "export_world",
         default_bindings_module: "knobas_adapter_sdk::bindings",
@@ -1199,6 +1233,183 @@ pub trait Adapter: Sized + 'static {
         let _ = note;
         Ok(())
     }
+
+    // The families of 1.9.0 (spec #2719), gated on the current world (none
+    // of `v1_0` to `v1_8`).
+    //
+    // -- pages
+
+    /// The view of one address on the page your custom role's claim declares
+    /// (1.9.0, #2726): `knobas_source::Source::page_view`. `address.path` is
+    /// yours, `address.state` the view state knobas keeps in the address.
+    /// Answer it from the source, as a view of blocks with a
+    /// [`Block::PageHead`](spi::view::Block::PageHead) first. A path you do
+    /// not know is your own view of it, saying so, never `None`; a failed
+    /// read is an error.
+    ///
+    /// The default is `None`, no page, which is what a component built
+    /// against 1.8.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_view(
+        &self,
+        address: &knobas_source::page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = address;
+        Ok(None)
+    }
+
+    /// The rail of this source's page `page`, the custom role your claim
+    /// declares it on (1.9.0, #2735): `knobas_source::Source::page_rail`.
+    /// Answer your own source's rows, each with the address it opens; knobas
+    /// stacks every source's rail into one tree under a row per source, so
+    /// you never need to know your sibling sources. A failed read is an
+    /// error.
+    ///
+    /// The default is `None`, no rail, which is what a component built
+    /// against 1.8.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_rail(&self, page: &str) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
+        let _ = page;
+        Ok(None)
+    }
+
+    /// The items of the list of `address`'s table `table` older than
+    /// `before`, the key of that table's last row, or empty for a table with
+    /// no row: then the items past what its answer lists (1.9.0, #2747):
+    /// `knobas_source::Source::page_older`. `table` is the table's `id`,
+    /// empty for your view's table that names none (#2773), so a view with
+    /// two tables knows which is read. Read them from the source, newest
+    /// first, at most `count`, narrowed by the view state as that table is,
+    /// each the item your sync would have emitted: knobas draws them with
+    /// your [`page_draw`](Adapter::page_draw), takes the rows of the drawn
+    /// table of that `id`, joins them under the table's rows and stores
+    /// nothing. Give the table an `older` so knobas asks. Fewer than `count`
+    /// is the start of the history; a failed read is an error.
+    ///
+    /// The default is `None`, no older rows, which is what a component built
+    /// against 1.8.0 or earlier answers too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_older(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        table: &str,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        let _ = (address, table, before, count);
+        Ok(None)
+    }
+
+    /// The rows of `address`'s table `table` keyed `keys`, read from the
+    /// source whatever the address's view state narrows (1.9.0, #2766):
+    /// `knobas_source::Source::page_rows`. `table` is the table's `id`,
+    /// empty for your view's table that names none (#2773): each table is
+    /// asked for its own rows. knobas asks for the rows the table drew
+    /// that your answer of the address left out, because they stopped
+    /// matching the reader's filter, and draws each where it stood in its
+    /// new state until the reader filters again. Answer each as that table
+    /// draws it, with the same columns; leave out a key you no longer know,
+    /// and knobas keeps that row muted as last answered. A failed read is
+    /// an error.
+    ///
+    /// The default is `None`, no rows by key: every row an answer left out
+    /// stays muted. A component built against 1.8.0 or earlier answers it
+    /// too.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_rows(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        table: &str,
+        keys: &[String],
+    ) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourceError> {
+        let _ = (address, table, keys);
+        Ok(None)
+    }
+
+    /// The view of `address` as far as the mirror's `records` can draw it,
+    /// reading nothing (1.9.0, #2738): `knobas_source::Source::page_draw`.
+    /// `records` are the live items of the kinds your page names in `draws`
+    /// (`RoleClaim::with_page_draws`), newest first, as your sync emitted
+    /// them. Draw them with the blocks your [`page_view`](Adapter::page_view)
+    /// draws, so the source's answer lands on the same view where nothing
+    /// moved since the sync; knobas says it is as of the last sync and
+    /// offers none of its actions until the source has answered.
+    ///
+    /// A pure call, as [`mirror_view`](Adapter::mirror_view) is: no network,
+    /// a short deadline. The default draws nothing, and the page waits for
+    /// the source; so does a component built against 1.8.0 or earlier.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn page_draw(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<view::SourceView> {
+        let _ = (address, records);
+        None
+    }
+
+    /// The rail of this source's page `page` as far as the mirror's
+    /// `records` can draw it, reading nothing (1.9.0, #2739):
+    /// `knobas_source::Source::rail_draw`. `records` are those
+    /// [`page_draw`](Adapter::page_draw) is handed. Draw the rows and counts
+    /// your [`page_rail`](Adapter::page_rail) answers: knobas draws it after
+    /// a restart for every source before any answers, and for a source the
+    /// reader shut, whose counts are then its last sync's.
+    ///
+    /// A pure call, as [`page_draw`](Adapter::page_draw) is. The default
+    /// draws nothing, and the source's row stands alone until it answers;
+    /// so does a component built against 1.8.0 or earlier.
+    #[cfg(not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    )))]
+    fn rail_draw(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+    ) -> Option<knobas_source::page::PageRail> {
+        let _ = (page, records);
+        None
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a
@@ -1301,9 +1512,24 @@ mod tests {
             feature = "v1_3",
             feature = "v1_5",
             feature = "v1_6",
-            feature = "v1_7"
+            feature = "v1_7",
+            feature = "v1_8"
         )))]
         assert_eq!(super::INTERFACE_VERSION, wit_version(wit));
+        #[cfg(all(
+            feature = "v1_8",
+            not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7"
+            ))
+        ))]
+        assert_eq!(
+            super::INTERFACE_VERSION,
+            wit_version(include_str!("../wit-1.8.0/adapter.wit"))
+        );
         #[cfg(all(
             feature = "v1_7",
             not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5", feature = "v1_6"))

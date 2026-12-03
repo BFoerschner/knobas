@@ -38,6 +38,7 @@ import {
   type WriteState,
 } from "../ipc/sources";
 import { minutesOf } from "../time/week";
+import { addressOfWrite } from "../tf/adapter-page/address";
 
 /**
  * Whether the queue panel is open. Module-level for one reason: a toast about
@@ -513,6 +514,9 @@ export function writeWords(
         return [{ text: "Set " }, { text: parameter, code: true }, { text: title === null ? "" : ` on ${title}` }];
       }
       case "SourceAction":
+        // One pressed on a page's address (#2749) names the page and the address's title, which its snapshot carries:
+        // the mirror holds no item there to look a title up by.
+        if (addressOfWrite(op?.["fields"]) !== null) return addressWords(row.target_snapshot);
         return titled("Action on", "An action on an item");
       case "ReplyToThread":
         return [{ text: "Reply on " }, key];
@@ -534,6 +538,19 @@ export function writeWords(
   if (said !== null) return said.filter((part) => part.text !== "");
   const title = name(row.entity_id);
   return [{ text: title === null ? "A write" : `A write to ${title}` }];
+}
+
+/**
+ * A write to a page's address (#2749): *Action on Survey desk › Yard*, the page's name and the title of the page head
+ * knobas last read there, as the queue took them when the write was queued. The page alone where no read of the address
+ * was held; *An action on a page* where the snapshot says neither.
+ */
+function addressWords(snapshot: unknown): WritePart[] {
+  const named = (typeof snapshot === "object" && snapshot !== null ? snapshot : {}) as { page?: unknown; title?: unknown };
+  const page = typeof named.page === "string" && named.page !== "" ? named.page : null;
+  const title = typeof named.title === "string" && named.title !== "" ? named.title : null;
+  if (page === null) return [{ text: title === null ? "An action on a page" : `Action on ${title}` }];
+  return [{ text: title === null ? `Action on ${page}` : `Action on ${page} › ${title}` }];
 }
 
 /**

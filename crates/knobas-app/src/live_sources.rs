@@ -12,6 +12,11 @@
 //! real profile is never touched (P13). In a debug build the demo profile's
 //! secret store is its `dev-secrets.json`, not the keychain (#2384), so any
 //! debug binary or bundle reads what this wrote without a prompt.
+//!
+//! **An external adapter first** (#2728). `--install <manifest>` installs a
+//! local manifest's adapter through `sources::install` before the sources are
+//! applied, once ([`install_local`]): `testenv/fixture-sources.sh` installs
+//! the fixture this way for `just fixture-demo`.
 
 use std::io::Read as _;
 use std::sync::Arc;
@@ -21,7 +26,10 @@ use knobas_sync::config::{self, AuthState, CredentialHealth};
 use knobas_sync::scheduler::AdapterRegistry;
 use sqlx::PgPool;
 
+use crate::sources::install::{self, InstallError};
+use crate::sources::installed;
 use crate::sources::live::LiveSources;
+use crate::sources::remote::{Endpoints, Origin};
 use crate::sources::{NewSource, SecretInput, SourcePatch, SourcesError, crud};
 
 /// The first argument that selects this subcommand.
@@ -90,6 +98,110 @@ pub async fn apply(
     Ok(Outcome { applied, health })
 }
 
+/// What [`install_local`] did with a manifest (#2728).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installed {
+    /// Its adapter was not installed, and now is.
+    Added,
+    /// The installed one is this artifact already: nothing written.
+    Unchanged,
+    /// Another artifact of the kind was installed; this one replaced it,
+    /// and the kind's sources stay.
+    Updated,
+}
+
+/// Install the adapter of the local manifest at `manifest_path` into the
+/// profile whose artifact store is `store`, through `sources::install`, and
+/// only once: an install of the same artifact is left as it is. A rebuilt
+/// artifact (another hash) goes through `installed::update`, so the kind's
+/// sources and what they synced stay. A manifest under another path than the
+/// install's (another checkout's build) becomes the install's origin first,
+/// so the update reads this one. `just fixture-demo`'s install.
+///
+/// # Errors
+/// [`InstallError`] naming the check that refused the manifest or artifact,
+/// or what failed.
+pub async fn install_local(
+    pool: &PgPool,
+    registry: &crate::sources::Registry,
+    live: &LiveSources,
+    store: &std::path::Path,
+    manifest_path: &std::path::Path,
+) -> Result<Installed, InstallError> {
+    let path =
+        std::path::absolute(manifest_path).map_err(|error| InstallError::ManifestUnreadable {
+            path: manifest_path.display().to_string(),
+            error,
+        })?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| InstallError::ManifestUnreadable {
+            path: path.display().to_string(),
+            error,
+        })?;
+    let manifest = knobas_wasm_host::manifest::Manifest::parse(&text)?;
+    let kind = manifest.adapter_kind.as_str();
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "select artifact_sha256, source_url, tag from knobas.external_adapter
+          where adapter_kind = $1",
+    )
+    .bind(kind)
+    .fetch_optional(pool)
+    .await?;
+    let Some((sha256, source_url, tag)) = row else {
+        install::install(pool, registry, store, &path).await?;
+        return Ok(Installed::Added);
+    };
+    if sha256 == manifest.artifact.sha256 {
+        return Ok(Installed::Unchanged);
+    }
+    // The origin as the install records a local one, so the update reads
+    // this manifest. No app path moves an origin: the one write here that
+    // is not the install's or the update's, and a refused update takes it
+    // back, so a refusal changes nothing installed, as `installed::update`
+    // promises.
+    let origin = Origin::Local(path).record(&Endpoints::default());
+    let moved = source_url != origin;
+    if moved {
+        set_origin(pool, kind, &origin, None).await?;
+    }
+    let updated = installed::update(
+        pool,
+        registry,
+        live,
+        store,
+        &Endpoints::default(),
+        kind,
+        None,
+        &[],
+    )
+    .await;
+    if let Err(error) = updated {
+        if moved {
+            set_origin(pool, kind, &source_url, tag.as_deref()).await?;
+        }
+        return Err(error);
+    }
+    Ok(Installed::Updated)
+}
+
+/// Record `source_url` and `tag` as where the install of `kind` came from.
+async fn set_origin(
+    pool: &PgPool,
+    kind: &str,
+    source_url: &str,
+    tag: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "update knobas.external_adapter set source_url = $2, tag = $3 where adapter_kind = $1",
+    )
+    .bind(kind)
+    .bind(source_url)
+    .bind(tag)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
 /// Remove the source `id` with what it synced, and its credential. `false`
 /// when there was none.
 ///
@@ -126,7 +238,8 @@ pub fn main_if_asked() -> Option<i32> {
 }
 
 const USAGE: &str = "usage: knobas-app live-sources apply|remove --demo [--data-dir <dir>] \
-                     [<id>...]  (apply reads a JSON array of sources on stdin)";
+                     [--install <manifest>] [<id>...]  (apply reads a JSON array of sources on \
+                     stdin; --install installs that adapter first, once)";
 
 fn run(args: &[String]) -> Result<(), String> {
     if !cfg!(debug_assertions) {
@@ -136,6 +249,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut demo = false;
     let mut data_dir = None;
     let mut ids = Vec::new();
+    let mut manifest = None;
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -143,6 +257,9 @@ fn run(args: &[String]) -> Result<(), String> {
             // A scratch profile, for the recipe's own tests: the app data
             // directory the profile goes under, in place of the platform's.
             "--data-dir" => data_dir = Some(rest.next().ok_or(USAGE)?.into()),
+            // An external adapter's local manifest, installed before the
+            // sources are applied (`testenv/fixture-sources.sh`, #2728).
+            "--install" => manifest = Some(std::path::PathBuf::from(rest.next().ok_or(USAGE)?)),
             id => ids.push(id.to_owned()),
         }
     }
@@ -173,11 +290,12 @@ fn run(args: &[String]) -> Result<(), String> {
         "remove" => Vec::new(),
         _ => return Err(USAGE.to_owned()),
     };
-    tauri::async_runtime::block_on(over_profile(&profile, sources, ids))
+    tauri::async_runtime::block_on(over_profile(&profile, manifest, sources, ids))
 }
 
 async fn over_profile(
     profile: &crate::Profile,
+    manifest: Option<std::path::PathBuf>,
     sources: Vec<NewSource>,
     remove_ids: Vec<String>,
 ) -> Result<(), String> {
@@ -192,8 +310,36 @@ async fn over_profile(
             .map_err(|e| format!("migrating: {e}"))?;
         let secrets =
             crate::sources::secret_store(profile, crate::sources::SecretStoreKind::Keychain);
-        let registry: Arc<dyn AdapterRegistry> = Arc::new(crate::sources::Registry::default());
+        // The installed adapters as the app loads them, so a source of one
+        // is added through the registry that holds it. Only when the run
+        // installs one or adds a source of a kind not compiled in: loading
+        // compiles each artifact (about 3 s for the fixture), which
+        // `just live-demo`'s built-in sources never need.
+        let installed = crate::sources::Registry::default();
+        let store = install::store_dir(&profile.dir);
+        let built_in: Vec<String> = installed
+            .templates()
+            .into_iter()
+            .map(|d| d.adapter_kind)
+            .collect();
+        if manifest.is_some() || sources.iter().any(|s| !built_in.contains(&s.adapter_kind)) {
+            install::load_installed(db.pool(), &installed, &store)
+                .await
+                .map_err(|e| format!("loading the installed adapters: {e}"))?;
+        }
         let live = LiveSources::default();
+        if let Some(path) = manifest {
+            let done = install_local(db.pool(), &installed, &live, &store, &path)
+                .await
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let verb = match done {
+                Installed::Added => "installed",
+                Installed::Unchanged => "already installed, unchanged",
+                Installed::Updated => "updated to this build",
+            };
+            println!("{}: {verb}", path.display());
+        }
+        let registry: Arc<dyn AdapterRegistry> = Arc::new(installed);
         let mut failed = 0;
         // Added or updated, but the product refused the credential or did not
         // answer the test: a stale seed token, which the run must not pass

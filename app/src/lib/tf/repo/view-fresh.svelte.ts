@@ -22,14 +22,28 @@ export const HELD_AFTER_MS = 30_000;
 /**
  * The line over a view drawn from what knobas held (`held_at`), or `null` for
  * a read made now or a moment ago: from when it is, then that `source` is
- * read behind it, or why it did not answer.
+ * read behind it, or why it did not answer. A failure is said however young
+ * the answer drawn is (#2730): a page that keeps its answer after a failed
+ * read says so.
  */
 export function heldLine(heldAt: string | null | undefined, source: string, failed: string | null, now: Date = new Date()): string | null {
   if (heldAt === null || heldAt === undefined) return null;
   const at = new Date(heldAt).getTime();
-  if (Number.isNaN(at) || now.getTime() - at < HELD_AFTER_MS) return null;
+  if (Number.isNaN(at) || (failed === null && now.getTime() - at < HELD_AFTER_MS)) return null;
   const when = ago(heldAt, now);
   const read = `As knobas read it ${when === "just now" ? "a moment ago" : when}.`;
+  return failed === null ? `${read} Checking ${source}…` : `${read} ${source} did not answer: ${failed}`;
+}
+
+/**
+ * The line over a view an adapter page drew from the mirror (#2738, ADR-0042): that it is as of the last sync, at
+ * `syncedAt`, then that `source` is read behind it, or why it did not answer. Said however recent the sync: a draw is
+ * never the source's answer.
+ */
+export function syncedLine(syncedAt: string | null | undefined, source: string, failed: string | null, now: Date = new Date()): string | null {
+  if (syncedAt === null || syncedAt === undefined || Number.isNaN(new Date(syncedAt).getTime())) return null;
+  const when = ago(syncedAt, now);
+  const read = `As of the last sync, ${when === "just now" ? "a moment ago" : when}.`;
   return failed === null ? `${read} Checking ${source}…` : `${read} ${source} did not answer: ${failed}`;
 }
 

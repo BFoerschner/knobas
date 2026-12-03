@@ -444,6 +444,47 @@ pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), Strin
     Ok(())
 }
 
+/// Clause 32 (#2741, spec #2719): the tones a kind counts on the nav are
+/// tones its state map draws, each named once, on a kind the descriptor
+/// declares. A tone no value of the map has would count nothing, ever, and
+/// say so to nobody.
+///
+/// # Errors
+///
+/// A sentence naming the kind and the tone.
+pub fn check_nav_counts(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in d.payload_paths.iter().filter(|p| !p.nav_counts.is_empty()) {
+        let kind = paths.kind.as_str();
+        if !d.entity_kinds.iter().any(|k| k.id == kind) {
+            return Err(format!(
+                "kind {kind:?} counts on the nav, and the descriptor declares no such kind"
+            ));
+        }
+        for (n, tone) in paths.nav_counts.iter().enumerate() {
+            let word = serde_json::to_value(tone)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            if paths.nav_counts[..n].contains(tone) {
+                return Err(format!(
+                    "kind {kind:?} counts the tone {word:?} on the nav twice"
+                ));
+            }
+            let drawn = paths
+                .state
+                .iter()
+                .flat_map(|candidate| &candidate.values)
+                .any(|value| value.tone == Some(*tone));
+            if !drawn {
+                return Err(format!(
+                    "kind {kind:?} counts the tone {word:?} on the nav, which its state map does not draw"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Clause 27 (#2686): each kind's `config_projects` names a property of
 /// `config_schema` typed as an array (the project keys a saved view's
 /// warning counts against), and only a saved-view kind declares it. A typo
@@ -885,6 +926,106 @@ where
     //     every path names non-blank keys -- see `check_saved_view_paths`.
     if let Err(error) = check_saved_view_paths(&d) {
         panic!("descriptor.payload_paths: {error}");
+    }
+    // 29. A custom role's page (#2725, ADR-0066): each page is a custom
+    //     role's of this adapter, one per role, named in at most 32
+    //     characters, none blank, and drawn from declared kinds (#2738)
+    //     -- see `role::check_pages`.
+    if let Err(error) = crate::role::check_pages(&d) {
+        panic!("descriptor.roles: {error}");
+    }
+    // 30. A kind whose items expire (#2751, ADR-0068): it declares where its
+    //     finished instant is and which states of its map rest, and the
+    //     records above resolve the finished instant and the group -- see
+    //     `expiry::check` and `expiry::ExpiryCheck`.
+    if let Err(error) = crate::expiry::check(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    let mut expiry = crate::expiry::ExpiryCheck::new(&d);
+    for item in &sink.0 {
+        expiry.observe(&item.kind, &item.payload);
+    }
+    for verdict in expiry.finish() {
+        if let Some(miss) = verdict.miss {
+            panic!(
+                "descriptor.payload_paths: kind {:?} expires, and no record resolves its {} at {}",
+                verdict.kind, miss.field, miss.path
+            );
+        }
+    }
+    // 31. Where a kind's items open (#2740): a page this adapter brings and
+    //     a path holding `{key}` once -- see `page::check_opens_at` -- and
+    //     the address of the first record of each such kind above is a page
+    //     the source answers, never no page.
+    if let Err(error) = crate::page::check_opens_at(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    for paths in &d.payload_paths {
+        let Some(opens) = &paths.opens_at else {
+            continue;
+        };
+        let Some(item) = sink.0.iter().find(|item| item.kind == paths.kind) else {
+            continue;
+        };
+        let path = opens
+            .path_of(&item.entity.key)
+            .expect("a well-formed path holds `{key}`, and a key is not blank");
+        let address = crate::page::PageAddress::new(opens.page.clone(), path);
+        match s.page_view(&address).await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!(
+                "descriptor.payload_paths: kind {:?} opens at {address:?}, and page_view answers \
+                 no page there for {}",
+                paths.kind, item.entity
+            ),
+            Err(error) => panic!(
+                "descriptor.payload_paths: kind {:?} opens at {address:?}, and page_view fails \
+                 there for {}: {error}",
+                paths.kind, item.entity
+            ),
+        }
+    }
+    // 32. The tones a kind counts on the nav (#2741): each is drawn by the
+    //     kind's state map, named once -- see `check_nav_counts`.
+    if let Err(error) = check_nav_counts(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    // 33. The tables of a page's view name themselves apart (#2773): a read
+    //     by key or past the mirror names the table it is of, so at most one
+    //     table of a view names no `id` and no two share one -- see
+    //     `SourceView::check_tables`. Held on the first address of each page
+    //     and on the addresses clause 31 opens, wherever the source answers.
+    //     The external host refuses such a view as a failed read
+    //     (`family::pages::page_view`), and that is how the battery sees an
+    //     external adapter's, so a page's first address whose read fails
+    //     fails here too.
+    let mut addresses: Vec<crate::page::PageAddress> = d
+        .roles
+        .iter()
+        .filter(|claim| claim.page.is_some())
+        .map(|claim| crate::page::PageAddress::new(claim.role.clone(), ""))
+        .collect();
+    for paths in &d.payload_paths {
+        let (Some(opens), Some(item)) = (
+            &paths.opens_at,
+            sink.0.iter().find(|item| item.kind == paths.kind),
+        ) else {
+            continue;
+        };
+        if let Some(path) = opens.path_of(&item.entity.key) {
+            addresses.push(crate::page::PageAddress::new(opens.page.clone(), path));
+        }
+    }
+    for address in addresses {
+        match s.page_view(&address).await {
+            Ok(Some(view)) => {
+                if let Err(error) = view.check_tables() {
+                    panic!("page_view of {address:?}: {error}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => panic!("page_view of {address:?} fails: {error}"),
+        }
     }
 }
 
@@ -3267,6 +3408,28 @@ mod tests {
         MalformedSearchAlias,
         /// Lists a well-spelled search alias: conforming.
         DeclaresASearchAlias,
+        /// Claims its custom role `test:thing` with the page "Things":
+        /// conforming (clause 29, #2725).
+        DeclaresAPage,
+        /// Claims `test:thing` with a page whose name is blank (clause 29).
+        DeclaresAPageWithABlankName,
+        /// Claims `test:thing` with a page, opens its tickets there at
+        /// `ticket/{key}`, and answers that address: conforming (clause 31,
+        /// #2740).
+        OpensItsTicketsOnItsPage,
+        /// Opens its tickets on its page, whose view it never answers.
+        OpensItsTicketsWhereItAnswersNoPage,
+        /// Claims `test:thing` with a page whose first address answers two
+        /// tables, one in a side panel, each named apart: conforming
+        /// (clause 33, #2773).
+        DrawsTwoTablesNamedApart,
+        /// The same two tables, neither naming itself (clause 33).
+        DrawsTwoTablesNamingNone,
+        /// The same two tables behind the external host, which fails the
+        /// read of such a view (clause 33).
+        DrawsTwoTablesNamingNoneBehindTheHost,
+        /// Opens its tickets at a path without `{key}`.
+        OpensItsTicketsAtAPathWithoutTheKey,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3407,6 +3570,18 @@ mod tests {
                             vec![RoleClaim::new(MONITORING, [])]
                         }
                         Behavior::ClaimsItsCustomRole => vec![RoleClaim::new("test:thing", [])],
+                        Behavior::DeclaresAPage
+                        | Behavior::DrawsTwoTablesNamedApart
+                        | Behavior::DrawsTwoTablesNamingNone
+                        | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
+                        | Behavior::OpensItsTicketsOnItsPage
+                        | Behavior::OpensItsTicketsWhereItAnswersNoPage
+                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
+                            vec![RoleClaim::new("test:thing", []).with_page("Things")]
+                        }
+                        Behavior::DeclaresAPageWithABlankName => {
+                            vec![RoleClaim::new("test:thing", []).with_page(" ")]
+                        }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
                             vec![RoleClaim::new("other-adapter:thing", [])]
                         }
@@ -3597,6 +3772,21 @@ mod tests {
                         }
                         Behavior::EditorNameOnATicket => vec![KindPaths {
                             editor_name: vec![PayloadPath::of(["fields", "status", "name"])],
+                            ..good
+                        }],
+                        Behavior::OpensItsTicketsOnItsPage
+                        | Behavior::OpensItsTicketsWhereItAnswersNoPage => vec![KindPaths {
+                            opens_at: Some(crate::page::OpensAt {
+                                page: "test:thing".to_owned(),
+                                path: "ticket/{key}".to_owned(),
+                            }),
+                            ..good
+                        }],
+                        Behavior::OpensItsTicketsAtAPathWithoutTheKey => vec![KindPaths {
+                            opens_at: Some(crate::page::OpensAt {
+                                page: "test:thing".to_owned(),
+                                path: "ticket".to_owned(),
+                            }),
                             ..good
                         }],
                         Behavior::EditorNameOntoAnObject => vec![KindPaths {
@@ -3920,6 +4110,55 @@ mod tests {
                     ..ConnectionInfo::default()
                 }),
             }
+        }
+
+        async fn page_view(
+            &self,
+            address: &crate::page::PageAddress,
+        ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            if self.behavior == Behavior::DrawsTwoTablesNamingNoneBehindTheHost
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                // As `knobas-wasm-host`'s `family::pages::page_view` refuses it.
+                return Err(SourceError::protocol(
+                    "test adapter: page view of \"\": two tables name no `id`: every table of a \
+                     view but one names itself",
+                ));
+            }
+            let two = match self.behavior {
+                Behavior::DrawsTwoTablesNamedApart => Some("steps"),
+                Behavior::DrawsTwoTablesNamingNone => Some(""),
+                _ => None,
+            };
+            if let Some(id) = two
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let table = |id: &str| {
+                    serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                        "type": "table", "id": id, "columns": [], "rows": [], "empty": "",
+                    }))
+                    .expect("a table")
+                };
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![crate::view::Block::SidePanel {
+                            width: None,
+                            panel: Box::new(table(id)),
+                            main: Box::new(table("")),
+                        }],
+                    },
+                ])));
+            }
+            let answers = matches!(self.behavior, Behavior::OpensItsTicketsOnItsPage)
+                && address.page == "test:thing"
+                && address.path.starts_with("ticket/");
+            Ok(answers.then(|| crate::view::SourceView::new(Vec::new())))
         }
 
         async fn sync(
@@ -4491,6 +4730,87 @@ mod tests {
         .await;
     }
 
+    // -- clause 29: a custom role's page (#2725) -----------------------------
+
+    #[tokio::test]
+    async fn accepts_a_page_on_the_adapter_s_custom_role() {
+        run(Behavior::DeclaresAPage)
+            .await
+            .expect("a named page on a custom role of the adapter's own kind");
+    }
+
+    /// Clause 10 has nothing to say of a page: clause 29 refuses one its
+    /// nav entry could not name.
+    #[tokio::test]
+    async fn rejects_a_page_with_a_blank_name() {
+        rejects(
+            Behavior::DeclaresAPageWithABlankName,
+            r#"descriptor.roles: role "test:thing" declares a page with a blank name"#,
+        )
+        .await;
+    }
+
+    // -- clause 31: where a kind's items open (#2740) ---------------------
+
+    #[tokio::test]
+    async fn accepts_a_kind_that_opens_at_an_address_its_page_answers() {
+        run(Behavior::OpensItsTicketsOnItsPage)
+            .await
+            .expect("tickets open on the adapter's own page, which answers there");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_opens_where_its_source_answers_no_page() {
+        rejects(
+            Behavior::OpensItsTicketsWhereItAnswersNoPage,
+            r#"descriptor.payload_paths: kind "ticket" opens at"#,
+        )
+        .await;
+        rejects(
+            Behavior::OpensItsTicketsWhereItAnswersNoPage,
+            "page_view answers no page there",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_opens_at_a_path_without_its_key() {
+        rejects(
+            Behavior::OpensItsTicketsAtAPathWithoutTheKey,
+            r#"descriptor.payload_paths: kind "ticket" opens at "ticket", which does not hold `{key}` exactly once"#,
+        )
+        .await;
+    }
+
+    // -- clause 33: the tables of a view name themselves apart (#2773) -----
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_tables_name_themselves_apart() {
+        run(Behavior::DrawsTwoTablesNamedApart)
+            .await
+            .expect("a table in a side panel named apart from the main one");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_page_with_two_tables_that_name_none() {
+        rejects(
+            Behavior::DrawsTwoTablesNamingNone,
+            "two tables name no `id`: every table of a view but one names itself",
+        )
+        .await;
+    }
+
+    /// Through the external host, which is how an adapter with a page runs
+    /// the battery, such a view is a failed read: clause 33 fails on it too.
+    #[tokio::test]
+    async fn rejects_a_page_whose_read_the_host_fails_for_its_tables() {
+        rejects(
+            Behavior::DrawsTwoTablesNamingNoneBehindTheHost,
+            "fails: protocol: test adapter: page view of \"\": two tables name no `id`",
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn accepts_well_spelled_search_aliases() {
         run(Behavior::DeclaresASearchAlias)
@@ -5020,6 +5340,55 @@ mod tests {
             entry: PayloadPath::default(),
         }];
         assert_eq!(super::check_saved_view_paths(&d), Ok(()));
+    }
+
+    // -- clause 32: the tones that count on the nav (#2741) -----------------
+
+    #[test]
+    fn a_kind_counts_on_the_nav_only_tones_its_state_map_draws() {
+        use knobas_spi_types::payload::{KindPaths, PayloadPath, StatePath, StateValue};
+        use knobas_spi_types::tone::Tone;
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        let kind = d.entity_kinds[0].id.clone();
+        d.payload_paths = vec![KindPaths {
+            kind: kind.clone(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                values: vec![
+                    StateValue::of("waiting", Tone::Warn),
+                    StateValue::of("failed", Tone::Err),
+                ],
+                ..StatePath::default()
+            }],
+            nav_counts: vec![Tone::Warn, Tone::Err],
+            ..KindPaths::default()
+        }];
+        assert_eq!(super::check_nav_counts(&d), Ok(()));
+
+        d.payload_paths[0].nav_counts = vec![Tone::Warn, Tone::Info];
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            format!(
+                "kind {kind:?} counts the tone \"info\" on the nav, which its state map does not draw"
+            )
+        );
+
+        d.payload_paths[0].nav_counts = vec![Tone::Err, Tone::Err];
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            format!("kind {kind:?} counts the tone \"err\" on the nav twice")
+        );
+
+        d.payload_paths[0].nav_counts = vec![Tone::Err];
+        d.payload_paths[0].kind = "berth".into();
+        assert_eq!(
+            super::check_nav_counts(&d).unwrap_err(),
+            "kind \"berth\" counts on the nav, and the descriptor declares no such kind"
+        );
     }
 
     #[tokio::test]

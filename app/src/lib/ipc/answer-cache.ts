@@ -164,6 +164,40 @@ export const QUIET: ReadonlySet<string> = new Set([
   "renderer_defaults",
   "user_renderers",
   "list_installed_adapters",
+  // The installed adapter pages (#2725): the registry's templates and the sources' rows, changing nothing.
+  "installed_pages",
+  // A page's nav entry hidden or shown (#2727): a setting row no kept read answers from.
+  "set_page_hidden",
+  // A page's nav counts (#2741): read from the mirror on every run that changed a page's source, so never kept here;
+  // and the switch per source, a setting row no kept read answers from.
+  "page_counts",
+  "counted_on_nav",
+  "set_counted_on_nav",
+  // The view of an adapter page's address (#2726): the source's own read, never kept here (the backend holds it, #2730).
+  "page_view",
+  // The answer it last read (#2730): the held store, which no kept read answers from.
+  "page_held",
+  // The rail of a source's page (#2735): the source's own read, never kept here.
+  "page_rail",
+  // The rail drawn from the mirror (#2739): the backend draws it on each ask, nothing kept here.
+  "page_rail_drawn",
+  // The rows of a page's table past the mirror (#2747): the source's own read, never kept here.
+  "page_older",
+  // The rows a watch's read left out, by their keys (#2766): the source's own read, never kept here.
+  "page_rows",
+  // A watch's catch-up (#2746): refreshes whose moves drop answers by their own event (`item:refreshed`), as
+  // `refresh_entity`'s; one that moved nothing tells nothing.
+  "page_catch_up",
+  // The reader's pace for a source's page (#2743): a setting row no kept read answers from, read and written.
+  "page_pace",
+  "set_page_pace",
+  // A source's keep times (#2752): a settings row no kept read answers.
+  "source_keeps",
+  // A parent's keep times (#2753): the same row, and the mirror's groups, read for a dialog.
+  "parent_keeps",
+  // *Ask before every write* per source (#2750): a setting row, as the pace's.
+  "page_asks_first",
+  "set_page_asks_first",
   "standup_publish_target",
   "list_contexts",
   "entity_view",

@@ -61,6 +61,7 @@ export const SIDES = {
   "oas-rail": { label: "Resize the endpoints", at: "start", base: 300, min: 240, max: 520, share: 0.4 },
   "doc-rail": { label: "Resize the document's rail", at: "start", base: 300, min: 240, max: 520, share: 0.4 },
   "xsd-rail": { label: "Resize the schema's rail", at: "start", base: 300, min: 240, max: 520, share: 0.4 },
+  "page-rail": { label: "Resize the rail", at: "start", base: 280, min: 180, share: 0.45 },
 } as const satisfies Record<string, SideSpec>;
 
 export type SideId = keyof typeof SIDES;

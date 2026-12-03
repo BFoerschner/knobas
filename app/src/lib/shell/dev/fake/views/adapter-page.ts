@@ -1,0 +1,722 @@
+/**
+ * The fixture's adapter page as data (spec #2719, #2726): what `page_view` answers under `?fake-ipc` for a source of
+ * the installed fake `wasm-fixture`, shaped as the real fixture's page (`crates/knobas-wasm-fixture/src/family/pages.rs`)
+ * answers it. The page's first address is the yard, with a source whose config sets `"lanes": true`, its transfers in a
+ * table; a source without it says it has no yard, in the table's empty line; any other path is the fixture's own answer for a place it does not know. A source whose
+ * config sets `"fault": "unreachable"` fails the read, as the fixture does.
+ *
+ * The view state (#2729): the page names its keys ({@link FIXTURE_PAGE_STATE_KEYS}), and the backend hands the adapter
+ * only those (a key it did not name is dropped here too). The yard's head has the tabs *Transfers* and *Lanes*; on
+ * *Lanes* it arranges its blocks (#2731): a side panel of the yard's facts beside a note on the gate, with the gate's
+ * action, over a column per lane, each its pace and its counts. On *Transfers* its filters (#2734) narrow the table: `state` a pill per state,
+ * several at once, `q` words of a transfer's key, `range` how far back. A place it does not know names the state it was
+ * handed, a fact per key.
+ *
+ * Writes (#2748): a transfer's row names its item and carries the actions its state may take, as the fixture's do:
+ * *Pause* a running one and *Resume* a paused one ask nothing, *Retry…* a failed one asks in a sentence, a waiting one's
+ * *Pause* is disabled with the fixture's reason, a done one has none. A row action the fake's queue sends
+ * ({@link fakeYardAction}) keeps the state it set, so the next read shows it. The yard's head carries *Close the gate…*
+ * (a sentence) or *Open the gate* (none), which name no item and so target the address (#2749); the head's fact *gate*
+ * says what the last one set.
+ */
+import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
+import { keepSeed, onFakeReset } from "../../fake-seed";
+import { keyOf } from "../../../../time/format";
+import { addressOfWrite } from "../../../../tf/adapter-page/address";
+
+/** The fixture's custom role, whose page this is. */
+export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
+
+function page(blocks: ViewBlock[]): SourceView {
+  return { sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks }], actions: [] };
+}
+
+function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { title: string }): ViewBlock {
+  return { type: "page_head", crumbs: [], chip: null, tone: null, sub: null, facts: [], actions: [], ...fields };
+}
+
+/** The keys of the page's view state, as the fixture's descriptor names them. */
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope"];
+
+/** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
+export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
+
+/** The yard's ranges (#2734): the value of key `range` (`null`: unset, the default), its words, how far back in seconds. */
+const RANGES: [string | null, string, number][] = [
+  [null, "Last 30 minutes", 1800],
+  ["10m", "Last 10 minutes", 600],
+  ["5m", "Last 5 minutes", 300],
+  // Past what the yard holds, into its log (#2747): the rows past the table are read from it.
+  ["2h", "Last 2 hours", 7200],
+];
+
+/** The states a pill narrows to, as the key `state`'s values, with the pills' words. */
+const STATE_PILLS: [State, string][] = [
+  ["running", "Running"],
+  ["waiting", "Waiting"],
+  ["failed", "Failed"],
+  ["paused", "Paused"],
+  ["done", "Done"],
+];
+
+/** The yard's filters (#2734) over `counted`, the transfers in the range that have the words searched for. */
+function yardFilters(counted: Transfer[]): ViewBlock {
+  return {
+    type: "filters",
+    pills: STATE_PILLS.map(([state, label]) => ({
+      label,
+      key: "state",
+      value: state,
+      count: counted.filter((one) => one.state === state).length,
+      tone: TONE[state],
+    })),
+    search: { key: "q", label: "Find a transfer by its key" },
+    range: { key: "range", label: "Started", options: RANGES.map(([value, label]) => ({ label, value })) },
+    note: "The search matches a part of a transfer's key.",
+  };
+}
+
+/** The yard's tabs: addresses on the key `tab`. */
+const TABS = [
+  { name: "Transfers", key: "tab", value: null },
+  { name: "Lanes", key: "tab", value: "lanes" },
+];
+
+/** Each lane and how often a transfer starts in it, in seconds: the *Lanes* tab's lines. */
+const LANE_PACES: [string, number][] = [
+  ["Reefer lane", 20],
+  ["Feeder lane", 45],
+  ["Rail lane", 90],
+];
+
+type State = "running" | "waiting" | "failed" | "paused" | "done";
+const TONE: Record<State, Tone> = { running: "info", waiting: "warn", failed: "err", paused: "muted", done: "ok" };
+const LANES = ["Reefer lane", "Feeder lane", "Rail lane"];
+const FLOWS: [string, string[]][] = [
+  ["Discharge", ["Berth", "Unlash", "Lift", "Stack"]],
+  ["Load", ["Pick", "Lift", "Lash", "Seal", "Sail"]],
+  ["Restow", ["Unlash", "Lift", "Lash"]],
+];
+/** How many transfers the yard holds: the newest of its log. */
+const HELD = 39;
+/** How many transfers the yard's log keeps past what it holds, back about two hours (#2747). */
+const PAST_HELD = 121;
+/** How many transfers the yard holds now: {@link HELD}, or more at scale (`?fake-page=<n>`, the frame budget's yard, #2755). */
+let yardHeld = HELD;
+onFakeReset(() => {
+  yardHeld = HELD;
+});
+
+/** The yard holds `count` transfers (`?fake-page=<n>`), at least its own 39: a table of thousands to scroll (#2755). */
+export function holdYard(count: number): void {
+  yardHeld = Math.max(HELD, Math.trunc(count));
+}
+
+/** How many new transfers join the top of the yard's table at each read (`?fake-page-joins=<n>`, #2773), and so far. */
+let joinsPerRead = 0;
+let joined = 0;
+onFakeReset(() => {
+  joinsPerRead = 0;
+  joined = 0;
+});
+
+/**
+ * Each read of the yard's first address brings `count` new transfers above the rest (`?fake-page-joins=<n>`, #2773):
+ * the yard moves between reads, so a probe can scroll down and watch rows join above what the reader looks at.
+ */
+export function joinYard(count: number): void {
+  joinsPerRead = Math.max(0, Math.trunc(count));
+}
+
+/**
+ * The fate of the log's transfer `i`, newest first: the yard's first 39 give the head's counts, 3 running, 2 waiting,
+ * 1 failed, 1 paused; one after them is done, or failed every twelfth.
+ */
+function fateOf(i: number): State {
+  if (i >= HELD) return i % 12 === 2 ? "failed" : "done";
+  return i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done";
+}
+
+/**
+ * A yard's transfers in the tones its page's entry counts (#2741): the waiting ones (`warn`) and the failed (`err`) of
+ * those the yard holds, which are the ones the mirror has; the log's older ones are past it.
+ */
+export function fakeYardCounts(): { warn: number; err: number } {
+  const held = Array.from({ length: yardHeld }, (_, i) => fateOf(i));
+  return { warn: held.filter((fate) => TONE[fate] === "warn").length, err: held.filter((fate) => TONE[fate] === "err").length };
+}
+
+/** The yard's table, as the fixture's (`family/pages.rs`) draws it: a column of each kind. */
+export function yardTable(rows: TableRow[], empty: string): ViewBlock {
+  const px = (n: number): Size => ({ type: "pixels", px: n });
+  const column = (label: string, kind: TableColumn["kind"], width: Size): TableColumn => ({ label, kind, width });
+  return {
+    type: "table",
+    columns: [
+      column("", "state", px(26)),
+      column("Transfer", "key", { type: "between", least: 150, most: 210 }),
+      column("Container", "mono", px(128)),
+      column("Flow", "text", { type: "fraction", fr: 1 }),
+      column("Step", "steps", px(84)),
+      column("At", "text", { type: "fraction", fr: 1 }),
+      column("Bay", "number", px(56)),
+      column("Manifest", "size", px(84)),
+      column("Started", "instant", px(84)),
+      column("Took", "duration", px(84)),
+    ],
+    rows,
+    empty,
+    no_match: null,
+  };
+}
+
+/** One of the yard's transfers at an instant: its row, and what its address says. */
+interface Transfer {
+  row: TableRow;
+  state: State;
+  /** When it started, in milliseconds. */
+  started: number;
+  /** Its lane's key (`reefer`), which the rail's `scope` names (#2735). */
+  lane: string;
+  head: { title: string; chip: State; sub: string; facts: [string, string][] };
+}
+
+/** The states a landed row action set (#2748), by transfer key: the fixture keeps them in its kept memory. */
+const HOLDS = new Map<string, State>();
+/** Whether the yard's gate is closed (#2749): a key in the same kept memory. */
+const GATE = new Set<string>();
+keepSeed(HOLDS, GATE);
+
+/** A row's source actions (#2748), as the fixture declares them: the state each is taken in, and the state it sets. */
+const ACTS: Record<string, [State, State]> = {
+  pause_transfer: ["running", "paused"],
+  resume_transfer: ["paused", "running"],
+  retry_transfer: ["failed", "running"],
+};
+
+function action(label: string, id: string, fields: Partial<ViewAction> = {}): ViewAction {
+  return { write_op: "source_action", label, fields: [], confirm: null, primary: false, danger: false, entity: null, values: { id }, disabled: null, with_settings: false, line_comments: "none", ...fields };
+}
+
+/** The actions a transfer in `state` may take, as the fixture's `row_actions`. */
+function rowActions(state: State, key: string, at: string): ViewAction[] {
+  if (state === "running") return [action("Pause", "pause_transfer")];
+  if (state === "paused") return [action("Resume", "resume_transfer")];
+  if (state === "failed") return [action("Retry…", "retry_transfer", { confirm: `Retry ${key} from ${at}? It runs the step again with what it had.` })];
+  if (state === "waiting") return [action("Pause", "pause_transfer", { disabled: "A waiting transfer can be paused once the yard lets it go." })];
+  return [];
+}
+
+/**
+ * A `SourceAction` on a yard transfer (#2748): what landing it does, the state it sets kept, or why the fixture
+ * refuses it; `null` for a write that is no row action of the yard.
+ */
+export function fakeYardAction(payload: unknown): { apply: () => void } | { refused: string } | null {
+  const op = (payload as { SourceAction?: { entity?: string; id?: string; fields?: Record<string, string> } } | null)?.SourceAction;
+  // The gate (#2749): written to the yard's address, the page's first, and to nothing else.
+  if (op?.id === "close_gate" || op?.id === "open_gate") {
+    const closing = op.id === "close_gate";
+    const address = addressOfWrite(op.fields);
+    if (address?.page !== FIXTURE_PAGE_ROLE || address.path !== "") return { refused: `${op.id} is written to the yard's address` };
+    if (closing === GATE.has("closed")) return { refused: `the yard's gate is ${closing ? "closed" : "open"} already` };
+    return { apply: () => (closing ? GATE.add("closed") : GATE.delete("closed")) };
+  }
+  const acts = op?.id === undefined ? undefined : ACTS[op.id];
+  if (op?.entity === undefined || acts === undefined) return null;
+  const key = keyOf(op.entity);
+  const found = transfers(Date.now(), "").find((one) => one.row.key === key);
+  if (found === undefined) return { refused: `the yard holds no transfer "${op.entity}"` };
+  const [from, to] = acts;
+  if (found.state !== from) return { refused: `${op.id} takes a ${from} transfer, and ${key} is ${found.state}` };
+  return { apply: () => HOLDS.set(key, to) };
+}
+
+/** The yard's transfers at `now`, newest first. */
+function transfers(now: number, sourceId: string): Transfer[] {
+  return logged(now, sourceId).slice(0, yardHeld);
+}
+
+/**
+ * When the yard was first read: its transfers started before it and stay started then, as the fixture's start on the
+ * clock and not on the read (#2745: a read again changes no row that did not change), and its range counts back from
+ * it, so the fake yard never empties as a session ages. Reset after every test.
+ */
+let yardAt: number | null = null;
+onFakeReset(() => {
+  yardAt = null;
+});
+
+/**
+ * How many seconds before the yard's clock the log's transfer `i` started: 45 s apart, and at scale the yard's all in
+ * its last 30 minutes, so its default range holds every one, and the log past it after.
+ */
+function startedBefore(i: number): number {
+  if (i === 0) return 20;
+  if (yardHeld === HELD) return i * 45 + 25;
+  return i < yardHeld ? 20 + i * (1700 / yardHeld) : 1800 + (i - yardHeld) * 45 + 25;
+}
+
+/** The instant the yard's range counts back from: when it was first read. */
+const yardClock = (now: number) => (yardAt ??= now);
+
+/** The yard's log at `now`, newest first (#2747): the transfers it holds, then older ones; one that has not ended counts its time on from its start. */
+function logged(now: number, sourceId: string): Transfer[] {
+  const at0 = yardClock(now);
+  const key = JSON.stringify([at0, yardHeld, sourceId, [...HOLDS]]);
+  if (loggedOnce?.key !== key) loggedOnce = { key, all: loggedAt(at0, sourceId) };
+  return loggedOnce.all.map((one) => counting(one, now));
+}
+
+/**
+ * The log as {@link loggedAt} last built it, by what it was built from: a read builds only the rows still counting
+ * (#2755: a yard of 3,000 built anew at each read cost the frame budget's page a long task the backend's answer, off the
+ * page's thread, does not).
+ */
+let loggedOnce: { key: string; all: Transfer[] } | null = null;
+onFakeReset(() => {
+  loggedOnce = null;
+});
+
+/** `one` at `now`: a transfer that has not ended counts its time on from its start. */
+function counting(one: Transfer, now: number): Transfer {
+  const at = one.row.cells.findIndex((cell) => cell?.type === "duration" && cell.since !== null);
+  if (at < 0) return one;
+  const cells = [...one.row.cells];
+  cells[at] = { type: "duration", seconds: Math.round((now - one.started) / 1000), since: (one.row.cells[at] as { since: string }).since };
+  return { ...one, row: { ...one.row, cells } };
+}
+
+/** The log with the yard's clock at `at0`, every row built. */
+function loggedAt(at0: number, sourceId: string): Transfer[] {
+  const now = at0;
+  return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => {
+    const fate = fateOf(i);
+    const [flow, steps] = FLOWS[i % 3]!;
+    const lane = LANES[i % 3]!;
+    const started = at0 - startedBefore(i) * 1000;
+    const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
+    // Where its fate left it; a landed row action sets its state, not its step.
+    const state = HOLDS.get(key) ?? fate;
+    const step = fate === "done" ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3)) : steps.length - 1;
+    const ended = state === "done" || state === "failed";
+    const took = ended ? step * 10 : Math.round((now - started) / 1000);
+    const at = new Date(started).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const container = `QWRU ${String(1234567 + i * 7919).padStart(7, "0")}`;
+    const bay = 1 + ((i * 7) % 40);
+    const head = {
+      title: `${flow} ${container}`,
+      chip: state,
+      sub: `At ${steps[step - 1]!}, step ${step} of ${steps.length}`,
+      facts: [["Lane", lane], ["Flow", flow], ["Container", container], ["Bay", String(bay)]] as [string, string][],
+    };
+    const row: TableRow = {
+      key,
+      path: `transfer/${key}`,
+      entity: `${sourceId}:${key}`,
+      actions: rowActions(state, key, steps[step - 1]!),
+      cells: [
+        { type: "state", word: state, tone: TONE[state] },
+        { type: "key", key, second: lane },
+        { type: "mono", text: container },
+        { type: "text", text: flow },
+        { type: "steps", step, of: steps.length, tone: TONE[state] },
+        { type: "text", text: steps[step - 1]! },
+        { type: "number", number: bay },
+        { type: "size", bytes: 800 + i * 3071 },
+        { type: "instant", at },
+        { type: "duration", seconds: took, since: ended ? null : at },
+      ],
+    };
+    return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase() };
+  });
+}
+
+/**
+ * The yard's transfers as the mirror holds them (#2740), for every fixture source whose yard is on: what the launcher
+ * finds and what `get_entity` answers, shaped as the fake corpus's entries (`corpus.ts`), so a transfer opens from
+ * them as from the real mirror. The entity id is `<source>:<key>`, the key the one its row's address names.
+ */
+export function fakeYardEntries(sources: readonly SourceSummary[], now = Date.now()) {
+  return sources
+    .filter((source) => source.adapter_kind === "wasm-fixture" && (source.config as Record<string, unknown> | null)?.["lanes"] === true)
+    .flatMap((source) =>
+      transfers(now, source.id).map((one) => ({
+        entity_id: `${source.id}:${one.row.key}`,
+        kind: "transfer",
+        title: one.head.title,
+        updated_at: new Date(one.started).toISOString(),
+        body_text: one.head.sub,
+        author: null,
+        web_url: null,
+        deleted_at: null,
+        payload: { source: source.id, path: one.head.facts[0]![1], chip: { text: one.state, tone: TONE[one.state] } } as Record<string, unknown>,
+      })),
+    );
+}
+
+/**
+ * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
+ * as a row read past the mirror does; a key the log does not hold says so.
+ */
+function transferPage(key: string, lanes: boolean, sourceId: string, held: Transfer[] = logged(Date.now(), sourceId)): SourceView {
+  const found = lanes ? held.find((one) => one.row.key === key) : undefined;
+  if (found === undefined) {
+    return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
+  }
+  const { title, chip, sub, facts } = found.head;
+  return page([
+    // A transfer's address names a pace of its own (#2743), as the fixture's does.
+    head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], facts: facts.map(([label, value]) => ({ label, value, tone: null })), pace: "2s",
+      // Its row's actions, each naming the transfer, since the address is no item (#2748).
+      actions: (found.row.actions ?? []).map((one) => ({ ...one, entity: found.row.entity ?? null })) }),
+  ]);
+}
+
+/**
+ * The yard at the fake's one instant, listing `all` (what it holds, or what the mirror keeps of it), as view state
+ * `state` narrows it: every state held, a failed transfer among them.
+ */
+function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = transfers(Date.now(), sourceId)): SourceView {
+  const tab = state["tab"]?.[0];
+  const [rangeValue, rangeWords] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
+  const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
+  const states = state["state"] ?? [];
+  const now = yardClock(Date.now());
+  const { counts: inRange, keeps } = narrowing(state, now);
+  const counted = all.filter(inRange);
+  const kept = all.filter(keeps);
+  const table = yardTable(
+    kept.map((one) => one.row),
+    "No transfer started in the last 30 minutes.",
+  );
+  // Rows past what the mirror keeps are read from the yard's log as the reader reaches the end (#2747).
+  (table as Extract<ViewBlock, { type: "table" }>).older = { more: "Older transfers", start: "The start of the yard's log." };
+  if (rangeValue !== null || words !== "" || states.length > 0) {
+    (table as Extract<ViewBlock, { type: "table" }>).no_match = `Searched every transfer of the ${rangeWords.toLowerCase()}: none matches.`;
+  }
+  const held = (one: State) => all.filter((t) => t.state === one).length;
+  const counts: [string, number, "info" | "warn" | "err" | null][] = [
+    ["running", held("running"), "info"],
+    ["waiting", held("waiting"), "warn"],
+    ["failed", held("failed"), "err"],
+    ["paused", held("paused"), null],
+    ["done", held("done"), null],
+  ];
+  return page([
+    head({
+      title: "Yard",
+      chip: "failed",
+      tone: "err",
+      sub: `${all.length} transfers in 3 lanes over the last 30 minutes`,
+      facts: [...counts.map(([label, n, tone]) => ({ label, value: String(n), tone })), { label: "gate", value: GATE.has("closed") ? "closed" : "open", tone: GATE.has("closed") ? "warn" : null }],
+      actions: [
+        {
+          write_op: "source_action",
+          label: "Book repair…",
+          fields: [],
+          confirm: null,
+          primary: false,
+          danger: false,
+          entity: null,
+          values: { id: "book_repair" },
+          disabled: "Pick a transfer to book its repair.",
+          with_settings: false,
+          line_comments: "none",
+        },
+        // The gate names no item: it targets the address it is pressed on (#2749).
+        gateAction(),
+      ],
+      tabs: TABS,
+    }),
+    ...(tab === "lanes"
+      ? [lanesTab(all)]
+      : [
+          { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock,
+          yardFilters(counted),
+          table,
+        ]),
+  ]);
+}
+
+/** The yard's gate's action (#2749): open a closed gate, which asks nothing, or close an open one, which asks. */
+function gateAction(): ViewAction {
+  return GATE.has("closed")
+    ? action("Open the gate", "open_gate")
+    : action("Close the gate…", "close_gate", { confirm: "Close the yard's gate? No transfer starts until it is opened again." });
+}
+
+/** A column per lane, on a track of each kind: a fraction, pixels and a wrap width. */
+const LANE_TRACKS: Size[] = [
+  { type: "fraction", fr: 2 },
+  { type: "pixels", px: 180 },
+  { type: "wrap", px: 160 },
+];
+
+/**
+ * The *Lanes* tab (#2731), as the fixture's `lanes_tab`: a side panel holding the yard's facts, beside a note on the
+ * gate with its tone and the gate's action, over a column per lane, each its pace and its counts.
+ */
+function lanesTab(all: Transfer[]): ViewBlock {
+  const closed = GATE.has("closed");
+  const columns = LANE_PACES.map(([name, every], n) => {
+    const lane = name.split(" ")[0]!.toLowerCase();
+    const inLane = (state: State) => String(all.filter((one) => one.lane === lane && one.state === state).length);
+    const facts = (["running", "waiting", "failed"] as const).map((state) => ({ label: state, value: inLane(state), tone: null }));
+    return {
+      width: LANE_TRACKS[n] ?? null,
+      block: {
+        type: "stack",
+        blocks: [
+          { type: "text", text: `${name}: a transfer starts every ${every} seconds.`, markdown: false },
+          { type: "facts", facts },
+        ],
+      } satisfies ViewBlock,
+    };
+  });
+  return {
+    type: "side_panel",
+    width: { type: "between", least: 180, most: 240 },
+    panel: {
+      type: "stack",
+      blocks: [
+        {
+          type: "facts",
+          facts: [
+            { label: "lanes", value: String(LANE_PACES.length), tone: null },
+            { label: "held", value: String(all.length), tone: null },
+          ],
+        },
+        { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false },
+      ],
+    },
+    main: {
+      type: "stack",
+      blocks: [
+        closed
+          ? { type: "note", tone: "warn", actions: [gateAction()], text: "The gate is closed: no transfer starts until it is opened." }
+          : { type: "note", tone: "info", actions: [gateAction()], text: "The gate is open: each lane starts a transfer at its own pace." },
+        { type: "columns", columns },
+      ],
+    },
+  };
+}
+
+/**
+ * What view state `state` narrows the yard's table to at `now`: `counts`, a transfer in the lane picked, the range and
+ * with the words searched for (what the pills count); `keeps`, one of those in a state pressed too (a row).
+ */
+function narrowing(state: PageAddress["state"], now: number): { counts: (one: Transfer) => boolean; keeps: (one: Transfer) => boolean } {
+  const [, , rangeSecs] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
+  const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
+  const states = state["state"] ?? [];
+  const scope = state["scope"]?.[0];
+  const counts = (one: Transfer) =>
+    (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words));
+  return { counts, keeps: (one) => counts(one) && (states.length === 0 || states.includes(one.state)) };
+}
+
+/**
+ * The rows of the yard's table after the row keyed `before` (empty: a table with no row, the log past what the yard
+ * holds), read from its log (#2747), as the fixture's `page_older` answers and the backend draws them: narrowed as the
+ * table is, newest first, at most `count`; `end` once fewer remain. `null` for an address that lists no transfers and a
+ * table other than the yard's, which names none (#2773).
+ */
+export function fakePageOlder(source: SourceSummary | undefined, sourceId: string, address: PageAddress, table: string, before: string, count: number): PageOlder | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "" || table !== "") return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return null;
+  const all = logged(Date.now(), sourceId);
+  const from = before === "" ? yardHeld : all.findIndex((one) => one.row.key === before) + 1;
+  if (from === 0) return null;
+  const { keeps } = narrowing(address.state, yardClock(Date.now()));
+  const rows = all.slice(from).filter(keeps).map((one) => one.row);
+  return { rows: rows.slice(0, count), end: rows.length <= count };
+}
+
+/**
+ * The yard's rows keyed `keys` (#2766), as the fixture's `page_rows` answers them: each transfer the yard holds as its
+ * table draws the row, whatever the view state narrows, in the order asked; a key the yard holds none of is left out.
+ * `null` for an address that lists no transfers and a table other than the yard's, which names none (#2773).
+ */
+export function fakePageRows(source: SourceSummary | undefined, sourceId: string, address: PageAddress, table: string, keys: readonly string[]): TableRow[] | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE || address.path !== "" || table !== "") return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return null;
+  const held = new Map(transfers(Date.now(), sourceId).map((one) => [one.row.key, one.row]));
+  return keys.flatMap((key) => held.get(key) ?? []);
+}
+
+/** The view of `address` on `source`'s page, as the fixture answers it; `null` for another page. */
+export function fakePageView(source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (address.path.startsWith("transfer/")) return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId);
+  const state = Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key)));
+  if (address.path !== "") {
+    const facts = Object.entries(state).map(([label, values]) => ({ label, value: values.join(", "), tone: null }));
+    return page([
+      head({ title: "No such place", crumbs: [{ name: address.path, path: null }], sub: `The yard has nothing at "${address.path}".`, facts }),
+      { type: "text", text: "Go back to the yard to see its lanes.", markdown: false },
+    ]);
+  }
+  if (config["lanes"] !== true) {
+    return page([
+      head({ title: "Yard", chip: "off", tone: "muted", sub: "This source has no yard." }),
+      yardTable([], 'Its config does not set "lanes": true, so it syncs no lanes and no transfers.'),
+    ]);
+  }
+  const view = yard(state, sourceId);
+  if (joinsPerRead === 0 || Object.keys(state).length > 0) return view;
+  joined += joinsPerRead;
+  const table = view.sections[0]!.blocks.find((block) => block.type === "table");
+  const like = table?.type === "table" ? table.rows.at(-1) : undefined;
+  if (table?.type !== "table" || like === undefined) return view;
+  // Newest first: the last to join stands at the top.
+  const fresh = Array.from({ length: joined }, (_, n) => {
+    const key = `joined-${joined - n}`;
+    return { ...like, key, path: `transfer/${key}`, entity: `${sourceId}:${key}` };
+  });
+  table.rows = [...fresh, ...table.rows];
+  return view;
+}
+
+/** How many of the newest transfers the fake mirror keeps whatever their state, as the fixture's sync keeps 5 a lane. */
+const MIRROR_NEWEST = 5;
+
+/** The transfers the fake mirror holds: every one not done, and the newest few. */
+function mirrored(sourceId: string): Transfer[] {
+  return transfers(Date.now(), sourceId).filter((one, n) => n < MIRROR_NEWEST || one.state !== "done");
+}
+
+/**
+ * The view of `address` on `source`'s page drawn from the fake mirror (#2738), as the fixture's `page_draw` draws it:
+ * the yard from the transfers its sync keeps (every one not done, and the newest few), a transfer's address from its
+ * record; `null` where the mirror draws nothing: another page, a source with no yard, a transfer the mirror lacks, a
+ * place the fixture does not know. Pure: a source that does not answer is drawn all the same.
+ */
+export function fakePageDraw(source: SourceSummary | undefined, address: PageAddress): SourceView | null {
+  if (source === undefined || source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["lanes"] !== true) return null;
+  const mirror = mirrored(source.id);
+  if (address.path.startsWith("transfer/")) {
+    const key = address.path.slice("transfer/".length);
+    return mirror.some((one) => one.row.key === key) ? transferPage(key, true, source.id, mirror) : null;
+  }
+  if (address.path !== "") return null;
+  return yard(Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key))), source.id, mirror);
+}
+
+/**
+ * The rail of `source`'s page (#2735), as the fixture answers it: a group *Lanes* that opens the *Lanes* tab, and a row
+ * per lane that opens the table scoped to it, each marked by the tone of what most asks for a person in it. A source
+ * with no yard has no rows; another page has no rail.
+ */
+export function fakePageRail(source: SourceSummary | undefined, sourceId: string, page: string): PageRail | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return { rows: [], counts: [] };
+  return yardRail(sourceId, transfers(Date.now(), sourceId));
+}
+
+/**
+ * The rail of `source`'s page drawn from the fake mirror (#2739), as the fixture's `rail_draw` draws it: the rows and
+ * counts of the transfers its sync keeps; `null` for another page or a source that never synced (no yard). Pure: a
+ * source that does not answer is drawn all the same.
+ */
+export function fakeRailDraw(source: SourceSummary | undefined, page: string): PageRail | null {
+  if (source === undefined || source.adapter_kind !== "wasm-fixture" || page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  return config["lanes"] === true ? yardRail(source.id, mirrored(source.id)) : null;
+}
+
+/** The yard's rail over `all`: the group *Lanes*, a row per lane, each marked and counted. */
+function yardRail(sourceId: string, all: Transfer[]): PageRail {
+  const mark = (of: Transfer[]): Tone | null => {
+    const state = (["failed", "waiting", "running"] as const).find((one) => of.some((t) => t.state === one));
+    return state === undefined ? null : TONE[state];
+  };
+  // Three columns (#2736): running, waiting, failed, each opening its scope with that state's pill on.
+  const counts = (of: Transfer[], lane: [string, string] | null): RailCount[] =>
+    (["running", "waiting", "failed"] as const).map((state) => {
+      const count = of.filter((t) => t.state === state).length;
+      const noun = count === 1 ? "transfer" : "transfers";
+      return {
+        tone: TONE[state],
+        count,
+        title: `${count} ${state} ${noun} in ${lane === null ? "the yard" : lane[1]}`,
+        path: "",
+        state: lane === null ? { state: [state] } : { scope: [lane[0]], state: [state] },
+      };
+    });
+  const lanes: RailRow[] = LANES.map((name) => {
+    const key = name.split(" ")[0]!.toLowerCase();
+    const of = all.filter((t) => t.lane === key);
+    // The lane is the transfers' parent (#2753): its menu offers *Keep finished…*.
+    return { key, label: name, tone: mark(of), path: "", state: { scope: [key] }, rows: [], folded: false, counts: counts(of, [key, name]), entity: `${sourceId}:lane-${key}` };
+  });
+  return {
+    rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false, counts: counts(all, null) }],
+    counts: counts(all, null),
+  };
+}
+
+/**
+ * A source's keep times (#2752), as the backend answers `source_keeps`: the fixture's transfers rest when done
+ * (a day suggested) or failed (a week), with what the reader set in this window. Any other adapter has none.
+ */
+export function fakeKeeps(sources: readonly SourceSummary[], kept: ReadonlyMap<string, ReadonlyMap<string, Keep>>, sourceId: string): KindKeeps[] {
+  const source = sources.find((one) => one.id === sourceId);
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture") return [];
+  const set = kept.get(sourceId);
+  const state = (value: string, tone: Tone, suggested: Keep) => ({ value, tone, suggested, keep: set?.get(`transfer\0${value}`) ?? null });
+  return [{ kind: "transfer", plural: "Transfers", states: [state("done", "ok", "1d"), state("failed", "err", "7d")] }];
+}
+
+/**
+ * A lane's keep times (#2753), as the backend answers `parent_keeps`: the lane and each flow the yard runs, each state
+ * set there or inheriting the nearest of the lane's, the source's and the adapter's suggestion. The lane must be one of
+ * the fixture's.
+ */
+export function fakeParentKeeps(sources: readonly SourceSummary[], kept: ReadonlyMap<string, ReadonlyMap<string, Keep>>, sourceId: string, parent: string): ParentKindKeeps[] {
+  const source = sources.find((one) => one.id === sourceId);
+  const lanes = LANES.map((name) => `${sourceId}:lane-${name.split(" ")[0]!.toLowerCase()}`);
+  if (source === undefined || source.adapter_kind !== "wasm-fixture" || !lanes.includes(parent)) {
+    throw { code: "not_found", message: `no item ${parent}`, source_id: sourceId };
+  }
+  const set = kept.get(sourceId);
+  const at = (state: string, group: string | null) => set?.get(`transfer\0${state}\0${parent}\0${group ?? ""}`) ?? null;
+  const rest: [string, Tone, Keep][] = [
+    ["done", "ok", "1d"],
+    ["failed", "err", "7d"],
+  ];
+  const scope = (group: string | null) => ({
+    group,
+    states: rest.map(([value, tone, suggested]) => {
+      const fromSource = set?.get(`transfer\0${value}`) ?? null;
+      const fromParent = group === null ? null : at(value, null);
+      const [inherited, from]: [Keep, KeepFrom] =
+        fromParent !== null ? [fromParent, "parent"] : fromSource !== null ? [fromSource, "source"] : [suggested, "adapter"];
+      return { value, tone, keep: at(value, group), inherited, from };
+    }),
+  });
+  return [{ kind: "transfer", plural: "Transfers", group_label: "Flow", scopes: [scope(null), ...["Discharge", "Load", "Restow"].map(scope)] }];
+}

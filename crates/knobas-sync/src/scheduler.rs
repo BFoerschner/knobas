@@ -2429,10 +2429,10 @@ impl Scheduler {
     /// what *puts* the run in [`RunMode::Backfill`], so no caller can produce
     /// one without the other. Not `Manual`, though only
     /// a person starts one: a backfill is the single run mode that is
-    /// **forbidden to reconcile**, so it is the run whose `swept` count is
-    /// always `0` by construction, and the one question anybody asks of a
-    /// surprising tombstone count in the diagnostics list is which run
-    /// produced it. Logged as `Manual` a backfill is indistinguishable from
+    /// **forbidden to reconcile**, so it is the run that sweeps nothing: its
+    /// `swept` counts only what expired (ADR-0068, #2770), and the one
+    /// question anybody asks of a surprising tombstone count in the
+    /// diagnostics list is which run produced it. Logged as `Manual` a backfill is indistinguishable from
     /// *Sync now*, and that question has no answer.
     ///
     /// # Errors

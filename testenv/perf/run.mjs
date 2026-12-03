@@ -97,6 +97,10 @@ window.__s = {
 // The lists of both reports, on the scale database's data (a fixture run finds the same pages by their routes).
 const SCROLL = [
   { name: "tickets-board", setup: `await __s.board(); await __s.expand(); return ".tf-cols";` },
+  // An adapter page's table of 3,000 transfers (spec #2719, #2755): the fixture's yard at `?fake-page=3000`, read again
+  // every 2 s while it is scrolled, so a read lands during the scroll (ADR-0067: nothing moves under the reader). The
+  // fixture's only: the saved database's yard holds the last half hour's hundred or so.
+  { name: "adapter-table", fixture: true, setup: `await window.__TAURI_INTERNALS__.invoke("set_page_pace", { id: "yard", pace: "2s" }); await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 10, 20000); await __fr.sleep(2500); return ".tf-kept:not([hidden]) .tf-pv .tf-bmain";` },
   // The board in lanes by assignee, four presses of *Show N more lanes* in, scrolled down the lanes (the list-scroll
   // pass, 2026-11-17).
   { name: "tickets-laned", setup: `await __s.board(); const pick = __s.vis("select[aria-label='Lanes']")[0]; pick.value = "assignee"; pick.dispatchEvent(new Event("change", { bubbles: true })); await __s.until(() => __s.vis(".tf-lane").length > 1, 20000); for (let i = 0; i < 4; i++) { if (!(await __s.click(/^Show \\d+ more lanes?$/))) break; await __fr.sleep(900); } await __fr.sleep(800); return ".tf-board-wrap";` },
@@ -162,6 +166,8 @@ const DRAG = [
   { name: "drag-fixture-compare-files", side: "diff-files", setup: `await __s.go("#/repo/mock%3Atidewater%2Fpayout-service/compare", 4000);` },
 ];
 const picked = (name) => !only || only.some((w) => name.includes(w));
+/** Whether the app runs on a real database (`fake-real`): a scenario of the fixture's own (`fixture`) is left out. */
+const onReal = /[?&]fake-real=/.test(app ?? "");
 
 const results = { label, app, at: new Date().toISOString(), throttles, size: browser ? size.name : null, scroll: [], wheel: [], type: [], nav: [], drag: [] };
 const save = () => writeFileSync(out, JSON.stringify(results, null, 1));
@@ -194,7 +200,7 @@ async function layers() {
 for (const rate of throttles) {
   if (kinds.includes("scroll") || kinds.includes("wheel")) {
     for (const sc of SCROLL) {
-      if (!picked(sc.name)) continue;
+      if (!picked(sc.name) || (sc.fixture && onReal)) continue;
       for (const kind of ["scroll", "wheel"]) {
         if (!kinds.includes(kind)) continue;
         guard();

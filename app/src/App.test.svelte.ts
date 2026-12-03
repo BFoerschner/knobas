@@ -129,6 +129,28 @@ vi.mock("./lib/ipc/sources", () => ({
   },
   // Settings › Backup reads it for the share export's *State colours* tick (#2469).
   stateColours: () => Promise.resolve([]),
+  // The adapter pages (#2726): none installed, so no page is read.
+  installedPages: () => Promise.resolve([]),
+  setPageHidden: () => Promise.resolve(false),
+  pageCounts: () => Promise.resolve([]),
+  countedOnNav: () => Promise.resolve(true),
+  setCountedOnNav: (_id: string, on: unknown) => Promise.resolve(on),
+  pageView: () => Promise.resolve(null),
+  pageHeld: () => Promise.resolve(null),
+  pageRail: () => Promise.resolve(null),
+  pageRailDrawn: () => Promise.resolve(null),
+  pageOlder: () => Promise.resolve(null),
+  pageRows: () => Promise.resolve(null),
+  pageCatchUp: () => Promise.resolve({ asked: [], run_in_flight: false }),
+  pagePace: () => Promise.resolve(null),
+  setPagePace: (_id: string, pace: unknown) => Promise.resolve(pace),
+  // A source's keep times (#2752): its adapter has no expiring kind here.
+  sourceKeeps: () => Promise.resolve([]),
+  setSourceKeep: () => Promise.resolve([]),
+  parentKeeps: () => Promise.resolve([]),
+  setParentKeep: () => Promise.resolve([]),
+  pageAsksFirst: () => Promise.resolve(false),
+  setPageAsksFirst: (_id: string, on: unknown) => Promise.resolve(on),
 }));
 
 vi.mock("./lib/ipc/entity", () => ({

@@ -14,9 +14,14 @@
  */
 import { holdAhead } from "./kept-pages.svelte";
 import type { Section } from "./route";
+import { aheadSections } from "./sections.svelte";
 
-/** The sections opened ahead, most used first: each a page whose first open was over its line or near it. */
-export const AHEAD: readonly Exclude<Section, "job" | "assets" | "settings" | "time" | "sets">[] = ["tickets", "builds", "code", "monitors", "inbox", "docs"];
+/**
+ * The built-in sections opened ahead, most used first, as the list (`sections.svelte.ts`) gives them at the start:
+ * each a page whose first open was over its line or near it. {@link openAhead} reads the list as it goes, so a section
+ * added at run time and opened ahead is held too.
+ */
+export const AHEAD: readonly Section[] = aheadSections();
 
 /** How long the reader must have been still before a page is opened, ms. */
 export const AHEAD_QUIET_MS = 1000;
@@ -74,17 +79,25 @@ let built: () => void = () => {};
 export const aheadBuilt: Promise<void> = new Promise((resolve) => (built = resolve));
 
 /**
- * Opens {@link AHEAD}'s sections hidden, one at a time, each once the window is `ready()` and `wait` has passed (the
- * reader still and the window idle); never the section `current()` is in, and none under jsdom unless a test hands its
- * own `wait`. Once a session. Returns a stop for the shell's teardown.
+ * Opens the sections opened ahead (`sections`, the list's by default) hidden, one at a time, each once the window is
+ * `ready()` and `wait` has passed (the reader still and the window idle); never the section `current()` is in, and none
+ * under jsdom unless a test hands its own `wait`. Once a session: a section added after the last one is built and
+ * `added` has settled is not held ahead. Returns a stop for the shell's teardown.
  */
 export function openAhead(
   ready: () => boolean,
   current: () => Section | null,
   /** Where the section's nav entry goes now: the page held is the one its press shows (Fable's ruling). */
-  hrefOf: (section: (typeof AHEAD)[number]) => string = (section) => `#/${section}`,
+  hrefOf: (section: Section) => string = (section) => `#/${section}`,
   wait: () => Promise<void> = quietAndIdle,
-  sections: readonly (typeof AHEAD)[number][] = AHEAD,
+  /** The sections, or what reads them: the list as it stands before each, so one added while the others build is held too. */
+  sections: readonly Section[] | (() => readonly Section[]) = aheadSections,
+  /**
+   * Settles once the sections added at run time are read (the installed adapter pages, #2729): the loop waits for it
+   * before it ends, and reads the list once more, so a page whose read answered after the built-in ones were built is
+   * held too. Settle it on a refused read as well, or nothing after the sections is warmed.
+   */
+  added: Promise<unknown> = Promise.resolve(),
 ): () => void {
   if (started || typeof document === "undefined") return () => {};
   if (wait === quietAndIdle && /jsdom/i.test(navigator.userAgent)) return () => {};
@@ -93,7 +106,17 @@ export function openAhead(
   listenForInput();
   heard();
   void (async () => {
-    for (const section of sections) {
+    const done = new Set<Section>();
+    let addedRead = false;
+    for (;;) {
+      const section = (typeof sections === "function" ? sections() : sections).find((one) => !done.has(one));
+      if (section === undefined) {
+        if (addedRead) break;
+        await added;
+        addedRead = true;
+        continue;
+      }
+      done.add(section);
       await wait();
       while (!stopped && !ready()) {
         await new Promise((resolve) => setTimeout(resolve, 250));

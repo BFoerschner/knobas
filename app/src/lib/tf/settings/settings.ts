@@ -15,6 +15,7 @@ import { ago } from "../../shell/time";
 import { clockLabel, secondsLabel, stampLabel } from "../../time/format";
 import { CI, CODE_HOST, MONITORING, TICKET_SYSTEM, WIKI } from "../roles.svelte";
 import { IDENTITY_FIELD } from "../../sources/new-source";
+import { silentLine, stoppedAt } from "../adapter-page/watch.svelte";
 import type { Walk } from "../../sources/walk";
 
 /** A section of Settings, in prototype-6's order (`STG`). */
@@ -203,16 +204,6 @@ const FAILED: Partial<Record<CredentialHealth["state"], (noun: string) => string
 };
 
 /**
- * The limit an external adapter's call passed, read from the host's fixed
- * wording ("... was stopped at its deadline of 600 s" / "its memory cap of
- * 64 MiB", `Exceeded` in knobas-wasm-host's limits.rs). Null for any other error.
- */
-export function stoppedAt(error: string | null | undefined): string | null {
-  const m = /was stopped at (its (?:deadline|memory cap) of \d+ (?:s|MiB))/.exec(error ?? "");
-  return m ? m[1]! : null;
-}
-
-/**
  * A run the tombstone hold held back (#2702), in a row's or the status bar's
  * words: what it would have removed, or that the removal is accepted. It is
  * logged `unauthorized`, but no sign-in failed, so neither says so.
@@ -223,11 +214,19 @@ export function holdWords(hold: NonNullable<CredentialHealth["hold"]>): string {
     : `sync held, would remove ${hold.tombstones} of ${hold.live} ${hold.plural}`;
 }
 
+/** The role word an expiring kind's miss comes under (`knobas_sync::expiry::MISS_ROLE`, #2751). */
+const EXPIRY_MISS = "expiry";
+
+/**
+ * A source's health line. `unanswered` is why its page's latest rail read failed, until it answers again (#2737,
+ * `adapter-page/watch.svelte.ts`): the line says why, naming the limit an external adapter was stopped at (ADR-0028).
+ */
 export function sourceState(
   source: Pick<SourceSummary, "enabled" | "last_run" | "role_misses" | "auth_kind">,
   health: CredentialHealth | null,
   status: SourceSyncStatus | null,
   now: Date = new Date(),
+  unanswered: string | null = null,
 ): SourceState {
   // A run in flight wins over a hold (final review of #2638, finding 12):
   // the run the reader's accept started reads Syncing…, not the hold in red.
@@ -241,8 +240,10 @@ export function sourceState(
   if (failure) return { tone: "err", text: failure(secretNoun(source.auth_kind)), failed: true };
   if (status?.running) return { tone: "run", text: "Syncing…", failed: false };
   if (!source.enabled) return { tone: "muted", text: "Paused", failed: false };
+  // Its page's rail did not answer (#2737): below what a run found wrong, above a run that went right.
+  const silent: SourceState | null = unanswered === null ? null : { tone: "warn", text: silentLine(unanswered), failed: false };
   const finished = status?.last_finished_at ?? source.last_run?.finished_at ?? null;
-  if (!finished) return { tone: "muted", text: "Not synced yet", failed: false };
+  if (!finished) return silent ?? { tone: "muted", text: "Not synced yet", failed: false };
   if (health?.state === "unreachable") {
     return { tone: "warn", text: `Unreachable, synced ${ago(finished, now)}`, failed: false };
   }
@@ -252,6 +253,7 @@ export function sourceState(
     const text = `Failed ${ago(finished, now)}`;
     return { tone: "warn", text: limit ? `${text}, stopped at ${limit}` : text, failed: false };
   }
+  if (silent !== null) return silent;
   // A sync on a good credential that left part of the source out says what
   // (#2374): Jira Software refusing the boards is not a sign-in failure.
   if (health?.state === "ok" && health.detail) {
@@ -263,7 +265,7 @@ export function sourceState(
     const more = misses.length > 1 ? ` and ${misses.length - 1} more` : "";
     return {
       tone: "warn",
-      text: `Synced ${ago(finished, now)}, ${roleWord(first!.role)} not drawn (${first!.path})${more}`,
+      text: `Synced ${ago(finished, now)}, ${first!.role === EXPIRY_MISS ? "expiry off" : `${roleWord(first!.role)} not drawn`} (${first!.path})${more}`,
       failed: false,
     };
   }
@@ -295,6 +297,8 @@ export function roleMissLines(source: Pick<SourceSummary, "kinds" | "role_misses
     const kind = source.kinds.find((info) => info.id === miss.kind);
     const one = (kind?.label ?? miss.kind).toLowerCase();
     const many = (kind?.plural ?? miss.kind).toLowerCase();
+    // An expiring kind whose path missed (#2751): its expiry is off.
+    if (miss.role === EXPIRY_MISS) return `Finished ${many} stay in the mirror: no ${one} resolves ${miss.field} at ${miss.path}.`;
     const as = ROLE_WORDS[miss.role]?.as ?? `as ${miss.role}`;
     return `Not drawn ${as}: no ${one} resolves ${miss.field} at ${miss.path}. Its ${many} stay searchable and linkable.`;
   });

@@ -3,13 +3,15 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
+import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -489,7 +491,8 @@ const FIXTURE_EXTERNAL: SourceDescriptor = descriptor({
   auth_methods: ["Pat"],
   min_sync_interval_secs: 60,
   by_hand_by_default: false,
-  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[] }],
+  // Its custom role brings the page *Survey desk* (#2725), as the real fixture's does.
+  roles: [{ role: "wasm-fixture:survey-desk", reads: [] as string[], page: { name: "Survey desk", pace: "5s" as const } }],
   // Its one write is its source action, *Book repair…* (#1407).
   write_ops: ["source_action"],
   entity_kinds: [{ id: "survey", label: "Survey", plural: "Surveys", monogram: "SV", full_sync_exhaustive: true }],
@@ -597,8 +600,46 @@ function installAdapter(args: Record<string, unknown>) {
   (FIXTURE_ADAPTERS as unknown[]).push(FIXTURE_EXTERNAL);
   const { roles: _roles, limits: _limits, name: _name, confirm_sha256: _confirm, permissions: asks, ...pin } = preview;
   const permissions = asks.map((ask) => ({ ...ask, held: !declined.includes(ask.id) }));
-  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), permissions, update: null });
+  INSTALLED.push({ ...pin, name: preview.name, sources: [], refused: null, fails: failsOf(preview.source_url), permissions, update: null, pages: pagesOf(FIXTURE_EXTERNAL) });
   return { ...pin, template: FIXTURE_EXTERNAL };
+}
+
+/** The names of the pages a template's custom roles bring (#2725), in claim order. */
+function pagesOf(template: SourceDescriptor): string[] {
+  return template.roles.flatMap((claim) => (claim.page ? [claim.page.name] : []));
+}
+
+/**
+ * The installed adapter pages (#2725), as `installed_pages` answers them:
+ * each page an adapter on offer declares, with the enabled sources that
+ * claim its role, in the order the adapters are on offer (installed, #2727);
+ * each page's sources in id order, and whether the reader hid its entry.
+ */
+function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
+  const pages = FIXTURE_ADAPTERS.flatMap((template: SourceDescriptor) =>
+    template.roles.flatMap((claim) =>
+      claim.page
+        ? [
+            {
+              role: claim.role,
+              name: claim.page.name,
+              adapter_kind: template.adapter_kind,
+              // The descriptor's default pace (#2742), else knobas' own.
+              pace: claim.page.pace ?? ("15s" as const),
+              sources: answeredSources()
+                // A source fills the role while it claims it and its last run missed none of its paths (#1199).
+                .filter((source) => source.enabled && fills(source, claim.role))
+                .map((source) => ({ id: source.id, display_name: source.display_name }))
+                .sort((a, b) => a.id.localeCompare(b.id)),
+              // Where its kinds' items open (#2740): the fixture's transfers, on the fixture's own page.
+              item_paths: claim.role === FIXTURE_PAGE_ROLE ? { ...FIXTURE_ITEM_PATHS } : {},
+              hidden: hidden.has(claim.role),
+            },
+          ]
+        : [],
+    ),
+  );
+  return pages;
 }
 
 /**
@@ -645,7 +686,7 @@ function checkUpdates(): AdapterStatus[] {
 function previewUpdate(args: Record<string, unknown>) {
   const row = installed(args["kind"]);
   const permissions = permissionsOf(row.source_url);
-  const { permissions: held, ...facts } = row;
+  const { permissions: held, pages: _pages, ...facts } = row;
   const now: AdapterPreview = {
     ...facts,
     confirm_sha256: confirmOf(row.artifact_sha256, row.hosts, permissions),
@@ -803,7 +844,8 @@ const VAULT_ADAPTER: SourceDescriptor = descriptor({
  * the reader. The README's screenshots (`docs/screenshots/shots.txt`) ask for it,
  * because the refusing TeamCity and the missing Kuma token draw in err tone at
  * the foot of every page, which a shot of the credential flow wants and a picture
- * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670).
+ * of Builds does not. `?pw-second` adds the Harbour vault beside them (#2670). `?fake-page` installs the fixture
+ * adapter with one source of it, whose page then has its nav entry (#2726).
  */
 export function seed(params: URLSearchParams): void {
   // `?fake-held-run`: Confluence's last run was held back for removing most
@@ -827,6 +869,21 @@ export function seed(params: URLSearchParams): void {
     });
     FIXTURE_ADAPTERS.push(VAULT_ADAPTER);
   }
+  // `?fake-page`: the fixture adapter installed, with one source of it whose yard is on (#2726), so its page has a nav
+  // entry and `#/wasm-fixture.survey-desk` draws the yard: what a shot of the adapter page starts from. `?fake-page=<n>`
+  // holds n transfers in the yard, a table of thousands for the frame budget (#2755).
+  const yardRows = Number(params.get("fake-page"));
+  if (Number.isFinite(yardRows) && yardRows > 0) holdYard(yardRows);
+  // `?fake-page-joins=<n>` (#2773): each read of the yard brings n new transfers above the rest, for the anchor probe.
+  const joins = Number(params.get("fake-page-joins"));
+  if (Number.isFinite(joins) && joins > 0) joinYard(joins);
+  if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
+    const manifest = "/releases/harbour/knobas-adapter.json";
+    installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
+    handlers()["add_source"]!({
+      input: { id: "yard", display_name: "Harbour yard", adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", config: { lanes: true }, sync_interval_secs: 900, enabled: true },
+    });
+  }
   if (!params.has("fake-sources-healthy")) return;
   for (const source of FIXTURE_SOURCES) {
     source.health = { ...source.health, state: "ok", detail: null, secret_expires_at: null };
@@ -834,8 +891,35 @@ export function seed(params: URLSearchParams): void {
   }
 }
 
+/** The key a page's answer is held under: the source, the page, the path and the kept view state, in one order. */
+function heldPageKey(sourceId: string, address: PageAddress): string {
+  const state = Object.entries(address.state)
+    .filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key))
+    .map(([key, values]) => [key, [...new Set(values.filter((value) => value !== ""))].sort()] as const)
+    .filter(([, values]) => values.length > 0)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return JSON.stringify([sourceId, address.page, address.path, state]);
+}
+
 /** This feature's commands. */
 export function handlers(): Handlers {
+  // The page answers held (#2730), per window: by source, path and the view state as the adapter is handed it.
+  const heldPages = new Map<string, ShownView>();
+  // When the fake's page sources last synced (#2738): a minute before the window opened.
+  const pageSyncedAt = new Date(Date.now() - 60_000).toISOString();
+  // The reader's pace per source (#2743), per window as the held answers are.
+  const pagePaces = new Map<string, Pace>();
+  const keeps = new Map<string, Map<string, Keep>>();
+  // *Ask before every write* per source (#2750), per window: the sources it is on for.
+  const asksFirst = new Set<string>();
+  // The pages whose nav entry the reader hid (#2727), by role, per window; an uninstall drops its adapter's.
+  const hiddenPages = new Set<string>();
+  // The sources whose *Count on the navigation* is off (#2741), per window.
+  const uncounted = new Set<string>();
+  // `?fake-page-silent` (#2737): each source's rail answers its first read and none after, so a press or a tick shows a
+  // silent source keeping its rows under the line that says why.
+  const silentRails = new URLSearchParams(globalThis.location?.search).has("fake-page-silent");
+  const railsRead = new Set<string>();
   return {
     // The sources cockpit. Seven sources, one of them refusing its credential
     // and one with a PAT running out, because those are the two rows a person
@@ -846,11 +930,129 @@ export function handlers(): Handlers {
     preview_install_adapter: (args) => previewFor(String(args["manifest"] ?? "")),
     install_adapter: (args) => installAdapter(args),
     list_installed_adapters: () => INSTALLED,
+    installed_pages: () => installedPages(hiddenPages),
+    // Each page's counts (#2741), as the mirror would count them: a yard's waiting and failed transfers, summed over
+    // its enabled sources whose switch is on.
+    page_counts: () =>
+      installedPages(hiddenPages).map((page) => {
+        const yards = page.sources.filter((one) => {
+          if (uncounted.has(one.id)) return false;
+          const config = (answeredSources().find((source) => source.id === one.id)?.config ?? {}) as Record<string, unknown>;
+          return config["lanes"] === true;
+        });
+        const per = fakeYardCounts();
+        return {
+          role: page.role,
+          counts: [
+            { tone: "warn" as const, count: per.warn * yards.length },
+            { tone: "err" as const, count: per.err * yards.length },
+          ],
+        };
+      }),
+    counted_on_nav: (args) => !uncounted.has(String(args["id"] ?? "")),
+    set_counted_on_nav: (args) => {
+      const id = String(args["id"] ?? "");
+      if (args["on"] === false) uncounted.add(id);
+      else uncounted.delete(id);
+      return !uncounted.has(id);
+    },
+    set_page_hidden: (args) => {
+      const role = String(args["role"] ?? "");
+      if (!installedPages(hiddenPages).some((page) => page.role === role)) throw { code: "not_found", message: `no installed adapter brings a page for ${role}`, source_id: null };
+      if (args["hidden"] === true) hiddenPages.add(role);
+      else hiddenPages.delete(role);
+      return hiddenPages.has(role);
+    },
+    // The view of an address on the fixture's page (#2726), as the fixture answers it, held as the backend holds it (#2730).
+    page_view: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const view = fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
+      if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
+      return view;
+    },
+    // The rail of a source's page (#2735), as the fixture answers it.
+    page_rail: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      if (silentRails && railsRead.has(id)) throw { code: "unreachable", message: "the yard did not answer within 30 s", source_id: id };
+      railsRead.add(id);
+      return fakePageRail(answeredSources().find((source) => source.id === id), id, String(args["page"] ?? ""));
+    },
+    // A source's keep times (#2752): the fixture's transfers rest when done or failed.
+    source_keeps: (args) => fakeKeeps(answeredSources(), keeps, String(args["sourceId"] ?? "")),
+    set_source_keep: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const at = `${String(args["kind"] ?? "")}\0${String(args["state"] ?? "")}`;
+      const kept = keeps.get(id) ?? new Map<string, Keep>();
+      const keep = (args["keep"] ?? null) as Keep | null;
+      if (keep === null) kept.delete(at);
+      else kept.set(at, keep);
+      keeps.set(id, kept);
+      return fakeKeeps(answeredSources(), keeps, id);
+    },
+    // A lane's keep times (#2753): the lane's and each flow's, inheriting the source's.
+    parent_keeps: (args) => fakeParentKeeps(answeredSources(), keeps, String(args["sourceId"] ?? ""), String(args["parent"] ?? "")),
+    set_parent_keep: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const parent = String(args["parent"] ?? "");
+      const group = args["group"] === null || args["group"] === undefined ? "" : String(args["group"]);
+      const at = `${String(args["kind"] ?? "")}\0${String(args["state"] ?? "")}\0${parent}\0${group}`;
+      const kept = keeps.get(id) ?? new Map<string, Keep>();
+      const keep = (args["keep"] ?? null) as Keep | null;
+      if (keep === null) kept.delete(at);
+      else kept.set(at, keep);
+      keeps.set(id, kept);
+      return fakeParentKeeps(answeredSources(), keeps, id, parent);
+    },
+    // The rows of a page's table past the mirror (#2747), read from the fixture's log.
+    page_older: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      return fakePageOlder(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["table"] ?? ""), String(args["before"] ?? ""), Number(args["count"] ?? 50));
+    },
+    // The rows a watch's read left out, by their keys (#2766), as the fixture answers them.
+    page_rows: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      return fakePageRows(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["table"] ?? ""), (args["keys"] ?? []) as string[]);
+    },
+    // A watch's catch-up (#2746): the fake's mirror is its draw, which the fixture's sync keeps current, so nothing
+    // is asked.
+    page_catch_up: () => ({ asked: [], run_in_flight: false }),
+    // The rail drawn from the fake mirror (#2739), asking the source nothing.
+    page_rail_drawn: (args) => fakeRailDraw(answeredSources().find((source) => source.id === String(args["sourceId"] ?? "")), String(args["page"] ?? "")),
+    // The last answer `page_view` read for the address (#2730); else the address drawn from the mirror, as of the last
+    // sync (#2738); else `null`. Every answer held here was read after the fake's one sync, so a held one comes first.
+    page_held: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      const address = args["address"] as PageAddress;
+      const held = heldPages.get(heldPageKey(id, address));
+      if (held !== undefined) return held;
+      const drawn = fakePageDraw(answeredSources().find((source) => source.id === id), address);
+      return drawn === null ? null : { ...drawn, held_at: pageSyncedAt, drawn: true };
+    },
+    // The reader's pace for a source's page (#2743): a setting row per source, none until chosen.
+    page_pace: (args) => pagePaces.get(String(args["id"] ?? "")) ?? null,
+    set_page_pace: (args) => {
+      const id = String(args["id"] ?? "");
+      const pace = (args["pace"] ?? null) as Pace | null;
+      if (pace === null) pagePaces.delete(id);
+      else pagePaces.set(id, pace);
+      return pace;
+    },
+    // *Ask before every write* (#2750): a setting row per source, off until turned on.
+    page_asks_first: (args) => asksFirst.has(String(args["id"] ?? "")),
+    set_page_asks_first: (args) => {
+      const id = String(args["id"] ?? "");
+      if (args["on"] === true) asksFirst.add(id);
+      else asksFirst.delete(id);
+      return asksFirst.has(id);
+    },
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
     switch_adapter_permission: (args) => switchPermission(args),
-    uninstall_adapter: (args) => uninstallOne(args),
+    uninstall_adapter: (args) => {
+      for (const role of [...hiddenPages]) if (role.startsWith(`${String(args["kind"] ?? "")}:`)) hiddenPages.delete(role);
+      return uninstallOne(args);
+    },
     credential_health: () => answeredSources().map((source) => source.health),
     sync_status: () => answeredSources().map((source) => fakeStatus(source)),
     list_sync_runs: (args) => fakeRuns(args),
@@ -863,7 +1065,13 @@ export function handlers(): Handlers {
     sync_all: () => syncAll(),
     sync_role: (args) => syncRole(args),
     reindex_fts: () => null,
-    delete_source: () => null,
+    // A source added in this window goes (#2727: its page's entry with it); a seeded one stays, as before.
+    delete_source: (args) => {
+      const id = String(args["id"] ?? "");
+      const at = FIXTURE_SOURCES.findIndex((row) => row.id === id);
+      if (at >= 0 && !SEEDED.has(id)) (FIXTURE_SOURCES as unknown[]).splice(at, 1);
+      return null;
+    },
     // Stored for the session (#2440), so a page opened after turning it off draws its embeds as placeholders.
     run_embedded_html: (args) => !EMBEDS_OFF.has(String(args["id"] ?? "")),
     set_run_embedded_html: (args) => {
@@ -872,15 +1080,19 @@ export function handlers(): Handlers {
       else EMBEDS_OFF.delete(id);
       return !EMBEDS_OFF.has(id);
     },
-    // Answered, never stored: the row the page draws next is the fixture's
-    // with the patch laid over it, which is what `update_source` answers.
+    // Answered, never stored for a seeded source: the row the page draws next is the fixture's
+    // with the patch laid over it, which is what `update_source` answers. A source added in this
+    // window keeps it (#2727: switched off, it stops filling its page).
     update_source: (args) => {
       const id = String(args["id"] ?? "");
-      const source = FIXTURE_SOURCES.find((row) => row.id === id);
+      const at = FIXTURE_SOURCES.findIndex((row) => row.id === id);
+      const source = FIXTURE_SOURCES[at];
       if (!source) throw { code: "not_found", message: `no source ${id}`, source_id: id };
       const patch = (args["patch"] ?? {}) as Record<string, unknown>;
       const set = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== null && value !== undefined));
-      return { ...source, ...set };
+      const next = { ...source, ...set };
+      if (!SEEDED.has(id)) (FIXTURE_SOURCES as unknown[])[at] = next;
+      return next;
     },
     backfill_source: () => 94,
     // The accept is answered and kept on the fixture, and starts the run it
@@ -954,6 +1166,7 @@ export function handlers(): Handlers {
         config: (input["config"] ?? {}) as Record<string, unknown>,
         sync_interval_secs: Number(input["sync_interval_secs"] ?? 900),
         sync_by_hand: input["sync_by_hand"] === true,
+        enabled: input["enabled"] !== false,
 
         health: { source_id: id, state: "ok", checked_at: SYNCED_AT, detail: null, secret_expires_at: null },
         // The adapter's claims and kinds, as `list_sources` takes them from its template.

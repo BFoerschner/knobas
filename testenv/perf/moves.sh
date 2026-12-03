@@ -18,7 +18,9 @@
 #
 # Then the scroll case (`columns.mjs`, the code-list-columns pass, 2026-11-20): each windowed list wheeled to its end
 # and back, failing when a column's left edge or width changes while it scrolls. `--only` picks its lists too (their
-# names start `cols-`); `--no-columns` leaves it out.
+# names start `cols-`); `--no-columns` leaves it out. And on the fixture the anchor case (`anchor.mjs`, #2773): the
+# fake yard scrolled down while each read brings rows above, failing when a row in view is painted off its place;
+# `--only anchor` runs it alone, `--no-columns` leaves it out too.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -71,6 +73,11 @@ for corpus in "${corpora[@]}"; do
     done
     for pid in "${pids[@]}"; do wait "$pid" || status=1; done
     grep -hE "^(MOVED|ERROR)" "$out/$name-$size-"*.log
+    if [ -n "$columns" ] && [ "$name" = fixture ] && { [ -z "$only" ] || [[ ",$only," == *",anchor,"* ]]; }; then
+      node "$here/anchor.mjs" --app "http://127.0.0.1:$port/?fake-ipc" --size "$size" --throttle "$throttle" \
+        > "$out/$name-$size-anchor.log" 2>&1 || status=1
+      grep -hE "^(MOVED|anchor|FAILED|watchdog)" "$out/$name-$size-anchor.log"
+    fi
     if [ -n "$columns" ]; then
       node "$here/columns.mjs" --app "$url" --out "$out/$name-$size-columns.json" --size "$size" --throttle "$throttle" \
         ${only:+--only "$only"} ${attach:+--attach "$attach"} --check > "$out/$name-$size-columns.log" 2>&1 || status=1

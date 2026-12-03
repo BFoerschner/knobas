@@ -1,0 +1,52 @@
+---
+status: accepted
+---
+
+# A kind may declare that its items expire
+
+Amends the [tombstone hold](../../CONTEXT.md#tombstone-hold)'s entry in `docs/contract.md` §4.1, *Full sync = reconcile* (#2702), for [adapter pages](../../CONTEXT.md#adapter-page) ([ADR-0066](0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)). Spec #2719, origin #2635, the grilling of 2026-11-30. Accepted with #2720 (2026-11-30).
+
+## Why
+
+An integration server runs a great many short-lived items, and its source keeps them long after they finished. A kind of such items has no way to leave the mirror while its source still has them. The [sweep](../../CONTEXT.md#sweep) removes only what a full sync of an exhaustive kind no longer emitted ([ADR-0003](0003-per-kind-full-sync-exhaustive.md)). And since #2702 a run that would tombstone at least ten of a kind's live items and more than half of them is rolled back. So such a kind would fill the mirror. An adapter that tombstoned its finished items, or stopped emitting them on an exhaustive kind, would hold its own sync.
+
+## Decided
+
+### The declaration
+
+- **A kind may declare that its items [expire](../../CONTEXT.md#expiry)**: where an item's finished instant is, which states rest with the keep time the adapter suggests for each, and optionally a group with its label, read from a declared path. The parent is the one the kind already declares.
+- **Install and update check that an expiring kind declares where its finished instant is**, and refuse it otherwise.
+- **The first sync checks the paths on real records**, as for any declared path: the finished instant and the group must resolve. A miss does not stop the sync. Expiry is off for that kind, and the health line names the path.
+
+### The reader's keep time
+
+- **A keep time per resting state, at three levels**: the source, a parent, and a group inside a parent. The nearest setting wins, then the adapter's suggestion.
+- **The choices are *do not keep*, 1 day, 7 days, 30 days, 90 days and *forever*.**
+- **The source's level is set on its page in Settings.** A parent's and a group's are set on the adapter page, from that scope's menu, in a dialog the shell owns. All three are carried in a backup and dropped with their source.
+
+### knobas enforces it
+
+- **knobas enforces expiry, because an adapter has no view of the mirror.** It does not know what the mirror holds, the keep times are the reader's, and its own tombstones would count toward the hold.
+- **An item past its keep time leaves every reader's view as a tombstoned one does, marked as expired.** The check runs on arrival, so *do not keep* never writes a finished item, and after each run of the source.
+- **An item that is [linked](../../CONTEXT.md#link) or sits in a [job](../../CONTEXT.md#job) does not expire**, so nothing the reader put somewhere goes missing.
+- **An expired item is not counted by the tombstone hold and raises no health line.** A kind built to expire does not look broken. When the source emits the item again in a state that is kept, it is live again.
+- **A shorter keep time takes effect at the next run. A longer one brings nothing back by itself.**
+- **An expired item is still found by searching the page**, read from the source as rows older than the mirror keeps ([ADR-0067](0067-a-shown-page-is-watched-and-a-watch-may-write-the-mirror.md)).
+
+## Rejected
+
+- **The adapter tombstoning its finished items.** It has no view of the mirror and none of the reader's keep times, and its tombstones count toward the hold, so a busy hour would hold its own sync.
+- **Leaving it to what the sync keeps.** An item the sync stops emitting is swept only on an exhaustive kind, and the sweep then counts toward the hold as well.
+- **Exempting a whole kind from the hold.** The hold guards against a credential the product now answers as an anonymous guest, and such an answer can empty any kind. Expiry removes by a finished instant and a keep time only, which a guest's answer cannot cause.
+- **One keep time for every state**, which could not keep failures longer than successes. **A keep time per source only**, where a noisy scenario would decide for a quiet one.
+
+## Where this differs from the mockup's README
+
+- Keep times are new. The README's sync keeps each process that stopped and says nothing of how an item leaves the mirror.
+
+## Consequences
+
+- The tombstone hold's entry in `docs/contract.md` §4.1 is amended with a dated note by the ticket that builds the exemption: an expired item is not counted. The [sweep](../../CONTEXT.md#sweep) and ADR-0003 are unchanged. Expiry is not a sweep, and it applies to any kind that declares it.
+  *Amended 2026-12-01 (#2770, the early review's M1): a run's count of what it removed without the adapter handing a tombstone, `swept` in its report and the run log, also counts what it expired, so a run whose only change was that items expired says it changed the mirror and the nav's counts are read again. The count keeps its frozen name and no column is added; the mechanism stays apart: the sweep's rule, the hold and ADR-0003 are as above, and a backfill, which never sweeps, may still expire.*
+- Migrations gain the mark that an item expired, and whatever the keep settings at a parent and a group need beyond settings rows (contract §10.8). The source crate gains the declaration and its battery clause, and the IPC schema the keep settings.
+- Open until a real server is read, and the adapter's spec to settle: the suggested keep times.

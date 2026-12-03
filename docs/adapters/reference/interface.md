@@ -1,15 +1,15 @@
-# The `knobas:adapter` interface, 1.8.0
+# The `knobas:adapter` interface, 1.9.0
 
-An external adapter is one WebAssembly component that knobas runs under wasmtime as one more source. Elsewhere this is called a WASM plugin; knobas does not use that word. The component is built against the WIT package `knobas:adapter`, and this page is the reference for its version 1.8.0: every interface, every function, which Rust type each JSON string is, when the host calls it and what the host does with the answer.
+An external adapter is one WebAssembly component that knobas runs under wasmtime as one more source. Elsewhere this is called a WASM plugin; knobas does not use that word. The component is built against the WIT package `knobas:adapter`, and this page is the reference for its version 1.9.0: every interface, every function, which Rust type each JSON string is, when the host calls it and what the host does with the answer.
 
 What an adapter says about itself is on its own page, [descriptor.md](descriptor.md). How to start is in [quickstart.md](../quickstart.md).
 
-Source: `crates/knobas-wasm-host/wit/`, the one copy of the current WIT: `adapter.wit`, and from 1.8.0 one file per family of functions. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/`, `wit-1.3.0/`, `wit-1.5.0/`, `wit-1.6.0/` and `wit-1.7.0/`, each holding its `adapter.wit`. Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
+Source: `crates/knobas-wasm-host/wit/`, the one copy of the current WIT: `adapter.wit`, and from 1.8.0 one file per family of functions. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/`, `wit-1.3.0/`, `wit-1.5.0/`, `wit-1.6.0/`, `wit-1.7.0/` and `wit-1.8.0/`, each holding its `adapter.wit` (and from 1.8.0 its family files). Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
 
 ## Package and worlds
 
 ```wit
-package knobas:adapter@1.8.0;
+package knobas:adapter@1.9.0;
 
 world hosted {
     import sink;
@@ -25,6 +25,7 @@ world hosted {
     include credentials-imports; // import permissions; import credential;
     include memory-imports;      // import memory;
     include follow-up-imports;   // import follow-up-notes;
+    include pages-imports;
 }
 
 world adapter {
@@ -43,10 +44,11 @@ world adapter {
     include credentials-exports;
     include memory-exports;
     include follow-up-exports;  // export follow-up;
+    include pages-exports;
 }
 ```
 
-From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, with a `<family>-imports` world that `hosted` includes and a `<family>-exports` world that `adapter` includes. A family with no function yet has both worlds empty.
+From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, with a `<family>-imports` world that `hosted` includes and a `<family>-exports` world that `adapter` includes. A world with no function yet is empty, as 1.9.0's `pages-imports` is: the `pages` family imports nothing.
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
@@ -86,6 +88,16 @@ A `json` answer that does not decode fails the call with `SourceError::Protocol`
 | `docs.edit-section` parameter `payload` | to | a record's payload as this adapter emitted it |
 | `tickets.ticket-fields` result | from | `knobas_source::ticket::TicketFields` |
 | `tickets.field-options` result | from | `knobas_source::ticket::FieldOptions` |
+| `page-views.page-view` parameter `address` | to | `knobas_source::page::PageAddress`: `{"page", "path", "state"}`, `state` a map from a key to a list of values |
+| `page-views.page-view` result | from | an optional `knobas_source::view::SourceView` |
+| `page-views.page-rail` result | from | an optional `knobas_source::page::PageRail` |
+| `page-views.page-older` parameter `address` | to | `knobas_source::page::PageAddress`, as `page-view`'s |
+| `page-views.page-rows` parameter `address` | to | `knobas_source::page::PageAddress`, as `page-view`'s |
+| `page-views.page-rows` result | from | an optional list of `knobas_source::table::TableRow`, as one JSON array |
+| `page-draws.page-draw` parameter `records` | to | a list of `knobas_source::page::PageRecord`: `{"id", "kind", "payload"}`, the payload as this adapter emitted it |
+| `page-draws.page-draw` result | from | an optional `knobas_source::view::SourceView` |
+| `page-draws.rail-draw` parameter `records` | to | a list of `knobas_source::page::PageRecord`, as `page-draw`'s |
+| `page-draws.rail-draw` result | from | an optional `knobas_source::page::PageRail` |
 | `refusals.refused-writes` parameter `asks` | to | a list of `knobas_source::grants::WriteAsk` |
 | `refusals.refused-writes` result | from | `knobas_source::view::WithStanding` of a list of `knobas_source::grants::RefusedWrite` |
 | `bytes.file-bytes` result | from | `knobas_source::view::WithStanding` of `"read"`, `{"too_large": {"size": N}}` or `null`; the bytes themselves cross through `byte-sink` |
@@ -249,6 +261,72 @@ The work a note names. It runs under the adapter's deadline and memory cap like 
 The SDK exports it for every component and calls `Adapter::follow_up(&self, note)`, which does nothing by default; `knobas_adapter_sdk::follow_up::leave` wraps the import. A component built against 1.7.0 or earlier neither imports `follow-up-notes` nor exports `follow-up`, and runs nothing after a call.
 
 Source: `crates/knobas-wasm-host/src/family/follow_up.rs`, `crates/knobas-wasm-host/wit/follow-up.wit`.
+
+## Interface `page-views`, exported, optional, since 1.9.0
+
+### `page-view: func(instance: instance, address: json) -> result<option<json>, source-error>`
+
+`Source::page_view`: the view of one address on the page a custom role's claim declares ([descriptor.md](descriptor.md#a-custom-roles-page)), read from the source. An address is the page (the custom role), a path the adapter owns and the view state knobas keeps in the address; the source is the instance. The answer is a source view, a page head block first:
+
+```json
+{"page": "wasm-fixture:survey-desk", "path": "", "state": {}}
+```
+
+The view state is by key the values the reader set, `{"tab": ["lanes"], "state": ["failed", "waiting"]}`. The component is handed only the keys its page names in `state_keys` ([descriptor.md](descriptor.md#a-custom-roles-page)), each value not empty and at most 256 characters, a key's values sorted and once each. A page head's `tabs`, `[{"name": string, "key": string, "value": string or null}]`, are addresses: each sets `key` to `value`, or unsets it for null, and keeps the other keys. A page head's `pace` (optional, since spec #2719's #2743) is a pace of the view's own, `"2s"`, `"5s"`, `"15s"`, `"1m"` or `"press"`: while that view is shown knobas reads it again at that pace, over the reader's choice and the page's default ([descriptor.md](descriptor.md#a-custom-roles-page)). Name `"2s"` where a running thing is followed closely, and `"1m"` or `"press"` for a form.
+
+The empty path is the page's first address, which its nav entry opens. A path the component does not know is its own view of it, a head saying so, never none. None is no page: another role's, or a component that brings none. A failed read is an error, and the page draws a line naming it under the page's crumbs. It has the adapter's HTTP allowance, under its deadline and memory cap. The page's name and the source's lead the crumbs, so a page head names neither.
+
+The SDK exports it for every component and calls `Adapter::page_view(&self, address)`, which answers none by default. A component built against 1.8.0 or earlier has no such export, and its sources have no page.
+
+A view may arrange its blocks (#2731): `columns`, each column one block on a typed track, a `stack` of blocks under each other, and a `side_panel` whose `panel` stays in view beside its `main`; and a `note`, a line with a `tone` and `actions`. [pages.md](../pages.md#the-blocks) has an example of every block a page draws. A view may hold a filters block (#2734): `{"type": "filters", "pills": [...], "search": {...}, "range": {...}, "note": string or null}`, each part bound to a key of the view state. A pill is `{"label", "key", "value", "count": number or null, "tone": tone or null}`: a press adds its value to the key's values or takes it away, so several can be on. The search is `{"key", "label"}`: its words are the key's one value. The range is `{"key", "label", "options": [{"label", "value": string or null}]}`: the option whose value is null is the key unset. Answer the narrowed view for the state you are handed, and give the table a `no_match` line while a filter is set, saying what you searched.
+
+A table's row may name its item and carry actions (#2748): `"entity"`, the item's id as your sync emits it (`"<source>:<key>"`), and `"actions"`, the row's source actions, each a view action as a page head's toolbar holds (`write_op` `"source_action"`, the action's `id` among its fixed `values`, declared in `source_actions`). An action targets the item it names in its own `entity`, else the row's; the write goes through knobas' write queue, as every write does, and reaches your `write` as `source_action { entity, id, fields }`. Draw an action the row cannot take now with its `disabled` reason, and leave out one that can never apply to it. One with fields, a `confirm` sentence or `danger` asks in its dialog first; one with none goes when pressed. After the write lands knobas reads the item back by `refresh` and reads the page again every 2 s for 20 s, so answer both with the state the write set: the row's echo, *queued* then *sent*, goes once a read shows it.
+
+An action that names no item, on a page head or on a row with no `entity`, targets the address it is pressed on (#2749): a channel, a check, the page itself, which you need not sync to hang a button on. Your `write` gets `source_action { entity, id, fields }`, where `fields` carry the page address beside the dialog's answers, under the key `"knobas:address"` (`ADDRESS_FIELD`), as the JSON of the address a read of it is handed (`{"page", "path", "state"}`, only your page's `state_keys`), and `entity` is knobas' target for it, `"<source>:<page>/<path>"`, which the queue orders by. Read the address with `WriteOp::address()`, not from the entity, and pass on no field whose name starts `knobas:` to your tool; never name a dialog's field so. Such a write is never held because something changed, since knobas holds no record of an address, and no item is read back after it: the page reads the address again every 2 s for 20 s.
+
+### `page-rail: func(instance: instance, page: string) -> result<option<json>, source-error>`
+
+`Source::page_rail`: the rail of the source's page `page` (the custom role), read from the source (#2735). knobas stacks every source that fills the role into one tree, each a top row it names as the reader named the source in Settings, and asks each source's component for its own rows alone: a component is never told of its sibling sources.
+
+```json
+{"rows": [{"key": "lanes", "label": "Lanes", "tone": "err", "path": "", "state": {"tab": ["lanes"]}, "folded": false, "rows": [
+  {"key": "reefer", "label": "Reefer lane", "tone": "info", "path": "", "state": {"scope": ["reefer"]}}
+]}]}
+```
+
+A row is a scope of the page: `key` is its identity among its siblings, which knobas remembers its fold by; `tone`, optional, is its mark; `path` and `state` are the address it opens on the same page and source, and the row whose address the page stands on is drawn as picked, so name the scope as a key of the view state (`state_keys`) and answer the view's table for it. `rows`, optional, fold under it, and `folded`, optional, starts the fold shut. `counts`, optional, on a row and on the rail itself for the source's own row, are up to three `{"tone", "count", "title", "path", "state"}`, drawn as bubbles in fixed columns by their place in the list (keep a column's tone the same down the rail, and give a zero rather than leave one out): `title` says what it counts, and `path` and `state` are the address a press opens, the row's scope with that state's pill on. knobas sums nothing: a group's counts are yours. `entity`, optional (#2753), is the entity id of the item a row is a scope of, `<source>:<key>`: where that item is the parent of a kind whose items expire ([descriptor.md](descriptor.md#a-kind-whose-items-expire)), the row's menu offers *Keep finished…*, where the reader keeps the parent's and its groups' finished items for times of their own, which your adapter never sees. None is no rail: the source's row stands alone. A failed read is an error, which the rail says under the source's row. It has the adapter's HTTP allowance, under its deadline and memory cap.
+
+The SDK exports it for every component and calls `Adapter::page_rail(&self, page)`, which answers none by default. A component built against 1.8.0 or earlier has no such export.
+
+### `page-older: func(instance: instance, address: json, table: string, before: string, count: u32) -> result<option<list<sync-item>>, source-error>`
+
+`Source::page_older`: the rows of `address`'s table `table` past what the mirror keeps, read from the source (#2747), as `older-runs` reads Builds' runs past the sync's window. Give the table block an `older`, `{"more": "Older transfers", "start": "The start of the yard's log."}`, and knobas asks as the reader nears the table's end or presses `more`: `table` is the table's `id`, empty for the view's table that names none (#2773), `before` is the key of that table's last row (empty for a table with no row, and then answer the items past what your table's answer lists), `count` how many, at most 200. Answer the items before it, newest first, narrowed by the view state as your table is (a search or a range reaching past the mirror is answered here), each the `sync-item` your sync would have emitted. knobas draws them with your `page-draw` and joins the rows of the drawn table with the same `id` under the table's, so draw a record you are handed here as you draw one from the mirror; it stores nothing, and such an item is in the launcher only once a refresh or a run brings it. Fewer than `count` is the start of the history, and the table says `start`; so is an answer that draws no row past the table's last. knobas asks nothing past a table drawn from the mirror, only once your `page-view` has answered. None is no older rows. It has the adapter's HTTP allowance; a failed read is an error, which the table says under its rows with *Try again*.
+
+The SDK exports it for every component and calls `Adapter::page_older(&self, address, table, before, count)`, which answers none by default. A component built against 1.8.0 or earlier has no such export.
+
+### `page-rows: func(instance: instance, address: json, table: string, keys: list<string>) -> result<option<json>, source-error>`
+
+`Source::page_rows`: the rows of `address`'s table `table` keyed `keys`, read from the source whatever the address's view state narrows (#2766, ADR-0067). `table` is the table's `id`, empty for the view's table that names none (#2773): each table of a view is asked for its own rows, one call a table. A watched table keeps a row where the reader had it when a later answer of its address leaves the row out, because it stopped matching the reader's filter (a running transfer under the pill *running* that finished), until the reader filters again. After each read of the address that answered, knobas asks for those keys, at most 200 a call (one call out at a time, those asked least lately first, so a longer list is read over the next reads), in the background lane and within the source's four page reads in flight, and draws each row you answer in its new state where it stood. Answer a JSON array of `TableRow`s, each as the table `table` names draws it, with its columns, in any order; leave out a key you no longer know, and knobas keeps that row muted as last answered. None is no rows by key, and every such row stays muted. It has the adapter's HTTP allowance; a failed read is an error, which the page says nowhere: the rows stay as drawn.
+
+The SDK exports it for every component and calls `Adapter::page_rows(&self, address, table, keys)`, which answers none by default. A component built against 1.8.0 or earlier has no such export.
+
+Source: `crates/knobas-wasm-host/src/family/pages.rs`, `crates/knobas-wasm-host/wit/pages.wit`, `crates/knobas-source/src/page.rs`, `crates/knobas-source/src/filters.rs`, `page_view` and `page_rail` in `crates/knobas-app/src/sources/crud.rs`; `crates/knobas-wasm-host/tests/it/pages.rs`.
+
+## Interface `page-draws`, exported, optional, since 1.9.0
+
+### `page-draw: func(instance: instance, address: json, records: list<json>) -> option<json>`
+
+`Source::page_draw`: the view of `address` as far as the mirror's records draw it, before the source answers (#2738, ADR-0042). `records` are the live items of the kinds your page names in `draws` ([descriptor.md](descriptor.md#a-custom-roles-page)), newest first, at most 1,000, each `{"id": entity id, "kind": kind, "payload": json}` as your sync emitted it; `address` carries the view state, so a filter is drawn from the mirror too. Draw them with the blocks `page-view` draws, so where nothing moved since the sync the source's answer lands on the same view. knobas says the view is as of the last sync and draws its actions disabled until the source has answered. None draws nothing, and the page waits for the source: answer none for an address the records cannot draw, such as an item the mirror does not hold.
+
+A pure call, as `mirrors.mirror-view` is: the host grants it no HTTP, the docs projection's deadline and no kept memory, and a call that fails draws nothing. It is drawn for an address never read, and for one whose held read is older than the source's last change in the mirror.
+
+The SDK exports it for every component and calls `Adapter::page_draw(&self, address, records)`, which draws nothing by default. A component built against 1.8.0 or earlier has no such export.
+
+### `rail-draw: func(instance: instance, page: string, records: list<json>) -> option<json>`
+
+`Source::rail_draw`: the rail of the source's page `page` as far as the mirror's records draw it (#2739), handed the records `page-draw` is. Draw the rows and counts `page-rail` answers. knobas draws it for every source when the page opens, so after a restart the whole tree stands before any source answers, and for a source the reader shut, which it reads nothing of and whose top row then shows the counts of its last sync. None draws nothing, and the source's row stands alone until it answers; knobas asks none of a source that never synced. A pure call, as `page-draw` is; the SDK calls `Adapter::rail_draw(&self, page, records)`, which draws nothing by default.
+
+Source: `crates/knobas-wasm-host/src/family/pages.rs`, `crates/knobas-wasm-host/wit/pages.wit`, `crates/knobas-app/src/sources/page_draw.rs`, `page_held` in `crates/knobas-app/src/sources/crud.rs`; `crates/knobas-wasm-host/tests/it/page_draws.rs`.
 
 ## Interface `sink`, imported
 
@@ -952,18 +1030,19 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.6.0 | the `tickets` export: `ticket-fields` and `field-options` | ADR-0054 |
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
 | 1.8.0 | one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), spec #2638. **Imports**: `byte-sink`, `held-trees`, `permissions` (`held`), `credential` (`facts`, `reveal`), `memory` (`get`, `set`, `remove`), `follow-up-notes` (`leave`), `sink.otp-key`, `sink.walked-whole` and `sink.left-out`. **Exports**, each looked up as optional: `refusals.refused-writes`; `bytes.file-bytes`, `bytes.artifact-bytes` and `bytes.attachment-bytes`; the `downloads` target's attachment; `views.view-with-standing` and `views.view-at-tip`; `trees.read-tree`, `trees.read-blob` and `trees.read-archive`; `tree-views.tree-ask` and `tree-views.tree-view`; `mirrors.mirror-view` and `mirrors.mirror-listing`; `walks.refresh-under`; `passwords.read-secret` and `passwords.passwords-write`; `follow-up.follow-up`. **Descriptor keys** the host drops from an older component: `credential_spelling`, `undeclared_reasons`, `mirror_listings`, `tree_shape`, `tree_sections`, `editor_name` on the `page` kind, `search_aliases`, `held_shape`, and among a kind's `payload_paths` its `comments`, its `mentions`, its parents' `key`, its `links`, its `address`, its `status_text`, its `config_projects`, and its `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` (`declared_paths::trim`). **Manifest keys** refused below 1.8.0: `permissions`, `limits.kept_kib`. This row is the one list of what 1.8.0 adds; the other pages link here | #2648, #2652, #2653, #2654, #2659, #2662, #2663, #2664, #2665, #2666, #2668, #2669, #2672, #2673, #2674, #2675, #2676, #2677, #2678, #2679, #2680, #2681, #2682, #2683, #2684, #2685, #2686, #2709, ADR-0065 |
+| 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds. **Exports**, each looked up as optional: `page-views.page-view`, `page-views.page-rail`, `page-views.page-older`, `page-views.page-rows`, `page-draws.page-draw` and `page-draws.rail-draw`. **Descriptor keys** the host drops from an older component: a custom role's claim's `page`, with its `name`, `state_keys`, `pace` and `draws` ([descriptor.md](descriptor.md#a-custom-roles-page)), and among a kind's `payload_paths` its `expiry`, its `opens_at` and its `nav_counts` (`family::pages::trim`). **Blocks** a view may hold, which cross as `json`: `page_head`, `table`, `filters`, `note`, `columns`, `stack` and `side_panel` ([pages.md](../pages.md#the-blocks)); a view's tables name themselves apart by `id`, which `page-older` and `page-rows` take (#2773). This row is the one list of what 1.9.0 adds | #2721, #2725, #2726, #2729, #2731, #2732, #2734, #2735, #2738, #2739, #2740, #2741, #2742, #2747, #2748, #2749, #2751, #2766, #2773 |
 
 A minor version only adds. The WIT is versioned rather than one of §10.8's frozen surfaces, but a change to it is announced the same way: in its PR's body, and in a paragraph of `docs/contract.md`'s ledger after §10.8. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
-The Rust SDK's crate version is the interface version it binds; a test holds the two together. Its `v1_0`, `v1_3`, `v1_5`, `v1_6` and `v1_7` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0 and 1.7.0 worlds, for the host's own tests of older components. An adapter has no use for them.
+The Rust SDK's crate version is the interface version it binds; a test holds the two together. Its `v1_0`, `v1_3`, `v1_5`, `v1_6`, `v1_7` and `v1_8` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0, 1.7.0 and 1.8.0 worlds, for the host's own tests of older components. An adapter has no use for them.
 
 Source: `crates/knobas-wasm-host/wit/`, `crates/knobas-adapter-sdk/Cargo.toml`, `crates/knobas-adapter-sdk/src/lib.rs`.
 
 ## Hosting rule
 
-A knobas release hosts one major version of `knobas:adapter`. This one hosts 1.x up to 1.8.0. A component built against the same major and a minor no newer than the host's is hosted; the patch does not count. Every other is refused at load with `the component is built against knobas:adapter@<found>, and this knobas hosts knobas:adapter@1.x up to 1.8.0`.
+A knobas release hosts one major version of `knobas:adapter`. This one hosts 1.x up to 1.9.0. A component built against the same major and a minor no newer than the host's is hosted; the patch does not count. Every other is refused at load with `the component is built against knobas:adapter@<found>, and this knobas hosts knobas:adapter@1.x up to 1.9.0`.
 
-The host finds an optional export by asking for `knobas:adapter/<interface>@1.8.0`, and wasmtime's semver-compatible lookup finds the interface a component built against any 1.x exports. An interface of another major or another name is not found. When the component does export an optional interface, the host checks at load that each function of `downloads`, `refresh` and `docs` has the type 1.8.0 gives it, and refuses the load otherwise, for example `its refresh does not have the type knobas hosts: ...`. `query` and `tickets` are checked when they are called.
+The host finds an optional export by asking for `knobas:adapter/<interface>@1.9.0`, and wasmtime's semver-compatible lookup finds the interface a component built against any 1.x exports. An interface of another major or another name is not found. When the component does export an optional interface, the host checks at load that each function of `downloads`, `refresh` and `docs` has the type 1.9.0 gives it, and refuses the load otherwise, for example `its refresh does not have the type knobas hosts: ...`. `query` and `tickets` are checked when they are called.
 
 The release manifest names the interface version too. Install refuses a manifest whose `interface_version` this knobas cannot host, and an artifact built against any other version than the one the manifest names, patch included. See [release.md](../release.md).
 
@@ -975,11 +1054,11 @@ Only the Rust SDK, `crates/knobas-adapter-sdk`, is maintained. Nothing else in t
 
 The host does not care how a component was made. To build one without the SDK:
 
-1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.8.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
+1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.9.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
 2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes`.
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
 
-The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write` and `follow-up` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
+The free functions `download`, `translate-query`, `refresh`, `ticket-fields`, `field-options`, `refused-writes`, `file-bytes`, `artifact-bytes`, `attachment-bytes`, `view-with-standing`, `view-at-tip`, `read-tree`, `read-blob`, `read-archive`, `tree-ask`, `tree-view`, `mirror-view`, `mirror-listing`, `refresh-under`, `read-secret`, `passwords-write`, `follow-up`, `page-view`, `page-rail`, `page-older`, `page-draw` and `rail-draw` take the instance as a parameter, because no resource is constructed for them. The `docs` functions take none.
 
 Source: `crates/knobas-wasm-host/src/lib.rs`, `crates/knobas-adapter-sdk/src/glue.rs`, `crates/knobas-wasm-fixture/`.

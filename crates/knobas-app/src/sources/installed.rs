@@ -137,6 +137,10 @@ pub struct AdapterStatus {
     pub permissions: Vec<HeldPermission>,
     /// The last update check; `None` before one ran.
     pub update: Option<UpdateCheck>,
+    /// The name of each page its descriptor declares on a custom role's
+    /// claim (spec #2719, #2725), in claim order; empty for an adapter
+    /// refused at load, whose descriptor was never read.
+    pub pages: Vec<String>,
 }
 
 /// One permission an installed adapter asks for, as Settings lists it
@@ -262,9 +266,16 @@ async fn status(
             .map(ToString::to_string)
             .collect()
     });
+    let pages = template.as_ref().map_or_else(Vec::new, |t| {
+        t.roles
+            .iter()
+            .filter_map(|claim| Some(claim.page.as_ref()?.name.clone()))
+            .collect()
+    });
     let name = template.map_or_else(|| row.adapter_kind.clone(), |t| t.name);
     Ok(AdapterStatus {
         fails,
+        pages,
         permissions: HeldPermission::of(&row.permissions, &row.permissions_held),
         sources: sources_of(pool, &row.adapter_kind).await?,
         refused: registry.refusal(&row.adapter_kind),
@@ -478,7 +489,7 @@ pub async fn update(
         "update knobas.external_adapter
             set adapter_version = $2, interface_version = $3, tag = $4,
                 artifact_sha256 = $5, hosts = $6, limits = $7, permissions = $8,
-                permissions_held = $9, installed_at = now()
+                permissions_held = $9
           where adapter_kind = $1",
     )
     .bind(kind)
@@ -630,6 +641,8 @@ pub async fn uninstall(
         .bind(kind)
         .execute(pool)
         .await?;
+    // Its pages' switches go with it (#2727): installed again, each page is shown.
+    super::nav::forget_adapter(pool, kind).await?;
     registry.remove(kind);
     drop_unused_artifact(pool, store, &installed.artifact_sha256).await;
     tracing::info!(%kind, sources = answered.len(), "external adapter uninstalled");

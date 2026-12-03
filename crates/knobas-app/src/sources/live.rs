@@ -131,6 +131,13 @@ struct Inner {
     /// By build: the source's id and what it was built from short of its
     /// credential, which a held read is keyed by.
     recipes: Mutex<HashMap<u64, (String, serde_json::Value)>>,
+    /// The items a watch's catch-up refreshed that the mirror still does not
+    /// hold as their rows show (#2746): not asked again while the row shows
+    /// the same state.
+    tried: Mutex<super::catch_up::Tried>,
+    /// What a catch-up's refreshes left in the mirror (#2770): not a change
+    /// that overtakes the read it followed.
+    caught: Mutex<super::catch_up::Caught>,
 }
 
 /// How old an answer a page was given from what knobas held must be for the
@@ -210,6 +217,13 @@ pub struct ShownView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tree_unkept: Option<u64>,
+    /// Drawn from the mirror's records, not read (#2738, ADR-0042): the
+    /// view an adapter's page draws with no network, as of the sync at
+    /// `held_at`, which the page says, and whose actions it offers none of
+    /// until the source has answered. Absent on the wire when not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub drawn: bool,
 }
 
 /// What [`LiveSources::shown`] answers: the view, when knobas read what it
@@ -273,7 +287,27 @@ impl LiveSources {
             told: Mutex::new(HashMap::new()),
             store: Mutex::new(None),
             recipes: Mutex::new(HashMap::new()),
+            tried: Mutex::new(super::catch_up::Tried::default()),
+            caught: Mutex::new(super::catch_up::Caught::default()),
         }))
+    }
+
+    /// What a watch's catch-up tried and the mirror still does not hold as
+    /// its row showed (#2746, `catch_up`).
+    pub(crate) fn tried(&self) -> std::sync::MutexGuard<'_, super::catch_up::Tried> {
+        self.0
+            .tried
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What a watch's catch-up brought into the mirror (#2770, `catch_up`):
+    /// `page_held` does not count it as the items changing since a read.
+    pub(crate) fn caught(&self) -> std::sync::MutexGuard<'_, super::catch_up::Caught> {
+        self.0
+            .caught
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Tell `listener` of every read behind whose answer moved: the shell's
@@ -337,7 +371,25 @@ impl LiveSources {
     ) -> Result<Lent, SourcesError> {
         let parsed = knobas_core::entity::EntityRef::parse(entity_id)
             .map_err(|error| SourcesError::Invalid(error.to_string()))?;
-        let id = parsed.namespace;
+        self.source_of(pool, secrets, registry, parsed.namespace)
+            .await
+    }
+
+    /// Source `id`'s built instance, as [`source`](Self::source) lends an
+    /// entity's: what a read that names a source and no entity asks, the
+    /// view of an address on an adapter page (#2726).
+    ///
+    /// # Errors
+    ///
+    /// [`SourcesError::NotFound`] for an id no source is configured under,
+    /// the keychain's and the build's failures.
+    pub(crate) async fn source_of(
+        &self,
+        pool: &PgPool,
+        secrets: &Arc<dyn SecretStore>,
+        registry: &Arc<dyn AdapterRegistry>,
+        id: String,
+    ) -> Result<Lent, SourcesError> {
         // Read before the row: a *Remove* that lands between the row read and
         // the slot below would otherwise let this read put an instance built
         // from the removed source (its row, and its credential or none) into
@@ -421,6 +473,8 @@ impl LiveSources {
     /// again and asks the keychain again.
     pub fn forget(&self, id: &str) {
         self.0.forgets.fetch_add(1, Ordering::SeqCst);
+        self.tried().forget_source(id);
+        self.caught().forget_source(id);
         let slot = self.0.built.lock().expect("the built sources").remove(id);
         // A slot a build holds right now is let go: whatever it builds is
         // lent to that read alone, and the next read starts a slot anew.
@@ -764,6 +818,34 @@ impl LiveSources {
             return;
         };
         super::held::put(&pool, &id, entity, ask, &recipe, read_at, answer).await;
+    }
+
+    /// Hold `answer`, the view of the address `ask` names on page `role`,
+    /// read at `read_at` through the source `lent` names (#2730), and keep
+    /// that page's held answers within [`super::held::PAGE_HELD_COUNT`] and
+    /// [`super::held::PAGE_HELD_BYTES`], the oldest going first.
+    pub(crate) async fn hold_page(
+        &self,
+        lent: &Lent,
+        role: &str,
+        ask: &str,
+        read_at: DateTime<Utc>,
+        answer: &serde_json::Value,
+    ) {
+        let (Some(pool), Some((id, recipe))) = (self.store(), self.recipe_of(lent.generation))
+        else {
+            return;
+        };
+        super::held::put(&pool, &id, role, ask, &recipe, read_at, answer).await;
+        super::held::bound_entity(
+            &pool,
+            &id,
+            role,
+            super::held::PAGE_ASK,
+            super::held::PAGE_HELD_COUNT,
+            super::held::PAGE_HELD_BYTES,
+        )
+        .await;
     }
 
     /// A source read other than a view, named `ask` (`run:log`, an

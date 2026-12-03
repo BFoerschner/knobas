@@ -7,23 +7,14 @@
  * with the space after it, so typing goes after the filter. A section whose
  * pages no kind letter names opens the box empty.
  */
-import { SECTION_NAME, type Section, type TfRoute, sectionOf } from "../tf/route";
+import { type TfRoute, sectionOf } from "../tf/route";
+import { sectionFilterText, sectionName, sectionWithFilter } from "../tf/sections.svelte";
 import type { SyntaxEntry } from "./syntax";
 
-const FILTER: Partial<Record<Section, string>> = {
-  tickets: "#t ",
-  inbox: "#i ",
-  code: "#rp ",
-  builds: "#b ",
-  docs: "#d ",
-  secrets: "#s ",
-  monitors: "#m ",
-};
-
-/** The section filter for the page at `route`, or `""` where none applies. */
+/** The section filter for the page at `route`, or `""` where none applies. Each section's is its `filter` in the list. */
 export function sectionFilter(route: TfRoute): string {
   const section = sectionOf(route);
-  return section === null ? "" : (FILTER[section] ?? "");
+  return section === null ? "" : sectionFilterText(section);
 }
 
 /**
@@ -32,8 +23,8 @@ export function sectionFilter(route: TfRoute): string {
  * section opens with, which stays in the box as typed.
  */
 export function seedName(filter: string): string | null {
-  const found = (Object.entries(FILTER) as [Section, string][]).find(([, text]) => text === filter);
-  return found ? SECTION_NAME[found[0]] : null;
+  const found = filter === "" ? undefined : sectionWithFilter(filter);
+  return found === undefined ? null : sectionName(found);
 }
 
 /** What the chip in front of the box calls a prefix the backend read: `>` is *Go to*, as its rows' heading says. */

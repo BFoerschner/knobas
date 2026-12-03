@@ -63,6 +63,7 @@ pub mod attach;
 pub mod background;
 pub mod code_files;
 pub mod config;
+pub mod expiry;
 pub mod health;
 pub mod held_read;
 pub mod held_sections;
@@ -129,14 +130,19 @@ pub struct SyncReport {
     pub deleted: u64,
     /// Rows a **full** sync tombstoned because this run did not see them
     /// (hard-delete reconciliation). Counts only rows of a kind that declared
-    /// `full_sync_exhaustive` *and* emitted something this run, so it is 0 for
-    /// an incremental run (unless its adapter walked a kind whole, #2186), for
+    /// `full_sync_exhaustive` *and* emitted something this run, so the sweep
+    /// adds 0 to it for an incremental run (unless its adapter walked a kind whole, #2186), for
     /// a kind that did not declare the flag, and for a
     /// kind that declared it and emitted nothing -- see [`SWEEP`].
     ///
     /// A run over a source with both kinds of kind reports one number for the
     /// exhaustive half; the budgeted half is never in it. What that leaves
     /// unreachable is on [`run_once`], under *Limitations*.
+    ///
+    /// Also counts the items this run **expired** (#2751, ADR-0068), on
+    /// arrival and after the run, whatever the run's kind (#2770): like the
+    /// sweep's, a tombstone the adapter never handed, and a change to the
+    /// mirror that `last_changed` and the activity line must see.
     pub swept: u64,
     /// Where the source says the next run should resume. Opaque to the
     /// frontend: it is handed back, unread, to resume an incremental sync.
@@ -677,6 +683,8 @@ struct Declared {
     passwords: bool,
     /// Each kind's plural, for the tombstone hold's health line.
     plurals: HashMap<String, String>,
+    /// The data check of the kinds whose items expire (#2751).
+    expiry_check: knobas_source::expiry::ExpiryCheck,
 }
 
 impl Declared {
@@ -685,6 +693,7 @@ impl Declared {
         let monitor_paths = samples::monitor_paths(&descriptor);
         let saved_views = saved_views::declared(&descriptor);
         let role_check = knobas_source::role::data::DataCheck::new(&descriptor);
+        let expiry_check = knobas_source::expiry::ExpiryCheck::new(&descriptor);
         // Two sets out of one list: everything the sink will accept, and the
         // subset the sweep may act on.
         let exhaustive: HashSet<String> = descriptor
@@ -725,6 +734,7 @@ impl Declared {
                 private_titles,
                 passwords,
                 plurals,
+                expiry_check,
             },
         )
     }
@@ -766,6 +776,7 @@ async fn run_locked(
         private_titles,
         passwords,
         plurals,
+        expiry_check,
     } = declared;
     // Held until this transaction ends, however it ends. Two runs of one source
     // would otherwise take the same rows in whatever order their batches
@@ -826,10 +837,26 @@ async fn run_locked(
     let kept_roles = role_check::load(tx, source_id).await?;
     let role_check = (!role_check.is_empty() && role_check::wanted(&role_check, &kept_roles))
         .then_some(role_check);
+    // Expiry (#2751): the kinds whose expiry is on, and whether this run
+    // judges their declared paths.
+    let mut enforce = expiry::Enforce::load(tx, source_id, &payload_paths).await?;
+    let expiry_check = expiry::wanted(tx, source_id, expiry_check).await?;
 
-    let (cursor, upserted, deleted, emitted, whole, role_check, left_out, otp_keys) = {
+    let (
+        cursor,
+        upserted,
+        deleted,
+        expired_on_arrival,
+        emitted,
+        whole,
+        role_check,
+        left_out,
+        otp_keys,
+        expiry_check,
+    ) = {
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
-            .with_private_titles(private_titles);
+            .with_private_titles(private_titles)
+            .with_expiry(enforce.clone(), expiry_check);
         let cursor = source.sync(cursor, &mut sink).await?;
         // The adapter is done, so whatever is still buffered belongs to this
         // run: flush it before the cursor claims to cover it.
@@ -838,11 +865,13 @@ async fn run_locked(
             cursor,
             sink.upserted,
             sink.deleted,
+            sink.expired,
             sink.emitted,
             sink.whole,
             sink.roles,
             sink.left_out,
             sink.otp_keys,
+            sink.expiry_check,
         )
     };
     // The keys replace the stored ones only when the run saw every entry: a
@@ -928,6 +957,25 @@ async fn run_locked(
     {
         return Err(SyncError::Held(hold));
     }
+
+    // Expiry (#2751, ADR-0068): after the hold, which an expired item is
+    // never counted toward, and before anything is built on the mirror.
+    // The data check's verdicts first, so a path that missed on this very
+    // run turns its kind's expiry off before anything expires.
+    if let Some(check) = expiry_check {
+        let verdicts = check.finish();
+        expiry::record(tx, source_id, &verdicts).await?;
+        enforce.judged(&verdicts);
+    }
+    let expired_after = enforce.expire_past(tx, source_id).await?;
+    if !enforce.is_empty() {
+        expiry::forget_gone_parents(tx, source_id).await?;
+    }
+    // What expired is a change to the mirror the adapter never handed as a
+    // tombstone, as the sweep's is: counted with it, so `last_changed`, the
+    // activity line and its "removed" see a run that only expired items
+    // (#2770). Counted after the hold, which never counts expiry.
+    let swept = swept + expired_on_arrival + expired_after;
 
     // A run's per-item work, over the mirror this run left: also a
     // refresh's, for its one item (ADR-0031).
@@ -1035,7 +1083,7 @@ pub(crate) async fn would_hold(
         "select i.kind, count(*)
            from sync.item i
            join knobas.entity e on e.id = i.entity_id
-          where i.source_id = $1 and e.deleted_at = now()
+          where i.source_id = $1 and e.deleted_at = now() and not e.expired
           group by i.kind",
     )
     .bind(source_id)
@@ -1271,6 +1319,10 @@ struct PgSink<'t, 'c> {
     /// was only stamped (#2189). A refresh of one item reads it to tell an
     /// unchanged item from a changed one (the TeamCity run fix, 2026-11-25).
     rewritten: u64,
+    /// Live mirror copies expired on arrival (#2751): what this run changed
+    /// though nothing was written for it, counted into the run's `swept`
+    /// (#2770).
+    expired: u64,
     /// The last line the adapter said it left out (`Sink::left_out`, #2374).
     left_out: Option<String>,
     /// The kinds whose items get an empty title in `knobas.entity`
@@ -1279,6 +1331,11 @@ struct PgSink<'t, 'c> {
     /// The code keys handed over this run (`Sink::otp_key`), for the
     /// scheduler to keep in the keychain once the run commits.
     otp_keys: Vec<(String, knobas_source::passwords::OtpKey)>,
+    /// Expiry on arrival (#2751): an item past its keep time is not written.
+    expiry: expiry::Enforce,
+    /// The data check of the expiring kinds, fed every item this run
+    /// accepts, or `None` when the run does not judge them.
+    expiry_check: Option<knobas_source::expiry::ExpiryCheck>,
 }
 
 impl<'t, 'c> PgSink<'t, 'c> {
@@ -1300,10 +1357,24 @@ impl<'t, 'c> PgSink<'t, 'c> {
             upserted: 0,
             deleted: 0,
             rewritten: 0,
+            expired: 0,
             left_out: None,
             private_titles: HashSet::new(),
             otp_keys: Vec::new(),
+            expiry: expiry::Enforce::default(),
+            expiry_check: None,
         }
+    }
+
+    /// Enforce expiry on arrival, and judge the expiring kinds' paths.
+    fn with_expiry(
+        mut self,
+        expiry: expiry::Enforce,
+        check: Option<knobas_source::expiry::ExpiryCheck>,
+    ) -> Self {
+        self.expiry = expiry;
+        self.expiry_check = check;
+        self
     }
 
     /// Give the items of `kinds` an empty title in `knobas.entity`.
@@ -1390,11 +1461,19 @@ impl<'t, 'c> PgSink<'t, 'c> {
         // in one batch gets last-write-wins instead of Postgres' "ON CONFLICT
         // DO UPDATE command cannot affect row a second time". Ordered, so a
         // batch's writes have a stable order.
-        let batch: BTreeMap<String, SyncItem> = self
+        let mut batch: BTreeMap<String, SyncItem> = self
             .buf
             .drain(..)
             .map(|item| (item.entity.to_string(), item))
             .collect();
+        // Expiry on arrival (#2751): an item past its keep time is not
+        // written. Its kind still arrived, for the sweep's emptiness guard.
+        let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
+        self.emitted.extend(arrived.kinds);
+        self.expired += arrived.expired;
+        if batch.is_empty() {
+            return Ok(());
+        }
 
         let n = batch.len();
         let mut ids = Vec::with_capacity(n);
@@ -1511,21 +1590,24 @@ with incoming as (
     from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::bool[])
          as t(id, kind, title, updated_at, deleted)
 )
-insert into knobas.entity (id, kind, title, updated_at, deleted_at)
+insert into knobas.entity (id, kind, title, updated_at, deleted_at, expired)
 select i.id, i.kind, i.title,
        coalesce(i.updated_at, old.updated_at, now()),
-       case when i.deleted then coalesce(old.deleted_at, now()) end
+       case when i.deleted then coalesce(old.deleted_at, now()) end,
+       i.deleted and coalesce(old.expired, false)
   from incoming i
        left join knobas.entity old on old.id = i.id
  where old.id is null
-    or (old.kind, old.title, old.updated_at, old.deleted_at) is distinct from
+    or (old.kind, old.title, old.updated_at, old.deleted_at, old.expired) is distinct from
        (i.kind, i.title, coalesce(i.updated_at, old.updated_at),
-        case when i.deleted then coalesce(old.deleted_at, now()) end)
+        case when i.deleted then coalesce(old.deleted_at, now()) end,
+        i.deleted and coalesce(old.expired, false))
     on conflict (id) do update set
        kind       = excluded.kind,
        title      = excluded.title,
        updated_at = excluded.updated_at,
-       deleted_at = excluded.deleted_at
+       deleted_at = excluded.deleted_at,
+       expired    = excluded.expired
 "#;
 
 /// `sync.item`: the mirror, refreshed wholesale. `synced_at` is when this run
@@ -1607,6 +1689,9 @@ impl Sink for PgSink<'_, '_> {
         self.check(&item)?;
         if let Some(roles) = &mut self.roles {
             roles.observe(&item.kind, &item.payload);
+        }
+        if let Some(check) = &mut self.expiry_check {
+            check.observe(&item.kind, &item.payload);
         }
         self.buf.push(item);
         if self.buf.len() >= BATCH {

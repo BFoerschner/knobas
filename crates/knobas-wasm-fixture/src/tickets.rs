@@ -417,6 +417,7 @@ pub fn role() -> RoleClaim {
     RoleClaim {
         role: knobas_adapter_sdk::spi::role::TICKET_SYSTEM.into(),
         reads,
+        page: None,
     }
 }
 

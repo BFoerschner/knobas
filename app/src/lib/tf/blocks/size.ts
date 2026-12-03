@@ -1,0 +1,82 @@
+/**
+ * **Typed sizes** (spec #2719, *Blocks*; #2732): an adapter gives a length as numbers, never as a style, and this is
+ * the shell's one way of turning those numbers into a length. Each number is clamped to its bounds first, so a size out
+ * of bounds draws at the nearest bound, and the result is a grid track, applied through the CSSOM by {@link tracks}
+ * (CSP refuses an inline style in markup, `shell/house-rules.test.ts`). A table's columns take their widths here, and a
+ * block that arranges others its tracks ({@link arranged}), which stack into one column on a narrow window.
+ *
+ * A wrap width means the same everywhere: a least the track keeps, and a share of the room left. An arrangement does not
+ * wrap one column at a time; the whole of it stacks below the shell's width ({@link NARROW}), as the shell's sidebars do.
+ */
+import type { Attachment } from "svelte/attachments";
+
+import type { Size } from "../../ipc/entity";
+
+/** The least and most pixels a length may take: a hair of a column, and a wide screen's width. */
+export const PX_BOUNDS = [0, 3840] as const;
+/** The least and most a fraction may weigh. */
+export const FR_BOUNDS = [1, 100] as const;
+
+const clamp = (n: number, [least, most]: readonly [number, number]) => Math.min(most, Math.max(least, Number.isFinite(n) ? Math.round(n) : least));
+const px = (n: number) => `${clamp(n, PX_BOUNDS)}px`;
+
+/** One size as a grid track; `null` (no size given) is one fraction of the room the fixed lengths leave. */
+export function track(size: Size | null | undefined): string {
+  if (size === null || size === undefined) return "minmax(0, 1fr)";
+  switch (size.type) {
+    case "pixels":
+      return px(size.px);
+    case "fraction":
+      return `minmax(0, ${clamp(size.fr, FR_BOUNDS)}fr)`;
+    case "between": {
+      const least = clamp(size.least, PX_BOUNDS);
+      return `minmax(${least}px, ${size.most === null ? "1fr" : `${Math.max(least, clamp(size.most, PX_BOUNDS))}px`})`;
+    }
+    case "wrap":
+      return `minmax(${px(size.px)}, 1fr)`;
+  }
+}
+
+/** The grid tracks of `sizes`, in order: the value of a grid's template. */
+export function trackList(sizes: readonly (Size | null | undefined)[]): string {
+  return sizes.map(track).join(" ");
+}
+
+/**
+ * Puts `sizes` on the element as its `--tf-tracks`, which its CSS gives to `grid-template-columns` (a table's rows and
+ * header each take it, so every row's columns stand where the header's do).
+ */
+export function tracks(sizes: readonly (Size | null | undefined)[]): Attachment<HTMLElement> {
+  const value = trackList(sizes);
+  return (node) => {
+    node.style.setProperty("--tf-tracks", value);
+  };
+}
+
+/** The window under which every arrangement stacks in reading order: the width under which the shell's sidebars stack. */
+export const NARROW = "(max-width: 900px)";
+
+/** A side panel's track where the adapter gives none: the room of the shell's own narrow sidebars. */
+export const PANEL: Size = { type: "between", least: 200, most: 280 };
+
+/** An arrangement's tracks: `sizes` in order on a wide window, one column on a narrow one. */
+export function arrangedTracks(sizes: readonly (Size | null | undefined)[], narrow: boolean): string {
+  return narrow ? track(null) : trackList(sizes);
+}
+
+/**
+ * Puts an arrangement's tracks on the element as its `--tf-tracks` ({@link arrangedTracks}), and again whenever the
+ * window crosses {@link NARROW}: columns and a side panel stack in reading order on a narrow window.
+ */
+export function arranged(sizes: readonly (Size | null | undefined)[]): Attachment<HTMLElement> {
+  return (node) => {
+    const query = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
+    const set = (narrow: boolean) => node.style.setProperty("--tf-tracks", arrangedTracks(sizes, narrow));
+    set(query?.matches ?? false);
+    // A stand-in query with no events (a test's) answers once.
+    if (query === null || typeof query.addEventListener !== "function") return;
+    const changed = (event: MediaQueryListEvent) => set(event.matches);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
+  };
+}

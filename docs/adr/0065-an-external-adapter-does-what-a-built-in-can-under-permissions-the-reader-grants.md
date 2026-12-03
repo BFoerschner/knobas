@@ -101,3 +101,7 @@ A `Source` method that reads nothing from the network crosses in one of three wa
 - Migrations gain one for an installed adapter's permissions and the reader's choices. The IPC schema gains permissions in the install preview, one command that switches an optional permission, and what an adapter holds and fails in its facts read (contract §10.8).
 - The author guide lists every function at 1.8.0. Its list of what an external adapter cannot do shrinks to nothing.
 - Not yet measured: what a fresh instance costs per call, and whether the host drives two of a component's requests at once. The first ticket on the branch records both under `docs/decisions/`.
+
+## Amended 2026-11-30: 1.9.0 and the install preview (#2721, #2725)
+
+The interface's next minor is 1.9.0 (spec #2719), additive, with 1.8.0 frozen in the SDK. The first thing it carries is a constant in the descriptor, the first of this decision's three ways: a custom role's claim names its page (`RoleClaim.page`). The host reads it from 1.9.0 on and drops it from an older component. The install preview, which this decision made the place where permissions are shown, now also says that the adapter adds a page and what it is called. A page is not a permission: it asks for nothing, no switch is drawn for it, and the permissions list stays the manifest's alone. The confirm hash is unchanged. It covers the artifact, which the page is read from.

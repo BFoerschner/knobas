@@ -36,7 +36,8 @@
   import { forgetHidden, keptPages, hold, holdBehind, takeAhead, type Held, type KeptPagesSetting } from "./kept-pages.svelte";
   import type { TfPageContext, TfPageEntry } from "./page-entry";
   import { PAGES } from "./pages";
-  import { SECTION_NAME, parseTfHash, sectionOf, type TfRoute } from "./route";
+  import { parseTfHash, sectionOf, type TfRoute } from "./route";
+  import { sectionName } from "./sections.svelte";
   import TfNothingHere from "./TfNothingHere.svelte";
   import TfCrumbs, { shellCrumbs } from "./TfCrumbs.svelte";
   import TfKeptPage from "./TfKeptPage.svelte";
@@ -76,7 +77,7 @@
   const unknown = $derived.by(() => {
     const section = sectionOf(route);
     if (section === null || section === "job" || section === "tickets") return null;
-    const name = SECTION_NAME[section];
+    const name = sectionName(section);
     const top = { name, href: `#/${section}` };
     return { name, parts: [top, { name: "Nothing here" }], message: `${name} has no such page.`, href: top.href, action: name };
   });
@@ -129,7 +130,7 @@
 {:else if route.view === "job"}
   <!-- A bare `#/job` with no chosen job: the shell has already put `#/tickets` in its place (`home.ts`). -->
 {:else if route.view === "full"}
-  {@const name = SECTION_NAME[route.section]}
+  {@const name = sectionName(route.section)}
   <div class="tf-full">
     <TfCrumbs parts={shellCrumbs(route)} back={ctx.back} />
     <header class="tf-fhead">

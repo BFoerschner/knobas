@@ -5,11 +5,13 @@
 # open's first useful frame or its settling is over its line in `budget-open.json`, or a row moved after it drew.
 #
 #   testenv/perf/open-budget.sh --real <port> [--inner [--no-big]] [--forge <ms>] [--syncing <source>] [--throttle 1,4,6]
-#                               [--only a,b] [--sizes "WxH@s ..." | none] [--out <dir>]
+#                               [--only a,b] [--sizes "WxH@s ..." | none] [--out <dir>] [--trace <dir> [--trace-places a,b] [--trace-cpu]]
 #   testenv/perf/open-budget.sh --real <port> --moves [--keep-compares]
 #
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs); the places are its
-#                pages (the SCLENG space, a TeamCity pipeline), so there is no fixture run
+#                pages (the SCLENG space, a TeamCity pipeline), so there is no fixture run. The nav pages' run first
+#                installs the fixture adapter into that copy, with a source whose page is the yard (`fixture-page.mjs`,
+#                #2755), so an adapter page is a place too; the fixture is built if it is stale (`just wasm-fixture`)
 # --inner        the inner pages instead (`open.mjs --set inner`): a repository's landing, tabs and files, a commit,
 #                Compare, a pull request's tabs and a run's tabs, against a live forge, checked against `inner` lines
 # --no-big       with --inner: no big folders or big compares, which are made on the live Gitea for the run: for a
@@ -32,16 +34,22 @@
 #                2026-11-15): by default a 4K screen at 200 % (1920x1080@2, the most device pixels) and a 1440p screen
 #                at 125 % (2560x1440@1.25, the most CSS pixels at a fractional scale); `none` runs 1440x868@1 alone.
 #                The inner pages and the extremes run at 1440x868@1 unless --sizes names sizes for them
+# --trace <dir>  every size's run records the heap before each press, and traces the rounds of the places
+#                --trace-places names (every place without it) into <dir> (`open.mjs --trace`; `trace-open.mjs` reads them);
+#                --trace-cpu samples the JavaScript in them too
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-real="" throttle="" asked="" only="" out="" inner="" forge="" syncing="" extremes="" keep="" nobig="" sizes="" moves="" keepcmp=""
+real="" throttle="" asked="" only="" out="" trace=() inner="" forge="" syncing="" extremes="" keep="" nobig="" sizes="" moves="" keepcmp=""
 while [ $# -gt 0 ]; do
   case $1 in
     --real) real=$2; shift 2 ;;
     --throttle) throttle=$2; asked=1; shift 2 ;;
     --only) only=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --trace) trace+=(--trace "$2"); shift 2 ;;
+    --trace-places) trace+=(--trace-places "$2"); shift 2 ;;
+    --trace-cpu) trace+=(--trace-cpu); shift ;;
     --sizes) sizes=$2; shift 2 ;;
     --inner) inner=1; shift ;;
     --no-big) nobig=1; shift ;;
@@ -51,13 +59,13 @@ while [ $# -gt 0 ]; do
     --keep-extremes) keep=1; shift ;;
     --moves) moves=1; shift ;;
     --keep-compares) keepcmp=1; shift ;;
-    *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 # The nav pages and the inner pages at 1x, 4x and 6x (Björn's three lines, 2026-11-14; the inner pages' 6x items since
 # the inner-6x pass, 2026-11-15); the extremes at 1x and 4x, the throttles their items name.
 [ -n "$throttle" ] || { if [ -n "$extremes" ]; then throttle="1,4"; else throttle="1,4,6"; fi; }
-[ -n "$real" ] || { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$real" ] || { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ -z "$extremes" ] || [ -z "$inner" ] || { echo "open-budget: --extremes and --inner are two runs" >&2; exit 2; }
 [ -z "$forge" ] || [ -n "$inner" ] || { echo "open-budget: --forge measures the inner pages: add --inner" >&2; exit 2; }
 [ -z "$nobig" ] || [ -n "$inner" ] || { echo "open-budget: --no-big leaves out the inner pages' big folders: add --inner" >&2; exit 2; }
@@ -88,6 +96,12 @@ if [ -n "$moves" ]; then
   exit $status
 fi
 set_args=() lines=real
+# An adapter page (spec #2719, #2755): the fixture installed into the backend's copy of the scale database through its own
+# install command, a source of it added and synced once; the nav pages' run only.
+if [ -z "$inner$extremes$forge$syncing" ]; then
+  env -C "$root" just wasm-fixture > "$out/wasm-fixture.log" 2>&1 || { tail -20 "$out/wasm-fixture.log" >&2; exit 1; }
+  node "$here/fixture-page.mjs" --port "$real" --root "$root" || exit 1
+fi
 # open.mjs gives up after 45 minutes unless told otherwise; the nav pages at 1x, 4x and 6x outran that (2026-11-14), so they
 # get 45 a throttle.
 [ -n "$inner$extremes$forge" ] || set_args=(--max-minutes $((45 * $(echo "$throttle" | tr ',' '\n' | grep -c .))))
@@ -127,7 +141,7 @@ if [ -n "$forge" ]; then
   sleep 1
 fi
 "$root/testenv/ui-checks/with-built.sh" "$out/app" "$port" node "$here/open.mjs" --app "$url" --out "$out/open.json" \
-  --throttle "$throttle" ${only:+--only "$only"} "${set_args[@]}" --check "$here/budget-open.json" --lines "$lines"
+  --throttle "$throttle" ${only:+--only "$only"} "${set_args[@]}" "${trace[@]}" --check "$here/budget-open.json" --lines "$lines"
 status=$?
 # The full-screen sizes (the nav pages' by default) at the throttles they are held at, 4x and 6x, of those asked for:
 # the same presses, rounds and lines.
@@ -138,7 +152,7 @@ size_throttle=$(echo "$throttle" | tr ',' '\n' | grep -xE '4|6' | paste -sd, -)
   size_args=("${set_args[@]}")
   [ -n "$inner$extremes$forge" ] || size_args=(--max-minutes $((45 * $(echo "$size_throttle" | tr ',' '\n' | grep -c .))))
   "$root/testenv/ui-checks/with-built.sh" "$out/app" "$port" node "$here/open.mjs" --app "$url" --out "$out/open-$size.json" --size "$size" \
-    --throttle "$size_throttle" ${only:+--only "$only"} "${size_args[@]}" --check "$here/budget-open.json" --lines "$lines" || status=1
+    --throttle "$size_throttle" ${only:+--only "$only"} "${size_args[@]}" "${trace[@]}" --check "$here/budget-open.json" --lines "$lines" || status=1
 done
 # A 5120 x 1440 window at 100 % (Björn's display full screen, the ux14 pass, 2026-11-16): a repository's landing at 4x
 # and 6x against the same lines. The nav pages' whole run only: --only names its own places.

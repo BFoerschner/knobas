@@ -18,6 +18,13 @@
     Every config save reads the stored config again and lays only the
     reader's changes over it (`source-config.ts`), so an id the sync recorded
     after the page opened is kept.
+  - **Live pace** (#2743), under Schedule, for a source that fills an
+    adapter page: how often the page reads it again while shown, the
+    reader's choice per source, which the page's *Live* control sets too
+    (`adapter-page/paces.svelte.ts`).
+  - **Ask before every write** (#2750), beside the Live pace: every write
+    from the adapter page to this source asks first, also one whose action
+    declares no dialog. Off by default (`adapter-page/asks.svelte.ts`).
   - **Docs** (#2440), for a source that claims the wiki role: *Run
     embedded HTML*, saved as it changes (`set_run_embedded_html`). Off, the
     reader draws the source's embeds as placeholders.
@@ -70,6 +77,11 @@
   import { configChanges, formValues, pageFields, withAdded, withChanges } from "./source-config";
   import TfSchemaForm from "./TfSchemaForm.svelte";
   import { WIKI } from "../roles.svelte";
+  import { pageOfSource } from "../adapter-page/pages.svelte";
+  import { choosePace, chosenPace } from "../adapter-page/paces.svelte";
+  import { askCounts } from "../adapter-page/counts.svelte";
+  import { asksFirst, chooseAsks } from "../adapter-page/asks.svelte";
+  import { PACE_LABEL, PACE_SAID, PACES } from "../adapter-page/watch.svelte";
   import type { SettingsPorts } from "./ports";
   import { expiryNote } from "../../shell/health.svelte";
   import { storedWhere } from "../../shell/secret-store";
@@ -100,10 +112,12 @@
   import { walkAfter, walkMax, type Walk } from "../../sources/walk";
   import TfDialog from "./TfDialog.svelte";
   import TfLinkHandoffSection from "./TfLinkHandoffSection.svelte";
+  import TfKeepsSection from "./TfKeepsSection.svelte";
   import TfSiteSection from "../site/TfSiteSection.svelte";
   import { siteStore } from "../site/site.svelte";
   import TfPasswordsSection from "./TfPasswordsSection.svelte";
   import TfSecretPrompt from "./TfSecretPrompt.svelte";
+  import { unanswered } from "../adapter-page/watch.svelte";
 
   let {
     source,
@@ -144,7 +158,7 @@
   } = $props();
 
   const name = $derived(source.display_name || source.id);
-  const reading = $derived(sourceState(source, health, status, now));
+  const reading = $derived(sourceState(source, health, status, now, unanswered.get(source.id) ?? null));
   const alert = $derived(credentialAlert(name, secretWord(source.auth_kind), health, status, now));
   // The roles its records did not fill (#1199): the surfaces that leave it out.
   const missLines = $derived(roleMissLines(source));
@@ -172,6 +186,66 @@
 
   // *Run embedded HTML* (#2440), for a wiki: `null` until it is read.
   const wiki = $derived(source.roles.some((claim) => claim.role === WIKI));
+  /** The adapter page this source fills, whose *Live* pace it has (#2743); `undefined` for none. */
+  const livePage = $derived(pageOfSource(source.id));
+  /** The reader's pace for it: `null` for the default, `undefined` until read. */
+  const livePace = $derived(livePage === undefined ? undefined : chosenPace(source.id));
+  /** Its *Ask before every write* (#2750): `undefined` until read. */
+  const askOn = $derived(livePage === undefined ? undefined : asksFirst(source.id));
+
+  /** *Count on the navigation* (#2741) for a source that fills a page: `null` until it is read. */
+  let counted = $state<boolean | null>(null);
+  $effect(() => {
+    if (livePage === undefined) return;
+    let dead = false;
+    ports
+      .countedOnNav(source.id)
+      .then((on) => {
+        if (!dead) counted = on;
+      })
+      .catch((cause: unknown) => {
+        // The switch stays disabled: say why, as every other failure here does.
+        if (!dead) push({ text: `Could not read Count on the navigation for ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
+      });
+    return () => {
+      dead = true;
+    };
+  });
+  async function setCounted(on: boolean): Promise<void> {
+    saving = true;
+    try {
+      counted = await ports.setCountedOnNav(source.id, on);
+      // Its items leave the counts, or come back, at once.
+      askCounts();
+      const page = livePage?.name ?? "its page";
+      push({ text: counted ? `${name}'s items count on ${page}'s entry.` : `${name}'s items no longer count on ${page}'s entry.`, subject: `counted:${source.id}` });
+    } catch (cause) {
+      push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
+    } finally {
+      saving = false;
+    }
+  }
+
+  // The page's pace and *Ask before every write* are saved, then said, as *Count on the navigation* is: a failed save
+  // says so and the control shows what is stored (#2770).
+  async function savePace(page: { name: string; pace: (typeof PACES)[number] }, select: HTMLSelectElement, picked: (typeof PACES)[number]): Promise<void> {
+    try {
+      const stored = (await choosePace(source.id, picked === page.pace ? null : picked)) ?? page.pace;
+      push({ text: `${page.name} reads ${name} ${PACE_SAID[stored]} while it is shown.`, subject: `pace:${source.id}` });
+    } catch (cause) {
+      select.value = livePace ?? page.pace;
+      push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
+  }
+  async function saveAsks(page: { name: string }, on: boolean): Promise<void> {
+    try {
+      const stored = await chooseAsks(source.id, on);
+      push({ text: stored ? `Every write from ${page.name} to ${name} asks first.` : `Writes from ${page.name} to ${name} ask only where their action does.`, subject: `asks:${source.id}` });
+    } catch (cause) {
+      push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
+  }
+
   let embedsOn = $state<boolean | null>(null);
   $effect(() => {
     if (!wiki) return;
@@ -710,6 +784,9 @@
 <!-- Per-source external link handoff (ADR-0061), after Site. -->
 <TfLinkHandoffSection source={source.id} {name} openInside={siteStore.settings.get(source.id)?.open_inside ?? false} />
 
+<!-- How long finished items of an expiring kind stay (#2752, ADR-0068); nothing for a source with none. -->
+<TfKeepsSection source={source.id} {name} />
+
 <section class="tf-stg-sec">
   <h2>Schedule</h2>
   <div class="tf-stg-row">
@@ -761,6 +838,57 @@
           )}><i></i></button>
     </div>
   </div>
+  {#if livePage !== undefined}
+    {@const page = livePage}
+    <div class="tf-stg-row">
+      <label class="tf-stg-l" for="tf-src-pace">Live pace</label>
+      <div class="tf-stg-c">
+        <select
+          id="tf-src-pace"
+          class="tf-stg-in"
+          value={livePace ?? page.pace}
+          disabled={saving || livePace === undefined}
+          onchange={(event) => {
+            const select = event.currentTarget;
+            const picked = select.value as (typeof PACES)[number];
+            void savePace(page, select, picked);
+          }}
+        >
+          {#each PACES as pace (pace)}
+            <option value={pace}>{PACE_LABEL[pace]}{pace === page.pace ? " (default)" : ""}</option>
+          {/each}
+        </select>
+      </div>
+    </div>
+    <p class="tf-stg-note">How often {page.name} reads {name} again while the page is shown, as its Live control sets it. Not the sync.</p>
+    <div class="tf-stg-row">
+      <div class="tf-stg-l">Count on the navigation</div>
+      <div class="tf-stg-c">
+        <button
+          class="tf-stg-sw"
+          role="switch"
+          aria-checked={counted === true}
+          aria-label="Count on the navigation"
+          disabled={saving || counted === null}
+          onclick={() => void setCounted(counted !== true)}><i></i></button>
+      </div>
+    </div>
+    <p class="tf-stg-note">Whether {name}'s items that wait for you or failed count on {page.name}'s entry in the navigation. Off for a server whose pile you do not need to see.</p>
+    <div class="tf-stg-row">
+      <div class="tf-stg-l">Ask before every write</div>
+      <div class="tf-stg-c">
+        <button
+          class="tf-stg-sw"
+          role="switch"
+          aria-checked={askOn ?? false}
+          aria-label="Ask before every write"
+          disabled={saving || askOn === undefined}
+          onclick={() => void saveAsks(page, !askOn)}><i></i></button
+        >
+      </div>
+    </div>
+    <p class="tf-stg-note">Every write from {page.name} to {name} asks first, also one that would go at once. For a source whose writes you want to check each time.</p>
+  {/if}
 </section>
 
 {#if isPasswordSource && adapter?.passwords}

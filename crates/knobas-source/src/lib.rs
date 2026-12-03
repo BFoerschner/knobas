@@ -24,24 +24,29 @@
 //! Adapters prove they honour the contract by running [`contract::battery`]
 //! against themselves in their own test suite.
 
+pub mod arrange;
 pub mod clone_urls;
 pub mod code_pages;
 pub mod contract;
 pub mod credential;
 pub mod diff;
 pub mod docs;
+pub mod expiry;
 pub mod file_text;
+pub mod filters;
 pub mod fingerprint;
 pub mod grants;
 pub mod held;
 pub mod instance;
 pub mod mirror;
+pub mod page;
 pub mod passwords;
 pub mod pipeline;
 pub mod query;
 pub mod role;
 pub mod run;
 pub mod search_aliases;
+pub mod table;
 pub mod ticket;
 pub mod tree;
 pub mod url_forms;
@@ -1491,7 +1496,15 @@ pub enum WriteOp {
         /// The adapter's own name for the action (#1194, ADR-0029).
         id: String,
         /// The answers of the dialog the adapter declared, by field name. The
-        /// shell copies `id` and these from the action and never reads them.
+        /// shell copies `id` and these from the action and never reads them,
+        /// but for [`ADDRESS_FIELD`], which is knobas's own.
+        ///
+        /// An action pressed on a page's address, where it targets no item
+        /// (#2749, ADR-0066 *Writes from a page*), also carries that address
+        /// here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
+        /// [`WriteOp::source_action_at`] builds such a write. In a field and
+        /// not a field of the variant's own, so that Rust code built against
+        /// an earlier SDK that names this variant's fields still builds.
         #[serde(default)]
         fields: std::collections::BTreeMap<String, String>,
     },
@@ -1554,6 +1567,27 @@ pub enum WriteOp {
 /// [`source_actions`](SourceDescriptor::source_actions), and a view's action
 /// names as its `write_op`.
 pub const SOURCE_ACTION: &str = "source_action";
+
+/// The key of [`WriteOp::SourceAction`]'s `fields` that carries the page
+/// address the action was pressed on, as [`page::PageAddress`] in JSON,
+/// where the action targets that address rather than an item (#2749,
+/// ADR-0066 *Writes from a page*): a channel, a check, the page itself. The
+/// action's `entity` is then the address's
+/// [`target`](page::PageAddress::target) under the source, which the queue
+/// orders by, and the address goes to the adapter as the shell read it, its
+/// view state the page's own keys. Such a write is never held for a changed
+/// target, as the mirror holds no record of an address to compare; it is
+/// held when sent and never answered, as every source action is. Absent for
+/// an action on an item. A dialog's field is never named this: the `knobas:`
+/// prefix is knobas's own.
+pub const ADDRESS_FIELD: &str = "knobas:address";
+
+/// `address` as [`ADDRESS_FIELD`] holds it: the address in JSON.
+#[must_use]
+pub fn address_field(address: &page::PageAddress) -> String {
+    // Plain strings and lists of them: nothing in an address fails to encode.
+    serde_json::to_string(address).unwrap_or_default()
+}
 
 /// The [`view::ViewAction::values`] key a source action's `id` is fixed
 /// under, which is also its field's name in [`WriteOp::SourceAction`]: so
@@ -2086,6 +2120,40 @@ impl WriteOp {
             | WriteOp::ReplyToThread { .. }
             | WriteOp::ResolveThread { .. }
             | WriteOp::RequestReviewers { .. } => &[],
+        }
+    }
+
+    /// The page address a [`WriteOp::SourceAction`] was pressed on, where it
+    /// targets one rather than an item (#2749): its [`ADDRESS_FIELD`] read
+    /// back. What the queue holds it to, and what tells the flush and the
+    /// read-back there is no item to compare or read. `None` for every other
+    /// write, and for a field that holds no address.
+    #[must_use]
+    pub fn address(&self) -> Option<page::PageAddress> {
+        match self {
+            WriteOp::SourceAction { fields, .. } => fields
+                .get(ADDRESS_FIELD)
+                .and_then(|text| serde_json::from_str(text).ok()),
+            _ => None,
+        }
+    }
+
+    /// The source action `id` pressed on `address` of source `source`
+    /// (#2749): its target is the address's
+    /// [`target`](page::PageAddress::target), and `fields`, the dialog's
+    /// answers, carry the address under [`ADDRESS_FIELD`].
+    #[must_use]
+    pub fn source_action_at(
+        source: &str,
+        address: &page::PageAddress,
+        id: impl Into<String>,
+        mut fields: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        fields.insert(ADDRESS_FIELD.to_owned(), address_field(address));
+        WriteOp::SourceAction {
+            entity: address.target(source),
+            id: id.into(),
+            fields,
         }
     }
 
@@ -3084,6 +3152,133 @@ pub trait Source: Send + Sync {
         let _ = (entity, url, name, sink);
         Ok(false)
     }
+    /// The view of one address on this adapter's page (spec #2719,
+    /// ADR-0066): `address`'s path, which this adapter owns, on the page its
+    /// custom role's claim declares, with the view state knobas keeps in the
+    /// address. Read live from the source, as [`view`](Source::view) is, and
+    /// answered as a source view: sections of blocks from [`view`]'s one
+    /// vocabulary, a [`Block::PageHead`](view::Block::PageHead) first.
+    ///
+    /// `Ok(None)`, the default, is **no page**: this adapter brings none, or
+    /// none for `address.page`. A path this adapter does not know is not
+    /// `None`: it answers its own view of it, which the page draws as it
+    /// draws any (a head saying so, a line why). A failed read is an error,
+    /// and the page draws a line naming it under the page's crumbs.
+    async fn page_view(
+        &self,
+        address: &page::PageAddress,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = address;
+        Ok(None)
+    }
+
+    /// The rail of this source's page `page`, the custom role whose claim
+    /// declares it (spec #2719, #2735, ADR-0066): the rows of the page's
+    /// scopes, each with the address it opens, read from the source.
+    /// knobas stacks every source's rail into one tree under a top row per
+    /// source, so the adapter answers its own rows and is never told of its
+    /// sibling sources.
+    ///
+    /// The default, `Ok(None)`, is no rail: the source's top row stands
+    /// alone and opens the page's first address. `None` too for a page that
+    /// is not the adapter's. A failed read is an error, which the rail says
+    /// on the source's own row.
+    async fn page_rail(&self, page: &str) -> Result<Option<page::PageRail>, SourceError> {
+        let _ = page;
+        Ok(None)
+    }
+
+    /// The items of the list of `address`'s table `table` older than
+    /// `before` (spec #2719, #2747): the rows past what the mirror keeps,
+    /// read from the source as the reader reaches the end of a table that
+    /// says so ([`TableOlder`](view::TableOlder)), newest first, at most
+    /// `count`, narrowed by the address's view state as its table is.
+    /// `table` is that table's `id` (#2773), empty for the view's table
+    /// that names none. `before` is the key of the table's last row; empty
+    /// for a table with no row, and then the items past what its answer
+    /// lists. Each is the [`SyncItem`] the sync would have emitted for it,
+    /// so knobas draws them with [`page_draw`](Source::page_draw) and takes
+    /// the rows of the drawn table of the same `id` under the table's rows;
+    /// nothing is stored, and such an item is in the launcher only once a
+    /// refresh or a run brings it. Fewer than `count` is the start of the
+    /// history.
+    ///
+    /// `Ok(None)`, the default, is no older rows. A failed read is an
+    /// error, which the table says under its rows.
+    async fn page_older(
+        &self,
+        address: &page::PageAddress,
+        table: &str,
+        before: &str,
+        count: u32,
+    ) -> Result<Option<Vec<SyncItem>>, SourceError> {
+        let _ = (address, table, before, count);
+        Ok(None)
+    }
+
+    /// The rows of `address`'s table `table` keyed `keys`, read from the
+    /// source whatever `address`'s view state narrows (spec #2719, #2766,
+    /// ADR-0067): the rows the table drew that a later answer of `address`
+    /// left out, because they no longer match the reader's filter, so the
+    /// page draws each in its new state, held where it stood, until the
+    /// reader filters again. `table` is that table's `id` (#2773), empty
+    /// for the view's table that names none: each table is asked for its
+    /// own rows. Each row as that table draws it, with the same columns; a
+    /// key the source no longer knows is left out, and the page keeps that
+    /// row muted as last answered. The watch asks once a read of `address`
+    /// has landed, in the background lane.
+    ///
+    /// `Ok(None)`, the default, is no rows by key: every row an answer left
+    /// out stays muted, as last answered. A failed read is an error, which
+    /// the page says nowhere: those rows stay as they were drawn.
+    async fn page_rows(
+        &self,
+        address: &page::PageAddress,
+        table: &str,
+        keys: &[String],
+    ) -> Result<Option<Vec<table::TableRow>>, SourceError> {
+        let _ = (address, table, keys);
+        Ok(None)
+    }
+
+    /// The view of `address` as far as the mirror's records can draw it,
+    /// reading nothing (spec #2719, #2738, ADR-0042): what the page shows
+    /// for an address never read, or read before its source's items last
+    /// changed, said to be as of the last sync, until the source's answer
+    /// lands over it. `records` are the live records of the kinds the page
+    /// names in its declaration ([`RolePage::draws`](role::RolePage::draws)),
+    /// as the sync wrote them, newest first, at most
+    /// [`page::PAGE_DRAW_RECORDS`]; the view state is `address`'s. Drawn
+    /// with the blocks the source's read draws, so where nothing moved
+    /// since the sync its answer lands on the same view. knobas offers no
+    /// action of a drawn view until the source has answered.
+    ///
+    /// `None`, the default, is an adapter that draws nothing from the
+    /// mirror: the page waits for the source, as before. Pure.
+    fn page_draw(
+        &self,
+        address: &page::PageAddress,
+        records: &[page::PageRecord],
+    ) -> Option<view::SourceView> {
+        let _ = (address, records);
+        None
+    }
+
+    /// The rail of this source's page `page` as far as the mirror's records
+    /// can draw it, reading nothing (spec #2719, #2739): what the rail
+    /// draws before the source answers, after a restart for every source,
+    /// and for a source the reader shut, whose counts it keeps from the last
+    /// sync and which it reads nothing of. `records` are those
+    /// [`page_draw`](Source::page_draw) is handed. Drawn with the rows and
+    /// counts [`page_rail`](Source::page_rail) answers, so the source's
+    /// answer lands on the same rail where nothing moved.
+    ///
+    /// `None`, the default, is an adapter that draws nothing from the
+    /// mirror: the source's top row stands alone until it answers. Pure.
+    fn rail_draw(&self, page: &str, records: &[page::PageRecord]) -> Option<page::PageRail> {
+        let _ = (page, records);
+        None
+    }
 }
 
 /// Where a syncing adapter hands its items. Implemented by the sync engine;
@@ -3698,6 +3893,63 @@ pub(crate) mod tests {
             serde_json::to_value(&op).unwrap(),
             serde_json::json!({ "Comment": { "entity": "jira:PAY-231", "body": "on it" } }),
             "the wire shape is externally tagged plain data (§3a), not Display text"
+        );
+    }
+
+    /// #2749: a source action pressed on a page's address carries the
+    /// address in its fields, under [`ADDRESS_FIELD`], beside the dialog's
+    /// answers, with its target the address's; one on an item carries none
+    /// and encodes as before. The variant keeps the three fields it was
+    /// released with, so an adapter's `SourceAction { entity, id, fields }`
+    /// still matches.
+    #[test]
+    fn a_source_action_on_an_address_carries_it() {
+        let mut address = page::PageAddress::new("gitea:desk", "lanes");
+        address.state.insert("tab".into(), vec!["open".into()]);
+        let op = WriteOp::source_action_at(
+            "gitea",
+            &address,
+            "close_gate",
+            [("why".to_owned(), "storm".to_owned())].into(),
+        );
+        let WriteOp::SourceAction { entity, id, fields } = &op else {
+            panic!("a source action: {op:?}");
+        };
+        assert_eq!(
+            (entity.as_str(), id.as_str()),
+            ("gitea:gitea:desk/lanes", "close_gate")
+        );
+        assert_eq!(fields["why"], "storm", "the dialog's answers stay");
+        let wire = serde_json::to_value(&op).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "SourceAction": {
+                "entity": "gitea:gitea:desk/lanes", "id": "close_gate",
+                "fields": {
+                    "knobas:address": r#"{"page":"gitea:desk","path":"lanes","state":{"tab":["open"]}}"#,
+                    "why": "storm",
+                },
+            } })
+        );
+        let back: WriteOp = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.address(), Some(address));
+        assert_eq!(back.target(), "gitea:gitea:desk/lanes");
+        let on_item: WriteOp = serde_json::from_value(serde_json::json!({
+            "SourceAction": { "entity": "gitea:o/r#1", "id": "add_label" }
+        }))
+        .unwrap();
+        assert_eq!(on_item.address(), None);
+        let not_one: WriteOp = serde_json::from_value(serde_json::json!({
+            "SourceAction": { "entity": "gitea:o/r#1", "id": "add_label", "fields": { "knobas:address": "lanes" } }
+        }))
+        .unwrap();
+        assert_eq!(not_one.address(), None, "a field that holds no address");
+        assert_eq!(
+            WriteOp::DeleteBranch {
+                entity: "gitea:o/r:main".into()
+            }
+            .address(),
+            None
         );
     }
 

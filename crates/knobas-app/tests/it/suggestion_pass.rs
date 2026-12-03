@@ -352,7 +352,6 @@ fn sync_through_bring_up(
                 .expect("the mock source is added");
 
             let pass = SuggestionPass::beside(&pool);
-            let store = tempfile::tempdir().unwrap();
             let state = knobas_app::sources::bring_up(
                 &handle,
                 knobas_app::sources::BringUp {
@@ -361,7 +360,6 @@ fn sync_through_bring_up(
                     connections: connector,
                     secrets,
                     registry,
-                    store: store.path().to_path_buf(),
                     suggestions: pass.clone(),
                 },
             )

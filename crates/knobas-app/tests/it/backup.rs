@@ -879,3 +879,167 @@ async fn a_restore_replaces_the_seeded_layers_with_the_archives_and_keeps_them_o
         "an archive that carries no layers must not clear this machine's"
     );
 }
+
+/// **A source's keep times and the expiry mark survive the machine move**
+/// (#2752, #2753, ADR-0068: "all three are carried in a backup"). The keep
+/// times at all three levels are one `knobas.setting` row per source, and
+/// an expired item's mark sits beside its tombstone in `knobas.entity`, so
+/// both are in the archive by construction -- which, as for the time
+/// settings above, is the claim that stops being true silently. The archive
+/// names the settings table, and the row and the mark read back after a
+/// restore through the engine's own reader.
+#[tokio::test]
+async fn a_restored_backup_brings_back_the_keep_times_and_the_expiry_mark() {
+    use knobas_source::expiry::Keep;
+    use knobas_sync::expiry::{KeepScope, set_keep, settings};
+
+    let source = knobas_db::test_util::scratch_database("keepsource").await;
+    let from = source.pool(2).await.unwrap();
+
+    let lane = "yard:lane-reefer";
+    for (scope, state, keep) in [
+        (KeepScope::Source, "done", Keep::Week),
+        (KeepScope::Parent(lane.to_owned()), "failed", Keep::Quarter),
+        (
+            KeepScope::Group {
+                parent: lane.to_owned(),
+                group: "Load".to_owned(),
+            },
+            "done",
+            Keep::DoNotKeep,
+        ),
+    ] {
+        set_keep(&from, "yard", "transfer", &scope, state, Some(keep))
+            .await
+            .expect("a keep time is set");
+    }
+    let kept = settings(&from, "yard").await.unwrap();
+
+    let expired = format!("yard:{}", token("transfer"));
+    sqlx::query(
+        "insert into knobas.entity (id, kind, title, deleted_at, expired)
+         values ($1, 'transfer', 'Reefer discharge', now(), true)",
+    )
+    .bind(&expired)
+    .execute(&from)
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("keep-times.knobas");
+    backup::dump(&source, &archive).await.expect("a backup");
+    let contents = backup::archive_contents(&archive)
+        .await
+        .expect("the archive lists");
+    assert!(
+        contents.iter().any(|entry| {
+            entry.kind == "TABLE DATA" && entry.schema == "knobas" && entry.name == "setting"
+        }),
+        "knobas.setting is not in the archive: {contents:?}"
+    );
+
+    let target = knobas_db::test_util::scratch_database("keeprestore").await;
+    backup::restore(&target, &archive)
+        .await
+        .expect("restore into an empty database");
+    let into = target.pool(2).await.unwrap();
+
+    assert_eq!(
+        settings(&into, "yard").await.unwrap(),
+        kept,
+        "the source's, the lane's and its flow's keep times came back"
+    );
+    let mark: Option<(bool, bool)> =
+        sqlx::query_as("select deleted_at is not null, expired from knobas.entity where id = $1")
+            .bind(&expired)
+            .fetch_optional(&into)
+            .await
+            .unwrap();
+    assert_eq!(
+        mark,
+        Some((true, true)),
+        "the tombstone came back marked as expired"
+    );
+}
+
+/// **A page's hidden nav entry and a source's *Count on the navigation*
+/// survive the machine move** (#2727: "the switch is a setting carried in a
+/// backup"; #2741). Each is a `knobas.setting` row, keyed by the page's role
+/// and by the source, read back after a restore through the nav's own
+/// readers.
+#[tokio::test]
+async fn a_restored_backup_brings_back_a_page_s_hidden_nav_entry_and_a_source_s_count_switch() {
+    use knobas_app::sources::nav::{counted_key, counted_on_nav, hidden_key, hidden_roles};
+
+    let source = knobas_db::test_util::scratch_database("navsource").await;
+    let from = source.pool(2).await.unwrap();
+    knobas_app::settings::write_value(
+        &from,
+        &hidden_key("wasm-fixture:survey-desk"),
+        &serde_json::Value::Bool(true),
+    )
+    .await
+    .unwrap();
+    knobas_app::settings::write_value(&from, &counted_key("yard"), &serde_json::Value::Bool(false))
+        .await
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("nav.knobas");
+    backup::dump(&source, &archive).await.expect("a backup");
+
+    let target = knobas_db::test_util::scratch_database("navrestore").await;
+    backup::restore(&target, &archive)
+        .await
+        .expect("restore into an empty database");
+    let into = target.pool(2).await.unwrap();
+    assert_eq!(
+        hidden_roles(&into).await.unwrap(),
+        ["wasm-fixture:survey-desk".to_owned()]
+            .into_iter()
+            .collect(),
+        "the page's entry is still hidden"
+    );
+    assert!(
+        !counted_on_nav(&into, "yard").await.unwrap(),
+        "the yard still does not count"
+    );
+}
+
+/// **A source's page pace and its *Ask before every write* survive the
+/// machine move** (user story 90; #2743, #2750, #2770). Each is a
+/// `knobas.setting` row keyed by the source, read back after a restore
+/// through the page's own readers.
+#[tokio::test]
+async fn a_restored_backup_brings_back_a_source_s_page_pace_and_its_ask_switch() {
+    use knobas_app::sources::{asks, pace};
+    use knobas_source::page::Pace;
+
+    let source = knobas_db::test_util::scratch_database("pagesource").await;
+    let from = source.pool(2).await.unwrap();
+    knobas_app::settings::write_value(&from, &pace::key("yard"), &serde_json::json!("1m"))
+        .await
+        .unwrap();
+    knobas_app::settings::write_value(&from, &asks::key("yard"), &serde_json::Value::Bool(true))
+        .await
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("page.knobas");
+    backup::dump(&source, &archive).await.expect("a backup");
+
+    let target = knobas_db::test_util::scratch_database("pagerestore").await;
+    backup::restore(&target, &archive)
+        .await
+        .expect("restore into an empty database");
+    let into = target.pool(2).await.unwrap();
+    assert_eq!(
+        pace::page_pace(&into, "yard").await.unwrap(),
+        Some(Pace::Minute),
+        "the yard is still read every minute"
+    );
+    assert!(
+        asks::asks_first(&into, "yard").await.unwrap(),
+        "the yard's writes still ask first"
+    );
+}

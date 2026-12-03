@@ -63,6 +63,7 @@ const {
   demandOf,
   editableBody,
   movedFile,
+  namedByTitle,
   readSnapshot,
   withBody,
   withdrawnWorklog,
@@ -372,6 +373,25 @@ test("the fixture's rows are named in words, never by op or raw id", () => {
     expect(heading).not.toContain(row.op);
     expect(heading).not.toContain(row.entity_id);
   }
+});
+
+test("#2749: a write to a page's address names the page and the address's title, and asks no title of the mirror", () => {
+  const target = "yard:wasm-fixture:survey-desk/";
+  const address = { page: "wasm-fixture:survey-desk", path: "", state: {} };
+  const row = (snapshot: unknown): WordedRow => ({
+    op: "source_action",
+    entity_id: target,
+    payload: { SourceAction: { entity: target, id: "close_gate", fields: { "knobas:address": JSON.stringify(address) } } },
+    target_snapshot: snapshot,
+  });
+  expect(words(row({ op: "source_action", live: false, address, page: "Survey desk", title: "Yard" }))).toBe("Action on Survey desk › Yard");
+  expect(words(row({ op: "source_action", live: false, address, page: "Survey desk", title: null })), "no read of it held").toBe("Action on Survey desk");
+  expect(words(row(null)), "a snapshot this build cannot read").toBe("An action on a page");
+  expect(namedByTitle(row({ page: "Survey desk", title: "Yard" })), "the mirror holds no item to name it by").toBe(false);
+  // An action on an item is named by its title, as before.
+  expect(words({ op: "source_action", entity_id: "yard:reefer-1", payload: { SourceAction: { entity: "yard:reefer-1", id: "pause_transfer", fields: {} } } }, { "yard:reefer-1": "Discharge QWRU 1" })).toBe(
+    "Action on Discharge QWRU 1",
+  );
 });
 
 test("only a key is set in mono, the words around it are not", () => {

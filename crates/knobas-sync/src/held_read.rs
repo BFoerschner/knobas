@@ -63,6 +63,50 @@ pub fn view_ask(section: Option<&str>) -> String {
     format!("view:{}", section.unwrap_or_default())
 }
 
+/// What an adapter page's answers are held under (#2730): the page's role is
+/// the entity, and the ask is this and the address's path and view state.
+pub const PAGE_ASK: &str = "page:";
+
+/// The ask `address`'s answer is held under: [`PAGE_ASK`] and its path and
+/// view state as JSON (its keys in order, its values as kept).
+#[must_use]
+pub fn page_ask(address: &knobas_source::page::PageAddress) -> String {
+    let at = serde_json::json!({ "path": address.path, "state": address.state });
+    format!("{PAGE_ASK}{at}")
+}
+
+/// The title of the page head of the answer last held for `address` on
+/// `source_id`'s page (#2749), whatever recipe it was read under: what the
+/// write queue names a write to the address by. `None` where none is held
+/// or it opens on no page head ([`head_title`]).
+pub async fn page_title(
+    pool: &PgPool,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+) -> Option<String> {
+    let answer: Option<serde_json::Value> = sqlx::query_scalar(
+        "select answer from sync.held_read where source_id = $1 and entity_id = $2 and ask = $3",
+    )
+    .bind(source_id)
+    .bind(&address.page)
+    .bind(page_ask(address))
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    head_title(&answer?)
+}
+
+/// The title of `answer`'s page head: the first block of its first
+/// section, where `Source::page_view` puts it (#2770); the shell's
+/// `pageHead` reads the same rule. `None` where that block is no page head.
+fn head_title(answer: &serde_json::Value) -> Option<String> {
+    let first = &answer["sections"][0]["blocks"][0];
+    (first["type"] == "page_head")
+        .then(|| first["title"].as_str().map(str::to_owned))
+        .flatten()
+}
+
 /// What a source was built from short of its credential, which a held read is
 /// keyed by: its adapter, address, method and configuration. The app's live
 /// reads and the sync's pass both key their rows by it, so a row either holds
@@ -217,6 +261,48 @@ async fn bound(pool: &PgPool) {
     .await;
 }
 
+/// Hold at most `count` rows and `bytes` bytes of `entity_id`'s asks that
+/// start with `prefix`, from `source_id`, the newest kept and the oldest out
+/// first (#2730: an adapter page's held answers, one row per address). The
+/// store's own [`BOUND`] still holds over all of them. Best effort.
+pub async fn bound_entity(
+    pool: &PgPool,
+    source_id: &str,
+    entity_id: &str,
+    prefix: &str,
+    count: i64,
+    bytes: i64,
+) {
+    let pattern = format!(
+        "{}%",
+        prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    if let Err(error) = sqlx::query(
+        "delete from sync.held_read where (source_id, entity_id, ask) in (
+           select source_id, entity_id, ask from (
+             select source_id, entity_id, ask,
+                    row_number() over newest as n,
+                    sum(bytes) over newest as running
+               from sync.held_read
+              where source_id = $1 and entity_id = $2 and ask like $3
+             window newest as (order by read_at desc, ask rows unbounded preceding)) r
+            where r.n > $4 or r.running > $5)",
+    )
+    .bind(source_id)
+    .bind(entity_id)
+    .bind(pattern)
+    .bind(count)
+    .bind(bytes)
+    .execute(pool)
+    .await
+    {
+        tracing::debug!(%error, "held_read: not bounded");
+    }
+}
+
 /// Drop every read held from `source_id`, and what the sync's pass knows it
 /// held: its credential changed, and a new one may read less.
 pub async fn forget(pool: &PgPool, source_id: &str) {
@@ -227,5 +313,36 @@ pub async fn forget(pool: &PgPool, source_id: &str) {
         if let Err(error) = sqlx::query(sql).bind(source_id).execute(pool).await {
             tracing::debug!(%error, "held_read: not forgotten");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::head_title;
+
+    /// The title a write to an address is named by is its page head's, the
+    /// first block of the first section (#2770), and no head further down.
+    #[test]
+    fn a_page_s_title_is_its_first_block_s_when_that_is_its_head() {
+        let head = serde_json::json!({ "type": "page_head", "title": "Transfer reefer-1" });
+        let text = serde_json::json!({ "type": "text", "text": "x" });
+        let answer = |sections: serde_json::Value| serde_json::json!({ "sections": sections });
+        assert_eq!(
+            head_title(&answer(serde_json::json!([{ "blocks": [head, text] }]))).as_deref(),
+            Some("Transfer reefer-1")
+        );
+        assert_eq!(
+            head_title(&answer(serde_json::json!([{ "blocks": [text, head] }]))),
+            None,
+            "a head below another block is a block like any"
+        );
+        assert_eq!(
+            head_title(&answer(
+                serde_json::json!([{ "blocks": [text] }, { "blocks": [head] }])
+            )),
+            None,
+            "nor one in a later section"
+        );
+        assert_eq!(head_title(&answer(serde_json::json!([]))), None);
     }
 }

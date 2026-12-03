@@ -80,6 +80,12 @@ test("a drawn row keeps the group it drew in until the person acts", () => {
   ]);
 });
 
+test("a key the first answer gives twice stands where it was last given from the next read on", () => {
+  const hold = new HeldOrder<Row>((r) => r.id);
+  hold.place([row("a"), row("b"), row("a")], "x");
+  expect(ids(hold.place([row("a"), row("b")], "x").rows)).toEqual(["b", "a"]);
+});
+
 test("nothing is held before a list has a row", () => {
   const hold = new HeldOrder<Row>((r) => r.id);
   expect(hold.place([], "x").rows).toEqual([]);
@@ -155,6 +161,20 @@ test("restore puts a moved row back where it stood, with nothing else changed; a
   expect(fresh.rows.map((r) => hold.tagOf(r))).toEqual(["todo", "todo", "doing"]);
 });
 
+test("two rows that come to stand on one place draw in the order they first came into the list, reads between or not (#2771)", () => {
+  const hold = new HeldOrder<Row>((r) => r.id, (r) => r.group ?? "", { byTag: true });
+  const read = [row("a", "todo"), row("b", "todo"), row("c", "todo"), row("d", "doing")];
+  hold.place(read, "x");
+  const todo = () => ids(hold.place(read, "x").rows.filter((r) => hold.tagOf(r) === "todo"));
+  // b moves away, and d is dropped where b stood, between a and c; then b's move is refused and b goes back there too.
+  const was = hold.move("b", "doing", null)!;
+  hold.place(read, "x");
+  hold.move("d", "todo", "c");
+  expect(todo()).toEqual(["a", "d", "c"]);
+  hold.restore("b", was);
+  expect(todo()).toEqual(["a", "b", "d", "c"]);
+});
+
 test("settle: the waiting rows take their place where they sort and the rows that left go, while the drawn rows keep their order (#2574)", () => {
   const hold = new HeldOrder<Row>((r) => r.id);
   hold.place([row("a"), row("b"), row("c"), row("gone")], "x");
@@ -169,6 +189,18 @@ test("settle: the waiting rows take their place where they sort and the rows tha
   expect(after).toMatchObject({ waiting: 0, left: 0 });
   // Settled once: a later read keeps that order as any drawn order is kept.
   expect(ids(hold.place([row("b"), row("new"), row("a"), row("c")], "x").rows)).toEqual(["new", "a", "b", "c"]);
+});
+
+test("settle({ keepLeft: true }) lets the waiting rows in where they sort and keeps the rows that left drawn until the basis changes (#2745)", () => {
+  const hold = new HeldOrder<Row>((r) => r.id);
+  hold.place([row("a"), row("b"), row("gone")], "x");
+  const read = [row("new"), row("b"), row("a")];
+  hold.settle({ keepLeft: true });
+  const after = hold.place(read, "x");
+  expect(ids(after.rows)).toEqual(["new", "a", "b", "gone"]);
+  expect(after).toMatchObject({ waiting: 0, left: 1 });
+  expect(ids(hold.place(read, "x").rows), "a later read keeps it too").toEqual(["new", "a", "b", "gone"]);
+  expect(ids(hold.place(read, "y").rows), "the reader's own act sorts again").toEqual(["new", "b", "a"]);
 });
 
 test("settle is for the list as it is: a new basis or a release before the next read drops it, and it lets in no later row (#2574)", () => {

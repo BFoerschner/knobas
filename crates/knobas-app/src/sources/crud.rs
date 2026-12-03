@@ -384,6 +384,7 @@ pub async fn list(
     let counts = item_counts(pool).await?;
     let statuses = knobas_sync::scheduler::status_all(pool).await?;
     let mut misses = knobas_sync::role_check::misses(pool).await?;
+    let mut expiry_misses = knobas_sync::expiry::misses(pool).await?;
     // Once, not once per row: `descriptors()` builds every template.
     let templates = registry.descriptors();
     // Every source's last finished run in one read, not one per row.
@@ -414,7 +415,13 @@ pub async fn list(
                 .as_ref()
                 .map(|t| t.write_ops.clone())
                 .unwrap_or_default(),
-            role_misses: still_claimed(misses.remove(&id).unwrap_or_default(), &roles),
+            role_misses: health_misses(
+                still_claimed(misses.remove(&id).unwrap_or_default(), &roles),
+                expiry_misses.remove(&id).unwrap_or_default(),
+                template
+                    .as_ref()
+                    .map_or(&[], |t| t.payload_paths.as_slice()),
+            ),
             roles,
             item_count: counts.get(&id).copied().unwrap_or(0),
             next_run_at: statuses
@@ -545,6 +552,14 @@ pub async fn delete(
     crate::site::forget_settings(pool, id).await?;
     // Its *Open matching links in knobas* handoff setting (ADR-0061).
     crate::link_handoff::forget_settings(pool, id).await?;
+    // The pace the reader chose for its page (#2743).
+    super::pace::forget(pool, id).await?;
+    // Its *Count on the navigation* switch (#2741).
+    super::nav::forget(pool, id).await?;
+    // Its keep times (#2752, ADR-0068).
+    knobas_sync::expiry::forget(pool, id).await?;
+    // Its *Ask before every write* (#2750).
+    super::asks::forget(pool, id).await?;
     Ok(())
 }
 
@@ -1068,6 +1083,7 @@ pub async fn shown(
         held_at,
         unsynced,
         tree_unkept,
+        drawn: false,
     }))
 }
 
@@ -1080,10 +1096,10 @@ async fn finish(
     mut view: knobas_source::view::SourceView,
 ) -> Result<(knobas_source::view::SourceView, Vec<super::live::Unsynced>), SourcesError> {
     resolve_commit_hints(pool, registry.as_ref(), &mut view).await?;
+    // Every block, those an arrangement holds too (#2731).
     let named: Vec<String> = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.blocks)
+        .every_block()
+        .into_iter()
         .filter_map(|block| match block {
             knobas_source::view::Block::Entities { rows, .. } => Some(rows),
             _ => None,
@@ -1104,19 +1120,21 @@ async fn finish(
     let mut unsynced = Vec::new();
     for section in &mut view.sections {
         for block in &mut section.blocks {
-            if let knobas_source::view::Block::Entities { rows, .. } = block {
-                for row in rows {
-                    if row.entity_id.as_ref().is_some_and(|id| !held.contains(id))
-                        && let Some(id) = row.entity_id.take()
-                    {
-                        unsynced.push(super::live::Unsynced {
-                            section: section.id.clone(),
-                            title: row.title.clone(),
-                            entity_id: id,
-                        });
+            block.each_block_mut(&mut |block| {
+                if let knobas_source::view::Block::Entities { rows, .. } = block {
+                    for row in rows {
+                        if row.entity_id.as_ref().is_some_and(|id| !held.contains(id))
+                            && let Some(id) = row.entity_id.take()
+                        {
+                            unsynced.push(super::live::Unsynced {
+                                section: section.id.clone(),
+                                title: row.title.clone(),
+                                entity_id: id,
+                            });
+                        }
                     }
                 }
-            }
+            });
         }
     }
     Ok((view, unsynced))
@@ -1452,33 +1470,41 @@ async fn resolve_commit_hints(
     view: &mut knobas_source::view::SourceView,
 ) -> Result<(), SourcesError> {
     let hinted = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.blocks)
+        .every_block()
+        .into_iter()
         .any(|b| matches!(b, knobas_source::view::Block::Entities { rows, .. } if rows.iter().any(|r| r.commit.is_some())));
     if !hinted {
         return Ok(());
     }
     let addresses = clone_addresses(pool, registry).await?;
-    for block in view.sections.iter_mut().flat_map(|s| &mut s.blocks) {
-        let knobas_source::view::Block::Entities { rows, .. } = block else {
+    // The rows of every entity list, those an arrangement holds too (#2731),
+    // gathered first: the resolver's read is awaited, which a walk's closure
+    // cannot.
+    let mut rows: Vec<&mut knobas_source::view::ViewRow> = Vec::new();
+    let mut blocks: Vec<&mut knobas_source::view::Block> = view
+        .sections
+        .iter_mut()
+        .flat_map(|s| &mut s.blocks)
+        .collect();
+    while let Some(block) = blocks.pop() {
+        match block {
+            knobas_source::view::Block::Entities { rows: list, .. } => rows.extend(list.iter_mut()),
+            other => blocks.extend(other.arranged_mut()),
+        }
+    }
+    for row in rows {
+        let Some(hint) = row.commit.take() else {
             continue;
         };
-        for row in rows {
-            let Some(hint) = row.commit.take() else {
-                continue;
-            };
-            if row.entity_id.is_some() {
-                continue;
-            }
-            let repo_url =
-                knobas_source::clone_urls::canonical_repo_url(&hint.repo_url, &addresses);
-            let Some(page) = commit_page(&repo_url, &hint.sha) else {
-                continue;
-            };
-            let found = knobas_core::web_url::resolve_stored(pool, &page).await?;
-            row.entity_id = found.map(|found| found.entity_id);
+        if row.entity_id.is_some() {
+            continue;
         }
+        let repo_url = knobas_source::clone_urls::canonical_repo_url(&hint.repo_url, &addresses);
+        let Some(page) = commit_page(&repo_url, &hint.sha) else {
+            continue;
+        };
+        let found = knobas_core::web_url::resolve_stored(pool, &page).await?;
+        row.entity_id = found.map(|found| found.entity_id);
     }
     Ok(())
 }
@@ -1564,6 +1590,36 @@ pub async fn health(pool: &PgPool) -> Result<Vec<CredentialHealth>, SourcesError
     Ok(config::health_all(pool).await?)
 }
 
+/// What a source's health line names of its declared paths: the roles'
+/// misses, then each expiring kind's (#2751) under the word
+/// [`knobas_sync::expiry::MISS_ROLE`], whose expiry is off. A kind the
+/// adapter (`paths`, its template's) no longer declares expiring is off
+/// for that reason, so its old miss says nothing, as [`still_claimed`]
+/// drops a role's.
+fn health_misses(
+    mut roles: Vec<knobas_source::role::data::RoleMiss>,
+    expiry: Vec<knobas_sync::expiry::Miss>,
+    paths: &[knobas_source::KindPaths],
+) -> Vec<knobas_source::role::data::RoleMiss> {
+    let expiring = |kind: &str| {
+        paths
+            .iter()
+            .any(|paths| paths.kind == kind && paths.expiry.is_some())
+    };
+    roles.extend(
+        expiry
+            .into_iter()
+            .filter(|miss| expiring(&miss.kind))
+            .map(|miss| knobas_source::role::data::RoleMiss {
+                role: knobas_sync::expiry::MISS_ROLE.to_owned(),
+                kind: miss.kind,
+                field: miss.field,
+                path: miss.path,
+            }),
+    );
+    roles
+}
+
 /// The misses of the roles `roles` still claims: a role the adapter stopped
 /// claiming is drawn for nobody, so its old miss says nothing.
 fn still_claimed(
@@ -1599,6 +1655,361 @@ pub async fn fillers(
     role: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     Ok(role_scope(pool, registry, role).await?.sources)
+}
+
+/// Every installed adapter page (spec #2719, #2725, ADR-0066), in the order
+/// their adapters were installed (#2727): each page a template of the
+/// registry declares on a custom role's claim, with the **enabled** sources
+/// that fill that role, as [`fillers`] answers them, in id order. A page no enabled source fills is answered
+/// with none: the nav draws no entry for it, and Settings still lists it.
+/// Each says whether the reader hid its entry ([`super::nav`]). Read per
+/// call, as [`fillers`] is.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn installed_pages(
+    pool: &PgPool,
+    registry: &dyn AdapterRegistry,
+) -> Result<Vec<super::InstalledPage>, sqlx::Error> {
+    type ItemPaths = std::collections::BTreeMap<String, String>;
+    let declared: Vec<(String, knobas_source::role::RolePage, String, ItemPaths)> = registry
+        .descriptors()
+        .into_iter()
+        .flat_map(|template| {
+            let kind = template.adapter_kind;
+            let opening: Vec<(String, knobas_source::page::OpensAt)> = template
+                .payload_paths
+                .into_iter()
+                .filter_map(|paths| Some((paths.kind, paths.opens_at?)))
+                .collect();
+            template.roles.into_iter().filter_map(move |claim| {
+                let item_paths = opening
+                    .iter()
+                    .filter(|(_, opens)| opens.page == claim.role)
+                    .map(|(kind, opens)| (kind.clone(), opens.path.clone()))
+                    .collect();
+                Some((claim.role, claim.page?, kind.clone(), item_paths))
+            })
+        })
+        .collect();
+    if declared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roles: Vec<&str> = declared.iter().map(|(role, ..)| role.as_str()).collect();
+    let (scopes, rows, hidden, installed) = tokio::try_join!(
+        role_scopes(pool, registry, &roles),
+        config::list(pool),
+        super::nav::hidden_roles(pool),
+        super::nav::install_order(pool)
+    )?;
+    let mut pages: Vec<super::InstalledPage> = declared
+        .iter()
+        .zip(scopes)
+        .map(
+            |((role, page, adapter_kind, item_paths), scope)| super::InstalledPage {
+                role: role.clone(),
+                name: page.name.clone(),
+                adapter_kind: adapter_kind.clone(),
+                pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
+                sources: rows
+                    .iter()
+                    .filter(|row| row.enabled && scope.sources.contains(&row.id))
+                    .map(|row| super::PageSource {
+                        id: row.id.clone(),
+                        display_name: row.display_name.clone(),
+                    })
+                    .collect(),
+                item_paths: item_paths.clone(),
+                hidden: hidden.contains(role),
+            },
+        )
+        .collect();
+    for page in &mut pages {
+        page.sources.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    // The order the adapters were installed (#2727), so an install adds its
+    // entry after the reader's others; one adapter's pages in its claims'
+    // order. The sort is stable.
+    let turn = |page: &super::InstalledPage| {
+        installed
+            .iter()
+            .position(|kind| *kind == page.adapter_kind)
+            .unwrap_or(usize::MAX)
+    };
+    pages.sort_by_key(turn);
+    Ok(pages)
+}
+
+/// The view of `address` on source `source_id`'s adapter page (spec #2719,
+/// #2726, ADR-0066): that source asked live, as [`view`] asks an entity's,
+/// and nothing stored. The answer is per source: the page draws one
+/// source's answer, and the shell filters nothing by source. An
+/// entity-list row keeps its address only where the mirror holds it (rule
+/// 7), as in [`view`].
+///
+/// `Ok(None)` is no page: the source's adapter brings none for
+/// `address.page`. An address the adapter does not know is its own view.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures, and whatever the adapter's read maps to, which the
+/// page draws as a line under its crumbs.
+pub async fn page_view(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+) -> Result<Option<knobas_source::view::SourceView>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let read_at = chrono::Utc::now();
+    let Some(view) = lent.source.page_view(&address).await? else {
+        return Ok(None);
+    };
+    if let Ok(answer) = serde_json::to_value(&view) {
+        live.hold_page(
+            &lent,
+            &address.page,
+            &super::held::page_ask(&address),
+            read_at,
+            &answer,
+        )
+        .await;
+    }
+    finish(pool, registry, view)
+        .await
+        .map(|(view, _)| Some(view))
+}
+
+/// The rail of source `source_id`'s page `page` (spec #2719, #2735,
+/// [`knobas_source::Source::page_rail`]): one source's rows, read live and
+/// kept nowhere. The shell stacks every source's answer into one tree; the
+/// adapter is asked for its own source alone. `None` is no rail.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure.
+pub async fn page_rail(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    page: &str,
+) -> Result<Option<knobas_source::page::PageRail>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    Ok(lent.source.page_rail(page).await?)
+}
+
+/// The rows of `address`'s table `table` (its `id`, empty for the table
+/// that names none, #2773) on source `source_id` before the row keyed
+/// `before`, read from the source (spec #2719, #2747,
+/// [`knobas_source::Source::page_older`]): the items past what the mirror
+/// keeps, as the sync would have emitted them, drawn as the table's own rows
+/// by the page's draw ([`super::page_draw::older_rows`]) and stored nowhere,
+/// so such an item is in the launcher only once a refresh or a run brings
+/// it. At most `count` (held to [`super::page_draw::OLDER_ROWS_MAX`]); fewer
+/// is the start of the history (`end`). `None` is no older rows.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure, which the table says under
+/// its rows.
+// The app's four handles, then the source and the four parts of its ask.
+#[allow(clippy::too_many_arguments)]
+pub async fn page_older(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    table: &str,
+    before: &str,
+    count: u32,
+) -> Result<Option<super::PageOlder>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let count = count.clamp(1, super::page_draw::OLDER_ROWS_MAX);
+    let Some(items) = lent
+        .source
+        .page_older(&address, table, before, count)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let end = items.len() < usize::try_from(count).unwrap_or(usize::MAX);
+    let rows = super::page_draw::older_rows(&lent.source, &address, table, items).await;
+    Ok(Some(super::PageOlder { rows, end }))
+}
+
+/// The rows of `address`'s table `table` (its `id`, empty for the table
+/// that names none, #2773) on source `source_id` keyed `keys`, read
+/// from the source whatever the address's view state narrows (spec #2719,
+/// #2766, ADR-0067, [`knobas_source::Source::page_rows`]): the rows a read
+/// of the address left out, which the page draws in their new state where
+/// they stood. Stored nowhere and held nowhere: no answer of the address
+/// is changed by it. `None` is no rows by key. At most
+/// [`PAGE_ROWS_KEYS_MAX`] keys reach the source, the first asked; the shell
+/// asks no more a read (`LEFT_OUT_MOST`).
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure.
+// The app's four handles, then the source and the three parts of its ask.
+#[allow(clippy::too_many_arguments)]
+pub async fn page_rows(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    table: &str,
+    keys: &[String],
+) -> Result<Option<Vec<knobas_source::table::TableRow>>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let keys = &keys[..keys.len().min(PAGE_ROWS_KEYS_MAX)];
+    Ok(lent.source.page_rows(&address, table, keys).await?)
+}
+
+/// The most keys one read of a table's rows by key hands the source (#2766),
+/// as [`super::page_draw::OLDER_ROWS_MAX`] bounds a read past the mirror.
+pub const PAGE_ROWS_KEYS_MAX: usize = 200;
+
+/// The rail of source `source_id`'s page `page` drawn from the mirror (spec
+/// #2719, #2739, [`knobas_source::Source::rail_draw`]): the rows and counts
+/// of its last sync, asking the source nothing. What the rail draws for
+/// every source before any answers, and for a source the reader shut.
+/// `None` where nothing is drawn: a source that never synced, or an adapter
+/// that draws nothing from the mirror. Its row then stands alone.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures.
+pub async fn page_rail_drawn(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    page: &str,
+) -> Result<Option<knobas_source::page::PageRail>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    Ok(super::page_draw::rail(pool, &lent.source, source_id, page).await)
+}
+
+/// What the page draws of `address` on source `source_id` before the
+/// source answers (#2730, #2738, ADR-0042), with the instant it stands at;
+/// `None` where there is nothing to draw, and the page waits for the
+/// source. Nothing is asked of the source.
+///
+/// - The last answer [`page_view`] read for the address, held between
+///   sessions, where it was read since the source's items last changed in
+///   the mirror: drawn under the held line, `held_at` when it was read. Held
+///   by the address's path and view state as the adapter is handed them, so
+///   the same screen asked any way is one answer; and by what the source
+///   was built from short of its credential, so an edited source answers
+///   none of its old reads, and a new credential deletes them
+///   ([`super::held::forget`]).
+/// - Otherwise the address drawn from the mirror's records of the kinds the
+///   page names (`RolePage::draws`, [`super::page_draw`]), where the
+///   adapter draws it: `drawn`, `held_at` the source's last sync.
+/// - Otherwise the held answer however old, as before the draw.
+///
+/// Rule 7 is applied to it as it is to a read.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures.
+pub async fn page_held(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+) -> Result<Option<super::live::ShownView>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let held = live
+        .held_answer(&lent, &address.page, &super::held::page_ask(&address))
+        .await
+        .and_then(|(held_at, answer)| {
+            serde_json::from_value::<knobas_source::view::SourceView>(answer)
+                .ok()
+                .map(|view| (held_at, view))
+        });
+    let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
+    let changed = if draws {
+        let caught = live.caught().of(source_id);
+        super::page_draw::changed_at(pool, source_id, &caught).await
+    } else {
+        None
+    };
+    let overtaken = draws
+        && held
+            .as_ref()
+            .is_none_or(|(held_at, _)| changed.is_some_and(|changed| changed > *held_at));
+    let drawn = if overtaken {
+        super::page_draw::draw(pool, &lent.source, source_id, &address, changed).await
+    } else {
+        None
+    };
+    let (view, at, drawn) = match (drawn, held) {
+        (Some((view, at)), _) => (view, at, true),
+        (None, Some((held_at, view))) => (view, held_at, false),
+        (None, None) => return Ok(None),
+    };
+    let (view, unsynced) = finish(pool, registry, view).await?;
+    Ok(Some(super::live::ShownView {
+        view,
+        held_at: Some(at),
+        unsynced,
+        tree_unkept: None,
+        drawn,
+    }))
+}
+
+/// `address` as the source's adapter is handed it (#2729): only the keys of
+/// the view state its page names in the descriptor, each value bounded
+/// ([`knobas_source::page::PageAddress::kept`]). A role with no page names
+/// none, so its address reaches the adapter with nothing set.
+fn kept_address(
+    source: &dyn knobas_source::Source,
+    address: &knobas_source::page::PageAddress,
+) -> knobas_source::page::PageAddress {
+    let keys = source
+        .descriptor()
+        .roles
+        .into_iter()
+        .find(|claim| claim.role == address.page)
+        .and_then(|claim| claim.page)
+        .map(|page| page.state_keys)
+        .unwrap_or_default();
+    address.kept(&keys)
 }
 
 /// A role view's *Sync now* (#2106): one incremental run of each **enabled**
@@ -1807,12 +2218,19 @@ async fn summarize(
         kinds: template.entity_kinds.clone(),
         roles: template.roles.clone(),
         write_ops: template.write_ops.clone(),
-        role_misses: still_claimed(
-            knobas_sync::role_check::misses(pool)
+        role_misses: health_misses(
+            still_claimed(
+                knobas_sync::role_check::misses(pool)
+                    .await?
+                    .remove(&id)
+                    .unwrap_or_default(),
+                &template.roles,
+            ),
+            knobas_sync::expiry::misses(pool)
                 .await?
                 .remove(&id)
                 .unwrap_or_default(),
-            &template.roles,
+            &template.payload_paths,
         ),
         auth_kind: row.auth_kind.method(),
         id: row.id,
@@ -1830,6 +2248,43 @@ async fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An expiring kind's miss is on the health line while the adapter
+    /// still declares the kind expiring (#2751), and goes once it does not:
+    /// its expiry is off for that reason, not the path's.
+    #[test]
+    fn an_expiry_miss_is_named_only_while_the_kind_still_expires() {
+        let miss = |kind: &str| knobas_sync::expiry::Miss {
+            kind: kind.to_owned(),
+            field: "finished".to_owned(),
+            path: "ended".to_owned(),
+        };
+        let expiring = knobas_source::KindPaths {
+            kind: "transfer".into(),
+            expiry: Some(knobas_source::expiry::Expiry {
+                finished: vec![knobas_source::PayloadPath::of(["ended"])],
+                rest: Vec::new(),
+                group: None,
+            }),
+            ..knobas_source::KindPaths::default()
+        };
+        let plain = knobas_source::KindPaths {
+            kind: "move".into(),
+            ..knobas_source::KindPaths::default()
+        };
+        let named = health_misses(
+            Vec::new(),
+            vec![miss("transfer"), miss("move"), miss("gone")],
+            &[expiring, plain],
+        );
+        assert_eq!(
+            named
+                .iter()
+                .map(|m| (m.role.as_str(), m.kind.as_str()))
+                .collect::<Vec<_>>(),
+            [(knobas_sync::expiry::MISS_ROLE, "transfer")]
+        );
+    }
 
     /// The one branch in [`add`]'s failure path that a race decides.
     #[test]

@@ -207,11 +207,27 @@ pub enum Rule {
     /// sit only on a saved-view kind, with non-blank keys (battery clause 28,
     /// #2709).
     SavedViewPaths,
+    /// Each page is a custom role's of the adapter, one per role, named in
+    /// at most 32 characters, none blank (battery clause 29, #2725).
+    Pages,
+    /// Each kind whose items expire declares where its finished instant
+    /// is and which states of its map rest, and a group with a label and a
+    /// path where it has one (battery clause 30, #2751, ADR-0068).
+    Expiry,
+    /// Each kind that declares where its items open names a page the
+    /// adapter brings and a path of plain segments holding `{key}` once
+    /// (battery clause 31, #2740).
+    OpensAt,
+    /// Each tone a kind counts on the nav is drawn by its state map, named
+    /// once (battery clause 32, #2741).
+    NavCounts,
 }
 
 impl Rule {
-    /// Every rule, in the order install checks them.
-    pub const ALL: [Self; 14] = [
+    /// Every rule, in the order [`broken_rules`] checks them. Install checks
+    /// [`Rule::Pages`] first, before the role claims, so a page's own fault
+    /// is named (#2725); the others after the role claims, in this order.
+    pub const ALL: [Self; 18] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -226,6 +242,10 @@ impl Rule {
         Self::HeldShape,
         Self::ConfigProjects,
         Self::SavedViewPaths,
+        Self::Pages,
+        Self::Expiry,
+        Self::OpensAt,
+        Self::NavCounts,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -246,6 +266,10 @@ impl Rule {
             Self::HeldShape => "held shape",
             Self::ConfigProjects => "config projects",
             Self::SavedViewPaths => "saved view paths",
+            Self::Pages => "pages",
+            Self::Expiry => "expiry",
+            Self::OpensAt => "opens at",
+            Self::NavCounts => "nav counts",
         }
     }
 
@@ -267,6 +291,10 @@ impl Rule {
             Self::HeldShape => "held_shape",
             Self::ConfigProjects => "payload_paths",
             Self::SavedViewPaths => "payload_paths",
+            Self::Pages => "roles",
+            Self::Expiry => "payload_paths",
+            Self::OpensAt => "payload_paths",
+            Self::NavCounts => "payload_paths",
         }
     }
 
@@ -311,6 +339,10 @@ impl Rule {
             }),
             Self::ConfigProjects => knobas_source::contract::check_config_projects(descriptor),
             Self::SavedViewPaths => knobas_source::contract::check_saved_view_paths(descriptor),
+            Self::Pages => knobas_source::role::check_pages(descriptor),
+            Self::Expiry => knobas_source::expiry::check(descriptor),
+            Self::OpensAt => knobas_source::page::check_opens_at(descriptor),
+            Self::NavCounts => knobas_source::contract::check_nav_counts(descriptor),
         }
     }
 }
@@ -346,6 +378,24 @@ pub fn broken_rules(descriptor: &SourceDescriptor) -> Vec<Broken> {
                 .err()
                 .map(|reason| Broken { rule, reason })
         })
+        .collect()
+}
+
+/// Every static [`Rule`] `descriptor` breaks, each in the words install
+/// refuses it with (#2754), in the order install checks them: a page's own
+/// fault first, then [`Rule::ALL`]'s. Install names the first; the local
+/// check (`knobas-adapter-check`) names them all, so an author fixes a
+/// page's declaration from one run. Empty when it keeps them all.
+#[must_use]
+pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
+    let mut broken = broken_rules(descriptor);
+    if let Some(at) = broken.iter().position(|b| b.rule == Rule::Pages) {
+        let pages = broken.remove(at);
+        broken.insert(0, pages);
+    }
+    broken
+        .into_iter()
+        .map(|b| Refusal::Rule(b).to_string())
         .collect()
 }
 
@@ -581,6 +631,14 @@ pub fn check_descriptor(manifest: &Manifest, descriptor: &SourceDescriptor) -> R
             });
         }
     }
+    // A page's own fault first (#2725): the role check would refuse a page
+    // on another adapter's role, or on a role claimed twice, for the claim.
+    if let Err(reason) = Rule::Pages.check(descriptor) {
+        return Err(Refusal::Rule(Broken {
+            rule: Rule::Pages,
+            reason,
+        }));
+    }
     knobas_source::role::check(descriptor)?;
     check_passwords_permission(manifest, descriptor)?;
     match broken_rules(descriptor).into_iter().next() {
@@ -648,17 +706,19 @@ mod interface_tests {
         .unwrap()
     }
 
-    /// A manifest that asks for 1.8.0 gets past the interface check (to the
-    /// hash, which the empty artifact fails); 1.9.0 and 2.0.0 are refused,
-    /// naming what this knobas hosts (#2648).
+    /// A manifest that asks for 1.8.0 or 1.9.0 gets past the interface check
+    /// (to the hash, which the empty artifact fails); 1.10.0 and 2.0.0 are
+    /// refused, naming what this knobas hosts (#2648, #2721).
     #[test]
-    fn a_manifest_asking_for_1_8_is_hosted_and_1_9_or_2_0_refused() {
-        let hosted = check(asking_for("1.8.0"), Vec::new()).err();
-        assert!(
-            matches!(hosted, Some(Refusal::HashMismatch { .. })),
-            "{hosted:?}"
-        );
-        for version in ["1.9.0", "2.0.0"] {
+    fn a_manifest_asking_for_1_9_is_hosted_and_1_10_or_2_0_refused() {
+        for version in ["1.8.0", "1.9.0"] {
+            let hosted = check(asking_for(version), Vec::new()).err();
+            assert!(
+                matches!(hosted, Some(Refusal::HashMismatch { .. })),
+                "{version}: {hosted:?}"
+            );
+        }
+        for version in ["1.10.0", "2.0.0"] {
             let refused = check(asking_for(version), Vec::new()).unwrap_err();
             assert!(
                 matches!(refused, Refusal::UnsupportedInterface { .. }),
@@ -668,7 +728,7 @@ mod interface_tests {
                 refused.to_string(),
                 format!(
                     "the manifest asks for knobas:adapter@{version}, and this knobas hosts \
-                     knobas:adapter@1.x up to 1.8.0"
+                     knobas:adapter@1.x up to 1.9.0"
                 )
             );
         }
@@ -993,7 +1053,117 @@ mod rule_tests {
             Rule::SavedViewPaths => serde_json::json!({
                 "payload_paths": [{ "kind": "berth", "view_kind": [["shape"]] }]
             }),
+            Rule::Pages => serde_json::json!({
+                "roles": [{ "role": "harbour:desk", "page": { "name": " " } }]
+            }),
+            Rule::Expiry => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "expiry": {
+                    "finished": [], "rest": [{ "value": "done", "keep": "1d" }] } }]
+            }),
+            Rule::OpensAt => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "opens_at": {
+                    "page": "harbour:desk", "path": "berth" } }]
+            }),
+            Rule::NavCounts => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "nav_counts": ["warn"], "state": [
+                    { "at": ["state"], "values": [{ "value": "failed", "tone": "err" }] }] }]
+            }),
         })
+    }
+
+    /// Install refuses each fault of a page's declaration (#2725) naming
+    /// it, before the role check could name the claim instead: a page on a
+    /// built-in role, on a role that is no custom role of the adapter, two
+    /// on one role, and a name that is blank or too long. A custom role's
+    /// page with a good name installs.
+    #[test]
+    fn install_refuses_each_fault_of_a_page_naming_it() {
+        let roles = |roles: serde_json::Value| descriptor(serde_json::json!({ "roles": roles }));
+        let desk =
+            |name: &str| serde_json::json!({ "role": "harbour:desk", "page": { "name": name } });
+        assert!(check_descriptor(&manifest(), &roles(serde_json::json!([desk("Desk")]))).is_ok());
+        let long = "x".repeat(33);
+        for (claims, says) in [
+            (
+                serde_json::json!([{ "role": "monitoring", "page": { "name": "Lamps" } }]),
+                r#"role "monitoring" declares the page "Lamps", and only a custom role has a page"#,
+            ),
+            (
+                serde_json::json!([{ "role": "quay:desk", "page": { "name": "Desk" } }]),
+                r#"role "quay:desk" declares the page "Desk", and it is no custom role of adapter "harbour""#,
+            ),
+            (
+                serde_json::json!([desk("Desk"), desk("Counter")]),
+                r#"role "harbour:desk" declares two pages, "Desk" and "Counter""#,
+            ),
+            (
+                serde_json::json!([desk("")]),
+                r#"role "harbour:desk" declares a page with a blank name"#,
+            ),
+            (
+                serde_json::json!([desk(&long)]),
+                "whose name is 33 characters; a page's name is at most 32",
+            ),
+        ] {
+            let refused = check_descriptor(&manifest(), &roles(claims)).unwrap_err();
+            assert!(
+                matches!(&refused, Refusal::Rule(broken) if broken.rule == Rule::Pages),
+                "{says}: {refused:?}"
+            );
+            let message = refused.to_string();
+            assert!(
+                message.starts_with("the adapter's descriptor breaks the pages rule (roles): ")
+                    && message.contains(says),
+                "{message:?}"
+            );
+        }
+    }
+
+    /// The local check names every fault of a page's declaration, each in
+    /// the words install refuses it with (#2754): an author fixes them all
+    /// from one run, where install names the first.
+    #[test]
+    fn the_local_check_names_each_fault_of_a_page_as_install_does() {
+        // `capabilities` empty breaks the write ops rule, which `Rule::ALL`
+        // lists before the pages rule and install checks after it.
+        let faulty = descriptor(serde_json::json!({
+            "capabilities": [],
+            "roles": [{ "role": "harbour:desk", "page": { "name": " " } }],
+            "payload_paths": [{ "kind": "berth",
+                "opens_at": { "page": "harbour:desk", "path": "berth" },
+                "nav_counts": ["warn"],
+                "state": [{ "at": ["state"], "values": [{ "value": "failed", "tone": "err" }] }] }],
+        }));
+        let faults = descriptor_faults(&faulty);
+        let install = check_descriptor(&manifest(), &faulty)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            faults.first(),
+            Some(&install),
+            "install's own refusal first"
+        );
+        let named: Vec<&str> = faults
+            .iter()
+            .map(|fault| {
+                fault
+                    .strip_prefix("the adapter's descriptor breaks the ")
+                    .and_then(|rest| rest.split(" rule (").next())
+                    .unwrap_or(fault)
+            })
+            .collect();
+        assert_eq!(named, ["pages", "write ops", "opens at", "nav counts"]);
+        for (rule, fault) in [Rule::Pages, Rule::WriteOps, Rule::OpensAt, Rule::NavCounts]
+            .into_iter()
+            .zip(&faults)
+        {
+            let alone = Refusal::Rule(Broken {
+                rule,
+                reason: rule.check(&faulty).unwrap_err(),
+            });
+            assert_eq!(*fault, alone.to_string(), "in install's words");
+        }
+        assert!(descriptor_faults(&descriptor(serde_json::json!({}))).is_empty());
     }
 
     /// Install refuses a descriptor that breaks any of the rules, and
@@ -1070,6 +1240,11 @@ mod rule_tests {
                 Rule::SavedViewPaths,
                 "the adapter's descriptor breaks the saved view paths rule (payload_paths): kind \
                  \"berth\" declares view_kind, which only a saved_view kind declares",
+            ),
+            (
+                Rule::Pages,
+                "the adapter's descriptor breaks the pages rule (roles): role \"harbour:desk\" \
+                 declares a page with a blank name",
             ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
@@ -1154,9 +1329,26 @@ mod rule_tests {
     fn the_guide_names_every_rule_install_checks() {
         const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
         const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
-        const COUNTS: [&str; 16] = [
-            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        const COUNTS: [&str; 19] = [
+            "",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
         ];
         let count = COUNTS[Rule::ALL.len()];
         let opening = format!("the descriptor keeps the {count} static rules (");
@@ -1189,6 +1381,171 @@ mod rule_tests {
         }
     }
 
+    /// The page guide, the checklist and the reference's 1.9.0 row name
+    /// every function `pages.wit` exports and every descriptor key the host
+    /// drops from a component built before 1.9.0 (#2754), so the guide
+    /// lists all of 1.9.0 and grows with it.
+    #[test]
+    fn the_guide_names_every_page_function_and_key_at_1_9() {
+        const WIT: &str = include_str!("../wit/pages.wit");
+        const PAGES: &str = include_str!("../../../docs/adapters/pages.md");
+        const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
+        const INTERFACE: &str = include_str!("../../../docs/adapters/reference/interface.md");
+        let row = INTERFACE
+            .lines()
+            .find(|line| line.starts_with("| 1.9.0 |"))
+            .expect("the version history's 1.9.0 row");
+        let functions: Vec<&str> = WIT
+            .lines()
+            .filter_map(|line| line.trim().split_once(": func(").map(|(name, _)| name))
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                "page-view",
+                "page-rail",
+                "page-older",
+                "page-rows",
+                "page-draw",
+                "rail-draw"
+            ]
+        );
+        // What 1.9.0 adds to the descriptor is what the host drops from an
+        // older component: a descriptor with all of it, before and after.
+        let full = descriptor(serde_json::json!({
+            "roles": [{ "role": "harbour:desk", "page": {
+                "name": "Desk", "state_keys": ["tab"], "pace": "5s", "draws": ["berth"] } }],
+            "payload_paths": [{ "kind": "berth",
+                "state": [{ "at": ["state"], "values": [{ "value": "done", "tone": "ok" }] }],
+                "expiry": { "finished": [["at"]], "rest": [{ "value": "done", "keep": "1d" }] },
+                "opens_at": { "page": "harbour:desk", "path": "berth/{key}" },
+                "nav_counts": ["ok"] }],
+        }));
+        let mut older = full.clone();
+        crate::family::pages::trim(
+            Version {
+                major: 1,
+                minor: 8,
+                patch: 0,
+            },
+            &mut older,
+        );
+        let keys = |value: serde_json::Value| -> Vec<String> {
+            value
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        let kept = keys(serde_json::to_value(&older.payload_paths[0]).unwrap());
+        let mut added: Vec<String> = keys(serde_json::to_value(&full.payload_paths[0]).unwrap())
+            .into_iter()
+            .filter(|key| !kept.contains(key))
+            .collect();
+        assert!(
+            older.roles[0].page.is_none(),
+            "an older component has no page"
+        );
+        added.push("page".to_owned());
+        added.extend(keys(serde_json::to_value(&full.roles[0].page).unwrap()));
+        assert_eq!(
+            added,
+            [
+                "expiry",
+                "nav_counts",
+                "opens_at",
+                "page",
+                "draws",
+                "name",
+                "pace",
+                "state_keys"
+            ]
+        );
+        for function in functions {
+            for (doc, text) in [
+                ("pages.md", PAGES),
+                ("checklist.md", CHECKLIST),
+                ("the 1.9.0 row", row),
+            ] {
+                assert!(
+                    text.contains(&format!("{function}`")),
+                    "{doc} leaves out {function}"
+                );
+            }
+        }
+        for key in &added {
+            for (doc, text) in [
+                ("pages.md", PAGES),
+                ("checklist.md", CHECKLIST),
+                ("the 1.9.0 row", row),
+            ] {
+                assert!(
+                    text.contains(&format!("`{key}`")) || text.contains(&format!("\"{key}\"")),
+                    "{doc} leaves out the descriptor key {key}"
+                );
+            }
+        }
+    }
+
+    /// Every JSON example on the page guide decodes with the type it shows,
+    /// and every key it writes is one that type reads (#2754): an example
+    /// with a misspelled key would decode, with the key dropped.
+    #[test]
+    fn every_example_on_the_page_guide_decodes_with_its_type() {
+        const PAGES: &str = include_str!("../../../docs/adapters/pages.md");
+        /// Whether `encoded` holds every key `example` writes, at every depth.
+        fn covers(example: &serde_json::Value, encoded: &serde_json::Value) -> Result<(), String> {
+            match (example, encoded) {
+                (serde_json::Value::Object(e), serde_json::Value::Object(o)) => {
+                    for (key, value) in e {
+                        match o.get(key) {
+                            Some(inner) => {
+                                covers(value, inner).map_err(|why| format!("{key}.{why}"))?
+                            }
+                            None if value.is_null() => {}
+                            None => return Err(format!("{key} is read by no field")),
+                        }
+                    }
+                    Ok(())
+                }
+                (serde_json::Value::Array(e), serde_json::Value::Array(o)) => {
+                    e.iter().zip(o).try_for_each(|(e, o)| covers(e, o))
+                }
+                _ => Ok(()),
+            }
+        }
+        fn round<T: serde::de::DeserializeOwned + serde::Serialize>(
+            example: &serde_json::Value,
+        ) -> Result<(), String> {
+            let decoded: T = serde_json::from_value(example.clone()).map_err(|e| e.to_string())?;
+            covers(example, &serde_json::to_value(decoded).unwrap())
+        }
+        let examples: Vec<&str> = PAGES
+            .split("```json\n")
+            .skip(1)
+            .map(|rest| rest.split_once("\n```").expect("a closed example").0)
+            .collect();
+        assert!(examples.len() >= 10, "{} examples", examples.len());
+        for example in examples {
+            let value: serde_json::Value =
+                serde_json::from_str(example).unwrap_or_else(|e| panic!("{e}: {example}"));
+            let object = value.as_object().expect("an object");
+            let checked = if object.contains_key("type") {
+                round::<knobas_source::view::Block>(&value)
+            } else if object.contains_key("role") {
+                round::<knobas_source::role::RoleClaim>(&value)
+            } else if object.contains_key("kind") {
+                round::<knobas_source::KindPaths>(&value)
+            } else if object.contains_key("path") {
+                round::<knobas_source::page::PageAddress>(&value)
+            } else {
+                round::<knobas_source::page::PageRail>(&value)
+            };
+            if let Err(why) = checked {
+                panic!("{why}: {example}");
+            }
+        }
+    }
+
     /// Settings lists every rule an installed adapter breaks, not only the
     /// first, in the order install checks them.
     #[test]
@@ -1205,12 +1562,19 @@ mod rule_tests {
             .extend(breaking(Rule::ConfigProjects).payload_paths);
         all.payload_paths
             .extend(breaking(Rule::SavedViewPaths).payload_paths);
+        all.payload_paths
+            .extend(breaking(Rule::Expiry).payload_paths);
+        all.payload_paths
+            .extend(breaking(Rule::OpensAt).payload_paths);
+        all.payload_paths
+            .extend(breaking(Rule::NavCounts).payload_paths);
         all.search_aliases = breaking(Rule::SearchAliases).search_aliases;
         all.entity_kinds = breaking(Rule::MirrorListings).entity_kinds;
         all.mirror_listings = breaking(Rule::MirrorListings).mirror_listings;
         all.tree_shape = breaking(Rule::TreeShape).tree_shape;
         all.tree_sections = breaking(Rule::TreeSections).tree_sections;
         all.held_shape = breaking(Rule::HeldShape).held_shape;
+        all.roles = breaking(Rule::Pages).roles;
         let broken = broken_rules(&all);
         assert_eq!(broken.iter().map(|b| b.rule).collect::<Vec<_>>(), Rule::ALL);
         assert!(

@@ -708,6 +708,38 @@ start and its first read reported with the runs in flight and the app pool it
 met. It needs `KNOBAS_LIVE_TARGET=local` and `just live-up teamcity` (Gitea
 comes up with it); `just live-down teamcity` after, which frees the JVM lock.
 
+## The fixture as a source (`just fixture-demo`, #2728)
+
+The way an adapter's page (spec #2719) is shown in the running app, beside
+`mockups/orchestra/`: the demo profile with the fixture adapter
+(`crates/knobas-wasm-fixture`) installed and a source of it. No server is
+needed; the fixture makes its data up, and its yard (lanes and transfers)
+moves with the wall clock.
+
+```sh
+just fixture-demo             # the fixture installed, source fixture-yard, then `just demo`
+just fixture-demo --second    # fixture-quay as well, a second source for the page's rail
+```
+
+It runs `just wasm-fixture` first, which builds the fixture only when it is
+stale, then `testenv/fixture-sources.sh`. That stages the build as a release,
+`target/fixture-demo/fixture.wasm` beside a `knobas-adapter.json` naming its
+hash, and runs `knobas-app live-sources apply --demo --install <manifest>`:
+the install goes through the app's own install path, with every check, and
+the sources through `crud::add` or `crud::update`, as `just live-sources`'s do.
+
+- **Nothing twice.** The same artifact again installs nothing and updates each
+  source in place. A rebuilt fixture (another hash), from this checkout or
+  another, updates the install in place, and its sources keep what they
+  synced.
+- Each source has `{"lanes": true}` and no `"now"`, so the yard follows the
+  wall clock; the app syncs it on start and every minute after. Unpinned, the
+  mirror grows with every run until expiry (spec #2719) holds it.
+- **Quit any demo knobas first**, as for `just live-sources`. The live
+  sources and the fixture's sit side by side on the demo profile.
+- Off again: `target/debug/knobas-app live-sources remove --demo fixture-yard
+  fixture-quay`. The install stays; Settings uninstalls it.
+
 ## The live recipes
 
 Every live suite has a `just` recipe, and the recipe is how it is run — a suite
@@ -3018,6 +3050,7 @@ Retina to points), `press <label> [n]`, `focus <label> [n]`, `click-at
 | `./pin-images.sh` | Re-resolve image tags to digests into `images.env`; guarded pins are held, `--move VAR` takes a new one. |
 | `./check-ports.sh` | Assert the compose file against the §5 port table, default profile, opt-in profiles and the capped overlay. Starts nothing. |
 | `./desktop-witness.sh` | The desktop witness (#500): builds and signs the debug bundle, launches the copy Launch Services registered, runs one driver from `desktop-witness/drivers/` against the real accessibility tree, quits. Takes the screen; one at a time; not part of `just check`. See *The desktop witness (macOS)*. |
+| `./fixture-sources.sh` | The fixture adapter installed on the demo profile from a manifest it writes beside the build, once, and the `fixture-yard` source of it (`--second`: `fixture-quay` too). `just fixture-demo` runs it, then `just demo`. See *The fixture as a source*. |
 | `./live-shot.sh` | Screenshots of the real app against live products (#1483): `just demo` with in-memory secrets, a steps file of `shot`/`press`/`focus`/`click-at`/`type`/`key`, the knobas window only. Takes the screen and the witness's lock; not part of `just check`. See *Screenshots of the real app*. |
 | `./desktop-witness-test.sh` | The witness's own unit tests, over `desktop-witness-lib.sh` -- the Launch Services path comparison, the accessibility probe's reading, and the pure halves of the `open-in-editor` and `capture` drivers, and that every driver's landing has its DOM replay in `App.test.svelte.ts` (#1968). No screen, no bundle, no macOS. `just witness-unit`, and part of `just check`. |
 | `./reset` | `down -v` every profile, and delete the seed's outputs. |

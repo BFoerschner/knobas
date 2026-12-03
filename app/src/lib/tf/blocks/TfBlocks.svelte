@@ -1,0 +1,267 @@
+<!--
+  The one renderer of a source view's blocks (#2723, spec #2719): an item's
+  detail draws its sections' blocks with it, and an adapter page does too. It
+  is handed the blocks and what a block may ask of where it stands, and knows
+  nothing of the page it stands on.
+
+  It draws the vocabulary and never learns which adapter drew it: facts, text
+  and entity lists, a log as text, an `actions` block as small buttons, an
+  adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
+  its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
+  and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  stays in view. An arrangement draws what it holds with this same renderer and the same host, each
+  block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
+  (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
+  block is interpolated, never markup; a text block the source marks Markdown
+  goes through the Markdown component, which builds no markup from a string.
+-->
+<script module lang="ts">
+  import type { Snippet } from "svelte";
+  import type { TableRow, ViewAction } from "../../ipc/entity";
+  import type { EscTarget } from "../escape";
+  import type { OlderState } from "../adapter-page/older.svelte";
+  import type { LeftOutRow } from "../adapter-page/left-out.svelte";
+  import type { Crumb } from "../TfCrumbs.svelte";
+  import type { WalkRow } from "../adapter-page/walk.svelte";
+
+  /**
+   * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
+   * values as a link's `href` (none: the key unset), and going there, a new entry or in place of this one (`replace`).
+   * `enter` goes there too, and says `Enter` was pressed for it: the table then opens the one row of the answer for that
+   * address, or picks the first of several, once it is drawn (`BlockHost.entered`).
+   */
+  export interface ViewStateHost {
+    values: (key: string) => readonly string[];
+    href: (key: string, values: readonly string[]) => string;
+    go: (key: string, values: readonly string[], replace?: boolean) => void;
+    enter: (key: string, values: readonly string[], replace?: boolean) => void;
+  }
+
+  /**
+   * Where an action was pressed (#2748): the item the place is, if it is one (a table row's `entity`; `null` for a page
+   * head or an actions block, whose target is the item the action names, else the address it stands on, #2749), what the
+   * dialog and the toast call it, and the place on the view the echo stands in: `head` for a page head and an actions
+   * block, `row:<key>` for a table row.
+   */
+  export interface ActOn {
+    entity: string | null;
+    title: string;
+    place: string;
+  }
+
+  /** What a block may ask of where it stands. */
+  export interface BlockHost {
+    /** The address an entity row opens, as its link's `href`. */
+    hrefOf: (entityId: string) => string;
+    /**
+     * The address of a path on the adapter page the view stands on (spec #2719, #2726), as its link's `href`: a page
+     * head's crumb. `null` where the view stands on no page, an item's detail, which draws the place unlinked.
+     */
+    hrefOfPath: (path: string) => string | null;
+    /**
+     * Where the view stands, which a page head's crumbs follow: the page's name and the source's on an adapter page,
+     * and where `Esc` goes, which the breadcrumb's hint names. `null` on a detail, which draws its own breadcrumb.
+     */
+    place: { lead: readonly Crumb[]; back: EscTarget | null } | null;
+    /**
+     * The view state of the address the view stands on (#2729): a key's values, and the address with a key holding other
+     * values, as a link's `href` (none: the key unset). A page head's tabs read it, and later a filter's pills. `null` on
+     * a detail, which has no view state: its head's tabs are not drawn.
+     */
+    viewState: ViewStateHost | null;
+    /**
+     * Start one of the source's actions, pressed in an `actions` block, a page head's toolbar or a table's row (#2748),
+     * and where it was pressed. Never called for a disabled one.
+     */
+    act: (action: ViewAction, on: ActOn) => void;
+    /**
+     * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): its words, *Pause queued* then *Pause
+     * sent*, until a read shows the state itself; `null` for none. Absent on a detail, which draws no echo of an action.
+     */
+    echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
+    /**
+     * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
+     * them, which of them was pressed, and the table's `id` (#2773). The page goes to that row's address, where `J` and
+     * `K` step through the rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every
+     * row plain.
+     */
+    openRow: ((rows: readonly WalkRow[], at: number, table: string) => void) | null;
+    /**
+     * The key of the row table `table` picks as it draws: the one the reader left when `Esc` brought them back from a walk
+     * that table started (#2773).
+     */
+    leftRow: (table: string) => string | null;
+    /**
+     * Whether `Enter` was pressed in a filter's search for the answer now drawn (#2734), asked once by table `table`:
+     * `true` hands it to the view's table that names no `id` (#2773), the list the filters narrow, which opens the one row
+     * or picks the first. Absent where no filter stands.
+     */
+    entered?: (table: string) => boolean;
+    /**
+     * The shell's *Live* control (#2742, ADR-0067), drawn last in a page head's toolbar, where a page's *Refresh*
+     * stands. Absent on a detail, which is not watched.
+     */
+    live?: Snippet | undefined;
+    /**
+     * A table's rows past what the mirror keeps (#2747), read from the source as the reader reaches its end: the rows
+     * read so far for the address drawn, where the reading stands, and the read of the next before the row keyed
+     * `before` (empty: a table with no row). Absent on a detail, whose tables read nothing more.
+     */
+    older?: OlderHost | undefined;
+    /**
+     * The address whose answer is drawn, on a page that is watched (#2745, ADR-0067): a table holds its rows' places
+     * while it stays the same, and sorts them again when another address's answer is drawn, the reader's filter. Absent
+     * on a detail, which is not watched: its tables land rows as answered.
+     */
+    drawn?: () => string | null;
+    /** Whether what is drawn is the mirror's draw (#2738), as of the last sync: it keeps only some of the rows. */
+    synced?: () => boolean;
+    /**
+     * The rows a read left out that a watched table still holds (#2766, ADR-0067), read from the source by their keys.
+     * Absent on a detail, which holds no such row.
+     */
+    leftOut?: LeftOutHost | undefined;
+  }
+
+  /**
+   * What a watched table asks of its page for the rows a read left out (#2766), each table by its `id` (#2773): its keys
+   * are asked of the source naming it, and the answers are its alone.
+   */
+  export interface LeftOutHost {
+    /** Table `table` joins with the keys of its rows the answer drawn left out, asked after each read; answers its leave. */
+    join: (table: string, keys: () => readonly string[]) => () => void;
+    /** What the page knows of the row keyed `key` of table `table` that the answer drawn left out. */
+    of: (table: string, key: string) => LeftOutRow | undefined;
+  }
+
+  /** What a table that reads its older rows asks of its page (#2747), each table by its `id` (#2773). */
+  export interface OlderHost {
+    rows: (table: string) => readonly TableRow[];
+    state: (table: string) => OlderState;
+    more: (table: string, before: string) => void;
+  }
+
+  /** A toolbar runs its primary first, then the others in the source's order (Controls: header order, #2288). */
+  export function inHeaderOrder(actions: readonly ViewAction[]): ViewAction[] {
+    return [...actions.filter((action) => action.primary), ...actions.filter((action) => !action.primary)];
+  }
+</script>
+
+<script lang="ts">
+  import type { Fact, ViewBlock } from "../../ipc/entity";
+  import TfStateChip from "../TfStateChip.svelte";
+  import { toneClass } from "../tone";
+  import TfMarkdown from "../markdown/TfMarkdown.svelte";
+  import TfActionButtons from "./TfActionButtons.svelte";
+  import TfBlockFilters from "./TfBlockFilters.svelte";
+  import TfBlockTable from "./TfBlockTable.svelte";
+  import TfCrumbs from "../TfCrumbs.svelte";
+  import { pageCrumbs, tabOpen } from "./page-head";
+  import { arranged, PANEL } from "./size";
+  import TfBlocks from "./TfBlocks.svelte";
+
+  let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
+</script>
+
+<!-- Label and value pairs, as a facts block and a page head draw them; a state's tone colours its value. -->
+{#snippet factList(facts: Fact[])}
+  <dl class="tf-item-facts">
+    {#each facts as fact, f (f)}
+      <dt>{fact.label}</dt>
+      <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
+    {/each}
+  </dl>
+{/snippet}
+
+{#each blocks as block, n (n)}
+  {#if block.type === "facts"}
+    {@render factList(block.facts)}
+  {:else if block.type === "text"}
+    <!-- A text block the source marks Markdown is drawn by the Markdown component (#2261); any other text as written. -->
+    <div class="tf-panel tf-item-textp">
+      {#if block.markdown}<TfMarkdown text={block.text} />{:else}<p class="tf-item-text">{block.text}</p>{/if}
+    </div>
+  {:else if block.type === "entities"}
+    {#if block.title !== null}<h3 class="tf-cgroup-h">{block.title}</h3>{/if}
+    <ul class="tf-item-rows">
+      {#each block.rows as row, r (r)}
+        <li>
+          {#if row.entity_id !== null}
+            <a href={host.hrefOf(row.entity_id)}>{row.title}</a>
+          {:else}
+            {row.title}
+          {/if}
+          {#if row.chip !== null}<TfStateChip text={row.chip} tone={row.tone ?? "muted"} />{/if}
+          {#if row.meta !== null}<span class="tf-item-meta">{row.meta}</span>{/if}
+        </li>
+      {/each}
+    </ul>
+  {:else if block.type === "log"}
+    <pre class="tf-item-log">{block.text}</pre>
+  {:else if block.type === "page_head"}
+    <!-- An adapter page's head (#2726): its crumbs after the page's and the source's, then the header a page draws. -->
+    {@const parts = pageCrumbs(host.place?.lead ?? [], block.crumbs, host.hrefOfPath)}
+    {@const echo = host.echo?.(block.actions, { entity: null, title: block.title, place: "head" }) ?? null}
+    {#if parts.length > 0}<TfCrumbs {parts} back={host.place?.back ?? null} />{/if}
+    <!-- Builds' run header, as the mockup's page head is: the title and its chip, the toolbar right, the sub line under. -->
+    <header class="tf-fhead tf-bhead">
+      <div>
+        <!-- The echo of a write pressed here stands after the chip (#2748), as the mockup's does: no line of its own, so nothing moves. -->
+        <h1>{block.title}{#if block.chip !== null}{" "}<TfStateChip text={block.chip} tone={block.tone} class="tf-run-chip" />{/if}{#if echo !== null}{" "}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}</h1>
+        {#if block.sub !== null}<div class="tf-sub">{block.sub}</div>{/if}
+      </div>
+      {#if block.actions.length > 0 || host.live !== undefined}
+        <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={(action) => host.act(action, { entity: null, title: block.title, place: "head" })} />{@render host.live?.()}</div>
+      {/if}
+    </header>
+    {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
+    {#if block.tabs !== undefined && block.tabs.length > 0 && host.viewState !== null}
+      <!-- Its tabs are addresses (#2729): each sets one key of the view state, and the one the address holds is open. -->
+      {@const state = host.viewState}
+      <nav class="tf-tabs" aria-label={block.title}>
+        {#each block.tabs as tab, t (t)}
+          <a href={state.href(tab.key, tab.value === null ? [] : [tab.value])} aria-current={tabOpen(tab, state.values(tab.key)) ? "page" : undefined}
+            >{tab.name}</a
+          >
+        {/each}
+      </nav>
+    {:else if block.tabs !== undefined && block.tabs.length > 0}
+      <!-- A detail has no view state to keep a tab in: it says so, as a filters block there does (#2770). -->
+      <p class="tf-item-meta">Its tabs are drawn on an adapter's page, not here.</p>
+    {/if}
+  {:else if block.type === "table"}
+    <TfBlockTable {block} {host} />
+  {:else if block.type === "filters"}
+    <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, says so (#2770). -->
+    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
+  {:else if block.type === "note"}
+    <!-- A line with a tone and the writes that answer it (#2731), as the app's banners are; its actions press as an actions block's do. -->
+    <div class={["tf-banner tf-bnote", toneClass(block)]}>
+      <span class="tf-bnote-t">{block.text}</span>
+      {#if block.actions.length > 0}<span class="tf-trail"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></span>{/if}
+    </div>
+  {:else if block.type === "columns"}
+    <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
+    <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>
+      {#each block.columns as column, c (c)}
+        <div class="tf-bcol" data-block={c}><TfBlocks blocks={[column.block]} {host} /></div>
+      {/each}
+    </div>
+  {:else if block.type === "stack"}
+    <div class="tf-bstack">
+      {#each block.blocks as inner, i (i)}
+        <div class="tf-blk" data-block={i}><TfBlocks blocks={[inner]} {host} /></div>
+      {/each}
+    </div>
+  {:else if block.type === "side_panel"}
+    <!-- The panel stays in view while the main block scrolls beside it; on a narrow window it stands above it. -->
+    <div class="tf-bside" {@attach arranged([block.width ?? PANEL, null])}>
+      <div class="tf-bside-panel" data-block="0"><TfBlocks blocks={[block.panel]} {host} /></div>
+      <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
+    </div>
+  {:else if block.type === "actions"}
+    <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
+  {:else}
+    <p class="tf-item-meta">A {block.type} block is drawn on its role's page, not here.</p>
+  {/if}
+{/each}

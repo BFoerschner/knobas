@@ -1,0 +1,274 @@
+/**
+ * **An adapter page's reads of its address** (#2726, #2730, ADR-0042): what the page draws and how it came to be.
+ *
+ * An address read before draws at once from the last answer knobas read for it (`page_held`), under the held line
+ * that says from when, while the source is read behind it (`page_view`); a task later, so a source that has answered
+ * by then draws alone (#2775). The source's answer then lands over what is
+ * drawn, replacing only what differs ({@link landOver}), so an unchanged block keeps its element. A read that fails
+ * behind a drawn answer keeps the answer and says the failure in the held line. An address never read, or read before
+ * its source's items last changed, draws from the mirror where the adapter draws one (#2738): the same `page_held`
+ * answers it, said to be as of the last sync ({@link PageReads}'s `synced`), with every write it offers held until the
+ * source answers ({@link fromSync}). An adapter that draws nothing waits for the source, as before. A page opened ahead
+ * of its first press, or kept hidden, asks for that first answer alone and nothing of the source ({@link PageReads.draw}).
+ *
+ * One instance per page: {@link PageReads.read} with a new address starts blank, unless only its view state changed (a
+ * pill, the search, a tab: what is drawn stays until the new answer lands, #2734); with the same one it reads the source
+ * again behind what is drawn: the watch's tick, `R`, the page shown again (`watch.svelte.ts`, #2742). Its answer says
+ * how the read ended, which the watch paces itself by. A block that holds a field the reader is typing in stays as
+ * drawn ({@link PageReads}'s `unsaved`): no read replaces unsaved input.
+ */
+import { untrack } from "svelte";
+
+import { ipcErrorMessage } from "../../ipc";
+import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
+import { arrangedIn, rearranged } from "../blocks/arrange";
+import { fromSync } from "./from-sync";
+import { heldInFlight, type Landed, type ReadHow } from "./watch.svelte";
+
+/** The page's reads, injectable so a test needs no bridge. */
+export interface PageReadPorts {
+  /** `behind`: the watch's tick, in the background lane (#2744); a first read and a press are a person's. */
+  pageView: (sourceId: string, address: PageAddress, behind: boolean) => Promise<SourceView | null>;
+  pageHeld: (sourceId: string, address: PageAddress) => Promise<ShownView | null>;
+}
+
+export class PageReads {
+  /** What is drawn: the source's answer, the held one until it lands, or `null` before either. */
+  view = $state.raw<SourceView | null>(null);
+  /** The source brings no such page. */
+  none = $state(false);
+  /** Why the source's last read of the address failed; `null` once one lands. */
+  failed = $state<string | null>(null);
+  /**
+   * When what is drawn was read, while the source has not answered for it since: the held answer's instant, or, after
+   * a read behind a drawn answer failed, when that answer was read. `null` for an answer the source just gave.
+   */
+  heldAt = $state<string | null>(null);
+  /** The address whose answer is drawn, as {@link PageReads.read} was handed it in one string (`[source, address]`). */
+  drawn = $state<string | null>(null);
+  /** What is drawn is the mirror's draw, as of the last sync at `heldAt`, until the source's answer lands (#2738). */
+  synced = $state(false);
+
+  readonly #ports: PageReadPorts;
+  /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
+  readonly #unsaved: () => ReadonlySet<string>;
+  /** The address read last, as one string, and when the answer drawn for it was read. */
+  #at: string | null = null;
+  #drawnAt: string | null = null;
+  /** Each read's turn: an answer of an earlier one lands nowhere. */
+  #turn = 0;
+
+  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set()) {
+    this.#ports = ports;
+    this.#unsaved = unsaved;
+  }
+
+  /**
+   * Read `address` on `sourceId`: a new address starts blank and asks for its held answer beside the source. The same
+   * address with nothing drawn yet asks for it again: a page hidden before its held answer landed let that one go.
+   * Settles once the source's read has ended: `gone` when a later read or {@link stop} came first.
+   */
+  read(sourceId: string, address: PageAddress, how: ReadHow = "first"): Promise<Landed> {
+    const turn = ++this.#turn;
+    const at = JSON.stringify([sourceId, address]);
+    const source = { landed: false };
+    this.#first(sourceId, address, at, turn, source);
+    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744).
+    return heldInFlight(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
+      (view): Landed => {
+        if (turn !== this.#turn) return "gone";
+        source.landed = true;
+        this.failed = null;
+        this.heldAt = null;
+        this.synced = false;
+        this.#drawnAt = new Date().toISOString();
+        this.none = view === null;
+        this.view = view === null ? null : landOver(this.view, view, this.#unsaved());
+        this.drawn = view === null ? null : at;
+        return "answered";
+      },
+      (error: unknown): Landed => {
+        if (turn !== this.#turn) return "gone";
+        // Not `source.landed`: a held answer that comes after the failure still draws, under it (ADR-0042). Drawn a task
+        // later (#2775), it would otherwise be lost to a source that fails at once, as an unreachable one does.
+        this.failed = ipcErrorMessage(error);
+        // Another address's answer, kept while this one was read, is not drawn under its failure.
+        if (this.drawn !== at) {
+          this.view = null;
+          this.drawn = null;
+          this.synced = false;
+        }
+        this.heldAt = this.view === null ? null : this.#drawnAt;
+        return "failed";
+      },
+    );
+  }
+
+  /**
+   * Draw `address` on `sourceId` from what knobas holds, asking the source nothing (#2738): the held answer, or the
+   * mirror's draw. What a page opened ahead of its first press, or kept hidden, draws, so it opens at once when shown;
+   * {@link PageReads.read} of the same address then reads the source behind it.
+   */
+  draw(sourceId: string, address: PageAddress): void {
+    const turn = ++this.#turn;
+    this.#first(sourceId, address, JSON.stringify([sourceId, address]), turn, null);
+  }
+
+  /**
+   * Start the address `at` when it is new (blank, unless only its view state moved), and ask for its first answer when
+   * it is new or nothing is drawn: it lands while the source has not answered (`source.landed`) and nothing of `at` is
+   * drawn. `source` is `null` where nothing of the source is read ({@link PageReads.draw}).
+   */
+  #first(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean } | null): void {
+    const fresh = at !== this.#at;
+    if (fresh) {
+      // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
+      // lands over it, so the filter bar keeps its field and its focus, and nothing goes blank under the press (#2734).
+      // A kept answer keeps its held line too: it is still as old as it was, and the source is being read.
+      const kept = this.#at !== null && untrack(() => this.view !== null) && samePlace(this.#at, at);
+      this.#at = at;
+      this.#drawnAt = null;
+      if (!kept) {
+        this.view = null;
+        this.drawn = null;
+        this.heldAt = null;
+        this.synced = false;
+      }
+      this.none = false;
+      this.failed = null;
+    }
+    // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
+    if (fresh || untrack(() => this.view === null)) {
+      const asked = this.#ports.pageHeld(sourceId, address);
+      // Drawn a task later where the source is read beside it (#2775): the source's answer is often in hand by then and
+      // lands first, so the held answer is never drawn only to be redrawn. Under the source's answer a held answer twenty
+      // minutes old redrew every row a new one sorted between: a 2560 x 1440 first open at 6x drew at 311 to 350 ms,
+      // against 238 to 248 with the source's answer drawn alone. A page drawn ahead of its press reads no source: at once.
+      const later =
+        source === null ? asked : asked.then((held) => new Promise<ShownView | null>((resolve) => setTimeout(() => resolve(held), 0)));
+      later.then(
+        (held) => {
+          if (turn !== this.#turn || source?.landed === true || held === null || (this.view !== null && this.drawn === at)) return;
+          const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
+          this.#drawnAt = heldAt ?? null;
+          this.view = drawn === true ? fromSync(view) : view;
+          this.heldAt = heldAt ?? null;
+          this.synced = drawn === true;
+          this.drawn = at;
+        },
+        () => {},
+      );
+    }
+  }
+
+  /** Let no read under way land: the page is gone, or reads another address. */
+  stop(): void {
+    this.#turn += 1;
+  }
+}
+
+/** Whether two reads' addresses (`[source, address]` in one string) are the same source's same path. */
+function samePlace(one: string, other: string): boolean {
+  const [a, b] = [JSON.parse(one) as [string, PageAddress], JSON.parse(other) as [string, PageAddress]];
+  return a[0] === b[0] && a[1].page === b[1].page && a[1].path === b[1].path;
+}
+
+/**
+ * The name, in a landing's `kept` set, of block `block` of section `section`: it holds a field the reader is typing in.
+ * A block an arrangement holds is named by its place in each arrangement too (#2731): `heldBlock("page", 2, 1, 0)` is
+ * the first block of the second block the third arranges (`arrangedIn`'s order). A section's own id names the whole
+ * section, for a field the page cannot place in one block.
+ */
+export function heldBlock(section: string, ...at: number[]): string {
+  return `${section}\u001f${at.join(".")}`;
+}
+
+/**
+ * Each block's JSON, once, and each table row's (#2771): a block drawn was said when it landed, so a read compares only
+ * its own (#2755: a table of thousands of rows said three times a read, whole, held the scroll for a frame or more at 4x).
+ */
+let saidOf = new WeakMap<object, string>();
+
+/** Every block said afresh: a test's reset. A block is said by what it holds, so nothing else needs it. */
+export function forgetSaid(): void {
+  saidOf = new WeakMap();
+}
+
+function said(value: object): string {
+  let text = saidOf.get(value);
+  if (text === undefined) {
+    text = JSON.stringify(value);
+    saidOf.set(value, text);
+  }
+  return text;
+}
+
+type TableBlock = Extract<ViewBlock, { type: "table" }>;
+
+/**
+ * Table `next` landed over the drawn table `drawn`, row by row (#2771): a row that says what the drawn row of its key
+ * says stays the drawn row's own object, so the table compares and draws again only the rows a read changed; with every
+ * row and the rest unchanged, the drawn table itself. Each row is said once, as each block is: a drawn row was said when
+ * it landed. Said whole, then each row said again by the table to find what to tint, a watched table of thousands of rows
+ * landed in a task at the frame budget's 60 ms line at 6x.
+ */
+function landTable(drawn: TableBlock, next: TableBlock): TableBlock {
+  const before = new Map<string, TableBlock["rows"][number]>();
+  for (const row of drawn.rows) if (!before.has(row.key)) before.set(row.key, row);
+  const rows = next.rows.map((row) => {
+    const was = before.get(row.key);
+    return was !== undefined && (was === row || said(was) === said(row)) ? was : row;
+  });
+  const same = sameObjects(rows, drawn.rows) && sameBesides(drawn, next, "rows");
+  return same ? drawn : { ...next, rows };
+}
+
+/** What an arrangement says of its own, the blocks it holds left out: its tracks, its widths, how many it holds. */
+const HOLE: ViewBlock = { type: "stack", blocks: [] };
+const frame = (block: ViewBlock) => JSON.stringify(rearranged(block, arrangedIn(block).map(() => HOLE)));
+
+/** Whether `landed` holds `drawn`'s own objects, each in its place: what landed over them kept them all. */
+const sameObjects = <T>(landed: readonly T[], drawn: readonly T[]) => landed.length === drawn.length && landed.every((one, n) => one === drawn[n]);
+
+/** Whether two sections, or two views, say the same apart from what they hold (`blocks`, `sections`). */
+const sameBesides = (left: object, right: object, key: string) => JSON.stringify({ ...left, [key]: null }) === JSON.stringify({ ...right, [key]: null });
+
+/**
+ * `next` with every section and block that is unchanged from `drawn` kept as `drawn`'s own object, so what is drawn
+ * from it is not drawn again: a new answer replaces only where it differs. What `kept` names stays as drawn whatever
+ * the answer says of it, a block ({@link heldBlock}) or a whole section: it holds a field the reader is typing in. The
+ * rest of its section lands, so a search field held does not hold the table beside it. Blocks are compared one by one,
+ * each said once; a section, and the view, are unchanged when all they hold is and nothing else of them changed.
+ */
+export function landOver(drawn: SourceView | null, next: SourceView, kept: ReadonlySet<string> = new Set()): SourceView {
+  if (drawn === null) return next;
+  const sections = next.sections.map((section) => {
+    const was = drawn.sections.find((one) => one.id === section.id);
+    if (was === undefined) return section;
+    if (kept.has(section.id)) return was;
+    // An arrangement of the same kind lands block by block inside it, so only the block that holds the field stays.
+    const keep = (old: ViewBlock | undefined, block: ViewBlock, at: number[]): ViewBlock => {
+      if (old === undefined) return block;
+      const name = heldBlock(section.id, ...at);
+      if (kept.has(name)) return old;
+      if (old.type === "table" && block.type === "table") return landTable(old, block);
+      // An arrangement lands what it holds first, so a table inside is said row by row and never whole (#2773): unchanged
+      // when all it holds is the drawn blocks and nothing of its own changed.
+      const inner = arrangedIn(block);
+      if (old.type === block.type && inner.length > 0) {
+        const before = arrangedIn(old);
+        const landed = inner.map((one, n) => keep(before[n], one, [...at, n]));
+        const same = sameObjects(landed, before) && frame(old) === frame(block);
+        return same ? old : rearranged(block, landed);
+      }
+      if (said(old) === said(block)) return old;
+      // Another shape, or no arrangement: one that held the field at any depth stays whole, so the field is not replaced.
+      return [...kept].some((one) => one.startsWith(`${name}.`)) ? old : block;
+    };
+    const blocks = section.blocks.map((block, n) => keep(was.blocks[n], block, [n]));
+    const same = sameObjects(blocks, was.blocks) && sameBesides(was, section, "blocks");
+    return same ? was : { ...section, blocks };
+  });
+  const same = sameObjects(sections, drawn.sections) && sameBesides(drawn, next, "sections");
+  return same ? drawn : { ...next, sections };
+}

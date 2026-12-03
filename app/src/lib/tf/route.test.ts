@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
-import { isTopPage, itemOf, jobHash, NAV, parentOf, parseTfHash, reopens, SECTION_NAME, sectionOf, ticketHash } from "./route";
+import { isTopPage, itemOf, jobHash, parentOf, parseTfHash, reopens, sectionOf, ticketHash } from "./route";
+import { navSections, sectionName } from "./sections.svelte";
 
 test("the empty address is Tickets, as in prototype-6", () => {
   expect(parseTfHash("")).toEqual({ view: "tickets", rest: [] });
@@ -33,8 +34,8 @@ test("Assets is a section of its own with its nav entry after Monitors, and an a
   }
   expect(parentOf(parseTfHash("#/asset/vm-pay-01"))).toBe("#/assets");
   expect(parentOf(parseTfHash("#/route/route:payouts"))).toBe("#/assets");
-  expect(NAV.indexOf("assets")).toBe(NAV.indexOf("monitors") + 1);
-  expect(SECTION_NAME.assets).toBe("Assets");
+  expect(navSections().indexOf("assets")).toBe(navSections().indexOf("monitors") + 1);
+  expect(sectionName("assets")).toBe("Assets");
 });
 
 test("every address of the tree with nothing selected is its top page, whatever tab name it still carries", () => {
@@ -55,8 +56,8 @@ test("Dependencies and Proposed links have no address and no nav entry (2026-11-
     expect(parseTfHash(hash), hash).toEqual({ view: "unknown", hash });
     expect(sectionOf(parseTfHash(hash)), hash).toBeNull();
   }
-  expect(NAV).toEqual(["tickets", "inbox", "code", "builds", "docs", "secrets", "monitors", "assets", "sets", "time"]);
-  expect(SECTION_NAME.secrets).toBe("Secrets");
+  expect(navSections()).toEqual(["tickets", "inbox", "code", "builds", "docs", "secrets", "monitors", "assets", "sets", "time"]);
+  expect(sectionName("secrets")).toBe("Secrets");
   expect(parseTfHash("#/secrets/entry/pw%3Ae1")).toEqual({ view: "full", section: "secrets", head: "secrets", rest: ["entry", "pw:e1"] });
   expect(sectionOf(parseTfHash("#/secrets/in/pw%3Af1"))).toBe("secrets");
   expect(parseTfHash("#/passwords")).toEqual({ view: "unknown", hash: "#/passwords" });
@@ -95,8 +96,8 @@ test("a ticket page carries its tab, round-trips by its entity id, and every tic
 });
 
 test("the nav has no Job entry (spec #2396)", () => {
-  expect(NAV).not.toContain("job");
-  expect(NAV[0]).toBe("tickets");
+  expect(navSections()).not.toContain("job");
+  expect(navSections()[0]).toBe("tickets");
 });
 
 test("a nav entry comes back to a section's tab or saved view, and to no deeper place", async () => {

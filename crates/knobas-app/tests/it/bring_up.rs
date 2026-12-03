@@ -160,6 +160,283 @@ async fn a_retried_bring_up_that_refuses_a_loaded_adapter_unloads_it() {
     );
 }
 
+/// #2774: bring-up loads the installed adapters (#1202) **before** it stores
+/// the declarations, and before the scheduler starts over them: a bring-up
+/// that skipped the load would leave an installed adapter missing after
+/// every restart. It stored the declarations first, without the installed
+/// ones, and the first command after `Ready` stored them again with them:
+/// two changes at every start, each recomputing what the declarations reach
+/// (22 and 27 s on Björn's scale), and the second dropping every ticket's
+/// card after the fill had written them, where an installed adapter
+/// declares tickets as the fixture does. The Tickets board then read every ticket's payload until
+/// the next start, which did the same again.
+#[tokio::test(flavor = "multi_thread")]
+async fn bring_up_loads_the_installed_adapters_before_it_stores_the_declarations() {
+    let (pool, connector) = scratch("bring-up-declares-installed").await;
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    install_fixture(
+        &pool,
+        &Registry::default(),
+        &install::store_dir(&profile.dir),
+    )
+    .await;
+    let jira = crate::item_card::source(&pool, "jira").await;
+    crate::item_card::upsert(&pool, &jira, &crate::item_card::jira_tickets()).await;
+
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    assert_eq!(
+        bring_up(&app, &profile, &connector, &registry),
+        DbState::Ready
+    );
+    let stored: Vec<String> =
+        sqlx::query_scalar("select adapter_kind from sync.parent_declaration")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        stored.contains(&"wasm-fixture".to_owned()),
+        "at Ready the stored declarations are the registry's, the installed adapter's \
+         included: {stored:?}"
+    );
+    let built =
+        app.state::<SourcesState>()
+            .registry
+            .build(knobas_source::instance::SourceInstance {
+                id: "surveys".to_owned(),
+                kind: "wasm-fixture".to_owned(),
+                display_name: "Harbour surveys".to_owned(),
+                base_url: "https://surveys.example".to_owned(),
+                auth: Some(AuthMethod::Pat),
+                secret: None,
+                account: None,
+                config: serde_json::json!({ "fault": "none" }),
+            });
+    if let Err(error) = built {
+        panic!("the scheduler's registry must hold the installed fixture: {error}");
+    }
+
+    // Bring-up's fill, then a command's own store of the declarations.
+    let whole = async || -> bool {
+        sqlx::query_scalar("select exists (select from sync.card_whole where source_id = $1)")
+            .bind(&jira)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !whole().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("bring-up's fill makes the Jira tickets' cards whole");
+    knobas_app::commands::search::declare(&pool, &registry)
+        .await
+        .unwrap();
+    assert!(
+        whole().await,
+        "a command after Ready changes no declaration, so no card is dropped"
+    );
+    shutdown(&app);
+}
+
+/// #2774: the install and uninstall commands themselves store the changed
+/// declarations and fill the cards that change dropped, in the background
+/// (`sources::spawn_adapters_changed`). Without that, the Jira tickets'
+/// cards stayed dropped after the fixture was installed through the command,
+/// as the speed budgets install it, and the Tickets board walked every
+/// ticket's payload until the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_install_and_uninstall_commands_fill_the_cards_their_change_dropped() {
+    let (pool, connector) = scratch("bring-up-install-command-fills").await;
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    let jira = crate::item_card::source(&pool, "jira").await;
+    crate::item_card::upsert(&pool, &jira, &crate::item_card::jira_tickets()).await;
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    assert_eq!(
+        bring_up(&app, &profile, &connector, &registry),
+        DbState::Ready
+    );
+    // In one snapshot: whether the fixture's declaration is stored, and
+    // whether the Jira tickets' cards are whole under what is stored.
+    let state = async || -> (bool, bool) {
+        sqlx::query_as(
+            "select exists (select from sync.parent_declaration where adapter_kind = 'wasm-fixture'),
+                    exists (select from sync.card_whole where source_id = $1)",
+        )
+        .bind(&jira)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let until = async |wanted: (bool, bool), what: &str| {
+        let waited = tokio::time::timeout(Duration::from_secs(60), async {
+            while state().await != wanted {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{what}: {:?}", state().await);
+    };
+    until((false, true), "bring-up's fill makes the Jira cards whole").await;
+
+    let artifact = crate::external_adapter_install::fixture_bytes();
+    let (_release, path) = crate::external_adapter_install::release(
+        &artifact,
+        &crate::external_adapter_install::manifest_for(&artifact).to_string(),
+    );
+    let path = path.to_str().unwrap().to_owned();
+    let confirmed = install::preview_install(
+        &registry,
+        &knobas_app::sources::remote::Endpoints::default(),
+        &path,
+    )
+    .await
+    .unwrap()
+    .confirm_sha256;
+    knobas_app::commands::sources::install_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        path,
+        confirmed,
+        None,
+    )
+    .await
+    .unwrap();
+    until(
+        (true, true),
+        "after the install command the fixture's declaration is stored and the cards are whole again",
+    )
+    .await;
+
+    knobas_app::commands::sources::uninstall_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        "wasm-fixture".to_owned(),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    until(
+        (false, true),
+        "after the uninstall command the fixture's declaration is gone and the cards are whole again",
+    )
+    .await;
+    shutdown(&app);
+}
+
+/// #2774: the update command, like install and uninstall, stores the
+/// declarations the new release brings and fills the cards that change
+/// dropped. The fixture's 1.7.0 build stands in for the installed release
+/// and its current build for the newer one: the two declare their tickets
+/// differently (the current one records mentions, ties and a board), so the
+/// update changes the stored declaration. A local install's update reads
+/// the release again from where it was installed, so the newer build is
+/// written over the first one there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_update_command_fills_the_cards_its_change_dropped() {
+    let (pool, connector) = scratch("bring-up-update-command-fills").await;
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    let jira = crate::item_card::source(&pool, "jira").await;
+    crate::item_card::upsert(&pool, &jira, &crate::item_card::jira_tickets()).await;
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    assert_eq!(
+        bring_up(&app, &profile, &connector, &registry),
+        DbState::Ready
+    );
+    // In one snapshot: the fixture's stored declaration, and whether the
+    // Jira tickets' cards are whole under what is stored.
+    type Snapshot = (Option<serde_json::Value>, bool);
+    let state = async || -> Snapshot {
+        sqlx::query_as(
+            "select (select payload_paths from sync.parent_declaration
+                      where adapter_kind = 'wasm-fixture'),
+                    exists (select from sync.card_whole where source_id = $1)",
+        )
+        .bind(&jira)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let until = async |done: &dyn Fn(&Snapshot) -> bool, what: &str| {
+        let waited = tokio::time::timeout(Duration::from_secs(60), async {
+            while !done(&state().await) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{what}: {:?}", state().await);
+        state().await
+    };
+
+    let older = std::fs::read(knobas_wasm_host::fixture_component_v1_7()).unwrap();
+    let mut manifest = crate::external_adapter_install::manifest_for(&older);
+    manifest["interface_version"] = "1.7.0".into();
+    let (dir, path) = crate::external_adapter_install::release(&older, &manifest.to_string());
+    let path = path.to_str().unwrap().to_owned();
+    let confirmed = install::preview_install(
+        &registry,
+        &knobas_app::sources::remote::Endpoints::default(),
+        &path,
+    )
+    .await
+    .unwrap()
+    .confirm_sha256;
+    knobas_app::commands::sources::install_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        path,
+        confirmed,
+        None,
+    )
+    .await
+    .unwrap();
+    let (first, _) = until(
+        &|(stored, whole)| stored.is_some() && *whole,
+        "after the install the 1.7.0 build's declaration is stored and the cards are whole",
+    )
+    .await;
+
+    let newer = crate::external_adapter_install::fixture_bytes();
+    let manifest = crate::external_adapter_install::manifest_for(&newer);
+    std::fs::write(dir.path().join("fixture.wasm"), &newer).unwrap();
+    std::fs::write(
+        dir.path().join(knobas_wasm_host::manifest::FILE_NAME),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let confirmed = knobas_app::commands::sources::preview_update_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        "wasm-fixture".to_owned(),
+    )
+    .await
+    .unwrap()
+    .release
+    .confirm_sha256;
+    knobas_app::commands::sources::update_adapter(
+        app.handle().clone(),
+        app.state::<Profile>(),
+        "wasm-fixture".to_owned(),
+        confirmed,
+        None,
+    )
+    .await
+    .unwrap();
+    until(
+        &|(stored, whole)| stored.is_some() && *stored != first && *whole,
+        "after the update command the newer build's declaration is stored and the cards are whole again",
+    )
+    .await;
+    shutdown(&app);
+}
+
 /// #278: a timer that outlived the last process is closed **before** the
 /// state reads `Ready`, because `Ready` is when the shell makes its first
 /// `current_timer` read and would draw a clock that ran all night.
@@ -286,6 +563,7 @@ async fn bring_up_reports_starting_with_the_step_once_the_schema_is_up() {
         [
             "starting: closing any timer left running",
             "starting: interrupting start-work steps a quit left running",
+            "starting: loading the installed adapters",
             "starting: storing the adapters' declarations",
             "starting: opening the files index",
             "starting: starting the sync engine",

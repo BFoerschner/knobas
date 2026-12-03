@@ -29,7 +29,7 @@ Invariant: the exclusive key is taken only by statements on `sync.parent_declara
 
 Since 2026-11-15 (`0089`) `sync.mark_cards_whole()` takes the key exclusive too, and only by `pg_try_advisory_xact_lock`: while a write holds it shared the mark does nothing and says so, and it never waits, so it adds no wait to a run and no cycle. Held, it keeps item writes out for the 15 ms it counts the cards and the tickets, so no write lands between its count and its rows.
 
-Residual: a declaration change waits for every in-flight run to commit, and PostgreSQL queues later item writes behind it. It happens only when the stored declarations differ from the binary's (first bring-up after an upgrade, or a second binary on the same database), and bring-up writes the declarations before its first sync.
+Residual: a declaration change waits for every in-flight run to commit, and PostgreSQL queues later item writes behind it. It happens only when the stored declarations differ from the binary's (first bring-up after an upgrade, an external adapter installed, updated, uninstalled or brought back by a restore while the app runs, or a second binary on the same database), and bring-up writes the declarations before its first sync. An adapter change stores them in the background right after it, and fills again what the change dropped (#2774).
 
 ## Rejected
 

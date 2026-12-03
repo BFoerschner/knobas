@@ -424,6 +424,62 @@ A `CommentPath` (since 1.8.0) is where a record keeps its thread: `{"at": Payloa
  "mentions": [{"at": ["pinged"], "entry": ["handle"]}]}
 ```
 
+#### A kind whose items expire
+
+Read since 1.9.0 (spec #2719, #2751, [ADR-0068](../../adr/0068-a-kind-may-declare-that-its-items-expire.md)). A kind of many short-lived items, such as the runs of an integration server, may leave the mirror while its source still has them. Its `KindPaths` carries `expiry`:
+
+```json
+{"kind": "transfer",
+ "state": [{"at": ["state"], "values": [{"value": "running", "tone": "info"},
+                                       {"value": "done", "tone": "ok"},
+                                       {"value": "failed", "tone": "err"}]}],
+ "parent": [{"kind": "lane", "at": ["lane"], "names": [["name"]], "key": [["key"]]}],
+ "expiry": {"finished": [["finished"]],
+            "rest": [{"value": "done", "keep": "1d"}, {"value": "failed", "keep": "7d"}],
+            "group": {"label": "Flow", "at": [["flow"]]}}}
+```
+
+- `finished`: candidates leading to the ISO 8601 instant the item came to rest. Required.
+- `rest`: the values of the kind's `state` map that rest, each with the keep time you suggest: `none` (do not keep), `1d`, `7d`, `30d`, `90d` or `forever`. An item in any other state never expires, and neither does one whose finished instant does not resolve.
+- `group` (optional): what groups the kind's items inside a parent, with the word a reader calls one. The parent is the kind's own `parent`.
+
+knobas enforces it, since your adapter has no view of the mirror: after each run, and on arrival, an item that has rested in its state longer than it is kept for leaves every view as a tombstoned one does, marked as expired. The reader keeps each state for a time of their own, for a source, for one parent and for one group inside a parent, starting from your suggestion; your adapter never sees their choice. An item the reader linked or put in a job never expires; a link knobas only proposes does not keep it (#2769). An expired item is not counted by the tombstone hold, and raises no health line. Keep handing your items as you do: do not tombstone finished ones yourself, since your tombstones count toward the hold.
+
+`expiry::check` holds it at install (the *expiry* rule) and in the battery, clause 30: a declared kind, a finished path, at least one resting state, each a value of the kind's own state map and none twice, and a group, where declared, with a label of at most 32 characters and a path. The first sync checks the paths on real records, as for a role's: a finished instant no resting record resolves, or a group no record resolves, turns expiry off for the kind and the source's health line names the path; the battery refuses the same on its corpus. A component built against 1.8.0 or earlier has `expiry` dropped.
+
+#### Where a kind's items open
+
+Read since 1.9.0 (spec #2719, #2740). An item has one place. A kind whose items your page draws may say that they open there, at an address built from the item's key, rather than on their detail. Its `KindPaths` carries `opens_at`:
+
+```json
+{"kind": "transfer",
+ "opens_at": {"page": "harbour:desk", "path": "transfer/{key}"}}
+```
+
+- `page`: the custom role whose claim declares the page ([below](#a-custom-roles-page)).
+- `path`: the path on that page, your own words as every page path is, holding `{key}` once. knobas puts the item's key at its source in its place (the part of the entity id after `<source>:`) and hands your [`page-view`](interface.md#interface-page-views-exported-optional-since-190) that path on that item's own source, with no view state.
+
+Such an item opens there from the launcher, a job's row and a link, and the launcher lists it under its kind's name as any item. It opens there while the page's nav entry is hidden too. An item whose source was removed, or whose adapter is no longer installed, opens its detail; so does an item of a kind that declares no `opens_at`. Keep answering the `view` read for the kind: the detail is still what a removed page falls back to.
+
+`page::check_opens_at` holds it at install (the *opens at* rule) and in the battery, clause 31: a declared kind, a page a role this adapter claims declares, and a path of plain segments (none empty, `.` or `..`) holding `{key}` once and no other brace, with no `?` or `#` (the view state is knobas'), space, backslash or control character. The battery also builds the address of the first record of each such kind and wants `page-view` to answer a view there, not no page. A component built against 1.8.0 or earlier has `opens_at` dropped.
+
+#### Tones that count on the nav
+
+Read since 1.9.0 (spec #2719, #2741). A kind whose items can wait for the reader, or fail, may say which tones of its state chip count on the nav entry of the page your custom role brings. Its `KindPaths` carries `nav_counts`, a list of tones its own `state` map draws:
+
+```json
+{"kind": "transfer",
+ "state": [{"at": ["state"], "values": [{"value": "waiting", "tone": "warn"},
+                                       {"value": "failed", "tone": "err"}]}],
+ "nav_counts": ["warn", "err"]}
+```
+
+knobas counts the kind's live items in each tone from the mirror, per source, and shows the sum over the sources whose *Count on the navigation* switch is on: `warn` in amber and `err` in red, beside the page's entry. A reader's colour for a state word moves its items with the chip. Counting asks your adapter nothing: the counts are read again when a run or a refresh changed the source's items. An expired item does not count.
+
+Only `warn` and `err` are drawn on the nav: another tone of the map (`info`, `ok`, `muted`) passes the checks and is never shown.
+
+`contract::check_nav_counts` holds it at install (the *nav counts* rule) and in the battery, clause 32: a declared kind, each tone one its own state map draws, none twice. A component built against 1.8.0 or earlier has `nav_counts` dropped.
+
 ### Mentions
 
 The Inbox's *mentioned* item (since 1.8.0) comes from the accounts your adapter says a record mentions, and from nothing else: knobas reads no name out of a title, a body or a comment's text. Two places say it:
@@ -478,7 +534,7 @@ Source: `crates/knobas-spi-types/src/payload.rs`; `needs_of` and `Shape` in `cra
 
 ### `roles`
 
-The roles the adapter claims: which of the shell's surfaces it fills. A `RoleClaim` is `{"role": string, "reads": [string]}`; `reads` defaults to `[]` and names every read the role requires and whichever of its optional reads the adapter answers. A surface reads the claim, never the adapter kind.
+The roles the adapter claims: which of the shell's surfaces it fills. A `RoleClaim` is `{"role": string, "reads": [string], "page": {"name": string, "state_keys": [string], "pace": string, "draws": [string]}}`; `reads` defaults to `[]` and names every read the role requires and whichever of its optional reads the adapter answers; `page` is optional and only a custom role's ([below](#a-custom-roles-page)). A surface reads the claim, never the adapter kind.
 
 `role::check` holds each claim to its role's minimum at install and in the battery, clause 10. It checks kinds, paths and reads. It does not check writes; each write is declared on its own in `write_ops`.
 
@@ -504,7 +560,25 @@ On a source's first sync, knobas runs the same required paths against the emitte
 
 #### Custom roles
 
-A source whose items fit no built-in role claims a custom role named `<adapter_kind>:<name>`, where `<adapter_kind>` is the descriptor's own and `<name>` is non-empty and holds only lowercase ASCII letters, digits and `-`. A custom role has no reads: its claim names none, and its view is the `view` read, which opens when one of its items is opened. It has no surface of its own.
+A source whose items fit no built-in role claims a custom role named `<adapter_kind>:<name>`, where `<adapter_kind>` is the descriptor's own and `<name>` is non-empty and holds only lowercase ASCII letters, digits and `-`. A custom role has no reads: its claim names none, and its view is the `view` read, which opens when one of its items is opened. It has no surface of its own unless it declares a page.
+
+#### A custom role's page
+
+Read since 1.9.0 (spec #2719, #2725, [ADR-0066](../../adr/0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)). A custom role's claim may carry `page`, whose `name` is what the page's nav entry is called:
+
+```json
+{"role": "harbour:desk", "reads": [], "page": {"name": "Desk", "state_keys": ["tab", "state", "q"], "pace": "5s", "draws": ["transfer"]}}
+```
+
+`state_keys` (optional, since spec #2719's #2729) names the keys of the page's view state: the open tab, the pills, the search, what is picked. knobas keeps the view state in the address and hands every read of the page only these keys ([`page-view`](interface.md#interface-page-views-exported-optional-since-190)), so a key the page does not name here never reaches the component. The values are the reader's; the component keeps nothing of them between two reads.
+
+`pace` (optional, since spec #2719's #2742) is how often knobas reads the page again by itself while it is shown, by default for every source of the adapter: `"2s"`, `"5s"`, `"15s"`, `"1m"`, or `"press"` for only when the reader presses `R`. Name what the server can bear; knobas reads every 15 s where it is left out. The reader may choose another pace per source in the page's *Live* control. This is not the sync: a read of the page asks `page-view` for the address in front and nothing else.
+
+`draws` (optional, since spec #2719's #2738) names the kinds whose records the page is drawn from before the source answers: every address of the page is handed the live records of these kinds of its source, newest first, at most 1,000, as your sync emitted them ([`page-draw`](interface.md#interface-page-draws-exported-optional-since-190)). Left out, knobas draws nothing of the page from the mirror and an address never read waits for the source.
+
+The page is a section of the nav, shared by every source of the adapter that fills the role. The install and update dialogs say that the adapter adds a page and name it, and the confirm covers it, as it covers the artifact the descriptor is read from. A page asks for no permission.
+
+`role::check_pages` holds it at install (the *pages* rule, checked before the role claims, so a page's own fault is named) and in the battery, clause 29: a page sits on a claim of the adapter's own custom role, never on a built-in role or another adapter's; a role has one page, so a role claimed twice with a page each is refused for its pages; the name is not blank and at most 32 characters; each of `state_keys` is 1 to 32 lowercase letters, digits, `-` and `_`, named once, at most 16 of them; and each of `draws` is a kind of `entity_kinds`, named once. A component built against 1.8.0 or earlier has every claim's `page` dropped, and has no page.
 
 #### Why a claim is refused
 

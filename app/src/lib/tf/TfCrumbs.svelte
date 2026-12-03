@@ -16,7 +16,8 @@
 -->
 <script module lang="ts">
   import type { EscTarget, EscTargetOf } from "./escape";
-  import { HEAD_NAME, parentOf, parseTfHash, SECTION_NAME, type TfRoute } from "./route";
+  import { HEAD_NAME, parentOf, parseTfHash, type TfRoute } from "./route";
+  import { sectionName } from "./sections.svelte";
 
   /** One place on the path: linked when it has an address; with none, the page's own name, or a place you are already at. */
   export interface Crumb {
@@ -32,12 +33,12 @@
    * to it, then what the address names.
    */
   export function shellCrumbs(route: Extract<TfRoute, { view: "full" }>): Crumb[] {
-    const own = SECTION_NAME[route.section];
+    const own = sectionName(route.section);
     const name = HEAD_NAME[route.head];
     const parent = parentOf(route);
     if (name === undefined || parent === null) return [{ name: own }];
     const up = parseTfHash(parent);
-    return [{ name: up.view === "full" ? SECTION_NAME[up.section] : own, href: parent }, { name }];
+    return [{ name: up.view === "full" ? sectionName(up.section) : own, href: parent }, { name }];
   }
 </script>
 
