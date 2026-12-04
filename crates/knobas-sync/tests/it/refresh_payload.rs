@@ -1,6 +1,6 @@
-//! A refresh handed the record the mirror holds (#2778, ADR-0031 amended
+//! A refresh handed the payload the mirror holds (#2778, ADR-0031 amended
 //! 2026-12-04): a source that drops an item the mirror is to keep answers it
-//! rebuilt from that record, its state changed, rather than gone.
+//! rebuilt from that payload, its state changed, rather than gone.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,19 +14,19 @@ use knobas_sync::refresh::RefreshOutcome;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-/// One refresh as the server was asked it: the entity, and the record it
+/// One refresh as the server was asked it: the entity, and the payload it
 /// was handed, if any.
 type Asked = (String, Option<Value>);
 
 /// A server that keeps its processes for a while and then drops them: it
 /// hands the processes it still has, and a refresh of one it dropped,
-/// handed the mirror's record, answers that record marked `removed`.
+/// handed the mirror's payload, answers that payload marked `removed`.
 #[derive(Clone)]
 struct Server {
     id: String,
     /// The keys it still has, each with its state.
     has: Arc<Mutex<Vec<(&'static str, &'static str)>>>,
-    /// What each refresh was handed: the entity and the record, if any.
+    /// What each refresh was handed: the entity and the payload, if any.
     asked: Arc<Mutex<Vec<Asked>>>,
 }
 
@@ -100,7 +100,7 @@ impl Source for Server {
         Ok("synced".to_owned())
     }
 
-    /// Asked without a record: what the server has, or gone.
+    /// Asked without a payload: what the server has, or gone.
     async fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         self.asked.lock().unwrap().push((entity.to_owned(), None));
         Ok(self
@@ -108,21 +108,21 @@ impl Source for Server {
             .map_or(RefreshAnswer::Gone, RefreshAnswer::Item))
     }
 
-    /// Asked with the mirror's record: what the server has, or the record
+    /// Asked with the mirror's payload: what the server has, or the payload
     /// marked removed.
-    async fn refresh_with_record(
+    async fn refresh_with_payload(
         &self,
         entity: &str,
-        record: &Value,
+        payload: &Value,
     ) -> Result<RefreshAnswer, SourceError> {
         self.asked
             .lock()
             .unwrap()
-            .push((entity.to_owned(), Some(record.clone())));
+            .push((entity.to_owned(), Some(payload.clone())));
         if let Some(item) = self.held(entity) {
             return Ok(RefreshAnswer::Item(item));
         }
-        let mut kept = record.clone();
+        let mut kept = payload.clone();
         kept["state"] = json!("removed");
         let key = entity.rsplit_once(':').map_or(entity, |(_, key)| key);
         Ok(RefreshAnswer::Item(self.item(key, kept)))
@@ -230,10 +230,10 @@ impl Fixture {
 }
 
 /// The server dropped a process the mirror holds: the refresh is handed the
-/// record the sync wrote, and what it answers from it is written, live, so
+/// payload the sync wrote, and what it answers from it is written, live, so
 /// the process stays in every view in its new state.
 #[tokio::test]
-async fn a_refresh_of_an_item_the_source_dropped_keeps_it_from_the_mirror_s_record() {
+async fn a_refresh_of_an_item_the_source_dropped_keeps_it_from_the_mirror_s_payload() {
     let f = Fixture::new().await;
     f.has(vec![("p-1", "done"), ("p-2", "running")]);
     f.run().await;
@@ -243,7 +243,7 @@ async fn a_refresh_of_an_item_the_source_dropped_keeps_it_from_the_mirror_s_reco
     assert_eq!(
         f.asked(),
         [(f.id("p-1"), Some(json!({ "key": "p-1", "state": "done" })))],
-        "handed the record the sync wrote"
+        "handed the payload the sync wrote"
     );
     assert_eq!(
         f.row("p-1").await,
@@ -262,11 +262,11 @@ async fn a_refresh_of_an_item_the_source_dropped_keeps_it_from_the_mirror_s_reco
     );
 }
 
-/// No live record, nothing handed: an id the mirror never held, and one it
+/// No live item, nothing handed: an id the mirror never held, and one it
 /// holds tombstoned, are asked as a plain refresh, so an item the source
 /// dropped is not brought back from a tombstone.
 #[tokio::test]
-async fn an_item_the_mirror_holds_no_live_record_of_is_refreshed_without_one() {
+async fn an_item_the_mirror_holds_no_live_payload_of_is_refreshed_without_one() {
     let f = Fixture::new().await;
     f.has(vec![("p-1", "done")]);
     f.run().await;

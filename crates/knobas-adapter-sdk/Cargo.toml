@@ -69,6 +69,6 @@ v1_7 = []
 # wins over `v1_8`.
 v1_8 = []
 # Build against the frozen 1.9.0 world (`wit-1.9.0/`), the minor before the
-# records family of #2778: no refresh handed the mirror's record. The
+# payloads family of #2778: no refresh handed the mirror's payload. The
 # fixture's `v1_9` turns it on. `v1_8` wins over `v1_9`.
 v1_9 = []

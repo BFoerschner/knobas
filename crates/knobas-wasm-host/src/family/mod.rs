@@ -15,7 +15,7 @@ pub(crate) mod follow_up;
 pub(crate) mod memory;
 pub(crate) mod pages;
 pub(crate) mod passwords;
-pub(crate) mod records;
+pub(crate) mod payloads;
 pub(crate) mod refusals;
 pub(crate) mod sink_notes;
 
@@ -36,7 +36,7 @@ pub(crate) struct Families {
     pub(crate) memory: memory::Exports,
     pub(crate) follow_up: follow_up::Exports,
     pub(crate) pages: pages::Exports,
-    pub(crate) records: records::Exports,
+    pub(crate) payloads: payloads::Exports,
 }
 
 impl Families {
@@ -52,7 +52,7 @@ impl Families {
             memory: memory::Exports::lookup(component)?,
             follow_up: follow_up::Exports::lookup(component)?,
             pages: pages::Exports::lookup(component)?,
-            records: records::Exports::lookup(component)?,
+            payloads: payloads::Exports::lookup(component)?,
         })
     }
 }

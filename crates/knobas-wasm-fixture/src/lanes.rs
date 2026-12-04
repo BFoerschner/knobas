@@ -21,16 +21,19 @@
 //!   every lane holds each of them within a few minutes. `done` and
 //!   `failed` have ended and carry a finished instant; `waiting` and
 //!   `paused` stay where they stopped until the yard lets them go.
-//! * **A transfer the yard let go** stays in the mirror (#2778): a refresh
-//!   handed the record the mirror holds answers it from that record in a
-//!   sixth state, `removed` (`muted`), as a process an integration server's
-//!   housekeeping removed ([`let_go`]). Without the record it is gone.
+//! * **A transfer the yard let go** stays in the mirror (#2778), as a
+//!   process an integration server's housekeeping removed: in a sixth state,
+//!   `removed` (`muted`), rebuilt from its payload ([`let_go`]). A refresh
+//!   handed the payload the mirror holds answers it so, and so does a run
+//!   from a cursor that was following it. A refresh handed no payload finds
+//!   it gone.
 //! * **A full sync** keeps every transfer that is running or asks for a
 //!   person (waiting, failed, paused) and the newest [`KEEP_NEWEST`] of each
 //!   lane, so the transfer kind is not exhaustive.
 //! * **A run from a cursor** reads its running transfers again until they
 //!   have ended: it hands each that was running at the cursor's instant and
-//!   has moved since, and each that started since and is kept. The cursor
+//!   has moved since (`removed`, once the yard let it go), and each that
+//!   started since and is kept. The cursor
 //!   is `<items>@<unix seconds>`, the static corpus's count and the instant
 //!   the run read; a run that hands nothing hands its cursor back.
 
@@ -431,9 +434,9 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
                 continue;
             }
             if !was.held(now) {
-                let mut gone = was.item(source, since);
-                gone.deleted = true;
-                items.push(gone);
+                // What the run last handed for it, as a server's cursor
+                // keeps it, `removed` (#2778).
+                items.extend(let_go(source, &was.item(source, since).payload, now));
             } else if was.standing(now) != was.standing(since) {
                 items.push(was.item(source, now));
             }
@@ -639,16 +642,16 @@ pub fn read(source: &str, key: &str, now: i64) -> Option<Option<SyncItem>> {
     Some(transfer.held(now).then(|| transfer.item(source, now)))
 }
 
-/// A transfer the yard let go, rebuilt from `record`, the payload the
-/// mirror holds for it (#2778): in the state [`REMOVED`], finished when it
+/// A transfer the yard let go, rebuilt from `payload`, what the sync last
+/// handed for it (#2778): in the state [`REMOVED`], finished when it
 /// finished or else at `now`, when the yard was found without it. `None`
-/// for a record that is not a transfer's.
-pub fn let_go(source: &str, record: &Value, now: i64) -> Option<SyncItem> {
-    let key = record.get("key")?.as_str()?;
-    let flow = record.get("flow")?.as_str()?;
-    let container = record.get("container")?.as_str()?;
-    let lane = record.get("lane")?.get("name")?.as_str()?;
-    let mut payload = record.clone();
+/// for a payload that is not a transfer's.
+pub fn let_go(source: &str, payload: &Value, now: i64) -> Option<SyncItem> {
+    let key = payload.get("key")?.as_str()?;
+    let flow = payload.get("flow")?.as_str()?;
+    let container = payload.get("container")?.as_str()?;
+    let lane = payload.get("lane")?.get("name")?.as_str()?;
+    let mut payload = payload.clone();
     payload["state"] = json!(REMOVED);
     if payload["finished"].is_null() {
         payload["finished"] = json!(spelled(now));

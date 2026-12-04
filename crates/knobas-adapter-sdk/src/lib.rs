@@ -690,27 +690,28 @@ pub trait Adapter: Sized + 'static {
     }
 
     /// [`refresh`](Adapter::refresh) of an item knobas holds live, handed
-    /// `record`, the payload it holds for the item as your last sync or
-    /// refresh handed it (1.10.0, #2778): `knobas_source::Source::refresh_with_record`.
+    /// `payload`, the item's payload as your last sync or refresh handed it
+    /// over (1.10.0, #2778): `knobas_source::Source::refresh_with_payload`.
     /// knobas asks this in place of `refresh` whenever it holds such a
-    /// record.
+    /// payload.
     ///
     /// For a source that drops an item knobas is to keep, as an
     /// integration server's housekeeping removes an ended process: answer
-    /// [`RefreshAnswer::Item`] rebuilt from `record`, its state changed to
+    /// [`RefreshAnswer::Item`] rebuilt from `payload`, its state changed to
     /// say so, rather than [`RefreshAnswer::Gone`], which takes it out of
-    /// every view. An item the source still has is answered as `refresh`
-    /// answers it, and the clause 13 of the battery holds that.
+    /// every view. Rebuild the title, body text and web address from it as
+    /// your sync does. An item the source still has is answered as `refresh`
+    /// answers it; battery clause 13 holds that.
     ///
     /// The default asks `refresh`. Built against 1.9.0 or earlier, it is
     /// never called: knobas asks `refresh`.
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
-    fn refresh_with_record(
+    fn refresh_with_payload(
         &self,
         entity: &str,
-        record: &serde_json::Value,
+        payload: &serde_json::Value,
     ) -> Result<RefreshAnswer, SourceError> {
-        let _ = record;
+        let _ = payload;
         self.refresh(entity)
     }
 

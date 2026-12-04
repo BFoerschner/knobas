@@ -1768,7 +1768,7 @@ fn repeat_of(entity: &str, field: &crate::ticket::TicketField) -> crate::WriteOp
 ///   title, and the same value at every path the descriptor declares for the
 ///   kind (its parent among them). A live item answered *gone* fails, and a
 ///   deleted one must be *gone*. A live item is also asked
-///   [`refresh_with_record`](crate::Source::refresh_with_record), handed the
+///   [`refresh_with_payload`](crate::Source::refresh_with_payload), handed the
 ///   payload the sync emitted, as the engine asks once the mirror holds it
 ///   (#2778), and held to the sync the same way.
 /// * `Capability::Refresh` and the answers are two signals for one fact, held
@@ -1866,25 +1866,25 @@ async fn check_refresh(
                 // What the engine asks once the mirror holds the item
                 // (#2778): handed the payload the sync emitted, the answer is
                 // what the sync emitted.
-                let with_record = s
-                    .refresh_with_record(&id, &item.payload)
+                let with_payload = s
+                    .refresh_with_payload(&id, &item.payload)
                     .await
                     .unwrap_or_else(|error| {
                         panic!(
-                            "refresh_with_record of {id}, which the sync emitted, failed: {error}"
+                            "refresh_with_payload of {id}, which the sync emitted, failed: {error}"
                         )
                     });
-                let crate::RefreshAnswer::Item(read) = with_record else {
+                let crate::RefreshAnswer::Item(read) = with_payload else {
                     panic!(
-                        "refresh_with_record of {id}, handed the payload the sync emitted, \
-                         answered {with_record:?} where refresh answered the item"
+                        "refresh_with_payload of {id}, handed the payload the sync emitted, \
+                         answered {with_payload:?} where refresh answered the item"
                     );
                 };
                 assert!(
                     !read.deleted,
-                    "refresh_with_record of {id}, which the sync emitted live, answered it deleted"
+                    "refresh_with_payload of {id}, which the sync emitted live, answered it deleted"
                 );
-                agrees_with_sync(d, item, &read, "refresh_with_record");
+                agrees_with_sync(d, item, &read, "refresh_with_payload");
             }
         }
     }
@@ -3488,10 +3488,10 @@ mod tests {
         RefreshesAnotherStatus,
         /// Answers a live item gone.
         RefreshesALiveItemAsGone,
-        /// Reads its item back as the sync emitted it, but handed the record
+        /// Reads its item back as the sync emitted it, but handed the payload
         /// the mirror holds, answers it with another status, as one the
         /// source dropped (#2778), though the source still has it.
-        RefreshesWithTheRecordAsDropped,
+        RefreshesWithThePayloadAsDropped,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -3567,7 +3567,7 @@ mod tests {
                     | Behavior::RefreshesAnotherTitle
                     | Behavior::RefreshesAnotherStatus
                     | Behavior::RefreshesALiveItemAsGone
-                    | Behavior::RefreshesWithTheRecordAsDropped
+                    | Behavior::RefreshesWithThePayloadAsDropped
                     | Behavior::WalksUnder
                     | Behavior::WalksUnderFindingWhatDidNotChange
                     | Behavior::WalksUnderMovingThePosition => {
@@ -4318,7 +4318,7 @@ mod tests {
                 | Behavior::RefreshesAKindDeclaredNotRefreshed
                 | Behavior::RefreshesAnotherTitle
                 | Behavior::RefreshesAnotherStatus
-                | Behavior::RefreshesWithTheRecordAsDropped => {}
+                | Behavior::RefreshesWithThePayloadAsDropped => {}
                 Behavior::RefreshesALiveItemAsGone => return Ok(crate::RefreshAnswer::Gone),
                 _ => return Ok(crate::RefreshAnswer::NotOffered),
             }
@@ -4341,20 +4341,20 @@ mod tests {
             Ok(crate::RefreshAnswer::Item(item))
         }
 
-        /// The record answered with another status where the behavior says
+        /// The payload answered with another status where the behavior says
         /// so, as an item the source dropped; otherwise [`Self::refresh`].
-        async fn refresh_with_record(
+        async fn refresh_with_payload(
             &self,
             entity: &str,
-            record: &serde_json::Value,
+            payload: &serde_json::Value,
         ) -> Result<crate::RefreshAnswer, SourceError> {
             let answer = self.refresh(entity).await?;
             match (self.behavior, answer) {
                 (
-                    Behavior::RefreshesWithTheRecordAsDropped,
+                    Behavior::RefreshesWithThePayloadAsDropped,
                     crate::RefreshAnswer::Item(mut item),
                 ) => {
-                    item.payload = record.clone();
+                    item.payload = payload.clone();
                     item.payload["fields"]["status"]["name"] = "Removed".into();
                     Ok(crate::RefreshAnswer::Item(item))
                 }
@@ -6194,13 +6194,13 @@ mod tests {
     }
 
     /// What the engine asks once the mirror holds the item (#2778): handed
-    /// the record the sync wrote for an item the source still has, the
+    /// the payload the sync wrote for an item the source still has, the
     /// answer is the sync's, not one marked dropped.
     #[tokio::test]
-    async fn rejects_a_refresh_with_the_record_that_disagrees_with_the_sync() {
+    async fn rejects_a_refresh_with_the_payload_that_disagrees_with_the_sync() {
         rejects(
-            Behavior::RefreshesWithTheRecordAsDropped,
-            "refresh_with_record of test:1 disagrees with the sync at the declared path",
+            Behavior::RefreshesWithThePayloadAsDropped,
+            "refresh_with_payload of test:1 disagrees with the sync at the declared path",
         )
         .await;
     }

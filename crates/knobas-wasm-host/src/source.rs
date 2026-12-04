@@ -397,7 +397,7 @@ async fn download_func<'a>(
 /// `refresh.refresh-answer` (1.4.0, #2101), as the host lifts it: the
 /// `refresh` interface is not in the statically bound world `hosted`, so its
 /// one type is written out here, case for case. Also what
-/// `record-refresh.refresh-with-record` answers (1.10.0, #2778).
+/// `payload-refresh.refresh-with-payload` answers (1.10.0, #2778).
 #[derive(wasmtime::component::ComponentType, wasmtime::component::Lift, Debug)]
 #[component(variant)]
 pub(crate) enum WitRefreshAnswer {
@@ -988,7 +988,7 @@ impl WasmSource {
     /// fails the read. One the sink would drop (a password entry from an
     /// adapter without the permission) is *not offered*: the run that
     /// follows drops it too. `refresh.refresh`'s and
-    /// `record-refresh.refresh-with-record`'s (#2778).
+    /// `payload-refresh.refresh-with-payload`'s (#2778).
     pub(crate) async fn refresh_answer(
         &self,
         answer: WitRefreshAnswer,
@@ -1274,20 +1274,20 @@ impl Source for WasmSource {
         self.refresh_answer(answer).await
     }
 
-    /// `record-refresh.refresh-with-record` where the component exports it
-    /// (1.10.0, #2778), handed the record the mirror holds; otherwise
+    /// `payload-refresh.refresh-with-payload` where the component exports it
+    /// (1.10.0, #2778), handed the payload the mirror holds; otherwise
     /// [`Self::refresh`], as the trait's default asks: a component built
-    /// against 1.9.0 or earlier never sees the record. Within the adapter's
+    /// against 1.9.0 or earlier never sees the payload. Within the adapter's
     /// deadline, its answer crossing as `refresh`'s does.
-    async fn refresh_with_record(
+    async fn refresh_with_payload(
         &self,
         entity: &str,
-        record: &serde_json::Value,
+        payload: &serde_json::Value,
     ) -> Result<RefreshAnswer, SourceError> {
         if !self.adapter.refreshes() {
             return Ok(RefreshAnswer::NotOffered);
         }
-        match crate::family::records::refresh_with_record(self, entity, record).await {
+        match crate::family::payloads::refresh_with_payload(self, entity, payload).await {
             Some(answer) => answer,
             None => self.refresh(entity).await,
         }

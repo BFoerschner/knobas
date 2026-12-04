@@ -1178,7 +1178,7 @@ pub fn fixture_component_v1_8() -> std::path::PathBuf {
 }
 
 /// The fixture built against the frozen 1.9.0 world, the minor before the
-/// records family of #2778, which `just wasm-fixture` keeps beside
+/// payloads family of #2778, which `just wasm-fixture` keeps beside
 /// [`fixture_component`].
 #[cfg(feature = "test-util")]
 #[must_use]

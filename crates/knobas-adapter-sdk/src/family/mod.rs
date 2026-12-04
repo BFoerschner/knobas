@@ -14,6 +14,6 @@ mod pages;
 mod passwords;
 // 1.10.0 (#2778): not in the frozen 1.8.0 and 1.9.0 worlds.
 #[cfg(not(any(feature = "v1_8", feature = "v1_9")))]
-mod records;
+mod payloads;
 mod refusals;
 mod sink_notes;

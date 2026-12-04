@@ -26,7 +26,7 @@ world hosted {
     include memory-imports;      // import memory;
     include follow-up-imports;   // import follow-up-notes;
     include pages-imports;
-    include records-imports;
+    include payloads-imports;
 }
 
 world adapter {
@@ -46,15 +46,15 @@ world adapter {
     include memory-exports;
     include follow-up-exports;  // export follow-up;
     include pages-exports;
-    include records-exports;    // export record-refresh;
+    include payloads-exports;    // export payload-refresh;
 }
 ```
 
-From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, with a `<family>-imports` world that `hosted` includes and a `<family>-exports` world that `adapter` includes. A world with no function yet is empty, as `pages-imports` and `records-imports` are: neither family imports anything.
+From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, with a `<family>-imports` world that `hosted` includes and a `<family>-exports` world that `adapter` includes. A world with no function yet is empty, as `pages-imports` and `payloads-imports` are: neither family imports anything.
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees`, `tree-views`, `mirrors`, `walks`, `passwords`, `follow-up` and `record-refresh` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees`, `tree-views`, `mirrors`, `walks`, `passwords`, `follow-up` and `payload-refresh` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -640,27 +640,27 @@ refresh: func(instance: instance, entity: string) -> result<refresh-answer, sour
 
 A failed read is an error with `sync`'s fault classification, never `gone`. An adapter that answers anything but `not-offered` for some kind declares `Capability::Refresh`. A component that does not export `refresh` is never called: its source answers `not-offered` for every id, its descriptor loses `Refresh`, and its item details offer *Sync now*. See [descriptor.md](descriptor.md#capabilities) for the per-kind flag.
 
-Where knobas holds the item live, it asks [`record-refresh.refresh-with-record`](#interface-record-refresh-exported-optional-since-1100) instead, when the component exports it.
+Where knobas holds the item live, it asks [`payload-refresh.refresh-with-payload`](#interface-payload-refresh-exported-optional-since-1100) instead, when the component exports it.
 
 Source: `WasmSource::refresh` and `descriptor` in `crates/knobas-wasm-host/src/source.rs`, `Source::refresh` and `RefreshAnswer` in `crates/knobas-source/src/lib.rs`, [ADR-0031](../../adr/0031-refresh-is-an-optional-read-of-one-item-serialized-behind-the-run.md).
 
-## Interface `record-refresh`, exported, optional, since 1.10.0
+## Interface `payload-refresh`, exported, optional, since 1.10.0
 
 ```wit
-// wit/records.wit
+// wit/payloads.wit
 use refresh.{refresh-answer};
-refresh-with-record: func(instance: instance, entity: string, payload: json) -> result<refresh-answer, source-error>;
+refresh-with-payload: func(instance: instance, entity: string, payload: json) -> result<refresh-answer, source-error>;
 ```
 
-`Source::refresh_with_record`: `refresh` of an item knobas holds live, handed `payload`, the record it holds for the item: the payload your last sync or refresh handed over, as JSON. knobas asks this in place of `refresh` whenever it holds such a record, under the same lock, and asks `refresh` for an id it holds no live record of: one it never held, one it tombstoned, one that expired.
+`Source::refresh_with_payload`: `refresh` of an item knobas holds live, handed `payload`, the item's payload as your last sync or refresh handed it over, as JSON. knobas asks this in place of `refresh` whenever it holds such a payload, under the same lock, and asks `refresh` for an id it holds no live item of: one it never held, one it tombstoned, one that expired.
 
-It is for a source that drops an item knobas is to keep. An integration server's housekeeping removes an ended process after some hours, and the mirror is then the only place the process can still be read. `refresh` cannot answer it: it is handed the id alone, and the source answers nothing for it. Here the adapter answers `item`, rebuilt from `payload` with its state changed to say the source dropped it, and the item stays in every view. Answering `gone` takes it out of every view, as for `refresh`. Declare that state in the kind's `state` paths with the tone it draws in, `muted` for an item that can no longer be acted on, and a keep time for it if the kind expires ([descriptor.md](descriptor.md)): then the reader's keep time is what removes it.
+It is for a source that drops an item knobas is to keep. An integration server's housekeeping removes an ended process after some hours, and the mirror is then the only place the process can still be read. `refresh` cannot answer it: it is handed the id alone, and the source answers nothing for it. Here the adapter answers `item`, rebuilt from `payload` with its state changed to say the source dropped it, and the item stays in every view. Only the payload is handed: build the title, body text and web address from it as `sync` builds them. Answering `gone` takes it out of every view, as for `refresh`. Declare that state in the kind's `state` paths with the tone it draws in, `muted` for an item that can no longer be acted on, and a keep time for it if the kind expires ([descriptor.md](descriptor.md)): then the reader's keep time is what removes it.
 
-An item the source still has is answered as `refresh` answers it. The answer is still what `sync` would hand over for that id, so a run that meets the dropped item hands it the same way. The contract battery's clause 13 asks this of every item it asks `refresh` of, handed the payload the sync emitted, and holds the answer to the sync.
+An item the source still has is answered as `refresh` answers it. The contract battery's clause 13 asks this of every live item it asks `refresh` of, handed the payload the sync emitted, and holds the answer to the sync; it cannot see an item the source dropped. A run that meets the dropped item should hand it the same way, from what its cursor keeps: a run is not handed the mirror's payloads.
 
-A component that does not export it, any built against 1.9.0 or earlier, is asked `refresh` and never sees the record. The Rust SDK's `Adapter::refresh_with_record` defaults to `refresh`.
+A component that does not export it, any built against 1.9.0 or earlier, is asked `refresh` and never sees the payload. The Rust SDK's `Adapter::refresh_with_payload` defaults to `refresh`.
 
-Source: `family::records` and `WasmSource::refresh_with_record` in `crates/knobas-wasm-host/src/`, `Source::refresh_with_record` in `crates/knobas-source/src/lib.rs`, `refresh_locked` in `crates/knobas-sync/src/refresh.rs`, [ADR-0031](../../adr/0031-refresh-is-an-optional-read-of-one-item-serialized-behind-the-run.md) (amended 2026-12-04), #2778.
+Source: `family::payloads` and `WasmSource::refresh_with_payload` in `crates/knobas-wasm-host/src/`, `Source::refresh_with_payload` in `crates/knobas-source/src/lib.rs`, `refresh_locked` in `crates/knobas-sync/src/refresh.rs`, [ADR-0031](../../adr/0031-refresh-is-an-optional-read-of-one-item-serialized-behind-the-run.md) (amended 2026-12-04), #2778.
 
 ## Interface `docs`, exported, optional, since 1.5.0
 
@@ -1053,7 +1053,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.7.0 | no new function: the host reads the descriptor's `web_sign_in` and `web_links` | ADR-0050 |
 | 1.8.0 | one WIT file per family (refusals, sink notes, byte reads, code reads, passwords, credentials, memory, follow-up calls), spec #2638. **Imports**: `byte-sink`, `held-trees`, `permissions` (`held`), `credential` (`facts`, `reveal`), `memory` (`get`, `set`, `remove`), `follow-up-notes` (`leave`), `sink.otp-key`, `sink.walked-whole` and `sink.left-out`. **Exports**, each looked up as optional: `refusals.refused-writes`; `bytes.file-bytes`, `bytes.artifact-bytes` and `bytes.attachment-bytes`; the `downloads` target's attachment; `views.view-with-standing` and `views.view-at-tip`; `trees.read-tree`, `trees.read-blob` and `trees.read-archive`; `tree-views.tree-ask` and `tree-views.tree-view`; `mirrors.mirror-view` and `mirrors.mirror-listing`; `walks.refresh-under`; `passwords.read-secret` and `passwords.passwords-write`; `follow-up.follow-up`. **Descriptor keys** the host drops from an older component: `credential_spelling`, `undeclared_reasons`, `mirror_listings`, `tree_shape`, `tree_sections`, `editor_name` on the `page` kind, `search_aliases`, `held_shape`, and among a kind's `payload_paths` its `comments`, its `mentions`, its parents' `key`, its `links`, its `address`, its `status_text`, its `config_projects`, and its `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` (`declared_paths::trim`). **Manifest keys** refused below 1.8.0: `permissions`, `limits.kept_kib`. This row is the one list of what 1.8.0 adds; the other pages link here | #2648, #2652, #2653, #2654, #2659, #2662, #2663, #2664, #2665, #2666, #2668, #2669, #2672, #2673, #2674, #2675, #2676, #2677, #2678, #2679, #2680, #2681, #2682, #2683, #2684, #2685, #2686, #2709, ADR-0065 |
 | 1.9.0 | the `pages` family's WIT file, `wit/pages.wit`, spec #2719: its `pages-imports` and `pages-exports` worlds. **Exports**, each looked up as optional: `page-views.page-view`, `page-views.page-rail`, `page-views.page-older`, `page-views.page-rows`, `page-draws.page-draw` and `page-draws.rail-draw`. **Descriptor keys** the host drops from an older component: a custom role's claim's `page`, with its `name`, `state_keys`, `pace` and `draws` ([descriptor.md](descriptor.md#a-custom-roles-page)), and among a kind's `payload_paths` its `expiry`, its `opens_at` and its `nav_counts` (`family::pages::trim`). **Blocks** a view may hold, which cross as `json`: `page_head`, `table`, `filters`, `note`, `columns`, `stack` and `side_panel` ([pages.md](../pages.md#the-blocks)); a view's tables name themselves apart by `id`, which `page-older` and `page-rows` take (#2773). This row is the one list of what 1.9.0 adds | #2721, #2725, #2726, #2729, #2731, #2732, #2734, #2735, #2738, #2739, #2740, #2741, #2742, #2747, #2748, #2749, #2751, #2766, #2773 |
-| 1.10.0 | the `records` family's WIT file, `wit/records.wit`: its `records-imports` world, empty, and its `records-exports` world. **Exports**, looked up as optional: `record-refresh.refresh-with-record`, a refresh handed the record the mirror holds. No descriptor key. This row is the one list of what 1.10.0 adds | #2778 |
+| 1.10.0 | the `payloads` family's WIT file, `wit/payloads.wit`: its `payloads-imports` world, empty, and its `payloads-exports` world. **Exports**, looked up as optional: `payload-refresh.refresh-with-payload`, a refresh handed the payload the mirror holds. No descriptor key. This row is the one list of what 1.10.0 adds | #2778 |
 
 A minor version only adds. The WIT is versioned rather than one of §10.8's frozen surfaces, but a change to it is announced the same way: in its PR's body, and in a paragraph of `docs/contract.md`'s ledger after §10.8. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 

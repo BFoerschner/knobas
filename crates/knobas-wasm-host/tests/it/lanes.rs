@@ -244,7 +244,8 @@ async fn a_later_run_from_the_cursor_shows_a_running_transfer_ended() {
 /// sync at each instant: every transfer a full sync would hand is there as
 /// it stands, the ones that started after the cursor's instant included.
 /// The steps cover a quiet run (+30 to +31) and a gap longer than the yard
-/// holds (+400 to +2600), whose running transfers come back as gone.
+/// holds (+400 to +2600), whose running transfers come back `removed`, as
+/// the yard let them go (#2778), and are never tombstoned.
 #[tokio::test]
 async fn runs_from_the_cursor_keep_the_mirror_as_a_full_sync_would() {
     let mut mirror: BTreeMap<String, SyncItem> = BTreeMap::new();
@@ -252,18 +253,17 @@ async fn runs_from_the_cursor_keep_the_mirror_as_a_full_sync_would() {
     for item in first {
         mirror.insert(item.entity.to_string(), item);
     }
-    let mut gone = 0;
+    let mut removed = 0;
     for offset in [7, 30, 31, 95, 400, 2600] {
         let at = noon() + Duration::seconds(offset);
         let (handed, next) = synced(yard(Some(at)).as_ref(), Some(cursor)).await;
         cursor = next;
         for item in handed {
-            if item.deleted {
-                gone += 1;
-                mirror.remove(&item.entity.to_string());
-            } else {
-                mirror.insert(item.entity.to_string(), item);
+            assert!(!item.deleted, "+{offset}s: {} is tombstoned", item.entity);
+            if state(&item) == "removed" {
+                removed += 1;
             }
+            mirror.insert(item.entity.to_string(), item);
         }
         let (full, _) = synced(yard(Some(at)).as_ref(), None).await;
         for t in transfers(&full) {
@@ -273,7 +273,10 @@ async fn runs_from_the_cursor_keep_the_mirror_as_a_full_sync_would() {
             assert_eq!(held.payload, t.payload, "+{offset}s: {}", t.entity);
         }
     }
-    assert!(gone > 0, "a gap past what the yard holds hands tombstones");
+    assert!(
+        removed > 0,
+        "a gap past what the yard holds hands what it let go, removed"
+    );
 }
 
 #[tokio::test]
@@ -307,12 +310,12 @@ async fn one_transfer_is_refreshed_by_its_id() {
 }
 
 /// A transfer the yard let go, which the mirror holds (#2778): asked with
-/// the mirror's record, the yard answers it from that record, `removed` and
+/// the mirror's payload, the yard answers it from that payload, `removed` and
 /// finished, so it stays in every view; asked without one it is gone. A
-/// component built against 1.9.0 exports no `refresh-with-record`, and the
+/// component built against 1.9.0 exports no `refresh-with-payload`, and the
 /// host asks it `refresh`, which answers gone.
 #[tokio::test]
-async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_record() {
+async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_payload() {
     let (items, _) = synced(yard(Some(noon())).as_ref(), None).await;
     let running = transfers(&items)
         .into_iter()
@@ -321,10 +324,10 @@ async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_record() {
     let id = running.entity.to_string();
     let an_hour_on = noon() + Duration::hours(1);
 
-    // Still held: the record changes nothing.
+    // Still held: the payload changes nothing.
     let later = yard(Some(noon() + Duration::seconds(90)));
     let RefreshAnswer::Item(read) = later
-        .refresh_with_record(&id, &running.payload)
+        .refresh_with_payload(&id, &running.payload)
         .await
         .unwrap()
     else {
@@ -334,11 +337,11 @@ async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_record() {
 
     let gone = yard(Some(an_hour_on));
     let RefreshAnswer::Item(kept) = gone
-        .refresh_with_record(&id, &running.payload)
+        .refresh_with_payload(&id, &running.payload)
         .await
         .unwrap()
     else {
-        panic!("{id}, let go, is answered from the record");
+        panic!("{id}, let go, is answered from the payload");
     };
     assert_eq!(kept.entity, running.entity);
     assert_eq!(kept.kind, "transfer");
@@ -364,7 +367,7 @@ async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_record() {
         .expect("the 1.9.0 build builds");
     assert!(matches!(
         older
-            .refresh_with_record(&id, &running.payload)
+            .refresh_with_payload(&id, &running.payload)
             .await
             .unwrap(),
         RefreshAnswer::Gone

@@ -2368,13 +2368,13 @@ impl Adapter for Fixture {
     }
 
     /// A transfer the yard let go, which the mirror holds, is answered from
-    /// the mirror's record in the state `removed` (#2778); anything else as
+    /// the mirror's payload in the state `removed` (#2778); anything else as
     /// [`Self::refresh`] answers it.
     #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
-    fn refresh_with_record(
+    fn refresh_with_payload(
         &self,
         entity: &str,
-        record: &serde_json::Value,
+        payload: &serde_json::Value,
     ) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
         use knobas_adapter_sdk::RefreshAnswer;
         let answer = self.refresh(entity)?;
@@ -2386,11 +2386,11 @@ impl Adapter for Fixture {
             feature = "v1_7"
         )))]
         if let (RefreshAnswer::Gone, Some(now)) = (&answer, self.lanes)
-            && let Some(item) = lanes::let_go(&self.id, record, now)
+            && let Some(item) = lanes::let_go(&self.id, payload, now)
         {
             return Ok(RefreshAnswer::Item(item));
         }
-        let _ = record;
+        let _ = payload;
         Ok(answer)
     }
 

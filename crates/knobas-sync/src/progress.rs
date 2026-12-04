@@ -420,13 +420,13 @@ impl Source for Observed<'_> {
     }
 
     /// Delegated, and unreported, as [`refresh`](Self::refresh): the inner
-    /// adapter's answer from the record the mirror holds (#2778).
-    async fn refresh_with_record(
+    /// adapter's answer from the payload the mirror holds (#2778).
+    async fn refresh_with_payload(
         &self,
         entity: &str,
-        record: &serde_json::Value,
+        payload: &serde_json::Value,
     ) -> Result<knobas_source::RefreshAnswer, SourceError> {
-        self.inner.refresh_with_record(entity, record).await
+        self.inner.refresh_with_payload(entity, payload).await
     }
 
     /// Delegated, and unreported, as [`refresh`](Self::refresh): a walk of
