@@ -419,6 +419,16 @@ impl Source for Observed<'_> {
         self.inner.refresh(entity).await
     }
 
+    /// Delegated, and unreported, as [`refresh`](Self::refresh): the inner
+    /// adapter's answer from the record the mirror holds (#2778).
+    async fn refresh_with_record(
+        &self,
+        entity: &str,
+        record: &serde_json::Value,
+    ) -> Result<knobas_source::RefreshAnswer, SourceError> {
+        self.inner.refresh_with_record(entity, record).await
+    }
+
     /// Delegated, and unreported, as [`refresh`](Self::refresh): a walk of
     /// one parent is a refresh, not a run (ADR-0047).
     async fn refresh_under(

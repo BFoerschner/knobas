@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.9.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.10.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -2365,6 +2365,33 @@ impl Adapter for Fixture {
             }
             found => Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item)),
         }
+    }
+
+    /// A transfer the yard let go, which the mirror holds, is answered from
+    /// the mirror's record in the state `removed` (#2778); anything else as
+    /// [`Self::refresh`] answers it.
+    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    fn refresh_with_record(
+        &self,
+        entity: &str,
+        record: &serde_json::Value,
+    ) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
+        use knobas_adapter_sdk::RefreshAnswer;
+        let answer = self.refresh(entity)?;
+        #[cfg(not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7"
+        )))]
+        if let (RefreshAnswer::Gone, Some(now)) = (&answer, self.lanes)
+            && let Some(item) = lanes::let_go(&self.id, record, now)
+        {
+            return Ok(RefreshAnswer::Item(item));
+        }
+        let _ = record;
+        Ok(answer)
     }
 
     /// The page *Survey desk*'s view of an address (#2726): the yard.

@@ -396,10 +396,11 @@ async fn download_func<'a>(
 
 /// `refresh.refresh-answer` (1.4.0, #2101), as the host lifts it: the
 /// `refresh` interface is not in the statically bound world `hosted`, so its
-/// one type is written out here, case for case.
+/// one type is written out here, case for case. Also what
+/// `record-refresh.refresh-with-record` answers (1.10.0, #2778).
 #[derive(wasmtime::component::ComponentType, wasmtime::component::Lift, Debug)]
 #[component(variant)]
-enum WitRefreshAnswer {
+pub(crate) enum WitRefreshAnswer {
     #[component(name = "item")]
     Item(wit::SyncItem),
     #[component(name = "gone")]
@@ -982,6 +983,26 @@ impl WasmSource {
         item
     }
 
+    /// A refresh's answer as the trait says it: an item crosses as
+    /// `sink.item`'s does ([`Self::crossed`]), and one that does not decode
+    /// fails the read. One the sink would drop (a password entry from an
+    /// adapter without the permission) is *not offered*: the run that
+    /// follows drops it too. `refresh.refresh`'s and
+    /// `record-refresh.refresh-with-record`'s (#2778).
+    pub(crate) async fn refresh_answer(
+        &self,
+        answer: WitRefreshAnswer,
+    ) -> Result<RefreshAnswer, SourceError> {
+        Ok(match answer {
+            WitRefreshAnswer::Item(item) => match self.crossed(convert::sync_item(item)?).await {
+                Some(item) => RefreshAnswer::Item(item),
+                None => RefreshAnswer::NotOffered,
+            },
+            WitRefreshAnswer::Gone => RefreshAnswer::Gone,
+            WitRefreshAnswer::NotOffered => RefreshAnswer::NotOffered,
+        })
+    }
+
     /// One call of an optional export at `index` on a fresh instance of the
     /// component, within the adapter's deadline and memory cap and with its
     /// HTTP allowance: the reads of `tickets` (1.6.0) and of the 1.8.0
@@ -1250,14 +1271,26 @@ impl Source for WasmSource {
             answer.map_err(convert::error_from(self.policy.needles()))
         })
         .await?;
-        Ok(match answer {
-            WitRefreshAnswer::Item(item) => match self.crossed(convert::sync_item(item)?).await {
-                Some(item) => RefreshAnswer::Item(item),
-                None => RefreshAnswer::NotOffered,
-            },
-            WitRefreshAnswer::Gone => RefreshAnswer::Gone,
-            WitRefreshAnswer::NotOffered => RefreshAnswer::NotOffered,
-        })
+        self.refresh_answer(answer).await
+    }
+
+    /// `record-refresh.refresh-with-record` where the component exports it
+    /// (1.10.0, #2778), handed the record the mirror holds; otherwise
+    /// [`Self::refresh`], as the trait's default asks: a component built
+    /// against 1.9.0 or earlier never sees the record. Within the adapter's
+    /// deadline, its answer crossing as `refresh`'s does.
+    async fn refresh_with_record(
+        &self,
+        entity: &str,
+        record: &serde_json::Value,
+    ) -> Result<RefreshAnswer, SourceError> {
+        if !self.adapter.refreshes() {
+            return Ok(RefreshAnswer::NotOffered);
+        }
+        match crate::family::records::refresh_with_record(self, entity, record).await {
+            Some(answer) => answer,
+            None => self.refresh(entity).await,
+        }
     }
 
     /// `walks.refresh-under` where the component exports it (1.8.0, #2681,

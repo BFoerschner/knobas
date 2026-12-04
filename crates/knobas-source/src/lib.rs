@@ -2442,6 +2442,34 @@ pub trait Source: Send + Sync {
         let _ = entity;
         Ok(RefreshAnswer::NotOffered)
     }
+    /// A [`refresh`](Source::refresh) of an item the mirror holds live,
+    /// handed `record`, the payload the mirror holds for it as the last sync
+    /// or refresh wrote it (#2778, ADR-0031 amended 2026-12-04). The engine
+    /// asks this in place of `refresh` whenever it holds such a record, in
+    /// the same lock and transaction; for an id it holds no live record of,
+    /// it asks `refresh`.
+    ///
+    /// For a source that drops an item the mirror is to keep (an integration
+    /// server's housekeeping removes an ended process, and the mirror is
+    /// then the only place it can still be read): the adapter answers
+    /// [`RefreshAnswer::Item`] rebuilt from `record`, its state changed to
+    /// say so, rather than [`RefreshAnswer::Gone`], which tombstones it. The
+    /// item is still what the sync would hand over for that id: a run that
+    /// meets the dropped item hands it the same way. An item the source
+    /// still has is answered as `refresh` answers it.
+    ///
+    /// The default asks [`refresh`](Source::refresh) and ignores `record`,
+    /// so every adapter that reads its items from the source alone answers
+    /// as before. [`contract::battery`] clause 13 asks this, handed the
+    /// payload the sync emitted, as the engine would after that sync.
+    async fn refresh_with_record(
+        &self,
+        entity: &str,
+        record: &serde_json::Value,
+    ) -> Result<RefreshAnswer, SourceError> {
+        let _ = record;
+        self.refresh(entity).await
+    }
     /// Read one item and what stands under it, from where the source's
     /// stored position (`cursor`) says this parent stood: a **refresh under a
     /// parent** (`CONTEXT.md` *Refresh*, ADR-0047). Asked by the engine when

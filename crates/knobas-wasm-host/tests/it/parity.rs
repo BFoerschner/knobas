@@ -20,6 +20,7 @@ const SOURCE: Lists<'static> = Lists {
         "sync",
         "write",
         "refresh",
+        "refresh_with_record",
         "reachable_transitions",
         "ticket_fields",
         "field_options",

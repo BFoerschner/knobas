@@ -86,8 +86,9 @@ fn expiring(adapter: &WasmAdapter) -> Vec<(String, Vec<String>)> {
 }
 
 /// That a kind's items expire is a constant of a 1.9.0 descriptor
-/// (#2751): the fixture's transfers rest when done or failed, and a
-/// component built against 1.8.0 or earlier has the declaration dropped.
+/// (#2751): the fixture's transfers rest when done or failed, or once the
+/// yard let them go (#2778), and a component built against 1.8.0 or earlier
+/// has the declaration dropped.
 #[test]
 fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not() {
     let adapter = knobas_wasm_host::load_fixture();
@@ -95,7 +96,7 @@ fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not(
         expiring(&adapter),
         [(
             "transfer".to_owned(),
-            vec!["done".to_owned(), "failed".to_owned()]
+            vec!["done".to_owned(), "failed".to_owned(), "removed".to_owned()]
         )]
     );
     for (path, version) in [

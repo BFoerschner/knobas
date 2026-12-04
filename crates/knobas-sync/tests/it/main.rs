@@ -24,6 +24,7 @@ mod jira_views;
 mod job_contexts;
 mod passwords_run;
 mod progress;
+mod refresh_record;
 mod role_check;
 mod run;
 mod run_log;

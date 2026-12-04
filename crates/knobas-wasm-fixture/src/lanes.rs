@@ -21,6 +21,10 @@
 //!   every lane holds each of them within a few minutes. `done` and
 //!   `failed` have ended and carry a finished instant; `waiting` and
 //!   `paused` stay where they stopped until the yard lets them go.
+//! * **A transfer the yard let go** stays in the mirror (#2778): a refresh
+//!   handed the record the mirror holds answers it from that record in a
+//!   sixth state, `removed` (`muted`), as a process an integration server's
+//!   housekeeping removed ([`let_go`]). Without the record it is gone.
 //! * **A full sync** keeps every transfer that is running or asks for a
 //!   person (waiting, failed, paused) and the newest [`KEEP_NEWEST`] of each
 //!   lane, so the transfer kind is not exhaustive.
@@ -56,6 +60,9 @@ pub const FLOWS: [(&str, &[&str]); 3] = [
     ("Load", &["Pick", "Lift", "Lash", "Seal", "Sail"]),
     ("Restow", &["Unlash", "Lift", "Lash"]),
 ];
+
+/// The state of a transfer the yard let go, which the mirror keeps (#2778).
+pub const REMOVED: &str = "removed";
 
 /// How long one step takes.
 pub const STEP_SECS: i64 = 10;
@@ -143,6 +150,7 @@ pub fn payload_paths() -> KindPaths {
                 StateValue::of("waiting", Tone::Warn),
                 StateValue::of("failed", Tone::Err),
                 StateValue::of("paused", Tone::Muted),
+                StateValue::of(REMOVED, Tone::Muted),
             ],
         }],
         started: at("started"),
@@ -160,6 +168,11 @@ pub fn payload_paths() -> KindPaths {
                 },
                 knobas_adapter_sdk::spi::expiry::Rest {
                     value: "failed".into(),
+                    keep: knobas_adapter_sdk::spi::expiry::Keep::Week,
+                },
+                // One the yard let go is kept as a failed one is (#2778).
+                knobas_adapter_sdk::spi::expiry::Rest {
+                    value: REMOVED.into(),
                     keep: knobas_adapter_sdk::spi::expiry::Keep::Week,
                 },
             ],
@@ -624,4 +637,31 @@ pub fn read(source: &str, key: &str, now: i64) -> Option<Option<SyncItem>> {
         number: number.parse().ok()?,
     };
     Some(transfer.held(now).then(|| transfer.item(source, now)))
+}
+
+/// A transfer the yard let go, rebuilt from `record`, the payload the
+/// mirror holds for it (#2778): in the state [`REMOVED`], finished when it
+/// finished or else at `now`, when the yard was found without it. `None`
+/// for a record that is not a transfer's.
+pub fn let_go(source: &str, record: &Value, now: i64) -> Option<SyncItem> {
+    let key = record.get("key")?.as_str()?;
+    let flow = record.get("flow")?.as_str()?;
+    let container = record.get("container")?.as_str()?;
+    let lane = record.get("lane")?.get("name")?.as_str()?;
+    let mut payload = record.clone();
+    payload["state"] = json!(REMOVED);
+    if payload["finished"].is_null() {
+        payload["finished"] = json!(spelled(now));
+    }
+    Some(SyncItem {
+        entity: EntityRef::new(source, key),
+        kind: TRANSFER.into(),
+        title: format!("{flow} {container}"),
+        body_text: format!("{flow} of {container} on the {lane}: {REMOVED} from the yard"),
+        author: None,
+        updated_at: None,
+        payload,
+        web_url: None,
+        deleted: false,
+    })
 }

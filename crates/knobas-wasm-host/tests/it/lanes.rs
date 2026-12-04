@@ -306,6 +306,71 @@ async fn one_transfer_is_refreshed_by_its_id() {
     assert_eq!(read.payload, lane.payload);
 }
 
+/// A transfer the yard let go, which the mirror holds (#2778): asked with
+/// the mirror's record, the yard answers it from that record, `removed` and
+/// finished, so it stays in every view; asked without one it is gone. A
+/// component built against 1.9.0 exports no `refresh-with-record`, and the
+/// host asks it `refresh`, which answers gone.
+#[tokio::test]
+async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_record() {
+    let (items, _) = synced(yard(Some(noon())).as_ref(), None).await;
+    let running = transfers(&items)
+        .into_iter()
+        .find(|t| state(t) == "running")
+        .expect("something is running at noon");
+    let id = running.entity.to_string();
+    let an_hour_on = noon() + Duration::hours(1);
+
+    // Still held: the record changes nothing.
+    let later = yard(Some(noon() + Duration::seconds(90)));
+    let RefreshAnswer::Item(read) = later
+        .refresh_with_record(&id, &running.payload)
+        .await
+        .unwrap()
+    else {
+        panic!("{id} is still held 90 s on");
+    };
+    assert_ne!(state(&read), "removed");
+
+    let gone = yard(Some(an_hour_on));
+    let RefreshAnswer::Item(kept) = gone
+        .refresh_with_record(&id, &running.payload)
+        .await
+        .unwrap()
+    else {
+        panic!("{id}, let go, is answered from the record");
+    };
+    assert_eq!(kept.entity, running.entity);
+    assert_eq!(kept.kind, "transfer");
+    assert_eq!(kept.title, running.title);
+    assert!(!kept.deleted);
+    assert_eq!(state(&kept), "removed");
+    assert_eq!(kept.payload["container"], running.payload["container"]);
+    assert_eq!(kept.payload["finished"], "2026-12-01T13:00:00Z");
+    // `removed` is a declared state, in the muted tone.
+    let tone = resolve_state(&kept.payload, &paths(gone.as_ref(), "transfer").state)
+        .and_then(|chip| chip.tone);
+    assert_eq!(tone, Some(knobas_source::Tone::Muted));
+
+    assert!(matches!(
+        gone.refresh(&id).await.unwrap(),
+        RefreshAnswer::Gone
+    ));
+
+    let config = json!({ "lanes": true, "now": an_hour_on.to_rfc3339() });
+    let older = knobas_wasm_host::WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_9())
+        .expect("the 1.9.0 build loads")
+        .build(instance(config))
+        .expect("the 1.9.0 build builds");
+    assert!(matches!(
+        older
+            .refresh_with_record(&id, &running.payload)
+            .await
+            .unwrap(),
+        RefreshAnswer::Gone
+    ));
+}
+
 /// Unpinned, the yard moves with the wall clock the component reads
 /// (`wasi:clocks/wall-clock`): the reefer lane starts a transfer every
 /// twenty seconds, so its newest one started within the last twenty.

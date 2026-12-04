@@ -167,9 +167,24 @@ use knobas_source::{pipeline, run, view};
     feature = "v1_5",
     feature = "v1_6",
     feature = "v1_7",
-    feature = "v1_8"
+    feature = "v1_8",
+    feature = "v1_9"
 )))]
 pub const INTERFACE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The `knobas:adapter` version this SDK builds against: the frozen 1.9.0
+/// world, under the `v1_9` feature.
+#[cfg(all(
+    feature = "v1_9",
+    not(any(
+        feature = "v1_0",
+        feature = "v1_3",
+        feature = "v1_5",
+        feature = "v1_6",
+        feature = "v1_7",
+        feature = "v1_8"
+    ))
+))]
+pub const INTERFACE_VERSION: &str = "1.9.0";
 /// The `knobas:adapter` version this SDK builds against: the frozen 1.8.0
 /// world, under the `v1_8` feature.
 #[cfg(all(
@@ -220,11 +235,32 @@ pub mod bindings {
         feature = "v1_5",
         feature = "v1_6",
         feature = "v1_7",
-        feature = "v1_8"
+        feature = "v1_8",
+        feature = "v1_9"
     )))]
     wit_bindgen::generate!({
         world: "adapter",
         path: "../knobas-wasm-host/wit",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
+    #[cfg(all(
+        feature = "v1_9",
+        not(any(
+            feature = "v1_0",
+            feature = "v1_3",
+            feature = "v1_5",
+            feature = "v1_6",
+            feature = "v1_7",
+            feature = "v1_8"
+        ))
+    ))]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.9.0",
         pub_export_macro: true,
         export_macro_name: "export_world",
         default_bindings_module: "knobas_adapter_sdk::bindings",
@@ -651,6 +687,31 @@ pub trait Adapter: Sized + 'static {
     fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         let _ = entity;
         Ok(RefreshAnswer::NotOffered)
+    }
+
+    /// [`refresh`](Adapter::refresh) of an item knobas holds live, handed
+    /// `record`, the payload it holds for the item as your last sync or
+    /// refresh handed it (1.10.0, #2778): `knobas_source::Source::refresh_with_record`.
+    /// knobas asks this in place of `refresh` whenever it holds such a
+    /// record.
+    ///
+    /// For a source that drops an item knobas is to keep, as an
+    /// integration server's housekeeping removes an ended process: answer
+    /// [`RefreshAnswer::Item`] rebuilt from `record`, its state changed to
+    /// say so, rather than [`RefreshAnswer::Gone`], which takes it out of
+    /// every view. An item the source still has is answered as `refresh`
+    /// answers it, and the clause 13 of the battery holds that.
+    ///
+    /// The default asks `refresh`. Built against 1.9.0 or earlier, it is
+    /// never called: knobas asks `refresh`.
+    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    fn refresh_with_record(
+        &self,
+        entity: &str,
+        record: &serde_json::Value,
+    ) -> Result<RefreshAnswer, SourceError> {
+        let _ = record;
+        self.refresh(entity)
     }
 
     /// `view` is the saved view's payload as this adapter emitted it.
@@ -1513,9 +1574,25 @@ mod tests {
             feature = "v1_5",
             feature = "v1_6",
             feature = "v1_7",
-            feature = "v1_8"
+            feature = "v1_8",
+            feature = "v1_9"
         )))]
         assert_eq!(super::INTERFACE_VERSION, wit_version(wit));
+        #[cfg(all(
+            feature = "v1_9",
+            not(any(
+                feature = "v1_0",
+                feature = "v1_3",
+                feature = "v1_5",
+                feature = "v1_6",
+                feature = "v1_7",
+                feature = "v1_8"
+            ))
+        ))]
+        assert_eq!(
+            super::INTERFACE_VERSION,
+            wit_version(include_str!("../wit-1.9.0/adapter.wit"))
+        );
         #[cfg(all(
             feature = "v1_8",
             not(any(
