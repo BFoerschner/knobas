@@ -1,5 +1,5 @@
-//! The families of `knobas:adapter@1.8.0` (spec #2638) and 1.9.0 (spec
-//! #2719), one module each,
+//! The families of `knobas:adapter@1.8.0` (spec #2638), 1.9.0 (spec
+//! #2719) and 1.10.0 (#2778), one module each,
 //! as `wit/` has one file each: a later function touches its family's
 //! module, and this one only lists them.
 
@@ -15,6 +15,7 @@ pub(crate) mod follow_up;
 pub(crate) mod memory;
 pub(crate) mod pages;
 pub(crate) mod passwords;
+pub(crate) mod payloads;
 pub(crate) mod refusals;
 pub(crate) mod sink_notes;
 
@@ -35,6 +36,7 @@ pub(crate) struct Families {
     pub(crate) memory: memory::Exports,
     pub(crate) follow_up: follow_up::Exports,
     pub(crate) pages: pages::Exports,
+    pub(crate) payloads: payloads::Exports,
 }
 
 impl Families {
@@ -50,6 +52,7 @@ impl Families {
             memory: memory::Exports::lookup(component)?,
             follow_up: follow_up::Exports::lookup(component)?,
             pages: pages::Exports::lookup(component)?,
+            payloads: payloads::Exports::lookup(component)?,
         })
     }
 }

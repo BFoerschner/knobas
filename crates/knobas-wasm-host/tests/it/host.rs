@@ -337,13 +337,13 @@ fn a_component_built_against_another_major_version_is_refused_at_load() {
     assert_eq!(
         error.to_string(),
         "the component is built against knobas:adapter@2.0.0, and this knobas hosts \
-         knobas:adapter@1.x up to 1.9.0"
+         knobas:adapter@1.x up to 1.10.0"
     );
 }
 
 #[test]
 fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
-    let error = load_error(&exporting("1.10.0"));
+    let error = load_error(&exporting("1.11.0"));
     assert!(matches!(error, LoadError::Unsupported { .. }), "{error:?}");
 }
 
@@ -358,7 +358,8 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
         (knobas_wasm_host::fixture_component_v1_6(), "1.6.0"),
         (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
         (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
-        (knobas_wasm_host::fixture_component(), "1.9.0"),
+        (knobas_wasm_host::fixture_component_v1_9(), "1.9.0"),
+        (knobas_wasm_host::fixture_component(), "1.10.0"),
     ] {
         let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version}: {e}"));
         assert_eq!(adapter.version().to_string(), version);

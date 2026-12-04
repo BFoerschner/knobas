@@ -93,12 +93,12 @@ fn a_manifest_that_does_not_parse_fails_naming_its_path() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The local check runs a page's static checks (#2754): over the 1.9.0
+/// The local check runs a page's static checks (#2754): over the 1.10.0
 /// fixture, whose custom role declares a page, it passes and names the page
 /// it held to install's page rules.
 #[test]
 fn an_adapter_with_a_page_passes_and_the_page_it_checked_is_named() {
-    let dir = release_of("page", None, &fixture_component(), "1.9.0");
+    let dir = release_of("page", None, &fixture_component(), "1.10.0");
     let out = run(&dir.join("knobas-adapter.json"));
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", text(&out.stderr));

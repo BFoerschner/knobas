@@ -1,4 +1,4 @@
-package knobas:adapter@1.9.0;
+package knobas:adapter@1.10.0;
 
 /// Sink notes, a family of `knobas:adapter@1.8.0` (spec #2638): what a sync
 /// tells the host beside its items: a kind walked whole and what the source

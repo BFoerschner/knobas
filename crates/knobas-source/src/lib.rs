@@ -2442,6 +2442,36 @@ pub trait Source: Send + Sync {
         let _ = entity;
         Ok(RefreshAnswer::NotOffered)
     }
+    /// A [`refresh`](Source::refresh) of an item the mirror holds live,
+    /// handed `payload`, the item's payload as the last sync or refresh wrote
+    /// it into the mirror (#2778, ADR-0031 amended 2026-12-04). The engine
+    /// asks this in place of `refresh` whenever it holds such a payload, in
+    /// the same lock and transaction; for an id it holds no live item of, it
+    /// asks `refresh`.
+    ///
+    /// For a source that drops an item the mirror is to keep (an integration
+    /// server's housekeeping removes an ended process, and the mirror is
+    /// then the only place it can still be read): the adapter answers
+    /// [`RefreshAnswer::Item`] rebuilt from `payload`, its state changed to
+    /// say so, rather than [`RefreshAnswer::Gone`], which tombstones it. Only
+    /// the payload is handed: the title, body text and web address are
+    /// rebuilt from it, as the sync builds them. A run that meets the dropped
+    /// item should hand it the same way, from what its cursor keeps, since a
+    /// run is not handed the mirror's payloads. An item the source still has
+    /// is answered as `refresh` answers it.
+    ///
+    /// The default asks [`refresh`](Source::refresh) and ignores `payload`,
+    /// so every adapter that reads its items from the source alone answers
+    /// as before. [`contract::battery`] clause 13 asks this, handed the
+    /// payload the sync emitted, as the engine would after that sync.
+    async fn refresh_with_payload(
+        &self,
+        entity: &str,
+        payload: &serde_json::Value,
+    ) -> Result<RefreshAnswer, SourceError> {
+        let _ = payload;
+        self.refresh(entity).await
+    }
     /// Read one item and what stands under it, from where the source's
     /// stored position (`cursor`) says this parent stood: a **refresh under a
     /// parent** (`CONTEXT.md` *Refresh*, ADR-0047). Asked by the engine when

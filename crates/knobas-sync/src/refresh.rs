@@ -134,7 +134,9 @@ pub async fn of_entity(
 }
 
 /// Read `entity` from `source` under the source's run lock and write what it
-/// answered, in one transaction on `conn`.
+/// answered, in one transaction on `conn`. Where the mirror holds the item
+/// live, the source is asked [`Source::refresh_with_payload`], handed the
+/// payload it holds (#2778); otherwise [`Source::refresh`].
 ///
 /// * [`RefreshAnswer::Item`] goes through the run's item write, which also
 ///   clears a tombstone: an item that answers again is live again. An item
@@ -299,7 +301,24 @@ async fn refresh_locked(
         }
     }
 
-    let outcome = match source.refresh(entity).await? {
+    // The payload the mirror holds live for the item, read inside the lock
+    // as the run's own writes are (#2778): a source that dropped the item
+    // answers it from this, and a tombstoned or expired one is never handed
+    // back, so a refresh cannot raise what the mirror let go.
+    let payload: Option<serde_json::Value> = sqlx::query_scalar(
+        "select i.payload
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.entity_id = $1 and i.source_id = $2 and e.deleted_at is null",
+    )
+    .bind(entity)
+    .bind(source_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let answer = match &payload {
+        Some(payload) => source.refresh_with_payload(entity, payload).await?,
+        None => source.refresh(entity).await?,
+    };
+    let outcome = match answer {
         RefreshAnswer::NotOffered => {
             // The read of the item with what stands under it (ADR-0047),
             // from the position the source stands at, read inside the lock

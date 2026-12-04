@@ -90,7 +90,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 10 | every role claim is covered |
 | 11 | source actions are declared exactly when `source_action` is |
 | 12 | URL forms read as the paste resolver needs |
-| 13 | `Capability::Refresh` agrees with what `refresh` answers, kind by kind, and a refresh hands back what the sync did |
+| 13 | `Capability::Refresh` agrees with what `refresh` answers, kind by kind, and a refresh hands back what the sync did, as does `refresh_with_payload` handed the payload the sync emitted |
 | 14 | code page templates are well formed |
 | 15 | `ticket_fields` answers exactly when `edit_ticket` is declared, each answer in the vocabulary's rules; an empty edit and an edit of an unoffered field are refused before anything is sent; every searched field's list answers |
 | 16 | the web sign-in pages are well formed |

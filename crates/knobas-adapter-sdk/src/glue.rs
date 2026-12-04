@@ -168,16 +168,25 @@ impl<A: Adapter> crate::bindings::exports::knobas::adapter::refresh::Guest for A
         entity: String,
     ) -> Result<crate::bindings::exports::knobas::adapter::refresh::RefreshAnswer, wit::SourceError>
     {
-        use crate::bindings::exports::knobas::adapter::refresh::RefreshAnswer as Wit;
-        use knobas_source::RefreshAnswer;
-        match A::new(convert::instance(instance))
+        A::new(convert::instance(instance))
             .refresh(&entity)
-            .map_err(error_to_wit)?
-        {
-            RefreshAnswer::Item(item) => Ok(Wit::Item(convert::item(item))),
-            RefreshAnswer::Gone => Ok(Wit::Gone),
-            RefreshAnswer::NotOffered => Ok(Wit::NotOffered),
-        }
+            .map(refresh_answer)
+            .map_err(error_to_wit)
+    }
+}
+
+/// A refresh's answer as `refresh.refresh-answer`: `refresh.refresh`'s, and
+/// from 1.10.0 `payload-refresh.refresh-with-payload`'s (#2778).
+#[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+pub(crate) fn refresh_answer(
+    answer: knobas_source::RefreshAnswer,
+) -> crate::bindings::exports::knobas::adapter::refresh::RefreshAnswer {
+    use crate::bindings::exports::knobas::adapter::refresh::RefreshAnswer as Wit;
+    use knobas_source::RefreshAnswer;
+    match answer {
+        RefreshAnswer::Item(item) => Wit::Item(convert::item(item)),
+        RefreshAnswer::Gone => Wit::Gone,
+        RefreshAnswer::NotOffered => Wit::NotOffered,
     }
 }
 
