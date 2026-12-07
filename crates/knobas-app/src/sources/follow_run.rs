@@ -21,22 +21,23 @@
 //!   every 15 s after that;
 //! - as a person's read for the first 30 s, then in the background lane
 //!   (`knobas_http::behind`, ADR-0042);
-//! - a run of the source holding its lock skips the tick (`RunInFlight`): its
-//!   own in-flight poll reads the item. The lock also turns a read away
+//! - a run of the source holding its lock skips the tick (`RunInFlight`),
+//!   and the next tick reads on (TeamCity's run reads every build in flight
+//!   with its own poll). The lock also turns a read away
 //!   while another follow's read of the source holds it, for that one read:
 //!   so a read turned away tries again [`BUSY`] on, up to [`BUSY_RETRIES`]
 //!   times, before it skips the tick (#2594: a chain's runs keep one clock
 //!   and are read at once together);
 //! - a tick whose item arrived as the mirror holds it tells nothing
-//!   (`RefreshOutcome::Unchanged`), so a build waiting for an agent costs the
-//!   window nothing.
+//!   (`RefreshOutcome::Unchanged`), so an item that has not moved (a build
+//!   waiting for an agent) costs the window nothing.
 //!
 //! It ends when the item rests or is gone, after 2 h, after 5 failed reads in
 //! a row, when the source is turned off or removed, or at the quit. It is not
-//! taken up again after a restart: the pages read the items they draw in
-//! flight when shown, and the next run of the source reads every item it
-//! lists. At most [`PER_SOURCE`] items of one source are followed; a newer
-//! one stops the oldest.
+//! taken up again after a restart: the source's runs catch the item up, and
+//! the Builds pages read the runs they draw in flight when shown. At most
+//! [`PER_SOURCE`] items of one source are followed; a newer one stops the
+//! oldest.
 //!
 //! **A started run brings its chain** (#2594, ADR-0064's *build chain*). A
 //! run waits on others before it starts (its kind's `waits_on`: TeamCity's
@@ -439,8 +440,8 @@ async fn follow(
         };
         match outcome {
             Ok(RefreshOutcome::Refreshed | RefreshOutcome::Unchanged) => (failed, busy) = (0, 0),
-            // A run holds the lock, whose in-flight poll reads the item, or
-            // another follow's read does, for a moment: [`wait_before`].
+            // A run of the source holds the lock, or another follow's read
+            // does, for a moment: [`wait_before`].
             Ok(RefreshOutcome::RunInFlight) => {
                 busy += 1;
                 continue;

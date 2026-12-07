@@ -1203,7 +1203,7 @@ pub(crate) struct FollowLandings {
     following: Following,
     /// The written items being read until they rest
     /// ([`super::follow_run`], the TeamCity run fix). Not counted in
-    /// `following`: a run that follows a write does not wait out a build.
+    /// `following`: the run after a write does not wait for an item to rest.
     follows: super::follow_run::ItemFollows,
     /// The scopes looked at again after a branch moved
     /// ([`super::look_again`], #2585).
