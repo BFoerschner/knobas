@@ -29,6 +29,19 @@ fn main() {
             "the SDK's version is the current world's, one minor past build.rs's last FROZEN"
         );
     }
+    // A `v1_M` feature whose minor is not in `FROZEN` would build the
+    // current world under an older world's name.
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy();
+        if let Some(minor) = name.strip_prefix("CARGO_FEATURE_V1_") {
+            assert!(
+                minor
+                    .parse()
+                    .is_ok_and(|minor: u32| FROZEN.contains(&minor)),
+                "feature v1_{minor} names no frozen world in build.rs's FROZEN"
+            );
+        }
+    }
     let world = FROZEN
         .iter()
         .copied()

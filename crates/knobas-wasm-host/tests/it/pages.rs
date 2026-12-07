@@ -363,6 +363,23 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
             .any(|(_, s, _, what)| s == step && what.starts_with("Step ")),
         "the failed step has its heading: {stopped:?}"
     );
+
+    // The 1.10.0 build answers the address with its head alone (#2787): what
+    // 1.11.0 adds to a page stays off an older world's.
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10()),
+        json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+    );
+    let view = older
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{}", failed.key)))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let blocks = &view.sections[0].blocks;
+    assert!(
+        matches!(blocks[..], [Block::PageHead { .. }]),
+        "the head alone: {view:?}"
+    );
 }
 
 /// A write moves the transfer on (#2790): a retried transfer walks its steps
@@ -432,6 +449,33 @@ async fn a_written_transfer_walks_on_by_the_clock_and_comes_to_rest() {
         .find(|item| item.entity.to_string() == retried)
         .expect("the run hands the retried transfer");
     assert_eq!(ran.payload["state"], "done");
+    // It walked: after the write, a heading for its failed step and each
+    // after it, in order, then the rest.
+    let trace = trace_of(source.as_ref(), &failed.key).await;
+    let after: Vec<&str> = trace
+        .iter()
+        .map(|e| e.3.as_str())
+        .skip_while(|what| *what != "Retried by the reader")
+        .skip(1)
+        .collect();
+    let (rest, headings) = after.split_last().expect("entries after the write");
+    let steps = trace[0]
+        .3
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let walked: Vec<String> = (stop..=steps)
+        .map(|n| format!("Step {n} of {steps}"))
+        .collect();
+    assert_eq!(
+        headings,
+        walked.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{trace:?}"
+    );
+    assert_eq!(*rest, "Done");
+    assert_eq!(trace.last().unwrap().2, Tone::Ok);
     assert_eq!(
         refreshed_state(source.as_ref(), &paused).await,
         held,

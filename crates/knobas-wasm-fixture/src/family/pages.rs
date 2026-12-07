@@ -65,7 +65,7 @@ pub(crate) fn page_view(
         return Ok(None);
     }
     fixture.healthy()?;
-    let held = fixture.lanes.map(|now| (now, held(now)));
+    let held = fixture.lanes.map(|now| (now, lanes::held(now)));
     let held = held.as_ref().map(|(now, held)| (*now, held.as_slice()));
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
         ("", _) => yard(&fixture.id, held, &address.state),
@@ -151,7 +151,7 @@ pub(crate) fn page_rows(
     let Some(now) = fixture.lanes else {
         return Ok(None);
     };
-    let all = held(now);
+    let all = lanes::held(now);
     let rows = keys
         .iter()
         .filter_map(|key| all.iter().find(|t| t.key == *key))
@@ -220,7 +220,7 @@ pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail
     let Some(now) = fixture.lanes else {
         return Ok(Some(PageRail::default()));
     };
-    Ok(Some(rail(&fixture.id, &held(now))))
+    Ok(Some(rail(&fixture.id, &lanes::held(now))))
 }
 
 /// The rail of the fixture's page drawn from `records`, the mirror's
@@ -337,12 +337,6 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
         .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
 }
 
-/// Every transfer the yard holds at `now`, the writes that landed on each
-/// folded in (#2790).
-fn held(now: i64) -> Vec<lanes::Held> {
-    lanes::held(now)
-}
-
 /// Perform source action `id` on `entity` (#2748): `None` for an action
 /// that is not a row's, so the caller goes on. A transfer the yard does
 /// not hold, or one not in the state the action is taken in, is refused
@@ -362,7 +356,7 @@ pub(crate) fn write(
         fixture.healthy()?;
         let key = fixture.key(entity).unwrap_or_default();
         let Some((now, t)) = fixture.lanes.and_then(|now| {
-            held(now)
+            lanes::held(now)
                 .into_iter()
                 .find(|t| t.key == key)
                 .map(|t| (now, t))
