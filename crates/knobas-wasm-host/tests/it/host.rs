@@ -254,6 +254,8 @@ fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
 
 /// The fixture is built against every frozen world as well as the current
 /// one, and each build loads as the version it was built against (#2648).
+/// Only the current build exports the views handed the payload (#2808): a
+/// build against a frozen world is asked the views without it.
 #[test]
 fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
     for (path, version) in [
@@ -270,5 +272,10 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
         let adapter = knobas_wasm_host::load_fixture_at(&path);
         assert_eq!(adapter.version().to_string(), version);
         assert_eq!(adapter.kind(), "wasm-fixture", "{version}");
+        assert_eq!(
+            adapter.views_with_payload(),
+            version == "1.11.0",
+            "{version} exports payload-views"
+        );
     }
 }

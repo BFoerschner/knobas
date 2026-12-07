@@ -43,6 +43,13 @@ pub(crate) struct Exports {
 }
 
 impl Exports {
+    /// Whether the component exports every call of `payload-views`.
+    pub(crate) fn views(&self) -> bool {
+        self.view_with_payload.is_some()
+            && self.view_with_standing_and_payload.is_some()
+            && self.page_view_with_payload.is_some()
+    }
+
     /// Find the family's exports in `component` (`crate::optional_export`).
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
