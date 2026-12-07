@@ -5,13 +5,7 @@
 //! world. The descriptor keys it declares go in [`describe`], in every
 //! build, so the host's tests see an older build's dropped.
 
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) use current::{comments, gate, signed_in};
 use knobas_adapter_sdk::SourceDescriptor;
 
@@ -25,36 +19,18 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
 /// import says this adapter holds, so a test reads it back. `None` from a
 /// build against 1.7.0 or earlier, which has no such import.
 pub(crate) fn detail() -> Option<String> {
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     {
         let held = knobas_adapter_sdk::permissions::held();
         Some(serde_json::json!({ "permissions": held }).to_string())
     }
-    #[cfg(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ))]
+    #[cfg(not(since_1_8))]
     None
 }
 
 /// What only a build against the current world can ask: the `credential`
 /// import (#2663, #2664).
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod current {
     use knobas_adapter_sdk::http::Method;
     use knobas_adapter_sdk::log::{Level, log};

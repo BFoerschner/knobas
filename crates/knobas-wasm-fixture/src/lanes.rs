@@ -457,7 +457,7 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
 }
 
 /// One transfer the yard holds, as the page's table lists it (#2732).
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct Held {
     pub key: String,
@@ -483,7 +483,7 @@ pub struct Held {
 
 /// Every transfer the yard holds at `now`, newest first (a tie in lane
 /// order), whether a sync keeps it or not: the page's table (#2732).
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn held(now: i64) -> Vec<Held> {
     let mut all: Vec<Held> = (0..LANES.len())
         .flat_map(|lane| started_between(lane, now - HELD_SECS, now))
@@ -500,7 +500,7 @@ pub fn held(now: i64) -> Vec<Held> {
 /// transfer kind, as each stood when the sync wrote it (#2738): what the
 /// page draws from the mirror. A payload that is no transfer's is left
 /// out. Newest first, as [`held`].
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn recorded<'a>(payloads: impl IntoIterator<Item = &'a Value>) -> Vec<Held> {
     let mut all: Vec<Held> = payloads.into_iter().filter_map(of_record).collect();
     newest_first(&mut all);
@@ -564,7 +564,7 @@ impl Transfer {
 /// The transfer keyed `key` as the yard's log has it at `now` (#2747): one
 /// the yard holds or one older, back to the log's start. `None` for a key of
 /// none, or one past the log.
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn logged(key: &str, now: i64) -> Option<Held> {
     let transfer = transfer_of(key)?;
     let started = transfer.started();
@@ -580,7 +580,7 @@ pub fn logged(key: &str, now: i64) -> Option<Held> {
 /// as the sync would have emitted it for `source` (#2747). An empty
 /// `before` is a table with no row: the log past what the yard holds. `None`
 /// for a `before` that keys no transfer.
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn logged_before(
     source: &str,
     now: i64,

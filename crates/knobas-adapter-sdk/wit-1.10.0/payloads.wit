@@ -1,0 +1,45 @@
+package knobas:adapter@1.10.0;
+
+/// Payloads, a family of `knobas:adapter@1.10.0` (#2778): the reads handed
+/// the payload the mirror holds for an item, the payload the last sync or
+/// refresh wrote, for a source that drops an item the mirror is to keep.
+///
+/// Its interfaces are declared in this file, and its functions join the two
+/// worlds below.
+
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it. Empty: the family's reads call nothing of their own.
+world payloads-imports {
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.9 still loads.
+world payloads-exports {
+    export payload-refresh;
+}
+
+/// A refresh handed the payload the mirror holds (#2778, ADR-0031):
+/// `knobas_source::Source::refresh_with_payload`.
+interface payload-refresh {
+    use types.{json, instance, source-error};
+    use refresh.{refresh-answer};
+
+    /// `refresh.refresh` of `entity` (an `EntityRef` in string form), for an
+    /// item the mirror holds live, handed `payload`, the item's payload as
+    /// the last sync or refresh wrote it into the mirror. knobas asks this
+    /// in place of `refresh.refresh` whenever it holds such a payload, and
+    /// `refresh.refresh` for an id it holds none of.
+    ///
+    /// A source that no longer has the item, which the mirror is to keep,
+    /// answers `item` rebuilt from `payload` (title, body text and web
+    /// address as `sync` builds them), its state changed to say so, rather
+    /// than `gone`, which knobas tombstones. One that still has it answers
+    /// as `refresh.refresh` does. A run that meets the dropped item should
+    /// hand it the same way, from what its cursor keeps: a run is not handed
+    /// the mirror's payloads. A read and nothing else: a failed read is an
+    /// error with `sync`'s fault classification. Left out, knobas asks
+    /// `refresh.refresh`.
+    refresh-with-payload: func(instance: instance, entity: string, payload: json) -> result<refresh-answer, source-error>;
+}

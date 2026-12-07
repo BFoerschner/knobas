@@ -111,33 +111,15 @@
 extern crate self as knobas_adapter_sdk;
 
 mod convert;
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod family;
 mod glue;
 pub mod http;
 pub mod markdown;
 
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub use family::byte_reads::{ByteAnswer, ByteSink};
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub use family::code_reads::HeldTrees;
 
 pub use knobas_source as spi;
@@ -161,83 +143,18 @@ use knobas_source::{pipeline, run, view};
 
 /// The `knobas:adapter` version this SDK builds against: its WIT package's,
 /// and this crate's own version.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7",
-    feature = "v1_8",
-    feature = "v1_9"
-)))]
+#[cfg(not(frozen_world))]
 pub const INTERFACE_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The `knobas:adapter` version this SDK builds against: the frozen 1.9.0
-/// world, under the `v1_9` feature.
-#[cfg(all(
-    feature = "v1_9",
-    not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    ))
-))]
-pub const INTERFACE_VERSION: &str = "1.9.0";
-/// The `knobas:adapter` version this SDK builds against: the frozen 1.8.0
-/// world, under the `v1_8` feature.
-#[cfg(all(
-    feature = "v1_8",
-    not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ))
-))]
-pub const INTERFACE_VERSION: &str = "1.8.0";
-/// The `knobas:adapter` version this SDK builds against: the frozen 1.7.0
-/// world, under the `v1_7` feature.
-#[cfg(all(
-    feature = "v1_7",
-    not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5", feature = "v1_6"))
-))]
-pub const INTERFACE_VERSION: &str = "1.7.0";
-/// The `knobas:adapter` version this SDK builds against: the frozen 1.6.0
-/// world, under the `v1_6` feature.
-#[cfg(all(
-    feature = "v1_6",
-    not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5"))
-))]
-pub const INTERFACE_VERSION: &str = "1.6.0";
-/// The `knobas:adapter` version this SDK builds against: the frozen 1.5.0
-/// world, under the `v1_5` feature.
-#[cfg(all(feature = "v1_5", not(any(feature = "v1_0", feature = "v1_3"))))]
-pub const INTERFACE_VERSION: &str = "1.5.0";
-/// The `knobas:adapter` version this SDK builds against: the frozen 1.3.0
-/// world, under the `v1_3` feature.
-#[cfg(all(feature = "v1_3", not(feature = "v1_0")))]
-pub const INTERFACE_VERSION: &str = "1.3.0";
-/// The `knobas:adapter` version this SDK builds against: the frozen 1.0.0
-/// world, under the `v1_0` feature.
-#[cfg(feature = "v1_0")]
-pub const INTERFACE_VERSION: &str = "1.0.0";
+/// The `knobas:adapter` version this SDK builds against: the frozen world
+/// its `v1_M` feature picks (`build.rs`).
+#[cfg(frozen_world)]
+pub const INTERFACE_VERSION: &str = env!("KNOBAS_ADAPTER_WORLD");
 
 /// The generated bindings, for [`export!`] alone. Nothing in them is an
 /// adapter's to name: the SDK's own types stand for every one.
 #[doc(hidden)]
 pub mod bindings {
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8",
-        feature = "v1_9"
-    )))]
+    #[cfg(not(frozen_world))]
     wit_bindgen::generate!({
         world: "adapter",
         path: "../knobas-wasm-host/wit",
@@ -247,17 +164,17 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
-    #[cfg(all(
-        feature = "v1_9",
-        not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7",
-            feature = "v1_8"
-        ))
-    ))]
+    #[cfg(world = "1.10")]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.10.0",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
+    #[cfg(world = "1.9")]
     wit_bindgen::generate!({
         world: "adapter",
         path: "wit-1.9.0",
@@ -267,16 +184,7 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
-    #[cfg(all(
-        feature = "v1_8",
-        not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ))
-    ))]
+    #[cfg(world = "1.8")]
     wit_bindgen::generate!({
         world: "adapter",
         path: "wit-1.8.0",
@@ -286,10 +194,7 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
-    #[cfg(all(
-        feature = "v1_7",
-        not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5", feature = "v1_6"))
-    ))]
+    #[cfg(world = "1.7")]
     wit_bindgen::generate!({
         world: "adapter",
         path: "wit-1.7.0",
@@ -299,10 +204,7 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
-    #[cfg(all(
-        feature = "v1_6",
-        not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5"))
-    ))]
+    #[cfg(world = "1.6")]
     wit_bindgen::generate!({
         world: "adapter",
         path: "wit-1.6.0",
@@ -312,7 +214,7 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
-    #[cfg(all(feature = "v1_5", not(any(feature = "v1_0", feature = "v1_3"))))]
+    #[cfg(world = "1.5")]
     wit_bindgen::generate!({
         world: "adapter",
         path: "wit-1.5.0",
@@ -322,7 +224,7 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
-    #[cfg(all(feature = "v1_3", not(feature = "v1_0")))]
+    #[cfg(world = "1.3")]
     wit_bindgen::generate!({
         world: "adapter",
         path: "wit-1.3.0",
@@ -332,7 +234,7 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
-    #[cfg(feature = "v1_0")]
+    #[cfg(world = "1.0")]
     wit_bindgen::generate!({
         world: "adapter",
         path: "wit-1.0.0",
@@ -389,13 +291,7 @@ pub mod log {
 /// `limits.kept_kib`, and gone when the source's config, credential or
 /// permissions change, when the adapter is updated, and when knobas quits:
 /// keep only what can be fetched again. Needs no permission.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub mod memory {
     pub use crate::family::memory::{get, get_text, remove, set, set_text};
 }
@@ -403,13 +299,7 @@ pub mod memory {
 /// Work that outlives a call (1.8.0, ADR-0065 *Follow-up calls*): a note
 /// left during a call, which the host hands [`Adapter::follow_up`] after the
 /// call has answered.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub mod follow_up {
     pub use crate::family::follow_up::leave;
 }
@@ -417,13 +307,7 @@ pub mod follow_up {
 /// The permissions the reader granted this adapter (1.8.0, ADR-0065): what
 /// its manifest's `permissions` asks for and the reader confirmed. Built
 /// against 1.7.0 or earlier, an adapter can ask for none.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub mod permissions {
     pub use crate::family::credentials::{CREDENTIAL, PASSWORDS, held, holds};
 }
@@ -434,13 +318,7 @@ pub mod permissions {
 /// permission*). Without the permission the host attaches the credential
 /// to requests for the source's own address, spelled as the descriptor's
 /// `credential_spelling` says, and the adapter never sees it.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub mod credential {
     pub use crate::family::credentials::{Facts, Handed, facts, reveal};
 }
@@ -465,9 +343,9 @@ impl Sink {
     /// last. A reading: it cannot fail the sync. Built against 1.0.0, which
     /// has no `walked`, it reports nothing.
     pub fn walked(&mut self, done: u64, of: Option<u64>, unit: &str) {
-        #[cfg(not(feature = "v1_0"))]
+        #[cfg(since_1_3)]
         bindings::knobas::adapter::sink::walked(done, of, unit);
-        #[cfg(feature = "v1_0")]
+        #[cfg(not(since_1_3))]
         let _ = (done, of, unit);
     }
 }
@@ -475,13 +353,13 @@ impl Sink {
 /// Where [`Adapter::download`] streams a download's bytes:
 /// `knobas_source::run::DownloadSink`, owned by the host, which hands each
 /// chunk to the file being written.
-#[cfg(not(feature = "v1_0"))]
+#[cfg(since_1_3)]
 pub struct DownloadSink {
     /// Private, so only the SDK makes one.
     _host: (),
 }
 
-#[cfg(not(feature = "v1_0"))]
+#[cfg(since_1_3)]
 impl DownloadSink {
     /// Once, before the first byte: the file name the source suggests.
     pub fn start(&mut self, file_name: &str) -> Result<(), SourceError> {
@@ -604,7 +482,7 @@ pub trait Adapter: Sized + 'static {
     /// and the page draws as the source's failure.
     /// Built against 1.4.0 or earlier, which has no `docs`, it is never
     /// called.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn project(kind: &str, payload: &serde_json::Value) -> Option<knobas_source::docs::DocContent> {
         let _ = (kind, payload);
         None
@@ -619,7 +497,7 @@ pub trait Adapter: Sized + 'static {
     /// `WriteOp::UpdatePage`, which [`Self::write`] performs. Called as
     /// [`Self::project`] is: no instance, no HTTP, at most 5 s. The default
     /// edits nothing: [`EditRefused::Missing`](knobas_source::docs::EditRefused::Missing).
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn edit_section(
         kind: &str,
         payload: &serde_json::Value,
@@ -636,7 +514,7 @@ pub trait Adapter: Sized + 'static {
     /// Queued as a `WriteOp::CreatePage`. Called as [`Self::project`] is.
     /// The default is [`html_from_text`], plain HTML with the text escaped:
     /// a wiki whose markup is HTML keeps it, any other overrides it.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn body_from_text(text: &str) -> String {
         html_from_text(text)
     }
@@ -651,7 +529,7 @@ pub trait Adapter: Sized + 'static {
     /// tickets' fields are read only in knobas. `export!` exports `tickets`
     /// for every adapter; the host calls it only for one that declares
     /// `edit_ticket`.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5")))]
+    #[cfg(since_1_6)]
     fn ticket_fields(
         &self,
         entity: &str,
@@ -663,7 +541,7 @@ pub trait Adapter: Sized + 'static {
     /// The choices of `field` on `entity` that match `typed` (1.6.0,
     /// ADR-0054): `knobas_source::Source::field_options`. `None`, the
     /// default, is a field with no list.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5")))]
+    #[cfg(since_1_6)]
     fn field_options(
         &self,
         entity: &str,
@@ -683,7 +561,7 @@ pub trait Adapter: Sized + 'static {
     /// [`spi::Capability::Refresh`]; the contract battery's clause 13 holds
     /// both, and holds each answer to what the sync emitted. Built against
     /// 1.3.0 or earlier, which has no `refresh`, it is never called.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         let _ = entity;
         Ok(RefreshAnswer::NotOffered)
@@ -705,7 +583,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default asks `refresh`. Built against 1.9.0 or earlier, it is
     /// never called: knobas asks `refresh`.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn refresh_with_payload(
         &self,
         entity: &str,
@@ -716,7 +594,7 @@ pub trait Adapter: Sized + 'static {
     }
 
     /// `view` is the saved view's payload as this adapter emitted it.
-    #[cfg(not(feature = "v1_0"))]
+    #[cfg(since_1_3)]
     fn translate_query(
         &self,
         view: &serde_json::Value,
@@ -725,7 +603,7 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
-    #[cfg(not(feature = "v1_0"))]
+    #[cfg(since_1_3)]
     fn download(
         &self,
         entity: &str,
@@ -759,13 +637,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default refuses nothing and says no standing, which is what a
     /// component built against 1.7.0 or earlier answers too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn refused_writes(
         &self,
         asks: &[knobas_source::grants::WriteAsk],
@@ -799,13 +671,7 @@ pub trait Adapter: Sized + 'static {
     /// The default reads no bytes (`None`) and says no standing, which is
     /// what a component built against 1.7.0 or earlier answers too: knobas
     /// then shows no image or PDF from its repositories.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn file_bytes(
         &self,
         entity: &str,
@@ -829,13 +695,7 @@ pub trait Adapter: Sized + 'static {
     /// The default reads none (`None`), which is what a component built
     /// against 1.7.0 or earlier answers too: the viewer then says *No
     /// preview* for the source's images and PDFs.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn artifact_bytes(
         &self,
         entity: &str,
@@ -864,13 +724,7 @@ pub trait Adapter: Sized + 'static {
     /// The default reads none (`None`), which is what a component built
     /// against 1.7.0 or earlier answers too: the ticket page and the Secrets
     /// page then preview none of the source's attachments.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn attachment_bytes(
         &self,
         entity: &str,
@@ -891,13 +745,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default reads none (`false`). A component built against 1.7.0 or
     /// earlier is never asked, and keeps its run downloads.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn download_attachment(
         &self,
         entity: &str,
@@ -923,13 +771,7 @@ pub trait Adapter: Sized + 'static {
     /// deadline, keeps no memory for it and drops the notes it leaves. The
     /// default draws nothing (`None`), which is what a component built
     /// against 1.7.0 or earlier answers too: the page waits for the source.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn mirror_view(
         &self,
         entity: &str,
@@ -953,13 +795,7 @@ pub trait Adapter: Sized + 'static {
     /// section in `mirror_listings`, or knobas asks nothing. The default
     /// draws nothing, which is what a component built against 1.7.0 or
     /// earlier answers too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn mirror_listing(
         &self,
         entity: &str,
@@ -983,13 +819,7 @@ pub trait Adapter: Sized + 'static {
     /// The default is [`view`](Adapter::view)'s answer with no standing,
     /// which is what a component built against 1.7.0 or earlier answers
     /// too: every view is read every time.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn view_with_standing(
         &self,
         entity: &str,
@@ -1018,13 +848,7 @@ pub trait Adapter: Sized + 'static {
     /// component built against 1.7.0 or earlier answers too: knobas then
     /// stores no tree of its repositories, and each tree page waits on the
     /// source's view.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_tree(
         &self,
         repository: &str,
@@ -1051,13 +875,7 @@ pub trait Adapter: Sized + 'static {
     /// The default reads none (`None`), which is what a component built
     /// against 1.7.0 or earlier answers too: knobas stores no README of its
     /// repositories, and reads none of their files for *Everything*.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_blob(
         &self,
         repository: &str,
@@ -1083,13 +901,7 @@ pub trait Adapter: Sized + 'static {
     /// [`read_blob`](Adapter::read_blob). So it does for `None`, the
     /// default: this source has no archive. A component built against 1.7.0
     /// or earlier answers that too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_archive(
         &self,
         repository: &str,
@@ -1112,13 +924,7 @@ pub trait Adapter: Sized + 'static {
     /// The default draws nothing from the store (`None`), which is what a
     /// component built against 1.7.0 or earlier answers too: each tree page
     /// then waits on [`view`](Adapter::view).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn tree_ask(
         &self,
         entity: &str,
@@ -1137,13 +943,7 @@ pub trait Adapter: Sized + 'static {
     /// hold the place. Pure, under the same limits as `tree_ask`.
     ///
     /// The default draws nothing (`None`).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn tree_view(
         &self,
         entity: &str,
@@ -1167,13 +967,7 @@ pub trait Adapter: Sized + 'static {
     /// The default is `None`, a section this source does not read so, which
     /// is what a component built against 1.7.0 or earlier answers too: a
     /// page then waits on [`view`](Adapter::view).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn view_at_tip(
         &self,
         entity: &str,
@@ -1202,13 +996,7 @@ pub trait Adapter: Sized + 'static {
     /// The default is `NotOffered`, every parent unwalked, which is what a
     /// component built against 1.7.0 or earlier answers too: its source
     /// falls back to a run after a landed write.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn refresh_under(
         &self,
         entity: &str,
@@ -1234,13 +1022,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default answers *not offered*, which is what a component built
     /// against 1.7.0 or earlier answers too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_secret(
         &self,
         ask: &knobas_source::passwords::SecretAsk,
@@ -1259,13 +1041,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default refuses every write by name, which is what a component
     /// built against 1.7.0 or earlier answers too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn passwords_write(
         &self,
         write: knobas_source::passwords::Write,
@@ -1284,13 +1060,7 @@ pub trait Adapter: Sized + 'static {
     /// usual limits, with nobody waiting. Put what it finds in the kept
     /// memory (`memory`), where the next call reads it. An error is logged
     /// for the source and fails no read. The default does nothing.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn follow_up(&self, note: &str) -> Result<(), SourceError> {
         let _ = note;
         Ok(())
@@ -1311,14 +1081,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default is `None`, no page, which is what a component built
     /// against 1.8.0 or earlier answers too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_view(
         &self,
         address: &knobas_source::page::PageAddress,
@@ -1336,14 +1099,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default is `None`, no rail, which is what a component built
     /// against 1.8.0 or earlier answers too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_rail(&self, page: &str) -> Result<Option<knobas_source::page::PageRail>, SourceError> {
         let _ = page;
         Ok(None)
@@ -1364,14 +1120,7 @@ pub trait Adapter: Sized + 'static {
     ///
     /// The default is `None`, no older rows, which is what a component built
     /// against 1.8.0 or earlier answers too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_older(
         &self,
         address: &knobas_source::page::PageAddress,
@@ -1398,14 +1147,7 @@ pub trait Adapter: Sized + 'static {
     /// The default is `None`, no rows by key: every row an answer left out
     /// stays muted. A component built against 1.8.0 or earlier answers it
     /// too.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_rows(
         &self,
         address: &knobas_source::page::PageAddress,
@@ -1428,14 +1170,7 @@ pub trait Adapter: Sized + 'static {
     /// A pure call, as [`mirror_view`](Adapter::mirror_view) is: no network,
     /// a short deadline. The default draws nothing, and the page waits for
     /// the source; so does a component built against 1.8.0 or earlier.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_draw(
         &self,
         address: &knobas_source::page::PageAddress,
@@ -1456,14 +1191,7 @@ pub trait Adapter: Sized + 'static {
     /// A pure call, as [`page_draw`](Adapter::page_draw) is. The default
     /// draws nothing, and the source's row stands alone until it answers;
     /// so does a component built against 1.8.0 or earlier.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn rail_draw(
         &self,
         page: &str,
@@ -1569,75 +1297,17 @@ mod tests {
     fn the_crate_version_is_the_interface_version_it_binds() {
         let wit = include_str!("../../knobas-wasm-host/wit/adapter.wit");
         assert_eq!(env!("CARGO_PKG_VERSION"), wit_version(wit));
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7",
-            feature = "v1_8",
-            feature = "v1_9"
-        )))]
+        #[cfg(not(frozen_world))]
         assert_eq!(super::INTERFACE_VERSION, wit_version(wit));
-        #[cfg(all(
-            feature = "v1_9",
-            not(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7",
-                feature = "v1_8"
-            ))
-        ))]
+        // The frozen world's folder declares the version its feature names.
+        #[cfg(frozen_world)]
         assert_eq!(
             super::INTERFACE_VERSION,
-            wit_version(include_str!("../wit-1.9.0/adapter.wit"))
-        );
-        #[cfg(all(
-            feature = "v1_8",
-            not(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            ))
-        ))]
-        assert_eq!(
-            super::INTERFACE_VERSION,
-            wit_version(include_str!("../wit-1.8.0/adapter.wit"))
-        );
-        #[cfg(all(
-            feature = "v1_7",
-            not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5", feature = "v1_6"))
-        ))]
-        assert_eq!(
-            super::INTERFACE_VERSION,
-            wit_version(include_str!("../wit-1.7.0/adapter.wit"))
-        );
-        #[cfg(all(
-            feature = "v1_6",
-            not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5"))
-        ))]
-        assert_eq!(
-            super::INTERFACE_VERSION,
-            wit_version(include_str!("../wit-1.6.0/adapter.wit"))
-        );
-        #[cfg(all(feature = "v1_5", not(any(feature = "v1_0", feature = "v1_3"))))]
-        assert_eq!(
-            super::INTERFACE_VERSION,
-            wit_version(include_str!("../wit-1.5.0/adapter.wit"))
-        );
-        #[cfg(all(feature = "v1_3", not(feature = "v1_0")))]
-        assert_eq!(
-            super::INTERFACE_VERSION,
-            wit_version(include_str!("../wit-1.3.0/adapter.wit"))
-        );
-        #[cfg(feature = "v1_0")]
-        assert_eq!(
-            super::INTERFACE_VERSION,
-            wit_version(include_str!("../wit-1.0.0/adapter.wit"))
+            wit_version(include_str!(concat!(
+                "../wit-",
+                env!("KNOBAS_ADAPTER_WORLD"),
+                "/adapter.wit"
+            )))
         );
     }
 }

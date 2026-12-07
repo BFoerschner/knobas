@@ -34,13 +34,7 @@ pub const VAULT: &str = "passwords-role:no!";
 /// `black_box`, so the compiler keeps the literal in the component, where
 /// the patch finds it. Only the 1.8.0 build can be one.
 pub(crate) fn is_vault() -> bool {
-    cfg!(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ))) && core::hint::black_box(VAULT).ends_with("yes")
+    cfg!(since_1_8) && core::hint::black_box(VAULT).ends_with("yes")
 }
 
 /// The vault's two folders, `(key, name)`: [`OFFICE`] sits in [`HARBOUR`],
@@ -74,16 +68,7 @@ const MANUAL: (&str, &str, &[u8]) = (
 
 /// The attachment `id` of the vault's entry `key`, its name and bytes;
 /// `None` in a build that is no vault, or for one the entry does not list.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub(crate) fn attachment(key: &str, id: &str) -> Option<(&'static str, &'static [u8])> {
     (is_vault() && key == ENTRIES[0].0 && id == MANUAL.0).then_some((MANUAL.1, MANUAL.2))
 }
@@ -206,16 +191,7 @@ fn entry(source: &str, key: &str, title: Option<&str>, coded: bool) -> Option<Sy
 
 /// The code key a sync hands beside `item` (#2669): the gate's, and no
 /// other entry's.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub(crate) fn key_beside(fixture: &Fixture, item: &SyncItem) -> Option<OtpKey> {
     (is_vault() && fixture.key(&item.entity.to_string()) == Some(ENTRIES[0].0))
         .then(|| otp_key(SecretText::new(GATE_KEY)))
@@ -229,16 +205,7 @@ pub(crate) fn key_beside(fixture: &Fixture, item: &SyncItem) -> Option<OtpKey> {
 /// refused with it; no answer is [`SourceError::Unconfirmed`]. Every other
 /// write, and every write of a fixture that is no vault, is refused by name,
 /// unless `"performs_undeclared"` has it sent to `<base>/vault/undeclared/`.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub(crate) fn passwords_write(fixture: &Fixture, write: Write) -> Result<Written, SourceError> {
     let undeclared = passwords::undeclared(&fixture.id, write.kind());
     if !is_vault() {
@@ -319,16 +286,7 @@ fn path_of(which: &SecretRef) -> String {
 ///
 /// It logs what it read, as a careless adapter would: the host drops the
 /// line.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub(crate) fn read_secret(fixture: &Fixture, ask: &SecretAsk) -> Result<SecretAnswer, SourceError> {
     let Some(key) = fixture.key(&ask.entity).filter(|_| is_vault()) else {
         return Ok(SecretAnswer::NotOffered);
@@ -372,13 +330,7 @@ pub(crate) fn read_secret(fixture: &Fixture, ask: &SecretAsk) -> Result<SecretAn
     }
     // And leaves the notes of `"behind"` (#2666), as a careless adapter
     // would: the host makes no follow-up of a secret read.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     for note in fixture.behind.iter().flatten() {
         knobas_adapter_sdk::follow_up::leave(note);
     }

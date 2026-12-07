@@ -5,26 +5,14 @@
 //! world. The descriptor keys it declares go in [`describe`], in every
 //! build, so the host's tests see an older build's dropped.
 
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) use current::{
     artifact_bytes, attachment_bytes, download_attachment, file_bytes, read_archive, read_blob,
 };
 use knobas_adapter_sdk::SourceDescriptor;
 
 /// The 1.8.0 build's byte reads: the SDK's sink is in no older world.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod current {
     use knobas_adapter_sdk::spi::view::{Standing, WithStanding};
     use knobas_adapter_sdk::{ByteAnswer, ByteSink, SourceError};
@@ -382,13 +370,7 @@ mod current {
 /// A tar written as it is made, gzipped with stored blocks or not, into the
 /// byte sink (#2680): the fixture has no compressor, and needs none to make
 /// what a forge's `.tar.gz` is.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod archive {
     use knobas_adapter_sdk::{ByteSink, SourceError};
 

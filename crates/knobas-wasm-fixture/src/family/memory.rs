@@ -29,16 +29,7 @@
 use knobas_adapter_sdk::SourceDescriptor;
 
 /// The name the login's account is kept under.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub(crate) const WHO: &str = "who-am-i";
 
 /// This family's keys in the fixture's descriptor.
@@ -50,13 +41,7 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
 /// which is kept once checked. Held to `login` where the config names one;
 /// otherwise a guest's or an anonymous answer is refused, since a kept
 /// guest name would match every later guest listing (#2703).
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn who_am_i(
     base_url: &str,
     login: Option<&str>,
@@ -80,13 +65,7 @@ pub(crate) fn who_am_i(
 
 /// Whether a who-am-I answer names no login at all: empty, `anonymous`, or
 /// a guest (`guest`, XWiki's `XWikiGuest`).
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 fn is_guest(who: &str) -> bool {
     let who = who.to_ascii_lowercase();
     who.is_empty() || who == "anonymous" || who.ends_with("guest")
@@ -97,13 +76,7 @@ fn is_guest(who: &str) -> bool {
 /// missing or names anyone but `who` (a guest's `200` after the password
 /// changed in the product) is the credential's fault, and forgets the kept
 /// login so the next call asks again.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn listing(
     base_url: &str,
     who: &str,
@@ -136,13 +109,7 @@ pub(crate) fn listing(
 }
 
 /// The body `GET url` answered with 200.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn answer(url: &str) -> Result<String, knobas_adapter_sdk::SourceError> {
     use knobas_adapter_sdk::SourceError;
     let trace = crate::fetch::get(url, &crate::fetch::Options::default());
@@ -158,13 +125,7 @@ pub(crate) fn answer(url: &str) -> Result<String, knobas_adapter_sdk::SourceErro
 }
 
 /// One line per step of `script` (the module's `"kept_script"`).
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn script(base_url: &str, script: &str) -> Vec<String> {
     use knobas_adapter_sdk::memory;
     let kept = |result: Result<(), String>| match result {

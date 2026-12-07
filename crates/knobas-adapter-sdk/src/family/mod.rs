@@ -9,11 +9,11 @@ pub(crate) mod credentials;
 pub(crate) mod follow_up;
 pub(crate) mod memory;
 // 1.9.0 (spec #2719): not in the frozen 1.8.0 world.
-#[cfg(not(feature = "v1_8"))]
+#[cfg(since_1_9)]
 mod pages;
 mod passwords;
 // 1.10.0 (#2778): not in the frozen 1.8.0 and 1.9.0 worlds.
-#[cfg(not(any(feature = "v1_8", feature = "v1_9")))]
+#[cfg(since_1_10)]
 mod payloads;
 mod refusals;
 mod sink_notes;
