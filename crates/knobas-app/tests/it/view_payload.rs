@@ -108,6 +108,11 @@ async fn a_transfer_the_yard_no_longer_has_draws_what_the_mirror_kept() {
         "{blocks}"
     );
     assert_eq!(fact(&blocks, "State").as_deref(), Some("running"));
+    // A page draws it too, and holds that read (ADR-0042).
+    let held = shown(&state, &entity).await;
+    let blocks = json_of(&held)["sections"][0]["blocks"].clone();
+    assert_eq!(fact(&blocks, "State").as_deref(), Some("running"));
+    state.live.settled().await;
 
     // The address: its head from the payload, and the trace it draws.
     let page = read(&state, &address).await;
@@ -123,8 +128,8 @@ async fn a_transfer_the_yard_no_longer_has_draws_what_the_mirror_kept() {
     assert!(entries[0].starts_with("Step 1 of"), "{entries:?}");
 
     // A refresh finds it let go and keeps it, removed: the next reads draw
-    // that, the address's trace ending in it, and a view a page draws is
-    // read behind with the payload too.
+    // that, the address's trace ending in it, and the read behind the view
+    // a page holds is asked with the payload too and lands over the draw.
     knobas_app::sources::refresh::refresh(
         &state.scheduler,
         &entity,
@@ -143,7 +148,13 @@ async fn a_transfer_the_yard_no_longer_has_draws_what_the_mirror_kept() {
             .is_some_and(|t| t.starts_with("Let go by the yard")),
         "{entries:?}"
     );
-    let _ = shown(&state, &entity).await;
+    let drawn = shown(&state, &entity).await;
+    let blocks = json_of(&drawn)["sections"][0]["blocks"].clone();
+    assert_eq!(
+        fact(&blocks, "State").as_deref(),
+        Some("running"),
+        "the held read is drawn first"
+    );
     state.live.settled().await;
     let drawn = shown(&state, &entity).await;
     let blocks = json_of(&drawn)["sections"][0]["blocks"].clone();
