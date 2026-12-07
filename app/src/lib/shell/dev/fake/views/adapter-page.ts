@@ -14,7 +14,7 @@
  *
  * Writes (#2748): a transfer's row names its item and carries the actions its state may take, as the fixture's do:
  * *Pause* a running one and *Resume* a paused one ask nothing, *Retry…* a failed one asks in a sentence, a waiting one's
- * *Pause* is disabled with the fixture's reason, a done one has none. A row action the fake's queue sends
+ * *Pause* is disabled with the fixture's reason, a done one has none. Each is bulk-able (#2799). A row action the fake's queue sends
  * ({@link fakeYardAction}) keeps the state it set, so the next read shows it. The yard's head carries *Close the gate…*
  * (a sentence) or *Open the gate* (none), which name no item and so target the address (#2749); the head's fact *gate*
  * says what the last one set.
@@ -199,12 +199,12 @@ function action(label: string, id: string, fields: Partial<ViewAction> = {}): Vi
   return { write_op: "source_action", label, fields: [], confirm: null, primary: false, danger: false, entity: null, values: { id }, disabled: null, with_settings: false, line_comments: "none", ...fields };
 }
 
-/** The actions a transfer in `state` may take, as the fixture's `row_actions`. */
+/** The actions a transfer in `state` may take, as the fixture's `row_actions`: each bulk-able, as in its 1.11.0 build (#2799). */
 function rowActions(state: State, key: string, at: string): ViewAction[] {
-  if (state === "running") return [action("Pause", "pause_transfer")];
-  if (state === "paused") return [action("Resume", "resume_transfer")];
-  if (state === "failed") return [action("Retry…", "retry_transfer", { confirm: `Retry ${key} from ${at}? It runs the step again with what it had.` })];
-  if (state === "waiting") return [action("Pause", "pause_transfer", { disabled: "A waiting transfer can be paused once the yard lets it go." })];
+  if (state === "running") return [action("Pause", "pause_transfer", { bulk: true })];
+  if (state === "paused") return [action("Resume", "resume_transfer", { bulk: true })];
+  if (state === "failed") return [action("Retry…", "retry_transfer", { bulk: true, confirm: `Retry ${key} from ${at}? It runs the step again with what it had.` })];
+  if (state === "waiting") return [action("Pause", "pause_transfer", { bulk: true, disabled: "A waiting transfer can be paused once the yard lets it go." })];
   return [];
 }
 
