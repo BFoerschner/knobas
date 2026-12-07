@@ -398,7 +398,24 @@ async fn a_written_transfer_walks_on_by_the_clock_and_comes_to_rest() {
     let mut sink = knobas_source::contract::VecSink(Vec::new());
     let cursor = source.sync(None, &mut sink).await.expect("synced");
 
-    let failed = first_in(source.as_ref(), "failed").await;
+    // One that failed before its last step, so its walk has steps to take.
+    let mut before_last = None;
+    for row in yard_rows(source.as_ref()).await {
+        let entity = row.entity.clone().unwrap();
+        if word(&row, 0) != "failed" {
+            continue;
+        }
+        let knobas_source::RefreshAnswer::Item(item) =
+            source.refresh(&entity).await.expect("refreshed")
+        else {
+            continue;
+        };
+        if item.payload["step"].as_u64() < item.payload["steps"].as_u64() {
+            before_last = Some(row);
+            break;
+        }
+    }
+    let failed = before_last.expect("a transfer that failed before its last step");
     let retried = failed.entity.clone().unwrap();
     let (_, stop, _) = refreshed_state(source.as_ref(), &retried).await;
     source
