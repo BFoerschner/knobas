@@ -15,7 +15,7 @@ import App from "../../../App.svelte";
 import type { PageAddress } from "../../ipc/entity";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
-import { until } from "../test-wait";
+import { until as waitUntil } from "../test-wait";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 
 /** The fixture's page, as its nav entry addresses it. */
@@ -94,10 +94,35 @@ export function usePageHarness(): void {
 
 /**
  * Fakes the clock from `now`: `Date`, the timeouts and the intervals, so the watch reads only when
- * {@link advanceWatch} moves time. Call it before {@link openPage}. `until` keeps polling on real timers.
+ * {@link advanceWatch} moves time. Call it before {@link openPage}, and wait with this file's {@link until}.
  */
 export function fakeClock(now: number = NOON): void {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now });
+}
+
+/** The real `setTimeout`, taken when this file loads, before any test fakes the clock. */
+const realSetTimeout = globalThis.setTimeout;
+
+/**
+ * Waits for `condition` as `test-wait`'s `until` does, but under {@link fakeClock} the clock stands still while it
+ * waits. Vitest's `waitFor`, which that `until` uses, moves a faked clock on by its poll interval at every look (5 ms),
+ * so a draw slowed by a loaded machine would let the watch read and the running times count on between two
+ * {@link advanceWatch} calls. Here each look runs only the timers already due and the wait itself is on the real clock.
+ */
+export async function until(
+  condition: () => boolean,
+  whatWasWaitedFor: string,
+  { timeout = 3_000, interval = 5 }: { timeout?: number; interval?: number } = {},
+): Promise<void> {
+  if (!vi.isFakeTimers()) return waitUntil(condition, whatWasWaitedFor, { timeout, interval });
+  const start = performance.now();
+  for (;;) {
+    vi.advanceTimersByTime(0);
+    flushSync();
+    if (condition()) return;
+    if (performance.now() - start >= timeout) throw new Error(`${whatWasWaitedFor} (waited ${timeout} ms with the fake clock held at ${new Date().toISOString()})`);
+    await new Promise<void>((resolve) => realSetTimeout(resolve, interval));
+  }
 }
 
 /** Moves the fake clock on by `ms`, running the watch's reads and the counts on the way, then flushes the draw. */
@@ -122,8 +147,9 @@ export const headers = (): string[] => [...(table()?.querySelectorAll("[role=col
 export const drawnRows = (): HTMLElement[] => [...(table()?.querySelectorAll<HTMLElement>(".tf-vt-body > [role=row]") ?? [])];
 /** A row's cells. */
 export const cells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>("[role=gridcell]")];
-/** The drawn rows' item keys, in order. */
-export const rowKeys = (): (string | undefined)[] => drawnRows().map((row) => row.dataset["key"]);
+/** An element's words piece by piece as drawn: each innermost element's words, the empty ones left out (a key cell reads `["reefer-89806319", "Reefer lane"]`). */
+export const lines = (el: Element | null | undefined): string[] =>
+  [...(el?.querySelectorAll("*") ?? [])].filter((one) => one.childElementCount === 0).map(text).filter((words) => words !== "");
 /** The filter bar's pills, as their words and counts, a pressed one marked `*`. */
 export const pills = (): string[] =>
   [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])].map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);

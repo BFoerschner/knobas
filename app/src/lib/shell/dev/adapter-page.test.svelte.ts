@@ -4,27 +4,29 @@
  */
 import { expect, test } from "vitest";
 
-import { until } from "../test-wait";
-import { advanceWatch, cells, drawnRows, fakeClock, headers, openPage, pill, pills, press, reads, rowKeys, text, title, usePageHarness, YARD } from "./page-harness";
+import { advanceWatch, cells, drawnRows, fakeClock, headers, lines, openPage, pill, pills, press, reads, text, title, until, usePageHarness, NOON, YARD } from "./page-harness";
 
 usePageHarness();
+
+/** The Transfer column's first line, row by row: the transfer's key as the reader sees it. */
+const transfers = () => drawnRows().map((row) => lines(cells(row)[1])[0]);
 
 test("the yard opened at its address lists its transfers, and the watch reads again and counts a running one on", async () => {
   fakeClock();
   await openPage(YARD);
   await until(() => drawnRows().length === 39, "the table never drew");
+  expect(Date.now(), "the clock held still while the page drew").toBe(NOON);
   expect(title()).toBe("Yard Failed");
   expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took", "Actions"]);
   expect(reads).toEqual(["a-yard "]);
   const took = () => cells(drawnRows()[0]!)[9];
-  expect(rowKeys()[0]).toBe("reefer-89806319");
+  expect(lines(cells(drawnRows()[0]!)[1])).toEqual(["reefer-89806319", "Reefer lane"]);
   expect(cells(drawnRows()[0]!).slice(2, 4).map(text)).toEqual(["QWRU 1234567", "Discharge"]);
   expect(text(took())).toBe("20s");
 
   await advanceWatch(65_000);
   await until(() => text(took()) === "1m 25s", "the running transfer's time never counted on");
-  expect(reads.length, "the watch read the yard again at its pace").toBeGreaterThan(1);
-  expect(new Set(reads)).toEqual(new Set(["a-yard "]));
+  expect(reads, "the watch read the yard again every 5 s").toEqual(Array(14).fill("a-yard "));
 });
 
 test("a pill changes the address, and the narrowed table is drawn", async () => {
@@ -36,6 +38,6 @@ test("a pill changes the address, and the narrowed table is drawn", async () => 
   await until(() => drawnRows().length === 1, "the failed pill never narrowed the table");
   expect(location.hash).toBe(`${YARD}?state=failed`);
   expect(reads.at(-1)).toBe("a-yard ?state=failed");
-  expect(rowKeys()).toEqual(["rail-89806311"]);
+  expect(transfers()).toEqual(["rail-89806311"]);
   expect(pills().filter((one) => one.endsWith("*"))).toEqual(["Failed 1*"]);
 });
