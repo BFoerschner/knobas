@@ -12,7 +12,7 @@ use knobas_source::table::TableRow;
 use knobas_source::view::{Block, SourceView, ViewValue};
 use serde_json::json;
 
-use crate::refresh::{run_after, scheduled, settled};
+use crate::refresh::{finished_runs, run_after, scheduled, settled, until};
 
 pub(crate) const PAGE: &str = "wasm-fixture:survey-desk";
 
@@ -209,6 +209,81 @@ async fn a_retried_transfer_walks_on_by_the_clock_and_comes_to_rest() {
     .await
     .expect("the refresh answers");
     assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("done"));
+    state.scheduler.shutdown().await;
+}
+
+fn followed(state: &SourcesState) -> Vec<String> {
+    knobas_app::sources::follow_run::followed(&state.scheduler, "yard")
+}
+
+/// Retry `row`'s failed transfer, and wait until the write is sent.
+async fn retry(state: &SourcesState, row: &TableRow) -> i64 {
+    let queued = write_queue::submit_in_background(state, act(row, 0))
+        .await
+        .expect("queued");
+    assert_eq!(settled(state, queued.id).await, WriteState::Sent);
+    queued.id
+}
+
+/// **A retried transfer is followed until it rests** (#2804): the
+/// transfer's kind declares the states it rests in, and its read-back finds
+/// it `running`, none of them, so it is read again on the follow's cadence
+/// though no page shows it. Once the clock walks it to `done`, a read of the
+/// follow brings that into the mirror, with no run of the source, and the
+/// follow ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_transfer_is_followed_until_it_rests() {
+    let state = movable("page_writes_follow").await;
+    let failed = rows(&read(&state, &PageAddress::new(PAGE, "")).await)
+        .into_iter()
+        .find(|r| state_of(r) == "failed")
+        .expect("a failed transfer now");
+    let entity = failed.entity.clone().unwrap();
+    let id = retry(&state, &failed).await;
+    run_after(&state.pool, "yard", id).await;
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
+    until("the retried transfer is followed", || async {
+        followed(&state) == [entity.clone()]
+    })
+    .await;
+    let runs = finished_runs(&state.pool, "yard").await;
+
+    ahead(&state, 120).await;
+    until("the follow brings it rested", || async {
+        mirrored(&state, &entity).await.as_deref() == Some("done")
+    })
+    .await;
+    until("the follow ends", || async { followed(&state).is_empty() }).await;
+    assert_eq!(
+        finished_runs(&state.pool, "yard").await,
+        runs,
+        "followed with no run of the source"
+    );
+    state.scheduler.shutdown().await;
+}
+
+/// **Five follows a source, the oldest stopped** (#2804): six failed
+/// transfers retried one after another, each followed as its write lands;
+/// the sixth stops the first, and the last five are followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sixth_write_s_follow_stops_the_oldest_of_five() {
+    use knobas_app::sources::follow_run::PER_SOURCE;
+    let state = movable("page_writes_follow_cap").await;
+    let failed: Vec<TableRow> = rows(&read(&state, &PageAddress::new(PAGE, "")).await)
+        .into_iter()
+        .filter(|r| state_of(r) == "failed")
+        .take(PER_SOURCE + 1)
+        .collect();
+    assert_eq!(failed.len(), PER_SOURCE + 1, "six failed transfers now");
+    let entities: Vec<String> = failed.iter().map(|r| r.entity.clone().unwrap()).collect();
+    for (row, entity) in failed.iter().zip(&entities) {
+        retry(&state, row).await;
+        until(&format!("{entity} is followed"), || async {
+            followed(&state).contains(entity)
+        })
+        .await;
+    }
+    assert_eq!(followed(&state), entities[1..], "the oldest was stopped");
     state.scheduler.shutdown().await;
 }
 
