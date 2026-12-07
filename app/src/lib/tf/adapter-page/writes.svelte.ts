@@ -8,7 +8,7 @@
  * It targets the item the action or its row names, and otherwise the address it was pressed on (#2749), which the write
  * carries. Its echo stands where it was pressed, *queued*, then *sent*: on the item, or, for an address, by the address
  * and the place it was pressed, the head or its row. It goes when a read asked after the write was sent lands, and once
- * it has been sent the page is read every 2 s for 20 s (`watch.svelte.ts`).
+ * it has landed the page is read every 2 s for 20 s (`watch.svelte.ts`).
  *
  * The page component holds none of this: it hands {@link PageWrites} where it stands and draws {@link PageWrites.dialog}.
  * A single press is {@link PageWrites.act}; a write queued elsewhere for the page (a dialog's primary) is echoed by
@@ -67,16 +67,16 @@ export class PageWrites {
   dialog = $state<OpenWrite | null>(null);
   /** The source's *Ask before every write* (#2750): `undefined` until read, which asks, the safe side. */
   #asks: boolean | undefined = $derived.by(() => {
-    const source = this.host.source();
+    const source = this.#host.source();
     return source === undefined ? undefined : asksFirst(source.id);
   });
 
-  private readonly ports: WritePorts;
-  private readonly host: WriteHost;
+  readonly #ports: WritePorts;
+  readonly #host: WriteHost;
 
   constructor(ports: WritePorts, host: WriteHost) {
-    this.ports = ports;
-    this.host = host;
+    this.#ports = ports;
+    this.#host = host;
     // Read as the page draws, not at the first press, which would ask while the answer is out. Made in the page's
     // script, so the effect is the page's.
     $effect(() => void this.#asks);
@@ -89,8 +89,8 @@ export class PageWrites {
   targetOf(action: ViewAction, on: ActOn): WriteTarget | null {
     const item = action.entity ?? on.entity;
     if (item !== null) return { id: item, address: null };
-    const here = this.host.here();
-    const source = this.host.source();
+    const here = this.#host.here();
+    const source = this.#host.source();
     return here === null || source === undefined ? null : { id: addressTarget(source.id, here), address: here };
   }
 
@@ -100,7 +100,7 @@ export class PageWrites {
    */
   act(action: ViewAction, on: ActOn): void {
     const target = this.targetOf(action, on);
-    const source = this.host.source();
+    const source = this.#host.source();
     if (target === null || source === undefined) return;
     if (opensDialog(action)) this.dialog = { action, target, on };
     else if (this.#asks !== false) this.dialog = { action: { ...action, confirm: askSentence(actionName(action.label), this.titleOf(on), source.display_name || source.id) }, target, on };
@@ -109,7 +109,7 @@ export class PageWrites {
 
   /** What a write pressed at `on` is called by: the row's key, else the page head's title, else the page's name. */
   titleOf(on: ActOn): string {
-    return on.title || this.host.title();
+    return on.title || this.#host.title();
   }
 
   /** What the toast says was queued: *pause on reefer-89806319*. */
@@ -126,9 +126,9 @@ export class PageWrites {
       push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });
       return;
     }
-    const to = this.host.source();
+    const to = this.#host.source();
     try {
-      const write = await this.ports.submitWrite(payload);
+      const write = await this.#ports.submitWrite(payload);
       toastQueued(this.words(action, on), to, { write });
       this.queued({ action, target, on }, write);
     } catch (cause) {
@@ -138,12 +138,12 @@ export class PageWrites {
 
   /**
    * A write queued for `open`: its echo, followed through the queue (held or refused takes it back with a toast), and
-   * once it has been sent the page is read every 2 s for 20 s, so the state it set shows without waiting for the pace.
+   * once it has landed the page is read every 2 s for 20 s, so the state it set shows without waiting for the pace.
    */
   queued(open: OpenWrite, write: QueuedWrite): void {
     const name = actionName(open.action.label);
-    const follow = () => this.host.follow();
-    echoWrite(open.target.id, echoKind(open.target, open.on), name, { write, surface: this.host.surface(), source: this.host.source()?.id ?? null, following: { name }, onsent: follow });
+    const follow = () => this.#host.follow();
+    echoWrite(open.target.id, echoKind(open.target, open.on), name, { write, surface: this.#host.surface(), source: this.#host.source()?.id ?? null, following: { name }, onsent: follow });
     if (write.state === "sent") follow();
   }
 
@@ -157,7 +157,7 @@ export class PageWrites {
       const target = action === null ? (on.entity === null ? null : { id: on.entity, address: null }) : this.targetOf(action, on);
       if (target !== null) targets.set(`${target.id}\u0000${echoKind(target, on)}`, target);
     }
-    const surface = this.host.surface();
+    const surface = this.#host.surface();
     for (const target of targets.values()) {
       const mine = echoesOn(target.id, echoKind(target, on))
         .filter((one: Echo) => one.surface === surface)
@@ -174,7 +174,7 @@ export class PageWrites {
    */
   sentBefore(id: string, address: PageAddress): Set<number> {
     const here = addressTarget(id, address);
-    const surface = untrack(() => this.host.surface());
+    const surface = untrack(() => this.#host.surface());
     const sent = new Set<number>();
     for (const entity of untrack(echoedEntities)) {
       for (const one of untrack(() => echoesOn(entity))) {
