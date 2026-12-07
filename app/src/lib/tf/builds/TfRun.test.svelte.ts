@@ -6,7 +6,7 @@
 import { createRawSnippet, flushSync, mount, unmount, type Snippet } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunRow, SourceView } from "../../ipc/entity";
+import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunLog, RunRow, SourceView } from "../../ipc/entity";
 import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
 import { toasts } from "../../shell/toasts.svelte";
 
@@ -317,9 +317,92 @@ function button(name: string): HTMLButtonElement | undefined {
 
 // -- Overview (R-9.11) ---------------------------------------------------------
 
+// The problem block is a shared part (#2791): this is the run page's own use of it, its actions the run page's.
+test("a failed run's Overview leads with a problem block: the first failed test, its assertion, its actions, and how the runs before it went", async () => {
+  draw();
+  await settle();
+  const problem = target.querySelector(".tf-problem")!;
+  expect(problem.querySelector("h3")?.textContent).toBe("1 test failed: sepa::retry::gives_up_after_max_attempts");
+  expect(problem.querySelector("pre")?.textContent).toBe("assertion `left == right` failed\n  left: 6\n right: 5\n  at tests/sepa_retry.rs:14:5");
+  const acts = [...problem.querySelectorAll(".tf-acts > *")].map((el) => [el.textContent?.trim(), el.getAttribute("href")]);
+  expect(acts).toEqual([
+    ["Show in log", "#/build/teamcity%3AbuildType%3APayout_IntegrationTests/teamcity%3Abuild%3A1187/log"],
+    ["Open the test file", "#/repo/gitea%3Arepo%3Apayout-service/files/tests/sepa_retry.rs"],
+    ["Create ticket…", null],
+  ]);
+  expect(problem.querySelector(".tf-dim")?.textContent).toBe("Also failed in #1185 on this branch. #1186 on main passed.");
+  // Heading, detail, actions, then the context line: the order the README's `build` shot draws.
+  expect([...problem.children].map((el) => el.tagName.toLowerCase())).toEqual(["h3", "pre", "div", "span"]);
+});
+
 // -- Changes and Parameters (R-9.11) ------------------------------------------
 
 // -- the steps bar (#1003, R-9.10) ---------------------------------------------
+
+// The steps bar is a shared part (#2791): this is the run page's own use of it, a press opening its Log tab.
+const STEPPED: RunLog = {
+  total: 9,
+  steps: [
+    { name: "Checkout", first: 1, last: 2, seconds: 12, tone: null },
+    { name: "cargo build --tests", first: 3, last: 5, seconds: 130, tone: "warn" },
+    { name: "cargo test --test sepa_retry", first: 6, last: 9, seconds: 82, tone: "err" },
+  ],
+  lines: Array.from({ length: 9 }, (_, i) => ({
+    number: i + 1,
+    time: "10:06:00",
+    text: i === 8 ? "Process exited with code 101" : `line ${i + 1}`,
+    tone: i === 8 ? ("err" as const) : null,
+    step: i < 2 ? 0 : i < 5 ? 1 : 2,
+  })),
+};
+
+const steps = () => [...target.querySelectorAll<SVGAElement>('.tf-stepsbar [aria-label="Steps"] a')];
+
+test("under the header, the steps bar draws a segment per step, the failed one toned, and a press opens the Log tab at that step", async () => {
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.getAttribute("data-s") ?? "");
+  };
+  const drawn = draw("teamcity:build:1187", undefined, { log: () => Promise.resolve(STEPPED) });
+  await settle();
+  const segments = steps();
+  expect(segments.map((a) => a.querySelector("text")?.textContent)).toEqual(["Checkout", "cargo build --tests", "cargo test --test sepa_retry"]);
+  expect(segments.map((a) => a.querySelector("text")?.getAttribute("class") ?? "")).toEqual(["", "tf-sbcmd", "tf-sbcmd"]);
+  expect(segments.map((a) => a.querySelector("title")?.textContent)).toEqual(["Checkout, 12s", "cargo build --tests, 2m 10s", "cargo test --test sepa_retry, 1m 22s"]);
+  expect(segments.map((a) => a.getAttribute("aria-label"))).toEqual(["Checkout, 12s", "cargo build --tests, 2m 10s", "cargo test --test sepa_retry, 1m 22s"]);
+  expect(segments.map((a) => a.querySelector("rect")?.getAttribute("class"))).toEqual(["tf-sbseg tf-ok", "tf-sbseg tf-ok", "tf-sbseg tf-err"]);
+  // As wide as its time where the bar has no width to fit names to: 130 s of 224 s.
+  expect(parseFloat(segments[1]!.querySelector("svg")!.getAttribute("width")!)).toBeCloseTo(58.04, 1);
+  expect(segments.map((a) => a.querySelectorAll(".tf-sbgap").length)).toEqual([0, 1, 1]);
+  expect(segments.every((a) => a.getAttribute("href") === `#/build/${encodeURIComponent(PIPE)}/${encodeURIComponent("teamcity:build:1187")}/log`)).toBe(true);
+
+  segments[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  drawn.go("log");
+  await settle();
+  expect(target.querySelector<HTMLDetailsElement>('details[data-s="1"]')!.open).toBe(true);
+  expect(scrolled).toEqual(["1"]);
+});
+
+test("the steps bar keeps its room while the log is read, then says a run has no log, or a log no steps", async () => {
+  let answer!: () => void;
+  const late = new Promise<void>((resolve) => (answer = resolve));
+  draw("teamcity:build:1187", undefined, { log: async () => (await late, null) });
+  await settle();
+  const room = () => target.querySelector(".tf-stepsbar");
+  expect(room()?.classList.contains("tf-sbnone"), "the bar's room while the log is read").toBe(true);
+  expect(room()!.textContent?.trim()).toBe("");
+  answer();
+  await settle();
+  expect(room()!.textContent?.trim()).toBe("No log");
+  expect(target.querySelector('[aria-label="Steps"]')).toBeNull();
+  unmount(page!);
+  page = null;
+  draw("teamcity:build:1187", undefined, { log: () => Promise.resolve({ ...STEPPED, steps: [] }) });
+  await settle();
+  expect(room()?.classList.contains("tf-sbnone")).toBe(true);
+  expect(room()!.textContent?.trim()).toBe("No steps in the log");
+  expect(target.querySelector('[aria-label="Steps"]')).toBeNull();
+});
 
 // -- a sync finishing reads again (#1450) ---------------------------------------
 
