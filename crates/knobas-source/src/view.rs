@@ -1889,17 +1889,26 @@ mod tests {
         toolbar.actions = vec![serde_json::from_value(bulk.clone()).unwrap()];
         assert_eq!(toolbar.check_bulk(), Err(format!("the toolbar's {said}")));
         assert_eq!(
-            view(vec![block(serde_json::json!({ "type": "actions", "actions": [bulk] }))]).check_bulk(),
+            view(vec![block(
+                serde_json::json!({ "type": "actions", "actions": [bulk] })
+            )])
+            .check_bulk(),
             Err(format!("an actions block's {said}"))
         );
         assert_eq!(
-            view(vec![block(serde_json::json!({ "type": "note", "text": "", "actions": [bulk] }))]).check_bulk(),
+            view(vec![block(
+                serde_json::json!({ "type": "note", "text": "", "actions": [bulk] })
+            )])
+            .check_bulk(),
             Err(format!("a note's {said}"))
         );
         let mut plain = bulk.clone();
         plain["bulk"] = false.into();
         assert_eq!(
-            view(vec![block(serde_json::json!({ "type": "actions", "actions": [plain] }))]).check_bulk(),
+            view(vec![block(
+                serde_json::json!({ "type": "actions", "actions": [plain] })
+            )])
+            .check_bulk(),
             Ok(())
         );
     }
