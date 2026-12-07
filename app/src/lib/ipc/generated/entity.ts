@@ -5264,6 +5264,17 @@ export type StartWorkStepKind = "create_branch" | "create_pull_request" | "link_
 export type StateChip = { text: string, tone: Tone | null, };
 
 /**
+ * One step of a [`Block::Steps`] (spec #2784, #2792): its name drawn in
+ * its segment, the segment's tone, and the tip said on hover and to a
+ * screen reader. `state` is the view state a press goes to, on the same
+ * page, source and path, in place of the address's own: every key it names
+ * is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+ * clause 34). `None` draws a step no press reaches. Left out when `None`.
+ */
+export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, };
+
+/**
  * One proposal, as the tray draws it: the row, and **both** its ends.
  *
  * Both, unlike [`crate::link::LinkEntry`], which resolves the end the reader is
@@ -5974,6 +5985,14 @@ line_comments: LineComments, };
  *   reads it again: the adapter answers the narrowed view. Drawn as a filter
  *   bar; `/` outside a field goes to its search field. On a detail, which
  *   has no view state, it draws nothing.
+ * - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
+ *   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
+ *   segment each, the names fitted to the bar's width. A step that names a
+ *   view state is pressed to go there, the same page, source and path with
+ *   that view state, so the adapter decides where a step leads (an entry of
+ *   a trace, a tab); one that names none is not pressable. Drawn right after
+ *   a page head, it is part of that head, above its tabs, as the run page's
+ *   bar is. `knobas:adapter@1.11.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6149,7 +6168,11 @@ note: string | null, } | { "type": "columns", columns: Array<Column>, } | { "typ
 /**
  * The panel's track; `None` is the shell's own width for a panel.
  */
-width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, };
+width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, } | { "type": "steps", 
+/**
+ * In the order drawn, the first at the bar's start.
+ */
+steps: Array<Step>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

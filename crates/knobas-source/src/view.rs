@@ -212,6 +212,8 @@ impl SourceView {
                 | Block::Tree { .. }
                 | Block::File { .. }
                 | Block::Filters { .. }
+                // A step sets a view state; it writes nothing.
+                | Block::Steps { .. }
                 // What it arranges is walked on its own.
                 | Block::Columns { .. }
                 | Block::Stack { .. }
@@ -252,6 +254,33 @@ impl SourceView {
                 } else {
                     format!("two tables are named {id:?}: each table of a view names itself apart")
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every step of the view's [`Block::Steps`], those an
+    /// arrangement holds too, names only keys of `keys`, the view state its
+    /// page names (#2792): a press goes to the view state a step names, and a
+    /// key the page does not name is dropped from the address, so such a step
+    /// leads nowhere new. Battery clause 34.
+    ///
+    /// # Errors
+    ///
+    /// The first step that names a key `keys` lacks, in words.
+    pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Steps { steps } = block else {
+                continue;
+            };
+            for step in steps {
+                let named = step.state.iter().flat_map(|state| state.keys());
+                if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
+                    return Err(format!(
+                        "step {:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})",
+                        step.name
+                    ));
+                }
             }
         }
         Ok(())
@@ -467,6 +496,14 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   reads it again: the adapter answers the narrowed view. Drawn as a filter
 ///   bar; `/` outside a field goes to its search field. On a detail, which
 ///   has no view state, it draws nothing.
+/// - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
+///   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
+///   segment each, the names fitted to the bar's width. A step that names a
+///   view state is pressed to go there, the same page, source and path with
+///   that view state, so the adapter decides where a step leads (an entry of
+///   a trace, a tab); one that names none is not pressable. Drawn right after
+///   a page head, it is part of that head, above its tabs, as the run page's
+///   bar is. `knobas:adapter@1.11.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -680,6 +717,10 @@ pub enum Block {
         #[serde(default)]
         actions: Vec<ViewAction>,
     },
+    Steps {
+        /// In the order drawn, the first at the bar's start.
+        steps: Vec<Step>,
+    },
 }
 
 impl Block {
@@ -706,7 +747,8 @@ impl Block {
             | Block::PageHead { .. }
             | Block::Table { .. }
             | Block::Filters { .. }
-            | Block::Note { .. } => Vec::new(),
+            | Block::Note { .. }
+            | Block::Steps { .. } => Vec::new(),
         }
     }
 
@@ -730,7 +772,8 @@ impl Block {
             | Block::PageHead { .. }
             | Block::Table { .. }
             | Block::Filters { .. }
-            | Block::Note { .. } => Vec::new(),
+            | Block::Note { .. }
+            | Block::Steps { .. } => Vec::new(),
         }
     }
 
@@ -766,6 +809,24 @@ pub struct PageTab {
     pub key: String,
     #[serde(default)]
     pub value: Option<String>,
+}
+
+/// One step of a [`Block::Steps`] (spec #2784, #2792): its name drawn in
+/// its segment, the segment's tone, and the tip said on hover and to a
+/// screen reader. `state` is the view state a press goes to, on the same
+/// page, source and path, in place of the address's own: every key it names
+/// is one the page names
+/// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+/// clause 34). `None` draws a step no press reaches. Left out when `None`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct Step {
+    pub name: String,
+    pub tone: Tone,
+    pub tip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, string[]>")]
+    pub state: Option<crate::page::ViewState>,
 }
 
 /// One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
@@ -1715,10 +1776,33 @@ mod tests {
                     actions: vec![],
                 }),
             },
+            Block::Steps {
+                steps: vec![
+                    Step {
+                        name: "Load".into(),
+                        tone: Tone::Ok,
+                        tip: "Load, step 1 of 2".into(),
+                        state: Some(
+                            [
+                                ("tab".to_owned(), vec!["trace".to_owned()]),
+                                ("entry".to_owned(), vec!["0".to_owned()]),
+                            ]
+                            .into(),
+                        ),
+                    },
+                    Step {
+                        name: "Weigh".into(),
+                        tone: Tone::Err,
+                        tip: "Weigh, step 2 of 2".into(),
+                        state: None,
+                    },
+                ],
+            },
         ];
         for block in &probes {
             match block {
-                Block::Note { .. }
+                Block::Steps { .. }
+                | Block::Note { .. }
                 | Block::Stack { .. }
                 | Block::Columns { .. }
                 | Block::SidePanel { .. }
@@ -1799,7 +1883,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 16, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 17, "a block lost its probe");
     }
 
     /// #2773: a read by key or past the mirror names the table it is of, so
@@ -2550,6 +2634,55 @@ mod tests {
                 ("Approve…".to_owned(), Some("No write scope".to_owned())),
                 ("Merge…".to_owned(), None),
             ]
+        );
+    }
+
+    /// #2792: a step's view state names only keys its page names, a step
+    /// that names none passes, and the check finds a steps block inside an
+    /// arrangement. On the wire a step's `state` is left out when `None`.
+    #[test]
+    fn a_step_names_only_keys_its_page_names() {
+        let step = |name: &str, state: Option<&[(&str, &str)]>| Step {
+            name: name.into(),
+            tone: Tone::Ok,
+            tip: format!("{name}, step"),
+            state: state.map(|pairs| {
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), vec![(*v).to_owned()]))
+                    .collect()
+            }),
+        };
+        let view = |steps: Vec<Step>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![Block::Steps { steps }],
+                }],
+            }])
+        };
+        let keys = ["tab".to_owned(), "entry".to_owned()];
+        let fine = view(vec![
+            step("Load", Some(&[("tab", "trace"), ("entry", "0")])),
+            step("Weigh", None),
+        ]);
+        assert_eq!(fine.check_steps(&keys), Ok(()));
+        let stray = view(vec![
+            step("Load", Some(&[("tab", "trace")])),
+            step("Weigh", Some(&[("tab", "trace"), ("at", "3")])),
+        ]);
+        let error = stray.check_steps(&keys).unwrap_err();
+        assert!(
+            error.contains("\"Weigh\"") && error.contains("\"at\""),
+            "names the step and the key: {error}"
+        );
+        let wire = serde_json::to_value(step("Weigh", None)).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "name": "Weigh", "tone": "ok", "tip": "Weigh, step" })
         );
     }
 }

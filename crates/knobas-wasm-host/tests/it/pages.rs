@@ -277,10 +277,17 @@ async fn first_in(source: &dyn Source, state: &str) -> knobas_source::table::Tab
 /// One trace entry as its table row draws it: `(instant, step, tone, what)`.
 type Drawn = (String, String, Tone, String);
 
-/// The trace a transfer's address answers, after its head.
+/// A transfer's address with its *Trace* tab open (#2792).
+fn trace_tab(key: &str) -> PageAddress {
+    let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    address.state.insert("tab".into(), vec!["trace".into()]);
+    address
+}
+
+/// The trace a transfer's address answers on its *Trace* tab, after its head.
 async fn trace_of(source: &dyn Source, key: &str) -> Vec<Drawn> {
     let view = source
-        .page_view(&PageAddress::new(PAGE, format!("transfer/{key}")))
+        .page_view(&trace_tab(key))
         .await
         .expect("the read crosses")
         .expect("the fixture has the page");
@@ -379,6 +386,93 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
     assert!(
         matches!(blocks[..], [Block::PageHead { .. }]),
         "the head alone: {view:?}"
+    );
+}
+
+/// The steps a transfer's address draws after its head (#2792), as
+/// `(name, tone, view state)`.
+async fn steps_of(
+    source: &dyn Source,
+    key: &str,
+) -> Vec<(String, Tone, Option<knobas_source::page::ViewState>)> {
+    let view = source
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{key}")))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let blocks = &view.sections[0].blocks;
+    let [Block::PageHead { tabs, .. }, Block::Steps { steps }] = &blocks[..] else {
+        panic!("a head, then its steps: {view:?}");
+    };
+    let tabs: Vec<_> = tabs
+        .iter()
+        .map(|t| (t.name.as_str(), t.value.as_deref()))
+        .collect();
+    assert_eq!(tabs, [("Overview", None), ("Trace", Some("trace"))]);
+    for step in steps {
+        assert!(
+            step.tip.starts_with(&step.name),
+            "a tip names its step: {step:?}"
+        );
+    }
+    steps
+        .iter()
+        .map(|step| (step.name.clone(), step.tone, step.state.clone()))
+        .collect()
+}
+
+/// A *Steps* block crosses typed (#2792, 1.11.0): a transfer's head draws a
+/// segment for each step its trace reached, the steps before the last
+/// passed and the last toned as it stands, failed or running, and each
+/// opens the *Trace* tab at its heading's entry. No tail of steps to come.
+/// The 1.10.0 build's page names no `entry` key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_s_head_draws_its_steps_each_opening_its_trace_entry() {
+    let source = movable_yard("2026-12-01T12:00:00Z");
+    for (state, last) in [("failed", Tone::Err), ("running", Tone::Info)] {
+        let row = first_in(source.as_ref(), state).await;
+        let steps = steps_of(source.as_ref(), &row.key).await;
+        let trace = trace_of(source.as_ref(), &row.key).await;
+        let headings: Vec<(usize, &Drawn)> = trace
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.3.starts_with("Step "))
+            .collect();
+        assert_eq!(
+            steps.len(),
+            headings.len(),
+            "{state}: {steps:?} for {trace:?}"
+        );
+        let (end, before) = steps.split_last().expect("a step reached");
+        assert!(before.iter().all(|s| s.1 == Tone::Ok), "{state}: {steps:?}");
+        assert_eq!(end.1, last, "{state}: the last is toned as it stands");
+        assert_eq!(end.0, word(&row, 5), "{state}: the last is where it stands");
+        for ((name, _, state_of), (at, heading)) in steps.iter().zip(&headings) {
+            assert_eq!(*name, heading.1);
+            let opens: knobas_source::page::ViewState = [
+                ("tab".to_owned(), vec!["trace".to_owned()]),
+                ("entry".to_owned(), vec![at.to_string()]),
+            ]
+            .into();
+            assert_eq!(state_of.as_ref(), Some(&opens), "{state}: {name}");
+        }
+    }
+
+    let keys = |adapter: &WasmAdapter| -> Vec<String> {
+        adapter
+            .template()
+            .roles
+            .into_iter()
+            .find_map(|claim| claim.page)
+            .expect("the page")
+            .state_keys
+    };
+    assert!(keys(&knobas_wasm_host::load_fixture()).contains(&"entry".to_owned()));
+    assert!(
+        !keys(&knobas_wasm_host::load_fixture_at(
+            &knobas_wasm_host::fixture_component_v1_10()
+        ))
+        .contains(&"entry".to_owned())
     );
 }
 

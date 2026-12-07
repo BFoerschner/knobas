@@ -1016,11 +1016,25 @@ where
             addresses.push(crate::page::PageAddress::new(opens.page.clone(), path));
         }
     }
+    // 34. A step of a steps block names only keys its page names (#2792): a
+    //     press goes to the view state the step names, and a key the page
+    //     does not name is dropped, so the press would lead nowhere new --
+    //     see `SourceView::check_steps`. Held on the same addresses as 33.
     for address in addresses {
         match s.page_view(&address).await {
             Ok(Some(view)) => {
                 if let Err(error) = view.check_tables() {
                     panic!("page_view of {address:?}: {error}");
+                }
+                let keys = d
+                    .roles
+                    .iter()
+                    .find(|claim| claim.role == address.page)
+                    .and_then(|claim| claim.page.as_ref())
+                    .map(|page| page.state_keys.as_slice())
+                    .unwrap_or_default();
+                if let Err(error) = view.check_steps(keys) {
+                    panic!("page_view of {address:?}: clause 34: {error}");
                 }
             }
             Ok(None) => {}
@@ -3468,6 +3482,13 @@ mod tests {
         DrawsTwoTablesNamingNoneBehindTheHost,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a steps block: one step sets `tab`, one sets
+        /// nothing. Conforming (clause 34, #2792).
+        DrawsStepsOnItsKeys,
+        /// The same steps block, one step setting `at`, a key the page does
+        /// not name (clause 34).
+        DrawsAStepOnAKeyItsPageLacks,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3624,6 +3645,12 @@ mod tests {
                         }
                         Behavior::DeclaresAPageWithABlankName => {
                             vec![RoleClaim::new("test:thing", []).with_page(" ")]
+                        }
+                        Behavior::DrawsStepsOnItsKeys | Behavior::DrawsAStepOnAKeyItsPageLacks => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page_state_keys("Things", &["tab"]),
+                            ]
                         }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
                             vec![RoleClaim::new("other-adapter:thing", [])]
@@ -4194,6 +4221,34 @@ mod tests {
                             width: None,
                             panel: Box::new(table(id)),
                             main: Box::new(table("")),
+                        }],
+                    },
+                ])));
+            }
+            let key = match self.behavior {
+                Behavior::DrawsStepsOnItsKeys => Some("tab"),
+                Behavior::DrawsAStepOnAKeyItsPageLacks => Some("at"),
+                _ => None,
+            };
+            if let Some(key) = key
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let steps = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "steps", "steps": [
+                        { "name": "Load", "tone": "ok", "tip": "Load", "state": { key: ["trace"] } },
+                        { "name": "Weigh", "tone": "err", "tip": "Weigh" },
+                    ],
+                }))
+                .expect("a steps block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![crate::view::Block::Stack {
+                            blocks: vec![steps],
                         }],
                     },
                 ])));
@@ -4872,6 +4927,24 @@ mod tests {
         rejects(
             Behavior::DrawsTwoTablesNamingNoneBehindTheHost,
             "fails: protocol: test adapter: page view of \"\": two tables name no `id`",
+        )
+        .await;
+    }
+
+    // -- clause 34: a step names only its page's keys (#2792) ---------------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_steps_name_its_keys() {
+        run(Behavior::DrawsStepsOnItsKeys)
+            .await
+            .expect("a step that sets `tab`, which the page names, and one that sets nothing");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_step_that_sets_a_key_its_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAStepOnAKeyItsPageLacks,
+            "clause 34: step \"Load\" sets key \"at\", which its page does not name",
         )
         .await;
     }
