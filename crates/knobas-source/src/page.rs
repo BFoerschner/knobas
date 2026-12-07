@@ -563,4 +563,19 @@ mod tests {
         );
         assert_eq!(opens.path_of(""), None);
     }
+
+    /// #2808: the key back out of a path the template made; a path it did
+    /// not make, or one with nothing where the key goes, names no item.
+    #[test]
+    fn a_path_names_the_key_its_template_took() {
+        let opens = at("harbour:desk", "transfer/{key}/log").unwrap();
+        for key in ["reefer-1", "a b/c"] {
+            let path = opens.path_of(key).unwrap();
+            assert_eq!(opens.key_of(&path), Some(key));
+        }
+        assert_eq!(opens.key_of("transfer//log"), None);
+        assert_eq!(opens.key_of("transfer/reefer-1"), None);
+        assert_eq!(opens.key_of("lane/reefer-1/log"), None);
+        assert_eq!(opens.key_of(""), None);
+    }
 }

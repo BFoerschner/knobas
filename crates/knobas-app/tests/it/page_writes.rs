@@ -122,7 +122,7 @@ async fn a_row_s_action_is_queued_against_its_item_and_the_next_read_shows_it() 
 /// One source of the fixture, `yard`, its yard on at the wall clock's second
 /// and its clock movable (#2790): a transfer that comes to rest is kept, as
 /// the mirror's expiry reads the wall clock.
-async fn movable(name: &str) -> SourcesState {
+pub(crate) async fn movable(name: &str) -> SourcesState {
     let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     let registry = knobas_app::sources::Registry::default();
     registry.add(adapter).expect("the fixture's kind is free");
@@ -143,7 +143,7 @@ async fn movable(name: &str) -> SourcesState {
 /// Move the yard's clock `secs` seconds past its pinned instant, through
 /// the app's own command: the fixture keeps the lead in its kept memory,
 /// which a changed `"now"` would start anew, and the writes with it.
-async fn ahead(state: &SourcesState, secs: i64) {
+pub(crate) async fn ahead(state: &SourcesState, secs: i64) {
     let kept = knobas_app::sources::crud::reachable_transitions(
         &state.pool,
         &state.secrets,
@@ -156,7 +156,7 @@ async fn ahead(state: &SourcesState, secs: i64) {
     assert_eq!(kept, ["ok"]);
 }
 
-async fn mirrored(state: &SourcesState, entity: &str) -> Option<String> {
+pub(crate) async fn mirrored(state: &SourcesState, entity: &str) -> Option<String> {
     sqlx::query_scalar("select payload->>'state' from sync.live_item where entity_id = $1")
         .bind(entity)
         .fetch_optional(&state.pool)

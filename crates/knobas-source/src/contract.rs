@@ -1022,10 +1022,124 @@ where
                 if let Err(error) = view.check_tables() {
                     panic!("page_view of {address:?}: {error}");
                 }
+                if let Err(error) = view.check_bulk() {
+                    panic!("page_view of {address:?}: {error}");
+                }
             }
             Ok(None) => {}
             Err(error) => panic!("page_view of {address:?} fails: {error}"),
         }
+    }
+    // 34. The views handed the payload (#2808): what knobas asks once the
+    //     mirror holds an item live. Handed the payload the sync emitted,
+    //     every live item's view, with and without its standing, and the
+    //     address clause 31 opens for it answer without failing and draw
+    //     what the source still has as the reads without the payload draw
+    //     it: a view where they draw one, with the same sections, and the
+    //     same standing.
+    check_payload_views(&*s, &d, &sink.0).await;
+    // 35. Only a table row's action is bulk-able (spec #2784, #2799): a
+    //     bulk-able action makes its table draw a box on every row, so on
+    //     the toolbar, an actions block, a page head or a note it means
+    //     nothing -- see `SourceView::check_bulk`. Held on the addresses
+    //     clause 33 reads, in its loop above, and on every item's detail
+    //     (`check_views`).
+}
+
+/// Clause 34: the reads handed the payload agree with the reads without it
+/// for every item the sync emitted live, which the source still has.
+async fn check_payload_views(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) {
+    fn sections(view: Option<&crate::view::SourceView>) -> Option<Vec<(&str, bool)>> {
+        view.map(|view| {
+            view.sections
+                .iter()
+                .map(|section| (section.id.as_str(), section.deferred))
+                .collect()
+        })
+    }
+    for item in items.iter().filter(|item| !item.deleted) {
+        let id = item.entity.to_string();
+        let plain = s
+            .view(&id, None)
+            .await
+            .unwrap_or_else(|error| panic!("the source view of {id} fails: {error}"));
+        let with = s
+            .view_with_payload(&id, None, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "view_with_payload of {id}, handed the payload the sync emitted, fails: {error}"
+                )
+            });
+        assert_eq!(
+            sections(with.as_ref()),
+            sections(plain.as_ref()),
+            "view_with_payload of {id}, an item the source still has, must draw the sections \
+             view draws"
+        );
+        let standing = s
+            .view_with_standing(&id, None)
+            .await
+            .unwrap_or_else(|error| panic!("view_with_standing of {id} fails: {error}"));
+        let both = s
+            .view_with_standing_and_payload(&id, None, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "view_with_standing_and_payload of {id}, handed the payload the sync \
+                     emitted, fails: {error}"
+                )
+            });
+        assert_eq!(
+            (sections(both.answer.as_ref()), both.standing),
+            (sections(standing.answer.as_ref()), standing.standing),
+            "view_with_standing_and_payload of {id}, an item the source still has, must draw \
+             the sections and say the standing view_with_standing does"
+        );
+    }
+    for paths in &d.payload_paths {
+        let (Some(opens), Some(item)) = (
+            &paths.opens_at,
+            items
+                .iter()
+                .find(|item| item.kind == paths.kind && !item.deleted),
+        ) else {
+            continue;
+        };
+        let Some(path) = opens.path_of(&item.entity.key) else {
+            continue;
+        };
+        let address = crate::page::PageAddress::new(opens.page.clone(), path);
+        let plain = s
+            .page_view(&address)
+            .await
+            .unwrap_or_else(|error| panic!("page_view of {address:?} fails: {error}"));
+        let with = s
+            .page_view_with_payload(&address, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "page_view_with_payload of {address:?}, handed the payload the sync emitted \
+                     for {}, fails: {error}",
+                    item.entity
+                )
+            });
+        if let Some(view) = &with
+            && let Err(error) = view.check_tables()
+        {
+            panic!("page_view_with_payload of {address:?}: {error}");
+        }
+        assert_eq!(
+            sections(with.as_ref()),
+            sections(plain.as_ref()),
+            "page_view_with_payload of {address:?}, the address of {}, which the source still \
+             has, must draw the sections page_view draws",
+            item.entity
+        );
     }
 }
 
@@ -2088,7 +2202,8 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// A drawn view is held to the two things the shell depends on: its section
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
-/// tab makes when it is first opened.
+/// tab makes when it is first opened. It is held to clause 35 too: no action
+/// on it is bulk-able outside a table's row (`SourceView::check_bulk`).
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2101,6 +2216,9 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
+        if let Err(error) = view.check_bulk() {
+            panic!("the source view of {id}: {error}");
+        }
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -3466,6 +3584,15 @@ mod tests {
         /// The same two tables behind the external host, which fails the
         /// read of such a view (clause 33).
         DrawsTwoTablesNamingNoneBehindTheHost,
+        /// Claims `test:thing` with a page whose first address answers a
+        /// table whose row carries a bulk-able action: conforming (clause
+        /// 35, #2799).
+        DrawsABulkAbleRowAction,
+        /// The same page with the bulk-able action on its toolbar (clause
+        /// 35).
+        DrawsABulkAbleToolbarAction,
+        /// Marks its item detail's toolbar action bulk-able (clause 35).
+        MarksItsDetailToolbarBulkAble,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Declares `Capability::Refresh` and reads its item back as the
@@ -3492,6 +3619,10 @@ mod tests {
         /// the mirror holds, answers it with another status, as one the
         /// source dropped (#2778), though the source still has it.
         RefreshesWithThePayloadAsDropped,
+        /// Draws its item's view, but handed the payload the mirror holds,
+        /// draws it as one the source dropped (#2808), in a section of its
+        /// own, though the source still has it.
+        ViewsWithThePayloadAsDropped,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -3617,6 +3748,8 @@ mod tests {
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
+                        | Behavior::DrawsABulkAbleRowAction
+                        | Behavior::DrawsABulkAbleToolbarAction
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -4169,6 +4302,33 @@ mod tests {
                      view but one names itself",
                 ));
             }
+            if matches!(
+                self.behavior,
+                Behavior::DrawsABulkAbleRowAction | Behavior::DrawsABulkAbleToolbarAction
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let pause = serde_json::json!({
+                    "write_op": "source_action", "label": "Pause", "confirm": null,
+                    "values": { "id": "pause" }, "bulk": true,
+                });
+                let table = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "table", "columns": [], "empty": "",
+                    "rows": [{ "key": "one", "cells": [], "actions": [pause] }],
+                }))
+                .expect("a table");
+                let mut view = crate::view::SourceView::new(vec![crate::view::ViewSection {
+                    id: "page".into(),
+                    title: "Things".into(),
+                    count: None,
+                    deferred: false,
+                    blocks: vec![table],
+                }]);
+                if self.behavior == Behavior::DrawsABulkAbleToolbarAction {
+                    view.actions = vec![serde_json::from_value(pause).expect("an action")];
+                }
+                return Ok(Some(view));
+            }
             let two = match self.behavior {
                 Behavior::DrawsTwoTablesNamedApart => Some("steps"),
                 Behavior::DrawsTwoTablesNamingNone => Some(""),
@@ -4477,6 +4637,31 @@ mod tests {
             Err(SourceError::protocol(format!("unsupported op: {op:?}")))
         }
 
+        /// Handed the payload, the adapter that draws a live item as dropped
+        /// answers a section of its own (#2808); every other one asks `view`.
+        async fn view_with_payload(
+            &self,
+            entity: &str,
+            section: Option<&str>,
+            payload: &serde_json::Value,
+        ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            use crate::view::{Block, SourceView, ViewSection};
+            if self.behavior != Behavior::ViewsWithThePayloadAsDropped {
+                let _ = payload;
+                return self.view(entity, section).await;
+            }
+            Ok(Some(SourceView::new(vec![ViewSection {
+                id: "kept".into(),
+                title: "Kept".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Text {
+                    text: "the source no longer has it".into(),
+                    markdown: false,
+                }],
+            }])))
+        }
+
         /// The conforming adapter draws an overview and a deferred log, so the
         /// happy path walks both halves of clause 9.
         async fn view(
@@ -4518,6 +4703,13 @@ mod tests {
                 })),
                 (Behavior::DefersASectionItCannotRead, Some(_)) => Ok(Some(SourceView {
                     actions: vec![],
+                    sections: vec![overview("overview")],
+                })),
+                (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
+                    actions: vec![crate::view::ViewAction {
+                        bulk: true,
+                        ..crate::view::ViewAction::new("source_action", "Pause")
+                    }],
                     sections: vec![overview("overview")],
                 })),
                 (_, None) => Ok(Some(SourceView {
@@ -4872,6 +5064,33 @@ mod tests {
         rejects(
             Behavior::DrawsTwoTablesNamingNoneBehindTheHost,
             "fails: protocol: test adapter: page view of \"\": two tables name no `id`",
+        )
+        .await;
+    }
+
+    // -- clause 35: only a table row's action is bulk-able (#2799) --------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_row_action_is_bulk_able() {
+        run(Behavior::DrawsABulkAbleRowAction)
+            .await
+            .expect("a row's action marked bulk-able");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_page_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::DrawsABulkAbleToolbarAction,
+            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_item_detail_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::MarksItsDetailToolbarBulkAble,
+            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
         )
         .await;
     }
@@ -6201,6 +6420,19 @@ mod tests {
         rejects(
             Behavior::RefreshesWithThePayloadAsDropped,
             "refresh_with_payload of test:1 disagrees with the sync at the declared path",
+        )
+        .await;
+    }
+
+    /// What the app asks once the mirror holds the item (#2808, clause
+    /// 34): handed the payload the sync wrote for an item the source still
+    /// has, the view is the one `view` draws, not one drawn as dropped.
+    #[tokio::test]
+    async fn rejects_a_view_with_the_payload_that_draws_a_live_item_as_dropped() {
+        rejects(
+            Behavior::ViewsWithThePayloadAsDropped,
+            "view_with_payload of test:1, an item the source still has, must draw the sections \
+             view draws",
         )
         .await;
     }

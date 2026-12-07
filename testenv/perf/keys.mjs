@@ -337,6 +337,8 @@ const yardWalk = (before) => `${yard}
   return true;`;
 /** The pressed pill's rows drawn: the table holds other rows than before the key. */
 const PILLED = `(() => { const keys = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((row) => row.dataset.key).join(" "); return keys !== "" && keys !== window.__pillFrom; })()`;
+/** The focused row's box ticked: `x` picked it (#2799). */
+const TICKED = `document.activeElement?.querySelector?.("input[type=checkbox]")?.checked === true`;
 /** The next transfer's address drawn: its head's title, another than the one the key left. */
 const WALKED = `(() => { const h = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1"); return !!h && h.textContent.trim() !== "" && h.textContent !== window.__walkFrom; })()`;
 // A new address's first answer is what knobas holds of it, the held read or the mirror's draw (ADR-0067): that is the
@@ -348,6 +350,7 @@ const ADAPTER_ROOT = ".tf-kept:not([hidden]) .tf-pv";
 const CASES = [
   { name: "adapter-pill", presses: [["Running", "Enter"], ["Waiting", "Enter"], ["Failed", "Enter"], ["Paused", "Enter"], ["Done", "Enter"]], setup: yardPill, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: PILLED, joins: ".tf-vt-body" },
   { name: "adapter-pick", presses: [["0", "ArrowDown"], ["3", "ArrowDown"], ["7", "ArrowDown"], ["1", "ArrowDown"], ["5", "ArrowDown"], ["9", "ArrowDown"], ["2", "ArrowDown"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], joins: ".tf-vt-body" },
+  { name: "adapter-tick", presses: [["0", "x"], ["3", "x"], ["7", "x"], ["1", "x"], ["5", "x"], ["9", "x"], ["2", "x"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], ready: TICKED, joins: ".tf-vt-body" },
   { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },

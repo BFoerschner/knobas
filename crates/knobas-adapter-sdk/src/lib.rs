@@ -830,6 +830,33 @@ pub trait Adapter: Sized + 'static {
         ))
     }
 
+    /// The view of an item knobas holds live, handed `payload`, the item's
+    /// payload as your last sync or refresh handed it over (1.11.0, #2808):
+    /// `knobas_source::Source::view_with_payload` and
+    /// `view_with_standing_and_payload`, both answered from this one, so
+    /// you draw a dropped item once. knobas asks it in place of `view`
+    /// whenever it holds such a payload.
+    ///
+    /// For a source that drops an item knobas is to keep, as an
+    /// integration server's housekeeping removes an ended process: draw the
+    /// view from `payload`, saying the source no longer has it. An item the
+    /// source still has is answered as
+    /// [`view_with_standing`](Adapter::view_with_standing) answers it;
+    /// battery clause 34 holds that.
+    ///
+    /// The default asks `view_with_standing`. Built against 1.10.0 or
+    /// earlier, it is never called: knobas asks `view`.
+    #[cfg(since_1_8)]
+    fn view_with_payload(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<knobas_source::view::WithStanding<Option<view::SourceView>>, SourceError> {
+        let _ = payload;
+        self.view_with_standing(entity, section)
+    }
+
     /// The levels of the tree at `commit` of `repository` that knobas does
     /// not hold (1.8.0, #2675): `knobas_source::Source::read_tree`.
     /// `repository` is an entity id of the descriptor's
@@ -1088,6 +1115,31 @@ pub trait Adapter: Sized + 'static {
     ) -> Result<Option<view::SourceView>, SourceError> {
         let _ = address;
         Ok(None)
+    }
+
+    /// The view of `address` where it shows an item knobas holds live,
+    /// handed `payload`, that item's payload as your last sync or refresh
+    /// handed it over (1.11.0, #2808):
+    /// `knobas_source::Source::page_view_with_payload`. An address shows an
+    /// item where its path is the one the item's kind opens at
+    /// (`KindPaths::opens_at`), its key in place of `{key}`. knobas asks it
+    /// in place of `page_view` whenever it holds that item live.
+    ///
+    /// For a source that drops an item knobas is to keep: draw the address
+    /// from `payload`, saying the source no longer has it. An item the
+    /// source still has is answered as `page_view` answers it; battery
+    /// clause 34 holds that.
+    ///
+    /// The default asks `page_view`. Built against 1.10.0 or earlier, it is
+    /// never called: knobas asks `page_view`.
+    #[cfg(since_1_9)]
+    fn page_view_with_payload(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        payload: &serde_json::Value,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = payload;
+        self.page_view(address)
     }
 
     /// The rail of this source's page `page`, the custom role your claim

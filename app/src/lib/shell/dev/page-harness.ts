@@ -158,12 +158,18 @@ export const shown = (): HTMLElement | null => target?.querySelector<HTMLElement
 export const title = (): string => text(shown()?.querySelector("h1"));
 /** The shown page's table. */
 export const table = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-vt") ?? null;
-/** The table's header, column by column. */
-export const headers = (): string[] => [...(table()?.querySelectorAll("[role=columnheader]") ?? [])].map(text);
+/** The table's header, column by column, the pick box's left out (#2799). */
+export const headers = (): string[] => [...(table()?.querySelectorAll("[role=columnheader]") ?? [])].filter((cell) => cell.querySelector("input[type=checkbox]") === null).map(text);
 /** The table's drawn rows. */
 export const drawnRows = (): HTMLElement[] => [...(table()?.querySelectorAll<HTMLElement>(".tf-vt-body > [role=row]") ?? [])];
-/** A row's cells. */
-export const cells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>("[role=gridcell]")];
+/** A row's cells, its pick box's left out (#2799): the first is the table's first column. */
+export const cells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>("[role=gridcell]")].filter((cell) => cell.querySelector("input[type=checkbox]") === null);
+/** A row's pick box (#2799), where its table draws one. */
+export const box = (row: HTMLElement | undefined): HTMLInputElement | null => row?.querySelector<HTMLInputElement>("input[type=checkbox]") ?? null;
+/** The table header's box, which picks every drawn row. */
+export const headBox = (): HTMLInputElement | null => table()?.querySelector<HTMLInputElement>("[role=columnheader] input[type=checkbox]") ?? null;
+/** The keys of the drawn rows whose box is ticked, in the table's order. */
+export const picked = (): string[] => drawnRows().filter((row) => box(row)?.checked === true).map((row) => lines(cells(row)[1])[0]!);
 /** An element's words piece by piece as drawn: each innermost element's words, the empty ones left out (a key cell reads `["reefer-89806319", "Reefer lane"]`). */
 export const lines = (el: Element | null | undefined): string[] =>
   [...(el?.querySelectorAll("*") ?? [])].filter((one) => one.childElementCount === 0).map(text).filter((words) => words !== "");
@@ -207,6 +213,19 @@ export function dialogButton(words: string): HTMLButtonElement {
 /** A click on `el`, then the draw flushed. */
 export function press(el: HTMLElement): void {
   el.click();
+  flushSync();
+}
+
+/** A shift-click on `el` (a range of rows' boxes, #2799), then the draw flushed. */
+export function shiftPress(el: HTMLElement): void {
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+  flushSync();
+}
+
+/** A key pressed on `el`, which has the focus (a row's `x`, #2799): it bubbles to the window as a typed key does. */
+export function keyOn(el: HTMLElement, name: string, mods: KeyboardEventInit = {}): void {
+  el.focus();
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...mods }));
   flushSync();
 }
 
