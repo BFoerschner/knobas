@@ -978,7 +978,7 @@ export function submitWrite(payload: WriteOpPayload, linkTo?: string): Promise<Q
 }
 
 /**
- * Several writes queued as one — `submit_writes` (#2797): a bulk action's one
+ * Several writes queued in one command — `submit_writes` (#2797): a bulk action's one
  * write for each item, or an action that names its items. Each payload is what
  * {@link submitWrite} takes, checked as that checks one; then all are queued
  * in one transaction, in the order given. Resolves with the rows as queued,

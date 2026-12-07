@@ -1238,7 +1238,7 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // The rows a watch's read left out, read by their keys (spec #2719,
         // #2766), appended at the foot (§10.8).
         commands::sources::page_rows,
-        // Several writes queued as one, in order, all or none (spec #2784,
+        // Several writes queued in one command, in order, all or none (spec #2784,
         // #2797), appended at the foot (§10.8).
         commands::entity::submit_writes,
     ]

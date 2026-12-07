@@ -206,7 +206,7 @@ pub async fn submit_write<R: tauri::Runtime>(
     }
 }
 
-/// Several writes queued **as one** (#2797): a bulk action's one write for
+/// Several writes queued **in one command** (#2797): a bulk action's one write for
 /// each item, or an action that names its items. Each payload is what
 /// [`submit_write`] takes, and each is checked as that checks one; then all
 /// are queued in one transaction, in the order given, so a bulk is never half
