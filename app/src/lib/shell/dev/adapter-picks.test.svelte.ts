@@ -28,16 +28,23 @@ async function yard(change?: (handlers: Handlers) => Handlers) {
 }
 
 /** The fake's answer with no action marked bulk-able: a view as a component before 1.11.0 draws it. */
-const noBulk = (handlers: Handlers): Handlers => {
-  const answer = handlers["page_view"]!;
-  return {
-    ...handlers,
-    page_view: async (args) => {
-      const view = (await answer(args)) as SourceView | null;
-      return view === null ? null : (JSON.parse(JSON.stringify(view, (name, value) => (name === "bulk" ? undefined : value))) as SourceView);
-    },
+const noBulk = (handlers: Handlers): Handlers => stripping(() => true)(handlers);
+
+/** The fake's answer with every `bulk` mark taken off while `strip()` says so, and each read counted in `reads`. */
+const stripping =
+  (strip: () => boolean, reads: { count: number } = { count: 0 }) =>
+  (handlers: Handlers): Handlers => {
+    const answer = handlers["page_view"]!;
+    return {
+      ...handlers,
+      page_view: async (args) => {
+        reads.count += 1;
+        const view = (await answer(args)) as SourceView | null;
+        if (view === null || !strip()) return view;
+        return JSON.parse(JSON.stringify(view, (name, value) => (name === "bulk" ? undefined : value))) as SourceView;
+      },
+    };
   };
-};
 
 test("a table whose rows carry a bulk-able action draws a box on every row and in its header, and one with none draws no column", async () => {
   await yard();
@@ -99,6 +106,15 @@ test("x picks the focused row, and again unpicks it", async () => {
   expect(picked()).toEqual([]);
 });
 
+test("x on a row whose box has the focus picks that row", async () => {
+  await yard();
+  // A press on a box focuses it in Chrome; `x` then still picks the row it stands in.
+  keyOn(box(rowOf(FIRST[4]!))!, "x");
+  expect(picked()).toEqual([FIRST[4]]);
+  keyOn(box(rowOf(FIRST[4]!))!, "x");
+  expect(picked()).toEqual([]);
+});
+
 test("Esc clears the picks before anything else, and a second Esc does what it did before", async () => {
   await yard();
   press(box(rowOf(FIRST[0]!))!);
@@ -111,10 +127,13 @@ test("Esc clears the picks before anything else, and a second Esc does what it d
 });
 
 test("a filter change clears the picks, and a read that lands keeps them", async () => {
-  await yard();
+  const reads = { count: 0 };
+  await yard(stripping(() => false, reads));
   press(box(rowOf(FIRST[0]!))!);
   press(box(rowOf(FIRST[2]!))!);
+  const before = reads.count;
   await advanceWatch(10_000);
+  await until(() => reads.count >= before + 2, "the watch never read twice");
   expect(picked(), "the watch read twice").toEqual([FIRST[0], FIRST[2]]);
 
   press(pill("Running"));
@@ -135,4 +154,16 @@ test("while a row is picked new rows wait, and join once nothing is picked and t
   press(box(rowOf(FIRST[3]!))!);
   await until(() => transfers()[0] !== FIRST[0], "the waiting rows never joined once nothing was picked");
   expect(FIRST, "a new transfer leads").not.toContain(transfers()[0]);
+});
+
+test("a pick on a table that no longer draws boxes goes, and holds no new rows back", async () => {
+  let strip = false;
+  await yard(stripping(() => strip));
+  joinYard(1);
+  press(box(rowOf(FIRST[3]!))!);
+  strip = true;
+  await advanceWatch(5_000);
+  await until(() => headBox() === null, "the boxes never went once no action was bulk-able");
+  await advanceWatch(5_000);
+  await until(() => !FIRST.includes(transfers()[0]!), "the new rows never joined once the pick went with its box");
 });

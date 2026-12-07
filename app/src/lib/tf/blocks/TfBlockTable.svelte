@@ -203,11 +203,19 @@
     if (!anyPicked || !shown()) return;
     return untrack(() => layers.add({ kind: "panel", close: () => picks.clear() }));
   });
+  /** The drawn rows' keys in the table's order: what the header box picks and a shift-click's range runs over. */
+  const order = $derived(rows.map((row) => row.key));
+  // A pick of a row no longer drawn, or on a table that no longer draws boxes, goes: nobody can see it or act on it, and
+  // it would hold new rows back with nothing picked on screen.
+  $effect(() => {
+    const drawn = bulking ? order : [];
+    untrack(() => picks.keep(drawn));
+  });
   /** The header box's tick and dash: every drawn row picked, or only some. */
-  const standing = $derived(bulking ? picks.standing(rows.map((row) => row.key)) : { all: false, some: false });
+  const standing = $derived(bulking ? picks.standing(order) : { all: false, some: false });
   /** A row's box pressed: picks or unpicks it, or with shift picks the range from the box last pressed. */
   function pickBox(event: MouseEvent & { currentTarget: HTMLInputElement }, key: string) {
-    if (event.shiftKey) picks.stretch(rows.map((row) => row.key), key);
+    if (event.shiftKey) picks.stretch(order, key);
     else picks.flip(key);
     // The box toggled itself; one whose pick did not change (a range over it) is set back to the pick.
     flushSync();
@@ -215,7 +223,7 @@
   }
   /** The header's box pressed: picks every drawn row, or clears the picks when each is picked. */
   function pickEvery(event: MouseEvent & { currentTarget: HTMLInputElement }) {
-    picks.every(rows.map((row) => row.key));
+    picks.every(order);
     flushSync();
     event.currentTarget.checked = standing.all;
     event.currentTarget.indeterminate = standing.some;
@@ -324,8 +332,9 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    // A key on one of the row's actions is the action's.
-    if (event.target !== event.currentTarget) return;
+    // A key on one of the row's actions is the action's. `x` on the row's box is the row's: a press on the box focuses it.
+    const onBox = event.target instanceof Element && event.target.closest(".tf-vt-pick") !== null;
+    if (event.target !== event.currentTarget && !(onBox && event.key === "x")) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
     const at = rows.findIndex((row) => row.key === focusKey);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -335,7 +344,7 @@
       event.preventDefault();
       open(rows[at]!);
     } else if (event.key === "x" && !event.shiftKey && bulking && event.currentTarget instanceof HTMLElement) {
-      // The row that has the focus, which a press on its box or its action may have given it as well as the arrows.
+      // The row the key landed on: the focused row, or the row whose box has the focus.
       const key = event.currentTarget.dataset["key"];
       if (key === undefined) return;
       event.preventDefault();

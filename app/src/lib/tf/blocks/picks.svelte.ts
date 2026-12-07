@@ -72,6 +72,15 @@ export class Picks {
     return this.#keys.size === 0 ? [] : rows.filter((row) => this.#keys.has(row.key));
   }
 
+  /** Keeps only the picks of `order`'s rows: a row no longer drawn can be neither seen nor acted on. */
+  keep(order: readonly string[]): void {
+    if (this.#keys.size === 0) return;
+    const drawn = new Set(order);
+    if ([...this.#keys].every((key) => drawn.has(key))) return;
+    this.#keys = new Set([...this.#keys].filter((key) => drawn.has(key)));
+    if (this.#anchor !== null && !drawn.has(this.#anchor)) this.#anchor = null;
+  }
+
   clear(): void {
     this.#anchor = null;
     if (this.#keys.size > 0) this.#keys = new Set();
