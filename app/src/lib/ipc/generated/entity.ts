@@ -5870,7 +5870,17 @@ entity: string | null,
  * entity's diff (issue #709; [`Block::Diff`]'s `commentable`). Absent on
  * the wire reads as [`LineComments::None`].
  */
-line_comments: LineComments, };
+line_comments: LineComments, 
+/**
+ * The action may be taken on several rows at once (spec #2784, #2799):
+ * a [`TableRow`](crate::table::TableRow)'s action marked so makes its
+ * table draw a box on every row, and the rows the reader picks take it
+ * together, one write for each (CONTEXT.md *bulk action*). Only a table
+ * row's action is bulk-able. Off by default; left out of the wire when
+ * off, so a view that marks none reads as before. Interface 1.11.0 and
+ * newer.
+ */
+bulk?: boolean, };
 
 /**
  * One typed piece of a section. The vocabulary the shell draws, and nothing
