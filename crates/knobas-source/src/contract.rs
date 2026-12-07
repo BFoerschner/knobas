@@ -1041,7 +1041,10 @@ where
                         continue;
                     };
                     for tab in tabs {
-                        let mut open = crate::page::PageAddress::new(address.page.clone(), address.path.clone());
+                        let mut open = crate::page::PageAddress::new(
+                            address.page.clone(),
+                            address.path.clone(),
+                        );
                         if let Some(value) = &tab.value {
                             open.state.insert(tab.key.clone(), vec![value.clone()]);
                         }
@@ -3630,6 +3633,14 @@ mod tests {
         DrawsAProblem,
         /// The same problem block with a blank heading (clause 35).
         DrawsAProblemWithABlankHeading,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a head with the tabs *Overview* and *Trace*
+        /// (`tab=trace`), and whose *Trace* draws a timeline, oldest first:
+        /// conforming (clause 36, #2794).
+        DrawsATimelineOnATab,
+        /// The same, its timeline's second instant before its first, on the
+        /// *Trace* tab alone (clause 36, which reads the tabs a head names).
+        DrawsATimelineGoingBackOnATab,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3793,7 +3804,10 @@ mod tests {
                         Behavior::DeclaresAPageWithABlankName => {
                             vec![RoleClaim::new("test:thing", []).with_page(" ")]
                         }
-                        Behavior::DrawsStepsOnItsKeys | Behavior::DrawsAStepOnAKeyItsPageLacks => {
+                        Behavior::DrawsStepsOnItsKeys
+                        | Behavior::DrawsAStepOnAKeyItsPageLacks
+                        | Behavior::DrawsATimelineOnATab
+                        | Behavior::DrawsATimelineGoingBackOnATab => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4420,6 +4434,46 @@ mod tests {
                         count: None,
                         deferred: false,
                         blocks: vec![problem],
+                    },
+                ])));
+            }
+            let second = match self.behavior {
+                Behavior::DrawsATimelineOnATab => Some("2026-12-01T11:59:41.007Z"),
+                Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
+                _ => None,
+            };
+            if let Some(second) = second
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let on_trace = address
+                    .state
+                    .get("tab")
+                    .is_some_and(|tab| tab == &["trace"]);
+                let block = if on_trace {
+                    serde_json::json!({ "type": "timeline", "entries": [
+                        { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
+                        { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed.",
+                          "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }] },
+                    ] })
+                } else {
+                    serde_json::json!({
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [],
+                        "tabs": [
+                            { "name": "Overview", "key": "tab", "value": null },
+                            { "name": "Trace", "key": "tab", "value": "trace" },
+                        ],
+                    })
+                };
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
                     },
                 ])));
             }
@@ -5158,6 +5212,26 @@ mod tests {
         rejects(
             Behavior::DrawsAProblemWithABlankHeading,
             "clause 35: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    // -- clause 36: a timeline keeps its shape, on a tab too (#2794) --------
+
+    #[tokio::test]
+    async fn accepts_a_trace_tab_whose_timeline_keeps_its_shape() {
+        run(Behavior::DrawsATimelineOnATab)
+            .await
+            .expect("a timeline oldest first, its chip on a key the page names, on a tab");
+    }
+
+    /// The timeline stands on the *Trace* tab alone: the clause reads the
+    /// tabs the first address's head names to find it.
+    #[tokio::test]
+    async fn rejects_a_timeline_on_a_tab_whose_instants_go_back() {
+        rejects(
+            Behavior::DrawsATimelineGoingBackOnATab,
+            "clause 36: timeline entry 1 (\"Lift failed.\") at 2026-12-01T11:59:40.249Z is before the entry before it",
         )
         .await;
     }

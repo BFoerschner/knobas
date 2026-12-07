@@ -297,7 +297,10 @@ impl SourceView {
             let mut before: Option<chrono::DateTime<chrono::FixedOffset>> = None;
             for (n, entry) in entries.iter().enumerate() {
                 let at = chrono::DateTime::parse_from_rfc3339(&entry.at).map_err(|error| {
-                    format!("timeline entry {n} ({:?}) is at {:?}, not RFC 3339: {error}", entry.text, entry.at)
+                    format!(
+                        "timeline entry {n} ({:?}) is at {:?}, not RFC 3339: {error}",
+                        entry.text, entry.at
+                    )
                 })?;
                 if before.is_some_and(|before| at < before) {
                     return Err(format!(
@@ -308,7 +311,10 @@ impl SourceView {
                 before = Some(at);
                 for chip in &entry.chips {
                     if chip.label.trim().is_empty() {
-                        return Err(format!("a chip of timeline entry {n} ({:?}) has no words", entry.text));
+                        return Err(format!(
+                            "a chip of timeline entry {n} ({:?}) has no words",
+                            entry.text
+                        ));
                     }
                     if let Some(key) = chip.state.keys().find(|key| !keys.contains(key)) {
                         return Err(format!(
@@ -2129,8 +2135,10 @@ mod tests {
             }
         );
         assert_eq!(serde_json::to_value(&block).unwrap(), wire);
-        let chip: TimelineChip =
-            serde_json::from_value(serde_json::json!({ "label": "crane-4", "path": "crane/crane-4" })).unwrap();
+        let chip: TimelineChip = serde_json::from_value(
+            serde_json::json!({ "label": "crane-4", "path": "crane/crane-4" }),
+        )
+        .unwrap();
         assert!(chip.state.is_empty());
         assert_eq!(
             serde_json::to_value(&chip).unwrap(),
@@ -2181,20 +2189,40 @@ mod tests {
         assert_eq!(fine.check_timelines(&keys), Ok(()));
         let failure = |v: SourceView| v.check_timelines(&keys).unwrap_err();
         let back = failure(view(
-            vec![entry(same_ms, vec![]), entry("2026-12-01T11:59:40.249Z", vec![])],
+            vec![
+                entry(same_ms, vec![]),
+                entry("2026-12-01T11:59:40.249Z", vec![]),
+            ],
             None,
         ));
-        assert!(back.contains("entry 1") && back.contains("before"), "{back}");
+        assert!(
+            back.contains("entry 1") && back.contains("before"),
+            "{back}"
+        );
         let unparsed = failure(view(vec![entry("11:59:40", vec![])], None));
         assert!(unparsed.contains("RFC 3339"), "{unparsed}");
-        let full: Vec<TimelineEntry> = (0..TIMELINE_ENTRIES).map(|_| entry(same_ms, vec![])).collect();
-        assert_eq!(view(full.clone(), Some(1204)).check_timelines(&keys), Ok(()));
-        let over = failure(view([full.clone(), vec![entry(same_ms, vec![])]].concat(), None));
+        let full: Vec<TimelineEntry> = (0..TIMELINE_ENTRIES)
+            .map(|_| entry(same_ms, vec![]))
+            .collect();
+        assert_eq!(
+            view(full.clone(), Some(1204)).check_timelines(&keys),
+            Ok(())
+        );
+        let over = failure(view(
+            [full.clone(), vec![entry(same_ms, vec![])]].concat(),
+            None,
+        ));
         assert!(over.contains("501 entries"), "{over}");
         let total = failure(view(vec![entry(same_ms, vec![])], Some(1)));
         assert!(total.contains("`total` is 1"), "{total}");
-        let stray = failure(view(vec![entry(same_ms, vec![chip("crane-4", "at")])], None));
-        assert!(stray.contains("\"crane-4\"") && stray.contains("\"at\""), "{stray}");
+        let stray = failure(view(
+            vec![entry(same_ms, vec![chip("crane-4", "at")])],
+            None,
+        ));
+        assert!(
+            stray.contains("\"crane-4\"") && stray.contains("\"at\""),
+            "{stray}"
+        );
         let blank = failure(view(vec![entry(same_ms, vec![chip(" ", "tab")])], None));
         assert!(blank.contains("no words"), "{blank}");
     }

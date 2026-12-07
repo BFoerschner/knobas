@@ -296,11 +296,16 @@ async fn timeline_of(
         .await
         .expect("the read crosses")
         .expect("the fixture has the page");
-    let mut timelines = view.every_block().into_iter().filter_map(|block| match block {
-        Block::Timeline { entries, total } => Some((entries.clone(), *total)),
-        _ => None,
-    });
-    let one = timelines.next().unwrap_or_else(|| panic!("a timeline: {view:?}"));
+    let mut timelines = view
+        .every_block()
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Timeline { entries, total } => Some((entries.clone(), *total)),
+            _ => None,
+        });
+    let one = timelines
+        .next()
+        .unwrap_or_else(|| panic!("a timeline: {view:?}"));
     assert!(timelines.next().is_none(), "one timeline: {view:?}");
     one
 }
@@ -368,7 +373,9 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
     let (entries, total) = timeline_of(source.as_ref(), &failed.key).await;
     assert_eq!(total, None, "a trace under the limit is whole");
     assert!(
-        entries.iter().all(|e| e.heading == e.text.starts_with("Step ")),
+        entries
+            .iter()
+            .all(|e| e.heading == e.text.starts_with("Step ")),
         "headings: {entries:?}"
     );
     let chips: Vec<_> = entries.iter().filter(|e| !e.chips.is_empty()).collect();

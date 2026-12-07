@@ -130,7 +130,11 @@ pub(crate) fn page_view_with_payload(
     {
         fixture.healthy()?;
         let tab = address.state.get("tab").and_then(|tab| tab.first());
-        return Ok(Some(decoded(dropped(&kept, &trace, tab.map(String::as_str)))));
+        return Ok(Some(decoded(dropped(
+            &kept,
+            &trace,
+            tab.map(String::as_str),
+        ))));
     }
     page_view(fixture, address)
 }

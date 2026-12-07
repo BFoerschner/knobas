@@ -425,7 +425,12 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
         .collect();
     assert_eq!(tabs, ["Overview", "Trace"]);
     let blocks = json_of(&kept)["sections"][0]["blocks"].clone();
-    let types: Vec<&str> = blocks.as_array().unwrap().iter().map(|b| b["type"].as_str().unwrap()).collect();
+    let types: Vec<&str> = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["type"].as_str().unwrap())
+        .collect();
     assert_eq!(types, ["page_head", "steps", "facts"], "the Overview");
     let mut on_trace = address.clone();
     on_trace.state.insert("tab".into(), vec!["trace".into()]);
@@ -450,10 +455,7 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
     assert_eq!(rows[0]["heading"], true);
     let last = rows.last().unwrap();
     assert!(text(last).starts_with("Let go by the yard at"), "{last}");
-    let instants: Vec<&str> = rows
-        .iter()
-        .map(|row| row["at"].as_str().unwrap())
-        .collect();
+    let instants: Vec<&str> = rows.iter().map(|row| row["at"].as_str().unwrap()).collect();
     assert!(instants.windows(2).all(|w| w[0] < w[1]), "{instants:?}");
 
     let config = json!({ "lanes": true, "now": past.to_rfc3339() });
