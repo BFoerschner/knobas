@@ -29,7 +29,7 @@
   import { codeRows } from "../fonts.svelte";
   import { marks } from "../filter/filter";
   import type { RunPorts } from "./pipeline-ports";
-  import { isCommand } from "./run-reads";
+  import { isCommand } from "../steps-bar";
   import {
     findCount,
     hitsIn,

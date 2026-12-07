@@ -26,6 +26,7 @@
   import { heldOrder } from "../filter/ranked.svelte";
   import TfNothingHere from "../TfNothingHere.svelte";
   import TfRunGlyph from "../builds/TfRunGlyph.svelte";
+  import TfProblem from "../TfProblem.svelte";
   import { pipelineHash, runAt, runGlyph, runHash, runTone, shortTime, stateWord, testsWords, toneWord } from "../builds/builds";
   import { branchName } from "../builds/pipeline";
   import { secondsLabel } from "../../time/format";
@@ -586,15 +587,17 @@
       {#each only.slice(0, PROBLEMS_SHOWN) as { row } (row.entity_id)}
         {@const run = latestOn(row, current)!}
         {@const there = latestOn(row, def)}
-        <div class="tf-problem">
-          <h3>{row.name} {isDefault ? `fails on ${def}` : there === null ? `fails here and has not run on ${def}` : `fails here and passes on ${def}`}</h3>
-          <p class="tf-dim">{run.tests !== null ? `${testsWords(run.tests)} in ` : ""}{run.number !== null ? `#${run.number}, ` : ""}{when(run)}.</p>
-          <div class="tf-acts">
+        <TfProblem
+          heading="{row.name} {isDefault ? `fails on ${def}` : there === null ? `fails here and has not run on ${def}` : `fails here and passes on ${def}`}"
+          context="{run.tests !== null ? `${testsWords(run.tests)} in ` : ''}{run.number !== null ? `#${run.number}, ` : ''}{when(run)}."
+          contextFirst
+        >
+          {#snippet actions()}
             <a class="tf-btn tf-sm" href="{runHash(row.entity_id, run.entity_id)}/log">Log</a>
             <a class="tf-btn tf-sm" href={runHash(row.entity_id, run.entity_id)}>Open run</a>
             <a class="tf-btn tf-sm tf-ghost" href={pipelineHref(row.entity_id)}>All its runs</a>
-          </div>
-        </div>
+          {/snippet}
+        </TfProblem>
       {:else}
         <p class="tf-rbp-ok">
           <TfRunGlyph {...busy > 0 ? { tone: "run" as const, word: "Running" } : { tone: "ok" as const, word: "Passed" }} />

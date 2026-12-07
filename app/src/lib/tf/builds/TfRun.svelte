@@ -15,8 +15,9 @@
     details as the source wrote them, *Show it in the log*, *Open the test
     file* where the details name a path, *Create ticket* or the ticket
     filed from it (#1451, `TfRunTicket`), and the line saying how the runs
-    before it went); a running run says what it is doing; then the *Run*
-    panel and the first four *Artifacts*.
+    before it went), drawn by the shared problem block (`TfProblem`, #2791);
+    a running run says what it is doing; then the *Run* panel and the first
+    four *Artifacts*.
   - **Changes**: the commits in the run, each opening its commit.
   - **Parameters**: each value in this run beside the default, the branch,
     and *Run again with these…*.
@@ -25,12 +26,12 @@
     `run_tests`, `run_artifacts`). A download, here and on the Overview, goes
     through knobas into the downloads folder (`download_run_file`, D8).
 
-  - **Steps bar** (#1003, R-9.10), under the header on every tab: one
+  - **Steps bar** (#1003, R-9.10; the shared `TfStepsBar`, #2791), under the header on every tab: one
     segment per step of the run's log (`run_log`'s steps, #854), as wide as
     its time, toned by result, the duration as its tip. A click opens the
     Log tab at that step. The page reads the log once and hands that read to
     the Log tab; a run in flight is read again when the Log tab opens. No
-    log, or a log without steps, draws no bar.
+    log, or a log without steps, draws the bar's empty room saying so.
 
   - **In flight** (the TeamCity run fix, 2026-11-25, `runs-in-flight.ts`): a refresh with no write that moved the run
     reads its row and item again, and the whole page when it went from queued to running or to finished; the run is
@@ -68,7 +69,6 @@
   import { parentPage } from "../page-name.svelte";
   import TfHeaderRefresh from "../TfHeaderRefresh.svelte";
   import { commitHash, fileHash } from "../repo/repo";
-  import { fitLabel } from "../time/day-view";
   import { RunHold } from "./run-hold.svelte";
   import { failedRun, pipelineHash, runTone, stateWord } from "./builds";
   import { runsRead } from "./runs-read.svelte";
@@ -102,8 +102,9 @@
   import TfRunLog from "./TfRunLog.svelte";
   import TfRunTests from "./TfRunTests.svelte";
   import TfRunTicket from "./TfRunTicket.svelte";
-  import { downloadAndSay, fitSteps, isCommand, stepSegments } from "./run-reads";
-  import { fonts } from "../fonts.svelte";
+  import { downloadAndSay, stepSegments, type StepSegment } from "./run-reads";
+  import TfStepsBar from "../TfStepsBar.svelte";
+  import TfProblem from "../TfProblem.svelte";
   import {
     RUN_TABS,
     noSuchRunTab,
@@ -506,47 +507,13 @@
   const jobBranch = $derived(held === null ? null : jobBranchFor(held, jobBranches));
   const read = $derived(stepSegments(log, inFlight, settings?.steps ?? []));
 
-  /** The header's chip: the run's own word, *running* or *queued* while in flight. */
-  /** A step's name at what its segment holds: whole, or ended with an ellipsis, never cut mid-letter. */
-  let barPx = $state(0);
-  let pen: CanvasRenderingContext2D | null = null;
-  function measureBar(bar: HTMLElement) {
-    // Read now, before the bar first paints: the observer's first answer came a frame late, and the steps fitted to no width
-    // drew once and then moved by a few pixels (the nothing-moves pass).
-    barPx = bar.clientWidth;
-    if (typeof ResizeObserver === "undefined") return;
-    const seen = new ResizeObserver(() => (barPx = bar.clientWidth));
-    seen.observe(bar);
-    return () => seen.disconnect();
-  }
-  /**
-   * A name's width as `.tf-stepsbar text` draws it: 12 px, or 11 px of code, times the role's size (Settings › Fonts,
-   * read here so the bar is fitted again when a size or a face changes); 0 with no canvas to measure on. A step's name
-   * is the interface's text, so its weight and letter spacing are the interface's too (2026-11-21): the tracking comes
-   * after every character, as the browser draws it. A command keeps its face's own spacing.
-   */
-  function nameWidth(name: string, text = name): number {
-    const command = isCommand(name);
-    const role = command ? "code" : "ui";
-    const px = ((command ? 11 : 12) * fonts.size(role)) / 100;
-    void fonts.family(role);
-    const weight = command ? 400 : fonts.knob("ui", "wt");
-    const track = command ? 0 : (fonts.knob("ui", "ls") / 100) * px;
-    pen ??= document.createElement("canvas").getContext("2d");
-    if (pen === null) return 0;
-    const face = command ? "--mono" : "--sans";
-    pen.font = `${weight} ${px}px ${getComputedStyle(document.documentElement).getPropertyValue(face)}`;
-    return pen.measureText(text).width + [...text].length * track;
-  }
-  /** What a label's inset takes from its segment: 10 px before it, 8 px after. */
-  const STEP_INSET = 18;
-  /** A px over its measure, so percentages rounding on the way back cannot cost a name its end. */
-  const segments = $derived(fitSteps(read, barPx, (name) => nameWidth(name) + STEP_INSET + 1));
-  function stepLabel(name: string, widthPct: number): string | null {
-    if (barPx === 0) return name;
-    return fitLabel(name, (widthPct / 100) * barPx - STEP_INSET, (text) => nameWidth(name, text));
-  }
+  /** A press on a step opens the Log tab at it; one not started has no fold to open, so the tab opens at the top. */
+  const stepLink = (segment: StepSegment) => ({
+    href: runTabHash(pipelineId, runId, "log"),
+    onclick: () => (openStep = segment.state === "wait" ? null : { step: segment.index, seq: ++openSeq }),
+  });
 
+  /** The header's chip: the run's own word, *running* or *queued* while in flight. */
   function chipWord(r: RunRow): string {
     return stateWord(r.finished === null ? resultWord(r) : (r.state?.text ?? ""));
   }
@@ -681,30 +648,12 @@
   </header>
   {#if detail !== null}<TfDetailBanners {detail} {refresh} reread={rereadRun} held={!drawnHead.shown} />{/if}
 
-  {#if segments.length > 0}
-    <div class="tf-stepsbar" class:tf-heldbelow={!drawnHead.shown} {@attach measureBar}>
-      <svg role="group" aria-label="Steps" width="100%" height="30">
-        {#each segments as segment (segment.index)}
-          <a
-            href={runTabHash(pipelineId, runId, "log")}
-            aria-label={segment.tip}
-            onclick={() => (openStep = segment.state === "wait" ? null : { step: segment.index, seq: ++openSeq })}
-          >
-            <title>{segment.tip}</title>
-            <svg x={`${segment.x}%`} width={`${segment.width}%`} height="100%" aria-hidden="true">
-              <rect class={`tf-sbseg tf-${segment.state}`} width="100%" height="100%" />
-              {#if segment.index > 0}<rect class="tf-sbgap" width="2" height="100%" />{/if}
-              {#if stepLabel(segment.name, segment.width) !== null}<text class:tf-sbcmd={isCommand(segment.name)} x="10" y="19">{stepLabel(segment.name, segment.width)}</text>{/if}
-            </svg>
-          </a>
-        {/each}
-      </svg>
-    </div>
-  {:else}
-    <!-- The bar's room from the first frame (the nothing-moves pass, 2026-11-17): the log is read live from the source, and the bar
-         landing with it pushed the run's panels 29 px down. An empty track while it reads, then what it found. -->
-    <div class="tf-stepsbar tf-sbnone" class:tf-heldbelow={!drawnHead.shown}>{#if logAnswered}<span>{log === null ? "No log" : "No steps in the log"}</span>{/if}</div>
-  {/if}
+  <TfStepsBar
+    segments={read}
+    link={stepLink}
+    empty={!logAnswered ? null : log === null ? "No log" : "No steps in the log"}
+    held={!drawnHead.shown}
+  />
 
   {#if stale !== null}
     <div class="tf-stale tf-bstale" class:tf-heldbelow={!drawnHead.shown}>
@@ -735,25 +684,23 @@
     {:else if tab === "overview"}
       <div class="tf-runov">
         {#if failed && failure !== null}
-          <div class="tf-problem">
-            <h3>{failureHeading(failure)}</h3>
-            {#if failure.details !== null}<pre>{failure.details}</pre>{/if}
-            <div class="tf-acts">
+          {@const shown = failure}
+          <TfProblem heading={failureHeading(shown)} detail={shown.details} {context}>
+            {#snippet actions()}
               <a class="tf-btn tf-sm" href={runTabHash(pipelineId, runId, "log")} onclick={(event) => jumpAcross(event, "Overview")}>Show in log</a>
-              {#if failure.location !== null && repoId !== null}
-                <a class="tf-btn tf-sm tf-ghost" href={fileHash(repoId, failure.location.path)}>Open the test file</a>
+              {#if shown.location !== null && repoId !== null}
+                <a class="tf-btn tf-sm tf-ghost" href={fileHash(repoId, shown.location.path)}>Open the test file</a>
               {/if}
               <TfRunTicket
                 {runId}
                 href={runTabHash(pipelineId, runId, "overview")}
-                draft={ticketDraftOf(failure, pipeline.name, run)}
+                draft={ticketDraftOf(shown, pipeline.name, run)}
                 {sources}
                 {ports}
                 {rereads}
               />
-            </div>
-            {#if context !== ""}<span class="tf-dim">{context}</span>{/if}
-          </div>
+            {/snippet}
+          </TfProblem>
         {/if}
         {#if inFlight && now !== null}
           <div class="tf-callout tf-info">{now}</div>
