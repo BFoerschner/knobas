@@ -103,11 +103,28 @@ test("a block an arrangement holds has its write held too, at any depth", () => 
   });
 });
 
-// The blocks the generated types (made from the source crate's `Block`) give a write: an action list, a row's actions,
-// a settings block's write or a diff's line comments. The source crate's `refuse_writes` holds exactly these, by name,
-// with no wildcard arm; the shell's list must be the same set, or this file fails the type check.
-type RowsCarryActions<B> = B extends { rows: Array<infer Row> } ? ("actions" extends keyof Row ? true : false) : false;
-type CarriesWrite<B> = B extends { actions: ViewAction[] } | { write_op: string } | { commentable: unknown } ? true : RowsCarryActions<B>;
+// The blocks the generated types (made from the source crate's `Block`) give a write. A write is whatever names a
+// `write_op`, as `refuse_writes` asks `refused` once for each `write_op` a view offers: an action wherever it sits (a
+// list, a row, a single field, optional or not), a settings block's write, a diff's line comments. It is looked for
+// anywhere within the block, but not inside a block it arranges, which `mapBlocks` holds on its own. The source crate's
+// `refuse_writes` holds exactly these, by name, with no wildcard arm; the shell's list must be the same set, or this file
+// fails the type check.
+type Depth = 0[];
+type NamesWrite<T, D extends Depth = []> = D["length"] extends 6
+  ? false
+  : T extends ViewBlock
+    ? false
+    : T extends readonly (infer E)[]
+      ? NamesWrite<E, [...D, 0]>
+      : T extends object
+        ? "write_op" extends keyof T
+          ? true
+          : true extends { [K in keyof T]-?: NamesWrite<T[K], [...D, 0]> }[keyof T]
+            ? true
+            : false
+        : false;
+// The block's own fields, so it is not taken for a block it arranges.
+type CarriesWrite<B> = NamesWrite<Omit<B, "type">>;
 type WithWrites = { [T in ViewBlock["type"]]: CarriesWrite<Extract<ViewBlock, { type: T }>> extends true ? T : never }[ViewBlock["type"]];
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const agree: Same<(typeof BLOCKS_WITH_WRITES)[number], WithWrites> = true;
