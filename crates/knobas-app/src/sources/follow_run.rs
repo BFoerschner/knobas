@@ -1,25 +1,28 @@
-//! **A run started in knobas is read to its end** (the TeamCity run fix,
-//! 2026-11-25, `docs/decisions/2026-11-25-a-started-run-moves-on-at-once.md`,
-//! Fable's ruling 1).
+//! **A written item is read until it rests** (ADR-0031's read-back, carried
+//! on). Today only a run is followed, by the run rule below; spec #2784 adds
+//! the kinds that declare resting states (#2804).
 //!
-//! Björn: "Team city isn't syncing a started run immediately after it's
-//! started." A landed *Run* is read back by id (ADR-0031): the mirror holds the
-//! build as TeamCity queued it. Then nothing read it again until the source's
-//! next scheduled run, 300 s on the live sources: TeamCity's agent started the
-//! build within seconds and every page said *queued* for minutes, then
-//! *running* for minutes after it had finished.
+//! It began as the TeamCity run fix (2026-11-25,
+//! `docs/decisions/2026-11-25-a-started-run-moves-on-at-once.md`, Fable's
+//! ruling 1). Björn: "Team city isn't syncing a started run immediately after
+//! it's started." A landed *Run* is read back by id (ADR-0031): the mirror
+//! holds the build as TeamCity queued it. Then nothing read it again until the
+//! source's next scheduled run, 300 s on the live sources: TeamCity's agent
+//! started the build within seconds and every page said *queued* for minutes,
+//! then *running* for minutes after it had finished.
 //!
-//! So the read-back goes on. Where the item a landed write was read back by is
-//! a run (its kind's `frame` is `run`) that has not finished, it is refreshed
-//! by id again ([`super::refresh::refresh`], `Lock::Try`) on a falling cadence
-//! until it has:
+//! So the read-back goes on. Where the item a landed write was read back by
+//! has not come to rest, it is refreshed by id again
+//! ([`super::refresh::refresh`], `Lock::Try`) on a falling cadence until it
+//! has. **The run rule** ([`by_the_run_rule`]): an item of a kind whose
+//! `frame` is `run` rests once its payload names a `finished` instant.
 //!
 //! - every 2 s for the first 30 s after the read-back, every 5 s up to 5 min,
 //!   every 15 s after that;
 //! - as a person's read for the first 30 s, then in the background lane
 //!   (`knobas_http::behind`, ADR-0042);
 //! - a run of the source holding its lock skips the tick (`RunInFlight`): its
-//!   own in-flight poll reads the build. The lock also turns a read away
+//!   own in-flight poll reads the item. The lock also turns a read away
 //!   while another follow's read of the source holds it, for that one read:
 //!   so a read turned away tries again [`BUSY`] on, up to [`BUSY_RETRIES`]
 //!   times, before it skips the tick (#2594: a chain's runs keep one clock
@@ -28,12 +31,12 @@
 //!   (`RefreshOutcome::Unchanged`), so a build waiting for an agent costs the
 //!   window nothing.
 //!
-//! It ends when the run has finished or is gone, after 2 h, after 5 failed
-//! reads in a row, when the source is turned off or removed, or at the quit.
-//! It is not taken up again after a restart: the pages read the runs they draw
-//! in flight when shown, and the next run of the source reads every build in
-//! flight. At most [`PER_SOURCE`] runs of one source are followed; a newer one
-//! stops the oldest.
+//! It ends when the item rests or is gone, after 2 h, after 5 failed reads in
+//! a row, when the source is turned off or removed, or at the quit. It is not
+//! taken up again after a restart: the pages read the items they draw in
+//! flight when shown, and the next run of the source reads every item it
+//! lists. At most [`PER_SOURCE`] items of one source are followed; a newer
+//! one stops the oldest.
 //!
 //! **A started run brings its chain** (#2594, ADR-0064's *build chain*). A
 //! run waits on others before it starts (its kind's `waits_on`: TeamCity's
@@ -43,7 +46,7 @@
 //! be mirrored yet), then on the cadence, to the same ends, and each brings
 //! its own. They keep the clock of the run that brought them, so a chain's
 //! 30 s as a person and its 2 h end where the started run's do. A chain
-//! counts against [`PER_SOURCE`] run by run, but **only a write's own run
+//! counts against [`PER_SOURCE`] run by run, but **only a write's own item
 //! makes room**: a run of a chain joins only where a slot is free and stops
 //! nobody, and one left out joins on a later read of the run that waits on
 //! it, once a slot frees. So the started run is never stopped by its own
@@ -53,7 +56,7 @@
 //! never mirrored) is not brought again.
 //!
 //! Not polling for somebody else's change: the press started a process, and
-//! reading it to its end is that write's read-back.
+//! reading it until it rests is that write's read-back.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,13 +66,13 @@ use std::time::{Duration, Instant};
 use knobas_sync::refresh::{Lock, RefreshError, RefreshOutcome};
 use knobas_sync::scheduler::Scheduler;
 
-/// How many runs of one source are followed at once.
+/// How many items of one source are followed at once.
 pub const PER_SOURCE: usize = 5;
 
-/// How long a run is followed at most.
+/// How long an item is followed at most.
 pub const AT_MOST: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// How long a followed run's reads go as a person's, before the background lane.
+/// How long a followed item's reads go as a person's, before the background lane.
 const AS_A_PERSON: Duration = Duration::from_secs(30);
 
 /// How many failed reads in a row end a follow.
@@ -115,13 +118,13 @@ pub fn next_wait(elapsed: Duration) -> Option<Duration> {
     }
 }
 
-/// The runs being followed, by source, oldest first, each with its stop.
+/// The items being followed, by source, oldest first, each with its stop.
 #[derive(Clone, Default)]
-pub(crate) struct RunFollows(Arc<Mutex<Follows>>);
+pub(crate) struct ItemFollows(Arc<Mutex<Follows>>);
 
 #[derive(Default)]
 struct Follows {
-    runs: HashMap<String, VecDeque<Followed>>,
+    items: HashMap<String, VecDeque<Followed>>,
     /// The runs of a chain whose read came back [`RefreshOutcome::Gone`]:
     /// deleted, or outside the source's scope (a TeamCity source scoped to
     /// a project, a dependency in another), never mirrored, so never held
@@ -139,17 +142,17 @@ struct Followed {
     stop: Arc<AtomicBool>,
 }
 
-impl RunFollows {
+impl ItemFollows {
     /// The follows of the scheduler's `FollowLandings`, or `None` for a
     /// scheduler not started by [`super::start_scheduler`], which follows
     /// nothing.
-    fn of(scheduler: &Scheduler) -> Option<RunFollows> {
+    fn of(scheduler: &Scheduler) -> Option<ItemFollows> {
         scheduler
             .deps()
             .events
             .as_any()?
             .downcast_ref::<super::write_queue::FollowLandings>()
-            .map(super::write_queue::FollowLandings::runs)
+            .map(super::write_queue::FollowLandings::follows)
     }
 
     /// Note `entity` of `source` as followed, stopping the oldest past
@@ -159,17 +162,17 @@ impl RunFollows {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let runs = all.runs.entry(source.to_owned()).or_default();
-        if runs.iter().any(|run| run.entity == entity) {
+        let items = all.items.entry(source.to_owned()).or_default();
+        if items.iter().any(|item| item.entity == entity) {
             return None;
         }
-        while runs.len() >= PER_SOURCE {
-            if let Some(oldest) = runs.pop_front() {
+        while items.len() >= PER_SOURCE {
+            if let Some(oldest) = items.pop_front() {
                 oldest.stop.store(true, Ordering::SeqCst);
             }
         }
         let stop = Arc::new(AtomicBool::new(false));
-        runs.push_back(Followed {
+        items.push_back(Followed {
             entity: entity.to_owned(),
             stop: Arc::clone(&stop),
         });
@@ -187,12 +190,12 @@ impl RunFollows {
         if all.gone.contains(entity) {
             return None;
         }
-        let runs = all.runs.entry(source.to_owned()).or_default();
-        if runs.len() >= PER_SOURCE || runs.iter().any(|run| run.entity == entity) {
+        let items = all.items.entry(source.to_owned()).or_default();
+        if items.len() >= PER_SOURCE || items.iter().any(|item| item.entity == entity) {
             return None;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        runs.push_back(Followed {
+        items.push_back(Followed {
             entity: entity.to_owned(),
             stop: Arc::clone(&stop),
         });
@@ -205,10 +208,10 @@ impl RunFollows {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(runs) = all.runs.get_mut(source) {
-            runs.retain(|run| !Arc::ptr_eq(&run.stop, stop));
-            if runs.is_empty() {
-                all.runs.remove(source);
+        if let Some(items) = all.items.get_mut(source) {
+            items.retain(|item| !Arc::ptr_eq(&item.stop, stop));
+            if items.is_empty() {
+                all.items.remove(source);
             }
         }
     }
@@ -225,45 +228,44 @@ impl RunFollows {
         all.gone.insert(entity.to_owned());
     }
 
-    /// The runs of `source` being followed now, oldest first.
+    /// The items of `source` being followed now, oldest first.
     #[must_use]
     pub(crate) fn of_source(&self, source: &str) -> Vec<String> {
         let all = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        all.runs
+        all.items
             .get(source)
-            .map(|runs| runs.iter().map(|run| run.entity.clone()).collect())
+            .map(|items| items.iter().map(|item| item.entity.clone()).collect())
             .unwrap_or_default()
     }
 }
 
-/// The runs of `source` being followed now, oldest first: empty for a
+/// The items of `source` being followed now, oldest first: empty for a
 /// scheduler that follows nothing. For a test.
 #[must_use]
 pub fn followed(scheduler: &Scheduler, source: &str) -> Vec<String> {
-    RunFollows::of(scheduler).map_or_else(Vec::new, |runs| runs.of_source(source))
+    ItemFollows::of(scheduler).map_or_else(Vec::new, |follows| follows.of_source(source))
 }
 
-/// Whether `entity` is a run in the mirror, live and not finished: its kind
-/// declares the run frame and its payload no `finished` instant.
-pub(crate) async fn in_flight(scheduler: &Scheduler, entity: &str) -> bool {
-    matches!(mirrored(scheduler, entity).await, Mirrored::InFlight { .. })
+/// Whether `entity` is live in the mirror and has not come to rest: what
+/// keeps a follow going ([`by_the_run_rule`]).
+pub(crate) async fn unrested(scheduler: &Scheduler, entity: &str) -> bool {
+    matches!(mirrored(scheduler, entity).await, Mirrored::Unrested { .. })
 }
 
 /// What the mirror holds of `entity`, as a follow reads it.
 enum Mirrored {
     /// No live row, or one the follow cannot read.
     Nothing,
-    /// A run, live and not finished, and the keys of the runs it waits on.
-    InFlight { waits_on: Vec<String> },
-    /// Anything else: a finished run, or no run at all.
+    /// Live and not at rest, and the keys of the runs it waits on.
+    Unrested { waits_on: Vec<String> },
+    /// Anything else: an item at rest, or one no rule follows.
     Settled,
 }
 
 async fn mirrored(scheduler: &Scheduler, entity: &str) -> Mirrored {
-    use knobas_core::payload::{Frame, resolve_list, resolve_string};
     let deps = scheduler.deps();
     let Ok(parsed) = knobas_core::entity::EntityRef::parse(entity) else {
         return Mirrored::Nothing;
@@ -282,31 +284,42 @@ async fn mirrored(scheduler: &Scheduler, entity: &str) -> Mirrored {
     else {
         return Mirrored::Nothing;
     };
-    match declarations.get(&parsed.namespace, &kind) {
-        Some(paths)
-            if paths.frame == Some(Frame::Run)
-                && resolve_string(&payload, &paths.finished).is_none() =>
-        {
-            Mirrored::InFlight {
-                waits_on: resolve_list(&payload, &paths.waits_on)
-                    .iter()
-                    .map(|key| knobas_core::entity::EntityRef::new(&parsed.namespace, key))
-                    .map(|run| run.to_string())
-                    .collect(),
-            }
-        }
-        _ => Mirrored::Settled,
+    declarations
+        .get(&parsed.namespace, &kind)
+        .and_then(|paths| by_the_run_rule(paths, &payload, &parsed.namespace))
+        .unwrap_or(Mirrored::Settled)
+}
+
+/// **The run rule**: an item of a kind whose `frame` is `run` has not come
+/// to rest while its payload names no `finished` instant, and brings the
+/// runs it waits on (`waits_on`, keys in `namespace`). `None` for a kind
+/// that is no run, or a run that has finished.
+fn by_the_run_rule(
+    paths: &knobas_core::payload::KindPaths,
+    payload: &serde_json::Value,
+    namespace: &str,
+) -> Option<Mirrored> {
+    use knobas_core::payload::{Frame, resolve_list, resolve_string};
+    if paths.frame != Some(Frame::Run) || resolve_string(payload, &paths.finished).is_some() {
+        return None;
     }
+    Some(Mirrored::Unrested {
+        waits_on: resolve_list(payload, &paths.waits_on)
+            .iter()
+            .map(|key| knobas_core::entity::EntityRef::new(namespace, key))
+            .map(|run| run.to_string())
+            .collect(),
+    })
 }
 
 /// After a landed write's read-back of `entity`: follow it, in the
-/// scheduler's background set, when it is a run in flight. Answers whether a
+/// scheduler's background set, when it has not come to rest. Answers whether a
 /// follow began.
-pub(crate) async fn follow_if_in_flight(scheduler: &Scheduler, source: &str, entity: &str) -> bool {
-    let Some(follows) = RunFollows::of(scheduler) else {
+pub(crate) async fn follow_if_unrested(scheduler: &Scheduler, source: &str, entity: &str) -> bool {
+    let Some(follows) = ItemFollows::of(scheduler) else {
         return false;
     };
-    if !in_flight(scheduler, entity).await {
+    if !unrested(scheduler, entity).await {
         return false;
     }
     let Some(stop) = follows.begin(source, entity) else {
@@ -333,7 +346,7 @@ pub(crate) async fn follow_if_in_flight(scheduler: &Scheduler, source: &str, ent
 }
 
 fn follows_end(scheduler: &Scheduler, source: &str, stop: &Arc<AtomicBool>) {
-    if let Some(follows) = RunFollows::of(scheduler) {
+    if let Some(follows) = ItemFollows::of(scheduler) {
         follows.end(source, stop);
     }
 }
@@ -342,10 +355,10 @@ fn follows_end(scheduler: &Scheduler, source: &str, stop: &Arc<AtomicBool>) {
 /// settled and nobody follows yet, where a slot is free (the module's
 /// *brings its chain*), on the clock `began` of the run that brought it.
 async fn bring_chain(scheduler: &Scheduler, source: &str, entity: &str, began: Instant) {
-    let Some(follows) = RunFollows::of(scheduler) else {
+    let Some(follows) = ItemFollows::of(scheduler) else {
         return;
     };
-    let Mirrored::InFlight { waits_on } = mirrored(scheduler, entity).await else {
+    let Mirrored::Unrested { waits_on } = mirrored(scheduler, entity).await else {
         return;
     };
     for run in waits_on {
@@ -372,27 +385,27 @@ async fn bring_chain(scheduler: &Scheduler, source: &str, entity: &str, began: I
     }
 }
 
-/// [`follow`] `run`, then note its follow ended: the task a follow is spawned
-/// as. Boxed by name, so a run of a chain can bring its own chain.
+/// [`follow`] `item`, then note its follow ended: the task a follow is
+/// spawned as. Boxed by name, so a run of a chain can bring its own chain.
 fn to_its_end(
-    run: Followed,
+    item: Followed,
     scheduler: Scheduler,
     source: String,
-    follows: RunFollows,
+    follows: ItemFollows,
     began: Instant,
     at_once: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
-        let gone = follow(&scheduler, &source, &run.entity, &run.stop, began, at_once).await;
-        follows.end(&source, &run.stop);
+        let gone = follow(&scheduler, &source, &item.entity, &item.stop, began, at_once).await;
+        follows.end(&source, &item.stop);
         if gone && at_once {
-            follows.gone(&run.entity);
+            follows.gone(&item.entity);
         }
     })
 }
 
 /// Read `entity` again on [`next_wait`]'s cadence, timed from `began`, until
-/// it is no run in flight, or the follow ends otherwise (the module's list);
+/// it rests, or the follow ends otherwise (the module's list);
 /// the first read at once when `at_once`. Each read brings its chain.
 /// `true` when it ended on a read that found `entity` gone.
 async fn follow(
@@ -418,7 +431,7 @@ async fn follow(
         };
         match outcome {
             Ok(RefreshOutcome::Refreshed | RefreshOutcome::Unchanged) => (failed, busy) = (0, 0),
-            // A run holds the lock, whose in-flight poll reads the build, or
+            // A run holds the lock, whose in-flight poll reads the item, or
             // another follow's read does, for a moment: [`wait_before`].
             Ok(RefreshOutcome::RunInFlight) => {
                 busy += 1;
@@ -433,19 +446,19 @@ async fn follow(
             ) => return false,
             Err(error @ (RefreshError::Build(_) | RefreshError::Sync(_))) => {
                 failed += 1;
-                tracing::info!(%entity, failed, %error, "a followed run could not be read");
+                tracing::info!(%entity, failed, %error, "a followed item could not be read");
                 if failed >= FAILURES {
                     return false;
                 }
                 continue;
             }
         }
-        if !in_flight(scheduler, entity).await {
+        if !unrested(scheduler, entity).await {
             return false;
         }
         bring_chain(scheduler, source, entity, began).await;
     }
-    tracing::info!(%entity, "a followed run is still in flight after 2 h; the source's runs read it from here");
+    tracing::info!(%entity, "a followed item has not come to rest after 2 h; the source's runs read it from here");
     false
 }
 
@@ -483,7 +496,7 @@ mod tests {
 
     #[test]
     fn a_sixth_run_of_a_source_stops_the_oldest_and_a_run_is_followed_once() {
-        let follows = RunFollows::default();
+        let follows = ItemFollows::default();
         let stops: Vec<_> = (0..PER_SOURCE)
             .map(|n| {
                 follows
