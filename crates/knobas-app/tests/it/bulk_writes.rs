@@ -175,3 +175,60 @@ async fn a_write_whose_target_changed_is_held_and_the_others_still_go() {
     );
     state.scheduler.shutdown().await;
 }
+
+/// **A bulk over the picked rows queues one write for each row that takes
+/// it, in the table's order** (#2800): every row whose bulk-able action is
+/// *Pause*, matched by its write and fixed values, picked; those whose own
+/// *Pause* is disabled left out, as the bar leaves them out; the rest queued
+/// in one command, each against its own item.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bulk_over_the_picked_rows_queues_one_write_for_each_row_that_takes_it_in_row_order() {
+    let state = yard("bulk_writes_picked").await;
+    let pause = |a: &knobas_source::view::ViewAction| {
+        a.bulk
+            && a.write_op == "source_action"
+            && a.values.get("id").map(String::as_str) == Some("pause_transfer")
+    };
+    let drawn = rows(&read(&state, &PageAddress::new(PAGE, "")).await);
+    let picked: Vec<&TableRow> = drawn
+        .iter()
+        .filter(|row| row.actions.iter().any(pause))
+        .collect();
+    let taking: Vec<&TableRow> = picked
+        .iter()
+        .copied()
+        .filter(|row| row.actions.iter().any(|a| pause(a) && a.disabled.is_none()))
+        .collect();
+    assert!(
+        taking.len() >= 2 && taking.len() < picked.len(),
+        "at noon some picked rows take Pause and some have it disabled: {} of {}",
+        taking.len(),
+        picked.len()
+    );
+    let payloads: Vec<_> = taking
+        .iter()
+        .map(|row| act(row, row.actions.iter().position(pause).unwrap()))
+        .collect();
+
+    let queued = write_queue::submit_all_in_background(&state, payloads)
+        .await
+        .expect("queued");
+
+    let targets: Vec<_> = queued.iter().map(|w| w.entity_id.clone()).collect();
+    let given: Vec<_> = taking.iter().map(|r| r.entity.clone().unwrap()).collect();
+    assert_eq!(
+        targets, given,
+        "one write for each row that takes it, in the table's order"
+    );
+    assert!(
+        queued.windows(2).all(|pair| pair[0].id < pair[1].id),
+        "queued in that order: {queued:?}"
+    );
+    assert!(queued.iter().all(|w| w.op == "source_action"));
+    assert_eq!(
+        queued_rows(&state).await,
+        taking.len() as i64,
+        "no write for a row left out"
+    );
+    state.scheduler.shutdown().await;
+}
