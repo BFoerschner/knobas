@@ -1335,6 +1335,39 @@ impl Source for WasmSource {
         crate::family::code_reads::view_with_standing(self, entity, section).await
     }
 
+    /// `payload-views.view-with-payload` where the component exports it
+    /// (1.11.0, #2808); `source.view` where it does not.
+    async fn view_with_payload(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        match crate::family::payloads::view_with_payload(self, entity, section, payload).await {
+            Some(answer) => answer,
+            None => self.view(entity, section).await,
+        }
+    }
+
+    /// `payload-views.view-with-standing-and-payload` where the component
+    /// exports it (1.11.0, #2808); [`Self::view_with_standing`] where it
+    /// does not.
+    async fn view_with_standing_and_payload(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<WithStanding<Option<view::SourceView>>, SourceError> {
+        match crate::family::payloads::view_with_standing_and_payload(
+            self, entity, section, payload,
+        )
+        .await
+        {
+            Some(answer) => answer,
+            None => self.view_with_standing(entity, section).await,
+        }
+    }
+
     /// `mirrors.mirror-view` where the component exports it (1.8.0, #2677),
     /// a pure call; nothing drawn where it does not.
     fn mirror_view(
@@ -1766,6 +1799,19 @@ impl Source for WasmSource {
         address: &knobas_source::page::PageAddress,
     ) -> Result<Option<view::SourceView>, SourceError> {
         crate::family::pages::page_view(self, address).await
+    }
+
+    /// `payload-views.page-view-with-payload` where the component exports
+    /// it (1.11.0, #2808); [`Self::page_view`] where it does not.
+    async fn page_view_with_payload(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        payload: &serde_json::Value,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        match crate::family::payloads::page_view_with_payload(self, address, payload).await {
+            Some(answer) => answer,
+            None => self.page_view(address).await,
+        }
     }
 
     /// `page-views.page-rail` (1.9.0, #2735): `family::pages`.

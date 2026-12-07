@@ -86,6 +86,18 @@ pub(crate) async fn page_view(
         answer.map_err(convert::error_from(source.needles()))?,
         "page view",
     )?;
+    tables_apart(source, path, view)
+}
+
+/// `view` if its tables name themselves apart (#2773,
+/// `SourceView::check_tables`), and a failed read naming the adapter and
+/// `path` if they do not: what every page view the host decodes is held
+/// to, [`page_view`]'s and the one handed the payload (#2808).
+pub(crate) fn tables_apart(
+    source: &WasmSource,
+    path: &str,
+    view: Option<SourceView>,
+) -> Result<Option<SourceView>, SourceError> {
     if let Some(Err(error)) = view.as_ref().map(SourceView::check_tables) {
         return Err(SourceError::protocol(format!(
             "{} adapter: page view of {:?}: {error}",

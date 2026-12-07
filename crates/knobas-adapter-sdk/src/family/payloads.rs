@@ -24,3 +24,69 @@ impl<A: Adapter> Guest for A {
             .map_err(error_to_wit)
     }
 }
+
+/// `payload-views` (1.11.0, #2808): the views handed the payload, each the
+/// adapter's answer crossed as its counterpart's is. Both entity views come
+/// from [`Adapter::view_with_payload`], so an adapter draws a dropped item
+/// once and says its standing with it; the page's from
+/// [`Adapter::page_view_with_payload`].
+#[cfg(since_1_11)]
+mod views {
+    use crate::Adapter;
+    use crate::bindings::exports::knobas::adapter::payload_views::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, error_to_wit, from_json, to_json};
+
+    fn payload(payload: &str) -> Result<serde_json::Value, wit::SourceError> {
+        from_json(payload, "mirror payload").map_err(error_to_wit)
+    }
+
+    impl<A: Adapter> Guest for A {
+        fn view_with_payload(
+            instance: wit::Instance,
+            entity: String,
+            section: Option<String>,
+            payload: String,
+        ) -> Result<Option<String>, wit::SourceError> {
+            let payload = self::payload(&payload)?;
+            Adapter::view_with_payload(
+                &A::new(convert::instance(instance)),
+                &entity,
+                section.as_deref(),
+                &payload,
+            )
+            .map(|answer| answer.answer.as_ref().map(to_json))
+            .map_err(error_to_wit)
+        }
+
+        fn view_with_standing_and_payload(
+            instance: wit::Instance,
+            entity: String,
+            section: Option<String>,
+            payload: String,
+        ) -> Result<String, wit::SourceError> {
+            let payload = self::payload(&payload)?;
+            Adapter::view_with_payload(
+                &A::new(convert::instance(instance)),
+                &entity,
+                section.as_deref(),
+                &payload,
+            )
+            .map(|answer| to_json(&answer))
+            .map_err(error_to_wit)
+        }
+
+        fn page_view_with_payload(
+            instance: wit::Instance,
+            address: String,
+            payload: String,
+        ) -> Result<Option<String>, wit::SourceError> {
+            let address: knobas_source::page::PageAddress =
+                from_json(&address, "page address").map_err(error_to_wit)?;
+            let payload = self::payload(&payload)?;
+            Adapter::page_view_with_payload(&A::new(convert::instance(instance)), &address, &payload)
+                .map(|answer| answer.as_ref().map(to_json))
+                .map_err(error_to_wit)
+        }
+    }
+}

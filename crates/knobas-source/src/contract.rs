@@ -1027,6 +1027,109 @@ where
             Err(error) => panic!("page_view of {address:?} fails: {error}"),
         }
     }
+    // 34. The views handed the payload (#2808): what knobas asks once the
+    //     mirror holds an item live. Handed the payload the sync emitted,
+    //     every live item's view, with and without its standing, and the
+    //     address clause 31 opens for it answer without failing and draw
+    //     what the source still has as the reads without the payload draw
+    //     it: a view where they draw one, with the same sections, and the
+    //     same standing.
+    check_payload_views(&*s, &d, &sink.0).await;
+}
+
+/// Clause 34: the reads handed the payload agree with the reads without it
+/// for every item the sync emitted live, which the source still has.
+async fn check_payload_views(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) {
+    fn sections(view: Option<&crate::view::SourceView>) -> Option<Vec<(&str, bool)>> {
+        view.map(|view| {
+            view.sections
+                .iter()
+                .map(|section| (section.id.as_str(), section.deferred))
+                .collect()
+        })
+    }
+    for item in items.iter().filter(|item| !item.deleted) {
+        let id = item.entity.to_string();
+        let plain = s
+            .view(&id, None)
+            .await
+            .unwrap_or_else(|error| panic!("the source view of {id} fails: {error}"));
+        let with = s
+            .view_with_payload(&id, None, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("view_with_payload of {id}, handed the payload the sync emitted, fails: {error}")
+            });
+        assert_eq!(
+            sections(with.as_ref()),
+            sections(plain.as_ref()),
+            "view_with_payload of {id}, an item the source still has, must draw the sections \
+             view draws"
+        );
+        let standing = s
+            .view_with_standing(&id, None)
+            .await
+            .unwrap_or_else(|error| panic!("view_with_standing of {id} fails: {error}"));
+        let both = s
+            .view_with_standing_and_payload(&id, None, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "view_with_standing_and_payload of {id}, handed the payload the sync \
+                     emitted, fails: {error}"
+                )
+            });
+        assert_eq!(
+            (sections(both.answer.as_ref()), both.standing),
+            (sections(standing.answer.as_ref()), standing.standing),
+            "view_with_standing_and_payload of {id}, an item the source still has, must draw \
+             the sections and say the standing view_with_standing does"
+        );
+    }
+    for paths in &d.payload_paths {
+        let (Some(opens), Some(item)) = (
+            &paths.opens_at,
+            items
+                .iter()
+                .find(|item| item.kind == paths.kind && !item.deleted),
+        ) else {
+            continue;
+        };
+        let Some(path) = opens.path_of(&item.entity.key) else {
+            continue;
+        };
+        let address = crate::page::PageAddress::new(opens.page.clone(), path);
+        let plain = s
+            .page_view(&address)
+            .await
+            .unwrap_or_else(|error| panic!("page_view of {address:?} fails: {error}"));
+        let with = s
+            .page_view_with_payload(&address, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "page_view_with_payload of {address:?}, handed the payload the sync emitted \
+                     for {}, fails: {error}",
+                    item.entity
+                )
+            });
+        if let Some(view) = &with
+            && let Err(error) = view.check_tables()
+        {
+            panic!("page_view_with_payload of {address:?}: {error}");
+        }
+        assert_eq!(
+            sections(with.as_ref()),
+            sections(plain.as_ref()),
+            "page_view_with_payload of {address:?}, the address of {}, which the source still \
+             has, must draw the sections page_view draws",
+            item.entity
+        );
+    }
 }
 
 /// Clause 26 past [`crate::held::check`]'s rules: `answered`, what the
