@@ -1003,7 +1003,7 @@ where
     //     bulk-able action makes its table draw a box on every row, so on
     //     the toolbar, an actions block, a page head or a note it means
     //     nothing -- see `SourceView::check_bulk`. Held on the addresses
-    //     clause 33 reads.
+    //     clause 33 reads, and on every item's detail (`check_views`).
     let mut addresses: Vec<crate::page::PageAddress> = d
         .roles
         .iter()
@@ -2096,7 +2096,8 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// A drawn view is held to the two things the shell depends on: its section
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
-/// tab makes when it is first opened.
+/// tab makes when it is first opened. It is held to clause 34 too: no action
+/// on it is bulk-able outside a table's row (`SourceView::check_bulk`).
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2109,6 +2110,9 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
+        if let Err(error) = view.check_bulk() {
+            panic!("the source view of {id}: {error}");
+        }
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -3481,6 +3485,8 @@ mod tests {
         /// The same page with the bulk-able action on its toolbar (clause
         /// 34).
         DrawsABulkAbleToolbarAction,
+        /// Marks its item detail's toolbar action bulk-able (clause 34).
+        MarksItsDetailToolbarBulkAble,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Declares `Capability::Refresh` and reads its item back as the
@@ -4564,6 +4570,13 @@ mod tests {
                     actions: vec![],
                     sections: vec![overview("overview")],
                 })),
+                (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
+                    actions: vec![crate::view::ViewAction {
+                        bulk: true,
+                        ..crate::view::ViewAction::new("source_action", "Pause")
+                    }],
+                    sections: vec![overview("overview")],
+                })),
                 (_, None) => Ok(Some(SourceView {
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
@@ -4933,6 +4946,15 @@ mod tests {
     async fn rejects_a_page_whose_toolbar_action_is_bulk_able() {
         rejects(
             Behavior::DrawsABulkAbleToolbarAction,
+            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_item_detail_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::MarksItsDetailToolbarBulkAble,
             "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
         )
         .await;

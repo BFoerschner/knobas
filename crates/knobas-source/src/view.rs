@@ -1902,6 +1902,14 @@ mod tests {
             .check_bulk(),
             Err(format!("a note's {said}"))
         );
+        assert_eq!(
+            view(vec![block(serde_json::json!({
+                "type": "page_head", "crumbs": [], "title": "Yard", "chip": null,
+                "tone": null, "sub": null, "actions": [bulk],
+            }))])
+            .check_bulk(),
+            Err(format!("the page head's {said}"))
+        );
         let mut plain = bulk.clone();
         plain["bulk"] = false.into();
         assert_eq!(
@@ -2511,13 +2519,10 @@ mod tests {
         );
     }
 
-    /// A refused-writes answer as an external adapter writes it (#2652,
-    /// the author guide's `refusals` example): the standing spelled in
-    /// lower case, and one left out is none.
+    /// Spec #2784, #2799: off by default, absent on the wire when off, so a
+    /// view of a component before 1.11.0 reads as it did.
     #[test]
     fn a_bulk_able_action_says_so_and_one_that_is_not_says_nothing() {
-        // Spec #2784, #2799: off by default, absent on the wire when off, so
-        // a view of a component before 1.11.0 reads as it did.
         let plain = ViewAction::new("source_action", "Pause");
         assert!(!plain.bulk);
         let wire = serde_json::to_value(&plain).unwrap();
@@ -2532,6 +2537,9 @@ mod tests {
         assert_eq!(serde_json::from_value::<ViewAction>(wire).unwrap(), bulk);
     }
 
+    /// A refused-writes answer as an external adapter writes it (#2652,
+    /// the author guide's `refusals` example): the standing spelled in
+    /// lower case, and one left out is none.
     #[test]
     fn an_answer_s_standing_crosses_as_its_lower_case_word_or_not_at_all() {
         let said: WithStanding<Vec<crate::grants::RefusedWrite>> = serde_json::from_str(
