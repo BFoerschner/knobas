@@ -683,6 +683,7 @@
       <TfNothingHere message="A run has no such tab." href={runTabHash(pipelineId, runId, "overview")} action="Overview" />
     {:else if tab === "overview"}
       <div class="tf-runov">
+        <!-- `shown`: `failure` is state, so its narrowing to non-null is lost inside the `actions` snippet; the const keeps it. -->
         {#if failed && failure !== null}
           {@const shown = failure}
           <TfProblem heading={failureHeading(shown)} detail={shown.details} {context}>

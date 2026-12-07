@@ -352,6 +352,8 @@
 .tf-rbp-h h2 { --fs: var(--size-code); font: 600 calc(var(--t-xl) * var(--fs)) var(--mono); font-variant-ligatures: var(--mono-ligatures); min-width: 0; overflow-wrap: anywhere; }
 .tf-rbp-sub { color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); margin: 4px 0 14px; }
 .tf-rbp .tf-problem { margin-bottom: 10px; }
+/* Its context line was a `<p>` here before the shared `TfProblem` (#2791) drew it as a `<span>`: it keeps a paragraph's wrap. */
+.tf-rbp .tf-problem .tf-dim { text-wrap: pretty; }
 .tf-rbp-ok { display: flex; align-items: center; gap: 8px; font-size: calc(var(--t-md) * var(--fs)); margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); }
 /* What ran here beside what ran on the default branch, and in a word what that means; failures lead. */
 .tf-rbp .tf-rbt { table-layout: fixed; width: 100%; margin-top: 4px; }
