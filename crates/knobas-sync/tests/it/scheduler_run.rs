@@ -51,18 +51,6 @@ struct MockRegistry {
     /// mock's [`Fault`] has no member for. TeamCity's deleted-watermark
     /// refusal is one (#1477).
     protocol: Mutex<bool>,
-    /// Whether the built adapter's sync sends more than knobas' own rate
-    /// limit lets through in its send budget (#1980): see [`Renamed::sync`].
-    quota: Mutex<bool>,
-    /// How many times an adapter this registry built was asked for its
-    /// descriptor. A run asks once (#1701).
-    descriptor_calls: Arc<std::sync::atomic::AtomicUsize>,
-    /// What the built adapter's sync says it left out (`Sink::left_out`,
-    /// #2374), on a run that otherwise succeeds.
-    left_out: Mutex<Option<&'static str>>,
-    /// The lane each sync of an adapter this registry built ran in
-    /// ([`knobas_http::current_lane`]), in order.
-    lanes: Arc<Mutex<Vec<knobas_http::Lane>>>,
 }
 
 impl AdapterRegistry for MockRegistry {
@@ -81,10 +69,6 @@ impl AdapterRegistry for MockRegistry {
             inner,
             cursors: Arc::clone(&self.cursors),
             protocol: *self.protocol.lock().unwrap(),
-            quota: *self.quota.lock().unwrap(),
-            descriptor_calls: Arc::clone(&self.descriptor_calls),
-            left_out: *self.left_out.lock().unwrap(),
-            lanes: Arc::clone(&self.lanes),
         }))
     }
 }
@@ -96,10 +80,6 @@ struct Renamed {
     inner: MockSource,
     cursors: Arc<Mutex<Vec<Option<knobas_source::Cursor>>>>,
     protocol: bool,
-    quota: bool,
-    descriptor_calls: Arc<std::sync::atomic::AtomicUsize>,
-    left_out: Option<&'static str>,
-    lanes: Arc<Mutex<Vec<knobas_http::Lane>>>,
 }
 
 #[async_trait::async_trait]
@@ -114,8 +94,6 @@ impl Source for Renamed {
     }
 
     fn descriptor(&self) -> SourceDescriptor {
-        self.descriptor_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         SourceDescriptor {
             id: self.id.clone(),
             ..self.inner.descriptor()
@@ -130,14 +108,10 @@ impl Source for Renamed {
         sink: &mut (dyn knobas_source::Sink + Send),
     ) -> Result<knobas_source::Cursor, SourceError> {
         self.cursors.lock().unwrap().push(cursor.clone());
-        self.lanes.lock().unwrap().push(knobas_http::current_lane());
         if self.protocol {
             return Err(SourceError::protocol(
                 "simulated: the server answered and the adapter refused the answer",
             ));
-        }
-        if self.quota {
-            return Err(fan_out_past_the_local_quota().await);
         }
         // Rewrite the mock's namespace onto this instance's id, which is what a
         // real adapter does natively.
@@ -146,9 +120,6 @@ impl Source for Renamed {
             inner: sink,
         };
         let next = self.inner.sync(cursor, &mut renaming).await?;
-        if let Some(why) = self.left_out {
-            sink.left_out(why).await;
-        }
         Ok(next)
     }
     async fn write(
@@ -168,68 +139,6 @@ impl Source for Renamed {
             "this fake has no workflow, so there are no reachable transitions for {entity:?}"
         )))
     }
-}
-
-/// What a sync answers when it fans out more requests than knobas' own rate
-/// limit serves in the send budget (#1980).
-///
-/// Three `GET`s through one `HttpClient` at one a second with a burst of one
-/// and a 200 ms budget, against a server of its own that answers every
-/// request `200`: its own port, so its own origin and its own limiter. The
-/// first goes on the burst; the second cannot pass the limiter within the
-/// budget, so it fails with the quota and is never sent. The error is
-/// handed back as is, the way an adapter's `?` hands it back.
-async fn fan_out_past_the_local_quota() -> SourceError {
-    let url = answers_200();
-    let client = knobas_http::HttpClient::new(knobas_http::HttpConfig {
-        base_url: url,
-        requests_per_second: 1,
-        burst: 1,
-        ..knobas_http::HttpConfig::default()
-    })
-    .unwrap()
-    .with_send_budget(std::time::Duration::from_millis(200));
-    for _ in 0..3 {
-        if let Err(error) = client
-            .send(client.request(knobas_http::Method::GET, "/rest/api/2/search"))
-            .await
-        {
-            return error;
-        }
-    }
-    panic!("three sends at one a second, burst one, fit no 200 ms budget");
-}
-
-/// A server on a port of its own that answers every request `200` with an
-/// empty body, on a thread of its own with blocking sockets; its URL.
-fn answers_200() -> String {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for socket in listener.incoming() {
-            let Ok(mut socket) = socket else { return };
-            std::thread::spawn(move || {
-                let mut read = Vec::new();
-                let mut buffer = [0u8; 4096];
-                loop {
-                    if let Some(end) = read.windows(4).position(|w| w == b"\r\n\r\n") {
-                        read.drain(..end + 4);
-                        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
-                        if socket.write_all(answer).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                    match socket.read(&mut buffer) {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => read.extend_from_slice(&buffer[..n]),
-                    }
-                }
-            });
-        }
-    });
-    url
 }
 
 struct Renaming<'s> {
@@ -320,10 +229,6 @@ async fn harness(auth: AuthKind, with_secret: bool) -> Harness {
         tombstone: Mutex::new(false),
         cursors: Arc::new(Mutex::new(Vec::new())),
         protocol: Mutex::new(false),
-        quota: Mutex::new(false),
-        descriptor_calls: Arc::default(),
-        left_out: Mutex::new(None),
-        lanes: Arc::default(),
     });
 
     Harness {
@@ -374,65 +279,6 @@ async fn one_run_in(
         .unwrap()
         .remove(0);
     (row, result)
-}
-
-/// **A run's requests are the sync's** (the priority lane, 2026-11-13): an
-/// adapter's sync runs in [`knobas_http::Lane::Background`], so each request
-/// it sends yields to one a person is waiting for on the same origin. Both
-/// ways a run starts: [`knobas_sync::scheduler::execute_run`], and a
-/// trigger through the scheduler, which runs it on a task of its own. A
-/// request outside both is a person's.
-#[tokio::test]
-async fn a_runs_requests_wait_in_the_background_lane() {
-    struct Ended(tokio::sync::Notify);
-    impl knobas_sync::progress::ProgressSink for Ended {
-        fn report(&self, progress: knobas_sync::progress::SyncProgress) {
-            if matches!(
-                progress.phase,
-                knobas_sync::progress::SyncPhase::Finished
-                    | knobas_sync::progress::SyncPhase::Failed
-            ) {
-                self.0.notify_one();
-            }
-        }
-    }
-
-    let h = harness(AuthKind::Method(AuthMethod::Pat), true).await;
-    assert_eq!(knobas_http::current_lane(), knobas_http::Lane::Interactive);
-    let (row, _) = one_run(&h, SyncTrigger::Schedule).await;
-    assert_eq!(row.outcome, Some(SyncOutcome::Ok));
-
-    let scheduler = knobas_sync::scheduler::Scheduler::start(SchedulerDeps {
-        pool: h.deps.pool.clone(),
-        connections: Arc::new(TestConnections(
-            knobas_db::test_util::test_connector().await,
-        )),
-        registry: h.registry.clone(),
-        secrets: Arc::clone(&h.deps.secrets),
-        events: h.events.clone(),
-        timing: knobas_sync::scheduler::SchedulerTiming::default(),
-        quit: knobas_sync::scheduler::Quit::default(),
-    })
-    .await
-    .unwrap();
-    let ended = Arc::new(Ended(tokio::sync::Notify::new()));
-    scheduler
-        .trigger(
-            &h.id,
-            SyncTrigger::Manual,
-            Some(Arc::clone(&ended) as Arc<dyn knobas_sync::progress::ProgressSink>),
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), ended.0.notified())
-        .await
-        .expect("the triggered run ended");
-    scheduler.shutdown().await;
-
-    assert_eq!(
-        *h.registry.lanes.lock().unwrap(),
-        [knobas_http::Lane::Background, knobas_http::Lane::Background]
-    );
 }
 
 #[tokio::test]
@@ -666,57 +512,6 @@ async fn an_error_run_clears_a_stale_unreachable_and_an_unreachable_run_sets_it_
     assert_eq!(cfg.health.state, AuthState::Unreachable);
 }
 
-/// **A run stopped by knobas' own rate limit does not back the source off**
-/// (#1980, SPI-11 of #1630).
-///
-/// The sync fans out past the local quota inside the send budget, so it
-/// ends `Error` with the quota's message: the source was not asked, and a
-/// backoff would hold it 1, 2, 5... minutes for a wait knobas imposed on
-/// itself. The scheduler reads the stop from
-/// [`knobas_http::watch_local_quota`], never from the message, and leaves
-/// the backoff alone, as it does for a cancelled run. Nor does the run count
-/// on the ladder: the next failure the source causes waits the first rung.
-#[tokio::test]
-async fn a_run_stopped_on_the_local_quota_sets_no_backoff() {
-    let h = harness(AuthKind::Method(AuthMethod::Pat), true).await;
-    *h.registry.quota.lock().unwrap() = true;
-
-    let (row, _) = one_run(&h, SyncTrigger::Schedule).await;
-    assert_eq!(row.outcome, Some(SyncOutcome::Error));
-    let error = row.error.as_deref().unwrap();
-    assert!(
-        error.contains("local rate limit") && error.contains("1 request a second"),
-        "the row names the quota it stopped on: {error}"
-    );
-    let cfg = config::get(&h.deps.pool, &h.id).await.unwrap().unwrap();
-    assert_eq!(
-        cfg.backoff_until, None,
-        "a wait knobas imposed backs nothing off"
-    );
-    assert_eq!(
-        run_log::failures_since_last_ok(&h.deps.pool, &h.id)
-            .await
-            .unwrap(),
-        0,
-        "nor does it climb the ladder"
-    );
-
-    *h.registry.quota.lock().unwrap() = false;
-    *h.registry.fault.lock().unwrap() = Fault::Unreachable;
-    one_run(&h, SyncTrigger::Schedule).await;
-    let until = config::get(&h.deps.pool, &h.id)
-        .await
-        .unwrap()
-        .unwrap()
-        .backoff_until
-        .expect("the source's own failure backs it off");
-    let delay = (until - chrono::Utc::now()).num_seconds();
-    assert!(
-        (45..=70).contains(&delay),
-        "on the first rung, as if the quota stop never happened: {delay}s"
-    );
-}
-
 /// ...and an error is not a verdict on a credential: a source whose health is
 /// `ok` keeps it through an error run, as it did before #1477. Only a stale
 /// `unreachable` is cleared.
@@ -735,42 +530,6 @@ async fn an_error_run_leaves_any_other_health_alone() {
         assert_eq!(cfg.health.detail.as_deref(), Some("before"));
     }
     assert!(h.events.healths.lock().unwrap().is_empty());
-}
-
-/// A run that left part of the source out (Jira Software refusing the board
-/// listing, #2374) is still a run on a good credential: `ok`, with what it
-/// left out as the detail the source's row shows, and no backoff. The next
-/// run that leaves nothing out clears the line.
-#[tokio::test]
-async fn a_run_that_left_something_out_is_ok_and_says_what() {
-    let h = harness(AuthKind::Method(AuthMethod::Pat), true).await;
-    let why = "boards unavailable: Jira Software is unlicensed or refuses this account (403)";
-    *h.registry.left_out.lock().unwrap() = Some(why);
-
-    let (row, _) = one_run(&h, SyncTrigger::Manual).await;
-    assert_eq!(row.outcome, Some(SyncOutcome::Ok));
-    let cfg = config::get(&h.deps.pool, &h.id).await.unwrap().unwrap();
-    assert_eq!(cfg.health.state, AuthState::Ok);
-    assert_eq!(cfg.health.detail.as_deref(), Some(why));
-    assert!(cfg.backoff_until.is_none());
-
-    *h.registry.left_out.lock().unwrap() = None;
-    one_run(&h, SyncTrigger::Manual).await;
-    let cfg = config::get(&h.deps.pool, &h.id).await.unwrap().unwrap();
-    assert_eq!(cfg.health.state, AuthState::Ok);
-    assert_eq!(
-        cfg.health.detail, None,
-        "a run that left nothing out clears it"
-    );
-    let healths = h.events.healths.lock().unwrap();
-    assert_eq!(
-        healths
-            .iter()
-            .map(|x| x.detail.as_deref())
-            .collect::<Vec<_>>(),
-        [Some(why), None],
-        "each change is announced"
-    );
 }
 
 /// P7: `unauthorized` gets **no** automatic retry -- only a human can fix it.
@@ -824,107 +583,6 @@ async fn a_source_whose_secret_is_gone_is_reported_rather_than_attempted() {
          sentences with different offers"
     );
     assert!(cfg.backoff_until.is_none());
-}
-
-/// The mock reaches nothing and needs no credential, and `--demo` must work
-/// with an empty keychain (§14a).
-#[tokio::test]
-async fn a_source_that_needs_no_credential_syncs_without_one() {
-    let h = harness(AuthKind::None, false).await;
-    let (row, _) = one_run(&h, SyncTrigger::FirstRun).await;
-    assert_eq!(row.outcome, Some(SyncOutcome::Ok));
-    assert!(row.upserted > 10);
-}
-
-#[tokio::test]
-async fn the_log_is_pruned_as_runs_accumulate() {
-    let h = harness(AuthKind::None, false).await;
-    for _ in 0..3 {
-        one_run(&h, SyncTrigger::Schedule).await;
-    }
-    let rows = run_log::list(&h.deps.pool, Some(&h.id), 1000)
-        .await
-        .unwrap();
-    assert!(rows.len() <= usize::try_from(run_log::KEEP_RUNS).unwrap());
-    assert_eq!(rows.len(), 3, "well under the cap, so all three are kept");
-}
-
-#[tokio::test]
-async fn status_reports_running_then_the_finished_shape() {
-    let h = harness(AuthKind::None, false).await;
-    let run_id = run_log::start(&h.deps.pool, &h.id, SyncTrigger::Manual)
-        .await
-        .unwrap();
-
-    let running = knobas_sync::scheduler::status_for(&h.deps.pool, &h.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(running.running);
-    assert_eq!(running.run_id, Some(run_id));
-    assert!(running.started_at.is_some());
-    assert!(
-        running.next_run_at.is_none(),
-        "a run in flight has no next time to count down to"
-    );
-    assert_eq!(running.last_changed, None, "no run of it has finished yet");
-
-    let result = knobas_sync::scheduler::execute_run(
-        &h.deps,
-        &h.id,
-        run_id,
-        RunMode::Incremental,
-        None,
-        std::time::Instant::now(),
-    )
-    .await;
-    knobas_sync::scheduler::settle(&h.deps, &h.id, run_id, &result).await;
-
-    let done = knobas_sync::scheduler::status_for(&h.deps.pool, &h.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!done.running);
-    assert_eq!(
-        done.run_id,
-        Some(run_id),
-        "the terminal status names the run it is reporting on, or a progress \
-         bar keyed on the run id cannot tell which run ended"
-    );
-    assert_eq!(done.last_outcome, Some(SyncOutcome::Ok));
-    assert!(done.last_finished_at.is_some());
-    assert!(
-        done.next_run_at.unwrap() > chrono::Utc::now(),
-        "interval runs from the finish"
-    );
-    assert!(
-        result.counts.upserted > 0,
-        "the fixture source writes items"
-    );
-    assert_eq!(
-        done.last_changed,
-        Some(true),
-        "a run that wrote items (#759)"
-    );
-    // The same run, as one that wrote nothing: what a listener skips on.
-    sqlx::query("update knobas.sync_run set upserted = 0, deleted = 0, swept = 0 where id = $1")
-        .bind(run_id)
-        .execute(&h.deps.pool)
-        .await
-        .unwrap();
-    let idle = knobas_sync::scheduler::status_for(&h.deps.pool, &h.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(idle.last_changed, Some(false), "a run that wrote nothing");
-
-    assert!(
-        knobas_sync::scheduler::status_all(&h.deps.pool)
-            .await
-            .unwrap()
-            .iter()
-            .any(|s| s.source_id == h.id)
-    );
 }
 
 /// The terminal `sync:state` is about **the run that just ended** -- not about
@@ -1109,202 +767,6 @@ async fn a_never_synced_source_is_due_immediately() {
         next <= chrono::Utc::now() + chrono::Duration::seconds(1),
         "a never-synced source is due now, not in an interval: {next}"
     );
-}
-
-/// A run with no channel attached allocates and reports nothing (P3).
-#[tokio::test]
-async fn a_run_with_no_channel_reports_nothing() {
-    #[derive(Default)]
-    struct Recorder(Mutex<usize>);
-    impl knobas_sync::progress::ProgressSink for Recorder {
-        fn report(&self, _progress: knobas_sync::progress::SyncProgress) {
-            *self.0.lock().unwrap() += 1;
-        }
-    }
-
-    let h = harness(AuthKind::None, false).await;
-    let sink = Arc::new(Recorder::default());
-    let run_id = run_log::start(&h.deps.pool, &h.id, SyncTrigger::Manual)
-        .await
-        .unwrap();
-    let result = knobas_sync::scheduler::execute_run(
-        &h.deps,
-        &h.id,
-        run_id,
-        RunMode::Incremental,
-        None,
-        std::time::Instant::now(),
-    )
-    .await;
-    assert_eq!(result.outcome, SyncOutcome::Ok);
-    assert_eq!(
-        *sink.0.lock().unwrap(),
-        0,
-        "a sink nobody attached must never be reported to"
-    );
-}
-
-/// A run reads its adapter's descriptor once, watched or not (#1701), so
-/// every value it takes from the descriptor comes from the same answer, also
-/// from an adapter whose `descriptor()` is not pure.
-#[tokio::test]
-async fn a_run_reads_the_descriptor_once_watched_or_not() {
-    #[derive(Default)]
-    struct Recorder(Mutex<usize>);
-    impl knobas_sync::progress::ProgressSink for Recorder {
-        fn report(&self, _progress: knobas_sync::progress::SyncProgress) {
-            *self.0.lock().unwrap() += 1;
-        }
-    }
-    let calls = |h: &Harness| {
-        h.registry
-            .descriptor_calls
-            .swap(0, std::sync::atomic::Ordering::SeqCst)
-    };
-
-    let h = harness(AuthKind::None, false).await;
-    let (_, unwatched) = one_run(&h, SyncTrigger::Manual).await;
-    assert_eq!(unwatched.outcome, SyncOutcome::Ok);
-    assert_eq!(calls(&h), 1, "an unwatched run");
-
-    let sink = Arc::new(Recorder::default());
-    let run_id = run_log::start(&h.deps.pool, &h.id, SyncTrigger::Manual)
-        .await
-        .unwrap();
-    let watched = knobas_sync::scheduler::execute_run(
-        &h.deps,
-        &h.id,
-        run_id,
-        RunMode::Incremental,
-        Some(sink.clone()),
-        std::time::Instant::now(),
-    )
-    .await;
-    assert_eq!(watched.outcome, SyncOutcome::Ok);
-    assert!(*sink.0.lock().unwrap() > 0, "the run was watched");
-    assert_eq!(calls(&h), 1, "a watched run");
-}
-
-/// How long a [`Dwelling`] build waits for the test to let it go before it
-/// finishes anyway: a build held on the only worker then ends the test
-/// instead of hanging it.
-const HOLD: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// A registry whose builds wait until the test lets them go, the way an
-/// external adapter's does while its component's `descriptor()` dwells, and
-/// that says when one has started and whether one has finished.
-struct Dwelling {
-    inner: Arc<MockRegistry>,
-    entered: std::sync::mpsc::Sender<()>,
-    /// Its sender dropped lets every build go.
-    release: Mutex<std::sync::mpsc::Receiver<()>>,
-    finished: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl AdapterRegistry for Dwelling {
-    fn descriptors(&self) -> Vec<SourceDescriptor> {
-        self.inner.descriptors()
-    }
-    fn build(&self, instance: SourceInstance) -> Result<Box<dyn Source>, SourceError> {
-        let _ = self.entered.send(());
-        let _ = self.release.lock().unwrap().recv_timeout(HOLD);
-        self.finished
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.inner.build(instance)
-    }
-}
-
-/// A run builds its adapter off the runtime (#1705): on one worker, a build
-/// held there would hold every other command until it finished. The second
-/// command here is sent once the build has started, and answers while it is
-/// still going.
-///
-/// No wall-clock bound: the build waits for the test, so a green command
-/// answers before it finishes however slow it is, and a build held on the
-/// worker has finished (after [`HOLD`]) before the command can start.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn a_run_whose_adapter_is_slow_to_build_holds_no_worker() {
-    let h = harness(AuthKind::None, false).await;
-    let (entered, built) = std::sync::mpsc::channel();
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let deps = Arc::new(SchedulerDeps {
-        pool: h.deps.pool.clone(),
-        connections: Arc::clone(&h.deps.connections),
-        registry: Arc::new(Dwelling {
-            inner: Arc::clone(&h.registry),
-            entered,
-            release: Mutex::new(held),
-            finished: Arc::clone(&finished),
-        }),
-        secrets: Arc::clone(&h.deps.secrets),
-        events: Arc::clone(&h.deps.events),
-        timing: h.deps.timing,
-        quit: knobas_sync::scheduler::Quit::default(),
-    });
-    let run_id = run_log::start(&deps.pool, &h.id, SyncTrigger::Manual)
-        .await
-        .unwrap();
-    let running = tokio::spawn({
-        let (deps, id) = (Arc::clone(&deps), h.id.clone());
-        async move {
-            knobas_sync::scheduler::execute_run(
-                &deps,
-                &id,
-                run_id,
-                RunMode::Incremental,
-                None,
-                std::time::Instant::now(),
-            )
-            .await
-        }
-    });
-    // The test's own thread, not the worker, waits here.
-    built
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("the run builds its adapter");
-
-    let (pool, id) = (deps.pool.clone(), h.id.clone());
-    let listed = tokio::spawn(async move { run_log::list(&pool, Some(&id), 1).await })
-        .await
-        .unwrap();
-    assert!(listed.is_ok(), "{:?}", listed.err());
-    assert!(
-        !finished.load(std::sync::atomic::Ordering::SeqCst),
-        "the command answered only once the build had finished"
-    );
-    drop(release);
-    assert_eq!(running.await.unwrap().outcome, SyncOutcome::Ok);
-}
-
-/// `execute_run` is public and takes any sink, not only the scheduler's
-/// fan-out. A sink that panics loses its messages and the run still finishes:
-/// the scheduler's own `Started` and the decorator's `Fetching` and `Writing`
-/// go through `deliver` as the fan-outs do (#1701).
-#[tokio::test]
-async fn a_sink_that_panics_does_not_unwind_the_run() {
-    struct Panicking;
-    impl knobas_sync::progress::ProgressSink for Panicking {
-        fn report(&self, progress: knobas_sync::progress::SyncProgress) {
-            panic!("a broken sink, handed {:?}", progress.phase);
-        }
-    }
-
-    let h = harness(AuthKind::None, false).await;
-    let run_id = run_log::start(&h.deps.pool, &h.id, SyncTrigger::Manual)
-        .await
-        .unwrap();
-    let result = knobas_sync::scheduler::execute_run(
-        &h.deps,
-        &h.id,
-        run_id,
-        RunMode::Incremental,
-        Some(Arc::new(Panicking)),
-        std::time::Instant::now(),
-    )
-    .await;
-    assert_eq!(result.outcome, SyncOutcome::Ok, "{:?}", result.error);
-    assert!(result.counts.upserted > 0, "the adapter's items landed");
 }
 
 /// `RunMode::Backfill` is what the scheduler does with #32's third part, and

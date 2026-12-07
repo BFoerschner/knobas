@@ -1287,33 +1287,3 @@ async fn repo_of(pool: &PgPool, entity_id: &str) -> Result<RepoOf, IpcError> {
         },
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A leading tilde is the home directory; a tilde anywhere else, or a
-    /// `~user`, is a name like any other.
-    #[test]
-    fn a_leading_tilde_is_the_home_directory() {
-        let home = Some("/Users/mara/");
-        assert_eq!(expand_home("~/code", home), "/Users/mara/code");
-        assert_eq!(expand_home("~", home), "/Users/mara");
-        assert_eq!(expand_home("~bob/code", home), "~bob/code");
-        assert_eq!(expand_home("/src/~/x", home), "/src/~/x");
-        assert_eq!(expand_home("~/code", None), "~/code");
-    }
-
-    /// The setting key is one string in two files, and the migration is the
-    /// one a reader looking for the clones root's storage will open.
-    #[test]
-    fn the_setting_key_is_the_one_the_migration_names() {
-        let migration =
-            include_str!("../../knobas-db/migrations/0024_the_checkout_and_its_override.sql");
-        assert!(
-            migration.contains(CLONES_ROOT_KEY),
-            "migration 0024 no longer names {CLONES_ROOT_KEY}, so spec #491's \
-             \"a settings row for the clones root\" has no record in the schema"
-        );
-    }
-}

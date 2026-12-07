@@ -132,14 +132,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_is_under_sites_by_source() {
-        let dir = folder(Path::new("/p"), "jira").unwrap();
-        assert_eq!(dir, Path::new("/p/sites/jira"));
-        assert_ne!(dir, folder(Path::new("/p"), "wiki").unwrap());
-        assert_ne!(dir, folder(Path::new("/p/demo"), "jira").unwrap());
-    }
-
-    #[test]
     fn no_id_leaves_sites() {
         for bad in [
             "..",

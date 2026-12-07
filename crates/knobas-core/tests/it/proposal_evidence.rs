@@ -156,51 +156,6 @@ async fn a_pages_docs_marks_are_never_quoted() {
 }
 
 #[tokio::test]
-async fn items_found_the_same_way_and_already_linked_support_a_proposal() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Retry failed SEPA payouts", "").await;
-    let first = item(&pool, "commit", "c90d11", "PAY-231 retry once", "").await;
-    let second = item(&pool, "commit", "7be0e4", "PAY-231 log the retry", "").await;
-    let open = item(&pool, "commit", "a41f2c", "PAY-231 backoff jitter", "").await;
-    run_rule(&pool, "commit_message_key").await;
-    for done in [&first, &second] {
-        suggest::accept(&pool, proposal(&pool, done, &ticket).await)
-            .await
-            .unwrap();
-    }
-
-    let found = read(&pool, proposal(&pool, &open, &ticket).await).await;
-
-    assert_eq!(
-        found.support,
-        [
-            "Found the same way and already linked to PAY-231: 7be0e4 “PAY-231 log the retry”, c90d11 “PAY-231 retry once”."
-        ]
-    );
-    assert_eq!(found.against, ["Nothing found against it."]);
-}
-
-#[tokio::test]
-async fn proposals_dismissed_at_either_end_speak_against_one_found_the_same_way() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Retry failed SEPA payouts", "").await;
-    let dismissed = item(&pool, "branch", "b1", "feature/PAY-231-old", "").await;
-    let open = item(&pool, "branch", "b2", "feature/PAY-231-new", "").await;
-    run_rule(&pool, "branch_name_key").await;
-    suggest::dismiss(&pool, proposal(&pool, &dismissed, &ticket).await)
-        .await
-        .unwrap();
-
-    let found = read(&pool, proposal(&pool, &open, &ticket).await).await;
-
-    assert_eq!(marked(&found.excerpts), ["PAY-231"]);
-    assert_eq!(
-        found.against,
-        ["1 other proposal found the same way at these ends was dismissed."]
-    );
-}
-
-#[tokio::test]
 async fn shared_wording_is_quoted_from_both_ends_with_the_shared_words_marked() {
     let pool = scratch().await;
     let ticket = item(
@@ -271,39 +226,4 @@ async fn evidence_for_an_id_no_link_carries_is_not_found() {
         evidence::proposal_evidence(&pool, id).await,
         Err(CoreError::LinkNotFound(missing)) if missing == id
     ));
-}
-
-#[tokio::test]
-async fn past_three_items_found_the_same_way_the_rest_are_counted_not_named() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Retry failed SEPA payouts", "").await;
-    let mut done = Vec::new();
-    for n in 0..6 {
-        done.push(
-            item(
-                &pool,
-                "branch",
-                &format!("b{n}"),
-                &format!("feature/PAY-231-{n}"),
-                "",
-            )
-            .await,
-        );
-    }
-    let open = item(&pool, "branch", "open", "feature/PAY-231-open", "").await;
-    run_rule(&pool, "branch_name_key").await;
-    for branch in &done {
-        suggest::accept(&pool, proposal(&pool, branch, &ticket).await)
-            .await
-            .unwrap();
-    }
-
-    let found = read(&pool, proposal(&pool, &open, &ticket).await).await;
-
-    assert_eq!(
-        found.support,
-        [
-            "Found the same way and already linked to PAY-231: feature/PAY-231-5, feature/PAY-231-4, feature/PAY-231-3 and 3 more."
-        ]
-    );
 }

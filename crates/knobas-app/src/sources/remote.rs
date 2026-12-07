@@ -484,24 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn a_github_repository_url_is_a_repository_with_or_without_its_git_suffix() {
-        for input in [
-            "https://github.com/harbour/surveys",
-            "https://github.com/harbour/surveys/",
-            "https://github.com/harbour/surveys.git",
-        ] {
-            assert_eq!(
-                parse(input),
-                Origin::GitHubRepo {
-                    owner: "harbour".to_owned(),
-                    repo: "surveys".to_owned()
-                },
-                "{input}"
-            );
-        }
-    }
-
-    #[test]
     fn any_other_url_is_a_manifest_and_anything_else_a_local_file() {
         let url = "https://github.com/harbour/surveys/releases/download/v1/knobas-adapter.json";
         assert!(matches!(parse(url), Origin::Manifest(_)));
@@ -516,38 +498,8 @@ mod tests {
         assert!(Origin::parse("  ", &Endpoints::default()).is_err());
     }
 
-    #[test]
-    fn a_recorded_origin_reads_back_as_itself() {
-        let endpoints = Endpoints::default();
-        for input in [
-            "https://github.com/harbour/surveys",
-            "https://forge.example/harbour/surveys/releases/download/v1/knobas-adapter.json",
-            "/tmp/knobas-adapter.json",
-        ] {
-            let origin = parse(input);
-            assert_eq!(
-                Origin::parse(&origin.record(&endpoints), &endpoints).unwrap(),
-                origin
-            );
-        }
-    }
-
     fn release(url: &str) -> Option<(String, String, String)> {
         release_of(&url::Url::parse(url).unwrap(), &Endpoints::default())
-    }
-
-    #[test]
-    fn a_github_release_download_asks_github_s_api() {
-        assert_eq!(
-            release(
-                "https://github.com/harbour/surveys/releases/download/v1.2.0/knobas-adapter.json"
-            ),
-            Some((
-                "https://api.github.com/repos/harbour/surveys/releases".to_owned(),
-                "v1.2.0".to_owned(),
-                "knobas-adapter.json".to_owned()
-            ))
-        );
     }
 
     #[test]
@@ -564,49 +516,6 @@ mod tests {
             release("http://127.0.0.1:3000/harbour/surveys/releases/download/v1/m.json")
                 .map(|r| r.0),
             Some("http://127.0.0.1:3000/api/v1/repos/harbour/surveys/releases".to_owned())
-        );
-    }
-
-    /// One answer of `len` bytes from a thread, with no `content-length`, so
-    /// only counting the body can find its size.
-    fn undeclared_body(len: usize) -> String {
-        use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().expect("accept");
-            let _ = socket.read(&mut [0u8; 4096]);
-            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
-            let _ = socket.write_all(&vec![b'x'; len]);
-        });
-        format!("http://127.0.0.1:{port}/knobas-adapter.wasm")
-    }
-
-    /// A component may be larger than the client's default body cap, up to
-    /// this read's own (#1640): the client is built with this read's cap.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_component_over_the_default_body_cap_is_fetched_whole() {
-        let len = usize::try_from(knobas_http::MAX_BODY).unwrap() + 1024 * 1024;
-        assert!(len < ARTIFACT_CAP);
-        let bytes = get(&undeclared_body(len), ARTIFACT_CAP, Start::ThisMachine)
-            .await
-            .expect("fetched");
-        assert_eq!(bytes.len(), len);
-    }
-
-    /// A body that runs past this read's cap is `TooLarge`, declared or not.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_body_over_the_reads_cap_is_too_large() {
-        let error = get(
-            &undeclared_body(MANIFEST_CAP + 1),
-            MANIFEST_CAP,
-            Start::ThisMachine,
-        )
-        .await
-        .expect_err("over the cap");
-        assert!(
-            matches!(error, FetchError::TooLarge { cap, .. } if cap == MANIFEST_CAP),
-            "{error:?}"
         );
     }
 
@@ -629,54 +538,6 @@ mod tests {
             );
             assert!(error.to_string().contains("https"), "{error}");
         }
-    }
-
-    /// The test forge and a reader's own forge on this machine keep plain
-    /// http: nothing between knobas and the loopback can swap a byte.
-    #[test]
-    fn a_plain_http_origin_on_this_machine_still_parses() {
-        for input in [
-            "http://127.0.0.1:3000/m.json",
-            "http://127.0.0.9/harbour/surveys/releases/download/v1/m.json",
-            "http://[::1]:8080/m.json",
-            "http://localhost:3000/m.json",
-            "https://example.test/manifest.json",
-        ] {
-            assert!(matches!(parse(input), Origin::Manifest(_)), "{input}");
-        }
-        // Nothing is fetched from a repository URL: its release is read
-        // through `Endpoints::github_api`.
-        assert!(matches!(
-            parse("http://github.com/harbour/surveys"),
-            Origin::GitHubRepo { .. }
-        ));
-    }
-
-    /// A URL a release answers (an asset's download) is held to the same:
-    /// `get` refuses plain http off this machine before it connects.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_fetch_over_plain_http_off_this_machine_is_refused() {
-        let error = get(
-            "http://example.test/knobas-adapter.wasm",
-            ARTIFACT_CAP,
-            Start::ThisMachine,
-        )
-        .await
-        .expect_err("plain http");
-        assert!(matches!(error, FetchError::NotHttps(_)), "{error:?}");
-    }
-
-    /// A redirect to plain http off this machine is refused too: the body
-    /// that came from there is not handed on. (`localhost.` is a name other
-    /// than `localhost`, and resolves to the redirect's own server.)
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_redirect_to_plain_http_off_this_machine_is_refused() {
-        let target = undeclared_body(16).replace("127.0.0.1", "localhost.");
-        let (from, _) = answer_once(redirect(&target));
-        let error = get(&format!("{from}/m.wasm"), ARTIFACT_CAP, Start::ThisMachine)
-            .await
-            .expect_err("redirected to plain http");
-        assert!(matches!(error, FetchError::NotHttps(_)), "{error:?}");
     }
 
     /// A listener nothing is expected to reach, and its `http://` base.

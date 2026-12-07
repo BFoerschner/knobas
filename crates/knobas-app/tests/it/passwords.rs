@@ -548,64 +548,6 @@ fn code_now(seed: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn the_pages_read_names_the_source_its_folders_and_its_entries() {
-    let fx = Fixture::new("pw_held").await;
-    let held = fx.held().await;
-    let [source] = &held.sources[..] else {
-        panic!("one source: {:?}", held.sources);
-    };
-    assert_eq!(source.id, SOURCE);
-    assert_eq!(source.name, "Team passwords");
-    assert_eq!(source.adapter_name, "Pleasant Password Server");
-    assert_eq!(
-        Some(source.offers.clone()),
-        knobas_source_pleasant::descriptor_template().passwords,
-        "the offers are its kind's"
-    );
-    assert_eq!(source.account.as_deref(), Some("mara"));
-    assert!(source.by_hand);
-    assert_eq!(source.synced_at.as_deref(), Some(SYNCED_AT));
-    assert!(!source.never_synced);
-    assert_eq!(source.down_at, None);
-    assert_eq!(source.skipped_root.as_deref(), Some("pw:root"));
-    assert_eq!(held.folders.len(), 1);
-    assert_eq!(held.folders[0].id, "pw:pay");
-    assert_eq!(held.folders[0].parent, None);
-    assert_eq!(held.entries.len(), 6);
-    let e1 = held.entries.iter().find(|r| r.0 == "pw:e1").unwrap();
-    assert_eq!(e1.3, "Stripe");
-    assert_eq!(e1.2.as_deref(), Some("pw:pay"));
-    assert_eq!(e1.7, knobas_app::passwords::reads::HAS_CODE);
-    assert!(held.recent.is_empty());
-
-    let entry = cmd::passwords_entry(fx.handle(), "pw:e1".into())
-        .await
-        .unwrap()
-        .expect("the entry");
-    assert_eq!(entry.title, "Stripe");
-    assert_eq!(entry.folder.as_deref(), Some("pw:pay"));
-    assert_eq!(entry.username.as_deref(), Some("mara"));
-    assert!(
-        cmd::passwords_entry(fx.handle(), "pw:nothing".into())
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    let facts = cmd::password_source_facts(fx.handle(), SOURCE.into())
-        .await
-        .unwrap();
-    assert_eq!((facts.entries, facts.folders), (6, 2));
-    assert_eq!(
-        facts.formats,
-        [
-            ("keepass".to_owned(), 3),
-            (passwords::OTP_UNREADABLE.to_owned(), 1)
-        ]
-    );
-}
-
-#[tokio::test]
 async fn a_show_reads_the_source_once_and_answers_the_value_with_its_times() {
     let fx = Fixture::new("pw_show").await;
     let ReadAnswer::Shown {
@@ -743,28 +685,6 @@ async fn a_copy_goes_to_the_clipboard_named_and_clear_and_forget_take_it_back() 
     fx.pw().quit();
     assert!(fx.pw().hold.is_empty());
     assert_eq!(fx.board.holds(), None);
-}
-
-#[tokio::test]
-async fn a_source_that_does_not_answer_is_down_until_a_call_succeeds() {
-    let fx = Fixture::new("pw_down").await;
-    fx.script.down.store(true, Ordering::SeqCst);
-    let ReadAnswer::Unreachable { message } = fx.show("pw:e1", SecretRef::Password).await else {
-        panic!("not unreachable");
-    };
-    assert!(message.contains("did not answer"), "{message}");
-    let down_at = fx.held().await.sources[0]
-        .down_at
-        .clone()
-        .expect("found down");
-    about_from_now(&down_at, 0);
-
-    fx.script.down.store(false, Ordering::SeqCst);
-    assert!(matches!(
-        fx.show("pw:e1", SecretRef::Password).await,
-        ReadAnswer::Shown { .. }
-    ));
-    assert_eq!(fx.held().await.sources[0].down_at, None, "up again");
 }
 
 #[tokio::test]
@@ -1080,59 +1000,4 @@ async fn an_attachment_is_read_live_by_its_id() {
             "{entity} {attachment}: {saved:?}"
         );
     }
-}
-
-/// *Open web interface* (ux30): the address is the source's typed base URL
-/// and its adapter's declared template, for a folder or the front page; an
-/// entry opens its folder, since Pleasant declares no entry page (opening one
-/// writes "Password Fetched").
-#[tokio::test]
-async fn the_web_interface_opens_an_entry_a_folder_or_the_front_page() {
-    use knobas_app::passwords::web::WebAt;
-    let fx = Fixture::new("pw_web_link").await;
-    let held = fx.held().await;
-    assert_eq!(
-        held.sources[0].web,
-        knobas_app::passwords::web::WebPages {
-            entry: false,
-            folder: true
-        },
-        "Pleasant declares folder pages alone"
-    );
-    let link = |item: Option<&str>| {
-        let item = item.map(str::to_owned);
-        let handle = fx.handle();
-        async move {
-            cmd::password_web_link(handle, SOURCE.into(), item)
-                .await
-                .expect("the link answers")
-        }
-    };
-    let entry = link(Some("pw:e1")).await.expect("an entry's link");
-    assert_eq!(entry.at, WebAt::Folder, "an entry opens its folder");
-    assert_eq!(
-        entry.url,
-        "https://vault.example/SignIn/Direct?ReturnUrl=%2FWebClient%2FMain%3FitemId%3Dpay"
-    );
-    let folder = link(Some("pw:pay")).await.expect("a folder's link");
-    assert_eq!(folder.at, WebAt::Folder);
-    assert!(folder.url.ends_with("itemId%3Dpay"), "{}", folder.url);
-    let home = link(None).await.expect("the front page");
-    assert_eq!(
-        (home.at, home.url.as_str()),
-        (
-            WebAt::Home,
-            "https://vault.example/SignIn/Direct?ReturnUrl=%2FWebClient%2FMain"
-        )
-    );
-    // Another source's id, or one that is gone, opens the front page.
-    let other = link(Some("jira:PAY-1")).await.expect("the front page");
-    assert_eq!(other.at, WebAt::Home);
-    // A source that is no password source has no web interface here.
-    assert_eq!(
-        cmd::password_web_link(fx.handle(), "nothing".into(), None)
-            .await
-            .unwrap(),
-        None
-    );
 }

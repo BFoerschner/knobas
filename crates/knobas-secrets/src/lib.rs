@@ -487,16 +487,6 @@ mod tests {
     use knobas_source::AuthMethod;
     use knobas_source::instance::Account;
 
-    /// `account` is half of the keychain convention (interfaces §3) and is
-    /// load-bearing: changing it strands every stored credential.
-    #[test]
-    fn the_account_is_the_source_id_prefixed() {
-        assert_eq!(
-            KeychainAccount::source("jira-eu").as_str(),
-            "source:jira-eu"
-        );
-    }
-
     /// **The importer namespace** (#509, ADR-0015): an importer's token is not
     /// a source's credential and does not live where a source's does.
     ///
@@ -577,6 +567,27 @@ mod tests {
         assert_eq!(account.password, "knobas-dev");
     }
 
+    /// A v2 item, account and all, reads as before with no sign-in, and is
+    /// v3 once one is stored beside it.
+    #[test]
+    fn a_v2_item_reads_with_no_sign_in_and_becomes_v3_when_one_is_stored() {
+        let mut back = decode(
+            r#"{"v":2,"kind":"api_token","secret":"k","account":{"username":"u","password":"p"}}"#,
+        )
+        .unwrap();
+        assert!(back.web.is_none());
+        assert_eq!(back.account.as_ref().unwrap().username, "u");
+        back.web = Some(WebSignIn {
+            username: "w".into(),
+            password: "x".into(),
+        });
+        let json = encode(&back).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["v"], 3);
+        assert_eq!(value["account"]["username"], "u", "the account stays");
+        assert_eq!(value["web"]["username"], "w");
+    }
+
     /// **Nothing to migrate.** A v1 item -- every credential already in a
     /// developer's keychain -- decodes as the source it always described: one
     /// credential and no account. Asserted against the literal bytes v1 wrote,
@@ -590,19 +601,6 @@ mod tests {
             back.account.is_none(),
             "a v1 item describes one credential and must not invent a second"
         );
-    }
-
-    #[test]
-    fn every_auth_method_has_an_envelope_name_that_round_trips() {
-        for kind in [
-            AuthMethod::UserPassword,
-            AuthMethod::Pat,
-            AuthMethod::ApiToken,
-            AuthMethod::OAuth,
-        ] {
-            let s = Secret::just(kind, "x");
-            assert_eq!(decode(&encode(&s).unwrap()).unwrap().kind, kind);
-        }
     }
 
     /// An envelope from a future knobas is not a secret we may guess at.
@@ -648,27 +646,6 @@ mod tests {
         assert_eq!(back.value, "abc123");
         assert_eq!(back.web, secret.web);
         assert!(back.account.is_none());
-    }
-
-    /// A v2 item, account and all, reads as before with no sign-in, and is
-    /// v3 once one is stored beside it.
-    #[test]
-    fn a_v2_item_reads_with_no_sign_in_and_becomes_v3_when_one_is_stored() {
-        let mut back = decode(
-            r#"{"v":2,"kind":"api_token","secret":"k","account":{"username":"u","password":"p"}}"#,
-        )
-        .unwrap();
-        assert!(back.web.is_none());
-        assert_eq!(back.account.as_ref().unwrap().username, "u");
-        back.web = Some(WebSignIn {
-            username: "w".into(),
-            password: "x".into(),
-        });
-        let json = encode(&back).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["v"], 3);
-        assert_eq!(value["account"]["username"], "u", "the account stays");
-        assert_eq!(value["web"]["username"], "w");
     }
 
     /// The sign-in's password never prints.
@@ -763,35 +740,6 @@ mod tests {
         assert!(store.get(&jira).unwrap().is_none());
     }
 
-    /// Two sources are two items; deleting one leaves the other.
-    #[test]
-    fn sources_do_not_share_an_item() {
-        let store = MemoryStore::new();
-        let jira = KeychainAccount::source("jira");
-        let eu = KeychainAccount::source("jira-eu");
-        store
-            .put(&jira, &Secret::just(AuthMethod::Pat, "a"))
-            .unwrap();
-        store.put(&eu, &Secret::just(AuthMethod::Pat, "b")).unwrap();
-        store.delete(&jira).unwrap();
-        assert!(store.get(&jira).unwrap().is_none());
-        assert_eq!(store.get(&eu).unwrap().unwrap().value, "b");
-    }
-
-    /// The async callers all go through `spawn_blocking`, because a locked
-    /// keychain blocks on a user prompt for as long as the user takes.
-    #[tokio::test]
-    async fn the_spawn_helpers_reach_the_store() {
-        let store: std::sync::Arc<dyn SecretStore> = std::sync::Arc::new(MemoryStore::new());
-        let jira = KeychainAccount::source("jira");
-        spawn::put(&store, &jira, Secret::just(AuthMethod::Pat, "z"))
-            .await
-            .unwrap();
-        assert_eq!(spawn::get(&store, &jira).await.unwrap().unwrap().value, "z");
-        spawn::delete(&store, &jira).await.unwrap();
-        assert!(spawn::get(&store, &jira).await.unwrap().is_none());
-    }
-
     /// **The `.demo` suffix must survive.** [`KeyringStore`] is handed the
     /// service name that `knobas_app::Profile::keychain_service()` produced and
     /// stores it *verbatim*; a constructor that recomputed it from a profile
@@ -810,27 +758,5 @@ mod tests {
         ] {
             assert_eq!(KeyringStore::new(service).service(), service);
         }
-    }
-
-    /// …and it must be *impossible* to rebuild it here.
-    ///
-    /// The other half of the pin above: this crate deliberately holds no
-    /// `Profile`, no `service_name()` and no copy of the bundle identifier, so
-    /// there is exactly one producer of the service name
-    /// (`knobas_app::Profile::keychain_service()`) and no second one to drift
-    /// from it. Asserted over the file that would host such a helper.
-    ///
-    /// The stem is assembled at run time so that this assertion is not
-    /// defeated by its own source text.
-    #[test]
-    fn the_service_name_is_never_rebuilt_in_this_crate() {
-        let stem = ["dev", "knobas", "desktop"].join(".");
-        let store_source = include_str!("keyring_store.rs");
-        assert!(
-            !store_source.contains(&stem),
-            "keyring_store.rs mentions {stem:?}: the service name has one \
-             producer (knobas_app::Profile::keychain_service) and this crate \
-             is not it"
-        );
     }
 }

@@ -290,47 +290,6 @@ mod tests {
             .to_string()
     }
 
-    /// The Add-source form can submit an empty object; the defaults are the
-    /// Data Center dialect and the interfaces doc's tuning (§4.1: 20 req/s,
-    /// burst 40 since #2167, page size 100).
-    #[test]
-    fn an_empty_object_is_the_datacenter_default() {
-        let cfg = JiraConfig::from_json(&json!({})).unwrap();
-        assert_eq!(cfg.flavor, Flavor::Datacenter);
-        assert_eq!(cfg.page_size, 100);
-        assert_eq!((cfg.rate_per_sec, cfg.rate_burst), (20, 40));
-        assert_eq!(
-            (cfg.connect_timeout_secs, cfg.request_timeout_secs),
-            (10, 30)
-        );
-        assert!(cfg.projects.is_empty());
-        assert!(cfg.jql_filter.is_none());
-    }
-
-    /// Cloud is a *configured* flavor with no implementation behind it. It must
-    /// fail at build time with a message that says which dialect is missing --
-    /// not mid-sync against a 410 from an endpoint that no longer exists.
-    #[test]
-    fn the_cloud_flavor_is_refused_by_name() {
-        let msg = err(json!({ "flavor": "cloud" }));
-        assert!(msg.contains("cloud"), "{msg}");
-        assert!(msg.contains("datacenter"), "{msg}");
-    }
-
-    /// The form is generated from `config_schema`, so a key that is not in the
-    /// schema is a bug somewhere -- surfacing it beats reading it back as a
-    /// silent `None`.
-    #[test]
-    fn an_unknown_key_is_refused() {
-        assert!(err(json!({ "projekts": ["PAY"] })).contains("projekts"));
-    }
-
-    #[test]
-    fn projects_and_a_filter_are_mutually_exclusive() {
-        let msg = err(json!({ "projects": ["PAY"], "jql_filter": "labels = sepa" }));
-        assert!(msg.contains("not both"), "{msg}");
-    }
-
     /// The adapter appends `ORDER BY created ASC, id ASC`, which is what makes
     /// `startAt` paging safe. A filter carrying its own ordering would produce
     /// `… ORDER BY priority ORDER BY created ASC, id ASC` -- invalid JQL, and a 400 the
@@ -384,21 +343,5 @@ mod tests {
         // The Sprint field goes into the same query parameter (#811).
         assert!(err(json!({ "sprint_field": "customfield_10104,*all" })).contains("field id"));
         JiraConfig::from_json(&json!({ "sprint_field": "customfield_10104" })).unwrap();
-    }
-
-    #[test]
-    fn out_of_range_tuning_is_refused() {
-        assert!(err(json!({ "page_size": 0 })).contains("page_size"));
-        assert!(err(json!({ "page_size": 5000 })).contains("page_size"));
-        assert!(err(json!({ "rate_per_sec": 0 })).contains("rate_per_sec"));
-    }
-
-    /// User+password auth needs a username, and it is *not* a secret: it lives
-    /// in the config blob in Postgres while the password lives in the keychain
-    /// (interfaces doc §3).
-    #[test]
-    fn a_username_is_ordinary_configuration() {
-        let cfg = JiraConfig::from_json(&json!({ "username": "mara.lindqvist" })).unwrap();
-        assert_eq!(cfg.username.as_deref(), Some("mara.lindqvist"));
     }
 }

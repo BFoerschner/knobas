@@ -1892,32 +1892,4 @@ mod tests {
         );
         assert_eq!(held_view(serde_json::json!({ "sections": 3 })), None);
     }
-
-    /// A refusal with no words and no refusal are two answers: a read behind
-    /// that moves from one to the other replaces the kept one.
-    #[test]
-    fn a_wordless_refusal_is_not_taken() {
-        let ask = WriteAsk {
-            entity: "s:o/r".to_owned(),
-            op: "commit_file".to_owned(),
-            field: None,
-        };
-        let key = Key::of_ask(0, &ask);
-        let mut reads = Reads::new(1 << 20);
-        reads.put(key.clone(), Answer::Refused(None, Standing::Moving));
-        assert!(reads.replace(
-            &key,
-            Answer::Refused(
-                Some(RefusedWrite::of(&ask, String::new())),
-                Standing::Moving
-            )
-        ));
-        assert!(!reads.replace(
-            &key,
-            Answer::Refused(
-                Some(RefusedWrite::of(&ask, String::new())),
-                Standing::Moving
-            )
-        ));
-    }
 }

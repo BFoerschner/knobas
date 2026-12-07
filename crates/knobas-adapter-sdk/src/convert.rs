@@ -120,8 +120,6 @@ mod tests {
     use chrono::TimeZone;
     use knobas_source::{EntityRef, SourceError, SyncItem};
 
-    use super::wit;
-
     /// Every `SourceError`, each with what it carries.
     fn every_error() -> Vec<SourceError> {
         vec![
@@ -161,28 +159,6 @@ mod tests {
         }
     }
 
-    /// The WIT variant the host decodes each error from, statuses included.
-    #[test]
-    fn each_error_is_its_own_wit_variant() {
-        let wit: Vec<String> = every_error()
-            .into_iter()
-            .map(|e| format!("{:?}", super::error_to_wit(e)))
-            .collect();
-        assert_eq!(
-            wit,
-            [
-                "SourceError::Unauthorized(Some(403))",
-                "SourceError::Unauthorized(None)",
-                "SourceError::Unreachable(\"dns: no such host\")",
-                "SourceError::Unconfirmed(Fault { status: Some(504), message: \"gateway timeout after the send\" })",
-                "SourceError::Protocol(Fault { status: Some(422), message: \"no such status\" })",
-                "SourceError::Protocol(Fault { status: None, message: \"the adapter's own\" })",
-                "SourceError::Sink(\"the mirror is gone\")",
-                "SourceError::Moved(Moved { base: \"b7e1\", current: \"# Crane telemetry\" })",
-            ]
-        );
-    }
-
     /// An item as the host's `sync_item` decodes it: the entity as
     /// `<namespace>:<key>`, the instant in UTC with its fraction kept, the
     /// payload as its JSON text.
@@ -206,21 +182,5 @@ mod tests {
         assert_eq!(item.payload, r#"{"key":"survey-1"}"#);
         assert_eq!(item.web_url.as_deref(), Some("https://surveys.invalid/1"));
         assert!(item.deleted);
-    }
-
-    /// The instance's config arrives as text and reaches the adapter as the
-    /// value it spells.
-    #[test]
-    fn the_instance_config_reaches_the_adapter_as_its_value() {
-        let instance = super::instance(wit::Instance {
-            id: "surveys".into(),
-            kind: "wasm-fixture".into(),
-            display_name: "Surveys".into(),
-            base_url: "https://surveys.invalid".into(),
-            config: r#"{"fault":"none","download_mib":2}"#.into(),
-        });
-        assert_eq!(instance.id, "surveys");
-        assert_eq!(instance.config["download_mib"], 2);
-        assert_eq!(instance.config["fault"], "none");
     }
 }

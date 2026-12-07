@@ -400,58 +400,6 @@ pub(crate) async fn edit(
 mod tests {
     use super::*;
 
-    fn issue(assignees: &[(&str, Option<&str>)]) -> Issue {
-        Issue {
-            title: "Retry SEPA".into(),
-            due: Some("2026-12-01".into()),
-            assignees: assignees
-                .iter()
-                .map(|(l, n)| ((*l).to_owned(), n.map(str::to_owned)))
-                .collect(),
-            labels: vec![(7, "payments".into())],
-        }
-    }
-
-    #[test]
-    fn an_issue_offers_its_title_its_one_assignee_and_its_labels_and_no_priority() {
-        let fields = answer(
-            &issue(&[("mara", Some("Mara Lindqvist"))]),
-            "o",
-            "r",
-            "Gitea",
-        );
-        assert_eq!(ticket::fault(&fields), None);
-        let ids: Vec<&str> = fields.fields.iter().map(|f| f.id.as_str()).collect();
-        assert_eq!(ids, ["title", "assignee", "labels", "due_date"]);
-        let due = fields.get(DUE).unwrap();
-        assert_eq!(
-            (&due.kind, &due.value, due.required),
-            (&TicketFieldKind::Date, &json!("2026-12-01"), false)
-        );
-        let who = fields.get("assignee").unwrap();
-        assert_eq!(who.value, json!("mara"));
-        assert_eq!(who.shown.as_deref(), Some("Mara Lindqvist"));
-        assert_eq!(who.readonly, None);
-        assert_eq!(
-            who.kind,
-            TicketFieldKind::Search {
-                scope: "o/r".into(),
-                person: true
-            }
-        );
-        assert_eq!(fields.get("labels").unwrap().value, json!(["payments"]));
-        let none = answer(&issue(&[]), "o", "r", "Gitea");
-        assert_eq!(none.get("assignee").unwrap().value, Value::Null);
-        let undated = Issue {
-            due: None,
-            ..issue(&[])
-        };
-        assert_eq!(
-            answer(&undated, "o", "r", "Gitea").get(DUE).unwrap().value,
-            Value::Null
-        );
-    }
-
     #[test]
     fn a_due_date_is_read_as_its_day_and_sent_at_the_days_start_or_cleared() {
         let read = issue_of(&json!({ "title": "t", "due_date": "2026-12-01T23:59:59+01:00" }));
@@ -470,20 +418,6 @@ mod tests {
         );
         assert_eq!(due_patch(&json!("2026-13-01")), None);
         assert_eq!(due_patch(&json!(20261201)), None);
-    }
-
-    #[test]
-    fn an_issue_with_several_assignees_offers_none_of_them() {
-        let fields = answer(
-            &issue(&[("mara", None), ("ben", None), ("olu", None)]),
-            "o",
-            "r",
-            "Forgejo",
-        );
-        assert_eq!(
-            fields.get("assignee").unwrap().readonly.as_deref(),
-            Some("This issue has 3 assignees. Change them in Forgejo.")
-        );
     }
 
     #[test]

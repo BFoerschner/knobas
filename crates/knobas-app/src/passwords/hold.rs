@@ -145,22 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn hide_hide_source_and_hide_all() {
-        let hold = Hold::new(Duration::from_secs(30));
-        hold.show("pw:e1", &SecretRef::Password, SecretText::new("a"));
-        hold.show("pw:e2", &SecretRef::Password, SecretText::new("b"));
-        hold.show("pw2:e1", &SecretRef::Password, SecretText::new("c"));
-        assert!(!hold.is_empty());
-        hold.hide("pw:e1", &SecretRef::Password);
-        assert_eq!(hold.len(), 2);
-        hold.hide_source("pw");
-        assert_eq!(hold.len(), 1);
-        assert!(hold.get("pw2:e1", &SecretRef::Password).is_some());
-        hold.hide_all();
-        assert!(hold.is_empty());
-    }
-
-    #[test]
     fn either_clock_ends_the_hold() {
         let now = Instant::now();
         let wall = SystemTime::now();

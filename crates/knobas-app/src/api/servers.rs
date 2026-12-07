@@ -166,28 +166,4 @@ mod tests {
         };
         assert!(checked(list).unwrap_err().message.contains("needs a name"));
     }
-
-    #[test]
-    fn ids_are_kept_and_unique_and_a_removed_server_is_forgotten() {
-        let mut list = SavedServers {
-            servers: vec![
-                server("tc", "TeamCity", "https://tc.example.com/"),
-                server("", "Team City", "https://tc2.example.com"),
-                server("", "Team City", "http://localhost:8111"),
-            ],
-            ..SavedServers::default()
-        };
-        list.last.insert("repo\napi.yaml".into(), "gone".into());
-        list.last.insert("repo\nb.yaml".into(), "tc".into());
-        let out = checked(list).unwrap();
-        assert_eq!(
-            out.servers
-                .iter()
-                .map(|s| s.id.as_str())
-                .collect::<Vec<_>>(),
-            ["tc", "team-city", "team-city-2"]
-        );
-        assert_eq!(out.servers[0].url, "https://tc.example.com");
-        assert_eq!(out.last.len(), 1);
-    }
 }

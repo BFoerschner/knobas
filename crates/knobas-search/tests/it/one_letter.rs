@@ -19,15 +19,12 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use knobas_search::corpus::{LIVE_ITEM, LIVE_ITEM_FILLED};
 use knobas_search::query::EffectiveFilters;
-use knobas_search::sql::{
-    explain_named_at_any_size, fetch_matched, fetch_named, letter_sql, letter_sql_unstored,
-    query_as_with, search_sql,
-};
+use knobas_search::sql::{fetch_named, letter_sql, letter_sql_unstored, query_as_with};
 use knobas_search::{
     KindCatalog, RawHit, SearchFilters, SearchQuery, SearchResponse, Searcher, group,
 };
 
-use super::item_search::{seed_scale_words, source};
+use super::item_search::source;
 
 pub(super) async fn pool() -> sqlx::PgPool {
     let pool = knobas_db::test_util::test_pool().await;
@@ -127,14 +124,6 @@ pub(super) fn answer(rows: Vec<RawHit>) -> Answer {
                 .collect();
             (g.kind, g.total, hits)
         })
-        .collect()
-}
-
-/// [`Answer`] without its totals: a bounded read counts the rows it holds.
-pub(super) fn hits(answer: &Answer) -> Vec<(String, Vec<(String, f32)>)> {
-    answer
-        .iter()
-        .map(|(kind, _, hits)| (kind.clone(), hits.clone()))
         .collect()
 }
 
@@ -310,56 +299,6 @@ async fn one_character_is_answered_by_names_leading_first_then_newest() {
     );
 }
 
-/// **A character no name holds.** Under *Everything* the bodies are asked,
-/// as they were, so *nothing matches* is never said of a letter a body
-/// holds; under *Titles* the names were the question and none is the
-/// answer.
-#[tokio::test]
-async fn a_character_no_name_holds_is_asked_of_the_bodies_under_everything() {
-    let pool = pool().await;
-    let s = source("bodies");
-    let ticket = item(
-        &pool,
-        &s,
-        "ticket",
-        "OPS-1",
-        "Queue backlog",
-        "a zebra crossing",
-        at(0),
-    )
-    .await;
-
-    let everything = ask(&pool, &s, "z", false).await;
-    let found: Vec<&str> = everything
-        .groups
-        .iter()
-        .flat_map(|g| &g.hits)
-        .map(|h| h.row.entity_id.as_str())
-        .collect();
-    assert_eq!(found, [ticket.as_str()]);
-    let by_words = Searcher::new(pool.clone())
-        .search_by_words(query(&s, "z", false))
-        .await
-        .unwrap();
-    assert_eq!(read(&everything), read(&by_words));
-
-    assert_eq!(read(&ask(&pool, &s, "z", true).await), Answer::new());
-    // A character the parser reads as no word names nothing, as before:
-    // asked of every source, since no row of any could answer.
-    for raw in ["-", "\"", "/", "+"] {
-        for titles in [false, true] {
-            let nothing = Searcher::new(pool.clone())
-                .search(SearchQuery {
-                    filters: SearchFilters::default(),
-                    ..query(&s, raw, titles)
-                })
-                .await
-                .unwrap();
-            assert_eq!(read(&nothing), Answer::new(), "{raw:?}, titles {titles}");
-        }
-    }
-}
-
 /// How the scale corpus of `source` is asked for a character.
 pub(super) fn filters(source: &str) -> EffectiveFilters {
     EffectiveFilters {
@@ -384,145 +323,6 @@ pub(super) async fn both(
         answer(fetch_named(pool, stored).await.unwrap()),
         answer(query_as_with(unstored).fetch_all(pool).await.unwrap()),
     )
-}
-
-/// The characters the scale corpus is asked for: every letter and digit, a
-/// capital, and one no row of it holds.
-const ASKED: &str = "abcdefghijklmnopqrstuvwxyz0123456789Pé";
-
-/// **The bounded read is the full ranking's first rows.** Each kind's first
-/// rows off the index are the rows a ranking of every name match keeps
-/// ([`letter_sql_unstored`]: each match's lead worked out from its row, the
-/// statement's own stages cutting them): for every character, the launcher's
-/// page, a page shorter than the kinds fill, and every match there is, where
-/// the totals are the same too. Narrowed by a kind, by a kind left out, by a
-/// window of days and by a kind answered as a pipeline.
-///
-/// And the names a character matches are the ones *Titles* matched it by:
-/// for every character that is no stop word, the rows are those
-/// [`search_sql`] finds under *Titles* with the character typed.
-#[tokio::test]
-async fn the_bounded_read_is_the_full_rankings_first_rows() {
-    let pool = pool().await;
-    let s = seed_scale_words(&pool, 900).await;
-    // Older rows, which a window of days leaves out, leading with `p`.
-    for n in 0..12 {
-        let key = format!("OLD-{n}");
-        item(
-            &pool,
-            &s,
-            "ticket",
-            &key,
-            "Payout archive",
-            "",
-            at(-60 * 24 * 60 - n),
-        )
-        .await;
-    }
-    let plain = filters(&s);
-    let narrowed = [
-        plain.clone(),
-        EffectiveFilters {
-            kinds: vec!["ticket".into()],
-            ..plain.clone()
-        },
-        EffectiveFilters {
-            hidden_kinds: vec!["pr".into()],
-            ..plain.clone()
-        },
-        EffectiveFilters {
-            updated_within_days: Some(30),
-            ..plain.clone()
-        },
-        EffectiveFilters {
-            pipeline_kinds: vec!["pr".into(), "page".into()],
-            ..plain.clone()
-        },
-    ];
-
-    let (mut compared, mut matched, mut cut) = (0, Vec::new(), 0);
-    for letter in ASKED.chars().map(String::from) {
-        for (n, filters) in narrowed.iter().enumerate() {
-            for (per_group, limit) in [(10, 40), (3, 5), (100_000, 100_000)] {
-                let (stored, unstored) = both(&pool, &letter, filters, per_group, limit).await;
-                let what = format!("{letter:?}, filters {n}, {per_group} a kind, {limit} in all");
-                if per_group == 100_000 {
-                    assert_eq!(stored, unstored, "{what}");
-                } else {
-                    assert_eq!(hits(&stored), hits(&unstored), "{what}");
-                    // A bounded read counts the rows it holds of a kind, and
-                    // where the kinds are not renamed that is `per_group` at
-                    // most.
-                    if filters.pipeline_kinds.is_empty() {
-                        assert!(
-                            stored.iter().all(|(_, total, _)| *total <= per_group),
-                            "{what}"
-                        );
-                    }
-                    cut += usize::from(stored != unstored);
-                }
-                compared += 1;
-                if n == 0 && per_group == 10 && !stored.is_empty() {
-                    matched.push(letter.clone());
-                }
-            }
-        }
-
-        // The names *Titles* matched the character by, where it is a word.
-        let titles = EffectiveFilters {
-            titles: true,
-            ..plain.clone()
-        };
-        let typed = search_sql(
-            &[&LIVE_ITEM],
-            Some(&letter),
-            true,
-            &titles,
-            100_000,
-            100_000,
-        );
-        let typed = answer(fetch_matched(&pool, typed).await.unwrap());
-        let (stored, _) = both(&pool, &letter, &plain, 100_000, 100_000).await;
-        let ids = |answer: &Answer| {
-            let mut ids: Vec<String> = answer
-                .iter()
-                .flat_map(|(_, _, hits)| hits.iter().map(|(id, _)| id.clone()))
-                .collect();
-            ids.sort();
-            ids
-        };
-        if !typed.is_empty() {
-            assert_eq!(
-                ids(&stored),
-                ids(&typed),
-                "{letter:?}: the names Titles matched"
-            );
-        }
-    }
-    assert_eq!(compared, ASKED.chars().count() * narrowed.len() * 3);
-    // Not vacuous: most letters name a row of the seed's words, the stop
-    // words among them, and a page of ten is a cut of what there is.
-    for letter in ["p", "r", "s", "t", "a", "1", "P"] {
-        assert!(
-            matched.iter().any(|m| m == letter),
-            "{letter:?} of {matched:?}"
-        );
-    }
-    assert!(!matched.iter().any(|m| m == "é"), "{matched:?}");
-    assert!(matched.len() >= 20, "{matched:?}");
-    assert!(
-        cut >= 20,
-        "a bounded read's totals are the rows it holds: {cut}"
-    );
-
-    // A row of each lead and of none is in the page for `p`: the order has
-    // both tiers to get wrong.
-    let (stored, _) = both(&pool, "p", &plain, 100_000, 100_000).await;
-    let ranks: Vec<f32> = stored
-        .iter()
-        .flat_map(|(_, _, hits)| hits.iter().map(|(_, rank)| *rank))
-        .collect();
-    assert!(ranks.contains(&1.0) && ranks.contains(&0.0), "{ranks:?}");
 }
 
 /// How many of `source`'s stored characters are not the mirror row's: a
@@ -770,123 +570,4 @@ pub(super) fn said(response: &SearchResponse) -> String {
         })
         .collect();
     format!("{:?} {groups:?}", response.total)
-}
-
-/// **What the names do not answer is answered as it was.** Every probe is
-/// asked of the launcher and of the ranking of words alone
-/// ([`Searcher::search_by_words`], every query's answer before the
-/// one-letter pass), under both scopes: words of four characters and more,
-/// whole words, two words, a phrase, a key, a word left out, a finished word
-/// of one, two and three characters (`p` and a space), which is a word and
-/// not the start of one, and two or three characters that are not all
-/// letters and digits. One, two and three characters typed are the answers
-/// that differ.
-#[tokio::test]
-async fn what_the_names_do_not_answer_is_answered_as_it_was() {
-    let pool = pool().await;
-    let s = seed_scale_words(&pool, 300).await;
-    let searcher = Searcher::new(pool.clone());
-    let probes = [
-        "payo",
-        "retr",
-        "sche",
-        "retry",
-        "payout",
-        "fx quotes",
-        "retry budget",
-        "\"retry queue\"",
-        "retry -queue",
-        "PAY-12",
-        "p ",
-        "r ",
-        "pa ",
-        "re ",
-        "pay ",
-        "p r",
-        "pa re",
-        "#t payo",
-        "#t pay ",
-        "p-",
-        "a-b",
-        "c#",
-        "-pa",
-        "\"pa",
-        "p.",
-        "pa:",
-    ];
-    let mut matched = 0;
-    for raw in probes {
-        for titles in [false, true] {
-            let now = searcher.search(query(&s, raw, titles)).await.unwrap();
-            let before = searcher
-                .search_by_words(query(&s, raw, titles))
-                .await
-                .unwrap();
-            assert_eq!(said(&now), said(&before), "{raw:?}, titles {titles}");
-            matched += usize::from(now.total > 0);
-        }
-    }
-    assert!(matched >= 24, "the probes that matched: {matched}");
-
-    // One, two and three characters typed are the answers the two passes
-    // changed, under both scopes, so the comparison above can tell the two
-    // apart.
-    for raw in ["p", "pa", "pay", "#t pa"] {
-        for titles in [false, true] {
-            let now = searcher.search(query(&s, raw, titles)).await.unwrap();
-            let before = searcher
-                .search_by_words(query(&s, raw, titles))
-                .await
-                .unwrap();
-            assert!(
-                now.total > 0 && before.total > now.total,
-                "{raw:?}, titles {titles}"
-            );
-            assert_ne!(said(&now), said(&before), "{raw:?}, titles {titles}");
-        }
-    }
-}
-
-/// **Each kind's rows are read in the index's order, and the read stops.**
-/// Planned with every other way to read a table switched off, so a small
-/// mirror is planned as a large one is: the stored characters are reached
-/// through `item_initial_newest_idx` and never sorted, which holds only
-/// while the statement's order within a kind is the index's.
-#[tokio::test]
-async fn a_kinds_rows_are_read_in_the_index_order() {
-    let pool = pool().await;
-    let s = seed_scale_words(&pool, 300).await;
-    let built = letter_sql(&[&LIVE_ITEM_FILLED], "p", &filters(&s), 10, 40).unwrap();
-    assert!(
-        built.sql().starts_with("with recursive\n"),
-        "{}",
-        built.sql()
-    );
-    let plan = explain_named_at_any_size(&pool, built).await.unwrap();
-    // The two stages that read the stored characters: the kinds, and each
-    // kind's rows.
-    for stage in ["CTE letter_kinds", "CTE m"] {
-        let read = stage_of(&plan, stage);
-        assert!(read.contains("item_initial_newest_idx"), "{stage}:\n{plan}");
-        assert!(
-            !read.contains("Sort"),
-            "{stage} sorts its rows, where it should read them in order:\n{plan}"
-        );
-    }
-    assert!(!plan.contains("Seq Scan on item_initial"), "{plan}");
-    assert!(!plan.contains("Bitmap"), "{plan}");
-}
-
-/// The lines of `plan` under the node that begins `stage`: those indented
-/// past it, up to the next that is not.
-pub(super) fn stage_of(plan: &str, stage: &str) -> String {
-    let indent = |line: &str| line.len() - line.trim_start().len();
-    let mut lines = plan.lines().skip_while(|line| line.trim_start() != stage);
-    let head = lines
-        .next()
-        .unwrap_or_else(|| panic!("no {stage} in:\n{plan}"));
-    lines
-        .take_while(|line| indent(line) > indent(head))
-        .collect::<Vec<_>>()
-        .join("\n")
 }

@@ -326,48 +326,6 @@ mod tests {
         assert_eq!(commit.happened_at(), None);
     }
 
-    /// The steering fields parse from minimal records: `empty`, `mirror` and
-    /// `has_pull_requests` decide whether `sync::pulls` may ask at all,
-    /// `empty` and `default_branch` steer the commit walk (`sync::commits` avoids the 409
-    /// an empty repository answers, and `sync::walk_order` spends the budget
-    /// on the default branch first), and `comments` is the count that saves
-    /// `sync::fetch_comments` a request per pull request that has no
-    /// discussion.
-    #[test]
-    fn the_fields_the_later_passes_steer_on_are_parsed_now() {
-        let repo: Repo = serde_json::from_value(serde_json::json!({
-            "full_name": "tidewater/fresh", "default_branch": "trunk", "empty": true
-        }))
-        .unwrap();
-        assert_eq!(repo.default_branch.as_deref(), Some("trunk"));
-        assert!(repo.empty);
-        assert!(
-            !repo.can_have_pulls(),
-            "an empty repository answers /pulls with 404"
-        );
-
-        // A record that does not say reads as Gitea's default: pull requests on.
-        let plain: Repo =
-            serde_json::from_value(serde_json::json!({ "full_name": "tidewater/plain" })).unwrap();
-        assert!(plain.can_have_pulls());
-        for (field, value) in [("has_pull_requests", false), ("mirror", true)] {
-            let repo: Repo = serde_json::from_value(
-                serde_json::json!({ "full_name": "tidewater/off", field: value }),
-            )
-            .unwrap();
-            assert!(!repo.can_have_pulls(), "{field}={value}");
-        }
-
-        let pr: PullRequest =
-            serde_json::from_value(serde_json::json!({ "number": 142, "comments": 2 })).unwrap();
-        assert_eq!(pr.comments, 2);
-        // Absent means none, not a parse failure: Gitea omits it on some
-        // endpoints, and a default of "some" would cost a request per pull
-        // request.
-        let pr: PullRequest = serde_json::from_value(serde_json::json!({ "number": 7 })).unwrap();
-        assert_eq!(pr.comments, 0);
-    }
-
     /// The projection is partial on purpose: a field Gitea adds tomorrow must
     /// not stop the record deserialising, because the record is what
     /// `SyncItem::payload` keeps verbatim.

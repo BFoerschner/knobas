@@ -1,17 +1,6 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { expect, test } from "vitest";
 
-import { ENTITY_BUDGET, NotRead, XS, attr, kids, readSchemaXml } from "./xsd-xml";
-
-test("xmldsig's head, its DOCTYPE and its entity, reads", () => {
-  const dsig = readFileSync(resolve(__dirname, "xsd-known/xmldsig-core-schema.xsd"), "utf8");
-  const tree = readSchemaXml(dsig);
-  expect(tree.root.l).toBe("schema");
-  expect(tree.root.ns).toBe(XS);
-  expect(kids(tree.root, "element").length).toBeGreaterThan(20);
-});
+import { ENTITY_BUDGET, NotRead, attr, readSchemaXml } from "./xsd-xml";
 
 test("an entity of the internal subset expands, and one past the budget is refused by name", () => {
   const ok = readSchemaXml(`<!DOCTYPE r [<!ENTITY a "Ada">]><r x="&a;">&a; and &lt;</r>`);

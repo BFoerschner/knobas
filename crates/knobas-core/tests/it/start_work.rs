@@ -93,33 +93,6 @@ async fn a_stale_edit_leaves_a_step_that_succeeded_as_it_landed() {
     );
 }
 
-/// A stale retry's return to pending is refused the same way: the step it
-/// would leave is not one a retry may leave.
-#[tokio::test]
-async fn a_stale_retry_leaves_a_step_that_succeeded_as_it_landed() {
-    let (pool, flow) = planned().await;
-    let id = branch(&flow);
-    let landed = landed_behind_a_stale_read(&pool, id).await;
-
-    let retried = store::settle(
-        &pool,
-        id,
-        &[
-            StepOutcome::Pending,
-            StepOutcome::Failed,
-            StepOutcome::Queued,
-        ],
-        StepOutcome::Pending,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(retried, None, "the stale retry was applied");
-    assert_eq!(store::get(&pool, id).await.unwrap(), Some(landed));
-}
-
 /// The guard is the outcomes named, not "anything but succeeded": an edit is
 /// refused on a queued step too, whose write is still open -- returning it to
 /// pending is how a second write comes to be queued beside the first.

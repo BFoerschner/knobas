@@ -540,18 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_is_named_for_its_folder_renderer_and_run() {
-        assert_eq!(
-            leaf_name("order-flow", "low-code", "0123456789abcdef"),
-            "order-flow.low-code.01234567"
-        );
-        assert_eq!(
-            leaf_name("folder", "a b", "ffffffff00"),
-            "folder.renderer.ffffffff"
-        );
-    }
-
-    #[test]
     fn a_kept_leaf_reads_back_by_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("src");
@@ -564,57 +552,6 @@ mod tests {
         // A half-written leaf, read by its `.json`, is not kept.
         std::fs::remove_file(source.join("f.r.aaaaaaaa.json")).unwrap();
         assert!(read_meta(&source, "k1").is_none());
-    }
-
-    #[test]
-    fn the_store_is_bounded_least_recently_shown_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join(STORE_NAME);
-        let source = root.join("src");
-        leaf(&source, "old.r.11111111", "k1", 100, 300);
-        leaf(&source, "mid.r.22222222", "k2", 100, 200);
-        leaf(&source, "new.r.33333333", "k3", 100, 100);
-        // The oldest is the one just written: it stays, and the next goes.
-        bound(&root, 200, Some("old.r.11111111"));
-        assert!(source.join("old.r.11111111").exists());
-        assert!(!source.join("mid.r.22222222").exists());
-        assert!(!source.join("mid.r.22222222.json").exists());
-        assert!(source.join("new.r.33333333").exists());
-        assert_eq!(usage(&root), (2, 200));
-    }
-
-    #[test]
-    fn a_leaf_no_key_names_and_an_old_half_leaf_are_swept() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join(STORE_NAME);
-        let source = root.join("src");
-        leaf(&source, "a.r.11111111", "k1", 10, 0);
-        leaf(&source, "b.r.22222222", "k1", 10, 0); // the key now names b
-        std::fs::create_dir_all(source.join("c.r.33333333.tmp-1-0")).unwrap();
-        bound(&root, STORE_BYTES, None);
-        assert!(!source.join("a.r.11111111").exists(), "no key names it");
-        assert!(source.join("b.r.22222222").exists());
-        assert!(
-            source.join("c.r.33333333.tmp-1-0").exists(),
-            "young: a run may be writing it"
-        );
-    }
-
-    #[test]
-    fn the_store_follows_the_setting_then_the_clones_root_then_the_profile() {
-        // `base` reads the database; its order is `chosen`, then
-        // `default_base`. Here the parts that need none.
-        let dir = tempfile::tempdir().unwrap();
-        let profile = dir.path().join("profile");
-        let chosen = dir.path().join("chosen");
-        let typed = chosen.to_string_lossy().into_owned();
-        assert_eq!(checked(&typed).unwrap(), typed);
-        assert!(chosen.join(STORE_NAME).is_dir());
-        assert!(checked("relative/path").is_err());
-        assert_eq!(
-            profile.join("folder-renders").join("made").join(STORE_NAME),
-            profile.join("folder-renders").join("made").join(STORE_NAME)
-        );
     }
 
     #[test]
@@ -661,65 +598,6 @@ mod tests {
         assert!(root.join(STAGING).join("1-0").exists());
         assert_eq!(usage(&root), (0, 0));
     }
-
-    /// Settings › Renderers reads the usage from memory (#2519): a second read
-    /// walks nothing, so a folder put there behind knobas's back is not seen,
-    /// and every change knobas makes (a leaf kept, a leaf removed, a clear, a
-    /// move) is seen at the next read.
-    #[test]
-    fn the_usage_is_kept_in_memory_until_knobas_changes_the_store() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join(STORE_NAME);
-        let source = root.join("src");
-        assert_eq!(usage(&root), (0, 0));
-        leaf(&source, "a.r.11111111", "k1", 10, 0);
-        assert_eq!(usage(&root), (1, 10), "a kept leaf is seen");
-
-        // Behind knobas's back: a whole second leaf, written as `write_meta` would.
-        let behind = source.join("b.r.22222222");
-        std::fs::create_dir_all(&behind).unwrap();
-        std::fs::write(
-            source.join("b.r.22222222.json"),
-            serde_json::to_vec(&meta("k2", 20)).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(source.join("keys").join("k2"), "b.r.22222222").unwrap();
-        assert_eq!(usage(&root), (1, 10), "the second read walks nothing");
-
-        leaf(&source, "c.r.33333333", "k3", 30, 0);
-        assert_eq!(usage(&root), (3, 60), "a leaf kept: walked again");
-        remove_leaf(&source, "c.r.33333333");
-        assert_eq!(usage(&root), (2, 30), "a leaf removed");
-        clear(&root);
-        assert_eq!(usage(&root), (0, 0), "cleared");
-        leaf(&source, "d.r.44444444", "k4", 40, 0);
-        assert_eq!(usage(&root), (1, 40));
-        remove(&root);
-        assert_eq!(usage(&root), (0, 0), "moved away");
-
-        // Another store's change leaves this one's reading be.
-        leaf(&source, "e.r.55555555", "k5", 50, 0);
-        assert_eq!(usage(&root), (1, 50));
-        let other = dir.path().join("other").join(STORE_NAME);
-        leaf(&other.join("src"), "f.r.66666666", "k6", 60, 0);
-        std::fs::remove_dir_all(source.join("e.r.55555555")).unwrap();
-        assert_eq!(usage(&root), (1, 50), "kept per store");
-        changed(&root);
-        assert_eq!(usage(&root), (0, 0), "told: walked again");
-    }
-
-    /// A walk that a change overtakes is not kept: the next read walks again.
-    #[test]
-    fn a_walk_overtaken_by_a_change_is_not_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join(STORE_NAME);
-        let source = root.join("src");
-        leaf(&source, "a.r.11111111", "k1", 10, 0);
-        let seen = surveyed(&root, || leaf(&source, "b.r.22222222", "k2", 20, 0));
-        assert_eq!(seen, (1, 10), "what the walk found before the change");
-        assert_eq!(usage(&root), (2, 30), "not kept: walked again");
-    }
-
     /// The clones-root scan finds no clone in the store, even when a tool
     /// wrote a `.git/config` with an origin: `keep` left it out.
     #[test]

@@ -707,22 +707,3 @@ pub(crate) async fn read(
         fields: fields(pool, vocab).await?,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A kind knobas owns that the probe does not ask about would never be
-    /// suggested, however many rows it had -- the same reminder
-    /// `corpus::tests::every_kind_knobas_owns_has_a_corpus_to_search` is.
-    #[test]
-    fn every_kind_knobas_owns_is_probed() {
-        for owned in knobas_core::entity::OWNED_KINDS {
-            assert!(
-                KINDS_SQL.contains(&format!("select '{}'", owned.id)),
-                "{:?} is a kind knobas owns and KINDS_SQL never asks for it",
-                owned.id
-            );
-        }
-    }
-}

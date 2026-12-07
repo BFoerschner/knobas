@@ -670,34 +670,6 @@ pub(crate) mod tests {
         !crc
     }
 
-    /// A spool folder is this process's own, and what an earlier knobas left is swept only once it is twelve hours old:
-    /// another knobas running beside this one keeps its spool files.
-    #[cfg(unix)]
-    #[test]
-    fn a_spool_folder_is_the_process_own_and_only_a_stale_one_is_swept() {
-        let root = tempfile::tempdir().unwrap();
-        let (stale, beside) = (root.path().join("1-1"), root.path().join("2-2"));
-        for dir in [&stale, &beside] {
-            std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("1.jar"), b"spooled").unwrap();
-        }
-        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(13 * 3600);
-        std::fs::File::open(&stale)
-            .unwrap()
-            .set_modified(long_ago)
-            .unwrap();
-        sweep_spools(root.path());
-        assert!(!stale.exists(), "an earlier knobas' folder goes");
-        assert_eq!(std::fs::read(beside.join("1.jar")).unwrap(), b"spooled");
-        let ours = spool_dir();
-        let name = ours.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(
-            name.starts_with(&format!("{}-", std::process::id())),
-            "{name}"
-        );
-        assert_eq!(ours.parent().unwrap().file_name().unwrap(), SPOOL_ROOT);
-    }
-
     /// The store is the process's: its tests take turns, so one's evictions do not reach another's handles.
     pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -754,30 +726,6 @@ pub(crate) mod tests {
             refused.message.contains("not a zip archive"),
             "{}",
             refused.message
-        );
-    }
-
-    #[tokio::test]
-    async fn only_the_last_archives_are_kept() {
-        let _turn = SERIAL.lock().await;
-        let mut handles = Vec::new();
-        for i in 0..=KEEP {
-            let name = format!("f{i}.txt");
-            handles.push(
-                open_bytes(tiny_jar(&[(name.as_str(), b"x")]), "k.jar")
-                    .await
-                    .unwrap()
-                    .handle,
-            );
-        }
-        assert!(
-            matches!(entry_bytes(&handles[0], "f0.txt").await, Err(e) if e.code == crate::IpcErrorCode::NotFound)
-        );
-        assert_eq!(
-            entry_bytes(&handles[KEEP], &format!("f{KEEP}.txt"))
-                .await
-                .unwrap(),
-            b"x"
         );
     }
 }

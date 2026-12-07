@@ -2,7 +2,7 @@
 import { expect, test } from "vitest";
 
 import type { NamedPipeline } from "../ipc/app";
-import { endsAs, keptFor, offeredField } from "./value-kept";
+import { endsAs, keptFor } from "./value-kept";
 
 const pdf: NamedPipeline = { id: "mime-pdf", name: "MIME_DATA as PDF", steps: [{ step: "base64_decode" }], fields: [{ files: "*.xml", field: "MIME_EMBEDDED/MIME_DATA", end: "pdf" }] };
 const any: NamedPipeline = { id: "data", name: "Any data", steps: [{ step: "base64_decode" }], fields: [{ files: "*.xml", field: "MIME_DATA", end: "hex" }] };
@@ -25,10 +25,4 @@ test("a JSON field: an array's items are []", () => {
   expect(keptFor("orders[].attachments[].content", "export.json", [json])?.pipeline.id).toBe("att");
   expect(endsAs("orders[].attachments[].content", "content")).toBe(true);
   expect(endsAs("orders[].attachments[].xcontent", "content")).toBe(false);
-});
-
-test("the field offered is the last two names", () => {
-  expect(offeredField("ORDER/A/MIME_EMBEDDED/MIME_DATA")).toBe("MIME_EMBEDDED/MIME_DATA");
-  expect(offeredField("Signature/SignedInfo/@Id")).toBe("SignedInfo/@Id");
-  expect(offeredField("orders[].attachments[].content")).toBe("attachments[].content");
 });

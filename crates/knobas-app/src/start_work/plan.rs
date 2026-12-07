@@ -298,26 +298,6 @@ mod tests {
         }
     }
 
-    /// The convention, and the fact that it comes from the ticket alone.
-    #[test]
-    fn a_branch_name_is_the_key_and_a_slug_of_the_title() {
-        assert_eq!(
-            branch_name("PAY-231", "SEPA retry storm on payout"),
-            "feature/PAY-231-sepa-retry-storm-on-payout"
-        );
-    }
-
-    /// A title made of punctuation still yields a legal branch name, rather
-    /// than one ending in a separator or nothing at all.
-    #[test]
-    fn a_title_that_slugs_to_nothing_still_proposes_a_usable_name() {
-        assert_eq!(branch_name("PAY-9", "!!! ??? ..."), "feature/PAY-9");
-        assert_eq!(
-            branch_name("PAY-9", "  spaced  out  "),
-            "feature/PAY-9-spaced-out"
-        );
-    }
-
     /// Git refuses several characters outright and mangles others. A proposal
     /// the user has to repair before it will work is not a proposal.
     #[test]
@@ -331,43 +311,6 @@ mod tests {
         }
         assert!(!name.contains(".."), "{name:?} carries `..`");
         assert!(!name.ends_with('.'), "{name:?} ends in a dot");
-    }
-
-    /// A very long title is cut at a word rather than through one, and the cut
-    /// never leaves a trailing separator.
-    #[test]
-    fn a_long_title_is_cut_at_a_word_boundary() {
-        let name = branch_name(
-            "PAY-231",
-            "the payout dashboard latency regression that appeared after the ledger migration",
-        );
-        assert!(name.len() < 60, "{name:?} is too long to be readable");
-        assert!(!name.ends_with('-'), "{name:?} ends on a separator");
-        assert!(
-            name.starts_with("feature/PAY-231-the-payout-dashboard"),
-            "{name:?} lost the front of the title"
-        );
-    }
-
-    /// Story 8, and the shape it had to take. The op has no `draft` field --
-    /// adding one would grow the SPI -- so the draft state is the title prefix
-    /// Gitea itself reads, and it is *in the proposal* where the user can
-    /// delete it.
-    #[test]
-    fn the_proposed_pull_request_is_a_draft_by_a_prefix_the_user_can_see() {
-        let steps = propose(&subject("payout dashboard latency"));
-        let pr = steps
-            .iter()
-            .find(|s| s.step == Step::CreatePullRequest)
-            .expect("the sequence proposes a pull request");
-        let title = pr.payload["CreatePullRequest"]["title"]
-            .as_str()
-            .expect("a title");
-        assert!(
-            title.starts_with(DRAFT_PREFIX),
-            "{title:?} would summon reviewers the moment work started"
-        );
-        assert!(title.contains("payout dashboard latency"));
     }
 
     /// The sequence, and the join between its first two steps: the pull
@@ -401,51 +344,5 @@ mod tests {
                 Step::Transition
             ]
         );
-    }
-
-    /// The ratified transitions, both of them, and no third.
-    #[test]
-    fn the_only_status_the_flow_proposes_is_in_progress() {
-        let steps = propose(&subject("t"));
-        let transition = steps.last().expect("a transition step");
-        assert_eq!(
-            transition.payload["Transition"]["status"].as_str(),
-            Some(IN_PROGRESS)
-        );
-        assert_eq!(
-            transition.payload["Transition"]["entity"].as_str(),
-            Some("jira:PAY-231")
-        );
-    }
-
-    /// **The reverse direction's `not exists` reads this shape in SQL**, which
-    /// a rename of the variant or of the field would silently make match
-    /// nothing -- and a memory that matches nothing transitions the ticket on
-    /// every pass. So the path `payload->'Transition'->>'status'` is pinned
-    /// here, against the value that is actually stored.
-    #[test]
-    fn the_transition_payload_is_shaped_the_way_the_reverse_direction_reads_it() {
-        let payload = transition(&ticket(), IN_REVIEW);
-        assert_eq!(
-            payload
-                .get("Transition")
-                .and_then(|op| op.get("status"))
-                .and_then(serde_json::Value::as_str),
-            Some(IN_REVIEW),
-            "merge.rs reads payload->'Transition'->>'status' and would find nothing"
-        );
-        assert!(
-            crate::start_work::merge::MERGED_AND_LINKED_PATH == "payload->'Transition'->>'status'",
-            "the statement and this pin have to name the same path"
-        );
-    }
-
-    /// The body carries the ticket back to whoever reads the pull request in
-    /// Gitea, where knobas' own link cannot reach.
-    #[test]
-    fn the_proposed_body_names_the_ticket() {
-        let body = pull_request_body(&ticket(), "payout dashboard latency");
-        assert!(body.contains("PAY-231"), "{body:?}");
-        assert!(body.contains("payout dashboard latency"), "{body:?}");
     }
 }

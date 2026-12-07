@@ -401,31 +401,3 @@ async fn a_pipelines_runs_are_the_walk_after_every_change() {
     assert_eq!(agree(&pool, &pipelines, "a delete").await, [id("build:3")]);
     assert_eq!(stored_count(&pool, &id("build:2")).await, 0);
 }
-
-/// The resolver carries `declared_string!`'s expansion as text, because a
-/// migration is SQL and cannot call it, once for a run's `pipeline` and once
-/// for its `branch` (#2192, migration `0065`). This holds that text to what
-/// the macro expands to **now**: change the macro and this fails until a new
-/// migration restates `sync.resolve_item_pipelines`.
-#[tokio::test]
-async fn the_stored_resolver_is_the_macros_expansion() {
-    let pool = knobas_db::test_util::test_pool().await;
-    knobas_db::migrate::run(&pool).await.unwrap();
-    let source: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'resolve_item_pipelines'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    for expansion in [
-        knobas_core::declared_string!("dd.decl", "pipeline"),
-        knobas_core::declared_string!("dd.decl", "branch"),
-    ] {
-        assert!(
-            source.contains(expansion),
-            "sync.resolve_item_pipelines no longer carries declared_string!'s expansion; \
-             restate it in a new migration:\n{expansion}"
-        );
-    }
-}

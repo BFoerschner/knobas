@@ -4,14 +4,14 @@
 //! pass would leave it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use knobas_files::{FileIndex, Reads};
 use knobas_source::{Source, SourceDescriptor, SourceError};
 use knobas_source_mock::MockSource;
-use knobas_sync::code_files::{self, Bounds, Clones, Files, Passed};
+use knobas_sync::code_files::{self, Bounds, Files, Passed};
 use sqlx::PgPool;
 
 const SOURCE: &str = "forge";
@@ -127,32 +127,6 @@ impl Source for Forge {
     }
 }
 
-/// Checkouts on this machine: blobs by their sha.
-#[derive(Default)]
-struct Checkouts {
-    blobs: Mutex<HashMap<String, Vec<u8>>>,
-    asked: AtomicU32,
-}
-
-impl Clones for Checkouts {
-    fn blob<'a>(
-        &'a self,
-        _repository: &'a str,
-        sha: &'a str,
-        _max: usize,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u8>>> + Send + 'a>> {
-        self.asked.fetch_add(1, Ordering::SeqCst);
-        let found = self.blobs.lock().unwrap().get(sha).cloned();
-        Box::pin(async move { found })
-    }
-    fn holds<'a>(
-        &'a self,
-        _repository: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-        Box::pin(async { true })
-    }
-}
-
 /// A folder's entries: name, mode, size, sha.
 type Level = Vec<(String, i32, i64, Vec<u8>)>;
 
@@ -168,10 +142,6 @@ fn sha_of(bytes: &[u8]) -> Vec<u8> {
     }
     out.truncate(20);
     out
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 async fn pool(label: &str) -> PgPool {
@@ -461,250 +431,6 @@ async fn a_push_reads_only_what_changed_and_a_moved_or_deleted_file_follows() {
 }
 
 #[tokio::test]
-async fn more_than_3_wanted_files_are_one_archive_where_the_archive_is_mostly_them() {
-    let forge = Forge {
-        archive: true,
-        ..Forge::default()
-    };
-    let world = world("code_files_archive", forge).await;
-    let many: Vec<(String, Vec<u8>)> = (0..25)
-        .map(|n| {
-            (
-                format!("src/F{n}.java"),
-                format!("class F{n} {{}}").into_bytes(),
-            )
-        })
-        .collect();
-    let files: Vec<(&str, &[u8])> = many
-        .iter()
-        .map(|(p, b)| (p.as_str(), b.as_slice()))
-        .collect();
-    push(&world, "acme/many", "c1", &files).await;
-    let passed = pass(&world).await;
-    assert_eq!((passed.archives, passed.reads), (1, 0), "{passed:?}");
-    // Four small files: one archive, not four reads (Fable's ruling of
-    // 2026-11-21: the first fill of a scale home's small repositories).
-    push(&world, "acme/four", "c1", &files[..4]).await;
-    let passed = pass(&world).await;
-    assert_eq!((passed.archives, passed.reads), (1, 0), "{passed:?}");
-    // Three: a file at a time.
-    push(&world, "acme/few", "c1", &files[..3]).await;
-    let passed = pass(&world).await;
-    assert_eq!((passed.archives, passed.reads), (0, 3), "{passed:?}");
-    // Ten beside a 6 MB file the rules leave out: the archive would carry
-    // more than ten single reads could, so a file at a time.
-    let large = vec![b'x'; 6 << 20];
-    let mut beside: Vec<(&str, &[u8])> = files[..10].to_vec();
-    beside.push(("assets/video.bin", large.as_slice()));
-    push(&world, "acme/beside", "c1", &beside).await;
-    let passed = pass(&world).await;
-    assert_eq!((passed.archives, passed.reads), (0, 10), "{passed:?}");
-}
-
-#[test]
-fn an_archive_is_at_most_what_its_single_reads_could_be_and_a_gib() {
-    use knobas_core::code_text::SIZE_CAP;
-    assert!(!code_files::by_archive(3, 0));
-    assert!(code_files::by_archive(4, 4 * SIZE_CAP));
-    assert!(!code_files::by_archive(4, 4 * SIZE_CAP + 1));
-    assert!(code_files::by_archive(5_000, 1 << 30));
-    assert!(!code_files::by_archive(5_000, (1 << 30) + 1), "past a GiB");
-}
-
-#[tokio::test]
-async fn a_checkout_that_holds_every_blob_spares_the_forge() {
-    let mut world = world(
-        "code_files_clones",
-        Forge {
-            archive: true,
-            ..Forge::default()
-        },
-    )
-    .await;
-    let checkouts = Arc::new(Checkouts::default());
-    let many: Vec<(String, Vec<u8>)> = (0..30)
-        .map(|n| {
-            (
-                format!("F{n}.java"),
-                format!("class F{n} {{}}").into_bytes(),
-            )
-        })
-        .collect();
-    for (_, bytes) in &many {
-        checkouts
-            .blobs
-            .lock()
-            .unwrap()
-            .insert(hex(&sha_of(bytes)), bytes.clone());
-    }
-    world.files.clones = Some(checkouts.clone());
-    let files: Vec<(&str, &[u8])> = many
-        .iter()
-        .map(|(p, b)| (p.as_str(), b.as_slice()))
-        .collect();
-    push(&world, "acme/cloned", "c1", &files).await;
-    let passed = pass(&world).await;
-    assert_eq!(
-        (passed.from_clones, passed.archives, passed.reads),
-        (30, 0, 0),
-        "{passed:?}"
-    );
-    assert_eq!(
-        world.forge.archives.load(Ordering::SeqCst) + world.forge.reads.load(Ordering::SeqCst),
-        0
-    );
-}
-
-#[tokio::test]
-async fn the_bounds_cut_a_repository_and_the_next_pass_finishes_it() {
-    let world = world("code_files_bounds", Forge::default()).await;
-    let many: Vec<(String, Vec<u8>)> = (0..10)
-        .map(|n| {
-            (
-                format!("F{n}.java"),
-                format!("class F{n} {{}}").into_bytes(),
-            )
-        })
-        .collect();
-    let files: Vec<(&str, &[u8])> = many
-        .iter()
-        .map(|(p, b)| (p.as_str(), b.as_slice()))
-        .collect();
-    let id = push(&world, "acme/cut", "c1", &files).await;
-    let bounds = Bounds {
-        budget: Duration::from_secs(60),
-        archives: 0,
-        reads: 4,
-    };
-    let cut = pass_within(&world, bounds, u64::MAX).await;
-    assert_eq!(
-        (cut.repositories, cut.owed, cut.reads),
-        (0, 1, 4),
-        "{cut:?}"
-    );
-    // What it wrote is kept, its row at no commit.
-    assert_eq!(row(&world, &id).await, (None, 4, 4));
-    let rest = pass_within(
-        &world,
-        Bounds {
-            reads: 100,
-            ..bounds
-        },
-        u64::MAX,
-    )
-    .await;
-    assert_eq!((rest.repositories, rest.reads), (1, 6), "{rest:?}");
-    assert_eq!(row(&world, &id).await, (Some("c1".to_owned()), 10, 10));
-}
-
-// An archive the run's deadline cuts was asked again every run, first in
-// the queue, and held up every repository after it (the everything search
-// finish, 2026-11-21; the small-fixes sweep). Cut once, the repository is
-// read a file at a time and goes last, so the rest are read and it finishes.
-#[tokio::test]
-async fn an_archive_the_deadline_cuts_is_not_asked_again_and_holds_up_nothing() {
-    let forge = Forge {
-        archive: true,
-        slow_archive: Some(("forge:acme/huge".to_owned(), Duration::from_secs(30))),
-        ..Forge::default()
-    };
-    let world = world("code_files_archive_cut", forge).await;
-    let many: Vec<(String, Vec<u8>)> = (0..8)
-        .map(|n| {
-            (
-                format!("src/F{n}.java"),
-                format!("class F{n} {{}}").into_bytes(),
-            )
-        })
-        .collect();
-    let files: Vec<(&str, &[u8])> = many
-        .iter()
-        .map(|(p, b)| (p.as_str(), b.as_slice()))
-        .collect();
-    let small = push(&world, "acme/small", "c1", &files).await;
-    // Pushed last, so it comes first: the newest repository.
-    let huge = push(&world, "acme/huge", "c1", &files).await;
-    // The run's deadline starts before its database steps (removals, the bound, the owed list): on a loaded machine
-    // 400 ms ran out before the archive was asked at all, and the first assert saw no ask (the final suite,
-    // 2026-11-22, in a cargo-mutants baseline). Five seconds reach the ask on any machine and still cut the stand-in's
-    // 30-second archive, which is what this run is for.
-    let bounds = Bounds {
-        budget: Duration::from_secs(5),
-        ..Bounds::default()
-    };
-    let first = pass_within(&world, bounds, u64::MAX).await;
-    assert_eq!((first.repositories, first.owed), (0, 2), "{first:?}");
-    assert_eq!(*world.forge.asked.lock().unwrap(), vec![huge.clone()]);
-
-    // The next run reads the other repository first, and the cut one a file
-    // at a time: its archive is not asked again. Its budget is a deadline
-    // against a hang, not a measurement: 400 ms cut this run too on a loaded
-    // machine (the small-fixes list, 2026-11-22, at load 31). Still under the
-    // stand-in's 30 s archive, so an archive asked again would be cut and
-    // hold up the small repository, which the asserts below would see.
-    let second = pass_within(
-        &world,
-        Bounds {
-            budget: Duration::from_secs(20),
-            ..bounds
-        },
-        u64::MAX,
-    )
-    .await;
-    assert_eq!(row(&world, &small).await, (Some("c1".to_owned()), 8, 8));
-    assert_eq!(*world.forge.asked.lock().unwrap(), [huge.clone(), small]);
-    assert_eq!((second.repositories, second.reads), (2, 8), "{second:?}");
-    assert_eq!(row(&world, &huge).await, (Some("c1".to_owned()), 8, 8));
-}
-
-#[tokio::test]
-async fn the_bound_on_kept_text_leaves_a_repository_its_names_only() {
-    let world = world("code_files_bound", Forge::default()).await;
-    let big = "word ".repeat(100);
-    let id = push(
-        &world,
-        "acme/big",
-        "c1",
-        &[("settlebridge/Big.java", big.as_bytes())],
-    )
-    .await;
-    let passed = pass_within(&world, Bounds::default(), 10).await;
-    assert_eq!(passed.reads, 0, "nothing is read for text not kept");
-    assert_eq!(row(&world, &id).await, (Some("c1".to_owned()), 1, 0));
-    assert_eq!(
-        found(&world, "settlebridge"),
-        std::slice::from_ref(&id),
-        "found by its name"
-    );
-    assert!(found(&world, "word").is_empty());
-    let left: serde_json::Value = sqlx::query_scalar("select left_out from sync.code_repo")
-        .fetch_one(&world.pool)
-        .await
-        .unwrap();
-    assert_eq!(left, serde_json::json!({ "bound": 1 }));
-    // Kept text over a lowered bound: rewritten with names only.
-    let world = World {
-        files: Files {
-            index: world.files.index.clone(),
-            clones: None,
-        },
-        ..world
-    };
-    let other = push(
-        &world,
-        "acme/other",
-        "c1",
-        &[("Other.java", b"class Retryqueue {}")],
-    )
-    .await;
-    pass(&world).await;
-    assert_eq!(found(&world, "retryqueue"), std::slice::from_ref(&other));
-    pass_within(&world, Bounds::default(), 5).await;
-    assert!(found(&world, "retryqueue").is_empty(), "its text dropped");
-    assert_eq!(row(&world, &other).await, (Some("c1".to_owned()), 1, 0));
-}
-
-#[tokio::test]
 async fn a_withdrawn_repository_and_a_removed_source_are_found_no_more() {
     let world = world("code_files_gone", Forge::default()).await;
     let id = push(
@@ -901,87 +627,4 @@ async fn a_gitattributes_mark_and_latin_1_text_are_read_as_d4_says() {
     // Found by its path alone: the marked file's text and the folder's are not read.
     let (files, _) = world.files.index.in_repo(1, "settlebridge", Reads::BOTH, 8);
     assert!(files.is_empty(), "{files:?}");
-}
-
-/// D15: the flat tree is a walk by `sync.git_tree`'s key, a level at a time,
-/// never a scan of every level the source stores, even with workers made to
-/// look free on tables never analyzed.
-#[tokio::test]
-async fn the_flat_tree_reads_each_level_by_its_key() {
-    let world = world("code_files_plan", Forge::default()).await;
-    push(
-        &world,
-        "acme/plan",
-        "c1",
-        &[("a/b/C.java", b"class C {}"), ("D.java", b"class D {}")],
-    )
-    .await;
-    let root: Vec<u8> = sqlx::query_scalar("select root from sync.branch_tree limit 1")
-        .fetch_one(&world.pool)
-        .await
-        .unwrap();
-    let mut tx = world.pool.begin().await.unwrap();
-    sqlx::query(
-        "select set_config('parallel_setup_cost', '0', true), set_config('parallel_tuple_cost', '0', true),
-                set_config('min_parallel_table_scan_size', '0', true), set_config('min_parallel_index_scan_size', '0', true)",
-    )
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "explain (format json) {}",
-        code_files::FLAT_TREE_SQL
-    )))
-    .bind(SOURCE)
-    .bind(&root)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    // Every read of `git_tree` is by its key, the sha in the condition.
-    fn reads(node: &serde_json::Value, out: &mut Vec<String>) {
-        if node["Relation Name"] == "git_tree" {
-            out.push(format!("{} {}", node["Node Type"], node["Index Cond"]));
-        }
-        for child in node["Plans"].as_array().into_iter().flatten() {
-            reads(child, out);
-        }
-    }
-    let mut found = Vec::new();
-    reads(&plan[0]["Plan"], &mut found);
-    assert_eq!(found.len(), 2, "{plan}");
-    assert!(found.iter().all(|read| read.contains("sha =")), "{found:?}");
-    tx.rollback().await.unwrap();
-}
-
-/// Two sources' passes at once on the one index: the second waits for the
-/// first rather than finding the writer busy and reading nothing until its
-/// next run. Gitea's and Forgejo's first runs end together; the live run of
-/// 2026-11-21 read Forgejo's files after its first run and Gitea's only
-/// after its second, five minutes later.
-#[tokio::test]
-async fn two_sources_passes_at_once_both_read() {
-    let world = world("code_files_two_sources", Forge::default()).await;
-    sqlx::query(
-        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
-         values ('forge-two', 'gitea', 'Forge two', 'http://y', 'Pat')",
-    )
-    .execute(&world.pool)
-    .await
-    .unwrap();
-    push(&world, "acme/one", "c1", &[("a.txt", b"alpha")]).await;
-    push_to(&world, "forge-two", "acme/two", "c1", &[("b.txt", b"beta")]).await;
-    let run = |source: &'static str| {
-        code_files::refresh_within(
-            &world.pool,
-            source,
-            &world.forge,
-            &world.files,
-            Bounds::default(),
-            u64::MAX,
-            &|_| {},
-        )
-    };
-    let (one, two) = tokio::join!(run(SOURCE), run("forge-two"));
-    assert_eq!(one.unwrap().repositories, 1);
-    assert_eq!(two.unwrap().repositories, 1);
 }

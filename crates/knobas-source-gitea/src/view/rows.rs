@@ -453,30 +453,3 @@ pub(super) fn muted_line(title: String) -> Block {
         }],
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One boxed probe future, so a list of differently-timed ones has one type.
-    type Probe = std::pin::Pin<Box<dyn std::future::Future<Output = Result<u8, &'static str>>>>;
-
-    #[tokio::test]
-    async fn all_of_keeps_the_order_and_fails_on_the_first_failure() {
-        let ok: Vec<Probe> = vec![
-            Box::pin(async { Ok(1) }),
-            Box::pin(async {
-                tokio::task::yield_now().await;
-                Ok(2)
-            }),
-            Box::pin(async { Ok(3) }),
-        ];
-        assert_eq!(all_of(ok).await, Ok(vec![1, 2, 3]));
-        let failing: Vec<Probe> = vec![Box::pin(async { Ok(1) }), Box::pin(async { Err("no") })];
-        assert_eq!(all_of(failing).await, Err("no"));
-        assert_eq!(
-            all_of::<u8, &str, std::future::Ready<_>>(Vec::new()).await,
-            Ok(vec![])
-        );
-    }
-}

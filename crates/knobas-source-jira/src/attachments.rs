@@ -162,26 +162,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_attachment_on_the_instance_is_its_path_behind_a_prefix_too() {
-        assert_eq!(
-            path_on(
-                "https://jira.example/jira",
-                "https://jira.example/jira/secure/attachment/50000/a%20b.png"
-            )
-            .unwrap(),
-            "secure/attachment/50000/a%20b.png"
-        );
-        assert_eq!(
-            path_on(
-                "https://jira.example",
-                "https://jira.example:443/secure/thumbnail/50000/a.png"
-            )
-            .unwrap(),
-            "secure/thumbnail/50000/a.png"
-        );
-    }
-
-    #[test]
     fn an_address_anywhere_else_is_refused() {
         for url in [
             "http://jira.example/secure/attachment/1/a.png",

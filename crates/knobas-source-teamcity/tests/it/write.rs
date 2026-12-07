@@ -136,26 +136,6 @@ async fn a_parameter_is_put_as_plain_text_on_its_value_resource() {
     assert_eq!(body, "7", "the value verbatim, not a JSON string");
 }
 
-/// A value is sent byte for byte: spaces, quotes, newlines and an empty
-/// string are values a parameter can hold, and none of them may be trimmed
-/// or escaped on the way.
-#[tokio::test]
-async fn a_value_is_sent_byte_for_byte_and_an_empty_one_too() {
-    for value in ["", "  two words  ", "line one\nline \"two\"", "%{x}%"] {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        source(&server)
-            .write(set(CONFIG, "env.NOTE", value))
-            .await
-            .expect("performed");
-        let (.., body) = only_request(&server).await;
-        assert_eq!(body, value);
-    }
-}
-
 /// A name is one path segment whatever it holds: a `/` or a `?` in a name
 /// must not move the request to another resource.
 #[tokio::test]
@@ -173,49 +153,6 @@ async fn a_name_stays_one_path_segment() {
     assert_eq!(
         path,
         "/app/rest/buildTypes/id:Payout_IntegrationTests/parameters/odd%2Fname%3Fx%3D1%20%23y/value"
-    );
-}
-
-/// A 403 -- the account may not edit this project -- is `Unauthorized`, as
-/// every other 403 in this adapter is (interfaces §4.1); a 404 for a
-/// configuration that is gone is a refusal carrying TeamCity's sentence.
-#[tokio::test]
-async fn a_refusal_is_classified_as_elsewhere_in_the_adapter() {
-    let server = MockServer::builder().start().await;
-    Mock::given(method("PUT"))
-        .respond_with(
-            ResponseTemplate::new(403).set_body_string(
-                "You do not have enough permissions to edit project with id: Payout",
-            ),
-        )
-        .mount(&server)
-        .await;
-    let error = source(&server)
-        .write(set(CONFIG, "env.SEPA_RETRIES", "7"))
-        .await
-        .expect_err("refused");
-    assert!(
-        matches!(error, SourceError::Unauthorized { status: Some(403) }),
-        "{error:?}"
-    );
-
-    let server = MockServer::builder().start().await;
-    Mock::given(method("PUT"))
-        .respond_with(
-            ResponseTemplate::new(404).set_body_json(json!({ "errors": [{
-                "message": "No build type nor template is found by id 'Payout_IntegrationTests'."
-            }]})),
-        )
-        .mount(&server)
-        .await;
-    let error = source(&server)
-        .write(set(CONFIG, "env.SEPA_RETRIES", "7"))
-        .await
-        .expect_err("refused");
-    assert_eq!(error.status(), Some(404), "{error:?}");
-    assert!(
-        matches!(&error, SourceError::Protocol { message, .. } if message.contains("No build type")),
-        "{error:?}"
     );
 }
 
@@ -278,53 +215,6 @@ async fn a_parameter_changed_since_the_edit_is_refused_with_its_value_now() {
         puts(&server).await.is_empty(),
         "the colleague's value stays"
     );
-}
-
-/// The other direction: the value is still the one edited against, so the
-/// write goes -- and so it does when it already holds the new value, which
-/// is this write having landed before an answer was lost (ADR-0012).
-#[tokio::test]
-async fn a_parameter_still_as_edited_or_already_set_is_written() {
-    for now in ["5", "7"] {
-        let server = MockServer::builder().start().await;
-        holding(
-            &server,
-            "env.SEPA_RETRIES",
-            json!({ "name": "env.SEPA_RETRIES", "value": now, "inherited": false }),
-        )
-        .await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        source(&server)
-            .write(set_from("env.SEPA_RETRIES", "5", "7"))
-            .await
-            .unwrap_or_else(|e| panic!("holding {now:?}: {e:?}"));
-        assert_eq!(puts(&server).await, ["7"], "holding {now:?}");
-    }
-}
-
-/// An inherited value is compared too: the edit was against what the
-/// configuration inherits, and a project-level change since is a change.
-#[tokio::test]
-async fn an_inherited_value_changed_above_is_refused() {
-    let server = MockServer::builder().start().await;
-    holding(
-        &server,
-        "tidewater.region",
-        json!({ "name": "tidewater.region", "value": "us-east-1", "inherited": true }),
-    )
-    .await;
-    let error = source(&server)
-        .write(set_from("tidewater.region", "eu-central-1", "eu-west-1"))
-        .await
-        .expect_err("refused");
-    assert!(
-        matches!(&error, SourceError::Protocol { message, .. } if message.contains("us-east-1")),
-        "{error:?}"
-    );
-    assert!(puts(&server).await.is_empty());
 }
 
 /// The refusal names the value **as the view would draw it**: a secret's

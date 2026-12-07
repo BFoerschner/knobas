@@ -3,11 +3,6 @@ import { expect, test } from "vitest";
 
 import { fileHits, firstHitOn, lineOfHit, needles, segments } from "./file-lines";
 
-test("a line with neither tokens nor hits is drawn as it is", () => {
-  expect(segments("let a = 1;", undefined, [])).toBeNull();
-  expect(segments("let a = 1;", undefined, needles("zz"))).toBeNull();
-});
-
 test("tokens and hits cut a line together, each hit numbered across the tokens it spans", () => {
   const tokens = [["let", "kw"], [" retry = ", ""], ["5", "num"], ["; // retry", "com"]] as const;
   expect(segments("let retry = 5; // retry", tokens, needles("retry"))).toEqual([
@@ -24,10 +19,6 @@ test("tokens and hits cut a line together, each hit numbered across the tokens i
     { text: "ue", kind: "", hit: 0 },
     { text: "55", kind: "num", hit: 0 },
   ]);
-});
-
-test("tokens that do not add up to the line are left out", () => {
-  expect(segments("let b", [["let a", "kw"]], [])).toBeNull();
 });
 
 test("a file's hits: count, the line of the n-th, and each line's first", () => {

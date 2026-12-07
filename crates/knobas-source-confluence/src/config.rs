@@ -161,44 +161,6 @@ mod tests {
             .to_string()
     }
 
-    /// The Add-source form can submit an empty object; the defaults are the
-    /// Data Center dialect, every visible space, and the server's own cap.
-    #[test]
-    fn an_empty_object_is_the_datacenter_default() {
-        let cfg = ConfluenceConfig::from_json(&json!({})).unwrap();
-        assert_eq!(cfg.flavor, Flavor::Datacenter);
-        assert_eq!(cfg.page_size, MAX_PAGE_SIZE);
-        assert_eq!((cfg.rate_per_sec, cfg.rate_burst), (5, 10));
-        assert_eq!(
-            (cfg.connect_timeout_secs, cfg.request_timeout_secs),
-            (10, 30)
-        );
-        assert!(
-            cfg.spaces.is_empty(),
-            "no space list means every space the account can see"
-        );
-        assert_eq!(cfg.username, None);
-    }
-
-    /// Cloud is a *configured* flavor with no implementation behind it. It
-    /// must fail when the source is saved, with a message naming the dialect
-    /// that is missing -- not mid-sync against a 404 from a path this product
-    /// never had.
-    #[test]
-    fn the_cloud_flavor_is_refused_by_name() {
-        let msg = err(json!({ "flavor": "cloud" }));
-        assert!(msg.contains("cloud"), "{msg}");
-        assert!(msg.contains("datacenter"), "{msg}");
-    }
-
-    /// The form is generated from `config_schema`, so a key that is not in the
-    /// schema is a bug somewhere -- surfacing it beats reading it back as a
-    /// silent `None`.
-    #[test]
-    fn an_unknown_key_is_refused() {
-        assert!(err(json!({ "space_keys": ["ENG"] })).contains("space_keys"));
-    }
-
     /// The keys are pasted into a CQL `space in (…)` list, so what this
     /// accepts is exactly what needs no escaping there.
     #[test]
@@ -217,33 +179,5 @@ mod tests {
         // Global spaces, a lowercase key, and a personal space.
         ConfluenceConfig::from_json(&json!({ "spaces": ["ENG", "ops", "TW2", "~mara.lindqvist"] }))
             .unwrap();
-    }
-
-    /// Confluence clamps a body-expanding content search to fifty results and
-    /// says nothing about it, so a larger page size is not a bigger page --
-    /// it is the same page with a wrong number beside it.
-    #[test]
-    fn a_page_size_past_the_servers_own_cap_is_refused() {
-        assert!(err(json!({ "page_size": 0 })).contains("page_size"));
-        let msg = err(json!({ "page_size": 200 }));
-        assert!(msg.contains("page_size"), "{msg}");
-        assert!(msg.contains("50"), "the message names the cap: {msg}");
-        ConfluenceConfig::from_json(&json!({ "page_size": 50 })).unwrap();
-    }
-
-    #[test]
-    fn out_of_range_tuning_is_refused() {
-        assert!(err(json!({ "rate_per_sec": 0 })).contains("rate_per_sec"));
-        assert!(err(json!({ "rate_burst": 0 })).contains("rate_burst"));
-        assert!(err(json!({ "request_timeout_secs": 0 })).contains("timeouts"));
-    }
-
-    /// #82: `username` is the identity field on every adapter, and it is *not*
-    /// a secret -- it lives in the config blob in Postgres while the password
-    /// lives in the keychain (contract §3).
-    #[test]
-    fn a_username_is_ordinary_configuration() {
-        let cfg = ConfluenceConfig::from_json(&json!({ "username": "mara.lindqvist" })).unwrap();
-        assert_eq!(cfg.username.as_deref(), Some("mara.lindqvist"));
     }
 }

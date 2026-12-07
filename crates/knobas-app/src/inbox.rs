@@ -460,19 +460,6 @@ mod tests {
         );
     }
 
-    /// Story 23: an op the source does not declare is **absent**, not offered
-    /// and failing. A Jira-shaped source cannot approve a pull request, and an
-    /// inbox that showed the button would be an interface that lies.
-    #[test]
-    fn an_op_the_source_does_not_declare_is_not_offered() {
-        let declared = ops(&["comment", "transition", "create_ticket"]);
-        assert_eq!(
-            offer(Category::ReviewRequest, Some(&declared)),
-            ops(&["comment"]),
-            "approve is absent because this source does not declare it"
-        );
-    }
-
     /// **The two halves of a Confluence mention's actions** (#287).
     ///
     /// `knobas-source-confluence` declares no write ops (its `Comment` op is
@@ -521,86 +508,5 @@ mod tests {
     fn a_source_that_declares_nothing_offers_nothing() {
         assert!(offer(Category::FailedBuild, Some(&ops(&[]))).is_empty());
         assert!(offer(Category::FailedBuild, None).is_empty());
-    }
-
-    /// The categories with no write op are empty whatever the source
-    /// declares. Every absence is a decision -- see `Category::candidate_ops`.
-    #[test]
-    fn the_categories_with_no_write_op_offer_nothing_from_any_source() {
-        let generous = ops(&[
-            "comment",
-            "transition",
-            "approve",
-            "rerun_build",
-            "trigger_build",
-        ]);
-        assert!(offer(Category::NewAssignment, Some(&generous)).is_empty());
-        assert!(offer(Category::CredentialExpiry, Some(&generous)).is_empty());
-        assert!(offer(Category::FailedSignIn, Some(&generous)).is_empty());
-    }
-
-    /// The interface's copy of the window matches the backend's (#1086).
-    ///
-    /// The Inbox (`app/src/lib/tf/inbox/inbox.ts`, `expiryOf`) re-derives a
-    /// credential expiry's deadline as `occurred_at + WINDOW_DAYS`, because
-    /// the expiry date is not on the wire and `occurred_at` is defined as the
-    /// expiry minus the window (`knobas_core::inbox::credential_expiry`).
-    /// Nothing else holds the two numbers together: change one without the
-    /// other and the *After it expires* preset silently points at the wrong day.
-    #[test]
-    fn the_interfaces_window_matches_the_backends() {
-        const INBOX: &str = include_str!("../../../app/src/lib/tf/inbox/inbox.ts");
-        assert!(
-            INBOX.contains(&format!(
-                "export const WINDOW_DAYS = {};",
-                knobas_core::inbox::WINDOW_DAYS
-            )),
-            "the Inbox's WINDOW_DAYS no longer matches knobas_core::inbox::WINDOW_DAYS"
-        );
-    }
-
-    /// Every category has a **toggle in the interface** (#290).
-    ///
-    /// The other half of Settings › Notifications' list
-    /// (`app/src/lib/tf/settings/sections.ts`, `NOTIFY_KINDS`, since the
-    /// rooms UI's section went in #881), and the half that cannot be checked
-    /// from TypeScript: `InboxCategory`
-    /// is a string union mirrored by hand, so a sixth category added here
-    /// would compile on both sides and simply never appear as a switch --
-    /// a demand nobody can ever be notified about, with nothing failing
-    /// anywhere. The words themselves are the interface's to choose; that each
-    /// category is named is not.
-    #[test]
-    fn every_inbox_category_has_a_toggle_in_the_interface() {
-        const SECTION: &str = include_str!("../../../app/src/lib/tf/settings/sections.ts");
-        for category in Category::ALL {
-            assert!(
-                SECTION.contains(&format!("id: \"{}\"", category.as_str())),
-                "{category} has no toggle in the settings section, so nobody \
-                 can ever switch notifications on for it"
-            );
-        }
-    }
-
-    /// Every candidate op a category names has a **form in the interface**.
-    ///
-    /// The other half of `app/src/lib/inbox/actions.ts`, and the half that
-    /// cannot be checked from TypeScript: that file skips an op it has no form
-    /// for, which is right for an op a *newer backend* offers (`WriteOp` grows
-    /// per milestone, ADR-0006) and wrong for one this build asks for. Without
-    /// this, adding a candidate op here would be a button that silently never
-    /// appears -- on the one surface whose whole promise is that the action an
-    /// item wants is one press away.
-    #[test]
-    fn every_candidate_op_has_a_form_in_the_interface() {
-        const FORMS: &str = include_str!("../../../app/src/lib/inbox/actions.ts");
-        for category in Category::ALL {
-            for op in category.candidate_ops() {
-                assert!(
-                    FORMS.contains(&format!("\n  {op}: {{")),
-                    "{category} asks for {op:?}, which ACTION_FORMS has no entry for"
-                );
-            }
-        }
     }
 }

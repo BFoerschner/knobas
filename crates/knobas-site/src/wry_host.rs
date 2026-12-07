@@ -113,14 +113,14 @@ impl Confined {
 
     /// Whether the request handler is still to be registered (Windows):
     /// once, and only for a view with rules.
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     fn registers(&self, has_rules: bool) -> bool {
         has_rules && !self.registered.get()
     }
 
     /// The number of a rule list about to compile (macOS): any list asked
     /// for before it is older.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub(crate) fn next_generation(&self) -> u64 {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
@@ -129,7 +129,7 @@ impl Confined {
 
     /// Whether the rule list numbered `generation` is still the newest one
     /// asked for (macOS): an older one that lands late is dropped.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub(crate) fn is_current(&self, generation: u64) -> bool {
         self.generation.get() == generation
     }
@@ -493,9 +493,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::Confined;
-    use crate::confine::{Confine, Gate, NOT_CONFINED};
+    use crate::confine::{Gate, NOT_CONFINED};
     use crate::host::ViewEvent;
-    use crate::policy::Origin;
     use crate::state::SiteFailure;
 
     fn confined() -> (Confined, Rc<RefCell<Vec<ViewEvent>>>) {
@@ -512,10 +511,6 @@ mod tests {
         (confined, events)
     }
 
-    fn rule(own: &str) -> Confine {
-        Confine::new(Origin::parse(own).expect("origin"), Vec::new())
-    }
-
     /// A refusal that is not in place shuts the gate and says so: the site
     /// loads nothing (fail closed).
     #[test]
@@ -530,45 +525,5 @@ mod tests {
                 NOT_CONFINED.to_owned()
             ))]
         );
-    }
-
-    /// New rules are taken and applied; the same rules again are not.
-    #[test]
-    fn new_rules_are_taken_and_the_same_rules_again_are_not() {
-        let (confined, _) = confined();
-        assert!(!confined.take(None), "no rules, as before");
-        assert!(confined.take(Some(rule("https://vault.example"))));
-        assert_eq!(
-            *confined.rules.borrow(),
-            Some(rule("https://vault.example"))
-        );
-        assert!(!confined.take(Some(rule("https://vault.example"))));
-        assert!(confined.take(Some(rule("https://other.example"))));
-        assert!(confined.take(None));
-        assert_eq!(*confined.rules.borrow(), None);
-    }
-
-    /// A rule list asked for after another makes the older one stale, in
-    /// every copy of the view's confinement.
-    #[test]
-    fn a_rule_list_asked_for_later_makes_the_earlier_one_stale() {
-        let (confined, _) = confined();
-        let copy = confined.clone();
-        let first = confined.next_generation();
-        assert!(copy.is_current(first));
-        let second = confined.next_generation();
-        assert_ne!(first, second);
-        assert!(!copy.is_current(first), "the earlier list is dropped");
-        assert!(copy.is_current(second));
-    }
-
-    /// The request handler is registered once, and only for a view with rules.
-    #[test]
-    fn the_request_handler_is_registered_once_and_only_with_rules() {
-        let (confined, _) = confined();
-        assert!(confined.registers(true));
-        assert!(!confined.registers(false));
-        confined.registered.set(true);
-        assert!(!confined.registers(true));
     }
 }

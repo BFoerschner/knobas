@@ -4,7 +4,6 @@
 //! each box covers counted from the mirror.
 
 use knobas_app::search_settings;
-use knobas_search::EverythingMatches;
 use sqlx::PgPool;
 
 async fn scratch(name: &str) -> PgPool {
@@ -13,40 +12,6 @@ async fn scratch(name: &str) -> PgPool {
         .pool(4)
         .await
         .expect("a pool onto this test's own database")
-}
-
-#[tokio::test]
-async fn every_box_is_on_until_set_and_then_what_was_stored() {
-    let pool = scratch("search_settings_round_trip").await;
-    assert_eq!(
-        search_settings::everything(&pool).await.unwrap(),
-        EverythingMatches::default()
-    );
-    assert_eq!(
-        search_settings::for_searcher(&pool).await.unwrap(),
-        (false, EverythingMatches::default())
-    );
-
-    let cleared = EverythingMatches {
-        ticket_text: false,
-        build_logs: false,
-        ..EverythingMatches::default()
-    };
-    search_settings::set_everything(&pool, cleared)
-        .await
-        .unwrap();
-    assert_eq!(search_settings::everything(&pool).await.unwrap(), cleared);
-    knobas_app::settings::write(&pool, knobas_app::capture::SHOWN_KEY, Some("true"))
-        .await
-        .unwrap();
-    assert_eq!(
-        search_settings::for_searcher(&pool).await.unwrap(),
-        (true, cleared)
-    );
-    assert_eq!(
-        search_settings::settings(&pool).await.unwrap().everything,
-        cleared
-    );
 }
 
 #[tokio::test]

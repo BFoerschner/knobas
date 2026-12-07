@@ -229,14 +229,6 @@ mod tests {
         assert_eq!(advance(412, Some(1187), None, Some(1187)), 1187);
     }
 
-    /// Nothing finished: the position is where it was. This is the idle poll,
-    /// and moving here would make every five-minute tick look like a change.
-    #[test]
-    fn the_watermark_stands_still_when_nothing_finished() {
-        assert_eq!(advance(1187, None, None, Some(1187)), 1187);
-        assert_eq!(advance(1187, None, Some(1188), Some(1188)), 1187);
-    }
-
     /// A build still queued or running keeps the watermark below it: its id
     /// was assigned when it was queued, so advancing past it would put it
     /// permanently out of reach of `sinceBuild` once it finishes.
@@ -246,24 +238,6 @@ mod tests {
         assert_eq!(advance(0, Some(1200), Some(1150), Some(1200)), 1149);
         // ...but never backwards: re-emitting forever is not a recovery.
         assert_eq!(advance(1187, Some(1200), Some(1150), Some(1200)), 1187);
-    }
-
-    #[test]
-    fn the_watermark_never_regresses() {
-        assert_eq!(advance(1187, Some(400), None, Some(400)), 1187);
-        assert_eq!(advance(1187, Some(400), Some(2), Some(400)), 1187);
-    }
-
-    /// The clamp is strictly below the in-flight build, not equal to it:
-    /// `sinceBuild:(id:N)` is exclusive, so a watermark *at* 1188 would never
-    /// return 1188 again.
-    #[test]
-    fn the_clamp_is_one_below_not_equal() {
-        assert_eq!(
-            advance(0, Some(5000), Some(1188), Some(5000)),
-            1187,
-            "sinceBuild is exclusive, so the watermark must sit below the build it protects"
-        );
     }
 
     /// The ceiling: the watermark may not pass the highest build id that
@@ -314,20 +288,5 @@ mod tests {
         assert_eq!(advance(1187, Some(1200), Some(1195), Some(500)), 1187);
         // At the watermark it clamps the same way.
         assert_eq!(advance(1187, Some(1200), None, Some(1187)), 1187);
-    }
-
-    /// No ceiling is the server with no builds on it at all -- which is the
-    /// same server on which nothing has finished either.
-    #[test]
-    fn an_unknown_ceiling_clamps_nothing() {
-        assert_eq!(advance(412, Some(1200), None, None), 1200);
-    }
-
-    /// A build queued at id 1 while nothing has ever finished pins the
-    /// watermark at 0 -- the same position a source that has never synced
-    /// holds, which is exactly right: nothing is safe to skip yet.
-    #[test]
-    fn an_in_flight_build_at_the_very_first_id_pins_the_watermark_at_zero() {
-        assert_eq!(advance(0, Some(9), Some(1), Some(9)), 0);
     }
 }

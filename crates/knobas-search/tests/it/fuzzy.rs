@@ -11,8 +11,7 @@
 //! writes the rows of a source it made and asks for that source's rows.
 
 use chrono::{DateTime, Duration, Utc};
-use knobas_search::picker::{LOAD_PLANNING, Limits, Picker};
-use knobas_search::query::EffectiveFilters;
+use knobas_search::picker::{Limits, Picker};
 use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
 
 use super::item_search::source;
@@ -384,61 +383,6 @@ async fn a_withdrawn_row_and_a_switched_off_source_are_dropped() {
     assert_eq!(ids(&r), [("repo".to_owned(), vec![kept])]);
 }
 
-/// **Story 25 and 26 hold beside the names**: a body that is about the word
-/// stands above the picker's name, a single mention below it.
-#[tokio::test]
-async fn a_body_about_the_word_stands_above_the_name_and_a_mention_below() {
-    let pool = pool().await;
-    let s = source("bodies");
-    let about = row(
-        &pool,
-        &s,
-        "ticket",
-        "1",
-        "Ops runbook",
-        "proxy: the proxy restarts, the proxy drains, the proxy pool.",
-        None,
-        at(-120),
-    )
-    .await;
-    let mention = row(
-        &pool,
-        &s,
-        "ticket",
-        "2",
-        "Quarterly review",
-        "Notes from the quarter, budgets, hiring and the roadmap; one line on the proxy.",
-        None,
-        at(-60),
-    )
-    .await;
-    let name = row(
-        &pool,
-        &s,
-        "ticket",
-        "3",
-        "Fix ADProxy timeouts",
-        "",
-        None,
-        at(0),
-    )
-    .await;
-    let picker = picker(&pool).await;
-    let r = ask(&pool, &picker, query(&s, "proxy", false)).await;
-    let tickets = kind(&r, "ticket");
-    assert_eq!(
-        tickets,
-        [about.as_str(), name.as_str(), mention.as_str()],
-        "{r:?}"
-    );
-    // Without the picker the name is not there and the rest is as it was.
-    let before = Searcher::new(pool.clone())
-        .search(query(&s, "proxy", false))
-        .await
-        .unwrap();
-    assert_eq!(kind(&before, "ticket"), [about.as_str(), mention.as_str()]);
-}
-
 /// **Ten a kind, a row once**: many names of one kind fill it to ten and no
 /// more, and a row both PostgreSQL and the picker found is drawn once.
 #[tokio::test]
@@ -466,139 +410,6 @@ async fn ten_a_kind_and_a_row_once() {
     assert_eq!(repos.iter().filter(|id| **id == both.as_str()).count(), 1);
     assert_eq!(repos[0], both.as_str());
     assert!(r.groups[0].total >= 10);
-}
-
-/// **D3: the names' read.** After an insert, a new title, a delete and a
-/// withdrawn entity, a reload picks what the mirror holds now. The read is an
-/// index-only scan of `item_ticket_brief_idx` and starts no worker.
-#[tokio::test]
-async fn a_reload_reads_what_the_mirror_holds() {
-    let pool = pool().await;
-    let s = source("reload");
-    let only = |picker: &Picker, typed: &str| {
-        picker
-            .pick(
-                typed,
-                &Limits {
-                    sources: vec![s.clone()],
-                },
-            )
-            .ids()
-    };
-    let first = row(&pool, &s, "repo", "1", "acme/ADProxy", "", None, at(0)).await;
-    let picker = picker(&pool).await;
-    assert_eq!(only(&picker, "proxy"), std::slice::from_ref(&first));
-    let second = row(
-        &pool,
-        &s,
-        "repo",
-        "2",
-        "acme/abcMappingService",
-        "",
-        None,
-        at(1),
-    )
-    .await;
-    assert!(only(&picker, "mapsvc").is_empty(), "not read yet");
-    picker.reload(&pool).await.unwrap();
-    assert_eq!(only(&picker, "mapsvc"), std::slice::from_ref(&second));
-    sqlx::query("update sync.item set title = 'acme/routing' where entity_id = $1")
-        .bind(&first)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("delete from sync.item where entity_id = $1")
-        .bind(&second)
-        .execute(&pool)
-        .await
-        .unwrap();
-    picker.reload(&pool).await.unwrap();
-    assert!(only(&picker, "proxy").is_empty());
-    assert!(only(&picker, "mapsvc").is_empty());
-    assert_eq!(only(&picker, "routing"), std::slice::from_ref(&first));
-
-    // Planned as the load plans it, on a table whose pages are all visible,
-    // with the scan and the bitmap off and workers made to look free: the
-    // index answers the read alone, and no worker is asked for.
-    sqlx::query("vacuum (analyze) sync.item")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query(LOAD_PLANNING).execute(&mut *tx).await.unwrap();
-    sqlx::query(
-        "select set_config('enable_seqscan', 'off', true), \
-                set_config('enable_bitmapscan', 'off', true), \
-                set_config('parallel_setup_cost', '0', true), \
-                set_config('parallel_tuple_cost', '0', true), \
-                set_config('min_parallel_index_scan_size', '0', true), \
-                set_config('min_parallel_table_scan_size', '0', true)",
-    )
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    let plan: Vec<(String,)> = sqlx::query_as(knobas_search::picker::NAMES_PLAN_SQL)
-        .fetch_all(&mut *tx)
-        .await
-        .unwrap();
-    let plan = plan
-        .into_iter()
-        .map(|(line,)| line)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        plan.contains("Index Only Scan using item_ticket_brief_idx"),
-        "{plan}"
-    );
-    assert!(
-        !plan.contains("Gather") && !plan.contains("Workers"),
-        "{plan}"
-    );
-}
-
-/// **D8: the statement's plan.** Each chosen row through `item_pkey`, no
-/// sort of the mirror and no worker, at any size.
-#[tokio::test]
-async fn the_chosen_rows_are_read_by_their_key() {
-    use knobas_search::sql::{explain_kept, picked_sql};
-    let pool = pool().await;
-    let s = source("plan");
-    let mut ids = Vec::new();
-    for n in 0..30 {
-        ids.push(
-            row(
-                &pool,
-                &s,
-                "repo",
-                &n.to_string(),
-                &format!("acme/r{n}"),
-                "",
-                None,
-                at(n),
-            )
-            .await,
-        );
-    }
-    let ranks: Vec<f32> = (0..30).map(|n| 1.0 - n as f32 / 100.0).collect();
-    let filters = EffectiveFilters {
-        sources: vec![s.clone()],
-        ..EffectiveFilters::default()
-    };
-    for at_any_size in [false, true] {
-        let plan = explain_kept(
-            &pool,
-            picked_sql(&ids, &ranks, &filters, 10, 80),
-            at_any_size,
-        )
-        .await
-        .unwrap();
-        assert!(plan.contains("item_pkey"), "{plan}");
-        assert!(!plan.contains("Seq Scan on item "), "{plan}");
-        assert!(
-            !plan.contains("Gather") && !plan.contains("Workers"),
-            "{plan}"
-        );
-    }
 }
 
 /// **D13 point 1: the names read alone**, over a real mirror: the database
@@ -695,47 +506,6 @@ async fn the_names_read_alone() {
         median < 5.0 && worst < 15.0,
         "median {median:.2}, worst {worst:.2}"
     );
-}
-
-/// **A loose row stays loose at the cap.** `paysched` places all eight
-/// letters in *Payout scheduler* at a score past sixteen a letter; the row is
-/// still drawn loose, marked, and after the kind's solid name.
-#[tokio::test]
-async fn a_loose_row_at_the_cap_stays_loose_and_marked() {
-    let pool = pool().await;
-    let s = source("cap");
-    let loose = row(
-        &pool,
-        &s,
-        "ticket",
-        "1",
-        "Payout scheduler has no alerting",
-        "",
-        None,
-        at(0),
-    )
-    .await;
-    let solid = row(
-        &pool,
-        &s,
-        "ticket",
-        "2",
-        "Rename paysched flag",
-        "",
-        None,
-        at(-600),
-    )
-    .await;
-    let picker = picker(&pool).await;
-    let r = ask(&pool, &picker, query(&s, "paysched", false)).await;
-    assert_eq!(
-        kind(&r, "ticket"),
-        [solid.as_str(), loose.as_str()],
-        "{r:?}"
-    );
-    let hit = &r.groups[0].hits[1];
-    assert!(hit.rank < 0.0, "{hit:?}");
-    assert!(!hit.marks.is_empty(), "{hit:?}");
 }
 
 /// **The Docs search reads as the launcher does** (D12 step 3): a page

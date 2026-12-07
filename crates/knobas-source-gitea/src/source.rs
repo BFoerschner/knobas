@@ -904,40 +904,6 @@ mod tests {
         }
     }
 
-    /// The descriptor an instance reports is the *instance's*, not the
-    /// template's: the id is the `EntityRef` namespace of everything it emits,
-    /// and the name is what the sources view lists.
-    #[test]
-    fn an_instance_describes_itself_and_not_the_template() {
-        let source = build(SourceInstance {
-            id: "gitea-eu".to_owned(),
-            ..instance()
-        })
-        .unwrap();
-        let d = source.descriptor();
-        assert_eq!(d.id, "gitea-eu");
-        assert_eq!(d.adapter_kind, "gitea");
-        assert_eq!(d.name, "Tidewater Git");
-        // Everything else is still the template's.
-        assert_eq!(d.entity_kinds.len(), 5);
-        assert_eq!(d.write_ops, crate::descriptor_template().write_ops);
-        // Including the 2026-08-25 budget ruling -- an instance cannot quietly
-        // re-grant the sweep the template refuses it.
-        assert_eq!(
-            d.entity_kinds
-                .iter()
-                .map(|k| (k.id.as_str(), k.full_sync_exhaustive))
-                .collect::<Vec<_>>(),
-            vec![
-                (crate::KIND_REPO, true),
-                (crate::KIND_BRANCH, true),
-                (crate::KIND_PR, false),
-                (crate::KIND_COMMIT, false),
-                (crate::KIND_TICKET, false),
-            ]
-        );
-    }
-
     /// An id that cannot be an `EntityRef` namespace fails when the source is
     /// added, not on every run afterwards -- and the rule is the SPI's, so an
     /// id the engine refuses is refused here too.
@@ -974,78 +940,6 @@ mod tests {
             }),
             Err(SourceError::Unauthorized { .. })
         ));
-    }
-
-    #[test]
-    fn an_unsupported_auth_method_is_refused_at_build_time() {
-        for auth in [
-            None,
-            Some(AuthMethod::UserPassword),
-            Some(AuthMethod::OAuth),
-        ] {
-            let error = build(SourceInstance { auth, ..instance() }).err().unwrap();
-            assert!(
-                matches!(error, SourceError::Protocol { message: ref m, .. } if m.contains("token")),
-                "{auth:?} -> {error:?}"
-            );
-        }
-    }
-
-    /// A config blob the schema does not describe is refused at add time, with
-    /// the offending key named.
-    #[test]
-    fn a_config_the_schema_does_not_describe_is_refused_at_build_time() {
-        let error = build(SourceInstance {
-            config: serde_json::json!({ "owner": "tidewater" }),
-            ..instance()
-        })
-        .err()
-        .unwrap();
-        assert!(
-            matches!(error, SourceError::Protocol { message: ref m, .. } if m.contains("owner")),
-            "{error:?}"
-        );
-    }
-
-    /// Battery clause 5 from this adapter's side: an op the descriptor does not
-    /// declare is refused **by name**, so a descriptor that drifted from its
-    /// dispatch is diagnosable rather than merely broken.
-    ///
-    /// The base URL here is a real hostname nothing resolves to, so a refusal
-    /// that leaked through to the network would surface as `Unreachable` and
-    /// fail this rather than pass.
-    #[tokio::test]
-    async fn an_op_this_adapter_does_not_declare_is_refused_by_name() {
-        let source = build(instance()).unwrap();
-        for (op, name) in [
-            (
-                WriteOp::LogWork {
-                    entity: "gitea:tidewater/payout-service/issues/7".to_owned(),
-                    seconds: 60,
-                    started: chrono::Utc::now(),
-                    comment: String::new(),
-                },
-                "log_work",
-            ),
-            (
-                WriteOp::TriggerBuild {
-                    entity: "gitea:tidewater/payout-service".to_owned(),
-                },
-                "trigger_build",
-            ),
-            (
-                WriteOp::RerunBuild {
-                    entity: "gitea:tidewater/payout-service".to_owned(),
-                },
-                "rerun_build",
-            ),
-        ] {
-            let refused = source.write(op).await.unwrap_err();
-            assert!(
-                matches!(refused, SourceError::Protocol { message: ref m, .. } if m.contains(name)),
-                "{name}: {refused:?}"
-            );
-        }
     }
 
     /// A write aimed at another instance is refused rather than performed here

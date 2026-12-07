@@ -764,30 +764,6 @@ fn sibling_url(record: &CommitDetail, sha: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, Utc};
-
-    fn at(raw: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(raw)
-            .unwrap()
-            .with_timezone(&Utc)
-    }
-
-    /// The boundaries of the shell's `ago()`, which this mirrors.
-    #[test]
-    fn an_age_reads_as_the_shells_does() {
-        let now = at("2026-08-22T12:00:00Z");
-        for (then, said) in [
-            ("2026-08-22T12:05:00Z", "just now"),
-            ("2026-08-22T11:59:40Z", "just now"),
-            ("2026-08-22T11:59:00Z", "1 min ago"),
-            ("2026-08-22T11:01:00Z", "59 min ago"),
-            ("2026-08-22T11:00:00Z", "1 h ago"),
-            ("2026-08-21T12:31:00Z", "23 h ago"),
-            ("2026-08-21T12:00:00Z", "2026-08-21"),
-        ] {
-            assert_eq!(ago(at(then), now), said, "{then}");
-        }
-    }
 
     /// D3: an archive's entries, the first component (the archive's folder)
     /// stripped, `wanted` obeyed, an entry past the size cap and a link

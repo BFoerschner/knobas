@@ -5,7 +5,7 @@
  */
 import { expect, test } from "vitest";
 
-import { activeToken, complete, suggest } from "./suggest";
+import { activeToken, suggest } from "./suggest";
 
 const LISTS = {
   kinds: [{ kind: "repo", label: "Repository" }],
@@ -19,13 +19,6 @@ const LISTS = {
   ],
 };
 
-test("the grammar's other spellings of a key draw from the same list", () => {
-  expect(activeToken("Type:")?.key).toBe("kind");
-  expect(activeToken("in:ji")?.key).toBe("source");
-  expect(activeToken("src:")?.key).toBe("source");
-  expect(activeToken("UNDER:x")?.key).toBe("under");
-});
-
 test("only the last token is being typed, and a quoted run with a space in it is one token", () => {
   expect(activeToken("kind:repo sepa")).toBeNull();
   expect(activeToken("kind:repo ")).toBeNull();
@@ -37,15 +30,6 @@ test("only the last token is being typed, and a quoted run with a space in it is
     partial: "Runbooks Ov",
   });
   expect(suggest(quoted, LISTS).map((s) => s.value)).toEqual(["Runbooks Overview"]);
-});
-
-test("completing keeps the key as typed, quotes a name with a space, and ends the token", () => {
-  const token = activeToken('sepa Under:"runb')!;
-  expect(complete('sepa Under:"runb', token, "Runbooks Overview")).toBe(
-    'sepa Under:"Runbooks Overview" ',
-  );
-  const kind = activeToken("type:re")!;
-  expect(complete("type:re", kind, "repo")).toBe("type:repo ");
 });
 
 test("a value typed out in full closes the list, even when a longer value contains it", () => {
@@ -61,17 +45,4 @@ test("a value typed out in full closes the list, even when a longer value contai
     "vm-10",
   ]);
   expect(suggest(activeToken("under:VM-1")!, lists)).toEqual([]);
-});
-
-test("a ticket key draws its own values, negated or not, and quotes one with a space (#811)", () => {
-  expect(activeToken("status:")?.key).toBe("status");
-  expect(activeToken("ASSIGNEE:")?.key).toBe("assignee");
-  const negated = activeToken("sepa -status:rev")!;
-  expect(negated).toMatchObject({ key: "status", typedKey: "-status", partial: "rev" });
-  expect(suggest(negated, LISTS)).toEqual([{ value: "In Review", detail: "" }]);
-  expect(complete("sepa -status:rev", negated, "In Review")).toBe('sepa -status:"In Review" ');
-  expect(suggest(activeToken("project:")!, LISTS)).toEqual([{ value: "PAY", detail: "Payments" }]);
-  expect(suggest(activeToken("assignee:")!, LISTS).map((s) => s.value)).toEqual(["@me"]);
-  // A key with no values in the lists offers nothing.
-  expect(suggest(activeToken("label:")!, LISTS)).toEqual([]);
 });

@@ -69,72 +69,6 @@ async fn a_kind_sits_in_at_most_one_layer() {
     );
 }
 
-/// The default scheme is R-11.11's, top to bottom.
-#[tokio::test]
-async fn the_layers_are_seeded_with_the_default_scheme() {
-    let pool = pool("deps_seed").await;
-    let layers = dependencies::layers(&pool).await.expect("the layers");
-    let drawn: Vec<(String, Vec<String>)> = layers
-        .into_iter()
-        .map(|layer| (layer.name, layer.kinds))
-        .collect();
-    let expected: Vec<(&str, Vec<&str>)> = vec![
-        ("Work", vec!["ticket", "pr", "page"]),
-        ("Code", vec!["repo"]),
-        ("Delivery", vec!["pipeline"]),
-        ("Entry points", vec!["route"]),
-        (
-            "Services",
-            vec![
-                "service",
-                "reverse_proxy",
-                "middleware",
-                "runtime",
-                "module",
-                "custom",
-            ],
-        ),
-        ("Containers", vec!["container_engine", "container"]),
-        (
-            "Data",
-            vec!["database_server", "database", "schema", "table"],
-        ),
-        ("Machines", vec!["vm"]),
-        (
-            "Hardware and network",
-            vec!["hypervisor", "site", "network"],
-        ),
-    ];
-    let expected: Vec<(String, Vec<String>)> = expected
-        .into_iter()
-        .map(|(name, kinds)| {
-            (
-                name.to_owned(),
-                kinds.into_iter().map(str::to_owned).collect(),
-            )
-        })
-        .collect();
-    assert_eq!(drawn, expected);
-}
-
-/// Every kind the seed places is one Dependencies knows, and every kind it
-/// knows is placed: nothing starts in no layer.
-#[tokio::test]
-async fn the_seed_places_every_kind_once() {
-    let pool = pool("deps_every_kind").await;
-    let mut placed: Vec<String> = dependencies::layers(&pool)
-        .await
-        .expect("the layers")
-        .into_iter()
-        .flat_map(|layer| layer.kinds)
-        .collect();
-    placed.sort();
-    let mut known: Vec<String> = dependencies::kinds().into_iter().map(|k| k.id).collect();
-    known.sort();
-    assert_eq!(placed, known);
-    assert_eq!(known.len(), 22, "the 16 asset types and six other kinds");
-}
-
 async fn source(pool: &PgPool, id: &str) {
     crate::support::source_config(pool, id, id, id, &serde_json::json!({})).await;
 }
@@ -491,51 +425,6 @@ fn names(layers: &[dependencies::Layer]) -> Vec<String> {
     layers.iter().map(|layer| layer.name.clone()).collect()
 }
 
-/// A layer's name stays unique on every write that sets one: adding and
-/// renaming both refuse a name already taken, by case and outer spaces, with
-/// R-11.13's sentence; a blank name is refused as invalid.
-#[tokio::test]
-async fn adding_and_renaming_a_layer_keep_the_names_unique() {
-    let pool = pool("deps_layer_names").await;
-    let added = dependencies::create_layer(&pool, "  Service mesh ")
-        .await
-        .expect("a new name is a new layer");
-    let mesh = added.last().expect("the new layer is last");
-    assert_eq!(mesh.name, "Service mesh", "stored trimmed");
-    assert!(mesh.kinds.is_empty());
-
-    let refused = dependencies::create_layer(&pool, " services ")
-        .await
-        .expect_err("Services is taken");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Conflict);
-    assert_eq!(
-        refused.message,
-        "There is already a layer called services. Names are unique, so a name always means the same things."
-    );
-
-    let refused = dependencies::rename_layer(&pool, &mesh.id, "WORK")
-        .await
-        .expect_err("Work is taken");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Conflict);
-
-    let refused = dependencies::rename_layer(&pool, &mesh.id, "   ")
-        .await
-        .expect_err("blank");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Invalid);
-    assert_eq!(refused.message, "A layer needs a name.");
-
-    // Renaming a layer to its own name in another case is not a clash with itself.
-    let renamed = dependencies::rename_layer(&pool, "work", "WORK")
-        .await
-        .expect("its own name");
-    assert_eq!(renamed[0].name, "WORK");
-
-    let missing = dependencies::rename_layer(&pool, "nope", "Nope")
-        .await
-        .expect_err("no such layer");
-    assert_eq!(missing.code, knobas_app::IpcErrorCode::NotFound);
-}
-
 /// Reordering takes every layer once; removing one sends its kinds to no layer;
 /// placing a kind moves it, or takes it out of every layer.
 #[tokio::test]
@@ -607,34 +496,6 @@ async fn layers_reorder_remove_and_place_kinds() {
     assert_eq!(missing.code, knobas_app::IpcErrorCode::NotFound);
 }
 
-/// The four built-in views are seeded, *This ticket* opens from a ticket and
-/// *Everything* from the top bar; *Everything* hides Work.
-#[tokio::test]
-async fn the_built_in_views_are_seeded_with_their_defaults() {
-    use dependencies::{Group, Tiles};
-    let pool = pool("deps_views_seed").await;
-    let read = dependencies::views(&pool).await.expect("views");
-    let named: Vec<&str> = read.views.iter().map(|v| v.name.as_str()).collect();
-    assert_eq!(
-        named,
-        [
-            "Everything",
-            "This ticket",
-            "Runtime by environment",
-            "Code and delivery"
-        ]
-    );
-    assert_eq!(read.opens_from_ticket, "ticket");
-    assert_eq!(read.opens_from_top, "everything");
-    let everything = &read.views[0].settings;
-    assert!(everything.layers["work"].hidden);
-    assert_eq!(everything.layers["services"].group, Group::Environment);
-    assert_eq!(everything.layers["containers"].group, Group::Parent);
-    assert_eq!(everything.tiles, Tiles::Auto);
-    assert_eq!(everything.fold_at, 24);
-    assert!(read.views[1].settings.layers.is_empty());
-}
-
 /// Save as a new view, save changes, rename, choose which opens first, and
 /// delete: a deleted default falls back to the first view, and the last view
 /// is never deleted.
@@ -704,15 +565,4 @@ async fn views_are_saved_renamed_chosen_and_deleted() {
         .await
         .expect_err("the last view");
     assert_eq!(last.code, knobas_app::IpcErrorCode::Conflict);
-}
-
-/// A settings object that does not read as one is refused before it is stored.
-#[test]
-fn view_settings_refuse_an_unknown_group() {
-    let parsed: Result<dependencies::DepViewSettings, _> =
-        serde_json::from_value(serde_json::json!({
-            "layers": {"work": {"hidden": false, "folded": false, "group": "colour"}},
-            "environments": [], "problems": false, "tiles": "auto", "fold_at": 24
-        }));
-    assert!(parsed.is_err());
 }

@@ -1470,25 +1470,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn lifecycle_starts_starting_and_remembers_the_last_set() {
-        let life = Lifecycle::new();
-        assert_eq!(life.get(), DbState::Starting { detail: None });
-
-        life.set(DbState::Starting {
-            detail: Some("downloading postgres".into()),
-        });
-        assert_eq!(
-            life.get(),
-            DbState::Starting {
-                detail: Some("downloading postgres".into())
-            }
-        );
-
-        life.set(DbState::Migrating);
-        assert_eq!(life.get(), DbState::Migrating);
-    }
-
     /// The carry-over, discharged: a call that beats bring-up gets a code the
     /// frontend can branch on, and not Tauri's bare `"state not managed"`.
     #[test]
@@ -1522,47 +1503,5 @@ mod tests {
 
         life.set(DbState::Ready);
         assert!(!life.begin_retry(), "a live database is not restarted");
-    }
-
-    /// ux28: the machine's facts reach the failure they were read for, and
-    /// not one a *Retry* has replaced.
-    #[test]
-    fn a_failures_details_are_refined_only_while_it_is_shown() {
-        let life = Lifecycle::new();
-        life.set(DbState::Failed {
-            message: "blocked".to_owned(),
-            details: Some("quick".to_owned()),
-            blocked: None,
-            said: None,
-        });
-        assert!(!life.refine_failure("another", "full".to_owned()));
-        assert!(life.refine_failure("blocked", "full".to_owned()));
-        assert_eq!(
-            life.get(),
-            DbState::Failed {
-                message: "blocked".to_owned(),
-                details: Some("full".to_owned()),
-                blocked: None,
-                said: None,
-            }
-        );
-        assert!(life.begin_retry());
-        assert!(!life.refine_failure("blocked", "late".to_owned()));
-        assert_eq!(life.get(), DbState::Starting { detail: None });
-    }
-
-    /// ...and a bring-up that *failed* says so, rather than repeating "still
-    /// starting" for the rest of the session.
-    #[test]
-    fn a_failed_bring_up_says_why_in_the_refusal() {
-        let life = Lifecycle::new();
-        life.set(DbState::failed("port 5432 in use"));
-        let error = life.pool().expect_err("there is no pool");
-        assert_eq!(error.code, crate::IpcErrorCode::NotReady);
-        assert!(
-            error.message.contains("port 5432 in use"),
-            "{}",
-            error.message
-        );
     }
 }

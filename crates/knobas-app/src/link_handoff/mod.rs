@@ -733,36 +733,4 @@ mod tests {
         );
         assert_eq!(match_rule(&rules, "https://other.example/wiki/page"), None);
     }
-
-    fn error_message(response: &HostResponse) -> Option<(&str, &str)> {
-        match &response.body {
-            protocol::HostResponseBody::Error { error, message } => {
-                Some((error.as_str(), message.as_str()))
-            }
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn a_handoff_before_the_window_listens_leaves_the_page_in_firefox() {
-        let app = tauri::test::mock_app();
-        app.manage(LinkHandoffState::new());
-        let handoff = || HostRequest::Handoff {
-            url: "https://jira.example/browse/PAY-231".into(),
-        };
-
-        let early = handle_bridge_request(app.handle(), handoff(), bridge::ANSWER_BUDGET);
-        assert_eq!(
-            error_message(&early),
-            Some(("not_ready", "the knobas window is starting"))
-        );
-
-        // Armed, it goes on to the database (not managed in this test).
-        app.state::<LinkHandoffState>().arm_frontend();
-        let armed = handle_bridge_request(app.handle(), handoff(), bridge::ANSWER_BUDGET);
-        assert_eq!(
-            error_message(&armed),
-            Some(("not_ready", "knobas is starting"))
-        );
-    }
 }

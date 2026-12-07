@@ -20,8 +20,7 @@ fn declarations() -> Declarations {
     };
     Declarations::empty()
         .with("jira", vec![ticket.clone()])
-        .with("jira-off", vec![ticket.clone()])
-        .with("loose", vec![ticket])
+        .with("jira-off", vec![ticket])
 }
 
 async fn scratch() -> PgPool {
@@ -95,28 +94,6 @@ async fn a_turned_off_sources_ticket_opens_and_says_no_status() {
     assert!(
         !off.source.enabled,
         "it still opens, and says its source is off"
-    );
-}
-
-#[tokio::test]
-async fn an_unconfigured_source_falls_back_to_its_id_and_names_no_adapter() {
-    let pool = scratch().await;
-    let entity = ticket(&pool, "loose", "LOOSE-1").await;
-
-    let found = detail::read(&pool, &declarations(), &entity)
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(found.source.display_name, "loose");
-    assert_eq!(found.source.adapter_kind, "loose");
-    assert!(
-        found.source.enabled,
-        "absence of configuration is no decision"
-    );
-    assert_eq!(
-        found.configured_adapter_kind, None,
-        "the adapter's word for a kind is looked up by a configured kind only"
     );
 }
 

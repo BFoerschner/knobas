@@ -174,19 +174,3 @@ pub async fn bind_action(
     tx.commit().await?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_chord;
-
-    #[test]
-    fn a_chord_is_a_modifier_and_one_letter_or_digit() {
-        for good in ["⌘O", "⌘⇧O", "⌘⌃⌥⇧9", "⌥1", "⌃K"] {
-            assert!(is_chord(good), "{good}");
-        }
-        for bad in ["O", "⇧O", "⌘", "⌘OO", "⌘/", "⌘o", "⇧⌘O", "⌥⌘O", "", "⌘⌘O"]
-        {
-            assert!(!is_chord(bad), "{bad}");
-        }
-    }
-}

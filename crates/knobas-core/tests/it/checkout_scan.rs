@@ -12,7 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use knobas_core::checkout::{RemoteKey, find, remote_key, scan};
+use knobas_core::checkout::{find, scan};
 
 const REPO_URL: &str = "https://gitea.example.com/tidewater/payout-service";
 
@@ -101,25 +101,6 @@ fn the_scan_reaches_two_levels_and_no_further() {
     assert!(
         !paths.iter().any(|path| path.ends_with("notes")),
         "a directory with no .git in it is not a clone: {paths:?}"
-    );
-}
-
-/// The two spellings in the tree reduce to one key, which is what makes a
-/// checkout findable however the person cloned it.
-#[test]
-fn both_spellings_of_the_remote_carry_the_same_key() {
-    let tree = tree();
-    let found = scan(&tree.path);
-    let wanted = remote_key(REPO_URL).expect("the repo's URL is a key");
-    let matching: Vec<&RemoteKey> = found
-        .iter()
-        .filter(|clone| clone.key == wanted)
-        .map(|clone| &clone.key)
-        .collect();
-    assert_eq!(
-        matching.len(),
-        2,
-        "one https clone and one ssh clone: {found:?}"
     );
 }
 

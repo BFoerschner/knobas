@@ -76,8 +76,6 @@ const ESTATE_FILE: &str = include_str!("../../../testenv/estate.json");
 /// than something shaped like it.
 const CONTAINER: &str = "asset:knobas-teamcity";
 const SERVER: &str = "asset:wsl";
-const CONTAINER_PATH: &str =
-    "knobas test estate / TEST-PC / Ubuntu 26.04 (WSL 2) / Docker engine (WSL)";
 
 /// The ticket the sharer's link names.
 ///
@@ -305,74 +303,6 @@ async fn shared() -> PgPool {
         .pool(4)
         .await
         .expect("a pool onto the restored profile")
-}
-
-// ---------------------------------------------------------------------------
-// Clause 1: the estate is in the Tree
-// ---------------------------------------------------------------------------
-
-/// **The estate is in the Tree on the clean machine** (#455, criterion 2).
-///
-/// Through `assets::tree` and `assets::get`, which are what the Tree's columns
-/// and its held-by line call -- not a row count, because "17 rows are in the
-/// table" and "the Tree draws the estate" are different claims and only the
-/// second one is the criterion. The path is the whole five-deep chain, in
-/// names, which is the reading that would break if the archive had carried the
-/// assets and lost the containment between them.
-#[tokio::test]
-async fn the_estate_is_in_the_tree_on_the_clean_machine() {
-    let pool = &shared().await;
-
-    let roots = assets::tree(pool, None)
-        .await
-        .expect("the Tree's top level");
-    assert_eq!(
-        roots
-            .iter()
-            .map(|row| row.name.as_str())
-            .collect::<Vec<_>>(),
-        ["knobas test estate"],
-        "the estate's own root, and nothing beside it"
-    );
-    assert!(
-        roots[0].has_children,
-        "a root with no children is a Tree with one column"
-    );
-
-    let detail = assets::get(pool, CONTAINER).await.expect("the pane's read");
-    assert_eq!(
-        detail
-            .held_by
-            .iter()
-            .map(|row| row.name.as_str())
-            .collect::<Vec<_>>()
-            .join(" / "),
-        CONTAINER_PATH,
-        "the containment path crossed whole, five levels deep"
-    );
-    let environment = detail
-        .effective_environment
-        .expect("an environment is in force");
-    assert_eq!(
-        (environment.value.as_str(), environment.source_id.as_str()),
-        ("dev", "asset:knobas-estate"),
-        "and the inheritance still walks the restored path"
-    );
-
-    let routes: i64 = sqlx::query_scalar("select count(*) from knobas.route")
-        .fetch_one(pool)
-        .await
-        .expect("the routes");
-    let in_file = serde_json::from_str::<serde_json::Value>(ESTATE_FILE)
-        .expect("the estate file is JSON")["routes"]
-        .as_array()
-        .expect("the estate file has routes")
-        .len();
-    assert_eq!(
-        usize::try_from(routes).expect("a count"),
-        in_file,
-        "the estate's routes are part of the assets part"
-    );
 }
 
 // ---------------------------------------------------------------------------

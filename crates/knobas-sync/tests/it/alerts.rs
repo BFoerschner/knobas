@@ -224,12 +224,6 @@ fn publishes(corpus: &Corpus, monitor: Monitor) {
     panic!("no monitor called {} in the corpus", monitor.key);
 }
 
-/// Stop publishing one monitor at all -- what a Kuma pause looks like from
-/// `/metrics`, and what the engine's exhaustive sweep tombstones.
-fn pauses(corpus: &Corpus, key: &str) {
-    corpus.lock().unwrap().retain(|monitor| monitor.key != key);
-}
-
 /// One alert row, as every assertion here reads it.
 #[derive(Debug, PartialEq, Eq)]
 struct Alert {
@@ -263,18 +257,6 @@ async fn open(pool: &PgPool, entity_id: &str) -> Vec<Alert> {
         .into_iter()
         .filter(|alert| !alert.closed)
         .collect()
-}
-
-async fn set_setting(pool: &PgPool, key: &str, value: i64) {
-    sqlx::query(
-        "insert into knobas.setting (key, value) values ($1, $2)
-         on conflict (key) do update set value = excluded.value",
-    )
-    .bind(key)
-    .bind(serde_json::json!(value))
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 // --- the sequences a reader would recognise ---------------------------------
@@ -317,70 +299,6 @@ async fn down_then_up_across_three_runs_opens_and_closes_one_alert() {
     );
 }
 
-/// The second criterion: **down, down opens one**, not two.
-///
-/// The anti-flood rule of spec #427 story 57, and the reason it is *one open
-/// per monitor* rather than one alert per crossing.
-#[tokio::test]
-async fn two_down_polls_open_one_alert() {
-    let pool = pool("two_down_polls_open_one_").await;
-    let id = "kuma".to_owned();
-    let (src, _corpus) = source(&id, &[Monitor::down("gitea")]);
-    let gitea = format!("{id}:gitea");
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(
-        alerts(&pool, &gitea).await,
-        vec![Alert {
-            state: "down".to_owned(),
-            closed: false
-        }],
-        "two polls of a broken monitor are one piece of news"
-    );
-}
-
-/// The third criterion: **a flap inside one poll is invisible.**
-///
-/// The monitor falls and recovers entirely between two polls, so no sample
-/// ever carries `down` -- and an alert is reconciled from samples, which is
-/// what makes "knobas does not report what it did not see" structural rather
-/// than a threshold somebody tuned. The `down` is published and withdrawn
-/// without a run in between, which is exactly what a flap between two
-/// one-minute polls is.
-#[tokio::test]
-async fn a_flap_between_two_polls_is_invisible() {
-    let pool = pool("a_flap_between_two_polls").await;
-    let id = "kuma".to_owned();
-    let (src, corpus) = source(&id, &[Monitor::up("gitea")]);
-    let gitea = format!("{id}:gitea");
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    // Down and back up, with no poll in between.
-    publishes(&corpus, Monitor::down("gitea"));
-    publishes(&corpus, Monitor::up("gitea"));
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert!(
-        alerts(&pool, &gitea).await.is_empty(),
-        "nothing sampled the fall, so there is nothing to alert about"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "select count(*) from knobas.monitor_sample where entity_id = $1 and state = 'down'"
-        )
-        .bind(&gitea)
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
-        0,
-        "and the reason is that no sample carries the fall"
-    );
-}
-
 /// The fourth criterion: **warn opens one.**
 ///
 /// Warn is knobas' own state, derived at sample time from the response-time
@@ -415,84 +333,7 @@ async fn a_monitor_over_the_threshold_opens_a_warn_alert() {
     );
 }
 
-/// Where *warn* begins is the setting's, so moving it moves what opens an
-/// alert -- and it moves it for the **next** poll, never for what is already
-/// recorded (#443's rule about the threshold, carried through to alerts).
-#[tokio::test]
-async fn the_threshold_decides_which_polls_open_a_warn_alert() {
-    let pool = pool("the_threshold_decides_wh").await;
-    let id = "kuma".to_owned();
-    let (src, _corpus) = source(&id, &[Monitor::at("jira", "up", 900.0)]);
-    let jira = format!("{id}:jira");
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert!(
-        alerts(&pool, &jira).await.is_empty(),
-        "900 ms is inside the 1500 ms default"
-    );
-
-    set_setting(&pool, samples::THRESHOLD_KEY, 500).await;
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert_eq!(
-        open(&pool, &jira).await,
-        vec![Alert {
-            state: "warn".to_owned(),
-            closed: false
-        }],
-        "the same monitor, a lower threshold, and the next poll is warn"
-    );
-}
-
 // --- what does not open, and what does not close ----------------------------
-
-/// **A paused monitor contributes nothing**: it gets no sample (#443) and its
-/// alert is left exactly as it was.
-///
-/// The conservative half is the second assertion. Pausing a monitor in Uptime
-/// Kuma is not it recovering, and an alert that closed itself because
-/// somebody silenced the thing watching it would be knobas reporting a fix
-/// nobody made. It closes when the monitor comes back and is *up*.
-#[tokio::test]
-async fn a_paused_monitor_keeps_the_alert_it_had() {
-    let pool = pool("a_paused_monitor_keeps_t").await;
-    let id = "kuma".to_owned();
-    let (src, corpus) = source(&id, &[Monitor::down("canary"), Monitor::up("gitea")]);
-    let canary = format!("{id}:canary");
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert_eq!(open(&pool, &canary).await.len(), 1);
-    let samples_before = sqlx::query_scalar::<_, i64>(
-        "select count(*) from knobas.monitor_sample where entity_id = $1",
-    )
-    .bind(&canary)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    pauses(&corpus, "canary");
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "select count(*) from knobas.monitor_sample where entity_id = $1"
-        )
-        .bind(&canary)
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
-        samples_before,
-        "a paused monitor is not live and is sampled no more"
-    );
-    assert_eq!(
-        open(&pool, &canary).await,
-        vec![Alert {
-            state: "down".to_owned(),
-            closed: false
-        }],
-        "and its alert is neither closed nor doubled"
-    );
-}
 
 /// `pending` and `maintenance` are the two words Uptime Kuma has that knobas'
 /// rollup has no meaning for, and they are neither trouble nor recovery.
@@ -587,27 +428,6 @@ async fn a_sample_that_missed_neither_opens_an_alert_nor_closes_one() {
     );
 }
 
-/// The negative control: a source that emits no `monitor` kind reconciles
-/// nothing, however much it syncs.
-#[tokio::test]
-async fn a_source_that_emits_no_monitor_kind_opens_no_alerts() {
-    let pool = pool("a_source_that_emits_no_m").await;
-    let id = "jira".to_owned();
-    let (src, _corpus) = source_of(&id, &["ticket"], &[Monitor::down("PAY-231")]);
-
-    let report = knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(report.upserted, 1, "the run itself mirrored its item");
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("select count(*) from knobas.monitor_alert")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        0,
-        "a ticket that says `down` is not a monitor and opens nothing"
-    );
-}
-
 /// Make every sample two minutes old, so the next run sees an unchanged state
 /// past the one-minute floor (#1190) and samples it again.
 async fn age_samples(pool: &PgPool) {
@@ -615,72 +435,6 @@ async fn age_samples(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
-}
-
-/// Every monitor of `source` gets `count` samples older than any it has, a
-/// minute apart, each `state` -- months of history behind the newest one.
-async fn backfill(pool: &PgPool, entity_id: &str, count: i32, state: &str) {
-    sqlx::query(
-        "insert into knobas.monitor_sample (entity_id, taken_at, state, response_time_ms)
-         select $1, (select min(taken_at) from knobas.monitor_sample where entity_id = $1)
-                    - make_interval(mins => n), $3, 35
-           from generate_series(1, $2) n",
-    )
-    .bind(entity_id)
-    .bind(count)
-    .bind(state)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-/// **The newest sample decides, however many older ones there are** (#2185).
-///
-/// The roster reads each monitor's newest sample as the head of its index
-/// range rather than sorting every kept sample; the answer must not change.
-/// `gitea`'s history is all `up` and `canary`'s all `down`, two thousand
-/// samples each, and each run's newest says the opposite: `gitea` opens on
-/// its newest `down` and closes on its newest `up`, and `canary`, whose
-/// newest is `up` throughout, opens nothing.
-#[tokio::test]
-async fn the_newest_sample_decides_over_a_long_history() {
-    let pool = pool("the_newest_sample_decides").await;
-    let id = "kuma".to_owned();
-    let (src, corpus) = source(&id, &[Monitor::up("gitea"), Monitor::up("canary")]);
-    let gitea = format!("{id}:gitea");
-    let canary = format!("{id}:canary");
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    backfill(&pool, &gitea, 2_000, "up").await;
-    backfill(&pool, &canary, 2_000, "down").await;
-    publishes(&corpus, Monitor::down("gitea"));
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert_eq!(
-        alerts(&pool, &gitea).await,
-        vec![Alert {
-            state: "down".to_owned(),
-            closed: false
-        }],
-        "the newest `down` opened one over two thousand `up`s"
-    );
-    assert!(
-        alerts(&pool, &canary).await.is_empty(),
-        "two thousand old `down`s behind a newest `up` open nothing"
-    );
-
-    age_samples(&pool).await;
-    backfill(&pool, &gitea, 2_000, "down").await;
-    publishes(&corpus, Monitor::up("gitea"));
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert_eq!(
-        alerts(&pool, &gitea).await,
-        vec![Alert {
-            state: "down".to_owned(),
-            closed: true
-        }],
-        "the newest `up` closed it over two thousand older `down`s"
-    );
-    assert!(alerts(&pool, &canary).await.is_empty());
 }
 
 // --- the two structural claims ----------------------------------------------

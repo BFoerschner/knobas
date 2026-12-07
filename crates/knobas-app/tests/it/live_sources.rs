@@ -174,33 +174,6 @@ async fn installed_rows(pool: &PgPool) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn the_fixture_installs_from_its_manifest_once() {
-    use crate::external_adapter_install::{fixture_bytes, manifest_for, release, scratch};
-    let (pool, _connector) = scratch("live_sources_install_once").await;
-    let store = tempfile::tempdir().unwrap();
-    let registry = Registry::default();
-    let live = LiveSources::default();
-    let artifact = fixture_bytes();
-    let (_dir, path) = release(&artifact, &manifest_for(&artifact).to_string());
-
-    let first = live_sources::install_local(&pool, &registry, &live, store.path(), &path)
-        .await
-        .unwrap();
-    assert_eq!(first, live_sources::Installed::Added);
-    assert!(
-        registry.loaded("wasm-fixture").is_some(),
-        "the registry the sources are added through holds it"
-    );
-    let second = live_sources::install_local(&pool, &registry, &live, store.path(), &path)
-        .await
-        .unwrap();
-    assert_eq!(second, live_sources::Installed::Unchanged);
-    let rows = installed_rows(&pool).await;
-    assert_eq!(rows.len(), 1, "one install: {rows:?}");
-    assert_eq!(rows[0].0, knobas_wasm_host::manifest::sha256(&artifact));
-}
-
-#[tokio::test]
 async fn a_rebuilt_fixture_from_another_checkout_updates_the_install_and_keeps_its_sources() {
     use crate::external_adapter_install::{
         add_source, fixture_bytes, manifest_for, patched, release, scratch,

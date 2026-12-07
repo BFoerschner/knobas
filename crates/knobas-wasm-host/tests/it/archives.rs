@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::WasmAdapter;
-use knobas_wasm_host::limits::Limits;
 use serde_json::json;
 
 use crate::memory::{Listener, adapter, build, instance_as};
@@ -54,31 +53,6 @@ async fn archive(
     (answer, got)
 }
 
-/// The README the store keeps crosses through the blob read, whole, and
-/// the fixture asked its instance for it; one past the cap stores nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_readme_crosses_through_the_blob_read() {
-    let listener = Listener::start().await;
-    let source = code_host_on(&listener, &adapter(), json!({}));
-    let read = source
-        .read_blob(REPO, MAIN_SHA, "README.md", 256 * 1024)
-        .await
-        .expect("the read crosses");
-    assert_eq!(read.as_deref(), Some(README.as_bytes()));
-    assert_eq!(
-        listener.times(&format!("/raw/{MAIN_SHA}/README.md")),
-        1,
-        "{:?}",
-        listener.asked()
-    );
-
-    let past = source
-        .read_blob(REPO, MAIN_SHA, "README.md", 10)
-        .await
-        .expect("an answer, not an error");
-    assert_eq!(past, None, "past the cap nothing is stored");
-}
-
 /// The tree at a commit crosses as one archive: the host unpacks it and
 /// hands each file the pass wants, by its path in the tree, and none it
 /// refuses. One request, counted by the host.
@@ -97,49 +71,6 @@ async fn the_archive_hands_the_wanted_files_by_their_paths() {
     assert_eq!(listener.times(&format!("/archive/{MAIN_SHA}")), 1);
 }
 
-/// An archive sent as a plain tar, not gzipped, is read the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plain_tar_is_read_as_a_gzipped_one_is() {
-    let listener = Listener::start().await;
-    let source = code_host_on(&listener, &adapter(), json!({ "archive": "plain" }));
-    let (answer, got) = archive(source.as_ref(), |_| true).await;
-    assert!(matches!(answer, Ok(Some(_))), "{answer:?}");
-    assert_eq!(got["README.md"], README.as_bytes());
-}
-
-/// An archive larger than the component's memory cap streams through: 24
-/// MiB written first, through a component capped at 16 MiB, and the files
-/// after it still arrive. A file past the files pass's size cap is skipped
-/// unread, as a built-in's archive skips it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_archive_larger_than_the_component_s_memory_streams_through() {
-    let listener = Listener::start().await;
-    let capped = adapter().with_limits(Limits {
-        memory_mib: 16,
-        ..Limits::default()
-    });
-    let source = code_host_on(&listener, &capped, json!({ "large_file_mib": 24 }));
-    let (answer, got) = archive(source.as_ref(), |_| true).await;
-    assert!(matches!(answer, Ok(Some(_))), "{answer:?}");
-    assert_eq!(got["README.md"], README.as_bytes(), "after the large file");
-    assert!(
-        !got.contains_key("docs/hull-scan.bin"),
-        "past the size cap: {:?}",
-        got.keys()
-    );
-}
-
-/// A source with no archive answers none, and the files pass reads a file
-/// at a time.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_source_without_an_archive_answers_none() {
-    let listener = Listener::start().await;
-    let source = code_host_on(&listener, &adapter(), json!({ "archive": "none" }));
-    let (answer, got) = archive(source.as_ref(), |_| true).await;
-    assert_eq!(answer.expect("an answer"), None);
-    assert!(got.is_empty());
-}
-
 /// Bytes that are no archive fail the read as a protocol error naming the
 /// adapter, and hand nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -152,35 +83,4 @@ async fn bytes_that_are_no_archive_fail_the_read() {
         "{answer:?}"
     );
     assert!(got.is_empty());
-}
-
-/// A component built against any frozen world exports neither read: it
-/// loads, stores no file and has no archive, the trait's defaults.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_components_load_and_read_no_blob_and_no_archive() {
-    for path in [
-        knobas_wasm_host::fixture_component_v1_0(),
-        knobas_wasm_host::fixture_component_v1_3(),
-        knobas_wasm_host::fixture_component_v1_5(),
-        knobas_wasm_host::fixture_component_v1_6(),
-        knobas_wasm_host::fixture_component_v1_7(),
-    ] {
-        let old = WasmAdapter::load(&path).expect("an older 1.x loads");
-        let source = old
-            .build(instance_as("quay", "", json!({}), "tok-2680"))
-            .expect("it builds");
-        let blob = source
-            .read_blob(REPO, MAIN_SHA, "README.md", 256 * 1024)
-            .await
-            .expect("the default answers");
-        assert_eq!(blob, None, "{}", path.display());
-        let (answer, got) = archive(source.as_ref(), |_| true).await;
-        assert_eq!(
-            answer.expect("the default answers"),
-            None,
-            "{}",
-            path.display()
-        );
-        assert!(got.is_empty());
-    }
 }

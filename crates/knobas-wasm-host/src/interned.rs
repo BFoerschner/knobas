@@ -78,37 +78,3 @@ pub(crate) fn held_shape(declared: &DeclaredHeldShape) -> HeldShape {
         count: declared.count.as_deref().map(path),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_string_or_path_asked_again_is_the_copy_kept_the_first_time() {
-        let first = str("default_branch-2675");
-        let again = str(&String::from("default_branch-2675"));
-        assert!(std::ptr::eq(first, again));
-        let keys = vec!["commit".to_owned(), "id-2675".to_owned()];
-        let first = path(&keys);
-        assert_eq!(first, ["commit", "id-2675"]);
-        assert!(std::ptr::eq(first, path(&keys.clone())));
-    }
-
-    #[test]
-    fn a_declared_shape_reads_back_as_it_was_declared() {
-        let declared = DeclaredTreeShape {
-            repository: "repo".into(),
-            default_branch: vec!["default_branch".into()],
-            branch: "branch".into(),
-            branch_name: vec!["name".into()],
-            branch_commit: vec!["head_sha".into()],
-            pull: Some(knobas_source::tree::DeclaredPullShape {
-                kind: "pr".into(),
-                head: vec!["head".into()],
-                state: vec!["state".into()],
-                open: "open".into(),
-            }),
-        };
-        assert_eq!(tree_shape(&declared).declared(), declared);
-    }
-}

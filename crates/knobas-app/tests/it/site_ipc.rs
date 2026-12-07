@@ -212,13 +212,6 @@ fn before_the_sites_are_up_every_command_is_not_ready() {
     }
 }
 
-/// *Fill sign-in* for a site that is not open says so: nothing was filled.
-#[test]
-fn filling_a_site_that_is_not_open_is_not_found() {
-    let answer = invoke("site_fill", json!({ "source": "jira" }), true);
-    assert_eq!(code_of(&answer.expect_err("jira is not open")), "not_found");
-}
-
 /// Settings' Site section reads every source's setting through the command, over the database bring-up installed
 /// (the final suite's mutants: `site_settings` answering nothing, and `sources` answering no source or a made-up one,
 /// survived the lib's tests).

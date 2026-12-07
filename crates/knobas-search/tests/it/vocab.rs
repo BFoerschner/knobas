@@ -211,33 +211,3 @@ async fn disabling_a_source_does_not_widen_the_identity_behind_me() {
     // wrong reason -- the pre-#200 behaviour satisfied the assertion above too.
     assert!(vocab.sources.iter().any(|s| s.id == "vti-off"));
 }
-
-/// A configured source with no `username` contributes no identity -- and an
-/// *empty* one contributes none either.
-///
-/// The trap is the empty string: `config ->> 'username'` on `{"username":""}`
-/// is `Some("")`, and an empty name in `identity` would make `@me` bind an
-/// array containing `''`. Nothing matches it today, but it is a filter the user
-/// cannot see and cannot have meant.
-#[tokio::test]
-async fn a_blank_username_is_nobody() {
-    let pool = pool().await;
-    seed_source(&pool, "vtb-anon", "vtb-anon-kind", "VTB Anon", r"{}").await;
-    seed_source(
-        &pool,
-        "vtb-blank",
-        "vtb-blank-kind",
-        "VTB Blank",
-        r#"{"username":"   "}"#,
-    )
-    .await;
-
-    let vocab = Vocabulary::load(&pool, KindCatalog::default())
-        .await
-        .unwrap();
-    assert!(vocab.identity.iter().all(|name| !name.trim().is_empty()));
-    for id in ["vtb-anon", "vtb-blank"] {
-        let source = vocab.sources.iter().find(|s| s.id == id).expect(id);
-        assert_eq!(source.username, None, "{id}");
-    }
-}

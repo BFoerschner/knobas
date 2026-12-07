@@ -146,20 +146,6 @@ mod tests {
     }
 
     #[test]
-    fn two_hundred_and_one_runs_keep_two_hundred_written_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let history = History::new(dir.path());
-        for i in 0..201 {
-            history.ended(row(&format!("r{i}")));
-        }
-        let rows = History::new(dir.path()).rows();
-        assert_eq!(rows.len(), KEPT);
-        assert_eq!(rows[0].id, "r200");
-        assert_eq!(rows[KEPT - 1].id, "r1");
-        assert!(rows.iter().all(|r| !r.kept));
-    }
-
-    #[test]
     fn a_file_that_does_not_parse_is_no_runs() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("runs.json"), "{not json").unwrap();

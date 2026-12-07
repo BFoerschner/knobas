@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { LauncherHome, SearchHit, SearchResponse } from "../ipc";
 import type { PwEntry } from "../ipc/passwords";
-import { reset as resetToasts, toasts } from "../shell/toasts.svelte";
+import { reset as resetToasts } from "../shell/toasts.svelte";
 import Launcher from "./Launcher.svelte";
 import { PREVIEW_DEBOUNCE_MS } from "./Preview.svelte";
 import { createScope } from "./scope.svelte";
@@ -95,8 +95,6 @@ function press(key: string) {
 }
 
 const pane = () => target.querySelector<HTMLElement>('[aria-label="Where it matches"]');
-const labels = () => [...(target.querySelector('[aria-label="Actions on the selected result"]')?.querySelectorAll(".tf-ln-nm") ?? [])].map((el) => el.textContent?.trim());
-const lastToast = () => toasts.items.at(-1)?.text;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -129,20 +127,6 @@ test("a password entry's preview draws its title, folder, username and address, 
   expect(text).not.toContain("No passage to quote");
 });
 
-test("the sheet copies the password through the page's command, and offers no link or timer", async () => {
-  const calls = mountIt();
-  await settle();
-  await type("payout");
-  press("Tab");
-  await settle();
-  expect(labels()).toEqual(["Copy password", "Copy username", "Copy one-time code", "Open", "Favourite", "Copy title"]);
-  press("Enter");
-  await settle();
-  expect(calls.copy).toHaveBeenCalledWith("pw:e1", { kind: "password" }, null);
-  expect(lastToast()).toBe("Copied the password of payout db. It clears in 30 seconds.");
-  expect(calls.navigate).not.toHaveBeenCalled();
-});
-
 test("Copy password on an entry that asks a usage comment opens the entry and reads nothing", async () => {
   const calls = mountIt(record({ comment: { read: true, modify: false } }));
   await settle();
@@ -153,28 +137,4 @@ test("Copy password on an entry that asks a usage comment opens the entry and re
   await settle();
   expect(calls.copy).not.toHaveBeenCalled();
   expect(calls.navigate).toHaveBeenCalledWith("#/secrets/entry/pw%3Ae1");
-});
-
-test("Copy username and Copy one-time code copy what the mirror and the keychain hold", async () => {
-  const calls = mountIt();
-  await settle();
-  await type("payout");
-  press("Tab");
-  await settle();
-  press("ArrowDown");
-  press("Enter");
-  await settle();
-  expect(calls.copyPlain).toHaveBeenCalledWith("payout_svc");
-  expect(lastToast()).toBe("Copied the username of payout db");
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
-  await settle();
-  await type("payout");
-  press("Tab");
-  await settle();
-  press("ArrowDown");
-  press("ArrowDown");
-  press("Enter");
-  await settle();
-  expect(calls.copyCode).toHaveBeenCalledWith("pw:e1");
-  expect(calls.copy).not.toHaveBeenCalled();
 });

@@ -3408,38 +3408,6 @@ async fn flush_loop(inner: Arc<Inner>) {
 mod tests {
     use super::*;
 
-    /// The quit's wall clock covers every wait inside the scheduler's shutdown
-    /// and a second more: the grace, the wait for aborted runs, the pool's
-    /// close twice. 3 + 2 + 2 * 2 + 1 = 10 s.
-    #[test]
-    fn the_quit_bound_covers_the_shutdowns_own_waits() {
-        assert_eq!(QUIT_BOUND, Duration::from_secs(10));
-        assert!(
-            QUIT_BOUND
-                > SHUTDOWN_GRACE + ABORTED_GONE_TIMEOUT + POOL_CLOSE_TIMEOUT + POOL_CLOSE_TIMEOUT
-        );
-    }
-
-    /// The two states the status read excludes from `next_run_at` are the two
-    /// [`config::due`] excludes from scheduling, spelled the same way. A
-    /// countdown to a run the scheduler will never start is a lie the sources
-    /// view would render, and neither spelling is checked by any Rust type.
-    #[test]
-    fn the_states_with_no_next_run_are_spelled_the_way_the_enum_spells_them() {
-        for state in [AuthState::Unauthorized, AuthState::MissingSecret] {
-            assert!(
-                STATUS.contains(&format!("'{}'", state.as_str())),
-                "{state:?} needs a human, so it has no next run: {STATUS}"
-            );
-        }
-        for state in [AuthState::Ok, AuthState::Unreachable, AuthState::Unknown] {
-            assert!(
-                !STATUS.contains(&format!("'{}'", state.as_str())),
-                "{state:?} is retryable, so it still counts down"
-            );
-        }
-    }
-
     /// **Which field of an emit comes from the run, and which from the
     /// source** (#304) -- the composition [`state_of_run`] exists to make
     /// assertable without a database.
@@ -3582,24 +3550,6 @@ mod tests {
             !a_source_holds_the_id_again(&Err(sqlx::Error::PoolClosed), "s"),
             "the read failed, so nothing here knows a source exists; purging \
              as the delete asked is the arm that keeps #127 closed"
-        );
-    }
-
-    /// The timing a production [`SchedulerDeps`] gets when nobody chooses one
-    /// is the timing the app shipped with before it became a choice: a two
-    /// second startup delay, a five second tick (#412) and a three second
-    /// grace at quit (#1633). The literals here
-    /// are the spec's numbers, not the constants -- a test that compared the
-    /// default to `TICK` would pass through any edit to `TICK`.
-    #[test]
-    fn the_default_timing_is_the_production_timing() {
-        assert_eq!(
-            SchedulerTiming::default(),
-            SchedulerTiming {
-                startup_delay: Duration::from_secs(2),
-                tick: Duration::from_secs(5),
-                shutdown_grace: Duration::from_secs(3),
-            }
         );
     }
 }

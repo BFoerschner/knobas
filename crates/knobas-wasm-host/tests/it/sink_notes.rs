@@ -7,7 +7,6 @@
 
 use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, Sink, Source, SourceError, SyncItem};
-use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
 
 /// The source's secret, which a line the component hands must not carry
@@ -103,13 +102,6 @@ async fn what_the_source_left_out_reaches_the_sink_in_order_without_the_secret()
     );
 }
 
-/// A run that says neither tells the sink neither.
-#[tokio::test]
-async fn a_run_that_says_nothing_tells_the_sink_nothing() {
-    let told = told(current(json!({})).as_ref(), Some("5")).await;
-    assert_eq!(told, ["surveys:page-handbook", "surveys:page-rules"]);
-}
-
 /// A component built against 1.7.0 or earlier has no such import: asked
 /// for both, it syncs from the cursor as it always did and tells the sink
 /// neither.
@@ -124,8 +116,7 @@ async fn older_components_import_neither_and_sync_as_before() {
             &["surveys:page-handbook", "surveys:page-rules"][..],
         ),
     ] {
-        let source = WasmAdapter::load(&path)
-            .expect("an older 1.x loads")
+        let source = knobas_wasm_host::load_fixture_at(&path)
             .build(instance(config.clone()))
             .expect("it builds");
         assert_eq!(

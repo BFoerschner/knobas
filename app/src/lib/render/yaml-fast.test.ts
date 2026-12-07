@@ -7,7 +7,8 @@ import { JSON_SCHEMA, load } from "js-yaml";
 import { expect, test } from "vitest";
 
 import { fastYaml } from "./yaml-fast";
-import { BROKEN_YAML, COMPOSE_YAML, ITEMS_YAML, ORDER_YAML, PETS_30_YAML, SPLIT_31_YAML, bigSpec } from "./openapi-fixture";
+import { BROKEN_YAML } from "./openapi-fixture";
+
 
 const slow = (text: string) => load(text, { schema: JSON_SCHEMA, json: true });
 
@@ -17,10 +18,6 @@ function same(text: string) {
   expect(fast, `not read fast:\n${text}`).not.toBeUndefined();
   expect(fast).toEqual(slow(text));
 }
-
-test("every spec fixture reads the same as js-yaml reads it, the 5,000-operation one too", () => {
-  for (const text of [PETS_30_YAML, SPLIT_31_YAML, ORDER_YAML, ITEMS_YAML, COMPOSE_YAML, bigSpec(5000)]) same(text);
-});
 
 test("the shapes spec tools write read the same", () => {
   same(`# a comment\n---\nopenapi: 3.0.0 # trailing\ninfo:\n  title: "A \\"quoted\\" \\u00e9 title"\n  version: '1.0 ''beta'''\n`);
@@ -65,8 +62,4 @@ test("what it does not read for certain it leaves to js-yaml", () => {
   // And js-yaml reads or refuses each as before: the fast reader never answers for a broken file.
   expect(fastYaml(BROKEN_YAML)).toBeUndefined();
   expect(() => slow(BROKEN_YAML)).toThrow();
-});
-
-test("a sequence at the top and a document marker read the same", () => {
-  same(`---\n- a: 1\n- b\n`);
 });

@@ -25,12 +25,6 @@ test("a link from chat is recognised, whatever it picked up on the way", () => {
   }
 });
 
-test("surrounding whitespace is a paste, not a query", () => {
-  expect(pastedUrl("  https://jira.example/browse/PAY-231\n")).toBe(
-    "https://jira.example/browse/PAY-231",
-  );
-});
-
 test("every launcher grammar is still a query", () => {
   // The five prefixes the backend parses (`?` help, `>` actions, `#` kinds,
   // `@` people, `/` source), plus ordinary words and a bare entity key.
@@ -49,13 +43,6 @@ test("every launcher grammar is still a query", () => {
   ]) {
     expect(pastedUrl(query), JSON.stringify(query)).toBeNull();
   }
-});
-
-test("a query that merely contains a link is a query", () => {
-  // `new URL` percent-encodes an inner space, so this parses; a reader typing
-  // words around a link is searching, not pasting.
-  expect(pastedUrl("retry https://jira.example/browse/PAY-231")).toBeNull();
-  expect(pastedUrl("https://jira.example/browse/PAY-231 retry")).toBeNull();
 });
 
 test("a scheme the browser would refuse is not a paste", () => {

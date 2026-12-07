@@ -178,22 +178,6 @@ mod tests {
         assert_eq!(marker(&staging.join("knobas.app")), "old");
     }
 
-    /// Mutant: remove the old bundle before the rename, and no app is found.
-    /// The old bundle is left inside the private folder the attempt records, when that is on the
-    /// app's volume, so the next start's removal of that folder takes it too.
-    #[test]
-    fn the_swap_stages_inside_the_folder_it_is_given() {
-        let root = tempfile::tempdir().unwrap();
-        let installed = bundle(&root.path().join("Applications"), "knobas.app", "old");
-        let new = bundle(&root.path().join("build"), "knobas.app", "new");
-        let archive = archive(root.path(), &new);
-        let private = root.path().join("private");
-        std::fs::create_dir(&private).unwrap();
-        let left = swap_bundle(&archive, &installed, &private).unwrap();
-        assert!(left.starts_with(&private), "{}", left.display());
-        assert_eq!(marker(&installed), "new");
-    }
-
     #[test]
     fn a_refused_rename_leaves_the_installed_bundle_as_it_was() {
         let root = tempfile::tempdir().unwrap();

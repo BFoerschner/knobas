@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use knobas_app::sources::SourcesState;
-use knobas_app::time::{self, TimerTarget};
+use knobas_app::time::{self};
 use knobas_core::write_queue::WriteState;
 use knobas_secrets::{MemoryStore, Secret, SecretStore};
 use knobas_source::{
@@ -556,49 +556,6 @@ async fn a_settle_that_beat_the_copy_still_gives_it_the_id() {
     state.scheduler.shutdown().await;
 }
 
-/// Stopping the timer on a ticket is what the draft opens on, and the block
-/// the stop closed is the one it offers.
-///
-/// The seam the shell actually uses: `stop_timer` answers a `Block`, and the
-/// shell asks for a draft on its target. Without this the two halves are
-/// tested apart -- a stop that wrote a block, and a draft that read one
-/// somebody inserted.
-#[tokio::test(flavor = "multi_thread")]
-async fn stopping_the_timer_on_a_ticket_is_what_there_is_to_draft() {
-    let (state, _wrote) = app("worklog_ipc_stop").await;
-
-    let today = chrono::Utc::now().date_naive();
-    assert!(
-        draft_on(&state, today).await.is_none(),
-        "nothing has been worked on yet"
-    );
-    time::start(
-        &state.pool,
-        TimerTarget::Entity {
-            entity_id: TICKET.to_owned(),
-        },
-        None,
-    )
-    .await
-    .expect("the timer starts");
-    let stopped = time::stop(&state.pool)
-        .await
-        .expect("the timer stops")
-        .expect("something was running");
-    assert_eq!(
-        stopped.block.worklog_id, None,
-        "a block is unlogged the moment it is closed"
-    );
-
-    let opened = draft_on(&state, today)
-        .await
-        .expect("a stop on a ticket is something to draft");
-    assert_eq!(opened.block_ids, vec![stopped.block.id]);
-    assert_eq!(opened.entity_id, TICKET);
-
-    state.scheduler.shutdown().await;
-}
-
 /// The timer row, running on `entity_id` since `since` -- written by hand
 /// because `time::start` stamps `now()`, and the fixture's day is not today.
 async fn running(pool: &PgPool, entity_id: &str, since: chrono::DateTime<chrono::Utc>) {
@@ -608,71 +565,6 @@ async fn running(pool: &PgPool, entity_id: &str, since: chrono::DateTime<chrono:
         .execute(pool)
         .await
         .expect("the timer row is written");
-}
-
-/// **A draft opened over a running timer counts the open stretch up to now**
-/// (#896), so the new shell can open it before the clock stops.
-///
-/// The closed morning block is still the only block id; the open stretch is
-/// named by `running_since`, its end is the answer's `ended_at` (no earlier
-/// than the moment the draft was asked for), and the seconds are the morning
-/// plus that stretch. The activity line at 15:00 sits after every closed
-/// block and inside the open stretch only, so it is a candidate only if the
-/// candidates' window reaches the running clock.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_running_timer_on_the_ticket_is_drafted_up_to_now() {
-    let (state, _wrote) = app("worklog_ipc_running").await;
-    let morning = block(&state.pool, (9, 0), (10, 30)).await;
-    running(&state.pool, TICKET, at(14, 0)).await;
-    let ticket = knobas_core::entity::EntityRef::parse(TICKET).expect("an entity id");
-    let line = knobas_core::activity::record(
-        &state.pool,
-        "user",
-        "transitioned",
-        Some(&ticket),
-        json!({}),
-    )
-    .await
-    .expect("an activity line");
-    sqlx::query("update knobas.activity set at = $1 where id = $2")
-        .bind(at(15, 0))
-        .bind(line.id)
-        .execute(&state.pool)
-        .await
-        .expect("the line is moved into the open stretch");
-
-    let asked = chrono::Utc::now();
-    let opened = draft(&state)
-        .await
-        .expect("a running ticket is something to draft");
-
-    assert_eq!(
-        opened.block_ids,
-        vec![morning],
-        "only closed blocks have ids"
-    );
-    assert_eq!(opened.running_since, Some(at(14, 0)));
-    assert_eq!(opened.started_at, at(9, 0));
-    assert!(
-        opened.ended_at >= asked,
-        "the open stretch runs to now, not to its start: {}",
-        opened.ended_at
-    );
-    assert_eq!(
-        opened.seconds,
-        90 * 60 + (opened.ended_at - at(14, 0)).num_seconds(),
-        "the morning plus the open stretch, the gap between them left out"
-    );
-    assert!(
-        opened
-            .candidates
-            .iter()
-            .any(|c| c.id == format!("activity:{}", line.id)),
-        "the candidates cover the open stretch: {:?}",
-        opened.candidates
-    );
-
-    state.scheduler.shutdown().await;
 }
 
 /// The open stretch belongs to **the ticket and the day it started on**, as

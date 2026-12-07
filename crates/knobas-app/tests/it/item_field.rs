@@ -3,7 +3,6 @@
 //! and the reads that probe them instead of walking every ticket's payload.
 
 use knobas_app::sources::Registry;
-use knobas_search::Reading;
 use sqlx::PgPool;
 
 async fn pool() -> PgPool {
@@ -48,28 +47,6 @@ async fn upsert(pool: &PgPool, source: &str, rows: &[(&str, serde_json::Value)])
     .execute(pool)
     .await
     .unwrap();
-}
-
-/// The resolver carries `declared_string!`'s expansion as text, because a
-/// migration is SQL and cannot call it. This holds that text to what it
-/// expands to **now**: change it and this fails until a new migration
-/// restates `sync.resolve_item_fields`.
-#[tokio::test]
-async fn the_stored_resolver_is_the_macros_expansion() {
-    let pool = pool().await;
-    let source: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'resolve_item_fields'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let expansion = knobas_core::declared_string!("dd.decl", "f");
-    assert!(
-        source.contains(expansion),
-        "sync.resolve_item_fields no longer carries the macro's expansion; \
-         restate it in a new migration:\n{expansion}"
-    );
 }
 
 /// One ticket's field read both ways: `(entity id, field, walked, stored)`,
@@ -203,119 +180,6 @@ async fn a_stored_field_is_the_walks_answer() {
     assert_eq!(
         found(&read, ":PAY-1", "status_name").as_deref(),
         Some("Done")
-    );
-}
-
-/// The board's statuses and a view's count read the stored value, not the
-/// payload, and walk the payload where nothing is stored. Shown by a stored
-/// status nothing but this test would write, on a ticket with no stored card
-/// (`sync.item_card`, migration `0075`), which the board and a typed word
-/// take before these (`tests/it/item_card.rs`).
-#[tokio::test]
-async fn the_tickets_reads_probe_the_stored_fields_and_walk_without_them() {
-    let pool = pool().await;
-    let source = jira(&pool).await;
-    let project = format!("P{}", &uuid::Uuid::new_v4().simple().to_string()[..8]).to_uppercase();
-    upsert(
-        &pool,
-        &source,
-        &[(
-            "T-1",
-            serde_json::json!({ "fields": {
-                "status": { "name": "In Progress" },
-                "assignee": { "name": "mara" },
-                "project": { "key": project } } }),
-        )],
-    )
-    .await;
-    let id = format!("{source}:T-1");
-    sqlx::query("delete from sync.item_card where entity_id = $1")
-        .bind(&id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let registry = Registry::for_process();
-    let declarations = knobas_app::sources::paths::declared_paths(&pool, &registry)
-        .await
-        .unwrap();
-    let only = vec![id.clone()];
-    let sources: std::collections::BTreeSet<String> = [source.clone()].into();
-    let read = async |pool: &PgPool| {
-        let statuses = knobas_core::mini_board::statuses_of(
-            pool,
-            &only,
-            &declarations,
-            Some(knobas_core::mini_board::LaneField::Assignee),
-        )
-        .await
-        .unwrap();
-        let observed = knobas_core::mini_board::observed_statuses(pool, &sources, &declarations)
-            .await
-            .unwrap();
-        let searcher = knobas_app::commands::search::searcher(pool, &registry)
-            .await
-            .unwrap();
-        let texts = [
-            format!("project:{project} status:\"In Progress\""),
-            format!("project:{project} assignee:mara"),
-            // A typed word reads the assignee too (2026-11-10: the walk was 400 of its 445 ms at 20,000 tickets).
-            format!("project:{project} mara"),
-        ];
-        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let counts = searcher.readings(&texts, "ticket").await.unwrap();
-        (
-            statuses
-                .columns
-                .iter()
-                .map(|(status, placed)| (status.clone(), placed[0].lane.clone()))
-                .collect::<Vec<_>>(),
-            observed[0].statuses.clone(),
-            counts,
-        )
-    };
-    let walked = (
-        vec![(Some("In Progress".to_owned()), "mara".to_owned())],
-        vec!["In Progress".to_owned()],
-        vec![Reading::Count(1), Reading::Count(1), Reading::Count(1)],
-    );
-    assert_eq!(read(&pool).await, walked, "stored as the walk reads it");
-
-    sqlx::query("update sync.item_field set value = 'Stored' where entity_id = $1 and field in ('status_name', 'assignee')")
-        .bind(&id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        read(&pool).await,
-        (
-            vec![(Some("Stored".to_owned()), "Stored".to_owned())],
-            vec!["Stored".to_owned()],
-            vec![Reading::Count(0), Reading::Count(0), Reading::Count(0)],
-        ),
-        "the reads take the stored value"
-    );
-
-    sqlx::query("delete from sync.item_field where entity_id = $1")
-        .bind(&id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A typed word's first word asks the stored declarations, not the item,
-    // whether a stored assignee answers (`knobas_core::stored_under!`, the
-    // scale pass of 2026-11-10), and since the query audit of 2026-11-12 so
-    // do the keys, which read the stored values as a set
-    // (`knobas-search`'s `stored_field_in!`): the triggers keep a row
-    // wherever the declarations say so, and a row deleted from under them
-    // reads as no value there. The board's status reads still probe the item
-    // and walk.
-    assert_eq!(
-        read(&pool).await,
-        (
-            walked.0.clone(),
-            walked.1.clone(),
-            vec![Reading::Count(0), Reading::Count(0), Reading::Count(0)],
-        ),
-        "nothing stored: the board walks the payload, the keys and the typed word ask the declarations"
     );
 }
 

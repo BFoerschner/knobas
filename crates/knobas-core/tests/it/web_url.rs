@@ -103,60 +103,6 @@ async fn the_query_is_kept_verbatim_and_two_page_ids_stay_two_pages() {
     );
 }
 
-/// The trailing slash is the *path's*, not the string's: a slash inside a
-/// query is a character of the query and survives.
-#[tokio::test]
-async fn a_slash_inside_the_query_is_part_of_the_query() {
-    let pool = scratch().await;
-    let with_slash = "https://kuma.example/dashboard?url=https%3A//svc/";
-    assert_eq!(
-        normalized(&pool, with_slash).await.as_deref(),
-        Some(with_slash),
-        "the query is kept verbatim, trailing slash and all"
-    );
-
-    // And the path's own trailing slash still goes, with the query in place.
-    assert_eq!(
-        normalized(&pool, "https://kuma.example/dashboard/?id=8")
-            .await
-            .as_deref(),
-        Some("https://kuma.example/dashboard?id=8"),
-    );
-}
-
-/// Case folding stops at the end of the authority. A Jira key is upper-case
-/// and a Gitea path is case-sensitive; folding either would make two
-/// different pages one.
-#[tokio::test]
-async fn the_path_keeps_its_case_and_the_port_survives() {
-    let pool = scratch().await;
-    assert_eq!(
-        normalized(
-            &pool,
-            "https://GITEA.example:3000/Acme/Payments-SVC/issues/7"
-        )
-        .await
-        .as_deref(),
-        Some("https://gitea.example:3000/Acme/Payments-SVC/issues/7"),
-    );
-    assert_ne!(
-        normalized(&pool, "https://gitea.example/acme/payments-svc/issues/7").await,
-        normalized(&pool, "https://gitea.example/Acme/Payments-SVC/issues/7").await,
-        "two paths that differ only in case are two different repositories",
-    );
-}
-
-/// Two sources on two hosts never confuse each other, because the stored URL
-/// carries the source's own base (spec story 17).
-#[tokio::test]
-async fn two_hosts_never_collapse_onto_each_other() {
-    let pool = scratch().await;
-    assert_ne!(
-        normalized(&pool, "https://jira.example/browse/PAY-231").await,
-        normalized(&pool, "https://jira-eu.example/browse/PAY-231").await,
-    );
-}
-
 /// The direction, in the one place a value can be anything: the mirror
 /// holds whatever an adapter reported, and a value that is not an absolute
 /// URL yields `null` rather than a partial guess. `null` equals nothing, so

@@ -18,8 +18,7 @@ const PAGE: &str = "wasm-fixture:survey-desk";
 
 /// One source of the fixture, `yard`, with its yard on at noon.
 async fn yard(name: &str) -> SourcesState {
-    let adapter = knobas_wasm_host::WasmAdapter::load(&knobas_wasm_host::fixture_component())
-        .expect("the fixture loads; `just wasm-fixture` builds it");
+    let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     let registry = knobas_app::sources::Registry::default();
     registry.add(adapter).expect("the fixture's kind is free");
     let (state, _heard) = scheduled(

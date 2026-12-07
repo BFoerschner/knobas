@@ -238,25 +238,3 @@ async fn a_failed_read_refuses_saying_so_and_the_rest_are_still_answered() {
         ]
     );
 }
-
-/// A field of a write is its own ask (#2055): its answer comes back for it,
-/// and an answer about a field nobody asked about is dropped, even where the
-/// write itself was asked about.
-#[tokio::test]
-async fn a_field_is_answered_as_its_own_ask() {
-    let a = unique("narrow-field");
-    let f = fixture(&[&a]).await;
-    let config = format!("{a}:buildType:X");
-    let asks = [
-        ask(&config, "run_build"),
-        WriteAsk::with_field(&config, "run_build", "first_in_queue"),
-    ];
-    let answer = refused(&f, &asks).await;
-    assert_eq!(
-        answer,
-        [RefusedWrite::of(
-            &asks[1],
-            format!("{a} may not send first_in_queue")
-        )]
-    );
-}

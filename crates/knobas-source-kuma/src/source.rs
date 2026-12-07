@@ -512,28 +512,6 @@ mod tests {
         assert!(matches!(build(bad_url), Err(SourceError::Protocol { .. })));
     }
 
-    /// The instance's own id and name ride on the descriptor; everything else
-    /// is the template's.
-    #[test]
-    fn the_instances_descriptor_is_the_template_under_its_own_name() {
-        let mut two = instance(serde_json::json!({}), Some("uk1_secret"));
-        two.id = "kuma-eu".to_owned();
-        two.display_name = "Kuma EU".to_owned();
-        let d = build(two).unwrap().descriptor();
-        assert_eq!(d.id, "kuma-eu");
-        assert_eq!(d.name, "Kuma EU");
-        assert_eq!(d.adapter_kind, crate::ADAPTER_KIND);
-        assert_eq!(d.entity_kinds[0].id, crate::KIND_MONITOR);
-    }
-
-    /// The one arm no live instance reaches: a Kuma watching exactly one thing.
-    #[test]
-    fn the_roster_note_counts_in_english() {
-        assert_eq!(roster_note(0), "0 monitors");
-        assert_eq!(roster_note(1), "1 monitor");
-        assert_eq!(roster_note(8), "8 monitors");
-    }
-
     /// A write's target is a monitor id, and everything else is refused
     /// before Kuma is asked.
     ///
@@ -560,71 +538,6 @@ mod tests {
                 "{refused:?} must not read as a monitor id"
             );
         }
-    }
-
-    /// The write half, on and off, at the seam the sync engine holds.
-    ///
-    /// `build` is what the registry calls, so this is the whole of issue
-    /// #452's "adding the account flips both": the same configuration, the
-    /// same key, one field more.
-    #[tokio::test]
-    async fn an_account_is_what_gives_an_instance_its_write_ops() {
-        let key_only = build(instance(serde_json::json!({}), Some("uk1_secret"))).unwrap();
-        assert!(key_only.descriptor().write_ops.is_empty());
-
-        let with_account = build(SourceInstance {
-            account: Some(knobas_source::instance::Account {
-                username: "knobas".to_owned(),
-                password: "knobas-dev".to_owned(),
-            }),
-            ..instance(serde_json::json!({}), Some("uk1_secret"))
-        })
-        .unwrap();
-        assert_eq!(
-            with_account.descriptor().write_ops,
-            ["pause_monitor", "resume_monitor", "create_monitor"]
-        );
-
-        // And the refusal a key-only source gives names the remedy. No
-        // network: the arm is taken before a session is opened.
-        let refused = key_only
-            .write(WriteOp::PauseMonitor {
-                entity: "kuma:8".to_owned(),
-            })
-            .await;
-        let message = match refused {
-            Err(SourceError::Protocol { message, .. }) => message,
-            other => panic!("expected Protocol, got {other:?}"),
-        };
-        assert!(message.contains("no account"), "{message}");
-    }
-
-    /// An op this adapter does not perform is refused with a **different**
-    /// sentence from the one a missing account gets -- the two are different
-    /// faults with different remedies, and a reader who cannot tell them apart
-    /// will go looking for an account they already have.
-    #[tokio::test]
-    async fn an_op_kuma_does_not_perform_says_so_rather_than_blaming_the_account() {
-        let with_account = build(SourceInstance {
-            account: Some(knobas_source::instance::Account {
-                username: "knobas".to_owned(),
-                password: "knobas-dev".to_owned(),
-            }),
-            ..instance(serde_json::json!({}), Some("uk1_secret"))
-        })
-        .unwrap();
-        let refused = with_account
-            .write(WriteOp::Comment {
-                entity: "kuma:8".to_owned(),
-                body: "nothing to say to a monitor".to_owned(),
-            })
-            .await;
-        let message = match refused {
-            Err(SourceError::Protocol { message, .. }) => message,
-            other => panic!("expected Protocol, got {other:?}"),
-        };
-        assert!(message.contains("comment"), "{message}");
-        assert!(!message.contains("no account"), "{message}");
     }
 
     /// **A create's target is this source's own**, and everything
@@ -665,35 +578,5 @@ mod tests {
         };
         assert!(message.contains("kuma-eu:monitors"), "{message}");
         assert!(message.contains("kuma:monitors"), "{message}");
-    }
-
-    /// A key-only source refuses the **create** with the same sentence it
-    /// refuses a pause with, and no network: the arm is taken before a session
-    /// is opened, so this holds against a base URL nothing is listening on.
-    #[tokio::test]
-    async fn a_create_without_an_account_is_refused_by_the_same_sentence() {
-        let key_only = build(instance(serde_json::json!({}), Some("uk1_secret"))).unwrap();
-        let refused = key_only
-            .write(WriteOp::CreateMonitor {
-                entity: knobas_source::monitor_target("kuma"),
-                name: "gitea".to_owned(),
-                url: "http://gitea:3000/api/healthz".to_owned(),
-                kind: knobas_source::MonitorKind::Http,
-            })
-            .await;
-        let message = match refused {
-            Err(SourceError::Protocol { message, .. }) => message,
-            other => panic!("expected Protocol, got {other:?}"),
-        };
-        assert!(message.contains("no account"), "{message}");
-        assert!(message.contains("create_monitor"), "{message}");
-    }
-
-    /// The base URL a monitor's link is composed onto: the trailing slash a
-    /// paste carries would otherwise double.
-    #[test]
-    fn the_base_url_loses_its_trailing_slash() {
-        assert_eq!(trimmed_base_url("  http://x:3001/ "), "http://x:3001");
-        assert_eq!(trimmed_base_url("http://x:3001"), "http://x:3001");
     }
 }

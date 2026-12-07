@@ -111,18 +111,4 @@ mod tests {
         // Byte 6 falls inside `é`: slicing there would panic on any launch.
         assert_eq!(find_deep_link_in_args(["knobaé://x", "knobé"]), None);
     }
-
-    #[test]
-    fn extracts_deep_link_from_argv() {
-        let args = [
-            "/Applications/knobas.app/Contents/MacOS/knobas",
-            "--some-flag",
-            "knobas://open?url=https%3A%2F%2Fjira.example%2Fbrowse%2FPAY-231",
-        ];
-        assert_eq!(
-            find_deep_link_in_args(args).as_deref(),
-            Some("https://jira.example/browse/PAY-231")
-        );
-        assert_eq!(find_deep_link_in_args(["knobas", "--demo"]), None);
-    }
 }

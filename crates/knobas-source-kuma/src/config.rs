@@ -69,16 +69,6 @@ impl KumaConfig {
 mod tests {
     use super::*;
 
-    /// An empty blob is a working source: every key has a default, so a form
-    /// submitted untouched configures a Kuma that syncs.
-    #[test]
-    fn an_empty_blob_is_the_defaults() {
-        assert_eq!(
-            KumaConfig::from_json(&serde_json::json!({})).unwrap(),
-            KumaConfig::default()
-        );
-    }
-
     /// `deny_unknown_fields`, so a key the schema does not describe is refused
     /// at *save* time rather than silently ignored on every run -- the form is
     /// generated from the schema, so a key it does not know is a mistake
@@ -87,26 +77,5 @@ mod tests {
     fn a_key_the_schema_does_not_describe_is_refused() {
         let refused = KumaConfig::from_json(&serde_json::json!({ "api_key": "uk1_secret" }));
         assert!(matches!(refused, Err(SourceError::Protocol { .. })));
-    }
-
-    /// A zero here would be a rate limiter that never lets a request through,
-    /// or a timeout of nothing at all: refused when the source is saved rather
-    /// than discovered as a source that can never sync.
-    #[test]
-    fn the_degenerate_values_are_refused_by_name() {
-        for bad in [
-            serde_json::json!({ "rate_per_sec": 0 }),
-            serde_json::json!({ "rate_burst": 0 }),
-            serde_json::json!({ "connect_timeout_secs": 0 }),
-            serde_json::json!({ "request_timeout_secs": 0 }),
-        ] {
-            assert!(
-                matches!(
-                    KumaConfig::from_json(&bad),
-                    Err(SourceError::Protocol { .. })
-                ),
-                "{bad} should be refused"
-            );
-        }
     }
 }

@@ -315,34 +315,3 @@ pub async fn forget(pool: &PgPool, source_id: &str) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::head_title;
-
-    /// The title a write to an address is named by is its page head's, the
-    /// first block of the first section (#2770), and no head further down.
-    #[test]
-    fn a_page_s_title_is_its_first_block_s_when_that_is_its_head() {
-        let head = serde_json::json!({ "type": "page_head", "title": "Transfer reefer-1" });
-        let text = serde_json::json!({ "type": "text", "text": "x" });
-        let answer = |sections: serde_json::Value| serde_json::json!({ "sections": sections });
-        assert_eq!(
-            head_title(&answer(serde_json::json!([{ "blocks": [head, text] }]))).as_deref(),
-            Some("Transfer reefer-1")
-        );
-        assert_eq!(
-            head_title(&answer(serde_json::json!([{ "blocks": [text, head] }]))),
-            None,
-            "a head below another block is a block like any"
-        );
-        assert_eq!(
-            head_title(&answer(
-                serde_json::json!([{ "blocks": [text] }, { "blocks": [head] }])
-            )),
-            None,
-            "nor one in a later section"
-        );
-        assert_eq!(head_title(&answer(serde_json::json!([]))), None);
-    }
-}

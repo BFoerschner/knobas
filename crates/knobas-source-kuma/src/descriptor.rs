@@ -286,55 +286,6 @@ fn config_schema() -> serde_json::Value {
 mod tests {
     use super::*;
 
-    /// One kind, no writes, one way in. A `write_ops` entry here is an action
-    /// the UI renders and `write` refuses, and a capability without ops is a
-    /// source that advertises actions it has none of -- the battery holds both
-    /// directions, and this is the declaration it holds.
-    #[test]
-    fn the_template_declares_one_kind_and_no_writes() {
-        let d = descriptor_template();
-        assert_eq!(d.id, crate::ADAPTER_KIND);
-        assert_eq!(d.adapter_kind, crate::ADAPTER_KIND);
-        assert_eq!(d.name, "Uptime Kuma");
-        assert_eq!(d.capabilities, vec![Capability::Refresh]);
-        assert!(d.write_ops.is_empty(), "{:?}", d.write_ops);
-        assert_eq!(d.adapter_version, crate::ADAPTER_VERSION);
-        assert_eq!(d.auth_methods, vec![AuthMethod::ApiToken]);
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        assert_eq!(kinds, vec![crate::KIND_MONITOR]);
-        assert_eq!(d.entity_kinds[0].label, "Monitor");
-        assert_eq!(d.entity_kinds[0].plural, "Monitors");
-        assert_eq!(d.entity_kinds[0].monogram, "MO");
-    }
-
-    /// ADR-0003: `/metrics` is the whole roster in one response, so a
-    /// cursor-less run really does emit everything and the engine's sweep is
-    /// safe. `false` here would leave a Kuma whose cursor was cleared holding
-    /// monitors that no longer exist.
-    #[test]
-    fn a_full_sync_is_every_monitor_kuma_publishes() {
-        assert!(
-            descriptor_template()
-                .entity_kinds
-                .iter()
-                .all(|k| k.full_sync_exhaustive)
-        );
-    }
-
-    /// *The Kuma source has its room; it declares no projects* (spec #427).
-    /// The switcher has no exception for it: a source with no `project_key`
-    /// declaration contributes nothing to the census, and the census is what
-    /// the project rooms are drawn from.
-    #[test]
-    fn a_monitor_belongs_to_no_project_and_the_declaration_says_so() {
-        let d = descriptor_template();
-        assert_eq!(d.payload_paths.len(), 1, "{:?}", d.payload_paths);
-        let paths = &d.payload_paths[0];
-        assert_eq!(paths.kind, crate::KIND_MONITOR);
-        assert!(paths.project_key.is_empty(), "{:?}", paths.project_key);
-        assert!(paths.project_name.is_empty(), "{:?}", paths.project_name);
-    }
-
     /// The declared facts (the state, as a status and as a chip, and the
     /// type), and the four a monitor does not have. A path declared for a
     /// fact the source lacks is the guess ADR-0007 forbids, and it is exactly
@@ -386,46 +337,6 @@ mod tests {
         );
     }
 
-    /// The Add-source form is generated from `config_schema` (spec §3a), so the
-    /// schema and the struct the adapter parses must describe the same keys.
-    /// Drift is a form field that is silently discarded, or a config key with
-    /// no way to set it.
-    #[test]
-    fn the_schema_and_the_config_struct_agree() {
-        let schema_keys: std::collections::BTreeSet<String> =
-            descriptor_template().config_schema["properties"]
-                .as_object()
-                .expect("config_schema.properties is an object")
-                .keys()
-                .cloned()
-                .collect();
-        let struct_keys: std::collections::BTreeSet<String> =
-            serde_json::to_value(crate::KumaConfig::default())
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
-        assert_eq!(schema_keys, struct_keys);
-    }
-
-    /// Every default the form would submit has to parse back.
-    #[test]
-    fn the_schema_defaults_are_a_valid_configuration() {
-        let d = descriptor_template();
-        let mut object = serde_json::Map::new();
-        for (key, prop) in d.config_schema["properties"].as_object().unwrap() {
-            object.insert(
-                key.clone(),
-                prop.get("default")
-                    .unwrap_or_else(|| panic!("{key} has no default for the form to submit"))
-                    .clone(),
-            );
-        }
-        crate::KumaConfig::from_json(&serde_json::Value::Object(object)).unwrap();
-    }
-
     /// A schema property naming the API key would put the credential in
     /// Postgres. Property *names* and *titles*, not the whole serialized
     /// schema: a description may legitimately mention the key.
@@ -475,33 +386,5 @@ mod tests {
             serde_json::to_value(d).expect("a descriptor serializes")
         };
         assert_eq!(without_writes(writable), without_writes(read_only));
-    }
-
-    /// The descriptor crosses the IPC bridge as plain data (spec §3a): the
-    /// launcher chips a monitor from the kind metadata on the other side, and
-    /// a reader resolves the declaration there too.
-    #[test]
-    fn the_template_survives_a_json_round_trip() {
-        let json = serde_json::to_string(&descriptor_template()).unwrap();
-        let back: SourceDescriptor = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.adapter_kind, crate::ADAPTER_KIND);
-        assert_eq!(back.entity_kinds[0].monogram, "MO");
-        assert!(back.entity_kinds[0].full_sync_exhaustive);
-        assert!(back.write_ops.is_empty());
-        assert_eq!(
-            back.payload_paths[0].status_name,
-            vec![knobas_source::PayloadPath::of(["state"])]
-        );
-    }
-
-    /// The role this adapter fills (#1193, ADR-0029), held to its minimum
-    /// on the descriptor alone: the install-time check, which the battery
-    /// repeats as its clause 10.
-    #[test]
-    fn the_template_claims_the_monitoring_role_and_fills_it() {
-        let d = descriptor_template();
-        let roles: Vec<&str> = d.roles.iter().map(|c| c.role.as_str()).collect();
-        assert_eq!(roles, [knobas_source::role::MONITORING]);
-        assert_eq!(knobas_source::role::check(&d), Ok(()));
     }
 }

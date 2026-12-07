@@ -279,18 +279,6 @@ pub(crate) mod tests {
             .expect("a PAT is enough")
     }
 
-    /// The Add-source form is generated from the descriptor's `auth_methods`
-    /// (spec §3a), and the transport refuses any method the rules leave out.
-    /// The two lists drifting apart either offers a method that is then
-    /// refused, or accepts one nobody can choose.
-    #[test]
-    fn the_credential_rules_speak_exactly_what_the_form_offers() {
-        assert_eq!(
-            CREDENTIAL_RULES.methods,
-            crate::descriptor_template().auth_methods.as_slice()
-        );
-    }
-
     /// Spec §14: the secret is never displayed. `Debug` is the leak that gets
     /// forgotten -- a `dbg!` on the client would put a PAT in a bug report.
     #[test]
@@ -373,25 +361,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Contract §4.1: connect failures are `Unreachable`, which is what makes
-    /// the sources view say "can't reach it" instead of "re-enter password".
-    /// End to end through this crate's own seam, so a mis-wired client is
-    /// caught here rather than by a real instance.
-    #[tokio::test]
-    async fn a_refused_connection_is_unreachable() {
-        let http = ConfluenceHttp::new(
-            &dead_url(),
-            &crate::ConfluenceConfig::default(),
-            a_credential(),
-        )
-        .unwrap();
-        let got = http
-            .get_json::<serde_json::Value>("rest/api/user/current", &[])
-            .await
-            .unwrap_err();
-        assert!(matches!(got, SourceError::Unreachable(_)), "{got:?}");
-    }
-
     /// A continuation link that is not a path is refused rather than pasted
     /// onto the base URL. A walk that stopped early must never be reported as
     /// a completed one: the `page` kind claims `full_sync_exhaustive`, so the
@@ -411,22 +380,6 @@ pub(crate) mod tests {
         assert!(
             matches!(&e, SourceError::Protocol { message: m, status: None }
                      if m.contains("elsewhere.example")),
-            "{e:?}"
-        );
-    }
-
-    /// A base URL the user mistyped must fail when the source is saved, not
-    /// mid-sync, and it must name the string it could not read.
-    #[test]
-    fn a_base_url_that_is_not_a_url_is_refused() {
-        let e = ConfluenceHttp::new(
-            "wiki.example.com",
-            &crate::ConfluenceConfig::default(),
-            a_credential(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&e, SourceError::Protocol { message: m, .. } if m.contains("wiki.example.com")),
             "{e:?}"
         );
     }

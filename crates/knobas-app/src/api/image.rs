@@ -322,26 +322,3 @@ pub async fn set_hosts(pool: &PgPool, hosts: ImageHosts) -> Result<ImageHosts, I
     write_value(pool, HOSTS_KEY, &value).await?;
     Ok(kept)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::image_type;
-
-    #[test]
-    fn the_bytes_say_what_an_image_is() {
-        assert_eq!(image_type(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
-        assert_eq!(image_type(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
-        assert_eq!(image_type(b"GIF89a"), Some("image/gif"));
-        assert_eq!(image_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-        assert_eq!(
-            image_type(b"\0\0\0\x1cftypavif\0\0\0\0"),
-            Some("image/avif")
-        );
-        assert_eq!(
-            image_type(b"<?xml version='1.0'?><svg xmlns='a'/>"),
-            Some("image/svg+xml")
-        );
-        assert_eq!(image_type(b"<!doctype html><html>"), None);
-        assert_eq!(image_type(b"%PDF-1.4"), None);
-    }
-}

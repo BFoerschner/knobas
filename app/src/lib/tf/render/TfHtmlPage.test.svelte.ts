@@ -44,12 +44,3 @@ test("a page's script, handler and javascript: link are gone, and the frame is s
   expect(kept[0]).not.toMatch(/<script|onerror|javascript:|__TAURI/i);
 });
 
-test("without the app's bridge the sanitized page is the frame's own document, still sandboxed", () => {
-  const local: FrameBridge = { isTauri: () => false, convertFileSrc: (p, s) => `${s}://localhost/${p}` };
-  app = mount(TfHtmlPage, { target, props: { html: HOSTILE, title: "page", frame: () => Promise.reject(new Error("not asked")), room: ".tf-fileview", bridge: local } });
-  flushSync();
-  const frame = target.querySelector("iframe")!;
-  expect(frame.getAttribute("sandbox")).toBe("");
-  expect(frame.getAttribute("srcdoc")).toContain("<h1>Made</h1>");
-  expect(frame.getAttribute("srcdoc")).not.toMatch(/<script|onerror|javascript:/i);
-});

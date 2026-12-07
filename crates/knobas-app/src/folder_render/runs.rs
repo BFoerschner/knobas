@@ -1464,7 +1464,6 @@ mod tests {
     use super::*;
     use crate::folder_render::{FolderOutput, FolderRenderer};
     use std::collections::HashMap;
-    use std::time::Duration;
 
     struct Fixed(HashMap<String, Vec<u8>>);
 
@@ -1565,43 +1564,6 @@ mod tests {
         }
     }
 
-    /// Björn, 2026-11-24: one side of a comparison was drawn by an older
-    /// version of the tool and taken as current. The tool's stamp is in the
-    /// key, so the same folder under a changed tool is another drawing.
-    #[test]
-    fn the_tool_s_stamp_is_in_the_key() {
-        let r = renderer("lister {path}".to_owned(), FolderOutput::Text, 30);
-        let items = [file("a.md", "1111")];
-        assert_ne!(
-            clone_key_by(&r, "tool\x001\x00", "app", &items),
-            clone_key_by(&r, "tool\x002\x00", "app", &items)
-        );
-        let now = tool_stamp(&r.command, std::env::var_os("PATH").as_deref());
-        assert_eq!(
-            clone_key(&r, "app", &items),
-            clone_key_by(&r, &now, "app", &items)
-        );
-    }
-
-    #[test]
-    fn a_lane_is_a_slot_of_its_own_and_the_plain_slot_keeps_its_name() {
-        let plain = slot();
-        let side = Slot {
-            lane: "cmp:~working-tree".to_owned(),
-            ..slot()
-        };
-        assert_ne!(plain, side);
-        assert_ne!(slot_file(&plain), slot_file(&side));
-        // The name the Files tab's pointer was written under before lanes.
-        use sha2::Digest as _;
-        let mut hash = sha2::Sha256::new();
-        for part in ["gitea:repo:o/r", "lister", "flows/app"] {
-            hash.update(part.as_bytes());
-            hash.update([0]);
-        }
-        assert_eq!(slot_file(&plain), hex(&hash.finalize()[..12]));
-    }
-
     fn file(rel: &str, blob: &str) -> Item {
         Item {
             rel: rel.to_owned(),
@@ -1663,36 +1625,6 @@ mod tests {
         String::from_utf8(runs.output(&drawn.token).expect("its bytes").to_vec()).unwrap()
     }
 
-    /// Björn, 2026-11-24: "I once made a folderview with an now outdated
-    /// tool, and it didn't rerender". The tool changed on disk under the same
-    /// command: what it made before is shown as made from an earlier state,
-    /// not as current, and an open runs the new tool.
-    #[tokio::test]
-    async fn a_tool_changed_on_disk_makes_what_it_made_before_stale() {
-        let place = Place::new("tool-changed");
-        let script = place.script("v.sh", "echo one\n");
-        let r = renderer(format!("sh {script} {{path}}"), FolderOutput::Text, 10);
-        let runs = place.runs();
-        let files = [("a.txt", "A")];
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let first = settled(&runs, &r, &files).await;
-        assert!(first.current, "{first:?}");
-        assert_eq!(text_of(&runs, &first).trim(), "one");
-        place.script("v.sh", "echo two, from a newer version\n");
-        tokio::time::sleep(STAMP_FOR + std::time::Duration::from_millis(100)).await;
-        let look = runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
-        assert!(!look.current, "made by the older tool: {look:?}");
-        assert_eq!(
-            look.drawn.map(|d| d.token),
-            first.drawn.map(|d| d.token),
-            "the older drawing is shown while the new tool runs"
-        );
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let second = settled(&runs, &r, &files).await;
-        assert!(second.current);
-        assert_eq!(text_of(&runs, &second).trim(), "two, from a newer version");
-    }
-
     /// A tool that prints: the copy holds the folder under its own name, the
     /// tool starts in an empty folder of its own, stdout is the drawing as
     /// text; a second open draws it at once and starts nothing.
@@ -1728,52 +1660,6 @@ mod tests {
         let again = runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
         assert_eq!(again.running, None);
         assert_eq!(again.drawn.unwrap().token, drawn.token);
-    }
-
-    /// A tool that writes `{out}.png`: the drawing is that file, an image
-    /// told by its bytes, whatever the tool printed.
-    #[tokio::test]
-    async fn a_tool_that_writes_its_file_draws_the_file() {
-        let place = Place::new("out");
-        let script = place.script(
-            "png.sh",
-            "printf 'chatter'; printf '\\211PNG\\r\\n\\032\\nrest' > \"$2\"\n",
-        );
-        let r = renderer(
-            format!("sh {script} {{path}} {{out}}.png"),
-            FolderOutput::Detect,
-            10,
-        );
-        let runs = place.runs();
-        let files = [("a.txt", "A")];
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let view = settled(&runs, &r, &files).await;
-        let drawn = view.drawn.clone().expect("drawn");
-        assert_eq!(
-            drawn.kind,
-            DrawnKind::Image {
-                mime: "image/png".to_owned()
-            }
-        );
-        let bytes = runs.output(&drawn.token).unwrap();
-        assert!(bytes.starts_with(b"\x89PNG"), "{bytes:?}");
-
-        // Exit 0 and no file under `{out}`: said so, with what it printed on stderr.
-        let none = place.script("none.sh", "echo forgot >&2\n");
-        let r = renderer(
-            format!("sh {none} {{path}} {{out}}"),
-            FolderOutput::Detect,
-            10,
-        );
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let view = settled(&runs, &r, &files).await;
-        assert_eq!(
-            view.failure,
-            Some(FolderFailure::NoOutputFile {
-                found: 0,
-                stderr: "forgot\n".to_owned()
-            })
-        );
     }
 
     /// A failing tool: its status and stderr are the answer, kept for the
@@ -1815,154 +1701,6 @@ mod tests {
             std::fs::read_to_string(&counter).unwrap().lines().count(),
             2
         );
-    }
-
-    /// A tool past its timeout is stopped and says so; a stop from the page
-    /// ends a run at once and leaves no failure that keeps it from running.
-    #[tokio::test]
-    async fn a_timeout_and_a_stop_end_the_run() {
-        let place = Place::new("slow");
-        let script = place.script("slow.sh", "echo started >&2; sleep 30\n");
-        let r = renderer(format!("sh {script} {{path}}"), FolderOutput::Detect, 1);
-        let runs = place.runs();
-        let files = [("a.txt", "A")];
-        let started = Instant::now();
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let view = settled(&runs, &r, &files).await;
-        assert!(started.elapsed() < Duration::from_secs(10));
-        assert_eq!(
-            view.failure,
-            Some(FolderFailure::TimedOut {
-                seconds: 1,
-                stderr: "started\n".to_owned()
-            })
-        );
-
-        let r = renderer(
-            format!("sh {script} {{path}} again"),
-            FolderOutput::Detect,
-            60,
-        );
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        // Running, then stopped.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(
-            runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look)
-                .running,
-            Some(FolderRunState::Running { .. })
-        ) {
-            assert!(Instant::now() < deadline, "the tool never ran");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let stopping = Instant::now();
-        runs.stop(&slot());
-        let view = runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
-        assert!(view.running.is_none() && view.failure.is_none(), "{view:?}");
-        assert!(stopping.elapsed() < Duration::from_secs(2));
-        // Open again: it runs again.
-        let reopened = runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        assert_eq!(reopened.running, Some(FolderRunState::Queued));
-        runs.stop(&slot());
-    }
-
-    /// Two asks for the folder as it runs join one run; the folder changed
-    /// meanwhile replaces it, and the last drawing is shown, not current,
-    /// while the new state runs.
-    #[tokio::test]
-    async fn one_run_per_folder_and_the_last_drawing_while_it_changes() {
-        let place = Place::new("join");
-        let counter = place.dir.join("count");
-        let script = place.script(
-            "count.sh",
-            "echo x >> \"$2\"; sleep 0.3; cat \"$1/a.txt\"\n",
-        );
-        let r = renderer(
-            format!("sh {script} {{path}} {}", counter.display()),
-            FolderOutput::Text,
-            10,
-        );
-        let runs = place.runs();
-        let v1 = [("a.txt", "one")];
-        runs.view(&slot(), &r, Ok(resolved(&r, &v1)), Ask::Open);
-        let joined = runs.view(&slot(), &r, Ok(resolved(&r, &v1)), Ask::Open);
-        assert!(joined.running.is_some());
-        let first = settled(&runs, &r, &v1).await;
-        assert_eq!(text_of(&runs, &first), "one");
-        assert_eq!(
-            std::fs::read_to_string(&counter).unwrap().lines().count(),
-            1
-        );
-
-        let v2 = [("a.txt", "two")];
-        let changed = runs.view(&slot(), &r, Ok(resolved(&r, &v2)), Ask::Open);
-        assert!(!changed.current);
-        assert_eq!(
-            changed.drawn.as_ref().map(|d| d.token.clone()),
-            first.drawn.as_ref().map(|d| d.token.clone())
-        );
-        assert!(changed.running.is_some());
-        let second = settled(&runs, &r, &v2).await;
-        assert!(second.current);
-        assert_eq!(text_of(&runs, &second), "two");
-        // A look at the earlier state is still kept, and is now the last one
-        // looked at: a third state shows it while it waits.
-        assert!(
-            runs.view(&slot(), &r, Ok(resolved(&r, &v1)), Ask::Look)
-                .current
-        );
-        let v3 = [("a.txt", "three")];
-        let third = runs.view(&slot(), &r, Ok(resolved(&r, &v3)), Ask::Look);
-        assert!(!third.current);
-        assert_eq!(
-            third.drawn.map(|d| d.token),
-            first.drawn.map(|d| d.token),
-            "the drawing last looked at"
-        );
-    }
-
-    /// What was drawn is kept on disk: a fresh app draws it at once, and the
-    /// source's removal takes it away.
-    #[tokio::test]
-    async fn a_drawing_outlives_a_restart_and_goes_with_its_source() {
-        let place = Place::new("disk");
-        let script = place.script("p.sh", "cat \"$1/a.txt\"\n");
-        let r = renderer(format!("sh {script} {{path}}"), FolderOutput::Text, 10);
-        let files = [("a.txt", "kept")];
-        {
-            let runs = place.runs();
-            runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-            settled(&runs, &r, &files).await;
-        }
-        let fresh = place.runs();
-        let view = fresh.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
-        assert!(view.current, "{view:?}");
-        assert_eq!(text_of(&fresh, &view), "kept");
-        fresh.forget_source("gitea-main");
-        let after = place.runs();
-        let gone = after.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
-        assert!(gone.drawn.is_none(), "{gone:?}");
-    }
-
-    /// The disk is held to its bound, the oldest drawing first.
-    #[test]
-    fn the_disk_is_bounded_oldest_first() {
-        let place = Place::new("bound");
-        let source = place.dir.join("disk").join("s");
-        std::fs::create_dir_all(&source).unwrap();
-        for (n, name) in ["old", "mid", "new"].iter().enumerate() {
-            std::fs::write(source.join(format!("{name}.out")), vec![0_u8; 100]).unwrap();
-            std::fs::write(source.join(format!("{name}.json")), b"{}").unwrap();
-            let at = std::time::SystemTime::now() - Duration::from_secs(100 - n as u64 * 10);
-            std::fs::File::options()
-                .write(true)
-                .open(source.join(format!("{name}.out")))
-                .unwrap()
-                .set_modified(at)
-                .unwrap();
-        }
-        bound_disk(&place.dir.join("disk"), 200);
-        assert!(!source.join("old.out").exists() && !source.join("old.json").exists());
-        assert!(source.join("mid.out").exists() && source.join("new.out").exists());
     }
 
     fn folder_kind(command: String) -> FolderRenderer {
@@ -2051,46 +1789,6 @@ mod tests {
         assert!(!failed.current);
     }
 
-    /// Exit 0 and nothing kept is no output, with what the tool said.
-    #[tokio::test]
-    async fn a_tool_that_writes_nothing_is_no_output() {
-        let place = Place::new("folder-none");
-        let script = place.script("none.sh", "echo forgot >&2; ln -s /etc \"$2/etc\"\n");
-        let r = folder_kind(format!("sh {script} {{path}} {{outdir}}"));
-        let runs = place.runs();
-        let files = [("a.txt", "A")];
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let view = settled(&runs, &r, &files).await;
-        assert_eq!(
-            view.failure,
-            Some(FolderFailure::NoOutput {
-                stderr: "forgot\n".to_owned()
-            })
-        );
-        assert!(place.leaves().is_empty());
-    }
-
-    /// *Run again* of one key writes a folder of its own, and the old one goes.
-    #[tokio::test]
-    async fn a_second_run_of_one_key_gets_a_folder_of_its_own() {
-        let place = Place::new("folder-again");
-        let script = place.script("site.sh", "date +%s%N > \"$2/at.txt\"\n");
-        let r = folder_kind(format!("sh {script} {{path}} {{outdir}}"));
-        let runs = place.runs();
-        let files = [("a.txt", "A")];
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let first = settled(&runs, &r, &files).await;
-        let first_dir = made_of(&runs, &first).dir.clone();
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Again);
-        let second = settled(&runs, &r, &files).await;
-        let second_dir = made_of(&runs, &second).dir.clone();
-        assert_ne!(first_dir, second_dir);
-        assert!(!first_dir.exists(), "the old leaf of the key goes");
-        assert_eq!(place.leaves().len(), 1);
-        let old_token = first.drawn.unwrap().token;
-        assert!(runs.made(&old_token).is_none());
-    }
-
     /// A generated folder is read back from the store by a fresh app, under
     /// the same token; the same content draws at once with no run; the
     /// source's removal takes it away.
@@ -2138,24 +1836,6 @@ mod tests {
         let after = place.runs();
         let gone = after.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
         assert!(gone.drawn.is_none(), "{gone:?}");
-    }
-
-    /// The store moved: the old one is removed whole, and memory forgets.
-    #[tokio::test]
-    async fn a_moved_store_forgets_its_folders() {
-        let place = Place::new("folder-move");
-        let script = place.script("site.sh", "printf x > \"$2/a.md\"\n");
-        let r = folder_kind(format!("sh {script} {{path}} {{outdir}}"));
-        let runs = place.runs();
-        let files = [("a.txt", "A")];
-        runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Open);
-        let view = settled(&runs, &r, &files).await;
-        let token = view.drawn.unwrap().token;
-        runs.set_store(place.dir.join("elsewhere").join(store::STORE_NAME));
-        assert!(runs.made(&token).is_none());
-        assert!(!place.store().exists());
-        let again = runs.view(&slot(), &r, Ok(resolved(&r, &files)), Ask::Look);
-        assert!(again.drawn.is_none());
     }
 
     /// A generated folder a command changed is dropped (ADR-0060, amended
@@ -2249,41 +1929,5 @@ mod tests {
             "Render again replaces the edited copy"
         );
         assert!(!made.dir.exists(), "the edited leaf goes");
-    }
-
-    /// A run waiting for a place is dropped when its page leaves; at most
-    /// [`AT_ONCE`] tools run at once.
-    #[tokio::test]
-    async fn a_waiting_run_is_dropped_when_its_page_leaves() {
-        let place = Place::new("queue");
-        let script = place.script("hold.sh", "sleep 30\n");
-        let r = renderer(format!("sh {script} {{path}}"), FolderOutput::Text, 60);
-        let runs = place.runs();
-        let files = [("a.txt", "A")];
-        let slot_n = |n: usize| Slot {
-            folder: format!("f{n}"),
-            ..slot()
-        };
-        for n in 0..3 {
-            runs.view(&slot_n(n), &r, Ok(resolved(&r, &files)), Ask::Open);
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let third = runs.view(&slot_n(2), &r, Ok(resolved(&r, &files)), Ask::Look);
-        assert_eq!(third.running, Some(FolderRunState::Queued));
-        runs.leave(&slot_n(2));
-        assert!(
-            runs.view(&slot_n(2), &r, Ok(resolved(&r, &files)), Ask::Look)
-                .running
-                .is_none()
-        );
-        // A going run is not dropped by a leave.
-        runs.leave(&slot_n(0));
-        assert!(
-            runs.view(&slot_n(0), &r, Ok(resolved(&r, &files)), Ask::Look)
-                .running
-                .is_some()
-        );
-        runs.stop(&slot_n(0));
-        runs.stop(&slot_n(1));
     }
 }

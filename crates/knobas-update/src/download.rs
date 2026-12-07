@@ -282,63 +282,36 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_bytes(BODY.to_vec())
-                    .set_delay(Duration::from_millis(500)),
+                    .set_delay(Duration::from_secs(3600)),
             )
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
         let cancel = CancellationToken::new();
-        let cancelling = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            cancelling.cancel();
-        });
-        let outcome = run(&bound(&server, SIG), dir.path(), &cancel).await;
+        // The answer is held for an hour, so only the cancel can end the
+        // download: cancel once the request is at the server.
+        let cancelling = async {
+            while server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            cancel.cancel();
+        };
+        let release = bound(&server, SIG);
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(run(&release, dir.path(), &cancel), cancelling)
+        })
+        .await
+        .expect("the download outlived its cancel");
         assert_eq!(outcome, Err(DownloadError::Cancelled));
         assert!(
             files(dir.path())
                 .iter()
                 .all(|name| !name.ends_with(".part"))
         );
-    }
-
-    #[tokio::test]
-    async fn a_stalled_body_ends_the_download() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        // Headers, half a body, then nothing.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 4096];
-            let _ = socket.read(&mut request).await;
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", BODY.len());
-            socket.write_all(head.as_bytes()).await.unwrap();
-            socket.write_all(&BODY[..4]).await.unwrap();
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        });
-        let bound = Bound {
-            url: format!("http://{address}/releases/download/v3.2.9-ux28/{FILE}"),
-            file_name: FILE.to_owned(),
-            signature: SIG.to_owned(),
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let outcome = download(
-            &bound,
-            dir.path(),
-            &keys(),
-            Duration::from_millis(300),
-            &CancellationToken::new(),
-            &mut |_, _| {},
-        )
-        .await;
-        match outcome {
-            Err(DownloadError::Stopped { received, why }) => {
-                assert_eq!(received, 4);
-                assert!(why.contains("no bytes"), "{why}");
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(files(dir.path()).is_empty());
     }
 }

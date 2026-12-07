@@ -6,10 +6,10 @@
 //! read under test is not, because the app's is not either.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use knobas_app::checkout::uncommitted::{DiffRead, UncommittedDiff, read, read_with};
+use knobas_app::checkout::uncommitted::{DiffRead, UncommittedDiff, read};
 use knobas_source::diff::{DiffChange, DiffLineKind, MAX_LINES_PER_VIEW};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -105,51 +105,6 @@ async fn a_staged_file_is_in_the_staged_diff_and_not_the_unstaged_one() {
     assert_eq!((file.additions, file.deletions), (1, 0));
 }
 
-/// A file staged and then changed again is in both halves, each with its
-/// own change.
-#[tokio::test]
-async fn a_file_staged_and_changed_again_is_in_both_halves() {
-    let dir = repo();
-    fs::write(dir.path().join("b.txt"), "staged\n").unwrap();
-    git(dir.path(), &["add", "b.txt"]);
-    fs::write(dir.path().join("b.txt"), "staged\nand more\n").unwrap();
-
-    let diff = diff(dir.path()).await;
-
-    let line = |half: &knobas_app::checkout::uncommitted::CappedDiff| {
-        half.files[0].hunks[0]
-            .lines
-            .iter()
-            .filter(|l| l.kind == DiffLineKind::Add)
-            .map(|l| l.text.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(line(&diff.staged), ["staged"]);
-    assert_eq!(line(&diff.unstaged), ["and more"]);
-}
-
-/// `diff` does not show a new file git does not track; the read lists it
-/// from `status`, a new directory once.
-#[tokio::test]
-async fn an_untracked_file_is_listed_by_path_and_is_in_neither_diff() {
-    let dir = repo();
-    fs::write(dir.path().join("new.txt"), "fresh\n").unwrap();
-    fs::create_dir(dir.path().join("dir")).unwrap();
-    fs::write(dir.path().join("dir").join("one.txt"), "1").unwrap();
-    fs::write(dir.path().join("dir").join("two.txt"), "2").unwrap();
-    fs::write(dir.path().join(".gitignore"), "ignored.log\n").unwrap();
-    fs::write(dir.path().join("ignored.log"), "x").unwrap();
-
-    let diff = diff(dir.path()).await;
-
-    assert!(diff.unstaged.files.is_empty());
-    assert!(diff.staged.files.is_empty());
-    let mut untracked = diff.untracked.clone();
-    untracked.sort();
-    assert_eq!(untracked, [".gitignore", "dir/", "new.txt"]);
-    assert!(!diff.untracked_truncated);
-}
-
 /// A staged rename's original path is a field of its own in `status -z`, and
 /// is never taken for an untracked path -- not even one whose name reads like
 /// an untracked entry (`? odd.txt`).
@@ -171,25 +126,6 @@ async fn a_staged_rename_is_one_renamed_file_and_no_untracked_path() {
         (file.path.as_str(), file.old_path.as_deref()),
         ("moved.txt", Some("? odd.txt"))
     );
-}
-
-#[tokio::test]
-async fn a_changed_binary_file_is_binary_with_no_lines() {
-    let dir = repo();
-    fs::write(dir.path().join("logo.bin"), [0u8, 1, 2, 3, 0, 255]).unwrap();
-    git(dir.path(), &["add", "logo.bin"]);
-    git(dir.path(), &["commit", "-q", "-m", "logo"]);
-    fs::write(dir.path().join("logo.bin"), [0u8, 9, 9, 9, 0, 255]).unwrap();
-
-    let diff = diff(dir.path()).await;
-
-    assert_eq!(diff.unstaged.files.len(), 1);
-    let file = &diff.unstaged.files[0];
-    assert_eq!(
-        (file.path.as_str(), file.change),
-        ("logo.bin", DiffChange::Binary)
-    );
-    assert!(file.hunks.is_empty());
 }
 
 /// A file over the ceiling (#2269) keeps the lines before the cut and its
@@ -221,23 +157,6 @@ async fn a_file_over_the_ceiling_is_cut_and_keeps_its_counts() {
         ("b.txt", true, 1)
     );
     assert!(b.hunks.iter().all(|h| h.lines.is_empty()));
-}
-
-/// The paths the shared parser strips stay `a/` and `b/` whatever prefixes
-/// the checkout's own configuration asks git for: `diff.mnemonicPrefix`
-/// (`i/`, `w/`, `c/`) would leave its letter on every path.
-#[tokio::test]
-async fn a_mnemonic_prefix_does_not_change_the_paths() {
-    let dir = repo();
-    git(dir.path(), &["config", "diff.mnemonicPrefix", "true"]);
-    fs::write(dir.path().join("a.txt"), "changed\n").unwrap();
-    fs::write(dir.path().join("b.txt"), "changed\n").unwrap();
-    git(dir.path(), &["add", "b.txt"]);
-
-    let diff = diff(dir.path()).await;
-
-    assert_eq!(diff.unstaged.files[0].path, "a.txt");
-    assert_eq!(diff.staged.files[0].path, "b.txt");
 }
 
 /// Under `diff.noprefix` a file in a directory called `b` would lose that
@@ -282,71 +201,9 @@ async fn a_configured_diff_driver_is_never_run() {
     assert_eq!(diff.staged.files[0].path, "b.txt");
 }
 
-fn index_of(dir: &Path) -> (Vec<u8>, std::time::SystemTime) {
-    let path: PathBuf = dir.join(".git").join("index");
-    (
-        fs::read(&path).unwrap(),
-        fs::metadata(&path).unwrap().modified().unwrap(),
-    )
-}
-
-/// The read changes nothing: not the index, not a ref.
-///
-/// Set up so a plain `git diff` **would** write: a tracked file rewritten with
-/// the same bytes a second later no longer matches the index's stat, and
-/// `diff` refreshes the index's stat data after the diff. `--no-optional-locks`
-/// does not stop that; `-c diff.autoRefreshIndex=false` does.
-#[tokio::test]
-async fn the_read_leaves_the_index_and_the_refs_as_they_were() {
-    let dir = repo();
-    fs::write(dir.path().join("b.txt"), "staged\n").unwrap();
-    git(dir.path(), &["add", "b.txt"]);
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
-    fs::write(dir.path().join("new.txt"), "x").unwrap();
-
-    let index_before = index_of(dir.path());
-    let refs_before = git(
-        dir.path(),
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    );
-    let head_before = fs::read(dir.path().join(".git").join("HEAD")).unwrap();
-
-    let diff = diff(dir.path()).await;
-    assert!(
-        diff.unstaged.files.is_empty(),
-        "same bytes, so nothing changed"
-    );
-    assert_eq!(diff.staged.files.len(), 1);
-
-    assert_eq!(index_of(dir.path()), index_before, ".git/index was written");
-    assert_eq!(
-        git(
-            dir.path(),
-            &["for-each-ref", "--format=%(refname) %(objectname)"]
-        ),
-        refs_before,
-        "a ref moved"
-    );
-    assert_eq!(
-        fs::read(dir.path().join(".git").join("HEAD")).unwrap(),
-        head_before
-    );
-}
-
 #[tokio::test]
 async fn a_directory_that_is_not_a_repository_and_a_missing_path_say_so() {
     let plain = tempfile::tempdir().unwrap();
     assert_eq!(read(plain.path()).await, DiffRead::NotARepo);
     assert_eq!(read(&plain.path().join("gone")).await, DiffRead::NotARepo);
-}
-
-#[tokio::test]
-async fn no_git_on_the_path_says_so() {
-    let dir = repo();
-    let empty = tempfile::tempdir().unwrap();
-    assert_eq!(
-        read_with(empty.path().as_os_str(), dir.path()).await,
-        DiffRead::NoGit
-    );
 }

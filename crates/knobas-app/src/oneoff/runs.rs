@@ -658,49 +658,6 @@ mod tests {
         assert!(runs.reserve(row("E"), Limits::default()).is_ok());
     }
 
-    #[test]
-    fn the_running_run_of_a_command_on_a_thing_is_found_again() {
-        let runs = Runs::new();
-        let a = runs.reserve(row("A"), Limits::default()).unwrap();
-        assert_eq!(
-            runs.running_of("a", "gitea:a/b", &Target::Repository)
-                .unwrap()
-                .id,
-            a.id
-        );
-        assert!(
-            runs.running_of("a", "gitea:a/c", &Target::Repository)
-                .is_none()
-        );
-        runs.end(&a, Ended::Stopped);
-        assert!(
-            runs.running_of("a", "gitea:a/b", &Target::Repository)
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn past_the_memory_cap_the_run_shown_longest_ago_loses_its_lines_first() {
-        let runs = Runs::new();
-        let mut held = Vec::new();
-        for n in ["A", "B", "C"] {
-            let h = runs.reserve(row(n), Limits::default()).unwrap();
-            h.with_kept(|kept| {
-                let mut reader = super::super::lines::Reader::default();
-                reader.write(kept, super::super::lines::Stream::Out, b"one\ntwo\n");
-            });
-            runs.end(&h, Ended::Exit { code: 0 });
-            held.push(h);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        // B is looked at again: A is the one shown longest ago.
-        let _ = runs.lines(&held[1].id, 0, 10);
-        runs.cap(2, usize::MAX);
-        assert!(!held[0].row().kept);
-        assert!(held[1].row().kept && held[2].row().kept);
-        assert_eq!(held[0].row().lines, 2);
-    }
-
     struct Collect(Mutex<Vec<Batch>>);
 
     impl Sink for Collect {

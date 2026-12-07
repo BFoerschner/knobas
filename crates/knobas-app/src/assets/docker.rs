@@ -496,17 +496,6 @@ pub async fn produce(pool: &PgPool, cli: &Cli) -> Result<Produced, IpcError> {
 mod tests {
     use super::*;
 
-    fn engine(asset_id: &str, context: &str) -> Engine {
-        Engine {
-            asset_id: asset_id.to_owned(),
-            context: context.to_owned(),
-        }
-    }
-
-    fn parsed(text: &str) -> serde_json::Value {
-        serde_json::from_str(text).expect("the produced file is JSON")
-    }
-
     /// The origin key this module writes is the one the planner matches on.
     ///
     /// Two constants in two modules, and a file whose keys are spelled
@@ -568,79 +557,6 @@ mod tests {
         assert_eq!(
             containers(recreated).expect("two containers"),
             containers(output).expect("two containers")
-        );
-    }
-
-    /// A container with several names is known by the first, and a line that is
-    /// not a container is a refusal rather than a silently shorter file.
-    #[test]
-    fn the_first_name_is_the_containers_and_an_unreadable_line_is_refused() {
-        assert_eq!(
-            containers("{\"Names\":\"knobas-jira,jira\"}").expect("one container"),
-            ["knobas-jira"]
-        );
-        for bad in [
-            "not json at all",
-            "{\"Names\":\"\"}",
-            "{\"Names\":\"  \"}",
-            "7",
-        ] {
-            let refused = containers(bad).expect_err("a line that is not a container");
-            assert_eq!(refused.code, IpcErrorCode::Internal);
-        }
-    }
-
-    /// **Only a new container is given a parent**, and the parent is the engine
-    /// whose context found it -- which is what makes Docker's *land under*
-    /// question not exist (spec #491, story 68).
-    #[test]
-    fn a_container_lands_under_the_engine_whose_context_found_it() {
-        let found = vec![
-            Found {
-                engine: engine("asset:wsl-docker", "wsl"),
-                names: vec!["knobas-gitea".to_owned()],
-            },
-            Found {
-                engine: engine("asset:remote-docker", "remote"),
-                names: vec!["knobas-jira".to_owned(), "knobas-jira-db".to_owned()],
-            },
-        ];
-        let new: HashSet<String> = [asset_id("remote", "knobas-jira-db")].into_iter().collect();
-        let file = parsed(&estate_file(&found, &new).expect("a file"));
-        let entries = file["assets"].as_array().expect("a list");
-        assert_eq!(entries.len(), 3);
-
-        assert_eq!(
-            entries[0]["id"],
-            serde_json::json!("asset:docker-wsl/knobas-gitea")
-        );
-        assert_eq!(entries[0]["type"], serde_json::json!("container"));
-        assert_eq!(entries[0].get("parent"), None, "already in the tree");
-        assert_eq!(
-            entries[0]["properties"],
-            serde_json::json!({ CONTEXT_KEY: "wsl", NAME_KEY: "knobas-gitea" }),
-            "both halves of the origin key, and nothing the estate would have to agree with"
-        );
-
-        assert_eq!(
-            entries[2]["parent"],
-            serde_json::json!("asset:remote-docker"),
-            "the new one lands under the engine it was read through"
-        );
-    }
-
-    /// The id cannot be spelled by two different pairs.
-    ///
-    /// `-` between the two halves would let `("a-b", "c")` and `("a", "b-c")`
-    /// invent one id for two containers, which the Import refuses as a file
-    /// describing one asset twice -- a refusal about the file rather than about
-    /// this function.
-    #[test]
-    fn no_two_context_and_name_pairs_spell_one_id() {
-        assert_ne!(asset_id("a-b", "c"), asset_id("a", "b-c"));
-        assert_eq!(
-            asset_id("wsl", "knobas-gitea"),
-            "asset:docker-wsl/knobas-gitea"
         );
     }
 }

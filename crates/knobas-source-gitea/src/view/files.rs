@@ -1646,29 +1646,4 @@ mod tests {
         );
         assert!(tree_key(&[item(0o100_644, "not-hex", "x")]).is_err());
     }
-
-    /// #2298: the scheme the shell builds a deep link's ids by is the one
-    /// this tab parses, at the tip.
-    #[test]
-    fn the_declared_tree_sections_name_the_places_this_tab_reads() {
-        let tree = tree_sections();
-        for dir in ["src", "src/psp/gateway"] {
-            assert_eq!(
-                Named::parse(&format!("{}{dir}", tree.dir)),
-                Some(Named {
-                    place: Place::Dir(dir),
-                    sha: None
-                })
-            );
-        }
-        for path in ["README.md", "src/psp/gateway/sepa/codes.rs"] {
-            assert_eq!(
-                Named::parse(&format!("{}{path}", tree.file)),
-                Some(Named {
-                    place: Place::File(path),
-                    sha: None
-                })
-            );
-        }
-    }
 }

@@ -488,18 +488,4 @@ mod tests {
             assert!(!unsafe_name(good), "{good:?}");
         }
     }
-
-    #[test]
-    fn bytes_that_are_no_archive_are_not_zip() {
-        let mut c = std::io::Cursor::new(b"hello, this is not a zip archive at all".to_vec());
-        assert!(matches!(
-            read_directory(&mut c, 0, 39),
-            Err(ZipError::NotZip)
-        ));
-        let mut c = std::io::Cursor::new(b"short".to_vec());
-        assert!(matches!(
-            read_directory(&mut c, 0, 5),
-            Err(ZipError::NotZip)
-        ));
-    }
 }

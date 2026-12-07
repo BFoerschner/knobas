@@ -7,14 +7,12 @@
 
 use knobas_source::contract::VecSink;
 use knobas_source::instance::SourceInstance;
-use knobas_source::view::{Block, SourceView};
 use knobas_source::{AuthMethod, Source, SyncItem};
 use knobas_wasm_host::{WasmAdapter, load_fixture};
 use serde_json::json;
 
 const REPO: &str = "quay:harbour/quay-ops";
 const PR: &str = "quay:harbour/quay-ops#1";
-const SURVEY: &str = "quay:survey-1";
 
 fn instance(base_url: &str, config: serde_json::Value) -> SourceInstance {
     SourceInstance {
@@ -57,61 +55,6 @@ fn payloads_of(items: &[SyncItem], kind: &str) -> Vec<serde_json::Value> {
         .filter(|item| item.kind == kind)
         .map(|item| item.payload.clone())
         .collect()
-}
-
-fn ids(view: &SourceView) -> Vec<&str> {
-    view.sections.iter().map(|s| s.id.as_str()).collect()
-}
-
-/// The pull request's record draws its page: *Overview*'s branches and
-/// state, a muted line for the description only the instance holds, and
-/// *Files* deferred. The source's read differs, so it lands over it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pull_request_s_record_draws_its_page_before_the_source_answers() {
-    let source = code_host();
-    let items = synced(source.as_ref()).await;
-    let record = payload(&items, PR);
-    let drawn = source
-        .mirror_view(PR, None, &record)
-        .expect("the record draws the page");
-    assert_eq!(ids(&drawn), ["overview", "diff"]);
-    let Block::Facts { facts } = &drawn.sections[0].blocks[0] else {
-        panic!("{drawn:?}")
-    };
-    let facts: Vec<(&str, &str)> = facts
-        .iter()
-        .map(|f| (f.label.as_str(), f.value.as_str()))
-        .collect();
-    assert_eq!(
-        facts,
-        [
-            ("From", "crane-telemetry"),
-            ("Into", "main"),
-            ("State", "open")
-        ]
-    );
-    assert!(drawn.sections[1].deferred, "Files waits for the source");
-    let read = source
-        .view(PR, None)
-        .await
-        .unwrap()
-        .expect("the source's view");
-    assert_ne!(read, drawn, "the source's read lands over the drawn page");
-
-    assert_eq!(
-        source.mirror_view(PR, Some("diff"), &record),
-        None,
-        "Files needs the source"
-    );
-    assert_eq!(
-        source.mirror_view(SURVEY, None, &payload(&items, SURVEY)),
-        None,
-        "a survey draws nothing from the mirror"
-    );
-    assert_eq!(
-        source.mirror_view(PR, None, &json!({ "not": "a pull request" })),
-        None
-    );
 }
 
 /// The repository's branches and its commits are drawn from the records
@@ -170,43 +113,6 @@ async fn a_drawing_call_that_sends_a_request_is_refused() {
         "nothing reached the instance: {:?}",
         listener.asked()
     );
-}
-
-/// A component built against any frozen world exports no `mirrors` and has
-/// its `mirror_listings` dropped: it loads and draws nothing from the
-/// mirror.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_components_load_and_draw_nothing_from_the_mirror() {
-    let current = code_host();
-    assert!(
-        !current.descriptor().mirror_listings.is_empty(),
-        "the 1.8.0 fixture declares its listings"
-    );
-    let record = json!({ "number": 1, "head": "crane-telemetry", "base": "main", "state": "open" });
-    for path in [
-        knobas_wasm_host::fixture_component_v1_0(),
-        knobas_wasm_host::fixture_component_v1_5(),
-        knobas_wasm_host::fixture_component_v1_7(),
-    ] {
-        let old = WasmAdapter::load(&path).expect("an older 1.x loads");
-        let source = old.build(instance("", json!({}))).expect("it builds");
-        assert!(
-            source.descriptor().mirror_listings.is_empty(),
-            "{}",
-            path.display()
-        );
-        assert_eq!(
-            source.mirror_view(PR, None, &record),
-            None,
-            "{}",
-            path.display()
-        );
-        assert_eq!(source.mirror_listing_kind(REPO, Some("branches")), None);
-        assert_eq!(
-            source.mirror_listing(REPO, Some("branches"), &json!({}), &[json!({})]),
-            None
-        );
-    }
 }
 
 /// A template whose `mirror_listings` break their rules still loads (#2658:

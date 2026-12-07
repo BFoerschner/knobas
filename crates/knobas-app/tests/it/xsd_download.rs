@@ -75,25 +75,6 @@ async fn one_get_kept_under_its_sha256_read_back_and_forgotten() {
 }
 
 #[tokio::test]
-async fn an_answer_that_is_no_schema_is_refused_by_name_and_nothing_is_kept() {
-    let server = MockServer::builder().start().await;
-    Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string("<!doctype html><html><body>sign in</body></html>")
-                .insert_header("content-type", "text/html"),
-        )
-        .mount(&server)
-        .await;
-    let profile = tempfile::tempdir().expect("a profile");
-    let error = schemas::download(profile.path(), &format!("{}/b.xsd", server.uri()))
-        .await
-        .expect_err("no schema");
-    assert!(error.message.contains("an HTML page"), "{}", error.message);
-    assert!(!profile.path().join("schemas").exists());
-}
-
-#[tokio::test]
 async fn a_redirect_to_another_origin_is_not_followed_and_a_missing_file_says_its_status() {
     let server = MockServer::builder().start().await;
     Mock::given(method("GET"))

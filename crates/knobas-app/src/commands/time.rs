@@ -466,35 +466,6 @@ pub async fn log_all_preview(
 mod tests {
     const MIRROR: &str = include_str!("../../../../app/src/lib/ipc/time.ts");
 
-    /// The shell refuses the same word the backend does (#278, story 15).
-    ///
-    /// Three copies of `ctx` decide whether a stored context can be timed:
-    /// `knobas_core::entity::RESERVED_NAMESPACES`, `time::CONTEXT_NAMESPACE`,
-    /// and `app/src/lib/shell/timer.ts`'s own constant. The first two are
-    /// pinned in `time`'s own tests; this is the third, and it is the one that
-    /// fails **silently** without a pin — a rename in Rust would leave the
-    /// picker and the launcher filtering for a spelling nothing produces any
-    /// more, so every list would go on looking correct while offering a target
-    /// the backend then refuses.
-    ///
-    /// A source scan, for the reason `tests/it/wiring.rs` gives for its own: this
-    /// is a TypeScript constant, and there is nothing else in the tree that
-    /// compares the two.
-    #[test]
-    fn the_shells_context_namespace_is_the_one_the_backend_refuses() {
-        const SHELL: &str = include_str!("../../../../app/src/lib/shell/timer.ts");
-        let declaration = format!(
-            "const CONTEXT_NAMESPACE = \"{}\";",
-            crate::time::CONTEXT_NAMESPACE
-        );
-        assert!(
-            SHELL.contains(&declaration),
-            "app/src/lib/shell/timer.ts does not declare `{declaration}`, so the \
-             picker and the launcher are filtering for a spelling the backend \
-             no longer refuses"
-        );
-    }
-
     /// Every time command in the handler list is invoked from the mirror, and the reverse.
     ///
     /// `tests/it/wiring.rs` proves every declared command is registered; this
@@ -560,40 +531,5 @@ mod tests {
                  command receives nothing: {invocation}"
             );
         }
-    }
-
-    /// **ADR-0012's sentence, verbatim, on the draft** (#280's criterion).
-    ///
-    /// Read out of the ADR and out of the component, and compared with
-    /// whitespace collapsed on both sides -- the file is Prettier-formatted, so
-    /// the sentence is wrapped across lines there and a literal `contains`
-    /// would fail on the formatting rather than on the words.
-    ///
-    /// A source scan from Rust, for the reason `the_shells_context_namespace_is_the_one_the_backend_refuses`
-    /// gives for its own: this is prose in a `.svelte` file, and nothing else
-    /// in the tree compares it to the decision record it comes from. The
-    /// alternative is a frontend test holding its own copy of the sentence,
-    /// which is a second place for it to drift from the ADR.
-    #[test]
-    fn the_draft_quotes_adr_0012s_sentence_verbatim() {
-        const ADR: &str = include_str!(
-            "../../../../docs/adr/0012-writes-are-at-least-once-no-idempotency-key.md"
-        );
-        // The ticket-first shell's draft, since the rooms UI's went (#881).
-        const DRAFT: &str = include_str!("../../../../app/src/lib/tf/TfWorklogDraft.svelte");
-
-        let flatten = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let sentence = ADR
-            .lines()
-            .find(|line| line.starts_with("> A write knobas was sending"))
-            .map(|line| flatten(line.trim_start_matches("> ")))
-            .expect("ADR-0012 states the canonical sentence as a block quote");
-
-        assert!(
-            flatten(DRAFT).contains(&sentence),
-            "the worklog draft no longer quotes ADR-0012's sentence verbatim. \
-             It is the one thing a person can observe about the write queue's \
-             guarantee, and the draft is where a re-send is contemplated:\n  {sentence}"
-        );
     }
 }

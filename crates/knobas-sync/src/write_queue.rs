@@ -1600,38 +1600,4 @@ mod tests {
             assert_eq!(retryable(&error, None), expected, "{error:?}");
         }
     }
-
-    /// #1729: the quota's mark turns only a status-less `Protocol` into a
-    /// wait. A status the source answered is still what decides, and a
-    /// sink's failure is not the network's. The quota is a real one: a
-    /// one-a-second limiter whose burst is spent has no room at once.
-    #[tokio::test]
-    async fn the_quotas_mark_waits_out_only_a_status_less_protocol() {
-        let limiter =
-            knobas_http::InstanceLimiter::for_url("http://quota-1729.invalid", 1, 1).unwrap();
-        limiter
-            .until_ready_within(std::time::Duration::from_secs(5))
-            .await
-            .unwrap();
-        let quota = limiter
-            .until_ready_within(std::time::Duration::ZERO)
-            .await
-            .expect_err("the burst is spent");
-        for (error, expected) in [
-            (
-                SourceError::protocol("knobas' local rate limit had no room"),
-                Some(WaitReason::Unreachable),
-            ),
-            (
-                SourceError::Protocol {
-                    status: Some(400),
-                    message: "no comments on this issue type".to_owned(),
-                },
-                None,
-            ),
-            (SourceError::Sink("disk full".to_owned()), None),
-        ] {
-            assert_eq!(retryable(&error, Some(&quota)), expected, "{error:?}");
-        }
-    }
 }

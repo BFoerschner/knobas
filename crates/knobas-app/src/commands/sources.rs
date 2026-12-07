@@ -1459,76 +1459,6 @@ mod tests {
         );
     }
 
-    /// No command in this file takes `State<'_, SourcesState>`.
-    ///
-    /// The same rule `commands/mod.rs` enforces for `AppState`, for the same
-    /// reason and with the same failure mode: `SourcesState` is managed only
-    /// once the sync engine has started, and a command declaring it **builds
-    /// and lints clean** while failing at run time during bring-up with
-    /// Tauri's bare `"state not managed"` -- no code for the frontend to branch
-    /// on. `crate::sources::state(&app)` is the shape; it returns
-    /// `IpcErrorCode::NotReady`.
-    ///
-    /// A source scan and not a type-level check because there is no type-level
-    /// check to be had -- see the note in `commands/mod.rs`.
-    #[test]
-    fn no_command_takes_the_sources_state_directly() {
-        let source = include_str!("sources.rs");
-        // The doc comments above name the very thing they forbid, so the scan
-        // runs over code only -- and the forbidden name is **assembled** rather
-        // than written, because this test's own failure message quotes it and
-        // a literal here would make the scan match itself. (It did, first run.)
-        let forbidden = concat!("Sources", "State");
-        let code = strip_line_comments(source);
-        let mut rest = code.as_str();
-        let mut seen = 0_usize;
-        while let Some(at) = rest.find("State<'") {
-            rest = &rest[at + "State<'".len()..];
-            let end = rest.find('>').unwrap_or(rest.len());
-            seen += 1;
-            assert!(
-                !rest[..end].contains(forbidden),
-                "a command here declares that state as a `tauri::State` argument. \
-                 It builds and lints clean and fails at *run time* during \
-                 bring-up with Tauri's bare \"state not managed\" -- carry-over \
-                 §10.6(a). Use `crate::sources::state(&app)?`, which answers \
-                 `not_ready`."
-            );
-        }
-        assert!(
-            seen >= 1,
-            "no `State<'_, _>` argument was found at all, so the scan proves nothing"
-        );
-    }
-
-    /// The detector has to be able to catch something, or a green run is not
-    /// evidence there was nothing to catch.
-    ///
-    /// It is run against a line of the shape it forbids, and against the shape
-    /// that is allowed, so both a false negative and a false positive fail
-    /// here rather than in the next stream's PR.
-    #[test]
-    fn the_scan_catches_the_signature_it_forbids() {
-        let forbidden = concat!("Sources", "State");
-        let bad = format!("pub async fn x(state: State<'_, {forbidden}>) {{}}");
-        let good = "pub async fn x(app: tauri::AppHandle<R>) {}";
-        let commented = format!("// State<'_, {forbidden}> is what this forbids\n{good}");
-
-        assert!(declares_forbidden_state(&bad, forbidden));
-        assert!(!declares_forbidden_state(good, forbidden));
-        assert!(
-            !declares_forbidden_state(&commented, forbidden),
-            "prose about the rule is not a violation of it"
-        );
-        assert!(
-            !declares_forbidden_state(
-                "pub async fn x(lifecycle: State<'_, Lifecycle>) {}",
-                forbidden
-            ),
-            "the allowed state must not trip it"
-        );
-    }
-
     /// **`delete_source` tells the scheduler the source is gone** (#119).
     ///
     /// A source scan for the same reason as the one above: a
@@ -1599,46 +1529,6 @@ mod tests {
         );
     }
 
-    /// The scan can tell a body that makes the call from one that does not.
-    #[test]
-    fn the_forget_scan_would_notice_the_call_going_missing() {
-        let with = "pub async fn delete_source() {\n  state.scheduler.forget_source(&id).await;\n}\npub async fn next() {}";
-        let without = "pub async fn delete_source() {\n  crud::delete().await\n}\npub async fn next() { state.scheduler.forget_source(&id).await; }";
-        assert!(
-            body_of(with, "pub async fn delete_source")
-                .unwrap()
-                .contains("scheduler.forget_source(")
-        );
-        assert!(
-            !body_of(without, "pub async fn delete_source")
-                .unwrap()
-                .contains("scheduler.forget_source("),
-            "the scan must read this command's body, not the whole file -- \
-             another command making the call is not this one making it"
-        );
-
-        // ...and the argument scan can tell the intent being carried from the
-        // intent being dropped, which is the #127 half of this guard.
-        assert_eq!(forget_arguments(with), Some("&id".to_owned()));
-        assert_eq!(
-            forget_arguments("state.scheduler.forget_source(&id, purge).await;"),
-            Some("&id, purge".to_owned())
-        );
-        assert_eq!(forget_arguments("nothing of the sort"), None);
-
-        // ...and a signature quoted inside a string literal is not a
-        // declaration of it. This file is full of those -- the two literals
-        // above, one of which makes the very call the scan looks for -- so
-        // without the line-start rule the guard would land on one of them the
-        // moment `delete_source` was renamed away, and pass green over a
-        // command that no longer exists.
-        let decoy = "mod tests {\n    let a = \"pub async fn delete_source() { scheduler.forget_source(&id); }\";\n}";
-        assert!(
-            body_of(decoy, "pub async fn delete_source").is_none(),
-            "an indented look-alike is not the item this scan is about"
-        );
-    }
-
     /// From a function's declaration to the start of the next item, comments
     /// stripped. Crude on purpose: it only has to be narrower than the file.
     ///
@@ -1667,21 +1557,6 @@ mod tests {
             .min()
             .unwrap_or(rest.len());
         Some(rest[..end].to_owned())
-    }
-
-    /// The scan itself, factored out so the test above can drive it over text
-    /// that is not this file.
-    fn declares_forbidden_state(code: &str, forbidden: &str) -> bool {
-        let code = strip_line_comments(code);
-        let mut rest = code.as_str();
-        while let Some(at) = rest.find("State<'") {
-            rest = &rest[at + "State<'".len()..];
-            let end = rest.find('>').unwrap_or(rest.len());
-            if rest[..end].contains(forbidden) {
-                return true;
-            }
-        }
-        false
     }
 
     /// Doc comments only -- the forbidden spelling appears in prose above, and

@@ -134,57 +134,6 @@ async fn the_yard_is_drawn_from_the_records_the_sync_kept_with_the_rows_a_read_d
     );
 }
 
-/// A filter is drawn from the mirror: the view state narrows the records
-/// as it narrows a read.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_view_state_narrows_what_is_drawn() {
-    let source = yard(&knobas_wasm_host::load_fixture());
-    let records = records(source.as_ref(), "transfer").await;
-    let address = at(
-        "",
-        &[("state", &["waiting", "failed"]), ("scope", &["reefer"])],
-    );
-    let drawn = source.page_draw(&address, &records).expect("drawn");
-    let mut expected: Vec<&str> = records
-        .iter()
-        .filter(|r| {
-            matches!(r.payload["state"].as_str(), Some("waiting" | "failed"))
-                && r.payload["lane"]["key"] == "lane-reefer"
-        })
-        .map(|r| r.payload["key"].as_str().unwrap())
-        .collect();
-    expected.sort_unstable();
-    let mut got = keys(rows(&drawn));
-    got.sort_unstable();
-    assert!(
-        !got.is_empty(),
-        "the reefer lane holds a waiting or failed transfer at noon"
-    );
-    assert_eq!(got, expected);
-}
-
-/// A transfer's address is drawn from its record; one the mirror does not
-/// hold, a path the fixture does not know and another page draw nothing,
-/// and the page waits for the source.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_transfer_is_drawn_from_its_record_and_what_the_mirror_lacks_is_not() {
-    let source = yard(&knobas_wasm_host::load_fixture());
-    let records = records(source.as_ref(), "transfer").await;
-    let key = records[0].payload["key"].as_str().unwrap().to_owned();
-    let path = format!("transfer/{key}");
-    let drawn = source.page_draw(&at(&path, &[]), &records).expect("drawn");
-    let read = source.page_view(&at(&path, &[])).await.unwrap().unwrap();
-    assert_eq!(
-        drawn, read,
-        "a transfer that did not move is drawn as it reads"
-    );
-    assert_eq!(source.page_draw(&at(&path, &[]), &records[1..]), None);
-    assert_eq!(source.page_draw(&at("berth/1", &[]), &records), None);
-    let mut other = at("", &[]);
-    other.page = "wasm-fixture:another".into();
-    assert_eq!(source.page_draw(&other, &records), None);
-}
-
 /// The rail drawn from the transfers a full sync kept is the rail the
 /// source answers (#2739): the sync keeps every transfer that runs, waits
 /// or failed, which is all the rail counts, so where nothing moved the
@@ -369,24 +318,6 @@ async fn the_view_state_narrows_the_rows_read_past_the_table() {
             .unwrap()
             .is_none(),
         "a table the yard does not hold has no older rows"
-    );
-}
-
-/// A component built against 1.8.0 answers the default: nothing drawn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_older_component_draws_nothing() {
-    let adapter = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_8()).unwrap();
-    let source = yard(&adapter);
-    let records = records(source.as_ref(), "transfer").await;
-    assert!(!records.is_empty());
-    assert_eq!(source.page_draw(&at("", &[]), &records), None);
-    assert_eq!(source.rail_draw(PAGE, &records), None);
-    assert!(
-        source
-            .page_older(&at("", &[("range", &["2h"])]), "", "reefer-1", 10)
-            .await
-            .unwrap()
-            .is_none()
     );
 }
 

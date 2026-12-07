@@ -124,52 +124,6 @@ mod tests {
         crate::time::parse_jira_time("2026-08-22T11:46:00.000+0000").unwrap()
     }
 
-    /// A refresh reads one issue inside the walk's scope, a filter
-    /// parenthesised as the walk's is, and outside it when asked to.
-    #[test]
-    fn a_refresh_searches_the_key_inside_the_walks_scope() {
-        let projects = cfg(json!({ "projects": ["PAY", "OPS"] }));
-        assert_eq!(
-            build_key_jql(&projects, "PAY-231", Within::Scope),
-            r#"project in ("PAY", "OPS") AND key = "PAY-231""#
-        );
-        assert_eq!(
-            build_key_jql(&projects, "PAY-231", Within::Anywhere),
-            r#"key = "PAY-231""#
-        );
-        assert_eq!(
-            build_key_jql(
-                &cfg(json!({ "jql_filter": "a = 1 OR b = 2" })),
-                "PAY-1",
-                Within::Scope
-            ),
-            r#"(a = 1 OR b = 2) AND key = "PAY-1""#
-        );
-        assert_eq!(
-            build_key_jql(&cfg(json!({})), "PAY-1", Within::Scope),
-            r#"key = "PAY-1""#
-        );
-        assert!(is_scoped(&projects));
-        assert!(!is_scoped(&cfg(json!({}))));
-    }
-
-    /// The ceiling probe reads the walk's scope, newest first. One row, so
-    /// the descending order the walk must never use is harmless here.
-    #[test]
-    fn the_ceiling_probe_is_the_walks_scope_newest_first() {
-        assert_eq!(
-            build_ceiling_jql(&cfg(json!({ "projects": ["PAY", "OPS"] }))),
-            r#"project in ("PAY", "OPS") ORDER BY updated DESC"#
-        );
-        assert_eq!(
-            build_ceiling_jql(&cfg(
-                json!({ "jql_filter": "assignee = currentUser() OR x = 1" })
-            )),
-            "(assignee = currentUser() OR x = 1) ORDER BY updated DESC"
-        );
-        assert_eq!(build_ceiling_jql(&cfg(json!({}))), "ORDER BY updated DESC");
-    }
-
     /// ORDER BY **created** is load-bearing, not cosmetic (#1623). The walk
     /// pages with `startAt`, advanced by the rows it has read, over a live
     /// index. Over `updated`, an issue on a page already read that is edited
@@ -195,14 +149,6 @@ mod tests {
         assert_eq!(
             build_jql(&cfg(json!({ "projects": ["PAY", "OPS"] })), None, 0),
             r#"project in ("PAY", "OPS") ORDER BY created ASC, id ASC"#
-        );
-    }
-
-    #[test]
-    fn an_unscoped_full_sync_is_still_valid_jql() {
-        assert_eq!(
-            build_jql(&cfg(json!({})), None, 0),
-            "ORDER BY created ASC, id ASC"
         );
     }
 

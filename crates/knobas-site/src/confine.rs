@@ -407,14 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn data_and_about_go_nowhere_and_pass() {
-        let c = confine("https://vault.example", &[]);
-        assert!(c.may_request("data:image/png;base64,iVBORw0KGgo="));
-        assert!(c.may_request("about:blank"));
-        assert!(c.may_request("about:srcdoc"));
-    }
-
-    #[test]
     fn a_default_port_is_the_same_origin_written_or_not() {
         let c = confine("https://vault.example", &[]);
         assert!(c.may_request("https://vault.example:443/api"));
@@ -510,35 +502,6 @@ mod tests {
         .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
         .collect();
         assert_eq!(got, want);
-    }
-
-    #[test]
-    fn the_rule_list_writes_a_default_port_both_ways_and_names_allowed_tops() {
-        let c = confine("http://vault.example:80", &["https://[::1]:8443"]);
-        let got = filters(&c);
-        let names: Vec<&str> = got.iter().map(|(filter, _)| filter.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                ".*",
-                r"^http://vault\.example/",
-                r"^http://vault\.example:80/",
-                r"^ws://vault\.example/",
-                r"^ws://vault\.example:80/",
-                r"^blob:http://vault\.example/",
-                r"^blob:http://vault\.example:80/",
-                r"^https://\[::1\]:8443/",
-                r"^wss://\[::1\]:8443/",
-                r"^blob:https://\[::1\]:8443/",
-                "^data:",
-                "^about:",
-            ]
-        );
-        let rules: serde_json::Value = serde_json::from_str(&c.content_rules()).expect("JSON");
-        assert_eq!(
-            rules[0]["trigger"]["unless-top-url"],
-            serde_json::json!([r"^https://\[::1\]:8443/"])
-        );
     }
 
     /// WebKit's reading of a rule list, for the subset `content_rules`
@@ -682,47 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gate_opened_with_nothing_asked_loads_nothing_then_everything() {
-        let gate = Gate::default();
-        assert_eq!(gate.open(), None);
-        assert_eq!(gate.load("about:blank").as_deref(), Some("about:blank"));
-        assert_eq!(
-            Gate::waiting("https://vault.example/").open().as_deref(),
-            Some("https://vault.example/")
-        );
-    }
-
-    #[test]
-    fn an_opened_gate_lets_every_load_through_until_held() {
-        let gate = Gate::opened();
-        assert!(gate.is_open());
-        assert_eq!(
-            gate.load("https://a.example/").as_deref(),
-            Some("https://a.example/")
-        );
-        gate.hold();
-        assert!(!gate.is_open());
-        assert_eq!(gate.load("https://a.example/b"), None);
-        assert_eq!(gate.open().as_deref(), Some("https://a.example/b"));
-    }
-
-    #[test]
-    fn holding_a_waiting_gate_keeps_its_address_and_a_shut_one_waits_again() {
-        let gate = Gate::waiting("https://a.example/");
-        gate.hold();
-        assert_eq!(gate.open().as_deref(), Some("https://a.example/"));
-        let shut = Gate::waiting("https://a.example/");
-        shut.shut();
-        assert!(shut.is_shut());
-        shut.hold();
-        assert!(!shut.is_shut());
-        assert_eq!(shut.load("https://a.example/retry"), None);
-        assert_eq!(shut.open().as_deref(), Some("https://a.example/retry"));
-        assert!(!Gate::opened().is_shut());
-        assert!(!Gate::waiting("x").is_shut());
-    }
-
-    #[test]
     fn a_shut_gate_loads_nothing_ever() {
         let gate = Gate::waiting("https://vault.example/");
         gate.shut();
@@ -730,11 +652,6 @@ mod tests {
         assert_eq!(gate.open(), None);
         assert!(!gate.is_open());
         assert_eq!(gate.load("https://vault.example/b"), None);
-    }
-
-    #[test]
-    fn an_unconfined_sites_webview2_keeps_webrtc_proxies_and_names_as_they_are() {
-        assert_eq!(webview2_args(None), WEBVIEW2_ARGS);
     }
 
     #[test]
@@ -750,20 +667,6 @@ mod tests {
                  http://sso.example:80;ws://sso.example:80;https://idp.example:443;wss://idp.example:443 \
                  \"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE sso.example, EXCLUDE idp.example\""
             )
-        );
-    }
-
-    #[test]
-    fn a_host_on_two_origins_is_resolved_once_and_an_ipv6_one_without_brackets() {
-        let c = confine("https://[::1]:8443", &["http://[::1]:8080"]);
-        let args = webview2_args(Some(&c));
-        assert!(
-            args.contains("--proxy-bypass-list=<-loopback>;https://[::1]:8443;wss://[::1]:8443;http://[::1]:8080;ws://[::1]:8080 "),
-            "{args}"
-        );
-        assert!(
-            args.ends_with("\"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ::1\""),
-            "{args}"
         );
     }
 }

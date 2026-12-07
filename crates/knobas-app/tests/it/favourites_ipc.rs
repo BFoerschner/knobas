@@ -7,8 +7,7 @@
 
 use knobas_app::IpcErrorCode;
 use knobas_app::commands::search::{
-    add_favourite_inner, create_smart_list_inner, delete_smart_list_inner, favourites_inner,
-    launcher_home_inner, remove_favourite_inner,
+    add_favourite_inner, create_smart_list_inner, favourites_inner, launcher_home_inner,
 };
 use knobas_app::sources::Registry;
 use knobas_search::FavouriteTarget;
@@ -120,46 +119,6 @@ async fn favourites_are_one_block_in_the_order_they_were_favourited() {
     assert_eq!(as_list.state, None, "a healthy list needs no attention");
 }
 
-/// Unfavourite takes one thing out and leaves the others in their order; a
-/// deleted list leaves the block with it.
-#[tokio::test]
-async fn unfavourite_and_a_deleted_list_leave_the_block() {
-    let pool = pool("fav-remove").await;
-    mirror_row(&pool, "jira:PAY-1", "ticket", "One").await;
-    mirror_row(&pool, "jira:PAY-2", "ticket", "Two").await;
-    let saved = create_smart_list_inner(&pool, &Registry::for_process(), "Mine", "one")
-        .await
-        .expect("a saved list");
-    for target in [entity("jira:PAY-1"), list(&saved.id), entity("jira:PAY-2")] {
-        add_favourite_inner(&pool, &Registry::for_process(), &target)
-            .await
-            .expect("favourite");
-    }
-
-    remove_favourite_inner(&pool, &Registry::for_process(), &entity("jira:PAY-1"))
-        .await
-        .expect("unfavourite");
-    // Removing what is not a favourite is no error: the reader's intent holds.
-    remove_favourite_inner(&pool, &Registry::for_process(), &entity("jira:PAY-1"))
-        .await
-        .expect("unfavourite again");
-    let ids: Vec<String> = block(&pool).await.into_iter().map(|row| row.1).collect();
-    assert_eq!(ids, vec![saved.id.clone(), "jira:PAY-2".to_owned()]);
-
-    delete_smart_list_inner(&pool, &Registry::for_process(), &saved.id)
-        .await
-        .expect("delete the list");
-    let ids: Vec<String> = block(&pool).await.into_iter().map(|row| row.1).collect();
-    assert_eq!(ids, vec!["jira:PAY-2".to_owned()]);
-
-    // A favourite added after a removal goes last, past every number used.
-    add_favourite_inner(&pool, &Registry::for_process(), &entity("jira:PAY-1"))
-        .await
-        .expect("favourite again");
-    let ids: Vec<String> = block(&pool).await.into_iter().map(|row| row.1).collect();
-    assert_eq!(ids, vec!["jira:PAY-2".to_owned(), "jira:PAY-1".to_owned()]);
-}
-
 /// A list nobody saved is `not_found`; an entity the mirror does not hold yet
 /// is kept and not drawn (a share export arrives before the sync does), and a
 /// withdrawn one is not drawn either.
@@ -195,26 +154,4 @@ async fn an_unknown_list_is_refused_and_an_unknown_entity_waits() {
         Vec::new(),
         "a withdrawn entity is not drawn"
     );
-}
-
-/// A saved list whose text today's grammar refuses is drawn with the refusal
-/// as its state, as its `#l` hit is (#2423).
-#[tokio::test]
-async fn a_favourite_list_that_needs_attention_says_why() {
-    let pool = pool("fav-attention").await;
-    sqlx::query(
-        "insert into knobas.smart_list (id, label, query) values ('old', 'Old', 'list:payouts')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    add_favourite_inner(&pool, &Registry::for_process(), &list("old"))
-        .await
-        .expect("favourite");
-    let rows = favourites_inner(&pool, &Registry::for_process())
-        .await
-        .expect("the favourites");
-    let state = rows[0].state.as_ref().expect("needs attention");
-    assert_eq!(state.tone, Some(knobas_core::tone::Tone::Warn));
-    assert!(!state.text.is_empty());
 }

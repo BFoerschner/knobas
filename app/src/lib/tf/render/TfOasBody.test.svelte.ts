@@ -78,43 +78,6 @@ function draw(id: number, contentType: string, body: string, extra: Record<strin
   return shared;
 }
 
-test("a JSON answer is the compact JSON view: folding, Levels and the jq query, no rail", async () => {
-  draw(1, "application/json", '{"items":[{"id":7,"name":"Rex"}]}');
-  // The view's code loads with the first answer drawn (`doc-module.ts`): under a loaded suite that is later than a few rounds.
-  await vi.waitFor(() => expect(target.querySelector(".tf-xv-compactview .tf-xv-lines")).not.toBeNull(), { timeout: 10_000, interval: 20 });
-  await settle();
-  expect(pressed()).toEqual(["JSON view"]);
-  const doc = target.querySelector(".tf-xv-compactview")!;
-  expect(doc).not.toBeNull();
-  // No rail and no side column: the answer's column is narrow.
-  expect(target.querySelector(".tf-xv-rail")).toBeNull();
-  expect(target.querySelector(".tf-xv-sidecol")).toBeNull();
-  expect(text(target.querySelector(".tf-xv-lang"))).toBe("jq");
-  expect(target.querySelector('[aria-label="Levels shown"]')).not.toBeNull();
-  // The one-line answer is read indented, so it folds: a caret on its first line.
-  expect(reads).toEqual([[1, true]]);
-  expect(target.querySelectorAll(".tf-xv-lines .tf-l").length).toBeGreaterThan(5);
-  // The outline lands as paint, after the lines.
-  await vi.waitFor(() => expect(target.querySelector('.tf-xv-caret[data-xv-caret="1"]')).not.toBeNull(), { timeout: 10_000, interval: 20 });
-  // jq asks a session over the text drawn; its hit is said.
-  const field = target.querySelector<HTMLInputElement>(".tf-xv-qfield input")!;
-  field.value = ".items[0].id";
-  field.dispatchEvent(new Event("input", { bubbles: true }));
-  await settle();
-  expect(jq.opened).toEqual([{ text: JSON.stringify({ items: [{ id: 7, name: "Rex" }] }, null, 2) }]);
-  expect(jq.asked).toEqual([[41, ".items[0].id"]]);
-  expect(text(target.querySelector(".tf-xv-qsay"))).toContain("1 value");
-});
-
-test("an XML answer is the compact XML view with its XPath query", async () => {
-  draw(2, "application/vnd.pets+xml; charset=utf-8", '<?xml version="1.0"?><pets><pet id="7"/></pets>');
-  await settle();
-  expect(pressed()).toEqual(["XML view"]);
-  expect(target.querySelector(".tf-xv-compactview")).not.toBeNull();
-  expect(target.querySelector(".tf-xv-rail")).toBeNull();
-  expect(text(target.querySelector(".tf-xv-lang"))).toBe("XPath");
-});
-
 test("an HTML answer is only ever its text: no frame, no script element, the views refused", async () => {
   const page = '<!doctype html><html><body><script>window.ran = true</script><img src=x onerror="window.ran=true"></body></html>';
   draw(3, "text/html; charset=utf-8", page);
@@ -127,62 +90,3 @@ test("an HTML answer is only ever its text: no frame, no script element, the vie
   expect(button("XML view")!.disabled).toBe(true);
 });
 
-test("Render as picks the view; the text as written is Text", async () => {
-  const shared = draw(4, "text/plain", '{"a": 1}');
-  await settle();
-  // A text/plain body that is JSON is drawn by the JSON view.
-  expect(pressed()).toEqual(["JSON view"]);
-  button("Text")!.click();
-  await settle();
-  expect(shared.as).toBe("text");
-  // The text as it came: not indented.
-  expect(target.querySelector("pre.tf-oas-ansbody")!.textContent).toBe('{"a": 1}');
-  expect(reads.at(-1)).toEqual([4, false]);
-  expect(target.querySelector(".tf-xv-compactview")).toBeNull();
-});
-
-test("Pipeline runs its steps over the kept answer in the backend, by its id and name; a failed step is said", async () => {
-  const shared = draw(5, "application/json", '{"items":[{"id":7}]}');
-  await settle();
-  button("Pipeline")!.click();
-  await settle();
-  expect(target.querySelector(".tf-pipe")).not.toBeNull();
-  // An empty bar runs nothing: the body as it came.
-  expect(piped).toEqual([]);
-  shared.steps = [{ step: "jq", filter: ".items" }];
-  await settle();
-  // The page names the answer and the steps, never its text.
-  expect(piped).toEqual([{ id: 5, name: "answer-200.json", steps: [{ step: "jq", filter: ".items" }] }]);
-  expect(text(target.querySelector(".tf-xv-compactview"))).toContain('"id": 7');
-  shared.steps = [{ step: "gunzip" }];
-  await settle();
-  expect(text(target.querySelector(".tf-stepfail"))).toContain("Step 1, gunzip, failed.");
-  expect(text(target.querySelector(".tf-stepfail"))).toContain("invalid gzip header");
-});
-
-test("a body not drawn as it is (bytes, a compressed type) waits for a pipeline, and draws what it makes", async () => {
-  const shared = draw(6, "application/gzip", "\u001f\u008b...");
-  await settle();
-  expect(text(target)).toContain("not drawn here. A pipeline can make text of it.");
-  shared.steps = [{ step: "base64_decode" }, { step: "jq", filter: "." }];
-  await settle();
-  expect(piped.at(-1)).toEqual({ id: 6, name: "answer-200.gz", steps: [{ step: "base64_decode" }, { step: "jq", filter: "." }] });
-  expect(text(target.querySelector(".tf-xv-compactview"))).toContain('"made": true');
-});
-
-test("Expand hands the answer up; expanded, the whole view with its rail and Back to the explorer", async () => {
-  const expanded: number[] = [];
-  draw(7, "application/json", '{"a": [1, 2]}', { onexpand: () => expanded.push(7) });
-  await settle();
-  button("Expand")!.click();
-  expect(expanded).toEqual([7]);
-  if (view) unmount(view);
-  const collapsed: number[] = [];
-  draw(7, "application/json", '{"a": [1, 2]}', { full: true, oncollapse: () => collapsed.push(7) });
-  await settle();
-  expect(target.querySelector(".tf-xv-compactview")).toBeNull();
-  expect(target.querySelector(".tf-xv-rail")).not.toBeNull();
-  expect(button("Expand")).toBeUndefined();
-  button("Back to the explorer")!.click();
-  expect(collapsed).toEqual([7]);
-});

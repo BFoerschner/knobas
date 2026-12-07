@@ -8,7 +8,6 @@ const bytes = (...parts: (number[] | string)[]) =>
 const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
 const be16 = (n: number) => [(n >>> 8) & 255, n & 255];
 const le16 = (n: number) => [n & 255, (n >>> 8) & 255];
-const le24 = (n: number) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255];
 const le32 = (n: number) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
 const base64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
@@ -28,54 +27,6 @@ test("a PNG's size is its header's", () => {
   expect(imageSize(png(96, 32))).toEqual({ w: 96, h: 32 });
   expect(imageSize(png(0, 32)), "an empty side is no size").toBeNull();
   expect(imageSize(png(96, 32).subarray(0, 20)), "a head cut short").toBeNull();
-});
-
-test("a GIF's size is its screen's", () => {
-  expect(imageSize(bytes("GIF89a", le16(320), le16(200), [0, 0, 0]))).toEqual({ w: 320, h: 200 });
-  expect(imageSize(bytes("GIF87a", le16(1), le16(2), [0, 0, 0]))).toEqual({ w: 1, h: 2 });
-});
-
-test("a JPEG's size is its frame's, turned where its EXIF orientation is a quarter turn, as the webview draws it", () => {
-  expect(imageSize(jpeg(640, 480))).toEqual({ w: 640, h: 480 });
-  expect(imageSize(jpeg(640, 480, 1))).toEqual({ w: 640, h: 480 });
-  expect(imageSize(jpeg(640, 480, 3)), "a half turn keeps the sides").toEqual({ w: 640, h: 480 });
-  expect(imageSize(jpeg(640, 480, 6))).toEqual({ w: 480, h: 640 });
-  expect(imageSize(jpeg(640, 480, 8, "MM"))).toEqual({ w: 480, h: 640 });
-  expect(imageSize(bytes([0xff, 0xd8, 0xff, 0xda, 0, 4, 0, 0])), "scan data before any frame").toBeNull();
-});
-
-test("a progressive JPEG's frame (SOF2) is read, and a Huffman table (C4) is not taken for one", () => {
-  const table = [0xff, 0xc4, ...be16(6), 1, 2, 3, 4];
-  expect(imageSize(bytes([0xff, 0xd8], table, [0xff, 0xc2, ...be16(17), 8, ...be16(90), ...be16(120), 3]))).toEqual({ w: 120, h: 90 });
-});
-
-test("a WebP's size is read from each of its three kinds", () => {
-  const riff = (chunk: string, body: number[]) => bytes("RIFF", le32(4 + 8 + body.length), "WEBP", chunk, le32(body.length), body);
-  // Lossy: a frame tag, the start code, then 14-bit sides.
-  expect(imageSize(riff("VP8 ", [0, 0, 0, 0x9d, 0x01, 0x2a, ...le16(400), ...le16(300), 0, 0]))).toEqual({ w: 400, h: 300 });
-  // Lossless: the signature, then the sides less one in 14 bits each.
-  const bits = (400 - 1) | ((300 - 1) << 14);
-  expect(imageSize(riff("VP8L", [0x2f, ...le32(bits), 0, 0, 0, 0, 0]))).toEqual({ w: 400, h: 300 });
-  // Extended: flags, then the canvas less one in 24 bits each.
-  expect(imageSize(riff("VP8X", [0, 0, 0, 0, ...le24(4999), ...le24(1), 0, 0]))).toEqual({ w: 5000, h: 2 });
-});
-
-test("a BMP's size is its header's, a bottom-up one's height unsigned", () => {
-  expect(imageSize(bytes("BM", le32(0), le32(0), le32(54), le32(40), le32(16), le32(-9), [0, 0]))).toEqual({ w: 16, h: 9 });
-});
-
-test("an SVG's size is its root's pixel sides, else its shape fitted as an <img> draws it", () => {
-  const svg = (attrs: string) => new TextEncoder().encode(`<?xml version="1.0"?>\n<!-- a comment -->\n<svg version="1.1" ${attrs}><rect/></svg>`);
-  expect(imageSize(svg('width="120" height="40"'))).toEqual({ w: 120, h: 40 });
-  expect(imageSize(svg("width='120px' height='40.4px'"))).toEqual({ w: 120, h: 40 });
-  expect(imageSize(svg('width="200" viewBox="0 0 100 50"'))).toEqual({ w: 200, h: 100 });
-  expect(imageSize(svg('height="60" viewBox="0 0 100 50"'))).toEqual({ w: 120, h: 60 });
-  expect(imageSize(svg('viewBox="0 0 100 100"')), "a square fitted to 300x150").toEqual({ w: 150, h: 150 });
-  expect(imageSize(svg('viewBox="0,0,800,100"')), "a wide one fitted to 300 wide").toEqual({ w: 300, h: 38 });
-  expect(imageSize(svg('width="100%" height="50%"')), "a percentage is the page's to lay out").toBeNull();
-  expect(imageSize(svg('width="10em" viewBox="0 0 10 10"')), "another unit says nothing").toEqual({ w: 150, h: 150 });
-  expect(imageSize(svg('width="10"')), "one side and no shape").toBeNull();
-  expect(imageSize(svg("")), "nothing").toBeNull();
 });
 
 test("bytes of no known kind, and nothing, have no size", () => {

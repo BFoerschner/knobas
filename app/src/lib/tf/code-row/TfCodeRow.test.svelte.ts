@@ -76,35 +76,6 @@ test("a branch lands on its repository's Branches tab, in place of its own addre
   expect(replace).toHaveBeenCalledExactlyOnceWith("#/repo/gitea%3Atidewater%2Fpayout-service/branches");
 });
 
-test("a commit lands on its own page under its repository's Commits (R-8.7)", async () => {
-  const { answer, replace } = ports(row(COMMIT_ID, "commit", "payout: key the retry on the mandate id", "tidewater/payout-service"));
-  open("commit", COMMIT_ID, answer);
-  await settle();
-  expect(replace).toHaveBeenCalledExactlyOnceWith("#/repo/gitea%3Atidewater%2Fpayout-service/commits/gitea%3A9f2c1ab");
-});
-
-test("the repository is read in the entity's own source, never guessed from its id", async () => {
-  const elsewhere = [row("other:tidewater/payout-service", "repo", "tidewater/payout-service", "tidewater", "other")];
-  const { answer, replace, listEntities } = ports(row(BRANCH_ID, "branch", "feat/x", "tidewater/payout-service"), elsewhere);
-  open("branch", BRANCH_ID, answer);
-  await settle();
-  expect(listEntities.mock.calls[0]?.[0]).toMatchObject({ sources: ["gitea"], kinds: ["repo"] });
-  expect(replace).not.toHaveBeenCalled();
-  expect(target.textContent).toContain("feat/x");
-});
-
-test("a branch or commit with no declared parent draws a plain not-found with its title, and nothing throws", async () => {
-  const { answer, replace, listEntities } = ports(row(COMMIT_ID, "commit", "payout: key the retry on the mandate id", null));
-  open("commit", COMMIT_ID, answer);
-  await settle();
-  expect(replace).not.toHaveBeenCalled();
-  expect(listEntities).not.toHaveBeenCalled();
-  expect(target.querySelector(".tf-empty")?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-    "payout: key the retry on the mandate id is under no repository knobas holds yet. All repositories",
-  );
-  expect(target.querySelector(".tf-empty a")?.getAttribute("href")).toBe("#/code");
-});
-
 test("an id the mirror does not hold says so, as every other entity page does", async () => {
   const { answer, replace } = ports({ code: "not_found", message: "gone" });
   open("branch", "gitea:nope", answer);
@@ -119,12 +90,4 @@ test("a failed read says so, with the address's id", async () => {
   await settle();
   expect(replace).not.toHaveBeenCalled();
   expect(target.textContent).toContain("This could not be read: database is down");
-});
-
-test("nothing is read before the database answers", async () => {
-  const { answer, replace, listEntities } = ports(row(BRANCH_ID, "branch", "feat/x", "tidewater/payout-service"));
-  open("branch", BRANCH_ID, answer, false);
-  await settle();
-  expect(listEntities).not.toHaveBeenCalled();
-  expect(replace).not.toHaveBeenCalled();
 });

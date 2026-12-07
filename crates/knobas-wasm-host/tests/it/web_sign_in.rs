@@ -5,11 +5,10 @@
 
 use knobas_source::web_links::{self, WebLinks};
 use knobas_source::web_sign_in::WebSignInPages;
-use knobas_wasm_host::WasmAdapter;
 
 #[test]
 fn a_1_7_component_declares_its_sign_in_page() {
-    let adapter = WasmAdapter::load(&knobas_wasm_host::fixture_component()).expect("1.7.0 loads");
+    let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     assert!(adapter.declares_web_sign_in());
     assert_eq!(
         adapter.template().web_sign_in,
@@ -21,7 +20,7 @@ fn a_1_7_component_declares_its_sign_in_page() {
 /// a built-in's do, from the typed base URL.
 #[test]
 fn a_1_7_component_declares_its_web_links() {
-    let adapter = WasmAdapter::load(&knobas_wasm_host::fixture_component()).expect("1.7.0 loads");
+    let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     assert!(adapter.declares_web_links());
     let links: WebLinks = adapter.template().web_links.clone().expect("declared");
     assert_eq!(links.home.as_deref(), Some("/#/desk"));
@@ -43,7 +42,7 @@ fn an_older_component_has_its_sign_in_page_dropped() {
         (knobas_wasm_host::fixture_component_v1_5(), "1.5.0"),
         (knobas_wasm_host::fixture_component_v1_3(), "1.3.0"),
     ] {
-        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version} loads: {e}"));
+        let adapter = knobas_wasm_host::load_fixture_at(&path);
         assert!(!adapter.declares_web_sign_in(), "{version}");
         assert!(!adapter.declares_web_links(), "{version}");
         assert_eq!(

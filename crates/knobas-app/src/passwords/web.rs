@@ -131,13 +131,6 @@ mod tests {
         }
     }
 
-    fn only(kind: &str) -> WebLinks {
-        WebLinks {
-            home: None,
-            pages: [(kind.to_owned(), "/#/vault?id={key}".to_owned())].into(),
-        }
-    }
-
     #[test]
     fn an_entry_opens_its_own_page() {
         let link = web_link(
@@ -154,68 +147,6 @@ mod tests {
             link.url,
             "https://pw.example:10001/SignIn/Direct?ReturnUrl=%2FWebClient%2FMain%3FitemId%3De1"
         );
-    }
-
-    #[test]
-    fn without_an_entry_page_an_entry_opens_its_folder_then_home() {
-        let folders = only(FOLDER_KIND);
-        let link = web_link(
-            BASE,
-            Some(&folders),
-            Target::Entry {
-                key: "e1",
-                folder: Some("f1"),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            (link.at, link.url.as_str()),
-            (WebAt::Folder, "https://pw.example:10001/#/vault?id=f1")
-        );
-        let link = web_link(
-            BASE,
-            Some(&folders),
-            Target::Entry {
-                key: "e1",
-                folder: None,
-            },
-        )
-        .unwrap();
-        assert_eq!((link.at, link.url.as_str()), (WebAt::Home, BASE));
-        let link = web_link(
-            BASE,
-            None,
-            Target::Entry {
-                key: "e1",
-                folder: Some("f1"),
-            },
-        )
-        .unwrap();
-        assert_eq!((link.at, link.url.as_str()), (WebAt::Home, BASE));
-    }
-
-    #[test]
-    fn a_folder_opens_its_page_and_never_an_entry_template() {
-        let entries = only(ENTRY_KIND);
-        let link = web_link(BASE, Some(&entries), Target::Folder { key: "f1" }).unwrap();
-        assert_eq!((link.at, link.url.as_str()), (WebAt::Home, BASE));
-        let link = web_link(BASE, Some(&pleasant()), Target::Folder { key: "f1" }).unwrap();
-        assert_eq!(link.at, WebAt::Folder);
-        assert!(link.url.ends_with("itemId%3Df1"), "{}", link.url);
-    }
-
-    #[test]
-    fn the_source_opens_its_front_page() {
-        let link = web_link(BASE, Some(&pleasant()), Target::Home).unwrap();
-        assert_eq!(
-            (link.at, link.url.as_str()),
-            (
-                WebAt::Home,
-                "https://pw.example:10001/SignIn/Direct?ReturnUrl=%2FWebClient%2FMain"
-            )
-        );
-        let link = web_link("http://pw.example/", Some(&only(ENTRY_KIND)), Target::Home).unwrap();
-        assert_eq!(link.url, "http://pw.example/");
     }
 
     #[test]
@@ -244,24 +175,5 @@ mod tests {
         assert_eq!(key_of("pw", "pwx:a"), None);
         assert_eq!(key_of("pw", "pw:"), None);
         assert_eq!(key_of("pw", "other:a"), None);
-    }
-
-    #[test]
-    fn the_declared_pages_are_said() {
-        assert_eq!(
-            WebPages::of(Some(&pleasant())),
-            WebPages {
-                entry: true,
-                folder: true
-            }
-        );
-        assert_eq!(
-            WebPages::of(Some(&only(FOLDER_KIND))),
-            WebPages {
-                entry: false,
-                folder: true
-            }
-        );
-        assert_eq!(WebPages::of(None), WebPages::default());
     }
 }

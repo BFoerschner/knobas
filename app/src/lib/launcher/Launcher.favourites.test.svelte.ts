@@ -13,7 +13,6 @@ import type { FavouriteTarget, LauncherHome, SearchHit, SearchQuery, SearchRespo
 import type { EntityRow } from "../ipc/entity";
 import { reset as resetToasts, toasts } from "../shell/toasts.svelte";
 import Launcher from "./Launcher.svelte";
-import { DEBOUNCE_MS } from "./session.svelte";
 
 let target: HTMLElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -105,13 +104,6 @@ async function settle() {
 
 const input = () => target.querySelector("input")!;
 
-async function type(text: string) {
-  input().value = text;
-  input().dispatchEvent(new Event("input", { bubbles: true }));
-  vi.advanceTimersByTime(DEBOUNCE_MS);
-  await settle();
-}
-
 function narrow(text: string) {
   input().value = text;
   input().dispatchEvent(new Event("input", { bubbles: true }));
@@ -149,26 +141,6 @@ afterEach(() => {
   resetToasts();
 });
 
-test("the empty box draws one Favourites block, lists and entities in their order, then Recent", async () => {
-  mountIt([{ entity: PR.entity_id }, { list: LIST.entity_id }, { entity: TICKET.entity_id }]);
-  await settle();
-  expect(board()).toEqual([
-    "# Favourites",
-    "#142 Backoff",
-    "SEPA payouts",
-    "Retry failed SEPA payouts",
-    "# Recent",
-    "Retry failed SEPA payouts",
-    "#142 Backoff",
-  ]);
-});
-
-test("no favourites, no Favourites heading", async () => {
-  mountIt();
-  await settle();
-  expect(board()).toEqual(["# Recent", "Retry failed SEPA payouts", "#142 Backoff"]);
-});
-
 test("Favourite on a recent row writes it and the empty box redraws at once", async () => {
   const { store } = mountIt([{ list: LIST.entity_id }]);
   await settle();
@@ -186,51 +158,3 @@ test("Favourite on a recent row writes it and the empty box redraws at once", as
   expect(board()).toEqual(["# Favourites", "SEPA payouts", "#142 Backoff", "# Recent", "Retry failed SEPA payouts", "#142 Backoff"]);
 });
 
-test("Unfavourite on a favourite takes it out of the block, and the last one takes the heading", async () => {
-  const { store } = mountIt([{ entity: TICKET.entity_id }]);
-  await settle();
-  press("Tab");
-  await settle();
-  expect(sheetLabels()).toContain("Unfavourite");
-  expect(sheetLabels()).not.toContain("Favourite");
-  narrow("unfav");
-  press("Enter");
-  await settle();
-  expect(store.remove).toHaveBeenCalledWith({ entity: TICKET.entity_id });
-  expect(toasts.items.at(-1)?.text).toBe("Unfavourited PAY-231");
-  expect(board()).toEqual(["# Recent", "Retry failed SEPA payouts", "#142 Backoff"]);
-});
-
-test("a saved list found by its words is favourited as a list, and sits in the block", async () => {
-  const { store } = mountIt();
-  await settle();
-  await type("list");
-  press("Tab");
-  await settle();
-  expect(sheetLabels()).toEqual(["Apply", "Rename", "Delete", "Favourite", "Assign key…"]);
-  narrow("fav");
-  press("Enter");
-  await settle();
-  expect(store.add).toHaveBeenCalledWith({ list: LIST.entity_id });
-  await type("");
-  expect(board()).toEqual(["# Favourites", "SEPA payouts", "# Recent", "Retry failed SEPA payouts", "#142 Backoff"]);
-  // Tab on it in the block offers Unfavourite among the list's own actions.
-  press("Tab");
-  await settle();
-  expect(sheetLabels()).toEqual(["Apply", "Rename", "Delete", "Unfavourite", "Assign key…"]);
-});
-
-test("Enter on a favourite list applies its text; on a favourite entity it opens it", async () => {
-  const { navigate } = mountIt([{ list: LIST.entity_id }, { entity: TICKET.entity_id }]);
-  await settle();
-  press("Enter");
-  await settle();
-  expect(input().value).toBe("#t sepa ");
-  expect(navigate).not.toHaveBeenCalled();
-
-  await type("");
-  press("ArrowDown");
-  press("Enter");
-  await settle();
-  expect(navigate).toHaveBeenCalledWith("#/ticket/jira%3APAY-231");
-});

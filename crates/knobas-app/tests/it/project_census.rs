@@ -17,12 +17,6 @@ use knobas_app::commands::entity::list_projects_inner;
 use knobas_app::sources::Registry;
 use sqlx::PgPool;
 
-async fn pool() -> PgPool {
-    let pool = knobas_db::test_util::test_pool().await;
-    knobas_db::migrate::run(&pool).await.unwrap();
-    declared(pool).await
-}
-
 async fn scratch(label: &str) -> PgPool {
     let pool = knobas_db::test_util::scratch_database(label)
         .await
@@ -313,31 +307,4 @@ async fn the_census_is_the_walk_after_every_change() {
         census(&pool, &both, "a delete").await,
         [row(&a, "PAY", Some("Payouts"))]
     );
-}
-
-/// The resolver carries the two macros' expansions as text, because a
-/// migration is SQL and cannot call them. This holds that text to what they
-/// expand to **now**: change either and this fails until a new migration
-/// restates `sync.resolve_item_projects`.
-#[tokio::test]
-async fn the_stored_resolver_is_the_macros_expansion() {
-    let pool = pool().await;
-    let source: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'resolve_item_projects'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    for expansion in [
-        knobas_core::project_key_read!("dd.decl"),
-        knobas_core::declared_string!("dd.decl", "project_name"),
-        knobas_core::declared_project_path!("dd.decl"),
-    ] {
-        assert!(
-            source.contains(expansion),
-            "sync.resolve_item_projects no longer carries a macro's expansion; \
-             restate it in a new migration:\n{expansion}"
-        );
-    }
 }

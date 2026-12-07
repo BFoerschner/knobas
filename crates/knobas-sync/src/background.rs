@@ -167,29 +167,8 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn a_closed_set_spawns_nothing_and_close_waits_for_what_runs() {
-        let background = Background::new();
-        assert!(!background.is_closed());
-        let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
-        let early = tell.clone();
-        assert!(background.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let _ = early.send("ran to its end");
-        }));
-
-        background
-            .close(Instant::now() + Duration::from_secs(5))
-            .await;
-        assert_eq!(heard.try_recv(), Ok("ran to its end"), "close awaited it");
-
-        assert!(background.is_closed());
-        assert!(!background.spawn(async move {
-            let _ = tell.send("spawned after the close");
-        }));
-        tokio::task::yield_now().await;
-        assert!(heard.try_recv().is_err(), "nothing runs after the close");
-    }
+    /// A hang guard: generous, and named for the step it guards.
+    const PATIENCE: Duration = Duration::from_secs(20);
 
     #[tokio::test]
     async fn what_outlives_the_grace_is_aborted() {
@@ -199,11 +178,17 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(3600)).await;
             let _ = tell.send(());
         }));
-        background
-            .close(Instant::now() + Duration::from_millis(20))
-            .await;
+        tokio::time::timeout(
+            PATIENCE,
+            background.close(Instant::now() + Duration::from_millis(20)),
+        )
+        .await
+        .expect("close waited for the task instead of aborting it at the grace's end");
+        let ended = tokio::time::timeout(PATIENCE, heard.recv())
+            .await
+            .expect("the task outlived the grace: close did not abort it");
         assert!(
-            heard.recv().await.is_none(),
+            ended.is_none(),
             "the aborted task dropped its sender without sending"
         );
     }

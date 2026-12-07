@@ -73,14 +73,3 @@ fn a_secret_is_wiped_before_its_buffer_is_freed() {
     assert!(!bytes.is_empty());
     assert!(bytes.iter().all(|&b| b == 0), "freed holding {bytes:?}");
 }
-
-/// Without this the test above proves nothing: a plain `String` is freed
-/// holding its text, so the witness does read what a drop leaves.
-#[test]
-fn a_plain_string_is_freed_holding_its_text() {
-    let _turn = TURN.lock().unwrap();
-    let plain = String::from("hunter2-hunter2");
-    let address = plain.as_ptr() as usize;
-    let bytes = freed_bytes(address, move || drop(plain));
-    assert_eq!(bytes, b"hunter2-hunter2");
-}

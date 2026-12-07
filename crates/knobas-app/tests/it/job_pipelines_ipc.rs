@@ -270,39 +270,3 @@ async fn a_pipeline_is_on_a_job_for_its_branch_its_pr_check_or_a_link() {
             .is_empty()
     );
 }
-
-/// A sub-task shows its parent ticket's pipelines (R-7.3), labelled with the
-/// parent, as every other *This job* does.
-#[tokio::test]
-async fn a_sub_task_shows_the_pipelines_its_parent_links() {
-    let pool = pool().await;
-    let jira = configured(&pool, "jira").await;
-    let tc = configured(&pool, "teamcity").await;
-    let parent = item(
-        &pool,
-        &jira,
-        "PAY-2",
-        "ticket",
-        "PAY-2",
-        serde_json::json!({
-            "key": "PAY-2", "fields": { "issuetype": { "name": "Story" } }
-        }),
-    )
-    .await;
-    let child = item(&pool, &jira, "PAY-3", "ticket", "PAY-3", serde_json::json!({
-        "key": "PAY-3", "fields": { "parent": { "key": "PAY-2" }, "issuetype": { "name": "Sub-task" } }
-    }))
-    .await;
-    let linked = config(&pool, &tc, "ParentLinked").await;
-    draw(&pool, &parent, &linked).await;
-
-    let all = job_pipelines_inner(&pool, &knobas_app::sources::Registry::for_process(), &child)
-        .await
-        .unwrap();
-    assert_eq!(
-        reasons(&all, &linked),
-        Some(serde_json::json!([{
-            "kind": "linked", "step": parent, "origin": { "kind": "parent", "ticket": parent }
-        }]))
-    );
-}

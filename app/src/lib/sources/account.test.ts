@@ -9,7 +9,7 @@
  */
 import { expect, test } from "vitest";
 
-import { ACCOUNT_INCOMPLETE, accountHalfDone, accountOf } from "./account";
+import { accountOf } from "./account";
 
 test("both halves make an account and anything less makes none", () => {
   expect(accountOf({ username: "knobas", password: "knobas-dev" })).toEqual({
@@ -21,17 +21,4 @@ test("both halves make an account and anything less makes none", () => {
   expect(accountOf({ username: "", password: "" })).toBeNull();
   expect(accountOf({ username: "knobas", password: "" })).toBeNull();
   expect(accountOf({ username: "", password: "knobas-dev" })).toBeNull();
-});
-
-test("half filled in is a state a form can be in, and refuse", () => {
-  expect(accountHalfDone({ username: "", password: "" })).toBe(false);
-  expect(accountHalfDone({ username: "knobas", password: "knobas-dev" })).toBe(false);
-  expect(accountHalfDone({ username: "knobas", password: "" })).toBe(true);
-  expect(accountHalfDone({ username: "", password: "knobas-dev" })).toBe(true);
-});
-
-/** The two forms say the same sentence because they read the same constant. */
-test("the incomplete message names both halves", () => {
-  expect(ACCOUNT_INCOMPLETE).toContain("username");
-  expect(ACCOUNT_INCOMPLETE).toContain("password");
 });

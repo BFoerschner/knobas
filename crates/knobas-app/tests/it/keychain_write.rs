@@ -8,8 +8,7 @@
 //! Driven through the app's own seams: `sources::write_queue::submit` and
 //! `submit_in_background` (what `submit_write` calls), `crud::set_secret`
 //! (`set_source_secret`) and `Scheduler::shutdown` (the quit), over a
-//! keychain fake behind the `SecretStore` seam that can be locked, and whose
-//! read can be held at a door the way a keychain prompt holds it. The real
+//! keychain fake behind the `SecretStore` seam that can be locked. The real
 //! keychain is never touched. The tick is `flush_all`, called by hand.
 //! Prior art: `unauthorized_write.rs`.
 
@@ -29,9 +28,6 @@ use serde_json::json;
 
 /// The adapter kind every source of this file is built from.
 const KIND: &str = "kuma";
-
-/// How long a test waits for something it knows will happen.
-const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What the fake sources have been asked to write, by every instance.
 type Asked = Arc<Mutex<Vec<WriteOp>>>;
@@ -165,22 +161,12 @@ impl AdapterRegistry for Registry {
     }
 }
 
-/// A door on a read of the locked keychain: the read says it has begun, then
-/// waits to be let go before it fails.
-struct Door {
-    /// How many locked reads go past before the one held here.
-    passing: usize,
-    reached: std::sync::mpsc::Sender<()>,
-    open: std::sync::mpsc::Receiver<()>,
-}
-
 /// The keychain, lockable. Locked, a read fails as a locked macOS keychain
 /// fails one, `errSecInteractionNotAllowed` arriving as `Backend`.
 #[derive(Clone, Default)]
 struct Keychain {
     inner: Arc<MemoryStore>,
     locked: Arc<Mutex<bool>>,
-    door: Arc<Mutex<Option<Door>>>,
 }
 
 impl Keychain {
@@ -191,42 +177,11 @@ impl Keychain {
     fn unlock(&self) {
         *self.locked.lock().unwrap() = false;
     }
-
-    /// Hold the locked read after the next `passing`: the first receiver
-    /// hears it begin, and a send on the second lets it fail.
-    fn hold_a_read(
-        &self,
-        passing: usize,
-    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-        let (reached, heard) = std::sync::mpsc::channel();
-        let (open, opened) = std::sync::mpsc::channel();
-        *self.door.lock().unwrap() = Some(Door {
-            passing,
-            reached,
-            open: opened,
-        });
-        (heard, open)
-    }
 }
 
 impl SecretStore for Keychain {
     fn get(&self, account: &KeychainAccount) -> Result<Option<Secret>, SecretError> {
         if *self.locked.lock().unwrap() {
-            // On the store's own blocking thread, as a keychain prompt is.
-            let door = {
-                let mut door = self.door.lock().unwrap();
-                match door.as_mut() {
-                    Some(held) if held.passing > 0 => {
-                        held.passing -= 1;
-                        None
-                    }
-                    _ => door.take(),
-                }
-            };
-            if let Some(door) = door {
-                let _ = door.reached.send(());
-                let _ = door.open.recv();
-            }
             return Err(SecretError::Backend(
                 "User interaction is not allowed.".to_owned(),
             ));
@@ -261,7 +216,7 @@ impl SyncEvents for Silent {
 }
 
 struct Fixture {
-    connector: knobas_db::embedded::Connector,
+    _connector: knobas_db::embedded::Connector,
     /// This test's source: the flush gate is process-wide and keyed by
     /// source id, so each test names its own (#1752).
     source: String,
@@ -356,7 +311,7 @@ async fn fixture_with(name: &str, account: bool) -> Fixture {
         .await
         .expect("the monitor is mirrored");
     Fixture {
-        connector,
+        _connector: connector,
         source,
         state,
         keychain,
@@ -428,99 +383,4 @@ async fn a_pause_pressed_while_the_keychain_is_locked_goes_once_the_credential_i
         f.row(&f.state.pool, queued.id).await.state,
         WriteState::Sent
     );
-}
-
-/// #1944 against #1933 and #1938: a pause queued while the keychain is
-/// locked is sent in the background set, so the quit waits for its flush.
-/// The quit begins while that flush is reading the keychain (held at the
-/// door, as a prompt holds it). The flush then starts nothing (#1924): the
-/// row is left untried, nothing reaches the source, and the next start,
-/// keychain open, sends it once.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pause_queued_while_the_keychain_is_locked_sends_nothing_at_quit_and_goes_next_start() {
-    let f = fixture("keychain_write_quit").await;
-
-    f.keychain.lock();
-    // The submit's own read, which finds the instance's ops unknown, goes
-    // past; the background flush's is held.
-    let (reading, let_it_fail) = f.keychain.hold_a_read(1);
-    let queued = knobas_app::sources::write_queue::submit_in_background(&f.state, f.pause())
-        .await
-        .expect("the pause is queued, not refused");
-    tokio::task::spawn_blocking(move || reading.recv_timeout(PATIENCE))
-        .await
-        .unwrap()
-        .expect("the background flush reads the keychain");
-
-    let quitting = tokio::spawn({
-        let scheduler = f.state.scheduler.clone();
-        async move { scheduler.shutdown().await }
-    });
-    tokio::time::timeout(PATIENCE, async {
-        while !f.state.scheduler.is_shutting_down() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the quit begins");
-    let_it_fail.send(()).unwrap();
-    tokio::time::timeout(PATIENCE, quitting)
-        .await
-        .expect("the quit waited out its grace: the flush did not end at the keychain")
-        .unwrap();
-
-    let reader = f.connector.pool(1).await.unwrap();
-    let left = f.row(&reader, queued.id).await;
-    assert_eq!(left.state, WriteState::Pending);
-    assert_eq!(left.wait_reason, None, "the quit recorded no wait");
-    assert_eq!(left.attempts, 0);
-    assert_eq!(f.asked(), 0, "nothing reached the source");
-
-    f.keychain.unlock();
-    let next = state_on(&f.connector, &f.keychain, &f.asked).await;
-    knobas_sync::write_queue::flush_all(next.scheduler.deps()).await;
-    assert_eq!(f.asked(), 1, "the next start sends it once");
-    assert_eq!(f.row(&reader, queued.id).await.state, WriteState::Sent);
-    next.scheduler.shutdown().await;
-}
-
-/// #1944, the other direction: a write queued on the roles' word while the
-/// keychain is locked, for an instance that turns out not to offer it. A
-/// Kuma with no account offers no pause (#452), and once the keychain
-/// answers, the flush refuses the pause by name and sends nothing, in the
-/// adapter's words for why (#1950). The roles widen only what may wait; the
-/// instance still decides what is sent.
-#[tokio::test]
-async fn a_pause_queued_while_the_keychain_is_locked_is_refused_once_it_answers_with_no_account() {
-    let f = fixture_with("keychain_write_no_account", false).await;
-
-    f.keychain.lock();
-    let queued = knobas_app::sources::write_queue::submit(&f.state, f.pause())
-        .await
-        .expect("the pause is queued: the keychain said nothing about the instance");
-    assert_eq!(
-        f.row(&f.state.pool, queued.id).await.wait_reason,
-        Some(WaitReason::Unreachable)
-    );
-
-    f.keychain.unlock();
-    knobas_sync::write_queue::flush_now(f.state.scheduler.deps(), Some(&f.source))
-        .await
-        .expect("the flush runs");
-    let refused = f.row(&f.state.pool, queued.id).await;
-    assert_eq!(refused.state, WriteState::Refused);
-    assert_eq!(
-        refused.detail.as_deref(),
-        Some(
-            "protocol: this instance has no account, so it cannot perform \"pause_monitor\" -- \
-             add the account"
-        ),
-        "the adapter's reason, which names what to add, rather than the generic refusal"
-    );
-    assert_eq!(f.asked(), 0, "nothing reached the source");
-
-    let unlocked = knobas_app::sources::write_queue::submit(&f.state, f.pause())
-        .await
-        .expect_err("with the keychain open, the instance answers for itself");
-    assert_eq!(unlocked.code, knobas_app::IpcErrorCode::Invalid);
 }

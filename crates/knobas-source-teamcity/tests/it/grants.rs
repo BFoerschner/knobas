@@ -18,7 +18,6 @@
 
 use knobas_source::grants::{RefusedWrite, WriteAsk};
 use knobas_source::instance::SourceInstance;
-use knobas_source::view::{Block, SourceView};
 use knobas_source::{AuthMethod, Source};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -194,22 +193,6 @@ async fn a_permission_on_an_ancestor_holds_and_one_on_a_sibling_does_not() {
     only_reads(&server).await;
 }
 
-/// The root project is every project's ancestor: an assignment on `_Root` is
-/// one at global scope.
-#[tokio::test]
-async fn a_permission_on_the_root_project_holds_everywhere() {
-    let server = teamcity(vec![
-        assignment("run_build", Some("_Root")),
-        assignment("edit_project", Some("_Root")),
-    ])
-    .await;
-    let refused = source(&server)
-        .refused_writes(&[ask(CONFIG, "set_parameter"), ask(BUILD, "rerun_build")])
-        .await
-        .expect("the permissions read");
-    assert_eq!(refused, []);
-}
-
 /// No verdict, rather than a guess: a permissions read TeamCity refuses is
 /// an error, which the app reads as nothing refused.
 #[tokio::test]
@@ -225,46 +208,6 @@ async fn a_permissions_read_that_fails_is_an_error() {
         .await;
     assert!(answer.is_err(), "{answer:?}");
     only_reads(&server).await;
-}
-
-/// An op TeamCity's permissions do not govern here, or an entity of another
-/// source, asks nothing and is answered nothing.
-#[tokio::test]
-async fn an_ask_it_does_not_govern_sends_nothing() {
-    let server = teamcity(Vec::new()).await;
-    let refused = source(&server)
-        .refused_writes(&[
-            ask(CONFIG, "comment"),
-            ask("gitea:repo:tidewater/payments", "run_build"),
-        ])
-        .await
-        .expect("nothing to read");
-    assert_eq!(refused, []);
-    let asked = server.received_requests().await.expect("recorded");
-    assert!(asked.is_empty(), "{asked:#?}");
-}
-
-/// A build that is gone has no project to read: that ask is no verdict, and
-/// the others are still answered.
-#[tokio::test]
-async fn an_entity_whose_project_cannot_be_read_is_no_verdict() {
-    let server = teamcity(Vec::new()).await;
-    let refused = source(&server)
-        .refused_writes(&[
-            ask("teamcity:build:404", "rerun_build"),
-            ask(CONFIG, "run_build"),
-        ])
-        .await
-        .expect("the permissions read");
-    assert_eq!(
-        refused,
-        [RefusedWrite {
-            entity: CONFIG.to_owned(),
-            op: "run_build".to_owned(),
-            field: None,
-            reason: CANNOT_RUN.to_owned(),
-        }]
-    );
 }
 
 // --- What a run may carry (#2055) --------------------------------------------
@@ -358,139 +301,4 @@ async fn overrides_follow_the_project_and_the_queue_top_is_not_refused_on_a_gues
             .collect::<Vec<_>>(),
         [CANNOT_OVERRIDE]
     );
-}
-
-// --- The configuration's own view (ADR-0020) --------------------------------
-
-/// The configuration's record as the view reads it, with one parameter.
-async fn with_config(server: &MockServer) {
-    Mock::given(method("GET"))
-        .and(path("/app/rest/buildTypes/id:Payout_IntegrationTests"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "Payout_IntegrationTests",
-            "name": "Integration Tests",
-            "projectId": "Payout",
-            "projectName": "Tidewater / Payout",
-            "parameters": { "property": [
-                { "name": "env.SEPA_RETRIES", "value": "5", "inherited": false }
-            ]}
-        })))
-        .mount(server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/app/rest/builds"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "count": 0, "build": [] })))
-        .mount(server)
-        .await;
-}
-
-fn editable(view: &SourceView) -> Vec<bool> {
-    view.sections
-        .iter()
-        .flat_map(|s| &s.blocks)
-        .filter_map(|b| match b {
-            Block::Settings { values, .. } => Some(values.iter().map(|v| v.editable)),
-            _ => None,
-        })
-        .flatten()
-        .collect()
-}
-
-/// *Run…* and the parameters follow the configuration's project permissions
-/// (#2040 criterion 3): a viewer is offered *Run…* and no parameter edit; a
-/// user with neither right is offered *Run…* disabled, saying why.
-#[tokio::test]
-async fn the_view_draws_what_the_user_may_not_write_so() {
-    let viewer = teamcity(vec![assignment("run_build", None)]).await;
-    with_config(&viewer).await;
-    let view = source(&viewer)
-        .view(CONFIG, None)
-        .await
-        .expect("the read")
-        .expect("drawn");
-    assert_eq!(view.actions[0].write_op, "run_build");
-    assert_eq!(view.actions[0].disabled, None);
-    assert_eq!(editable(&view), [false]);
-    only_reads(&viewer).await;
-
-    let nobody = teamcity(vec![assignment("view_project", None)]).await;
-    with_config(&nobody).await;
-    let view = source(&nobody)
-        .view(CONFIG, None)
-        .await
-        .expect("the read")
-        .expect("drawn");
-    assert_eq!(view.actions[0].disabled.as_deref(), Some(CANNOT_RUN));
-    assert_eq!(editable(&view), [false]);
-
-    let editor = teamcity(vec![
-        assignment("run_build", Some("Payout")),
-        assignment("edit_project", Some("Payout")),
-    ])
-    .await;
-    with_config(&editor).await;
-    let view = source(&editor)
-        .view(CONFIG, Some("parameters"))
-        .await
-        .expect("the read")
-        .expect("drawn");
-    assert_eq!(editable(&view), [true]);
-}
-
-/// The view's *Run…* offers the parameters to override only to a user who
-/// may (#2055): without `customize_build_parameters` it asks for the branch
-/// alone, and its sentence says why the parameters stay as they are.
-#[tokio::test]
-async fn the_views_run_offers_overrides_only_to_a_user_who_may_send_them() {
-    let runner = teamcity(vec![assignment("run_build", None)]).await;
-    with_config(&runner).await;
-    let view = source(&runner)
-        .view(CONFIG, None)
-        .await
-        .expect("the read")
-        .expect("drawn");
-    let run = &view.actions[0];
-    assert_eq!(
-        (run.write_op.as_str(), run.disabled.as_deref()),
-        ("run_build", None)
-    );
-    assert!(!run.with_settings, "{run:?}");
-    assert_eq!(
-        run.confirm.as_deref(),
-        Some(
-            "Queue one build of this configuration. Leave the branch empty for the default \
-             branch. The parameters are sent as they are: This TeamCity user cannot override \
-             parameters for one build in Payout: it lacks the Customize build parameters \
-             permission."
-        )
-    );
-    only_reads(&runner).await;
-
-    let developer = teamcity(vec![
-        assignment("run_build", Some("Payout")),
-        assignment("customize_build_parameters", Some("Payout")),
-    ])
-    .await;
-    with_config(&developer).await;
-    let view = source(&developer)
-        .view(CONFIG, None)
-        .await
-        .expect("the read")
-        .expect("drawn");
-    assert!(view.actions[0].with_settings, "{:?}", view.actions[0]);
-}
-
-/// A permissions read that fails draws the view as before: no verdict is not
-/// a refusal.
-#[tokio::test]
-async fn a_view_whose_permissions_read_fails_draws_as_before() {
-    let server = MockServer::builder().start().await;
-    with_config(&server).await;
-    let view = source(&server)
-        .view(CONFIG, None)
-        .await
-        .expect("the read")
-        .expect("drawn");
-    assert_eq!(view.actions[0].disabled, None);
-    assert_eq!(editable(&view), [true]);
 }

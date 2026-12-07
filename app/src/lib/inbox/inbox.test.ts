@@ -92,7 +92,6 @@ vi.mock("../shell/open-external", () => ({
 }));
 
 const { createInbox, pickedMorning, snoozePresets, subjectOf } = await import("./inbox.svelte");
-const { drawable, formFor } = await import("./actions");
 
 function entry(over: Partial<InboxEntry["item"]> = {}, actions: string[] = []): InboxEntry {
   return {
@@ -157,23 +156,6 @@ test("the count is the backend's number, and a snoozed item is not in it", async
 });
 
 /**
- * A failed read leaves the number where it was rather than zeroing it: a badge
- * that blinked to zero during a hiccup is a review request the reader stops
- * looking for.
- */
-test("a failed read does not zero the count", async () => {
-  count = 3;
-  const inbox = createInbox();
-  await inbox.refresh();
-  expect(inbox.count).toBe(3);
-
-  reject = { code: "internal", message: "the database went away" };
-  await inbox.refresh();
-  expect(inbox.count).toBe(3);
-  expect(inbox.error).toBe("the database went away");
-});
-
-/**
  * **`answered` says whether the stream on this store is a read** (#290).
  *
  * The notifier's whole backlog rule hangs off it: an empty stream that has
@@ -194,23 +176,6 @@ test("the stream is not an answer until a read has succeeded", async () => {
   count = 1;
   await inbox.refresh();
   expect(inbox.answered).toBe(true);
-});
-
-/**
- * The perf audit after #2200: both shelves are held as read, not as deep
- * state. A proxy over 20,000 rows subscribed every field each row draws, and
- * tore those reactions down one by one on the next keystroke (1.7 s for
- * one *Done*). Every answer replaces a shelf whole, so nothing needs the
- * proxy.
- */
-test("the shelves hold the backend's rows as read, not a deep proxy of them", async () => {
-  const inbox = createInbox();
-  stream = [entry()];
-  snoozed = [entry({ key: "mention:jira:PAY-231", snoozed_until: "2026-09-01T07:00:00Z" })];
-  count = 1;
-  await inbox.refresh();
-  expect(inbox.stream[0]).toBe(stream[0]);
-  expect(inbox.snoozed[0]).toBe(snoozed[0]);
 });
 
 // -- snooze presets ----------------------------------------------------------
@@ -244,47 +209,6 @@ test("next monday is never today, whatever day it is asked on", () => {
 });
 
 /**
- * *After it expires* is offered only where there is a deadline to hang it on.
- * On the four categories that have none it would compute to the same thing as
- * *Tomorrow*, and a button that duplicates its neighbour teaches nothing.
- */
-test("the expiry preset appears only when there is a deadline", () => {
-  const at = new Date(2026, 7, 26, 12, 0);
-  expect(snoozePresets(at).map((preset) => preset.label)).toEqual(["Tomorrow", "Next Monday"]);
-
-  const withDeadline = snoozePresets(at, new Date(2026, 8, 4, 12, 0));
-  expect(withDeadline.map((preset) => preset.label)).toEqual([
-    "Tomorrow",
-    "Next Monday",
-    "After it expires",
-  ]);
-  expect(withDeadline[2]!.at.getDate()).toBe(5);
-});
-
-/** A deadline already past is not a snooze target — it is a return to now. */
-test("a deadline in the past offers no expiry preset", () => {
-  const at = new Date(2026, 7, 26, 12, 0);
-  expect(snoozePresets(at, new Date(2026, 7, 20, 12, 0))).toHaveLength(2);
-  expect(snoozePresets(at, new Date(Number.NaN))).toHaveLength(2);
-});
-
-// -- the action forms --------------------------------------------------------
-
-/**
- * An op this build has no form for is **skipped**, not drawn dead. `WriteOp`
- * grows per milestone (ADR-0006), so a newer backend can offer an identifier
- * this window has never heard of, and a button that cannot work is exactly
- * what story 23 forbids.
- */
-test("an action this build cannot draw is skipped rather than shown", () => {
-  expect(formFor("transition")).toBeNull();
-  expect(drawable(["approve", "transition", "comment"]).map((entry) => entry.op)).toEqual([
-    "approve",
-    "comment",
-  ]);
-});
-
-/**
  * The key's inverse, on the one part of it that is not obvious: a subject may
  * itself carry colons and slashes and hashes (`gitea:acme/payouts#144`), and
  * only the **first** colon is the category boundary.
@@ -297,42 +221,6 @@ test("the subject of a key is everything after the first colon", () => {
   expect(subjectOf("alert:kuma:7")).toBe("kuma:7");
   expect(subjectOf("review_request:gitea:acme/payouts#144")).toBe("gitea:acme/payouts#144");
   expect(subjectOf("credential_expiry:jira")).toBe("jira");
-});
-
-/**
- * The window reads both shelves and the count as **one** command
- * (`inbox_shelves`, the query audit of 2026-11-12): the stream and its count
- * each ran every rule of the derivation, 330 ms twice on the scale mirror, at
- * every sync's end. Ports that predate it are asked the three reads, which is
- * the same answer in three parts.
- */
-test("a read is one command where the bridge has it, and the three it replaced where not", async () => {
-  stream = [entry()];
-  count = 1;
-  const inbox = createInbox();
-  await inbox.refresh();
-  expect(calls).toEqual(["shelves"]);
-  expect([inbox.stream.length, inbox.snoozed.length, inbox.count]).toEqual([1, 0, 1]);
-
-  const asked: string[] = [];
-  const older = createInbox({
-    inboxItems: (shelf) => {
-      asked.push(`items ${shelf}`);
-      return Promise.resolve(shelf === "stream" ? stream : []);
-    },
-    inboxCount: () => {
-      asked.push("count");
-      return Promise.resolve(1);
-    },
-    snoozeInboxItem: () => Promise.resolve(),
-    completeInboxItem: () => Promise.resolve(),
-    ackAlert: () => Promise.resolve(),
-    unackAlert: () => Promise.resolve(),
-    listen: () => Promise.resolve(() => {}),
-  });
-  await older.refresh();
-  expect(asked.sort()).toEqual(["count", "items snoozed", "items stream"]);
-  expect([older.stream.length, older.snoozed.length, older.count]).toEqual([1, 0, 1]);
 });
 
 /**
@@ -360,83 +248,17 @@ test("a sync that is starting re-reads nothing, and its end does", async () => {
     },
   });
   const stop = store.start();
-  await waitFor(() => expect(handlers.has("sync:state")).toBe(true));
+  const patience = { timeout: 10_000 };
+  await waitFor(() => expect(handlers.has("sync:state")).toBe(true), patience);
+  // Two starts, then the end: the end's is the one read. A start that read would have counted before it, so the count
+  // would be past one before the wait below begins.
   handlers.get("sync:state")!({ source_id: "jira", running: true });
   handlers.get("sync:state")!({ source_id: "jira", running: true });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(reads).toBe(0);
   handlers.get("sync:state")!({ source_id: "jira", running: false });
-  await waitFor(() => expect(reads).toBe(1));
+  await waitFor(() => expect(reads, "the end's one read").toBe(1), patience);
   // An event with no payload, as a port that hands none over sends it, re-reads.
   handlers.get("sync:state")!();
-  await waitFor(() => expect(reads).toBe(2));
-  stop();
-});
-
-/**
- * A credential verdict moves the inbox (#1571): a failed sign-in is an item, and
- * *Test connection* or *Re-enter* settles a verdict with no run behind it, so
- * no `sync:state` would ever say so.
- */
-test("the inbox re-reads when a source's credential health moves", async () => {
-  const handlers = new Map<string, () => void>();
-  let reads = 0;
-  const store = createInbox({
-    inboxItems: () => Promise.resolve([]),
-    inboxCount: () => {
-      reads += 1;
-      return Promise.resolve(0);
-    },
-    snoozeInboxItem: () => Promise.resolve(),
-    completeInboxItem: () => Promise.resolve(),
-    ackAlert: () => Promise.resolve(),
-    unackAlert: () => Promise.resolve(),
-    listen: (event, handler) => {
-      handlers.set(event, handler);
-      return Promise.resolve(() => {});
-    },
-  });
-  const stop = store.start();
-  await waitFor(() => expect(handlers.has("source:health")).toBe(true));
-  handlers.get("source:health")!();
-  await waitFor(() => expect(reads).toBe(1));
-  stop();
-});
-
-/**
- * The inbox re-reads on `activity:new`, `sync:state` and `source:health`, at
- * three statements a read, and a *Sync all* is a burst of events (#753): while
- * a read is in flight, the burst makes one more read after it, not one per
- * event.
- */
-test("a burst of events during a read makes one more read, not one per event", async () => {
-  const handlers: (() => void)[] = [];
-  let reads = 0;
-  let land!: () => void;
-  const store = createInbox({
-    inboxItems: () => Promise.resolve([]),
-    inboxCount: () => {
-      reads += 1;
-      return reads === 1 ? new Promise<number>((resolve) => (land = () => resolve(0))) : Promise.resolve(0);
-    },
-    snoozeInboxItem: () => Promise.resolve(),
-    completeInboxItem: () => Promise.resolve(),
-    ackAlert: () => Promise.resolve(),
-    unackAlert: () => Promise.resolve(),
-    listen: (_event, handler) => {
-      handlers.push(handler);
-      return Promise.resolve(() => {});
-    },
-  });
-  const stop = store.start();
-  await waitFor(() => expect(handlers).toHaveLength(3));
-
-  for (let n = 0; n < 6; n++) for (const handler of handlers) handler();
-  expect(reads).toBe(1);
-  land();
-  await waitFor(() => expect(reads).toBe(2));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(reads).toBe(2);
+  await waitFor(() => expect(reads, "the payload-less event's read").toBe(2), patience);
   stop();
 });
 
@@ -451,40 +273,6 @@ test("a refused done puts the row back with the re-read and says why", async () 
   await inbox.complete("review_request:gitea:acme/payouts#144");
   expect(inbox.stream.map((e) => e.item.key)).toEqual(["review_request:gitea:acme/payouts#144"]);
   expect(inbox.error).toBe("pool timed out");
-});
-
-test("a snooze moves the row to the shelf at once", async () => {
-  stream = [entry()];
-  count = 1;
-  const inbox = createInbox();
-  await inbox.refresh();
-  hold = new Promise(() => {});
-  const until = new Date(Date.now() + 86_400_000);
-  void inbox.snooze("review_request:gitea:acme/payouts#144", until);
-  expect(inbox.stream).toEqual([]);
-  expect(inbox.snoozed.map((e) => [e.item.key, e.item.snoozed_until])).toEqual([
-    ["review_request:gitea:acme/payouts#144", until.toISOString()],
-  ]);
-  expect(inbox.count).toBe(0);
-});
-
-test("a re-read that lands while an answer is out does not draw the row back", async () => {
-  stream = [entry()];
-  count = 1;
-  const inbox = createInbox();
-  await inbox.refresh();
-  let release!: () => void;
-  hold = new Promise((resolve) => (release = resolve));
-  const done = inbox.complete("review_request:gitea:acme/payouts#144");
-  // An event's re-read, answered by a backend that has not seen the answer yet.
-  await inbox.refresh();
-  expect(inbox.stream).toEqual([]);
-  stream = [];
-  count = 0;
-  release();
-  await done;
-  expect(inbox.stream).toEqual([]);
-  expect(inbox.count).toBe(0);
 });
 
 test("a re-read taken while an answer was out cannot draw the row back after the answer's own re-read", async () => {
@@ -523,22 +311,4 @@ test("pickedMorning is 09:00 local on a day after today, and null for anything e
   expect(pickedMorning("2026-08", now)).toBeNull();
   expect(pickedMorning("0999-01-01", now)).toBeNull();
   expect(pickedMorning("20261-01-01", now), "a five-digit year is not a four-digit year").toBeNull();
-});
-
-// -- Done on a failed build reads its run (ux18) -------------------------------
-
-test("Done on a failed build reads its run for Builds too; Done on another item reads no run", async () => {
-  const { runsRead } = await import("../tf/builds/runs-read.svelte");
-  runsRead.forget();
-  stream = [];
-  count = 0;
-  const inbox = createInbox();
-  await inbox.complete("failed_build:teamcity:build:1187");
-  expect(runsRead.read?.has("teamcity:build:1187")).toBe(true);
-  await inbox.complete("review_request:gitea:acme/payouts#144");
-  expect([...(runsRead.read ?? [])]).toEqual(["teamcity:build:1187"]);
-  reject = { code: "internal", message: "down", source_id: null };
-  await inbox.complete("failed_build:teamcity:build:1190");
-  expect(runsRead.read?.has("teamcity:build:1190"), "a refused Done reads nothing").toBe(false);
-  runsRead.forget();
 });

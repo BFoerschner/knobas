@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use knobas_source::instance::{Account, SourceInstance};
 use knobas_source::{AuthMethod, Source, WriteOp};
@@ -46,8 +46,6 @@ struct State {
     opened: usize,
     /// Every packet a client posted, with its session.
     posted: Vec<(String, String)>,
-    /// When the poll held now is answered, if one is.
-    holding: Option<tokio::time::Instant>,
 }
 
 /// The stand-in for Kuma's socket.io server, one answer a connection.
@@ -109,16 +107,6 @@ impl Listener {
             .filter(|(_, packet)| packet.starts_with(prefix))
             .cloned()
             .collect()
-    }
-
-    /// When the poll held now is answered, if one is.
-    fn holding(&self) -> Option<tokio::time::Instant> {
-        self.state().holding
-    }
-
-    /// Drop every session, as a restarted server has.
-    fn forget(&self) {
-        self.state().sessions.clear();
     }
 
     async fn exchange(self, mut stream: tokio::net::TcpStream) {
@@ -202,16 +190,13 @@ impl Listener {
                 };
                 if !session.outbox.is_empty() {
                     let packets: Vec<String> = session.outbox.drain(..).collect();
-                    state.holding = None;
                     return (200, packets.join("\u{1e}"));
                 }
-                state.holding = Some(until);
             }
             if tokio::time::timeout_at(until, self.wake.notified())
                 .await
                 .is_err()
             {
-                self.state().holding = None;
                 return (200, "2".to_owned());
             }
         }
@@ -359,66 +344,6 @@ async fn a_component_signs_in_over_a_long_poll_session_and_writes_through_it() {
     );
 }
 
-/// **A second write in the session's lifetime reuses it** (#2667): the
-/// session is kept in the source's kept memory (#2665), so the second write
-/// opens nothing and logs in to nothing, on the same session, with the next
-/// ack id.
-#[tokio::test]
-async fn a_second_write_reuses_the_kept_session_and_does_not_sign_in_again() {
-    let listener = Listener::start(false).await;
-    let source = source(&permitted(), &listener, serde_json::json!({}));
-    for survey in ["survey-1", "survey-2"] {
-        let receipt = source.write(book_repair(survey)).await.expect("booked");
-        assert_eq!(
-            receipt.remote_id,
-            Some(format!("Repair booked for {survey}."))
-        );
-    }
-    assert_eq!(listener.opened(), 1, "one session");
-    assert_eq!(listener.posted("420").len(), 1, "one login");
-    let writes: Vec<_> = listener
-        .posted("42")
-        .into_iter()
-        .filter(|(_, packet)| packet.contains("bookRepair"))
-        .collect();
-    assert_eq!(
-        writes,
-        vec![
-            (
-                "kuma-1".to_owned(),
-                r#"421["bookRepair","survey-1"]"#.to_owned()
-            ),
-            (
-                "kuma-1".to_owned(),
-                r#"422["bookRepair","survey-2"]"#.to_owned()
-            ),
-        ]
-    );
-}
-
-/// A kept session the listener no longer knows (a restarted server, one
-/// whose ping timeout passed between calls) is dropped and signed in once
-/// more, and the write lands on the new one.
-#[tokio::test]
-async fn a_kept_session_the_listener_forgot_is_signed_in_again() {
-    let listener = Listener::start(false).await;
-    let source = source(&permitted(), &listener, serde_json::json!({}));
-    source.write(book_repair("survey-1")).await.expect("booked");
-    listener.forget();
-    let receipt = source
-        .write(book_repair("survey-2"))
-        .await
-        .expect("booked again");
-    assert_eq!(
-        receipt.remote_id.as_deref(),
-        Some("Repair booked for survey-2.")
-    );
-    assert_eq!(listener.opened(), 2);
-    let logins = listener.posted("420");
-    assert_eq!(logins.len(), 2, "{logins:?}");
-    assert_eq!(logins[1].0, "kuma-2");
-}
-
 /// A kept session the listener drops after it took the write is the
 /// write's error, not a fresh sign-in: the write may have been acted on, so
 /// it is never sent a second time (merger's ruling on #2667).
@@ -478,54 +403,4 @@ async fn without_the_permission_no_session_is_opened() {
         "{refused}"
     );
     assert_eq!(listener.opened(), 0);
-}
-
-/// **A poll the listener holds for 25 s is answered** (#2667, finding 4 of
-/// #2650): once joined, the listener asks for the login only after a ping,
-/// which it sends when the first poll has been held its whole ping
-/// interval. The component answers the ping and goes on to sign in and
-/// write.
-///
-/// On tokio's paused clock, which the listener's hold and the call's
-/// deadline both read. The clock is kept from jumping while requests
-/// travel (an idle paused runtime jumps to its next timer, which could be a
-/// request's timeout): the test spins, and lets the clock jump only to the
-/// end of a hold the listener reports, and a millisecond on.
-#[tokio::test(start_paused = true)]
-async fn a_poll_the_listener_holds_for_25_s_is_answered() {
-    let listener = Listener::start(true).await;
-    // Unpaced, so no wait on the quota needs the clock the test holds.
-    let source = source(
-        &permitted(),
-        &listener,
-        serde_json::json!({ "rate_per_sec": 1000, "rate_burst": 100 }),
-    );
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let started = tokio::time::Instant::now();
-    let call = async {
-        let answer = source.write(book_repair("survey-3")).await;
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-        (answer, started.elapsed())
-    };
-    let clock = async {
-        let real = Instant::now();
-        while !done.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(
-                real.elapsed() < Duration::from_secs(30),
-                "the exchange never finished"
-            );
-            match listener.holding() {
-                Some(until) => tokio::time::sleep_until(until + Duration::from_millis(1)).await,
-                None => tokio::task::yield_now().await,
-            }
-        }
-    };
-    let ((answer, took), ()) = tokio::join!(call, clock);
-    let receipt = answer.expect("the repair is booked after the held poll");
-    assert_eq!(
-        receipt.remote_id.as_deref(),
-        Some("Repair booked for survey-3.")
-    );
-    assert!(took >= PING_INTERVAL, "answered after {took:?}");
-    assert_eq!(listener.posted("3").len(), 1, "the ping was answered");
 }

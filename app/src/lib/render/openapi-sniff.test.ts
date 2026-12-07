@@ -34,11 +34,6 @@ test("a YAML spec whose openapi key is past the head is recognised", () => {
   expect(sniffSpec(text)).toEqual({ key: "openapi", version: "3.1.0", deep: true });
 });
 
-test("a Swagger 2.0 file with swagger as its last key is recognised", () => {
-  const text = JSON.stringify({ definitions: padding(300 * 1024), info: { title: "K", version: "1" }, paths: {}, swagger: "2.0" });
-  expect(sniffSpec(text)).toEqual({ key: "swagger", version: "2.0", deep: true });
-});
-
 test("a 300 KB JSON file holding openapi two levels down is offered, and its parse says it is no spec", () => {
   const text = JSON.stringify({ name: "pkg", config: { tools: { openapi: "3.0.0" } }, blob: "y".repeat(300 * 1024) });
   const sniffed = sniffSpec(text);

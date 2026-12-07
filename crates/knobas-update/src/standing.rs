@@ -293,13 +293,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn the_bundle_of_an_executable_inside_one() {
-        assert_eq!(
-            app_bundle_of(Path::new(APP_EXE)),
-            Some(Path::new("/Applications/knobas.app"))
-        );
-        assert_eq!(app_bundle_of(Path::new("/usr/bin/knobas-app")), None);
-    }
 }

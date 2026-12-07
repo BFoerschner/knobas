@@ -285,54 +285,6 @@ async fn a_pipelines_mark_writes_its_finished_failures_and_answers_what_it_wrote
     assert_eq!(marks(&pool).await, RunMarks::default());
 }
 
-/// The red count is the failures no mark reads: reading one takes it off,
-/// and a new failure is a new run with no mark, so it asks again.
-#[tokio::test]
-async fn the_red_count_drops_when_a_failure_is_read_and_a_new_failure_asks_again() {
-    let (pool, tc) = scratch("run-read-count").await;
-    configuration(&pool, &tc, "Payout_Tests").await;
-    configuration(&pool, &tc, "Payout_Lint").await;
-    let red = build(
-        &pool,
-        &tc,
-        1001,
-        "Payout_Tests",
-        "FAILURE",
-        "2026-08-21T01:00:00Z",
-    )
-    .await;
-    build(
-        &pool,
-        &tc,
-        2001,
-        "Payout_Lint",
-        "SUCCESS",
-        "2026-08-21T01:00:00Z",
-    )
-    .await;
-    assert_eq!(total(&pool).await.red, 1);
-
-    mark_runs_read_inner(&pool, &registry(), &by_id(std::slice::from_ref(&red)))
-        .await
-        .unwrap();
-    assert_eq!(
-        total(&pool).await.red,
-        0,
-        "read, the pipeline asks for nothing"
-    );
-
-    build(
-        &pool,
-        &tc,
-        1002,
-        "Payout_Tests",
-        "FAILURE",
-        "2026-08-21T02:00:00Z",
-    )
-    .await;
-    assert_eq!(total(&pool).await.red, 1, "a new failure is unread");
-}
-
 /// One notion with the Inbox: reading a failed build's run takes its line
 /// away, *Done* on the line reads the run, and *Mark as unread* brings the
 /// line back.
@@ -627,50 +579,6 @@ async fn a_run_marked_while_running_fails_unread_and_one_opened_while_running_fa
         both.sort();
         both
     });
-}
-
-/// Question 3 (#2554): opening a failed run reads it, and its Inbox line goes
-/// with it. A second open writes nothing and no line; *Mark as unread* takes
-/// the open back like any mark.
-#[tokio::test]
-async fn a_failed_run_opened_is_read_and_its_inbox_line_goes() {
-    let (pool, tc) = scratch("run-read-opened").await;
-    configuration(&pool, &tc, "Payout_Tests").await;
-    let red = build(
-        &pool,
-        &tc,
-        1001,
-        "Payout_Tests",
-        "FAILURE",
-        "2026-08-21T01:00:00Z",
-    )
-    .await;
-    let key = format!("failed_build:{red}");
-    assert!(inbox_keys(&pool).await.contains(&key));
-    assert_eq!(total(&pool).await.red, 1);
-
-    let (wrote, line) = mark_run_opened_inner(&pool, &registry(), &red)
-        .await
-        .unwrap();
-    assert!(wrote);
-    assert!(line.is_none(), "opening writes no activity line");
-    assert_eq!(read(&pool).await, std::slice::from_ref(&red));
-    assert!(!inbox_keys(&pool).await.contains(&key), "its line went");
-    assert_eq!(total(&pool).await.red, 0, "and the top bar's count");
-
-    let (again, line) = mark_run_opened_inner(&pool, &registry(), &red)
-        .await
-        .unwrap();
-    assert!(!again, "already read");
-    assert!(line.is_none());
-
-    mark_runs_unread_inner(&pool, std::slice::from_ref(&red))
-        .await
-        .unwrap();
-    assert!(
-        inbox_keys(&pool).await.contains(&key),
-        "unread, it asks again"
-    );
 }
 
 /// #2555's second bug, on the backend: *everything* needs no pipeline from

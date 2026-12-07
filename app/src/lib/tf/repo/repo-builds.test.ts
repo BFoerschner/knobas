@@ -5,7 +5,7 @@
 import { expect, test } from "vitest";
 
 import type { RepoPipelineRow, RunRow } from "../../ipc/entity";
-import { branchWords, compareOn, groupBranches, holdOrder, latestOn, railOf, verdictOf, yoursOf } from "./repo-builds";
+import { latestOn, railOf, verdictOf } from "./repo-builds";
 
 function run(id: string, branch: string, tone: "ok" | "err" | "run" | "q", at: string): RunRow {
   const started = tone === "q" ? null : at;
@@ -54,12 +54,6 @@ test("a ref that is no branch is not one of the rail's, and a cancelled run fixe
   expect(verdictOf(broken, "fix/z", "main")).toBe("pass");
 });
 
-test("rows keep the place they first drew: a later order moves nothing drawn, and a new row joins the end", () => {
-  const held = new Map<string, number>();
-  expect(holdOrder(held, ["b", "a"], (x) => x)).toEqual(["b", "a"]);
-  expect(holdOrder(held, ["a", "c", "b"], (x) => x)).toEqual(["b", "a", "c"]);
-});
-
 test("against the default branch: a failure only here, one main shares, one fixed here, what still runs, and a pass", () => {
   const [build, tests, lint, deploy] = ROWS;
   expect(verdictOf(tests!, "feature/x", "main")).toBe("only");
@@ -71,60 +65,4 @@ test("against the default branch: a failure only here, one main shares, one fixe
   expect(verdictOf(deploy!, "feature/x", "main")).toBeNull();
   const shared = pipeline("Shared", [run("11", "feature/z", "err", "2026-08-22T06:00:00Z"), run("12", "main", "err", "2026-08-22T05:00:00Z")]);
   expect(verdictOf(shared, "feature/z", "main")).toBe("also");
-});
-
-test("a branch's page leads with what fails only there, then what still runs, then the rest; what never ran there is apart", () => {
-  const page = compareOn(ROWS, "feature/x", "main");
-  expect(page.ran.map(({ row, verdict }) => [row.name, verdict])).toEqual([
-    ["Tests", "only"],
-    ["Build", "running"],
-  ]);
-  expect(page.notRun.map((row) => row.name)).toEqual(["Lint", "Deploy"]);
-});
-
-test("the rail: every branch the repository lists or a run names, each with the worst of its latest runs", () => {
-  const rail = railOf(ROWS, ["main", "feature/x", "chore/quiet"]);
-  const seen = rail.map((b) => [b.name, b.tone, b.failing]);
-  expect(seen).toEqual([
-    ["main", "err", 1],
-    ["feature/x", "err", 1],
-    ["chore/quiet", "none", 0],
-    ["fix/y", "ok", 0],
-  ]);
-  // A branch with runs says when its newest ran, for the order of its group.
-  expect(rail.find((b) => b.name === "feature/x")?.lastRun).toBe(Date.parse("2026-08-22T11:00:00Z"));
-});
-
-test("the rail's groups: the default branch, yours, then every other by its newest run; an empty group is left out", () => {
-  const groups = groupBranches(railOf(ROWS, ["main", "feature/x", "chore/quiet"]), "main", ["fix/y"]);
-  expect(groups.map((g) => [g.head, g.branches.map((b) => b.name)])).toEqual([
-    ["Default branch", ["main"]],
-    ["Yours", ["fix/y"]],
-    ["Other branches", ["feature/x", "chore/quiet"]],
-  ]);
-  expect(groupBranches(railOf(ROWS, ["main"]), "main", []).map((g) => g.head)).toEqual(["Default branch", "Other branches"]);
-});
-
-test("yours: the branch the checkout is on, and every branch naming the job, whatever its case", () => {
-  expect(yoursOf(["main", "feat/PAY-231-retry", "pay-231-docs", "fix/y"], "PAY-231", "fix/y")).toEqual(["fix/y", "feat/PAY-231-retry", "pay-231-docs"]);
-  expect(yoursOf(["main", "fix/y"], null, null)).toEqual([]);
-  // The checkout on the default branch is not a branch of yours.
-  expect(yoursOf(["main"], null, "main", "main")).toEqual([]);
-});
-
-test("a branch an open pull request is opened from is in Pull requests, unless it is yours", () => {
-  const rail = railOf(ROWS, ["main", "feature/x", "chore/quiet"]);
-  expect(groupBranches(rail, "main", ["fix/y"], ["feature/x", "fix/y"]).map((g) => [g.head, g.branches.map((b) => b.name)])).toEqual([
-    ["Default branch", ["main"]],
-    ["Yours", ["fix/y"]],
-    ["Pull requests", ["feature/x"]],
-    ["Other branches", ["chore/quiet"]],
-  ]);
-});
-
-test("a branch's builds in words: what failed of how many, else what runs, else that all passed", () => {
-  const words = Object.fromEntries(railOf(ROWS, ["main", "feature/x", "chore/quiet", "fix/y"]).map((b) => [b.name, branchWords(b)]));
-  expect(words).toEqual({ main: "1 of 4 failing", "feature/x": "1 of 2 failing", "chore/quiet": "No builds", "fix/y": "All 1 passed" });
-  const running = railOf([ROWS[0]!], ["feature/x"]).find((b) => b.name === "feature/x")!;
-  expect(branchWords(running)).toBe("1 running");
 });

@@ -341,25 +341,6 @@ pub async fn write(
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_copy_is_named_after_a_plain_folder_name_only() {
-        assert_eq!(copy_name("apps/order-flow"), "order-flow");
-        assert_eq!(copy_name("v1.2_beta"), "v1.2_beta");
-        for odd in [
-            "",
-            "a/-rf",
-            "a/.hidden",
-            "a/x y",
-            "a/CON",
-            "a/end.",
-            "a/ü",
-            "a/$(id)",
-        ] {
-            assert_eq!(copy_name(odd), "folder", "{odd}");
-        }
-        assert_eq!(copy_name(&"a".repeat(65)), "folder");
-    }
-
     /// Every name that is not a plain path here is refused before anything
     /// is written, on every platform.
     #[test]

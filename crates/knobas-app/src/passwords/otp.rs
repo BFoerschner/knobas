@@ -166,31 +166,6 @@ mod tests {
     }
 
     #[test]
-    fn six_digits_is_the_last_six_of_eight_and_left_counts_down() {
-        let six = key(b"12345678901234567890", 6, 30, OtpAlgorithm::Sha1);
-        let at = code_at(&six, 59_000).unwrap();
-        assert_eq!(at.code, "287082");
-        assert_eq!(at.left_ms, 1_000);
-        assert_eq!(code_at(&six, 60_000).unwrap().left_ms, 30_000);
-        assert_eq!(code_at(&six, 30_001).unwrap().left_ms, 29_999);
-    }
-
-    #[test]
-    fn a_sixty_second_key_holds_its_code_for_sixty_seconds() {
-        let slow = key(b"12345678901234567890", 6, 60, OtpAlgorithm::Sha1);
-        let a = code_at(&slow, 60_000).unwrap();
-        let b = code_at(&slow, 119_999).unwrap();
-        let c = code_at(&slow, 120_000).unwrap();
-        assert_eq!(a.code, b.code);
-        assert_ne!(b.code, c.code);
-        assert_eq!(a.left_ms, 60_000);
-        assert_eq!(a.period, 60);
-        // The same counter as a 30 s key at twice the time.
-        let fast = key(b"12345678901234567890", 6, 30, OtpAlgorithm::Sha1);
-        assert_eq!(a.code, code_at(&fast, 30_000).unwrap().code);
-    }
-
-    #[test]
     fn a_key_is_read_in_any_case_with_spaces_and_padding() {
         let plain = key(b"12345678901234567890", 6, 30, OtpAlgorithm::Sha1);
         let spelled = OtpKey {

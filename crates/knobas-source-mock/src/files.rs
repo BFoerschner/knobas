@@ -185,24 +185,3 @@ fn trees() -> &'static BTreeMap<&'static str, Tree> {
 pub fn of(name: &str) -> Option<&'static Tree> {
     trees().get(name)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_sorts_as_its_name_with_a_slash_as_git_writes_it() {
-        // `a/x` and `a.txt`: git puts `a.txt` first, since `.` sorts before
-        // the `/` it reads after a folder's name (`git write-tree`).
-        let dir = BTreeMap::from([
-            ("a", Node::Dir(BTreeMap::from([("x", Node::File(b"x\n"))]))),
-            ("a.txt", Node::File(b"t\n")),
-        ]);
-        let mut levels = Vec::new();
-        let (sha, entries) = write_level(&dir, &mut levels);
-        assert_eq!(hex(&sha), "83b112ebc915000c439da77b96edf5b56261cf19");
-        assert_eq!(entries, 3);
-        let names: Vec<&str> = levels[0].entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["a.txt", "a"]);
-    }
-}

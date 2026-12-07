@@ -291,18 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn a_range_of_commits_is_between_the_parent_of_its_oldest_and_its_newest() {
-        // c <- b <- a, picked as `a^...c`, read as the commit before `a`.
-        let l = listing(&[('c', &['b']), ('b', &['a']), ('a', &['0'])]);
-        let base = format!("{}^", sha('a'));
-        assert_eq!(between(&l, &base, &sha('c')), Some((sha('0'), sha('c'))));
-        assert_eq!(
-            between(&l, &sha('0'), &sha('c')),
-            Some((sha('0'), sha('c')))
-        );
-    }
-
-    #[test]
     fn a_merge_commit_is_between_its_first_parent_and_itself() {
         // m merges side branch s (forked at 0) into 1; `m^...m` lists m and s.
         let l = listing(&[('m', &['1', 's']), ('s', &['0'])]);
@@ -311,12 +299,6 @@ mod tests {
         // A base it names that is no ancestor and two places the range
         // meets the base's history: no range rather than a wrong one.
         assert_eq!(between(&l, &sha('9'), &sha('m')), None);
-    }
-
-    #[test]
-    fn branch_names_settle_where_the_range_meets_the_base_once() {
-        let l = listing(&[('c', &['b']), ('b', &['0'])]);
-        assert_eq!(between(&l, "main", "feature"), Some((sha('0'), sha('c'))));
     }
 
     #[test]

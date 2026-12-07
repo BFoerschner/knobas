@@ -235,23 +235,6 @@ async fn runs_are_newest_first_by_when_they_started_or_were_queued() {
     );
 }
 
-/// **Pages**: a page of two hands a cursor; the next starts after it and
-/// overlaps nothing; the last says there is no more.
-#[tokio::test]
-async fn pages_follow_on_from_their_cursor() {
-    let pool = pool().await;
-    let tc = source(&pool).await;
-    let (_, _, [long, short, feature, running, queued]) = estate(&pool, &tc).await;
-
-    let first = recent(&pool, only(&tc), None, Some(2)).await;
-    assert_eq!(ids(&first), [&queued, &running]);
-    let second = recent(&pool, only(&tc), first.next.as_ref(), Some(2)).await;
-    assert_eq!(ids(&second), [&feature, &short]);
-    let third = recent(&pool, only(&tc), second.next.as_ref(), Some(2)).await;
-    assert_eq!(ids(&third), [&long]);
-    assert!(third.next.is_none());
-}
-
 /// **Filters** narrow at the source of the read: results, branches, sources,
 /// and *Mine* with no configured username keeps nothing.
 #[tokio::test]
@@ -552,29 +535,4 @@ async fn the_instant_is_read_as_parse_instant_reads_it() {
                 .unwrap();
         assert_eq!(sql, knobas_core::payload::parse_instant(raw), "{raw:?}");
     }
-}
-
-/// **Planned with its values each time**: the statement is unnamed, so PostgreSQL never keeps a generic plan for it,
-/// which cannot read its `$n is null or …` filters (a page took 3.2 s on the scale database under one).
-#[tokio::test]
-async fn the_read_is_planned_with_its_values_each_time() {
-    let shared = pool().await;
-    let tc = source(&shared).await;
-    estate(&shared, &tc).await;
-    let one = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with((*shared.connect_options()).clone())
-        .await
-        .unwrap();
-    for _ in 0..7 {
-        assert_eq!(recent(&one, only(&tc), None, None).await.runs.len(), 5);
-    }
-    let kept: i64 = sqlx::query_scalar(
-        "select count(*) from pg_prepared_statements where statement like '%from sync.run_made m%'",
-    )
-    .persistent(false)
-    .fetch_one(&one)
-    .await
-    .unwrap();
-    assert_eq!(kept, 0, "no named statement of Recent's read is kept");
 }

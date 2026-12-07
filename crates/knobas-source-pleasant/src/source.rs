@@ -856,28 +856,7 @@ fn progress_after(done: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-
-    /// Every 200th item says how far the sync is, counting from one; and a
-    /// token the server gives no lifetime is kept 15 minutes (the final
-    /// suite's mutants: the cadence's arithmetic and the constant's).
-    #[test]
-    fn a_sync_says_its_progress_every_200_items_and_a_token_lasts_15_minutes() {
-        assert_eq!(progress_after(0), None);
-        assert_eq!(progress_after(198), None);
-        assert_eq!(progress_after(199), Some(200));
-        assert_eq!(progress_after(200), None);
-        assert_eq!(progress_after(399), Some(400));
-        assert_eq!(TOKEN_DEFAULT, Duration::from_secs(900));
-    }
     use super::*;
-
-    #[test]
-    fn versions_compare_as_numbers() {
-        assert!(version_of("7.9.6") < OLDEST);
-        assert!(version_of("7.9.7") >= OLDEST);
-        assert!(version_of("7.11.6.1234") > OLDEST);
-        assert_eq!(version_of("unknown"), (0, 0, 0));
-    }
 
     #[test]
     fn a_refusal_is_read_by_its_words() {

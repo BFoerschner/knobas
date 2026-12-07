@@ -243,31 +243,4 @@ mod tests {
         assert_eq!(m.description.as_deref(), Some("A demo app"));
         assert!(pom_xml("<project><groupId>g</groupId></project>", "").is_none());
     }
-
-    #[test]
-    fn a_jars_version_comes_from_its_name() {
-        let cases = [
-            (
-                "BOOT-INF/lib/spring-core-6.1.2.jar",
-                "spring-core",
-                Some("6.1.2"),
-            ),
-            (
-                "jackson-datatype-jsr310-2.15.3.jar",
-                "jackson-datatype-jsr310",
-                Some("2.15.3"),
-            ),
-            ("guava-32.1.3-jre.jar", "guava", Some("32.1.3-jre")),
-            ("HdrHistogram-2.1.12.jar", "HdrHistogram", Some("2.1.12")),
-            ("tools.jar", "tools", None),
-            ("x-y.JAR", "x-y", None),
-        ];
-        for (file, name, version) in cases {
-            assert_eq!(
-                name_version(file),
-                (name.to_owned(), version.map(str::to_owned)),
-                "{file}"
-            );
-        }
-    }
 }

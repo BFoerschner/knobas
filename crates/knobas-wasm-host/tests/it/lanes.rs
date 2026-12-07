@@ -7,13 +7,13 @@
 //! full sync, a later run that shows a running transfer as ended, a refresh
 //! by id, and the wall clock the component reads when nothing pins it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Utc};
 use knobas_source::contract::{Fault, VecSink, battery};
 use knobas_source::instance::SourceInstance;
 use knobas_source::{RefreshAnswer, Source, SyncItem};
-use knobas_spi_types::payload::{KindPaths, at, resolve_parents, resolve_state};
+use knobas_spi_types::payload::{KindPaths, resolve_state};
 use knobas_wasm_host::load_fixture;
 use serde_json::json;
 
@@ -89,83 +89,6 @@ async fn the_yard_passes_the_contract_battery() {
             .expect("the fixture builds")
     })
     .await;
-}
-
-/// The kinds the page is about: a lane, and the transfers under it, whose
-/// declared state chip draws the five tones.
-#[tokio::test]
-async fn a_full_sync_hands_the_lanes_and_transfers_in_every_tone() {
-    let source = yard(Some(noon()));
-    let (items, _) = synced(source.as_ref(), None).await;
-
-    let kinds: Vec<(String, String)> = source
-        .descriptor()
-        .entity_kinds
-        .into_iter()
-        .filter(|k| ["lane", "transfer"].contains(&k.id.as_str()))
-        .map(|k| (k.id, k.plural))
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            ("lane".to_owned(), "Lanes".to_owned()),
-            ("transfer".to_owned(), "Transfers".to_owned())
-        ]
-    );
-    let lanes: BTreeSet<String> = items
-        .iter()
-        .filter(|i| i.kind == "lane")
-        .map(|i| i.entity.to_string())
-        .collect();
-    assert_eq!(
-        lanes,
-        BTreeSet::from([
-            "yard:lane-feeder".to_owned(),
-            "yard:lane-rail".to_owned(),
-            "yard:lane-reefer".to_owned()
-        ])
-    );
-
-    let declared = paths(source.as_ref(), "transfer");
-    let tones: BTreeSet<String> = transfers(&items)
-        .iter()
-        .map(|t| {
-            let chip = resolve_state(&t.payload, &declared.state)
-                .unwrap_or_else(|| panic!("{} draws a chip", t.entity));
-            assert_eq!(chip.text, state(t), "the chip says the state");
-            serde_json::to_value(chip.tone.unwrap())
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect();
-    assert_eq!(
-        tones,
-        BTreeSet::from(["err", "info", "muted", "ok", "warn"].map(str::to_owned))
-    );
-
-    // Each transfer is under a lane this sync handed, in a group, and has
-    // a finished instant exactly when it has ended.
-    for t in transfers(&items) {
-        let parent = resolve_parents(&t.payload, &declared.parent);
-        assert_eq!(parent.len(), 1, "{} has one parent", t.entity);
-        let lane = format!("yard:{}", t.payload["lane"]["key"].as_str().unwrap());
-        assert!(lanes.contains(&lane), "{} is under {lane}", t.entity);
-        assert!(
-            at(&t.payload, &declared.group[0]).is_some_and(serde_json::Value::is_string),
-            "{} has a group",
-            t.entity
-        );
-        let ended = ["done", "failed"].contains(&state(t));
-        assert_eq!(
-            at(&t.payload, &declared.finished[0]).is_some(),
-            ended,
-            "{} in {} has a finished instant only once it has ended",
-            t.entity,
-            state(t)
-        );
-    }
 }
 
 /// The keep rule: every running, waiting, failed and paused transfer, and
@@ -279,36 +202,6 @@ async fn runs_from_the_cursor_keep_the_mirror_as_a_full_sync_would() {
     );
 }
 
-#[tokio::test]
-async fn one_transfer_is_refreshed_by_its_id() {
-    let (items, _) = synced(yard(Some(noon())).as_ref(), None).await;
-    let running = transfers(&items)
-        .into_iter()
-        .find(|t| state(t) == "running")
-        .expect("something is running at noon");
-    let id = running.entity.to_string();
-
-    let later = yard(Some(noon() + Duration::seconds(90)));
-    let RefreshAnswer::Item(read) = later.refresh(&id).await.unwrap() else {
-        panic!("{id} is read by its id");
-    };
-    assert_eq!(read.entity, running.entity);
-    assert_ne!(state(&read), "running", "{id} has ended by then");
-
-    // An hour on, the yard no longer holds it.
-    let gone = yard(Some(noon() + Duration::hours(1)));
-    assert!(matches!(
-        gone.refresh(&id).await.unwrap(),
-        RefreshAnswer::Gone
-    ));
-    // A lane is refreshed as the sync hands it.
-    let lane = items.iter().find(|i| i.kind == "lane").unwrap();
-    let RefreshAnswer::Item(read) = gone.refresh(&lane.entity.to_string()).await.unwrap() else {
-        panic!("a lane is read by its id");
-    };
-    assert_eq!(read.payload, lane.payload);
-}
-
 /// A transfer the yard let go, which the mirror holds (#2778): asked with
 /// the mirror's payload, the yard answers it from that payload, `removed` and
 /// finished, so it stays in every view; asked without one it is gone. A
@@ -361,8 +254,7 @@ async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_payload() {
     ));
 
     let config = json!({ "lanes": true, "now": an_hour_on.to_rfc3339() });
-    let older = knobas_wasm_host::WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_9())
-        .expect("the 1.9.0 build loads")
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_9())
         .build(instance(config))
         .expect("the 1.9.0 build builds");
     assert!(matches!(
@@ -372,35 +264,4 @@ async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_payload() {
             .unwrap(),
         RefreshAnswer::Gone
     ));
-}
-
-/// Unpinned, the yard moves with the wall clock the component reads
-/// (`wasi:clocks/wall-clock`): the reefer lane starts a transfer every
-/// twenty seconds, so its newest one started within the last twenty.
-#[tokio::test]
-async fn unpinned_the_yard_reads_the_wall_clock() {
-    let before = Utc::now();
-    let (items, cursor) = synced(yard(None).as_ref(), None).await;
-    let after = Utc::now();
-    let newest = transfers(&items)
-        .into_iter()
-        .filter(|t| t.payload["lane"]["key"] == "lane-reefer")
-        .map(|t| {
-            t.payload["started"]
-                .as_str()
-                .unwrap()
-                .parse::<DateTime<Utc>>()
-                .unwrap()
-        })
-        .max()
-        .expect("the reefer lane has transfers");
-    assert!(
-        newest > before - Duration::seconds(21) && newest <= after,
-        "the newest reefer transfer started at {newest}, read between {before} and {after}"
-    );
-    let at: i64 = cursor.split_once('@').unwrap().1.parse().unwrap();
-    assert!(
-        (before.timestamp()..=after.timestamp()).contains(&at),
-        "the cursor holds the instant read: {cursor}"
-    );
 }

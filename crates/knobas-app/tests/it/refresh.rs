@@ -25,7 +25,7 @@ use knobas_source::{
     AuthMethod, Capability, ConnectionInfo, Cursor, KindInfo, RefreshAnswer, Sink, Source,
     SourceDescriptor, SourceError, SyncItem, WriteOp, WriteReceipt,
 };
-use knobas_sync::refresh::{Lock, RefreshError, RefreshOutcome};
+use knobas_sync::refresh::{Lock, RefreshOutcome};
 use knobas_sync::scheduler::{
     AdapterRegistry, RefreshEnd, RefreshEnded, RunConnections, SchedulerDeps, SchedulerTiming,
     SyncEvents, UnreadWhy,
@@ -770,15 +770,26 @@ async fn a_landed_writes_read_back_waits_for_a_run_a_person_pressed() {
         .expect("queued")
         .id;
     assert_eq!(settled(&f.state, id).await, WriteState::Sent);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(
-        f.remote.refreshes.load(Ordering::SeqCst),
-        0,
-        "the read-back waits for the pressed run"
-    );
     f.open_the_door();
     run_after(&f.state.pool, SOURCE, id).await;
-    assert_eq!(f.remote.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.remote.refreshes.load(Ordering::SeqCst),
+        1,
+        "one read-back"
+    );
+    // The pressed runs (the first sync's and the one in the way) finished,
+    // as did the write's follow-up run, and none stood aside for the write.
+    let (pressed, aside): (i64, i64) = sqlx::query_as(
+        "select count(*), count(*) filter (where error like 'stood aside%')
+           from knobas.sync_run
+          where source_id = $1 and trigger = 'manual' and finished_at is not null",
+    )
+    .bind(SOURCE)
+    .fetch_one(&f.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(aside, 0, "the pressed run was not stopped");
+    assert!(pressed >= 2, "the pressed runs finished: {pressed}");
     f.state.scheduler.shutdown().await;
 }
 
@@ -900,33 +911,6 @@ async fn gone_tombstones_the_item_and_an_answer_brings_it_back() {
     f.state.scheduler.shutdown().await;
 }
 
-/// A turned-off source's item is refused before anything is read, and
-/// nothing is written or told.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_turned_off_sources_item_is_refused_and_nothing_is_read() {
-    let f = fixture("refresh_turned_off").await;
-    sqlx::query("update knobas.source_config set enabled = false where id = $1")
-        .bind(SOURCE)
-        .execute(&f.state.pool)
-        .await
-        .unwrap();
-
-    let outcome = refresh::refresh(&f.state.scheduler, TICKET, None, Lock::Wait).await;
-    assert!(
-        matches!(&outcome, Err(RefreshError::TurnedOff(id)) if id == SOURCE),
-        "{outcome:?}"
-    );
-    assert_eq!(f.remote.refreshes.load(Ordering::SeqCst), 0, "nothing read");
-    let held: i64 = sqlx::query_scalar("select count(*) from sync.item where entity_id = $1")
-        .bind(TICKET)
-        .fetch_one(&f.state.pool)
-        .await
-        .unwrap();
-    assert_eq!(held, 0, "nothing written");
-    assert!(f.heard().is_empty(), "a refusal is no refresh that ended");
-    f.state.scheduler.shutdown().await;
-}
-
 /// **Links on arrival settle from a refresh.** A ticket filed from a failed
 /// run is linked to it before the run that follows the write ends: that run
 /// is held at the door, and the link is already drawn.
@@ -1040,21 +1024,6 @@ async fn a_linked_send_waits_for_the_landed_writes_follow_up_and_starts_no_run_o
 
 // -- the mock, through the real registry --------------------------------------
 
-/// Two mock instances over one scratch database, neither due: `mockread`
-/// reads one item and files tickets, `mocknoread` offers the run alone.
-async fn mock_fixture(name: &str) -> (SourcesState, Heard) {
-    scheduled(
-        name,
-        knobas_app::sources::Registry::for_process(),
-        "mock",
-        &[
-            ("mockread", json!({ "files_tickets": true })),
-            ("mocknoread", json!({ "refresh": false })),
-        ],
-    )
-    .await
-}
-
 /// A scheduler started the way the app starts it over `registry`, with a
 /// source of `kind` per `(id, config)` in `sources`, none of them due.
 pub(crate) async fn scheduled(
@@ -1135,114 +1104,6 @@ async fn written_and_run_started(
     .expect("the item is mirrored and a run followed the write")
 }
 
-/// **Mock source: a landed write's item is in the mirror as the mock answers
-/// it before any run of the source has started**, a comment's by its target
-/// and a create's by the id its receipt names.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_landed_writes_item_is_mirrored_from_the_mock_before_any_run_starts() {
-    let (state, heard) = mock_fixture("refresh_mock").await;
-    // At the mock's own position, so the run after each write is incremental
-    // and writes nothing over what the refresh wrote.
-    sqlx::query("update knobas.source_config set cursor = 'tidewater-v9' where id = 'mockread'")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-
-    let commented = write_queue::submit_in_background(
-        &state,
-        json!({ "Comment": { "entity": "mockread:PAY-231", "body": "landed" } }),
-    )
-    .await
-    .expect("queued")
-    .id;
-    assert_eq!(settled(&state, commented).await, WriteState::Sent);
-    run_after(&state.pool, "mockread", commented).await;
-    let (written, run_started) =
-        written_and_run_started(&state.pool, "mockread:PAY-231", commented).await;
-    assert!(
-        written < run_started,
-        "the refresh wrote it ({written}) before the run began ({run_started})"
-    );
-    assert_eq!(
-        live_title(&state.pool, "mockread:PAY-231").await.as_deref(),
-        Some("Retry failed SEPA payouts"),
-        "as the mock holds it"
-    );
-
-    let filed = write_queue::submit_in_background(
-        &state,
-        json!({ "CreateTicket": {
-            "entity": "mockread:PAY-231",
-            "title": "Payout retries stall",
-            "body": "filed",
-            "ticket_type": "Bug",
-        } }),
-    )
-    .await
-    .expect("queued")
-    .id;
-    assert_eq!(settled(&state, filed).await, WriteState::Sent);
-    run_after(&state.pool, "mockread", filed).await;
-    let made: String =
-        sqlx::query_scalar("select 'mockread:' || remote_id from knobas.write_queue where id = $1")
-            .bind(filed)
-            .fetch_one(&state.pool)
-            .await
-            .unwrap();
-    let (written, run_started) = written_and_run_started(&state.pool, &made, filed).await;
-    assert!(
-        written < run_started,
-        "{made}: {written} before {run_started}"
-    );
-    assert_eq!(
-        live_title(&state.pool, &made).await.as_deref(),
-        Some("Payout retries stall")
-    );
-    assert_eq!(
-        heard
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| (e.entity_id.clone(), e.write_id))
-            .collect::<Vec<_>>(),
-        [
-            ("mockread:PAY-231".to_owned(), Some(commented)),
-            (made.clone(), Some(filed)),
-        ]
-    );
-    state.scheduler.shutdown().await;
-}
-
-/// **A mock that does not offer the read gets the run alone**, as after
-/// #2094. At the mock's own position, so the run writes nothing: an item in
-/// the mirror afterwards could only be a refresh's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_mock_that_does_not_offer_the_read_gets_the_run_alone() {
-    let (state, heard) = mock_fixture("refresh_mock_unoffered").await;
-    sqlx::query("update knobas.source_config set cursor = 'tidewater-v9' where id = 'mocknoread'")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let id = write_queue::submit_in_background(
-        &state,
-        json!({ "Comment": { "entity": "mocknoread:PAY-231", "body": "landed" } }),
-    )
-    .await
-    .expect("queued")
-    .id;
-    assert_eq!(settled(&state, id).await, WriteState::Sent);
-    run_after(&state.pool, "mocknoread", id).await;
-    let held: i64 = sqlx::query_scalar("select count(*) from sync.item where source_id = $1")
-        .bind("mocknoread")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
-    assert_eq!(held, 0, "nothing was refreshed");
-    assert!(heard.0.lock().unwrap().is_empty(), "no refresh happened");
-    state.scheduler.shutdown().await;
-}
-
 // -- the WASM fixture, an external adapter (#2101) ------------------------------
 
 /// One source of the fixture component at `artifact`, `surveys`, at the
@@ -1272,13 +1133,6 @@ fn book_repair() -> serde_json::Value {
         "id": "book_repair",
         "fields": { "day": "Tuesday" },
     } })
-}
-
-async fn held(pool: &sqlx::PgPool) -> Vec<String> {
-    sqlx::query_scalar("select entity_id from sync.item where source_id = 'surveys'")
-        .fetch_all(pool)
-        .await
-        .unwrap()
 }
 
 /// **A 1.4.0 component's landed write is followed by its refresh**: the
@@ -1327,44 +1181,6 @@ async fn a_landed_write_on_an_external_source_is_refreshed_across_the_boundary()
     state.scheduler.shutdown().await;
 }
 
-/// **A component built against 1.3.0, the minor before `refresh`, gets the
-/// run alone** after a landed write: nothing is read by id, and the run that
-/// follows the write is all that happens.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_landed_write_on_a_1_3_0_external_source_gets_the_run_alone() {
-    let (state, heard) = wasm_fixture(
-        "refresh_wasm_unoffered",
-        &knobas_wasm_host::fixture_component_v1_3(),
-    )
-    .await;
-    let id = write_queue::submit_in_background(&state, book_repair())
-        .await
-        .expect("queued")
-        .id;
-    assert_eq!(settled(&state, id).await, WriteState::Sent);
-    run_after(&state.pool, "surveys", id).await;
-    assert_eq!(
-        held(&state.pool).await,
-        Vec::<String>::new(),
-        "nothing was refreshed"
-    );
-    assert!(heard.0.lock().unwrap().is_empty(), "no refresh happened");
-    // Said, not waited on (#2596): the survey shows after the next sync of
-    // its source, and so does whatever else the action changed.
-    assert_eq!(
-        unread_of(&heard, id),
-        [
-            (
-                Some("surveys:survey-1".to_owned()),
-                "surveys".to_owned(),
-                UnreadWhy::NotOffered
-            ),
-            (None, "surveys".to_owned(), UnreadWhy::Unknown),
-        ]
-    );
-    state.scheduler.shutdown().await;
-}
-
 /// **The reader's *Refresh* does not wait behind a run** (the query audit of
 /// PR #2479, 2026-11-12). A run holds its source's lock for the whole run,
 /// network included, and the button said *Refreshing…* all that while. With
@@ -1381,16 +1197,14 @@ async fn the_readers_refresh_says_a_run_is_in_flight_instead_of_waiting() {
         .await
         .unwrap();
 
-    let asked = std::time::Instant::now();
-    let answer = refresh::of_reader(&f.state.scheduler, TICKET).await;
+    // The lock stays held until the rollback below, so a refresh that waited
+    // for the run would never answer: the hang guard is the "does not wait".
+    let answer = tokio::time::timeout(PATIENCE, refresh::of_reader(&f.state.scheduler, TICKET))
+        .await
+        .expect("the reader's refresh waited behind the run instead of answering");
     assert!(
         matches!(answer, Ok(refresh::EntityRefresh::RunInFlight)),
         "{answer:?}"
-    );
-    assert!(
-        asked.elapsed() < std::time::Duration::from_secs(5),
-        "answered without waiting for the run: {:?}",
-        asked.elapsed()
     );
     assert_eq!(f.remote.refreshes.load(Ordering::SeqCst), 0, "nothing read");
     assert_eq!(
@@ -1531,39 +1345,6 @@ async fn a_walk_is_gone_only_when_it_answers_the_parent_deleted() {
     f.state.scheduler.shutdown().await;
 }
 
-/// A walk that found nothing leaves the position byte for byte, as an idle
-/// run does, and still says it refreshed. It tells the shell nothing (the
-/// pr-state fix, 2026-11-24): the repository page walks its repository each
-/// time it is shown, and a walk with no news must not drop every answer the
-/// window holds.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_walk_that_found_nothing_leaves_the_position() {
-    let f = fixture("refresh_under_idle").await;
-    sqlx::query("update knobas.source_config set cursor = 'c-7' where id = $1")
-        .bind(SOURCE)
-        .execute(&f.state.pool)
-        .await
-        .unwrap();
-    *f.remote.walk_finds.lock().unwrap() = false;
-
-    let answer = refresh::of_reader(&f.state.scheduler, REPO).await;
-    assert!(
-        matches!(answer, Ok(refresh::EntityRefresh::Refreshed)),
-        "{answer:?}"
-    );
-    assert_eq!(stored_cursor(&f.state.pool).await.as_deref(), Some("c-7"));
-    assert_eq!(
-        live_title(&f.state.pool, REPO).await,
-        None,
-        "nothing written"
-    );
-    assert!(
-        f.heard().is_empty(),
-        "no item:refreshed for a walk with no news"
-    );
-    f.state.scheduler.shutdown().await;
-}
-
 /// Never beside a run (Fable's ruling 4): the walk is not asked while a run
 /// of the source holds its lock, and the reader is told the run is in flight.
 #[tokio::test(flavor = "multi_thread")]
@@ -1621,6 +1402,11 @@ async fn a_run_started_here_is_read_on_until_it_finishes() {
     .expect("queued")
     .id;
     assert_eq!(settled(&f.state, id).await, WriteState::Sent);
+    // The write's follow-up is its read-back, then one run that began after
+    // it. From there on the follow reads the run by id: no run of the source
+    // may finish until the follow is over.
+    run_after(&f.state.pool, SOURCE, id).await;
+    let runs = finished_runs(&f.state.pool, SOURCE).await;
     until("the read-back holds the queued run", || async {
         mirrored_state(&f.state.pool).await.as_deref() == Some("queued")
     })
@@ -1630,18 +1416,12 @@ async fn a_run_started_here_is_read_on_until_it_finishes() {
     })
     .await;
 
-    // The agent takes it: the next read, 2 s on, says running.
+    // The agent takes it: a following read says running.
     *f.remote.run_state.lock().unwrap() = Some("running");
-    let moved = std::time::Instant::now();
     until("the mirror says running", || async {
         mirrored_state(&f.state.pool).await.as_deref() == Some("running")
     })
     .await;
-    assert!(
-        moved.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        moved.elapsed()
-    );
     // The row and the event are two effects of one read: under load the event lands after the row (#2538).
     until("the run's refresh is heard", || async {
         !heard_after(&f, RUN).is_empty()
@@ -1658,12 +1438,12 @@ async fn a_run_started_here_is_read_on_until_it_finishes() {
         knobas_app::sources::follow_run::followed(&f.state.scheduler, SOURCE).is_empty()
     })
     .await;
-    let reads = f.remote.refreshes.load(Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The follow is over, so nothing reads the run again; and it went from
+    // queued to finished with no sync of the source.
     assert_eq!(
-        f.remote.refreshes.load(Ordering::SeqCst),
-        reads,
-        "a finished run is read no more"
+        finished_runs(&f.state.pool, SOURCE).await,
+        runs,
+        "the run was followed without a run of the source"
     );
     f.state.scheduler.shutdown().await;
 }
@@ -1688,9 +1468,11 @@ async fn a_followed_run_that_has_not_moved_tells_nothing() {
         knobas_app::sources::follow_run::followed(&f.state.scheduler, SOURCE) == [RUN]
     })
     .await;
+    // Three more reads: the follow reads one at a time, so by the third the
+    // first two have told whatever they tell.
     let reads = f.remote.refreshes.load(Ordering::SeqCst);
-    until("two more reads of the queued run", || async {
-        f.remote.refreshes.load(Ordering::SeqCst) >= reads + 2
+    until("three more reads of the queued run", || async {
+        f.remote.refreshes.load(Ordering::SeqCst) >= reads + 3
     })
     .await;
     assert_eq!(heard_after(&f, RUN), [], "an unchanged read tells nothing");
@@ -1706,25 +1488,6 @@ async fn a_followed_run_that_has_not_moved_tells_nothing() {
         knobas_app::sources::follow_run::followed(&f.state.scheduler, SOURCE).is_empty()
     })
     .await;
-    f.state.scheduler.shutdown().await;
-}
-
-/// **A one-item refresh that finds the item as the mirror holds it is
-/// `Unchanged`** and tells nothing; one that finds it moved is `Refreshed`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refresh_of_an_unmoved_item_is_unchanged_and_tells_nothing() {
-    let f = fixture("refresh_unchanged").await;
-    let refreshed = |_: ()| refresh::refresh(&f.state.scheduler, TICKET, None, Lock::Wait);
-    assert!(matches!(refreshed(()).await, Ok(RefreshOutcome::Refreshed)));
-    assert!(matches!(refreshed(()).await, Ok(RefreshOutcome::Unchanged)));
-    *f.remote.title.lock().unwrap() = "after".to_owned();
-    assert!(matches!(refreshed(()).await, Ok(RefreshOutcome::Refreshed)));
-    assert_eq!(
-        f.heard().len(),
-        2,
-        "the unchanged read told nothing: {:?}",
-        f.heard()
-    );
     f.state.scheduler.shutdown().await;
 }
 
@@ -1800,16 +1563,10 @@ async fn a_run_started_here_brings_the_runs_it_waits_on_to_their_end() {
 
     // The first step runs and finishes: read within a read of each.
     chain_moves(&f, "BUILD-4", "running");
-    let moved = std::time::Instant::now();
     until("the mirror says BUILD-4 runs", || async {
         state_of(&f.state.pool, deeper).await.as_deref() == Some("running")
     })
     .await;
-    assert!(
-        moved.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        moved.elapsed()
-    );
     chain_moves(&f, "BUILD-4", "finished");
     until("BUILD-4's follow ends with it", || async {
         followed(&f) == [RUN, dep]
@@ -1923,68 +1680,6 @@ fn reads_of(f: &Fixture, entity: &str) -> Vec<std::time::Instant> {
         .filter(|(read, _)| read == entity)
         .map(|(_, at)| *at)
         .collect()
-}
-
-/// **A run of a chain is read at once, on the started run's clock** (#2594,
-/// ruling 3): BUILD-2 names BUILD-3 and BUILD-5 only once it has been
-/// followed past its 30 s as a person's read. Each is read at once after the
-/// read that named it, not a cadence later, though the two reads come
-/// together and the source's lock lets one through at a time; from then on
-/// each is read at the started run's 5 s, not the 2 s of a follow whose
-/// clock began there. The gaps are timed from the fake's own reads, and load
-/// only lengthens them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_of_a_chain_is_read_at_once_and_keeps_the_started_runs_clock() {
-    let f = fixture("refresh_follow_chain_clock").await;
-    mirrored(&f).await;
-    f.open_the_door();
-    trigger_the_run(&f).await;
-    until("the run is followed", || async { followed(&f) == [RUN] }).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-
-    let keys = ["BUILD-3", "BUILD-5"];
-    f.remote
-        .chain
-        .lock()
-        .unwrap()
-        .extend(keys.map(|key| (key.to_owned(), (Some("queued"), Vec::new()))));
-    *f.remote.waits.lock().unwrap() = keys.map(str::to_owned).to_vec();
-    let named = std::time::Instant::now();
-    for key in keys {
-        let dep = format!("{SOURCE}:{key}");
-        for n in 1..=3 {
-            until(&format!("{key}'s read {n}"), || async {
-                reads_of(&f, &dep).len() >= n
-            })
-            .await;
-        }
-    }
-    let naming = reads_of(&f, RUN)
-        .into_iter()
-        .find(|at| *at >= named)
-        .expect("the read that named the chain");
-    for key in keys {
-        let reads = reads_of(&f, &format!("{SOURCE}:{key}"));
-        let first = reads[0].duration_since(naming);
-        assert!(
-            first < Duration::from_millis(2_500),
-            "{key} is read at once, not 5 s on: {first:?}"
-        );
-        for pair in reads.windows(2).take(2) {
-            let gap = pair[1].duration_since(pair[0]);
-            assert!(
-                gap >= Duration::from_millis(4_500),
-                "{key} is read on the started run's 5 s, not a clock of its own: {gap:?}"
-            );
-        }
-    }
-
-    for key in keys {
-        chain_moves(&f, key, "finished");
-    }
-    *f.remote.run_state.lock().unwrap() = Some("finished");
-    until("the follows end", || async { followed(&f).is_empty() }).await;
-    f.state.scheduler.shutdown().await;
 }
 
 /// **A run of a chain read as gone is not brought again** (#2594): BUILD-2

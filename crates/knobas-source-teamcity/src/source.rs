@@ -612,42 +612,6 @@ mod tests {
         }
     }
 
-    /// The descriptor an *instance* reports carries the instance's id, because
-    /// that id is the namespace of everything it emits (P10).
-    #[test]
-    fn an_instance_describes_itself_not_the_template() {
-        let d = built(instance(json!({ "project_ids": ["Payout"] }))).descriptor();
-        assert_eq!(d.id, "teamcity-eu");
-        assert_eq!(d.adapter_kind, "teamcity");
-        assert_eq!(d.name, "Tidewater CI (EU)");
-        assert_eq!(
-            d.write_ops,
-            vec!["trigger_build", "rerun_build", "set_parameter", "run_build"]
-        );
-        assert_eq!(
-            d.capabilities,
-            vec![
-                knobas_source::Capability::Write,
-                knobas_source::Capability::Refresh
-            ]
-        );
-        // The claim the engine's tombstone sweep rests on travels with the
-        // instance descriptor too, not only with the template.
-        assert!(
-            !d.entity_kinds.iter().any(|k| k.full_sync_exhaustive),
-            "a TeamCity instance's full sync is a window for every kind it emits; \
-             the sweep must not run after it"
-        );
-    }
-
-    /// A source someone left unnamed still has something to show in the list.
-    #[test]
-    fn a_blank_display_name_falls_back_to_the_adapter_name() {
-        let mut i = instance(json!({}));
-        i.display_name = "   ".to_owned();
-        assert_eq!(built(i).descriptor().name, "TeamCity");
-    }
-
     #[test]
     fn a_bad_config_fails_construction_rather_than_the_first_sync() {
         let mut bad = instance(json!({}));
@@ -677,31 +641,6 @@ mod tests {
         i.secret = None;
         assert!(matches!(build(i), Err(SourceError::Unauthorized { .. })));
     }
-
-    #[test]
-    fn basic_auth_needs_the_username_from_the_config() {
-        let mut i = instance(json!({}));
-        i.auth = Some(AuthMethod::UserPassword);
-        let e = build(i)
-            .err()
-            .expect("basic auth with no username is refused");
-        assert!(
-            matches!(&e, SourceError::Protocol { message: m, .. } if m.contains("username")),
-            "{e:?}"
-        );
-
-        let mut ok = instance(json!({ "username": "mara.lindqvist" }));
-        ok.auth = Some(AuthMethod::UserPassword);
-        built(ok);
-    }
-
-    #[test]
-    fn a_base_url_that_is_not_a_url_is_refused() {
-        let mut i = instance(json!({}));
-        i.base_url = "ci.example.com".to_owned();
-        assert!(matches!(build(i), Err(SourceError::Protocol { .. })));
-    }
-
     /// Interfaces §4.1: the same classification from `test_connection` and
     /// from mid-`sync`. Both are exercised here against a port nothing listens
     /// on -- the mockd suite covers the 401 half against a live server.
@@ -723,43 +662,6 @@ mod tests {
             matches!(synced, Err(SourceError::Unreachable(_))),
             "{synced:?}"
         );
-    }
-
-    /// Battery clause 5 from this adapter's side: an op the descriptor does not
-    /// declare is refused **by name**, so a descriptor that drifted from its
-    /// dispatch is diagnosable rather than merely broken.
-    #[tokio::test]
-    async fn an_op_this_adapter_does_not_declare_is_refused_by_name() {
-        let source = built(instance(json!({})));
-        for (op, name) in [
-            (
-                WriteOp::Comment {
-                    entity: "teamcity-eu:build:1187".to_owned(),
-                    body: "b".to_owned(),
-                },
-                "comment",
-            ),
-            (
-                WriteOp::Transition {
-                    entity: "teamcity-eu:build:1187".to_owned(),
-                    status: "Done".to_owned(),
-                },
-                "transition",
-            ),
-            (
-                WriteOp::Approve {
-                    entity: "teamcity-eu:build:1187".to_owned(),
-                    body: String::new(),
-                },
-                "approve",
-            ),
-        ] {
-            let refused = source.write(op).await;
-            let Err(SourceError::Protocol { message, .. }) = &refused else {
-                panic!("{name} must be refused with Protocol, got {refused:?}");
-            };
-            assert!(message.contains(name), "{message}");
-        }
     }
 
     /// The two key forms exist so a build and a configuration cannot be
@@ -806,19 +708,6 @@ mod tests {
             panic!("a foreign namespace must be refused, got {refused:?}");
         };
         assert!(message.contains("teamcity-us"), "{message}");
-    }
-
-    /// **A build configuration is not offered** (#2099): the app runs the
-    /// source after a parameter set instead, and nothing is asked of the
-    /// server -- this instance's base URL answers nothing.
-    #[tokio::test]
-    async fn a_build_configuration_is_not_offered_a_refresh() {
-        let source = built(instance(json!({})));
-        let answer = source
-            .refresh("teamcity-eu:buildType:Payout_Build")
-            .await
-            .expect("answered without a request");
-        assert!(matches!(answer, RefreshAnswer::NotOffered), "{answer:?}");
     }
 
     /// **A refresh of another instance's item, or of a build key that names

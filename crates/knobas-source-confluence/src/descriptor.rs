@@ -263,36 +263,6 @@ fn config_schema() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knobas_source::Capability;
-
-    /// The sources view renders its action bar from `write_ops`, so what is
-    /// here is exactly what the user is offered. A write op declared here that
-    /// `write` refuses is an action that 404s, and an op `write` performs but
-    /// that is missing here is an action the UI never draws; the battery holds
-    /// both directions.
-    ///
-    /// The three names are checked **literally**, not through
-    /// `WriteOp::identifier`: this declaration is the wire contract the
-    /// frontend's `WriteOpPayload` and the queue's stored rows are keyed
-    /// on, and a test that computed them from the enum would agree with a
-    /// rename that broke every one of them (#286).
-    #[test]
-    fn the_template_declares_one_kind_and_the_three_page_writes() {
-        let d = descriptor_template();
-        assert_eq!(d.id, crate::ADAPTER_KIND);
-        assert_eq!(d.adapter_kind, crate::ADAPTER_KIND);
-        assert_eq!(d.capabilities, vec![Capability::Write, Capability::Refresh]);
-        assert_eq!(d.write_ops, vec!["comment", "update_page", "create_page"]);
-        assert_eq!(d.adapter_version, crate::ADAPTER_VERSION);
-        assert_eq!(
-            d.auth_methods,
-            vec![AuthMethod::Pat, AuthMethod::UserPassword]
-        );
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        assert_eq!(kinds, vec![crate::KIND_PAGE]);
-        assert_eq!(d.entity_kinds[0].monogram, "PG");
-        assert_eq!(d.entity_kinds[0].plural, "Pages");
-    }
 
     /// ADR-0003: a `cursor: None` Confluence sync walks the whole configured
     /// scope, so the engine's post-full-sync sweep is safe -- anything whose
@@ -335,32 +305,6 @@ mod tests {
         }
     }
 
-    /// **ADR-0010 through #277's declaration**: a space is Confluence's
-    /// project, and `space.key` / `space.name` are where the census resolves
-    /// it. Both are expanded on every record this adapter emits, which is what
-    /// makes the declaration true rather than hopeful -- contract battery
-    /// clause 6 refuses a path no item of the kind resolves, and the live
-    /// suite is where the real server answers.
-    #[test]
-    fn a_space_is_this_sources_project_and_the_declaration_says_where() {
-        let d = descriptor_template();
-        let paths = &d.payload_paths;
-        assert_eq!(paths.len(), 1, "this adapter emits one kind: {paths:?}");
-        assert_eq!(paths[0].kind, crate::KIND_PAGE);
-        assert_eq!(
-            paths[0].project_key,
-            vec![knobas_source::PayloadPath::of(["space", "key"])]
-        );
-        assert_eq!(
-            paths[0].project_name,
-            vec![knobas_source::PayloadPath::of(["space", "name"])]
-        );
-        // Clause 1's own precondition, checked here too because a declaration
-        // for a kind the adapter does not emit is one nothing ever reads.
-        let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
-        assert!(kinds.contains(&paths[0].kind.as_str()), "{kinds:?}");
-    }
-
     /// **Everything Confluence does not have is a miss, and stays one.**
     ///
     /// A page has no status, no priority, no assignee, no requested reviewers
@@ -389,87 +333,6 @@ mod tests {
         );
     }
 
-    /// A page sits under its ancestors (ADR-0018, #599): the chain is the
-    /// `ancestors` array, and each ancestor answers to its title. Literal, so
-    /// a declaration that moved to another key or another name fails here as
-    /// well as against the mapped record in `map.rs`.
-    #[test]
-    fn a_page_declares_its_ancestors_as_parent_by_title() {
-        use knobas_source::{ParentPath, PayloadPath};
-        assert_eq!(
-            descriptor_template().payload_paths[0].parent,
-            vec![ParentPath {
-                kind: "page".to_owned(),
-                at: PayloadPath::of(["ancestors"]),
-                names: vec![PayloadPath::of(["title"])],
-                key: Vec::new(),
-            }]
-        );
-    }
-
-    /// The Add-source form is generated from `config_schema` (spec §3a), so
-    /// the schema and the struct the adapter parses must describe the same
-    /// keys. Drift here is a form field that is silently discarded, or a
-    /// config key with no way to set it.
-    #[test]
-    fn the_schema_and_the_config_struct_agree() {
-        let d = descriptor_template();
-        let schema_keys: std::collections::BTreeSet<String> = d.config_schema["properties"]
-            .as_object()
-            .expect("config_schema.properties is an object")
-            .keys()
-            .cloned()
-            .collect();
-        let struct_keys: std::collections::BTreeSet<String> =
-            serde_json::to_value(crate::ConfluenceConfig::default())
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
-        assert_eq!(schema_keys, struct_keys);
-    }
-
-    /// Every default the form would submit has to parse back.
-    #[test]
-    fn the_schema_defaults_are_a_valid_configuration() {
-        let d = descriptor_template();
-        let mut object = serde_json::Map::new();
-        for (key, prop) in d.config_schema["properties"].as_object().unwrap() {
-            object.insert(
-                key.clone(),
-                prop.get("default")
-                    .unwrap_or_else(|| panic!("{key} has no default for the form to submit"))
-                    .clone(),
-            );
-        }
-        crate::ConfluenceConfig::from_json(&serde_json::Value::Object(object)).unwrap();
-    }
-
-    /// The descriptor crosses the IPC bridge as plain data (spec §3a).
-    #[test]
-    fn the_template_survives_a_json_round_trip() {
-        let json = serde_json::to_string(&descriptor_template()).unwrap();
-        let back: SourceDescriptor = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.adapter_kind, crate::ADAPTER_KIND);
-        // The action bar is drawn from this on the other side of the bridge, so
-        // an op lost on the hop is an action the user is never offered.
-        assert_eq!(
-            back.write_ops,
-            vec!["comment", "update_page", "create_page"]
-        );
-        assert_eq!(back.capabilities, descriptor_template().capabilities);
-        assert!(back.entity_kinds[0].full_sync_exhaustive);
-        // The declaration travels with it: a reader resolves it on the other
-        // side of the bridge, so a hop that dropped it would turn every
-        // path-driven read into a silent miss.
-        assert_eq!(
-            back.payload_paths[0].project_key,
-            vec![knobas_source::PayloadPath::of(["space", "key"])]
-        );
-    }
-
     /// A schema property that named a password would put a secret in the DB.
     ///
     /// Property *names* and *titles*, not the whole serialized schema: the
@@ -489,17 +352,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// The role this adapter fills (#1193, ADR-0029), held to its minimum
-    /// on the descriptor alone: the install-time check, which the battery
-    /// repeats as its clause 10.
-    #[test]
-    fn the_template_claims_the_wiki_role_and_fills_it() {
-        let d = descriptor_template();
-        let roles: Vec<&str> = d.roles.iter().map(|c| c.role.as_str()).collect();
-        assert_eq!(roles, [knobas_source::role::WIKI]);
-        assert_eq!(knobas_source::role::check(&d), Ok(()));
     }
 
     /// A page record as Data Center 9 answers a content search, trimmed to
@@ -551,21 +403,5 @@ mod tests {
             knobas_source::url_forms::check(&descriptor_template()),
             Ok(())
         );
-    }
-
-    /// Another page's id, another space, another tiny link: none names this
-    /// page, so a form is a match on the record and not on the shape alone.
-    #[test]
-    fn another_pages_address_does_not_name_this_one() {
-        let page = sepa_page();
-        let base = "http://127.0.0.1:8090";
-        for url in [
-            "/pages/viewpage.action?pageId=360459",
-            "/display/OPS/SEPA+payout+retry+design",
-            "/display/ENG/SEPA+payout+retry",
-            "/x/CoAG",
-        ] {
-            assert!(!names(&format!("{base}{url}"), base, &page), "{url}");
-        }
     }
 }

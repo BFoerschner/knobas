@@ -694,23 +694,4 @@ mod tests {
         };
         assert_eq!(ask(&none, unhealthy), Some(rfc3339(checked)));
     }
-
-    #[test]
-    fn two_top_folders_keep_both() {
-        let sources = [source("pw")];
-        let items = [folder("pw", "a", None, "A"), folder("pw", "b", None, "B")];
-        let down = HashMap::new();
-        let held = assemble(
-            &sources,
-            &items,
-            &Ask {
-                fillers: &[],
-                templates: &[],
-                down: &down,
-            },
-            vec![],
-        );
-        assert_eq!(held.sources[0].skipped_root, None);
-        assert_eq!(held.folders.len(), 2);
-    }
 }

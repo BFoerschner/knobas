@@ -1202,80 +1202,6 @@ async fn note(pool: &PgPool, step: &FlowStep, verb: &str, detail: &str) {
 mod tests {
     use super::*;
 
-    /// Story 15's distinction, pinned: a source that cannot take a write yet
-    /// leaves the step **queued**, which is neither a success the user acts on
-    /// nor a failure they retry. Reporting it as succeeded is the bug this
-    /// guards -- the flow's completion and the write's delivery are different
-    /// events.
-    #[test]
-    fn a_write_the_source_could_not_take_leaves_the_step_queued() {
-        let (outcome, detail) = outcome_of(&Landing::Waiting {
-            detail: Some("the server did not answer".to_owned()),
-        });
-        assert_eq!(outcome, StepOutcome::Queued);
-        assert_eq!(detail.as_deref(), Some("the server did not answer"));
-    }
-
-    /// A **held** write is not merely waiting: it will never go on its own, so
-    /// a step reporting it as queued would leave the user watching something
-    /// that is not going to move. It fails, and says where the decision lives.
-    #[test]
-    fn a_held_write_fails_its_step_rather_than_leaving_it_waiting() {
-        let (outcome, detail) = outcome_of(&Landing::Held { detail: None });
-        assert_eq!(
-            outcome,
-            StepOutcome::Failed,
-            "a held write waits for the user and for nothing else"
-        );
-        assert!(
-            detail.expect("a reason").contains("held"),
-            "the step has to say what happened"
-        );
-    }
-
-    /// A send its source never answered may already be there (#1125), so it is
-    /// **on its way** (Björn's #1966 ruling), not stopped: the step is queued,
-    /// which offers no second send, and says to check the source, then send it
-    /// again or discard it. Never "the target changed" (#1973).
-    #[test]
-    fn a_send_never_answered_leaves_the_step_queued_and_says_to_check_the_source() {
-        let (outcome, detail) = outcome_of(&Landing::Unconfirmed {
-            source: "Jira".to_owned(),
-            detail: Some("timed out after 30s".to_owned()),
-        });
-        assert_eq!(outcome, StepOutcome::Queued);
-        let detail = detail.expect("a reason");
-        assert_eq!(
-            detail,
-            "sent, but Jira did not answer, so it may have arrived -- check Jira, \
-             then send it again or discard it in the write queue: timed out after 30s"
-        );
-        assert!(!detail.contains("changed"), "{detail}");
-    }
-
-    /// A hold because the user turned the source off is not a target that
-    /// changed either (#204): the remedy is the source toggle, and the step
-    /// says so. It still stops the step, as every other hold does.
-    #[test]
-    fn a_hold_for_a_source_turned_off_says_so_and_stops_the_step() {
-        let (outcome, detail) = outcome_of(&Landing::SourceOff);
-        assert_eq!(outcome, StepOutcome::Failed);
-        let detail = detail.expect("a reason");
-        assert!(detail.contains("turned off"), "{detail}");
-        assert!(!detail.contains("changed"), "{detail}");
-    }
-
-    /// A refusal carries the source's own sentence up to the stepper, so a
-    /// permanent failure is reportable rather than merely counted.
-    #[test]
-    fn a_refusal_carries_what_the_source_said() {
-        let (outcome, detail) = outcome_of(&Landing::Refused {
-            detail: "branch already exists".to_owned(),
-        });
-        assert_eq!(outcome, StepOutcome::Failed);
-        assert_eq!(detail.as_deref(), Some("branch already exists"));
-    }
-
     /// Delivered is the only landing that succeeds a step.
     #[test]
     fn only_a_delivered_write_succeeds_its_step() {
@@ -1297,5 +1223,25 @@ mod tests {
         .filter(|landing| outcome_of(landing).0 == StepOutcome::Succeeded)
         .collect();
         assert_eq!(succeeded, vec![Landing::Sent]);
+    }
+
+    /// A send its source never answered may already be there (#1125), so it is
+    /// **on its way** (Björn's #1966 ruling), not stopped: the step is queued,
+    /// which offers no second send, and says to check the source, then send it
+    /// again or discard it. Never "the target changed" (#1973).
+    #[test]
+    fn a_send_never_answered_leaves_the_step_queued_and_says_to_check_the_source() {
+        let (outcome, detail) = outcome_of(&Landing::Unconfirmed {
+            source: "Jira".to_owned(),
+            detail: Some("timed out after 30s".to_owned()),
+        });
+        assert_eq!(outcome, StepOutcome::Queued);
+        let detail = detail.expect("a reason");
+        assert_eq!(
+            detail,
+            "sent, but Jira did not answer, so it may have arrived -- check Jira, \
+             then send it again or discard it in the write queue: timed out after 30s"
+        );
+        assert!(!detail.contains("changed"), "{detail}");
     }
 }

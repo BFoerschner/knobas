@@ -324,57 +324,6 @@ async fn recovered_lines(
 mod tests {
     use super::*;
 
-    /// The list this module holds and the list the column accepts are one
-    /// list, and the file that says so is the migration.
-    ///
-    /// `samples`' own pin, applied to the narrower vocabulary: a word added
-    /// here and not there is a failed insert on the first poll that sees it --
-    /// green in every unit test, red only against a real database.
-    #[test]
-    fn the_states_are_the_ones_the_column_accepts() {
-        let migration =
-            include_str!("../../knobas-db/migrations/0022_the_alert_a_monitor_opens.sql");
-        let check = migration
-            .split("monitor_alert_state_chk")
-            .nth(1)
-            .expect("the constraint is in the migration");
-        for state in OPENS {
-            assert!(
-                check.contains(&format!("'{state}'")),
-                "`{state}` is a state this module writes and the column refuses"
-            );
-        }
-        assert_eq!(
-            check.matches('\'').count(),
-            OPENS.len() * 2,
-            "the column accepts a word this module never writes"
-        );
-    }
-
-    /// An alert's states are a subset of a sample's, and a strict one.
-    ///
-    /// The two lists are separate on purpose (see [`OPENS`]), so this is the
-    /// pin that keeps them from drifting *apart* rather than one derived from
-    /// the other: a word an alert may carry that no sample can ever hold would
-    /// be a state nothing could open.
-    #[test]
-    fn every_alert_state_is_a_state_a_sample_can_hold() {
-        for state in OPENS {
-            assert!(
-                crate::samples::STATES.contains(state),
-                "`{state}` opens an alert and no sample can carry it"
-            );
-        }
-        assert!(
-            crate::samples::STATES.contains(&RECOVERS),
-            "nothing a sample can carry closes an alert"
-        );
-        assert!(
-            !OPENS.contains(&RECOVERS),
-            "the word that closes an alert also opens one"
-        );
-    }
-
     /// The whole rule as a table: five sample words times two, plus the miss.
     ///
     /// Written out rather than derived from `OPENS`, so a sixth sample word

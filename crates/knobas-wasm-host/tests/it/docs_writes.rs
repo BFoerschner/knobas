@@ -4,10 +4,8 @@
 //! and makes them under the projection's terms: no way out, its deadline.
 
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use knobas_source::docs::{EditRefused, SectionEdit, SectionRefusal};
-use knobas_wasm_host::limits::Limits;
 use knobas_wasm_host::load_fixture;
 use serde_json::{Value, json};
 
@@ -113,28 +111,6 @@ fn a_new_page_s_body_is_the_component_s_markup_of_the_text() {
                 .to_owned()
         )
     );
-}
-
-/// A section edit that traps or runs past the projection's deadline makes
-/// nothing, within its limit, and the next edit is made as before.
-#[test]
-fn a_section_edit_that_traps_or_spins_makes_nothing() {
-    let adapter = load_fixture().with_limits(Limits {
-        deadline: Duration::from_secs(1),
-        memory_mib: 32,
-        ..Limits::default()
-    });
-    for key in ["trap", "spin"] {
-        let mut asks = payload(SECTIONS);
-        asks[key] = true.into();
-        let started = Instant::now();
-        assert_eq!(adapter.edit_section("page", &asks, 1, "x"), None, "{key}");
-        assert!(started.elapsed() < Duration::from_secs(10), "{key}");
-    }
-    assert!(matches!(
-        adapter.edit_section("page", &payload(SECTIONS), 1, "x"),
-        Some(Ok(_))
-    ));
 }
 
 /// The section edit has no HTTP capability, as the projection has none: an

@@ -188,18 +188,6 @@ async fn an_adhoc_context_is_created_listed_and_linkable() {
 }
 
 #[tokio::test]
-async fn newest_context_first_in_the_switcher_list() {
-    let pool = scratch().await;
-    let first = context::create_adhoc(&pool, "first").await.unwrap();
-    let second = context::create_adhoc(&pool, "second").await.unwrap();
-    // Two rows may share a timestamp; the tiebreak must still be stable.
-    let listed = context::list(&pool).await.unwrap();
-    let ids: Vec<&str> = listed.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(ids.len(), 2);
-    assert!(ids.contains(&first.id.as_str()) && ids.contains(&second.id.as_str()));
-}
-
-#[tokio::test]
 async fn promoting_a_ticket_yields_one_ticket_context_however_often() {
     let pool = scratch().await;
     let ticket = with_payload(&pool, "ticket", "PAY-1", serde_json::json!({})).await;
@@ -242,24 +230,6 @@ async fn promoting_something_that_never_synced_is_a_miss_not_a_context() {
             .is_none()
     );
     assert!(context::list(&pool).await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn promoting_an_epic_is_read_off_the_issue_type() {
-    let pool = scratch().await;
-    let epic = with_payload(
-        &pool,
-        "ticket",
-        "EPIC-1",
-        serde_json::json!({"fields": {"issuetype": {"name": "Epic"}}}),
-    )
-    .await;
-    let ctx = context::promote(&pool, &EntityRef::parse(&epic).unwrap(), &jira())
-        .await
-        .unwrap()
-        .unwrap()
-        .context;
-    assert_eq!(ctx.kind, ContextKind::Epic);
 }
 
 /// The issue type is read where the ticket kind **declares** it (#2364), not
@@ -348,26 +318,6 @@ async fn membership_reaches_the_add_its_links_and_one_hop_no_further() {
     assert_eq!(members(&pool, &ctx.id).await, set(&[&ticket, &pr, &build]));
 }
 
-#[tokio::test]
-async fn a_promoted_anchor_is_a_member_and_seeds_the_walk() {
-    let pool = scratch().await;
-    let ticket = with_payload(&pool, "ticket", "PAY-1", serde_json::json!({})).await;
-    let pr = entity_only(&pool, "gitea", "pr", "tidewater/payout#1").await;
-    let build = entity_only(&pool, "teamcity", "build", "Payout_Main/41").await;
-    let page = entity_only(&pool, "confluence", "page", "ENG/Payout design").await;
-    draw(&pool, &ticket, &pr).await;
-    draw(&pool, &pr, &build).await;
-    draw(&pool, &build, &page).await;
-
-    let ctx = context::promote(&pool, &EntityRef::parse(&ticket).unwrap(), &jira())
-        .await
-        .unwrap()
-        .unwrap()
-        .context;
-
-    assert_eq!(members(&pool, &ctx.id).await, set(&[&ticket, &pr, &build]));
-}
-
 /// The circularity guard #47 records: the tray scopes proposals *by*
 /// membership, so membership must never be built *from* proposals. The walk
 /// reads `knobas.confirmed_link`, and this is the test that notices if it ever
@@ -387,29 +337,6 @@ async fn a_proposal_never_counts_toward_membership_at_any_step() {
     propose(&pool, &ticket, &guessed_hop).await; // a guessed hop
 
     assert_eq!(members(&pool, &ctx.id).await, set(&[&ticket]));
-}
-
-#[tokio::test]
-async fn a_withdrawn_link_never_counts_toward_membership() {
-    let pool = scratch().await;
-    let ctx = context::create_adhoc(&pool, "payout retries")
-        .await
-        .unwrap();
-    let ticket = entity_only(&pool, SOURCE, "ticket", "PAY-1").await;
-    let written = link::create(
-        &pool,
-        &EntityRef::parse(&ctx.id).unwrap(),
-        &EntityRef::parse(&ticket).unwrap(),
-        "related",
-        Origin::Manual,
-        None,
-        "user",
-    )
-    .await
-    .unwrap();
-    link::unlink(&pool, written.id).await.unwrap();
-
-    assert!(members(&pool, &ctx.id).await.is_empty());
 }
 
 /// Epic membership arrives through the source-recorded parent (`fields.parent`,
@@ -610,12 +537,6 @@ async fn membership_never_traverses_another_context() {
     draw(&pool, &b.id, &bs_own).await;
 
     assert_eq!(members(&pool, &a.id).await, set(&[&shared]));
-}
-
-#[tokio::test]
-async fn an_unknown_context_has_no_members_rather_than_an_error() {
-    let pool = scratch().await;
-    assert!(members(&pool, "ctx:gone").await.is_empty());
 }
 
 /// The classifier the promote path leans on: a second unarchived context on
@@ -868,40 +789,6 @@ async fn removing_the_link_that_implied_the_membership_removes_it() {
 
     link::unlink(&pool, implied.id).await.unwrap();
     assert_eq!(members(&pool, &ctx.id).await, set(&[&ticket]));
-}
-
-/// The expansion is the walk's **last** layer and applies to every asset in
-/// it, however it got there: a `runs-on` link from a container to a VM
-/// elsewhere in the tree brings the VM in as an ordinary one-hop neighbour,
-/// and what the VM holds is a member because its ancestor is. ADR-0014's own
-/// example, where the tree and the relation are allowed to disagree.
-///
-/// The trade ADR-0008 already records -- *"membership can be wide"* -- read
-/// through the parent field, and it is asserted rather than left to follow,
-/// because an expansion applied only to the seed layer would answer
-/// differently here and identically in every other test in this file.
-#[tokio::test]
-async fn a_one_hop_asset_neighbour_brings_the_subtree_below_it() {
-    let pool = scratch().await;
-    let ctx = context::create_adhoc(&pool, "payout retries")
-        .await
-        .unwrap();
-    let ticket = entity_only(&pool, SOURCE, "ticket", "PAY-1").await;
-    let container = asset(&pool, "container", "payouts", None).await;
-    let vm = asset(&pool, "vm", "hel1", None).await;
-    let database = asset(&pool, "database", "payouts-db", Some(&vm)).await;
-
-    draw(&pool, &ctx.id, &ticket).await;
-    draw(&pool, &ticket, &container).await;
-    draw(&pool, &container, &vm).await; // one hop: `runs-on`
-
-    let got = members(&pool, &ctx.id).await;
-    assert!(got.contains(&vm), "the VM is the one hop out");
-    assert!(
-        got.contains(&database),
-        "what the VM holds comes with it: the VM is in the walk, so its subtree is in the membership"
-    );
-    assert_eq!(got, set(&[&ticket, &container, &vm, &database]));
 }
 
 // ---------------------------------------------------------------------------

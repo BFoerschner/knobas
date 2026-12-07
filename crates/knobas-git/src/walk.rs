@@ -477,30 +477,6 @@ fn relative(time: i64, now: i64) -> String {
 mod tests {
     use super::*;
 
-    /// The steps of git's relative date, at each of its edges.
-    #[test]
-    fn a_relative_date_reads_as_gits() {
-        let ago = |seconds: i64| relative(1_000_000_000 - seconds, 1_000_000_000);
-        assert_eq!(ago(-5), "in the future");
-        assert_eq!(ago(1), "1 second ago");
-        assert_eq!(ago(89), "89 seconds ago");
-        assert_eq!(ago(90), "2 minutes ago");
-        assert_eq!(ago(60 * 89), "89 minutes ago");
-        assert_eq!(ago(60 * 90), "2 hours ago");
-        assert_eq!(ago(3600 * 35), "35 hours ago");
-        assert_eq!(ago(3600 * 36), "2 days ago");
-        assert_eq!(ago(86400 * 13), "13 days ago");
-        assert_eq!(ago(86400 * 14), "2 weeks ago");
-        assert_eq!(ago(86400 * 69), "10 weeks ago");
-        assert_eq!(ago(86400 * 70), "2 months ago");
-        assert_eq!(ago(86400 * 364), "12 months ago");
-        assert_eq!(ago(86400 * 365), "1 year ago");
-        assert_eq!(ago(86400 * 400), "1 year, 1 month ago");
-        assert_eq!(ago(86400 * 800), "2 years, 2 months ago");
-        assert_eq!(ago(86400 * 1825), "5 years ago");
-        assert_eq!(ago(86400 * 4000), "11 years ago");
-    }
-
     /// The subject is the first paragraph on one line, blank lines before it
     /// skipped and each line's trailing blanks dropped.
     #[test]

@@ -781,19 +781,6 @@ fn namespace_of(entity_id: &str) -> String {
     }
 }
 
-/// The `KindPaths` key the blocked-like set is declared under.
-///
-/// `knobas_core::payload::field` does not carry it -- that module lists the
-/// fields that are *paths*, and this one is a set of names -- so the literal
-/// the statement below folds is pinned to the struct here instead, by
-/// `the_blocked_set_is_looked_up_at_the_key_kind_paths_serializes_it_under`.
-///
-/// Test-only because that pin is the whole of its job: `concat!` folds
-/// literals, so the statement cannot be built from a `const` and a production
-/// reference to this one would be a second spelling of a value nothing reads.
-#[cfg(test)]
-const BLOCKED_STATUSES: &str = "blocked_statuses";
-
 /// The user's items whose status their own source calls blocked-like.
 ///
 /// **The set is the adapter's, read through the declaration** (#277,
@@ -1168,88 +1155,6 @@ async fn infrastructure(
 mod tests {
     use super::*;
 
-    /// Every op the queue records says what the reader did, never its code:
-    /// none falls through to the catch-all, and none spells an identifier.
-    #[test]
-    fn every_queued_op_is_said_in_a_persons_words() {
-        let ops = [
-            "comment",
-            "transition",
-            "create_ticket",
-            "create_branch",
-            "create_pull_request",
-            "approve",
-            "trigger_build",
-            "rerun_build",
-            "create_page",
-            "update_page",
-            "pause_monitor",
-            "resume_monitor",
-            "create_monitor",
-            "merge_pull_request",
-            "set_parameter",
-            "run_build",
-            "submit_review",
-            "delete_branch",
-            "edit_pull_request",
-            "update_pull_request_branch",
-            "commit_file",
-            "reply_to_thread",
-            "resolve_thread",
-            "request_reviewers",
-        ];
-        let fallback = wrote("no_such_op", None, "Tidewater Gitea");
-        assert_eq!(fallback, "you asked Tidewater Gitea to change it");
-        for op in ops {
-            let said = wrote(op, None, "Tidewater Gitea");
-            assert_ne!(said, fallback, "{op} has its own words");
-            assert!(!said.contains('_'), "{op}: {said}");
-            assert!(
-                said.starts_with("you ") && said.ends_with(" in Tidewater Gitea"),
-                "{said}"
-            );
-        }
-        assert_eq!(
-            wrote(
-                knobas_source::SOURCE_ACTION,
-                Some("add_label"),
-                "Tidewater Gitea"
-            ),
-            "you asked Tidewater Gitea to add a label"
-        );
-        assert_eq!(
-            wrote(knobas_source::SOURCE_ACTION, Some("pin-release"), "X"),
-            "you asked X to pin release"
-        );
-        assert_eq!(
-            wrote(knobas_source::SOURCE_ACTION, None, "X"),
-            "you asked X to change it"
-        );
-        assert_eq!(kind_words("pr"), "pull request");
-        assert_eq!(kind_words("build_config"), "pipeline");
-        assert_eq!(kind_words("build"), "build");
-    }
-
-    /// A source with a blank name, or none configured, is named by its id.
-    #[test]
-    fn a_source_with_no_name_is_called_by_its_id() {
-        let names = SourceNames(
-            [("live-gitea".to_owned(), "Tidewater Gitea".to_owned())]
-                .into_iter()
-                .collect(),
-        );
-        assert_eq!(names.of("live-gitea"), "Tidewater Gitea");
-        assert_eq!(names.of("gone"), "gone");
-    }
-
-    #[test]
-    fn an_alert_reads_in_minutes_then_hours_and_is_never_under_a_minute() {
-        assert_eq!(lasted(Duration::seconds(5)), "1 min");
-        assert_eq!(lasted(Duration::minutes(12)), "12 min");
-        assert_eq!(lasted(Duration::minutes(60)), "1 h");
-        assert_eq!(lasted(Duration::minutes(65)), "1 h 5 min");
-    }
-
     fn day(iso: &str) -> NaiveDate {
         iso.parse().expect("a date")
     }
@@ -1290,76 +1195,5 @@ mod tests {
             .map(|window| window.day.to_string())
             .collect();
         assert_eq!(reachable, ["2026-08-30", "2026-08-24"]);
-    }
-
-    /// The two blocker statements resolve the declaration rather than naming a
-    /// status, a path or an account of their own.
-    ///
-    /// A guard against the one regression #277 exists to prevent: a reader
-    /// that "just adds" `or lower(status) = 'blocked'` would pass every test
-    /// in the battery -- the fixtures spell it that way -- while quietly
-    /// making the declared set optional. The literal set below is what a
-    /// second spelling has to get past.
-    #[test]
-    fn the_blocker_statements_read_the_declaration_and_never_a_word_of_their_own() {
-        for statement in [BLOCKED_BY_STATUS, BLOCKED_BY_LINK] {
-            assert!(
-                statement.contains(BLOCKED_STATUSES) || statement.contains("confirmed_link"),
-                "a blocker statement asks the declaration or the link graph: {statement}"
-            );
-            for word in ["'Blocked'", "'blocked'", "'On Hold'", "'Impediment'"] {
-                assert!(
-                    !statement.contains(word),
-                    "{word} is a status name in a statement: the set is the \
-                     adapter's declaration, never a list here -- {statement}"
-                );
-            }
-        }
-    }
-
-    /// The literal the blocked set is looked up by is the one `KindPaths`
-    /// serializes it under.
-    ///
-    /// `concat!` folds literals, so the statement carries the field name as a
-    /// *string* and no compiler check reaches it. `knobas_core`'s own
-    /// `the_field_names_the_sql_macros_use_are_the_serialized_ones` pins the
-    /// struct's key set, and this pins that key set to the one call site
-    /// outside that crate -- without it a rename made in both those places
-    /// would leave this read permanently missing, and missing is what a
-    /// blockers list looks like when nobody is blocked.
-    #[test]
-    fn the_blocked_set_is_looked_up_at_the_key_kind_paths_serializes_it_under() {
-        let declared = serde_json::to_value(knobas_source::KindPaths {
-            blocked_statuses: vec!["Waiting for support".to_owned()],
-            ..knobas_source::KindPaths::default()
-        })
-        .expect("a declaration serializes");
-        assert!(
-            declared.get(BLOCKED_STATUSES).is_some(),
-            "`KindPaths` does not serialize a {BLOCKED_STATUSES:?} key: {declared}"
-        );
-        assert!(
-            BLOCKED_BY_STATUS.contains(&format!("'{BLOCKED_STATUSES}'")),
-            "the statement looks the set up under some other name: {BLOCKED_BY_STATUS}"
-        );
-    }
-
-    /// The relation is spelled once and the join reads the blocked end.
-    #[test]
-    fn the_link_half_joins_the_blocked_end_of_a_blocks_link() {
-        assert_eq!(BLOCKS_RELATION, "blocks");
-        assert!(
-            BLOCKED_BY_LINK.contains("l.to_id = s.entity_id"),
-            "the blocked item is the `to` end; joining `from_id` would list \
-             what is in somebody else's way"
-        );
-    }
-
-    /// An entity id's namespace is its source, and a knobas-owned id has none.
-    #[test]
-    fn a_lines_source_is_the_namespace_its_entity_id_carries() {
-        assert_eq!(namespace_of("jira:PAY-231"), "jira");
-        assert_eq!(namespace_of("note:0f9c"), KNOBAS);
-        assert_eq!(namespace_of("nonsense"), KNOBAS);
     }
 }

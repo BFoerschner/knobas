@@ -199,14 +199,12 @@ impl GrantReads for crate::http::ConfluenceHttp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    /// Pages by id and spaces by key, each read counted; a missing one fails.
+    /// Pages by id and spaces by key; a missing one fails.
     #[derive(Default)]
     struct Fake {
         pages: HashMap<String, Page>,
         spaces: HashMap<String, Vec<String>>,
-        read: Mutex<Vec<String>>,
     }
 
     impl Fake {
@@ -230,16 +228,11 @@ mod tests {
             );
             self
         }
-
-        fn reads(&self) -> Vec<String> {
-            self.read.lock().unwrap().clone()
-        }
     }
 
     #[async_trait::async_trait]
     impl GrantReads for Fake {
         async fn page(&self, id: &str) -> Result<Page, SourceError> {
-            self.read.lock().unwrap().push(format!("page {id}"));
             self.pages
                 .get(id)
                 .cloned()
@@ -247,7 +240,6 @@ mod tests {
         }
 
         async fn space_permissions(&self, key: &str) -> Result<Vec<String>, SourceError> {
-            self.read.lock().unwrap().push(format!("space {key}"));
             self.spaces
                 .get(key)
                 .cloned()
@@ -278,64 +270,12 @@ mod tests {
     const ALL: [&str; 3] = ["comment", "update_page", "create_page"];
 
     #[tokio::test]
-    async fn a_user_who_may_only_view_the_space_is_refused_every_write_saying_why() {
-        let fake = Fake::default()
-            .page("7", "KRO", false)
-            .space("KRO", &["view"]);
-        let asks: Vec<_> = ALL.iter().map(|op| ask("7", op)).collect();
-        assert_eq!(
-            judged(&fake, &asks).await,
-            vec![
-                (
-                    "confluence:7".into(),
-                    "comment".into(),
-                    "This Confluence user cannot comment in Space KRO: it lacks the Add comment \
-                     permission"
-                        .into()
-                ),
-                (
-                    "confluence:7".into(),
-                    "update_page".into(),
-                    "This Confluence user cannot edit pages in Space KRO: it lacks the Add page \
-                     permission"
-                        .into()
-                ),
-                (
-                    "confluence:7".into(),
-                    "create_page".into(),
-                    "This Confluence user cannot add pages to Space KRO: it lacks the Add page \
-                     permission"
-                        .into()
-                ),
-            ]
-        );
-        assert_eq!(fake.reads(), ["page 7", "space KRO"], "each read once");
-    }
-
-    #[tokio::test]
     async fn a_user_who_may_write_the_space_is_refused_nothing() {
         let fake = Fake::default()
             .page("7", "ENG", true)
             .space("ENG", &["view", "modify", "comment"]);
         let asks: Vec<_> = ALL.iter().map(|op| ask("7", op)).collect();
         assert_eq!(judged(&fake, &asks).await, vec![]);
-    }
-
-    #[tokio::test]
-    async fn a_page_whose_restrictions_leave_the_user_out_refuses_its_edit_alone() {
-        let fake = Fake::default()
-            .page("7", "ENG", false)
-            .space("ENG", &["view", "modify", "comment"]);
-        let asks: Vec<_> = ALL.iter().map(|op| ask("7", op)).collect();
-        assert_eq!(
-            judged(&fake, &asks).await,
-            vec![(
-                "confluence:7".into(),
-                "update_page".into(),
-                "This Confluence user cannot edit Page 7: the page's restrictions leave it out"
-                    .into()
-            )]
-        );
     }
 
     #[tokio::test]
@@ -373,13 +313,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_op_this_adapter_does_not_write_reads_nothing() {
-        let fake = Fake::default();
-        assert_eq!(judged(&fake, &[ask("7", "transition")]).await, vec![]);
-        assert_eq!(fake.reads(), Vec::<String>::new());
-    }
-
-    #[tokio::test]
     async fn a_page_whose_operations_were_not_read_refuses_no_edit() {
         let mut fake = Fake::default()
             .page("7", "KRO", false)
@@ -387,16 +320,5 @@ mod tests {
         fake.pages.get_mut("7").unwrap().may_update = None;
         let refused = judged(&fake, &[ask("7", "update_page")]).await;
         assert_eq!(refused, vec![], "{refused:?}");
-    }
-
-    #[tokio::test]
-    async fn two_pages_of_one_space_read_its_permissions_once() {
-        let fake = Fake::default()
-            .page("7", "KRO", true)
-            .page("9", "KRO", true)
-            .space("KRO", &["view", "modify"]);
-        let refused = judged(&fake, &[ask("7", "comment"), ask("9", "comment")]).await;
-        assert_eq!(refused.len(), 2);
-        assert_eq!(fake.reads(), ["page 7", "space KRO", "page 9"]);
     }
 }

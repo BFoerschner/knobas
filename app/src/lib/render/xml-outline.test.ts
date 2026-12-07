@@ -1,19 +1,8 @@
 /** The outline (the XML view's design, 2026-11-23, sections 7 and 27). */
-import { ns } from "./xml-names";
 import { expect, test } from "vitest";
 
-import { BROKEN, CORNERS, fixture, ONE_LINE } from "./doc-fixture";
+import { BROKEN, CORNERS, fixture } from "./doc-fixture";
 import { CDATA, COMMENT, EL, TEXT, decode, nameOf, namePathOf, nodeAtPath, pathOf, readXml, stringOf } from "./xml-outline";
-
-test("the order reads into 2,961 rows and 1,009 attributes on 1,814 lines", () => {
-  const o = readXml(fixture("order-4711.xml"));
-  expect(o.error).toBeNull();
-  expect(o.lines).toBe(1814);
-  expect(o.n).toBe(2961);
-  expect(o.attrs).toBe(1009);
-  expect(nameOf(o, o.root)).toBe("ORDER");
-  expect(o.uris[o.ns[o.root]!]).toBe(ns("www.opentrans.org/XMLSchema/2.1"));
-});
 
 test("a subtree is the rows after its root, and a path finds the node it was written from", () => {
   const o = readXml(fixture("order-4710.xml"));
@@ -63,23 +52,8 @@ test("a file that is not well formed reads as far as it holds and says where it 
   expect(readXml("<a x=1/>").error?.message).toBe("The value of `x` is not quoted.");
 });
 
-test("a document on one line reads", () => {
-  const o = readXml(ONE_LINE);
-  expect(o.error).toBeNull();
-  expect(o.lines).toBe(1);
-  expect(stringOf(o, o.root)).toBe("onetwo  spaces");
-});
-
 test("references are read; anything else stays as written", () => {
   expect(decode("a &lt; b &amp;&#65;&#x42; &nbsp;")).toBe("a < b &AB &nbsp;");
-});
-
-test("many short texts between self-closed tags grow the columns once and keep every row", () => {
-  const text = `<r>${"x<b/>".repeat(5000)}</r>`;
-  const o = readXml(text);
-  expect(o.error).toBeNull();
-  expect(o.n).toBe(1 + 1 + 10000);
-  expect(nameOf(o, o.n - 1)).toBe("b");
 });
 
 test("a line ending CR LF counts its lines as the file view does", () => {

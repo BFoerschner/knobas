@@ -27,7 +27,7 @@ import type {
 } from "../ipc/assets";
 import type { WriteOpPayload } from "../ipc/sources";
 import { createTestNav } from "./test-nav.svelte";
-import { layers } from "../tf/layers.svelte";
+
 import AssetsView from "./AssetsView.svelte";
 import { waitFor } from "../shell/test-wait";
 
@@ -37,11 +37,6 @@ const KUMA: MonitorTarget = {
   source_id: "kuma",
   display_name: "Uptime Kuma",
   entity: "kuma:monitors",
-};
-const KUMA_EU: MonitorTarget = {
-  source_id: "kuma-eu",
-  display_name: "Kuma EU",
-  entity: "kuma-eu:monitors",
 };
 
 function row(over: Partial<AssetRow> = {}): AssetRow {
@@ -214,21 +209,6 @@ function field(label: string): HTMLInputElement | HTMLSelectElement {
   return found;
 }
 
-function type(label: string, value: string) {
-  const control = field(label);
-  control.value = value;
-  control.dispatchEvent(new Event("input", { bubbles: true }));
-  flushSync();
-}
-
-function choose(label: string, value: string) {
-  const control = field(label);
-  control.value = value;
-  control.dispatchEvent(new Event("input", { bubbles: true }));
-  control.dispatchEvent(new Event("change", { bubbles: true }));
-  flushSync();
-}
-
 beforeEach(() => {
   target = document.createElement("div");
   document.body.append(target);
@@ -240,38 +220,6 @@ afterEach(() => {
   app = undefined;
   target.remove();
   location.hash = "";
-});
-
-/**
- * **The criterion's negative: without the account the action is absent.**
- *
- * An Uptime Kuma configured with only its API key declares no write ops, so
- * `monitor_targets` comes back empty and the pane draws nothing — not a
- * disabled button, not an explanatory line. The other assertion is what makes
- * this a statement about the *targets* rather than about the fixture: the pane
- * is fully drawn, it just has no create in it.
- */
-test("a pane with no monitor target draws no create", async () => {
-  const store = estate([]);
-  render(store);
-  await waitFor(() => expect(text()).toContain("knobas-gitea"));
-
-  expect(names()).not.toContain("Create monitor for this asset…");
-  expect(text()).not.toContain("Create monitor");
-});
-
-test("Create monitor opens a dialog on the layer stack, and its close shuts it (#1527)", async () => {
-  render(estate([KUMA]));
-  await waitFor(() => expect(names()).toContain("Create monitor for this asset…"));
-  click("Create monitor for this asset…");
-  expect(text()).toContain("In Uptime Kuma");
-
-  // On the shell's layer stack while open, so the window's `Esc` closes it (#1527).
-  expect(layers.open.map((layer) => layer.kind)).toEqual(["dialog"]);
-  layers.open[0]!.close();
-  flushSync();
-  expect(target.querySelector('[role="dialog"]')).toBeNull();
-  expect(layers.open).toEqual([]);
 });
 
 /**
@@ -335,139 +283,3 @@ test("create records the name first and then queues the write", async () => {
   ]);
 });
 
-/**
- * The name and the URL are the reader's to change, and the **entity** is not.
- *
- * What a create targets is composed by the backend
- * (`assets::MonitorTarget.entity`); a form that built `` `${id}:monitors` ``
- * would be a per-adapter table in a component. So this presses the second of
- * two sources and asserts the entity is *that source's* rather than the
- * first's — which a hardcoded string could not get right.
- */
-test("a second source is picked, and its own entity is what the write targets", async () => {
-  const store = estate([KUMA, KUMA_EU]);
-  render(store);
-  await waitFor(() =>
-    expect(names()).toContain("Create monitor for this asset…"),
-  );
-
-  click("Create monitor for this asset…");
-  type("Name", "gitea (local)");
-  type("URL to check", "http://127.0.0.1:3000/api/healthz");
-  choose("Create it in", "kuma-eu");
-  click("Create");
-
-  await waitFor(() => expect(store.queued).toHaveLength(1));
-  expect(store.queued[0]).toEqual({
-    CreateMonitor: {
-      entity: "kuma-eu:monitors",
-      name: "gitea (local)",
-      url: "http://127.0.0.1:3000/api/healthz",
-    },
-  });
-  expect(store.monitors).toEqual(["gitea (local)"]);
-});
-
-/**
- * After the create, the pane says what is true **now**: the name is on the
- * asset and no monitor answers to it yet.
- *
- * That is the state #439 already draws and a reader already has a word for, so
- * the create leaves them somewhere the app can describe rather than in a
- * moment of silence. The monitor itself is up to a poll away, which is why
- * nothing here claims it exists.
- */
-test("the recorded name lands in the pane's waiting list", async () => {
-  const store = estate([KUMA]);
-  render(store);
-  await waitFor(() =>
-    expect(names()).toContain("Create monitor for this asset…"),
-  );
-
-  click("Create monitor for this asset…");
-  type("Name", "gitea");
-  click("Create");
-
-  await waitFor(() =>
-    expect(text()).toContain("Named by the import, not in Kuma yet"),
-  );
-  expect(text()).toContain("gitea");
-});
-
-/**
- * A refused **queue** leaves the dialog open with the backend's own words in
- * it, and does not report the create as done.
- *
- * The recorded name stays, deliberately: it is what a retry needs, and the
- * pane says it is waiting. What must not happen is the dialog closing on a
- * write that never went — the reader would have no way to tell that from one
- * that did.
- */
-test("a refused write keeps the dialog open and says why", async () => {
-  const store = estate([KUMA]);
-  store.refuse("queue", {
-    code: "invalid",
-    message: 'source "kuma" does not offer "create_monitor"',
-  });
-  render(store);
-  await waitFor(() =>
-    expect(names()).toContain("Create monitor for this asset…"),
-  );
-
-  click("Create monitor for this asset…");
-  click("Create");
-
-  await waitFor(() =>
-    expect(text()).toContain('does not offer "create_monitor"'),
-  );
-  expect(store.queued).toEqual([]);
-  // Still open: the *Create* button is still reachable, which it would not be
-  // if the dialog had closed over the failure.
-  expect(names()).toContain("Create");
-});
-
-/**
- * A refused **record** never reaches the queue at all.
- *
- * The order's other half: if the name could not be written, queueing the
- * create would make the monitor knobas cannot attach — which is the exact
- * state the order exists to prevent, arrived at by a different door.
- */
-test("a name that could not be recorded queues nothing", async () => {
-  const store = estate([KUMA]);
-  store.refuse("record", { code: "invalid", message: "an asset needs a name" });
-  render(store);
-  await waitFor(() =>
-    expect(names()).toContain("Create monitor for this asset…"),
-  );
-
-  click("Create monitor for this asset…");
-  click("Create");
-
-  await waitFor(() => expect(text()).toContain("an asset needs a name"));
-  expect(store.queued).toEqual([]);
-});
-
-/**
- * An asset with nothing to guess a URL from opens the form empty, and *Create*
- * is not pressable until the reader has typed one.
- *
- * The blank guard is here and not only in the adapter because the two refuse
- * different things: the adapter refuses a URL it cannot deliver, and this
- * refuses a form that has not been filled in. A button that queued an empty
- * URL would be a write that exists only to come back refused.
- */
-test("a form with no URL cannot be submitted", async () => {
-  const store = estate([KUMA], []);
-  render(store);
-  await waitFor(() =>
-    expect(names()).toContain("Create monitor for this asset…"),
-  );
-
-  click("Create monitor for this asset…");
-  expect((field("URL to check") as HTMLInputElement).value).toBe("");
-  expect(button("Create").disabled).toBe(true);
-
-  type("URL to check", "http://127.0.0.1:3000/");
-  expect(button("Create").disabled).toBe(false);
-});

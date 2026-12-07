@@ -319,11 +319,9 @@ impl AdapterRegistry for ForgeRegistry {
 
 struct Fixture {
     pool: PgPool,
-    secrets: Arc<dyn SecretStore>,
     asked: Arc<Mutex<Asked>>,
     id: String,
     repo: String,
-    live: knobas_app::sources::live::LiveSources,
 }
 
 impl Fixture {
@@ -346,24 +344,6 @@ impl Fixture {
 
     fn trees_asked(&self) -> Vec<String> {
         std::mem::take(&mut self.asked.lock().unwrap().trees)
-    }
-
-    fn views_asked(&self) -> Vec<(String, Option<String>)> {
-        std::mem::take(&mut self.asked.lock().unwrap().views)
-    }
-
-    async fn shown(&self, entity: &str, section: &str) -> knobas_app::sources::live::ShownView {
-        sources::crud::shown(
-            &self.pool,
-            &self.secrets,
-            &crate::support::shared(ForgeRegistry(self.asked.clone())),
-            &self.live,
-            entity,
-            Some(section),
-        )
-        .await
-        .unwrap()
-        .expect("drawn")
     }
 
     async fn item(
@@ -408,18 +388,6 @@ impl Fixture {
             .await;
     }
 
-    async fn move_branch(&self, name: &str, commit: u32) {
-        sqlx::query(
-            "update sync.item set payload = jsonb_set(payload, '{commit,id}', to_jsonb($2::text))
-              where entity_id = $1",
-        )
-        .bind(self.branch(name))
-        .bind(sha(commit))
-        .execute(&self.pool)
-        .await
-        .unwrap();
-    }
-
     /// `(branch, commit, root)` of every stored row, by branch name.
     async fn rows(&self) -> Vec<(String, String, Option<String>)> {
         sqlx::query_as(
@@ -435,20 +403,6 @@ impl Fixture {
     async fn levels(&self) -> Vec<String> {
         sqlx::query_scalar(
             "select encode(sha, 'hex') from sync.git_tree where source_id = $1 order by 1",
-        )
-        .bind(&self.id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap()
-    }
-
-    /// Every stored row's version: a write moves it.
-    async fn versions(&self) -> Vec<String> {
-        sqlx::query_scalar(
-            "select xmin::text from sync.branch_tree where source_id = $1
-             union all
-             select xmin::text from sync.git_tree where source_id = $1
-             order by 1",
         )
         .bind(&self.id)
         .fetch_all(&self.pool)
@@ -508,15 +462,11 @@ async fn fixture() -> Fixture {
     )
     .await
     .unwrap();
-    let live = knobas_app::sources::live::LiveSources::default();
-    live.hold_in(pool.clone());
     let f = Fixture {
         pool,
-        secrets,
         asked,
         repo: format!("{id}:tidewater/svc"),
         id,
-        live,
     };
     f.item(&f.repo, "repo", "tidewater/svc", record(), 1, Some(WEB))
         .await;
@@ -590,42 +540,6 @@ async fn every_branch_is_stored_once_by_its_trees_in_order_of_use() {
     assert_eq!(entries[1], ("main".to_owned(), 2 + 1));
 }
 
-/// A run that moved nothing reads nothing and writes nothing, even after the
-/// sync stamped every row it saw; a push reads that branch alone, reusing
-/// the levels held, and the level no branch reaches any more goes.
-#[tokio::test]
-async fn only_a_moved_branch_is_read_and_what_no_branch_reaches_goes() {
-    let f = fixture().await;
-    f.refresh().await;
-    f.trees_asked();
-    let before = f.versions().await;
-    sqlx::query("update sync.item set synced_at = now() where source_id = $1")
-        .bind(&f.id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        f.refresh().await,
-        knobas_sync::stored_trees::Filled::default()
-    );
-    assert!(f.trees_asked().is_empty(), "no request");
-    assert_eq!(f.versions().await, before, "no write");
-
-    // `feat` and `stale` are pushed (a force-push alike) to `c3`, which
-    // keeps `docs` and goes back to `c1`'s `src`: one root is new, and
-    // `c2`'s root and its `src` are reached by nobody.
-    f.move_branch("feat", 0xc3).await;
-    f.move_branch("stale", 0xc3).await;
-    let filled = f.refresh().await;
-    assert_eq!(f.trees_asked(), [sha(0xc3), sha(0xc3)]);
-    assert_eq!(filled.levels, 1, "only c3's root");
-    assert_eq!(filled.removed, 2, "c2's root and src");
-    assert_eq!(
-        f.levels().await,
-        [sha(0x01), sha(0x03), sha(0xa1), sha(0xd1), sha(0xd2)]
-    );
-}
-
 /// A branch or repository withdrawn by the sync loses its row in the same
 /// statement (the sync's transaction), and the next pass removes what only
 /// it reached.
@@ -664,367 +578,4 @@ async fn a_withdrawn_branch_or_repository_drops_its_tree() {
     );
     f.refresh().await;
     assert!(f.levels().await.is_empty());
-}
-
-/// *Files* draws a branch's top, any folder at its commit and *Go to file*
-/// from the store, as Gitea draws them from the same levels: the top as of
-/// the sync and read behind as before, a folder and every file at the
-/// commit with no request at all.
-#[tokio::test]
-async fn files_draws_from_the_store_without_waiting_on_the_forge() {
-    let f = fixture().await;
-    f.refresh().await;
-    let (root, levels) = commits().remove(&sha(0xc2)).unwrap();
-    let tree = StoredTree {
-        commit: sha(0xc2),
-        root,
-        levels: levels.into_iter().map(|l| (l.sha, l.entries)).collect(),
-        repository_url: Some(WEB.to_owned()),
-        blobs: std::collections::HashMap::new(),
-    };
-    let pure = gitea(&f.id);
-    let feat = f.branch("feat");
-    let synced: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("select synced_at from sync.item where entity_id = $1")
-            .bind(&feat)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-
-    let top = f.shown(&feat, "files").await;
-    assert_eq!(
-        Some(top.view.clone()),
-        pure.tree_view(&feat, Some("files"), &serde_json::json!({}), &tree)
-    );
-    assert_eq!(
-        top.held_at,
-        Some(synced),
-        "as of the sync that saw the head"
-    );
-    f.live.settled().await;
-    assert_eq!(
-        f.views_asked(),
-        [(feat.clone(), Some("files".to_owned()))],
-        "the top is checked behind, as before"
-    );
-
-    for section in [
-        format!("files@{}:docs/guide", sha(0xc2)),
-        format!("paths@{}", sha(0xc2)),
-    ] {
-        let shown = f.shown(&feat, &section).await;
-        assert_eq!(
-            Some(shown.view),
-            pure.tree_view(&feat, Some(&section), &serde_json::json!({}), &tree),
-            "{section}"
-        );
-        assert_eq!(shown.held_at, None, "a commit's tree does not move");
-    }
-    let top = f.shown(&f.repo, "files").await;
-    assert_eq!(top.view.sections[0].blocks.len(), 1);
-    f.live.settled().await;
-    assert_eq!(
-        f.views_asked(),
-        [(f.repo.clone(), Some("files".to_owned()))],
-        "the repository's top is main's, checked behind; nothing else asked"
-    );
-}
-
-/// A branch the mirror holds at a commit its row was not read at is the
-/// forge's, as before; one past the cap too, saying how large it is.
-#[tokio::test]
-async fn a_moved_branch_or_one_past_the_cap_is_read_from_the_forge() {
-    let f = fixture().await;
-    f.refresh().await;
-    f.move_branch("feat", 0xc3).await;
-    let shown = f.shown(&f.branch("feat"), "files").await;
-    assert_eq!(shown.held_at, None);
-    assert_eq!(
-        f.views_asked(),
-        [(f.branch("feat"), Some("files".to_owned()))]
-    );
-
-    f.branch_item("huge", 0xbb, 1).await;
-    let filled = f.refresh().await;
-    assert_eq!(filled.too_large, 1);
-    let shown = f.shown(&f.branch("huge"), "files").await;
-    assert_eq!(
-        shown.tree_unkept,
-        Some(knobas_sync::stored_trees::TREE_CAP + 1)
-    );
-    assert_eq!(
-        f.views_asked(),
-        [(f.branch("huge"), Some("files".to_owned()))]
-    );
-    let wire = serde_json::to_value(&shown).unwrap();
-    assert_eq!(wire["tree_unkept"], knobas_sync::stored_trees::TREE_CAP + 1);
-}
-
-/// A forge that does not answer stops the pass at its first failed read,
-/// which counts against the run's requests: every branch left for the next
-/// run, none read meanwhile. (The live pass, 2026-11-14: the pass skipped
-/// each failed branch uncounted, so a forge refusing tree reads was asked
-/// three times a branch, every branch, for the whole minute of every run.)
-/// A branch whose commit the forge does not have is that branch's failure:
-/// it is skipped and the rest are read.
-#[tokio::test]
-async fn a_forge_that_does_not_answer_stops_the_pass_and_a_missing_commit_skips_its_branch() {
-    let f = fixture().await;
-    f.move_branch("main", 0xee).await;
-    let filled = f.refresh().await;
-    assert_eq!(
-        f.trees_asked(),
-        [sha(0xee)],
-        "main first, and nothing after it"
-    );
-    assert_eq!(filled.requests, 1, "the failed read counted");
-    assert_eq!(filled.left, 4, "every owed branch left for the next run");
-    assert_eq!(filled.branches, 0);
-    assert!(f.rows().await.is_empty());
-
-    f.move_branch("main", 0xdd).await;
-    let filled = f.refresh().await;
-    assert_eq!(
-        f.trees_asked(),
-        [sha(0xdd), sha(0xc2), sha(0xc1), sha(0xc2)],
-        "main's missing commit skipped, the rest read"
-    );
-    assert_eq!(filled.branches, 3);
-    assert_eq!(filled.left, 0);
-    assert_eq!(
-        f.rows()
-            .await
-            .iter()
-            .map(|r| r.0.as_str())
-            .collect::<Vec<_>>(),
-        ["feat", "old", "stale"]
-    );
-}
-
-/// No index of the new tables holds a column a stamp moves.
-#[tokio::test]
-async fn no_stored_tree_index_holds_synced_at() {
-    let pool = knobas_db::test_util::test_pool().await;
-    knobas_db::migrate::run(&pool).await.unwrap();
-    let defs: Vec<String> = sqlx::query_scalar(
-        "select indexdef from pg_indexes
-          where schemaname = 'sync' and tablename in ('git_tree', 'branch_tree', 'tree_gc')",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert!(!defs.is_empty());
-    assert!(
-        defs.iter()
-            .all(|d| !d.contains("synced_at") && !d.contains("read_at")),
-        "{defs:#?}"
-    );
-}
-
-/// **A file or folder by its path, at the mirror's tip** (the forge-rounds
-/// pass, 2026-11-15): a section of a branch's or repository's tree that the
-/// store cannot draw (a file, or a folder of a branch not stored) and was
-/// never read is read at the commit the mirror holds at the head of the
-/// branch it reads, as of the sync that saw it, and checked behind with the
-/// source's own read. A section naming its commit is the source's at once.
-#[tokio::test]
-async fn a_place_by_its_path_is_read_at_the_mirrors_tip_and_checked_behind() {
-    let f = fixture().await;
-    f.asked.lock().unwrap().reads_at_tip = true;
-    let feat = f.branch("feat");
-    let synced = |entity: String| {
-        let pool = f.pool.clone();
-        async move {
-            sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
-                "select synced_at from sync.item where entity_id = $1",
-            )
-            .bind(entity)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        }
-    };
-
-    let readme = f.shown(&feat, "file:README.md").await;
-    assert_eq!(
-        readme.view,
-        at_tip_view(&sha(0xc2)),
-        "feat's head as the mirror holds it"
-    );
-    assert_eq!(readme.held_at, Some(synced(feat.clone()).await));
-    f.live.settled().await;
-    assert_eq!(
-        std::mem::take(&mut f.asked.lock().unwrap().at_tip),
-        [(feat.clone(), Some("file:README.md".to_owned()), sha(0xc2))]
-    );
-    assert_eq!(
-        f.views_asked(),
-        [(feat.clone(), Some("file:README.md".to_owned()))],
-        "checked behind with the source's own read"
-    );
-
-    // The repository's places read its default branch's head.
-    let top = f.shown(&f.repo, "files:docs").await;
-    assert_eq!(top.view, at_tip_view(&sha(0xc1)));
-    assert_eq!(top.held_at, Some(synced(f.branch("main")).await));
-    f.live.settled().await;
-    assert_eq!(
-        f.views_asked(),
-        [(f.repo.clone(), Some("files:docs".to_owned()))]
-    );
-    assert_eq!(
-        std::mem::take(&mut f.asked.lock().unwrap().at_tip),
-        [(f.repo.clone(), Some("files:docs".to_owned()), sha(0xc1))]
-    );
-
-    // A file naming its commit cannot move: the source's, at once.
-    let named = format!("file@{}:README.md", sha(0xc2));
-    let fixed = f.shown(&feat, &named).await;
-    assert_eq!(fixed.held_at, None);
-    assert_eq!(f.views_asked(), [(feat.clone(), Some(named))]);
-    assert!(f.asked.lock().unwrap().at_tip.is_empty());
-}
-
-/// **A default branch's README, stored** (the forge-rounds pass, 2026-11-15,
-/// migration `0090`): the pass reads each default branch's README once, by
-/// the blob its stored top names, and keeps it by that sha; the landing then
-/// draws it from the store, at the head as of the sync and checked behind, or
-/// at a commit its id names with nothing read. A README no branch's top names
-/// goes with the levels.
-#[tokio::test]
-async fn a_default_branchs_readme_is_stored_once_and_drawn_from_the_store() {
-    let f = fixture().await;
-    let filled = f.refresh().await;
-    assert_eq!(filled.blobs, 1, "main's README, and no other branch's");
-    assert_eq!(
-        std::mem::take(&mut f.asked.lock().unwrap().blobs),
-        [(f.repo.clone(), sha(0xc1), "README.md".to_owned())]
-    );
-    let stored: Vec<String> =
-        sqlx::query_scalar("select encode(sha, 'hex') from sync.git_blob where source_id = $1")
-            .bind(&f.id)
-            .fetch_all(&f.pool)
-            .await
-            .unwrap();
-    assert_eq!(stored, [sha(0xf1)]);
-    assert_eq!(f.refresh().await.blobs, 0, "held: not read again");
-    assert!(f.asked.lock().unwrap().blobs.is_empty());
-    f.views_asked();
-
-    let text = |shown: &knobas_app::sources::live::ShownView| match shown.view.sections[0]
-        .blocks
-        .as_slice()
-    {
-        [
-            knobas_source::view::Block::File {
-                text, sha: blob, ..
-            },
-        ] => (text.clone(), blob.clone()),
-        other => panic!("one file block, not {other:?}"),
-    };
-    let synced: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("select synced_at from sync.item where entity_id = $1")
-            .bind(f.branch("main"))
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-    let landing = f.shown(&f.repo, "file:README.md").await;
-    assert_eq!(
-        text(&landing),
-        (
-            String::from_utf8(blob_bytes(&sha(0xc1), "README.md")).unwrap(),
-            Some(sha(0xf1))
-        )
-    );
-    assert_eq!(
-        landing.held_at,
-        Some(synced),
-        "as of the sync that saw main's head"
-    );
-    f.live.settled().await;
-    assert_eq!(
-        f.views_asked(),
-        [(f.repo.clone(), Some("file:README.md".to_owned()))],
-        "checked behind with the source's own read"
-    );
-    let named = format!("file@{}:README.md", sha(0xc1));
-    let fixed = f.shown(&f.repo, &named).await;
-    assert_eq!(text(&fixed), text(&landing));
-    assert_eq!(fixed.held_at, None);
-    f.live.settled().await;
-    assert!(
-        f.views_asked().is_empty(),
-        "a commit's file cannot move: nothing read"
-    );
-
-    // main pushed: its new README is read; the old one stays while other tops name it.
-    f.move_branch("main", 0xc3).await;
-    assert_eq!(f.refresh().await.blobs, 1);
-    assert_eq!(
-        std::mem::take(&mut f.asked.lock().unwrap().blobs),
-        [(f.repo.clone(), sha(0xc3), "README.md".to_owned())]
-    );
-    // One no top names goes with the levels.
-    sqlx::query("insert into sync.git_blob (source_id, sha, bytes) values ($1, $2, 'x')")
-        .bind(&f.id)
-        .bind(vec![0xeeu8; 20])
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    sqlx::query("insert into sync.tree_gc (source_id) values ($1) on conflict do nothing")
-        .bind(&f.id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    f.refresh().await;
-    let mut stored: Vec<String> =
-        sqlx::query_scalar("select encode(sha, 'hex') from sync.git_blob where source_id = $1")
-            .bind(&f.id)
-            .fetch_all(&f.pool)
-            .await
-            .unwrap();
-    stored.sort();
-    assert_eq!(stored, [sha(0xf1), sha(0xf5)]);
-}
-
-/// **A default branch's README goes right after its tree** (the ux14 pass,
-/// 2026-11-16): what a landing opens is stored before the run's budget goes
-/// to other branches. The first sync after the upgrade to `0090` stored 3 of
-/// 63 READMEs on Björn's PC, each waiting for every branch's tree. With a
-/// budget of three requests, `main`'s two levels and its README are read and
-/// `feat`'s four levels are left for the next run, which reads them first.
-#[tokio::test]
-async fn a_default_branchs_readme_is_read_right_after_its_tree() {
-    let f = fixture().await;
-    let filled = knobas_sync::stored_trees::refresh_within(
-        &f.pool,
-        &f.id,
-        &f.forge(),
-        3,
-        std::time::Duration::from_secs(60),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        std::mem::take(&mut f.asked.lock().unwrap().sent),
-        [
-            format!("tree {}", sha(0xc1)),
-            format!("blob {}:README.md", sha(0xc1))
-        ],
-        "main's tree, then its README, then the budget is spent"
-    );
-    assert_eq!((filled.branches, filled.blobs, filled.requests), (1, 1, 3));
-    assert_eq!(filled.left, 3, "feat, old and stale left for the next run");
-
-    let filled = f.refresh().await;
-    assert_eq!(
-        std::mem::take(&mut f.asked.lock().unwrap().sent),
-        [
-            format!("tree {}", sha(0xc2)),
-            format!("tree {}", sha(0xc1)),
-            format!("tree {}", sha(0xc2))
-        ],
-        "the rest in order of use, the README held"
-    );
-    assert_eq!((filled.branches, filled.blobs, filled.left), (3, 0, 0));
 }

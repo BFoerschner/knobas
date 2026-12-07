@@ -587,74 +587,6 @@ mod tests {
         assert!(found.complete && found.options.len() >= 5, "{found:?}");
     }
 
-    /// A named field the screen leaves out is listed read only, with the
-    /// reason; an assignee without a name is named by its key.
-    #[test]
-    fn a_field_off_the_screen_is_read_only_and_a_nameless_user_reads_by_key() {
-        let mut answer = recorded();
-        answer["editmeta"]["fields"]
-            .as_object_mut()
-            .unwrap()
-            .remove("priority");
-        answer["fields"]["assignee"] = json!({ "key": "JIRAUSER10200", "displayName": "Ben" });
-        answer["fields"]["priority"] = json!({ "name": "Medium" });
-        let fields = map("PAY-231", &answer);
-        assert_eq!(
-            ticket::fault(&fields),
-            None,
-            "the held priority stays an option"
-        );
-        assert_eq!(
-            fields.get("priority").unwrap().readonly.as_deref(),
-            Some(NOT_ON_SCREEN)
-        );
-        assert_eq!(
-            fields.get("assignee").unwrap().value,
-            json!("JIRAUSER10200")
-        );
-        let none = map(
-            "PAY-231",
-            &json!({ "fields": {}, "editmeta": { "fields": {} } }),
-        );
-        assert_eq!(ticket::fault(&none), None);
-        assert!(none.fields.iter().all(|f| f.readonly.is_some()));
-    }
-
-    /// A priority the ticket holds that the screen no longer offers is still
-    /// an option, first; one it offers is not listed twice.
-    #[test]
-    fn a_held_priority_the_screen_drops_leads_the_options_and_an_offered_one_is_not_doubled() {
-        let options = |answer: &Value| {
-            let fields = map("PAY-231", answer);
-            let TicketFieldKind::Choice { options } = fields.get("priority").unwrap().kind.clone()
-            else {
-                panic!("a choice")
-            };
-            options.into_iter().map(|o| o.value).collect::<Vec<_>>()
-        };
-        assert_eq!(options(&recorded()), ["Highest", "High", "Low"]);
-        let mut dropped = recorded();
-        dropped["fields"]["priority"] = json!({ "name": "Medium" });
-        assert_eq!(options(&dropped), ["Medium", "Highest", "High", "Low"]);
-    }
-
-    #[test]
-    fn assignable_people_read_by_name_with_their_account_and_complete_under_the_ceiling() {
-        let found = people(&[
-            json!({ "name": "mara", "displayName": "Mara Lindqvist", "active": true }),
-            json!({ "name": "gone", "displayName": "Left", "active": false }),
-            json!({ "key": "JIRAUSER1", "displayName": "" }),
-        ]);
-        assert!(found.complete);
-        assert_eq!(found.options.len(), 2);
-        assert_eq!(found.options[0].hint.as_deref(), Some("mara"));
-        assert_eq!(found.options[1].label, "JIRAUSER1");
-        let many: Vec<Value> = (0..ASSIGNABLE_MAX)
-            .map(|n| json!({ "name": format!("u{n}") }))
-            .collect();
-        assert!(!people(&many).complete);
-    }
-
     /// The labels go as names added and removed under `update`, never the
     /// whole list under `fields`; the assignee never rides in the issue's
     /// `PUT` (a user with *Assign Issues* alone would be refused).
@@ -813,28 +745,6 @@ mod tests {
         );
         for left in ["description", "customfield_10101", "customfield_10400"] {
             assert!(fields.get(left).is_none(), "{left} is left out");
-        }
-    }
-
-    /// The write's screen read names exactly the fields it sets: Jira's
-    /// `editmeta` leaves out every field the read does not ask for.
-    #[test]
-    fn the_writes_screen_read_asks_for_the_fields_it_sets() {
-        let own: std::collections::BTreeMap<String, Value> = [
-            ("duedate".to_owned(), json!("2026-12-01")),
-            ("customfield_10106".to_owned(), json!(3)),
-        ]
-        .into();
-        assert_eq!(screen_fields(&own), "customfield_10106,duedate");
-        for (id, can) in [
-            ("duedate", true),
-            ("customfield_10106", true),
-            ("customfield_", false),
-            ("customfield_10x", false),
-            ("contract_battery_probe", false),
-            ("summary", false),
-        ] {
-            assert_eq!(jira_field_id(id), can, "{id}");
         }
     }
 

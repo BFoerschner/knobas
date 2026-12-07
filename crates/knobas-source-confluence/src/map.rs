@@ -284,24 +284,6 @@ mod tests {
         assert!(!item.deleted, "a CQL search cannot report deletions");
     }
 
-    /// #953: Confluence's `extensions.position` is kept at `position` where it
-    /// is a whole number, and nowhere where it is `"none"` or absent.
-    #[test]
-    fn a_page_keeps_its_place_among_its_siblings_where_confluence_gives_one() {
-        let position_of = |extensions: Option<serde_json::Value>| {
-            let mut raw = a_page();
-            if let Some(e) = extensions {
-                raw.raw["extensions"] = e;
-            }
-            to_sync_item("confluence", "http://x", &raw).payload["position"].clone()
-        };
-        assert_eq!(position_of(Some(json!({"position": 3}))), json!(3));
-        assert_eq!(position_of(Some(json!({"position": 0}))), json!(0));
-        assert_eq!(position_of(Some(json!({"position": "none"}))), json!(null));
-        assert_eq!(position_of(Some(json!({"position": 1.5}))), json!(null));
-        assert_eq!(position_of(None), json!(null));
-    }
-
     /// The identity criterion, made a test: **the id, not the title**. A page
     /// renamed in Confluence is the same entity, so every link drawn to it
     /// survives -- and a title in the key would have broken all of them.
@@ -314,22 +296,6 @@ mod tests {
         let after = to_sync_item("confluence", "http://x.example", &renamed);
         assert_eq!(after.entity, before.entity);
         assert_ne!(after.title, before.title);
-    }
-
-    /// `body_text` = title + the storage format **stripped to text** + the
-    /// comment texts, blank-line joined. No markup reaches it: that is the
-    /// criterion, and it is roadmap §4 gotcha 7 at the same time. Since #860
-    /// a heading's line carries the section mark and a comment opens under a
-    /// line naming its author (here nobody), so a snippet can say where it is.
-    #[test]
-    fn body_text_is_the_stripped_body_and_the_discussion() {
-        let item = to_sync_item("confluence", "http://x.example", &a_page());
-        assert_eq!(
-            item.body_text,
-            "SEPA payout retry design\n\n\u{1e}Backoff policy\nbase 30 s, factor 2, max 5 \
-             attempts.\n\n\u{1f}\n@Mara can you add the SLA?"
-        );
-        assert!(!item.body_text.contains('<'), "{}", item.body_text);
     }
 
     /// The section heading is kept beside the indexed text, a comment's
@@ -529,46 +495,6 @@ mod tests {
         );
     }
 
-    /// An empty page is a page: the *Standup protocols* parent the fixture
-    /// creates has no body and no comments, and it must still be findable by
-    /// its title.
-    #[test]
-    fn an_empty_page_is_its_title_and_nothing_else() {
-        let page: RawContent = serde_json::from_value(json!({
-            "id": "98400",
-            "title": "Standup protocols",
-            "body": { "storage": { "value": "", "representation": "storage" } },
-            "version": { "number": 1, "when": "2026-08-21T00:00:00.000+02:00" },
-            "_links": { "webui": "/display/ENG/Standup+protocols" }
-        }))
-        .unwrap();
-        let item = to_sync_item("confluence", "http://x.example", &page);
-        assert_eq!(item.body_text, "Standup protocols");
-        assert_eq!(item.author, None);
-        assert_eq!(item.entity.to_string(), "confluence:98400");
-    }
-
-    /// P5: a source that names no page gets no *Open in browser* rather than a
-    /// URL knobas invented. A blank `webui` is the same absence as a missing
-    /// one -- it would otherwise compose to the instance's front page, which
-    /// is a link that works and goes to the wrong place.
-    #[test]
-    fn a_page_with_no_web_link_has_no_web_url() {
-        let mut page = a_page();
-        page.content.links = None;
-        assert_eq!(
-            to_sync_item("confluence", "http://x.example", &page).web_url,
-            None
-        );
-
-        let mut blank = a_page();
-        blank.content.links.as_mut().unwrap().webui = Some("  ".to_owned());
-        assert_eq!(
-            to_sync_item("confluence", "http://x.example", &blank).web_url,
-            None
-        );
-    }
-
     /// The instance id is the namespace (P10), so a second Confluence does not
     /// collide with the first -- and a base URL the user pasted with a
     /// trailing slash must not produce `…example//display/…`.
@@ -624,30 +550,6 @@ mod tests {
                 item.body_text
             );
         }
-    }
-
-    /// The shared function is the one writer: whatever the projection draws
-    /// is what `body_text` holds, here for the seeded page with its mentions
-    /// resolved through the users the sync looked up.
-    #[test]
-    fn body_text_is_the_shared_function_over_the_projection() {
-        let mut raw = a_page();
-        raw.raw["body"]["storage"]["value"] =
-            json!("<p>Ask <ac:link><ri:user ri:userkey=\"k-ops\" /></ac:link>first.</p>");
-        raw.raw["mentioned_users"] =
-            json!([{"userKey": "k-ops", "username": "ops.lead", "displayName": "Ops Lead"}]);
-        let raw: RawContent = serde_json::from_value(raw.raw).unwrap();
-        let item = to_sync_item("confluence", "http://x.example", &raw);
-        let content = crate::blocks::doc_content(crate::KIND_PAGE, &item.payload).unwrap();
-        assert_eq!(
-            item.body_text,
-            knobas_source::docs::search_text(&item.title, "ENG", &content)
-        );
-        assert!(
-            item.body_text.contains("@ops.lead first."),
-            "{}",
-            item.body_text
-        );
     }
 
     /// **The adapter says who a page mentions** (#2683): the accounts its

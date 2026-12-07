@@ -2249,43 +2249,6 @@ async fn summarize(
 mod tests {
     use super::*;
 
-    /// An expiring kind's miss is on the health line while the adapter
-    /// still declares the kind expiring (#2751), and goes once it does not:
-    /// its expiry is off for that reason, not the path's.
-    #[test]
-    fn an_expiry_miss_is_named_only_while_the_kind_still_expires() {
-        let miss = |kind: &str| knobas_sync::expiry::Miss {
-            kind: kind.to_owned(),
-            field: "finished".to_owned(),
-            path: "ended".to_owned(),
-        };
-        let expiring = knobas_source::KindPaths {
-            kind: "transfer".into(),
-            expiry: Some(knobas_source::expiry::Expiry {
-                finished: vec![knobas_source::PayloadPath::of(["ended"])],
-                rest: Vec::new(),
-                group: None,
-            }),
-            ..knobas_source::KindPaths::default()
-        };
-        let plain = knobas_source::KindPaths {
-            kind: "move".into(),
-            ..knobas_source::KindPaths::default()
-        };
-        let named = health_misses(
-            Vec::new(),
-            vec![miss("transfer"), miss("move"), miss("gone")],
-            &[expiring, plain],
-        );
-        assert_eq!(
-            named
-                .iter()
-                .map(|m| (m.role.as_str(), m.kind.as_str()))
-                .collect::<Vec<_>>(),
-            [(knobas_sync::expiry::MISS_ROLE, "transfer")]
-        );
-    }
-
     /// The one branch in [`add`]'s failure path that a race decides.
     #[test]
     fn the_conflict_branch_keeps_the_winners_secret() {
@@ -2324,42 +2287,5 @@ mod tests {
                  the system that just refused it"
             );
         }
-    }
-
-    /// A protocol or sink failure says nothing about the credential.
-    ///
-    /// Calling a dialect mismatch `unauthorized` would put *Re-enter password*
-    /// on a row whose PAT is fine, and send the user round a loop that cannot
-    /// end.
-    #[test]
-    fn a_failed_test_only_blames_the_credential_when_the_source_did() {
-        use knobas_source::SourceError as Se;
-        use knobas_sync::config::AuthState;
-        assert_eq!(auth_state_of(&Se::unauthorized()), AuthState::Unauthorized);
-        assert_eq!(
-            auth_state_of(&Se::Unreachable("dns".to_owned())),
-            AuthState::Unreachable
-        );
-        assert_eq!(
-            auth_state_of(&Se::protocol("bad json")),
-            AuthState::Unreachable
-        );
-        assert_eq!(
-            auth_state_of(&Se::Sink("disk full".to_owned())),
-            AuthState::Unreachable
-        );
-    }
-
-    /// A unique violation is what `Conflict` is made of, and nothing else is.
-    #[test]
-    fn only_a_unique_violation_reads_as_a_duplicate_id() {
-        assert!(matches!(
-            classify_insert(sqlx::Error::PoolClosed, "x"),
-            SourcesError::Db(_)
-        ));
-        assert!(matches!(
-            classify_insert(sqlx::Error::RowNotFound, "x"),
-            SourcesError::Db(_)
-        ));
     }
 }

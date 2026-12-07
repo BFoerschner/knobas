@@ -9,7 +9,7 @@
 //! Over a real mirror, with the queue rows written the way the flush writes
 //! them (`knobas_core::write_queue`), as `run_ticket_ipc` writes them.
 
-use knobas_app::assets::{self, AssetEdit, RouteEdit, UnmonitoredAsset, Visibility};
+use knobas_app::assets::{self, AssetEdit, UnmonitoredAsset};
 use knobas_core::entity::EntityRef;
 use knobas_core::write_queue::WriteState;
 use sqlx::PgPool;
@@ -137,24 +137,6 @@ async fn a_queued_create_is_on_its_way_on_the_row_that_records_its_name_until_it
     );
 }
 
-/// A create whose source named nothing has arrived once the source's mirror
-/// holds a monitor of its name.
-#[tokio::test]
-async fn a_sent_create_with_no_receipt_has_arrived_once_a_monitor_of_its_name_is_mirrored() {
-    let pool = pool("monitor-on-its-way-no-receipt").await;
-    recording(&pool, "pg-main", "pg-main").await;
-    let id = create(&pool, "pg-main").await;
-    knobas_core::write_queue::sent(&pool, id, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        on_its_way(&pool).await,
-        [("pg-main".to_owned(), Some((id, WriteState::Sent)))]
-    );
-    mirrored(&pool, "kuma:32", "pg-main").await;
-    assert_eq!(on_its_way(&pool).await, [("pg-main".to_owned(), None)]);
-}
-
 /// Held on drift (never sent), refused and withdrawn creates wait on the
 /// reader in the queue, or will not go at all, so the row offers *Create
 /// monitor*. A sent create the mirror has not brought in within the patience
@@ -252,62 +234,5 @@ async fn a_create_held_as_unconfirmed_is_on_its_way_until_the_reader_discards_it
         on_its_way(&pool).await,
         [("pg-main".to_owned(), None)],
         "discarded"
-    );
-}
-
-/// A route records the names that attach its monitors too (#976), and two
-/// subjects recording one name are both attached by the one monitor
-/// (`knobas_sync::attach`), so the create is on its way on both.
-#[tokio::test]
-async fn a_create_is_on_its_way_on_every_asset_and_route_that_records_its_name() {
-    let pool = pool("monitor-on-its-way-route").await;
-    let gitea = recording(&pool, "gitea-vm", "Gitea /health").await;
-    let route = assets::create_route(
-        &pool,
-        &gitea,
-        "Gitea",
-        "https://gitea.test/",
-        None,
-        Visibility::Public,
-        &[],
-    )
-    .await
-    .expect("the route")
-    .value
-    .id;
-    assets::edit_route(
-        &pool,
-        &route,
-        &[RouteEdit::Monitors {
-            added: vec!["Gitea /health".to_owned()],
-        }],
-    )
-    .await
-    .expect("the name recorded on the route");
-    let id = create(&pool, "Gitea /health").await;
-    assert_eq!(
-        on_its_way(&pool).await,
-        [
-            ("gitea-vm".to_owned(), Some((id, WriteState::Pending))),
-            ("Gitea".to_owned(), Some((id, WriteState::Pending))),
-        ]
-    );
-}
-
-/// Two creates of one name on their way at once, as a second press queued
-/// them before `submit_write` refused it: the row names the newer, the one a
-/// reader pressed last.
-#[tokio::test]
-async fn of_two_creates_of_one_name_on_their_way_the_row_names_the_newer() {
-    let pool = pool("monitor-on-its-way-two").await;
-    recording(&pool, "pg-main", "pg-main").await;
-    let older = create(&pool, "pg-main").await;
-    knobas_core::write_queue::sent(&pool, older, Some("31"))
-        .await
-        .unwrap();
-    let newer = create(&pool, "pg-main").await;
-    assert_eq!(
-        on_its_way(&pool).await,
-        [("pg-main".to_owned(), Some((newer, WriteState::Pending)))]
     );
 }

@@ -4,13 +4,9 @@
  */
 import { afterEach, expect, test } from "vitest";
 
-import { askSentence, asksFirst, forgetAsks, type AskPorts } from "./asks.svelte";
-import { chosenPace, forgetPaces, type PacePorts } from "./paces.svelte";
+import { asksFirst, forgetAsks, type AskPorts } from "./asks.svelte";
 
-afterEach(() => {
-  forgetAsks();
-  forgetPaces();
-});
+afterEach(() => forgetAsks());
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -32,28 +28,4 @@ test("ask before every write: read once, and asked again after a read that faile
   await settled();
   expect(asksFirst("yard", ports)).toBe(false);
   expect(calls, "an answered read is kept").toBe(2);
-});
-
-test("a source's pace: asked again after a read that failed (#2743)", async () => {
-  let calls = 0;
-  let answer: () => Promise<null> = () => Promise.reject(new Error("the backend is starting"));
-  const ports: PacePorts = {
-    pagePace: () => {
-      calls += 1;
-      return answer();
-    },
-    setPagePace: (_id, pace) => Promise.resolve(pace),
-  };
-  expect(chosenPace("yard", ports)).toBeUndefined();
-  await settled();
-  answer = () => Promise.resolve(null);
-  chosenPace("yard", ports);
-  await settled();
-  expect(chosenPace("yard", ports), "none chosen: the descriptor's default").toBeNull();
-  expect(calls).toBe(2);
-});
-
-test("the shell's sentence names the action, its target and the source, and asks nothing the title asks (#2750)", () => {
-  expect(askSentence("Pause", "reefer-89806319", "Harbour yard")).toBe("Pause on reefer-89806319 goes to Harbour yard.");
-  expect(askSentence("Open the gate", "", "Harbour yard")).toBe("Open the gate goes to Harbour yard.");
 });

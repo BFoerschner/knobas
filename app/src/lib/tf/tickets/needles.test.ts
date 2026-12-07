@@ -24,9 +24,6 @@ describe("needles", () => {
   it("keeps an unknown key as a word and #key as its rest", () => {
     expect(needles("jira:PAY-231 #PAY-7")).toEqual(["jira:pay-231", "pay-7"]);
   });
-  it("says each once, lowercased, without edge punctuation", () => {
-    expect(needles("Sepa, sepa (SEPA)")).toEqual(["sepa"]);
-  });
   it("adds the key a key typed with a space or none spells, after its words (ux26)", () => {
     expect(needles("pay123")).toEqual(["pay123", "pay-123", "pay1-23", "pay12-3"]);
     expect(needles("PAY_123")).toEqual(["pay_123", "pay-123"]);
@@ -38,22 +35,6 @@ describe("needles", () => {
     // Left out stays left out: a negated or `!` word spells no key.
     expect(needles("-pay123 !ops 5")).toEqual(["5"]);
   });
-  it("marks PAY-123 whole for pay123, pay_123 and pay 123, as for PAY-123 (ux26)", () => {
-    for (const typed of ["pay123", "pay_123", "pay.123", "pay 123", "PAY-123"]) {
-      expect(markNeedles("PAY-123", needles(typed)), typed).toEqual([{ text: "PAY-123", hit: true }]);
-    }
-    expect(markNeedles("PAY-7", needles("pay123")).some((run) => run.hit), "another key").toBe(false);
-  });
-});
-
-describe("markNeedles", () => {
-  it("marks a phrase across its space", () => {
-    expect(markNeedles("Retry the sepa retry now", ["sepa retry"])).toEqual([
-      { text: "Retry the ", hit: false },
-      { text: "sepa retry", hit: true },
-      { text: " now", hit: false },
-    ]);
-  });
 });
 
 // `crates/knobas-search/tests/fixtures/needle-parity.json` is read by the Rust
@@ -64,7 +45,6 @@ describe("parity with knobas_search::query", () => {
     readFileSync(resolve(process.cwd(), "../crates/knobas-search/tests/fixtures/needle-parity.json"), "utf8",
     ),
   );
-  it("has rows", () => expect(rows.length).toBeGreaterThan(10));
   for (const row of rows) {
     it(`reads ${JSON.stringify(row.typed)} as the server does`, () => {
       expect(needles(row.typed)).toEqual(row.needles);

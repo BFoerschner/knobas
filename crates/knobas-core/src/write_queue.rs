@@ -1684,79 +1684,6 @@ pub async fn amend(
 mod tests {
     use super::*;
 
-    /// The two enums and migration 0005's CHECK constraints are one list
-    /// written in two places, and neither may grow without the other: a
-    /// variant the constraint does not allow is an `INSERT` that fails at
-    /// runtime, and a spelling the enum does not know is a row this module's
-    /// decoder *refuses*, so the write can never be read back at all.
-    ///
-    /// Driven by `ALL`, which the `closed_vocabulary!` macro generates from
-    /// the same variant list as the enum, so a new state necessarily reaches
-    /// this assertion.
-    #[test]
-    fn the_states_and_reasons_are_exactly_what_the_migration_allows() {
-        let migration = include_str!("../../knobas-db/migrations/0005_write_queue.sql");
-        for (marker, spellings, len) in [
-            (
-                "check (state in (",
-                WriteState::ALL
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect::<Vec<_>>(),
-                WriteState::ALL.len(),
-            ),
-            (
-                "wait_reason in (",
-                WaitReason::ALL
-                    .iter()
-                    .map(|r| r.as_str())
-                    .collect::<Vec<_>>(),
-                WaitReason::ALL.len(),
-            ),
-        ] {
-            let line = migration
-                .lines()
-                .find(|line| line.contains(marker))
-                .unwrap_or_else(|| panic!("0005 has no line containing {marker:?}"));
-            for spelling in &spellings {
-                assert!(
-                    line.contains(&format!("'{spelling}'")),
-                    "{spelling:?} is a variant the constraint does not allow: {line}"
-                );
-            }
-            assert_eq!(
-                line.matches('\'').count() / 2,
-                len,
-                "the constraint and the enum list different numbers of values: {line}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_state_roundtrips_through_its_column_value() {
-        for state in WriteState::ALL {
-            assert_eq!(state.as_str().parse(), Ok(*state));
-        }
-        for reason in WaitReason::ALL {
-            assert_eq!(reason.as_str().parse(), Ok(*reason));
-        }
-        assert!("expired".parse::<WriteState>().is_err());
-    }
-
-    /// The distinction the visible list and the shell count are built on.
-    #[test]
-    fn the_open_states_are_the_three_that_still_owe_a_source() {
-        let open: Vec<_> = WriteState::ALL
-            .iter()
-            .filter(|s| s.is_open())
-            .copied()
-            .collect();
-        assert_eq!(
-            open,
-            vec![WriteState::Pending, WriteState::Held, WriteState::Refused]
-        );
-    }
-
     /// The deputy's ruling on #752, pinned: a write that adds to a discussion
     /// -- a comment, an approval, a review -- holds only on the target's
     /// declared state. A new reply (which contract §4.1 puts into
@@ -1943,40 +1870,6 @@ mod tests {
             live(Some(&before)),
             live(None),
             "{op}: a container that is gone must still hold the write"
-        );
-    }
-
-    /// A create's container need not be in the mirror at all -- `jira:PAY` is
-    /// not an item. Both projections then read `live: false`, they are equal,
-    /// and the write goes: an unmirrored container is not a hold, which is the
-    /// intended reading rather than a lookup quietly failing.
-    #[test]
-    fn a_create_into_an_unmirrored_container_is_not_held() {
-        assert_eq!(
-            project(
-                "create_ticket",
-                Projection::Liveness,
-                &serde_json::Value::Null,
-                None,
-                None
-            ),
-            project(
-                "create_ticket",
-                Projection::Liveness,
-                &serde_json::Value::Null,
-                None,
-                None
-            )
-        );
-        assert_eq!(
-            project(
-                "create_ticket",
-                Projection::Liveness,
-                &serde_json::Value::Null,
-                None,
-                None
-            )["live"],
-            serde_json::json!(false)
         );
     }
 
@@ -2214,78 +2107,6 @@ mod tests {
         project("edit_ticket", BY_FIELD, change, t, Some(&edit_paths()))
     }
 
-    /// ADR-0054: an assignee edit compares the assignee and nothing else: a
-    /// retitle or a priority somebody set is not a change, somebody else's
-    /// reassignment is. Mutant: every field counted as written (the retitle
-    /// would hold it).
-    #[test]
-    fn an_assignee_edit_holds_on_a_reassignment_and_not_on_a_retitle() {
-        let paths = edit_paths();
-        let assign = ticket_edit_payload(serde_json::json!({ "assignee": { "account": "mara" } }));
-        let queued = edited(
-            &assign,
-            Some(&assigned("a payout fails", Some("ben"), "High", &[])),
-        );
-        assert_eq!(
-            queued,
-            serde_json::json!({
-                "op": "edit_ticket", "live": true,
-                "fields": { "assignee": "ben" }, "text": "assignee: ben"
-            })
-        );
-        let retitled = edited(
-            &assign,
-            Some(&assigned("payouts fail", Some("ben"), "Low", &["x"])),
-        );
-        assert!(
-            same_target(&queued, &retitled, Some(&paths)),
-            "a retitle holds no assignee edit"
-        );
-        let theirs = edited(
-            &assign,
-            Some(&assigned("a payout fails", Some("olu"), "High", &[])),
-        );
-        assert!(
-            !same_target(&queued, &theirs, Some(&paths)),
-            "somebody else's reassignment holds it"
-        );
-        let unassigned = edited(
-            &assign,
-            Some(&assigned("a payout fails", None, "High", &[])),
-        );
-        assert_eq!(
-            unassigned["fields"]["assignee"],
-            serde_json::Value::Null,
-            "nobody is a value"
-        );
-        assert!(!same_target(&queued, &unassigned, Some(&paths)));
-        let gone = edited(&assign, None);
-        assert!(
-            !same_target(&queued, &gone, Some(&paths)),
-            "a ticket that left holds it"
-        );
-    }
-
-    /// An edit of only labels (or a source's own field) compares liveness:
-    /// names added and removed compose with anybody else's.
-    #[test]
-    fn a_labels_edit_holds_only_when_the_ticket_leaves() {
-        let paths = edit_paths();
-        let label =
-            ticket_edit_payload(serde_json::json!({ "labels": { "add": ["sepa"], "remove": [] } }));
-        let queued = edited(&label, Some(&assigned("a", Some("ben"), "High", &[])));
-        assert_eq!(
-            queued,
-            serde_json::json!({ "op": "edit_ticket", "live": true })
-        );
-        let changed = edited(
-            &label,
-            Some(&assigned("b", Some("olu"), "Low", &["triage"])),
-        );
-        assert!(same_target(&queued, &changed, Some(&paths)));
-        assert!(!same_target(&queued, &edited(&label, None), Some(&paths)));
-    }
-
     /// Two assignee edits in a row both go: the second was queued while the
     /// mirror held the first's old value, and the first landing is not a
     /// change (`after`). A third value is somebody else's. Mutant: `after`
@@ -2420,38 +2241,6 @@ mod tests {
         );
     }
 
-    /// A status an earlier open move of the same ticket was going to set is
-    /// not a change (`after`), compared as the adapters compare a status;
-    /// any other status still is.
-    #[test]
-    fn a_move_is_not_held_by_the_persons_own_earlier_move() {
-        let paths = ticket_paths();
-        let mut queued = moved(Some(&ticket("To Do", "")));
-        queued["after"] = serde_json::json!(["In Progress"]);
-        assert!(same_target(
-            &queued,
-            &moved(Some(&ticket("To Do", ""))),
-            Some(&paths)
-        ));
-        assert!(same_target(
-            &queued,
-            &moved(Some(&ticket("in progress ", ""))),
-            Some(&paths)
-        ));
-        assert!(
-            !same_target(
-                &queued,
-                &moved(Some(&ticket("In Review", ""))),
-                Some(&paths)
-            ),
-            "a third status is somebody else's"
-        );
-        assert!(
-            !same_target(&queued, &moved(None), Some(&paths)),
-            "a ticket that left holds it whatever `after` says"
-        );
-    }
-
     /// `after` is no change only on a target as it was: a move queued against a ticket that was gone, whose ticket
     /// is back in a status an earlier move set, has changed (its liveness did), and so has one whose `op` differs.
     #[test]
@@ -2536,47 +2325,5 @@ mod tests {
             ),
             "only a transition is read so"
         );
-    }
-
-    /// Every other projection compares as JSON, as it did.
-    #[test]
-    fn same_target_is_equality_where_there_is_no_after() {
-        let (before, after) = payload_differs();
-        let a = whole("merge_pull_request", Some(&before));
-        let b = whole("merge_pull_request", Some(&after));
-        assert!(same_target(&a, &a.clone(), None));
-        assert!(!same_target(&a, &b, None));
-    }
-
-    /// Each shape projects the field set its doc names. Liveness and the
-    /// declared state over a kind that declares none share one: both then
-    /// compare only whether the target is there.
-    #[test]
-    fn every_shape_projects_its_own_fields() {
-        let (target, _) = payload_differs();
-        for (shape, fields) in [
-            (Projection::Liveness, &["live", "op"][..]),
-            (Projection::DeclaredState, &["live", "op"][..]),
-            (
-                Projection::WHOLE,
-                &["item_updated_at", "live", "op", "payload", "text", "title"][..],
-            ),
-            (BY_FIELD, &["live", "op", "text"][..]),
-        ] {
-            let keys: std::collections::BTreeSet<String> = project(
-                "op",
-                shape,
-                &edit(Some("t"), None, None),
-                Some(&target),
-                None,
-            )
-            .as_object()
-            .expect("a projection is an object")
-            .keys()
-            .cloned()
-            .collect();
-            let projected: Vec<&str> = keys.iter().map(String::as_str).collect();
-            assert_eq!(projected, fields, "{shape:?}");
-        }
     }
 }

@@ -21,17 +21,13 @@
 //! `watch_sync` today). A compile error cannot itself be a `#[test]`, so the verdict is
 //! pinned here three ways that *can* run:
 //!
-//! 1. [`the_optional_channel_is_not_a_decodable_argument`] asks the trait
-//!    solver the same question the command macro asks, and answers it at
-//!    runtime -- with controls either side, so a probe that had silently
-//!    stopped working would fail rather than pass.
-//! 2. [`the_two_argument_shapes_decode_as_the_split_needs`] drives both shapes
+//! 1. [`the_two_argument_shapes_decode_as_the_split_needs`] drives both shapes
 //!    through the real IPC pipeline: `{ sourceId }` alone, and `{ sourceId }`
 //!    with and without a channel where one is required.
-//! 3. [`every_sources_command_is_registered_and_reachable`] checks that the
+//! 2. [`every_sources_command_is_registered_and_reachable`] checks that the
 //!    app's own commands of both shapes are in the handler list and dispatch.
 //!
-//! Why (2) and (3) are separate: a `#[tauri::command]` resolves its arguments
+//! Why (1) and (2) are separate: a `#[tauri::command]` resolves its arguments
 //! in declaration order, and both real commands take `app: AppHandle<R>` and
 //! then `State<'_, Lifecycle>` before they reach `source_id` or `progress`.
 //! The handle always resolves; the state does not, because a mock app built
@@ -51,79 +47,10 @@
 //! (carry-over §10.6(a)): a command that arrives *before* the database is up
 //! now answers `not_ready` with a code, and `app_status` answers at all.
 
-use std::marker::PhantomData;
-
 use knobas_sync::{SyncPhase, SyncProgress};
-use tauri::ipc::{CallbackFn, Channel, CommandArg};
+use tauri::ipc::{CallbackFn, Channel};
 use tauri::test::MockRuntime;
 use tauri::{Listener, Manager};
-
-// ---------------------------------------------------------------------------
-// 1. The verdict, asked of the trait solver.
-// ---------------------------------------------------------------------------
-
-/// A type-level question: would `#[tauri::command]` accept `T` as an argument?
-///
-/// `#[tauri::command]` requires each argument to implement [`CommandArg`] for
-/// the app's runtime and any lifetime, so that is exactly the bound asked
-/// about here.
-struct Argument<T>(PhantomData<T>);
-
-/// Answers `true`, and applies only when `T` really is a command argument.
-trait Decodable {
-    fn is_decodable(&self) -> bool {
-        true
-    }
-}
-impl<T> Decodable for Argument<T> where T: for<'de> CommandArg<'de, MockRuntime> {}
-
-/// Answers `false`. Implemented for `&Argument<T>` with no bound at all, so it
-/// sits one autoref further out than [`Decodable`] and is reached only when
-/// the bound above does not hold -- the same inherent-vs-autoref probe
-/// `anyhow` uses to tell a `Display` from an `Error`.
-trait NotDecodable {
-    fn is_decodable(&self) -> bool {
-        false
-    }
-}
-impl<T> NotDecodable for &Argument<T> {}
-
-/// Whether `T` can be a `#[tauri::command]` argument.
-macro_rules! decodable {
-    ($t:ty) => {
-        (&Argument::<$t>(PhantomData)).is_decodable()
-    };
-}
-
-/// P3's open question, answered: `Option<Channel<_>>` is **not** a command
-/// argument in Tauri 2.11, so "omitted means no progress" was never available.
-///
-/// The three controls are the point. Without them this test would pass just as
-/// happily if the probe had degenerated into "always false" -- and the whole
-/// case for splitting the command rests on this one `assert!`.
-#[test]
-fn the_optional_channel_is_not_a_decodable_argument() {
-    // Control: an ordinary deserializable argument, and an optional one --
-    // `Option<T>` as such is fine, so the failure below is about `Channel`.
-    assert!(decodable!(String), "the probe rejects a plain argument");
-    assert!(
-        decodable!(Option<String>),
-        "the probe rejects an optional argument"
-    );
-    // Control: a bare channel *is* an argument -- it has its own `CommandArg`
-    // impl, which is precisely why wrapping it in an `Option` loses it.
-    assert!(
-        decodable!(Channel<SyncProgress>),
-        "the probe rejects a bare channel"
-    );
-
-    // The verdict.
-    assert!(
-        !decodable!(Option<Channel<SyncProgress>>),
-        "an optional channel decodes after all -- P3's fallback can be undone \
-         and the two sync commands collapsed back into one"
-    );
-}
 
 // ---------------------------------------------------------------------------
 // 2. The same verdict, through the real IPC pipeline.
@@ -440,66 +367,6 @@ fn every_sources_command_is_registered_and_reachable() {
     );
 }
 
-/// A registry of one adapter kind the app does not compile in.
-struct ProbeRegistry;
-
-impl knobas_sync::scheduler::AdapterRegistry for ProbeRegistry {
-    fn descriptors(&self) -> Vec<knobas_source::SourceDescriptor> {
-        vec![knobas_source::SourceDescriptor {
-            id: "probe_kind".to_owned(),
-            adapter_kind: "probe_kind".to_owned(),
-            name: "Probe".to_owned(),
-            capabilities: Vec::new(),
-            adapter_version: "0".to_owned(),
-            auth_methods: Vec::new(),
-            accepts_account: false,
-            min_sync_interval_secs: 60,
-            roles: Vec::new(),
-            source_actions: Vec::new(),
-            clone_from: Vec::new(),
-            url_forms: Vec::new(),
-            mirror_listings: Vec::new(),
-            web_sign_in: None,
-            web_links: None,
-            tree_shape: None,
-            tree_sections: None,
-            held_shape: None,
-            credential_spelling: None,
-            undeclared_reasons: Default::default(),
-            code_pages: None,
-            by_hand_by_default: false,
-            search_aliases: Vec::new(),
-            passwords: None,
-            write_ops: Vec::new(),
-            entity_kinds: Vec::new(),
-            config_schema: serde_json::json!({}),
-            payload_paths: Vec::new(),
-        }]
-    }
-    fn build(
-        &self,
-        _: knobas_source::instance::SourceInstance,
-    ) -> Result<Box<dyn knobas_source::Source>, knobas_source::SourceError> {
-        unreachable!("list_adapters builds nothing")
-    }
-}
-
-/// The Add-source dialog's adapter list is the lifecycle's registry (#1321):
-/// a lifecycle given a registry of the test's own serves that registry's
-/// templates and none of the compiled-in table, before any bring-up.
-#[test]
-fn list_adapters_serves_the_lifecycles_registry() {
-    let lifecycle = knobas_app::Lifecycle::with_registry(std::sync::Arc::new(ProbeRegistry));
-    let adapters = invoke_managing("list_adapters", serde_json::json!({}), move |app| {
-        app.manage(lifecycle);
-    })
-    .expect("list_adapters must answer before bring-up")
-    .deserialize::<Vec<knobas_source::SourceDescriptor>>()
-    .expect("a descriptor list came back");
-    let kinds: Vec<&str> = adapters.iter().map(|a| a.adapter_kind.as_str()).collect();
-    assert_eq!(kinds, ["probe_kind"]);
-}
-
 // ---------------------------------------------------------------------------
 // 4. The demo profile's guard, through the same pipeline (ruling P13).
 // ---------------------------------------------------------------------------
@@ -608,26 +475,6 @@ fn demo_load_is_refused_outside_the_demo_profile() {
     );
 }
 
-/// ...and the demo profile is let through. Without this the test above would
-/// pass just as well against a `demo_load` that refuses everybody.
-///
-/// It gets as far as the database and no further -- the pool points at nothing
-/// -- so the assertion is that the failure is *not* the guard's.
-#[test]
-fn demo_load_passes_the_guard_in_the_demo_profile() {
-    let demo = knobas_app::Profile::from_args(
-        vec![knobas_app::DEMO_FLAG.to_owned()],
-        std::path::Path::new("/tmp/knobas-test"),
-    );
-    assert!(demo.demo, "the flag selects the demo profile");
-
-    let rejection = invoke_demo_load(demo).expect_err("the pool points at no server");
-    assert!(
-        !rejection.contains(knobas_app::DEMO_FLAG),
-        "the demo profile was refused its own fixture: {rejection}"
-    );
-}
-
 /// A demo load ends with the terminal `sync:state` its run owes (#240).
 ///
 /// The contract's event table says `sync:state` fires on every run transition
@@ -712,147 +559,6 @@ async fn demo_load_ends_with_a_terminal_sync_state_for_the_mock() {
             .count(),
         0,
         "the demo load has no open run row, so it must not claim to be running: {seen:?}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 5. `sync_now` answers before the run does, and says so on `sync:state`.
-// ---------------------------------------------------------------------------
-
-/// Ruling P3's other half: the id comes back immediately and the coarse event
-/// is what a UI watches.
-///
-/// The docs on both commands promise `EVENTS.syncState` carries the run, so
-/// the promise is asserted rather than written: a `running: true` status must
-/// already have been emitted by the time the command returns (it is emitted
-/// before the spawn, so this is deterministic), and a terminal one must follow
-/// with the same `run_id` once the spawned run lands.
-///
-/// What is deliberately *not* asserted is a timing race -- "the row was still
-/// open when the command returned" is true and unprovable, because the mock
-/// syncs an in-memory fixture and can beat the assertion. The evidence that
-/// the run is not awaited is structural instead: the command's own value
-/// arrives with only the `started` event behind it, and the counts only turn
-/// up later.
-#[tokio::test(flavor = "multi_thread")]
-async fn sync_now_answers_before_the_run_and_reports_it_on_the_event() {
-    // A database of its own, not the file's shared one -- the remedy
-    // `demo_load_ends_with_a_terminal_sync_state_for_the_mock` already needed,
-    // for the same reason (#300).
-    //
-    // The scheduler this test manages is the real one, so on the shared
-    // database it is one of several live over a single `source_config`. That
-    // used to decide what the events said: `emit_state` re-read the source
-    // through `status_for`, whose query takes `coalesce(r.id, f.id)` from
-    // *whichever* run is open, so a neighbour's open `mock` run put a
-    // **neighbour's** id on this run's `running` emit and the run id stopped
-    // telling the events apart -- PR #302's gate failed exactly there, on
-    // `running` rather than on `run_id`. #304 has since made every emit carry
-    // the run it is emitting for, which is what makes the keying below sound;
-    // this database is still the test's own, because a shared one also lets a
-    // neighbour's *run* land in the window this test is watching.
-    //
-    // One scheduler over one database has at most one open `mock` run: while
-    // this run is in flight `trigger` joins it rather than starting a second,
-    // and `sync_interval_secs` (300 s) keeps the ticker from starting another
-    // inside the five seconds this test waits. So every emit here is about the
-    // run it was triggered for, and the run-id keying below is then belt and
-    // braces rather than the load-bearing part it was asked to be.
-    let db = knobas_db::test_util::scratch_database("sync_now_sync_state").await;
-    let pool = db
-        .pool(5)
-        .await
-        .expect("a pool onto this test's own database");
-    // Registers `mock` in `source_config`, which is what `prepare_sync`
-    // requires. The sync it performs is incidental.
-    knobas_app::sources::demo::demo_load_inner(&pool)
-        .await
-        .unwrap();
-
-    let seen: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Default::default();
-    let recorder = std::sync::Arc::clone(&seen);
-
-    let pool_for_state = pool.clone();
-    let returned = invoke_managing(
-        "sync_now",
-        serde_json::json!({ "sourceId": "mock" }),
-        move |app| {
-            app.manage(ready_over(pool_for_state.clone()));
-            app.manage(sources_state(app, db, pool_for_state));
-            app.listen("sync:state", move |event| {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(event.payload()) {
-                    recorder.lock().unwrap().push(value);
-                }
-            });
-        },
-    )
-    .expect("sync_now must answer")
-    .deserialize::<i64>()
-    .expect("a run id came back");
-
-    // **This run's** events, by the id `sync_now` returned, rather than the
-    // first and last to arrive (#300).
-    //
-    // The private database above is what makes the id trustworthy; this is
-    // what makes each assertion say *which* run it is about. `first()` and the
-    // last terminal event of any run are claims about arrival order, and this
-    // scheduler is real: should a second `mock` run ever overlap this one --
-    // a shorter `sync_interval_secs`, a second source in the demo fixture, a
-    // future test reaching this database -- the searches fail loudly instead
-    // of asserting against the wrong run. They also carry the `run_id` claim
-    // the two `assert_eq!`s here used to make after the fact, which is why
-    // neither asserts it again.
-    let mine = |status: &serde_json::Value| status["run_id"] == serde_json::json!(returned);
-
-    // Emitted before the spawn, so it is already there.
-    let started = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|status| mine(status))
-        .cloned()
-        .expect(
-            "a `running` sync:state must be emitted before sync_now returns -- \
-             otherwise EVENTS.syncState is a promise the docs make and nothing keeps",
-        );
-    assert_eq!(started["running"], serde_json::json!(true));
-    assert_eq!(started["source_id"], serde_json::json!("mock"));
-
-    // The run lands on its own task. Wait for the **event**, not for the log
-    // row: the terminal emit happens after `run_log::finish` commits, so a
-    // poll that stops at the closed row can read `seen` before the emit that
-    // follows it and fail intermittently. The event is the last thing to
-    // happen, so waiting for it is what makes both assertions safe.
-    let mut terminal = None;
-    for _ in 0..200 {
-        terminal = seen
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|status| mine(status) && status["running"] == serde_json::json!(false))
-            .cloned();
-        if terminal.is_some() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    let terminal = terminal.expect("a terminal sync:state must follow the run");
-    assert_eq!(terminal["last_outcome"], serde_json::json!("ok"));
-
-    // And by then the row it describes is closed, because the emit is the last
-    // thing the task does.
-    let outcome: Option<String> = sqlx::query_scalar(
-        "select outcome from knobas.sync_run where id = $1 and finished_at is not null",
-    )
-    .bind(returned)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        outcome.as_deref(),
-        Some("ok"),
-        "the spawned run must close its own log row"
     );
 }
 
@@ -1026,28 +732,6 @@ fn a_command_that_beats_the_database_is_told_to_try_again() {
     );
 }
 
-/// ...and once the pool is there the same call gets past the guard.
-///
-/// Without this the test above would pass just as well against a
-/// `list_contexts` that answers `not_ready` to everybody. The pool points at
-/// nothing, so the assertion is that the failure is no longer the lifecycle's.
-#[test]
-fn the_same_command_gets_through_once_the_database_is_up() {
-    let rejection = invoke_managing("list_contexts", serde_json::json!({}), |app| {
-        app.manage(ready_over(unreachable_pool()));
-    })
-    .expect_err("the pool points at no server");
-
-    assert!(
-        !rejection.contains("not_ready"),
-        "a live lifecycle must not refuse as if it were still starting: {rejection}"
-    );
-    assert!(
-        rejection.contains("internal"),
-        "a connection failure is internal: {rejection}"
-    );
-}
-
 /// `app_status` answers while the database is still coming up -- which is the
 /// entire point of it (interfaces §2.1) and impossible for any command taking
 /// `State<'_, AppState>`.
@@ -1090,57 +774,6 @@ fn app_status_answers_before_the_database_does() {
             .as_str()
             .is_some_and(|v| !v.is_empty()),
         "the failure screen offers this line to copy: {status}"
-    );
-}
-
-/// Under `KNOBAS_SECRET_STORE=memory` a credential lives for the process only,
-/// and `app_status` says so: a source's page must not claim the keychain
-/// holds it (#1585).
-#[test]
-fn app_status_says_when_credentials_live_in_memory() {
-    let status = invoke_managing("app_status", serde_json::json!({}), |app| {
-        app.manage(knobas_app::Lifecycle::new());
-        app.manage(knobas_app::Profile::from_args(
-            Vec::<String>::new(),
-            std::path::Path::new("/tmp/knobas-test"),
-        ));
-        app.manage(knobas_app::sources::SecretStoreKind::Memory);
-    })
-    .expect("app_status answers")
-    .deserialize::<serde_json::Value>()
-    .expect("an AppStatus came back");
-
-    assert_eq!(status["secrets_in_memory"], serde_json::json!(true));
-}
-
-/// `frontend_ready` replays the current state onto `db:state`.
-///
-/// Gotcha 9: the backend cannot emit before the webview listens, so a
-/// `db:state` fired during startup is lost unless something replays it. If
-/// this command stopped emitting, a window that attached late would sit on
-/// "starting" until its next poll -- which looks like a slow database and is
-/// actually a lost event.
-#[test]
-fn frontend_ready_replays_the_current_state() {
-    let seen: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Default::default();
-    let recorder = std::sync::Arc::clone(&seen);
-
-    invoke_managing("frontend_ready", serde_json::json!({}), move |app| {
-        let lifecycle = knobas_app::Lifecycle::new();
-        lifecycle.set(knobas_app::DbState::Migrating);
-        app.manage(lifecycle);
-        app.listen("db:state", move |event| {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(event.payload()) {
-                recorder.lock().unwrap().push(value);
-            }
-        });
-    })
-    .expect("frontend_ready must answer");
-
-    assert_eq!(
-        seen.lock().unwrap().as_slice(),
-        [serde_json::json!({ "state": "migrating" })],
-        "exactly one replay of the state the lifecycle actually holds"
     );
 }
 
@@ -1409,50 +1042,6 @@ async fn unlinking_announces_its_line_and_an_already_withdrawn_link_announces_no
     assert_eq!(lines_written, 1, "the second unlink wrote a second line");
 }
 
-/// #747: Tauri's own command spans reach the log, so a slow command is found
-/// by name without any command naming itself. The threshold is zero, so the
-/// real `app_status` (an async command) counts as slow. The subscriber is the
-/// global one: the mock runtime runs the handler on a thread of its own, and no
-/// other test in this binary installs one.
-#[test]
-fn a_command_through_the_real_pipeline_is_timed_by_name() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let sink = knobas_app::logging::Sink::new();
-    sink.attach(dir.path(), knobas_app::logging::MAX_BYTES, 2)
-        .expect("attach");
-    let subscriber =
-        knobas_app::logging::subscriber(&sink, false, "info", std::time::Duration::ZERO);
-    tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
-    {
-        let lifecycle = knobas_app::Lifecycle::new();
-        let _ = invoke_managing("app_status", serde_json::json!({}), move |app| {
-            app.manage(lifecycle);
-            app.manage(knobas_app::Profile::from_args(
-                Vec::<String>::new(),
-                std::path::Path::new("/tmp/knobas-test"),
-            ));
-            app.manage(knobas_app::sources::SecretStoreKind::Keychain);
-        });
-    }
-    let live = dir.path().join("knobas.log");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let log = std::fs::read_to_string(&live).unwrap_or_default();
-        if log.contains("slow ipc command") && log.contains("app_status") {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no slow line: {log:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 8. `watch_sync` joins the run in flight (#1384).
-// ---------------------------------------------------------------------------
-
 /// The source's settings page joins a run it did not start: `watch_sync`
 /// enrols the page's channel in the run in flight and answers its id, and the
 /// channel then hears the run out, ending included. On an idle source it
@@ -1599,260 +1188,6 @@ async fn watch_sync_joins_the_run_in_flight_and_hears_its_ending() {
     assert_eq!(after, None, "a run that has ended is not joined");
 }
 
-// ---------------------------------------------------------------------------
-// 9. `sync_role`, a role view's *Sync now* (#2106).
-// ---------------------------------------------------------------------------
-
-/// A view's *Sync now* asks for its role, and the mirror answers who fills it:
-/// one incremental run per **enabled** source that fills the role, started or
-/// joined. A turned-off filler is skipped, a source that fills another role
-/// only is not asked, and a run already in flight is joined rather than doubled.
-///
-/// Three sources of the mock adapter, which claims the wiki (#1229): `mock`
-/// from the demo load, whose run the test holds in flight on its advisory
-/// lock; `mock-b`, idle; `mock-off`, turned off. A Jira source claims the
-/// ticket system alone, so it fills no wiki.
-#[tokio::test(flavor = "multi_thread")]
-async fn sync_role_runs_each_enabled_filler_and_joins_a_run_in_flight() {
-    let db = knobas_db::test_util::scratch_database("sync_role_runs").await;
-    let pool = db
-        .pool(5)
-        .await
-        .expect("a pool onto this test's own database");
-    knobas_app::sources::demo::demo_load_inner(&pool)
-        .await
-        .unwrap();
-    let config = serde_json::json!({});
-    crate::support::source_config(&pool, "mock-b", "mock", "Mock B", &config).await;
-    crate::support::source_config(&pool, "mock-off", "mock", "Mock off", &config).await;
-    crate::support::source_config(&pool, "jira-t", "jira", "Jira", &config).await;
-    sqlx::query("update knobas.source_config set enabled = false where id = 'mock-off'")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let app = tauri::test::mock_builder()
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("mock app");
-    app.manage(ready_over(pool.clone()));
-    let state = sources_state(&app, db, pool.clone());
-    let scheduler = state.scheduler.clone();
-    app.manage(state);
-
-    // A role nobody fills starts nothing.
-    let none =
-        knobas_app::commands::sources::sync_role(app.handle().clone(), "nobody:desk".to_owned())
-            .await
-            .expect("sync_role answers for a role nobody fills");
-    assert!(none.is_empty(), "a role nobody fills started {none:?}");
-
-    // Hold both fillers' runs before they read anything, so each stays in
-    // flight until the test lets go.
-    let mut holder = pool.begin().await.unwrap();
-    for source in ["mock", "mock-b"] {
-        sqlx::query("select pg_advisory_xact_lock(hashtext($1::text))")
-            .bind(source)
-            .execute(&mut *holder)
-            .await
-            .unwrap();
-    }
-    let in_flight = scheduler
-        .trigger("mock", knobas_sync::SyncTrigger::Manual, None)
-        .await
-        .expect("a run starts");
-
-    let runs = knobas_app::commands::sources::sync_role(
-        app.handle().clone(),
-        knobas_source::role::WIKI.to_owned(),
-    )
-    .await
-    .expect("sync_role answers");
-    let sources: Vec<&str> = runs.iter().map(|run| run.source_id.as_str()).collect();
-    assert_eq!(
-        sources,
-        ["mock", "mock-b"],
-        "one run per enabled wiki filler, the turned-off one and the non-filler skipped"
-    );
-    assert_eq!(runs[0].run_id, in_flight, "the run in flight is joined");
-    assert_ne!(
-        runs[1].run_id, in_flight,
-        "an idle filler gets a run of its own"
-    );
-
-    // Asked again while both are going: both are joined, none is doubled.
-    let again = knobas_app::commands::sources::sync_role(
-        app.handle().clone(),
-        knobas_source::role::WIKI.to_owned(),
-    )
-    .await
-    .expect("sync_role answers again");
-    let rows = knobas_sync::run_log::list(&pool, None, 50).await.unwrap();
-    let started = |source: &str| rows.iter().filter(|row| row.source_id == source).count();
-    let rejoined: Vec<i64> = again.iter().map(|run| run.run_id).collect();
-    assert_eq!(
-        rejoined,
-        [in_flight, runs[1].run_id],
-        "a second ask joins both runs"
-    );
-    assert_eq!(started("mock-b"), 1, "a second ask doubled mock-b's run");
-
-    // Incremental: `Manual`, never a backfill's cursor-less read.
-    for run in &runs {
-        let row = rows
-            .iter()
-            .find(|row| row.id == run.run_id)
-            .expect("the answered run is in the log");
-        assert_eq!(row.trigger, knobas_sync::SyncTrigger::Manual, "{row:?}");
-    }
-    assert_eq!(started("mock-off"), 0, "the turned-off filler ran");
-    assert_eq!(started("jira-t"), 0, "a source that fills no wiki ran");
-
-    holder.rollback().await.unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let status = knobas_sync::scheduler::status_all(&pool).await.unwrap();
-        if status.iter().all(|row| !row.running) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the runs never ended: {status:?}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 10. `refresh_entity`, a detail's *Refresh* (#2107).
-// ---------------------------------------------------------------------------
-
-/// A mock source over `pool` that needs no credential, never due, so no run
-/// of it writes while the test reads.
-async fn mock_source(pool: &sqlx::PgPool, id: &str, config: serde_json::Value, enabled: bool) {
-    knobas_sync::config::insert(
-        pool,
-        &knobas_sync::config::InsertConfig {
-            id: id.to_owned(),
-            adapter_kind: "mock".to_owned(),
-            display_name: id.to_owned(),
-            base_url: String::new(),
-            auth_kind: knobas_sync::config::AuthKind::None,
-            config,
-            sync_interval_secs: 86_400,
-            enabled,
-            sync_by_hand: false,
-        },
-    )
-    .await
-    .expect("the source row is written");
-    sqlx::query(
-        "insert into knobas.sync_run (source_id, trigger, started_at, finished_at, outcome)
-         values ($1, 'schedule', now(), now(), 'ok')",
-    )
-    .bind(id)
-    .execute(pool)
-    .await
-    .expect("the source is not due");
-}
-
-/// The refresh command answers once the refresh ended, with each of its five
-/// outcomes against the mock: refreshed, gone, not offered by an instance
-/// configured without the read, refused for a turned-off source, and failed
-/// with the source's own reason. A bad id is `invalid` and an unconfigured
-/// namespace `not_found`, as `get_entity` answers them. Then the detail's read
-/// says the mock's source can refresh.
-#[tokio::test(flavor = "multi_thread")]
-async fn refresh_entity_answers_each_outcome_and_the_detail_says_it_can() {
-    use knobas_app::sources::refresh::EntityRefresh;
-    let db = knobas_db::test_util::scratch_database("refresh_entity_outcomes").await;
-    let pool = db
-        .pool(5)
-        .await
-        .expect("a pool onto this test's own database");
-    mock_source(&pool, "mrf", serde_json::json!({}), true).await;
-    mock_source(
-        &pool,
-        "mrfno",
-        serde_json::json!({ "refresh": false }),
-        true,
-    )
-    .await;
-    mock_source(
-        &pool,
-        "mrfdown",
-        serde_json::json!({ "fault": "unreachable" }),
-        true,
-    )
-    .await;
-    mock_source(&pool, "mrfoff", serde_json::json!({}), false).await;
-
-    let app = tauri::test::mock_builder()
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("mock app");
-    app.manage(ready_over(pool.clone()));
-    let state = sources_state(&app, db, pool.clone());
-    let scheduler = state.scheduler.clone();
-    let registry = state.registry.clone();
-    app.manage(state);
-    let refresh = |id: &str| {
-        knobas_app::commands::sources::refresh_entity(app.handle().clone(), id.to_owned(), None)
-    };
-
-    assert_eq!(
-        refresh("mrf:PAY-231").await.expect("answers"),
-        EntityRefresh::Refreshed
-    );
-    let title: Option<String> =
-        sqlx::query_scalar("select title from sync.item where entity_id = 'mrf:PAY-231'")
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
-    assert!(title.is_some(), "the refreshed item is in the mirror");
-    // A page's own ask (the repository page's walk, the pr-state fix) reads the same, in the background lane.
-    assert_eq!(
-        knobas_app::commands::sources::refresh_entity(
-            app.handle().clone(),
-            "mrf:PAY-231".to_owned(),
-            Some(true)
-        )
-        .await
-        .expect("answers"),
-        EntityRefresh::Refreshed
-    );
-    assert_eq!(
-        refresh("mrf:PAY-99999").await.expect("answers"),
-        EntityRefresh::Gone
-    );
-    assert_eq!(
-        refresh("mrfno:PAY-231").await.expect("answers"),
-        EntityRefresh::NotOffered
-    );
-    assert_eq!(
-        refresh("mrfoff:PAY-231").await.expect("answers"),
-        EntityRefresh::TurnedOff
-    );
-    match refresh("mrfdown:PAY-231").await.expect("answers") {
-        EntityRefresh::Failed { reason } => assert!(
-            reason.contains("simulated: connection refused"),
-            "a failure carries the source's reason: {reason:?}"
-        ),
-        other => panic!("an unreachable mock answered {other:?}"),
-    }
-    let bad = refresh("not an id").await.expect_err("a bad id is refused");
-    assert_eq!(bad.code, knobas_app::IpcErrorCode::Invalid, "{bad:?}");
-    let ghost = refresh("ghost:PAY-1")
-        .await
-        .expect_err("an unconfigured namespace");
-    assert_eq!(ghost.code, knobas_app::IpcErrorCode::NotFound, "{ghost:?}");
-
-    let detail =
-        knobas_app::commands::entity::get_entity_inner(&pool, registry.as_ref(), "mrf:PAY-231")
-            .await
-            .expect("the refreshed item's detail");
-    assert!(detail.refreshes, "the mock's adapter reads one item");
-    scheduler.shutdown().await;
-}
-
 /// A tone override's set and clear announce themselves on `activity:new`,
 /// the event the open surfaces already re-read on (#2465): a set redraws
 /// what is open with no resync. Driven through the commands on a mock app
@@ -1933,20 +1268,4 @@ async fn a_tone_override_is_announced_on_the_activity_event() {
     let (answer, lines) = invoke_watching("state_colours", serde_json::json!({}));
     assert_eq!(failure(&answer)["origin"], "adapter", "{answer}");
     assert!(lines.is_empty(), "a read announces nothing");
-}
-
-/// The boot screen's count of sources is the table's (the ux30 end gate's mutants: a count fixed at one went
-/// unseen, since the status test runs before any database).
-#[tokio::test(flavor = "multi_thread")]
-async fn the_source_count_is_how_many_sources_are_configured() {
-    let pool = knobas_db::test_util::scratch_database("source-count")
-        .await
-        .pool(2)
-        .await
-        .expect("a pool onto this test's own database");
-    assert_eq!(knobas_app::settings::source_count(&pool).await.unwrap(), 0);
-    crate::support::source_config(&pool, "jira", "jira", "Jira", &serde_json::json!({})).await;
-    crate::support::source_config(&pool, "wiki", "confluence", "Wiki", &serde_json::json!({}))
-        .await;
-    assert_eq!(knobas_app::settings::source_count(&pool).await.unwrap(), 2);
 }

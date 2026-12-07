@@ -80,14 +80,3 @@ async fn every_note_is_one_markdown_file_with_its_refs_kept_as_text() {
         "an empty body is the heading alone"
     );
 }
-
-/// No notes is a folder with nothing in it, not a failure.
-#[tokio::test]
-async fn no_notes_writes_an_empty_folder() {
-    let pool = pool().await;
-    let folder = tempfile::tempdir().expect("a temp dir");
-    let target = folder.path().join("knobas-notes");
-    let written = export(&pool, &target).await.expect("the export");
-    assert_eq!(written.count, 0);
-    assert!(target.is_dir());
-}

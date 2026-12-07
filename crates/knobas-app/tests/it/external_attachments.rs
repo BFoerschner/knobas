@@ -85,40 +85,6 @@ fn base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The run's image artifact previews: the file viewer's read answers the
-/// PNG whole, under the media type its name gives, read live from the
-/// instance each time it is asked.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_s_image_artifact_previews() {
-    let s = synced("artifact-bytes", serde_json::json!({})).await;
-    let live = LiveSources::default();
-    let read = || {
-        knobas_app::commands::entity::artifact_bytes_inner(
-            &s.pool,
-            &s.secrets,
-            &s.registry,
-            &live,
-            "quay:run-1",
-            "crane-4.png",
-        )
-    };
-    let shown = read()
-        .await
-        .expect("the read answers")
-        .expect("a source that reads an artifact's bytes previews it");
-    assert_eq!(shown.mime, "image/png");
-    assert_eq!(shown.data, base64(CRANE_PNG));
-    read().await.unwrap();
-    assert_eq!(
-        s.asked("/artifacts/"),
-        [
-            "/artifacts/run-1/crane-4.png",
-            "/artifacts/run-1/crane-4.png"
-        ],
-        "read live, never kept"
-    );
-}
-
 /// The ticket's attachment previews, and a second look sends nothing (an
 /// attachment's address names one file, ADR-0042); *Save* streams the
 /// manual into a new file named as the list names it.

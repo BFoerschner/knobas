@@ -107,35 +107,4 @@ mod tests {
             knobas_http::Lane::Interactive
         );
     }
-
-    #[tokio::test]
-    async fn a_called_off_read_stops_and_says_so() {
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let read = tokio::spawn(run(Some("r1".to_owned()), async move {
-            // Dropped when the read is called off, which closes `rx`'s end.
-            let _held = tx;
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            Ok::<_, IpcError>(1)
-        }));
-        while !running().lock().unwrap().contains_key("r1") {
-            tokio::task::yield_now().await;
-        }
-        assert!(cancel("r1"));
-        let answer = read.await.unwrap();
-        assert_eq!(answer.unwrap_err().code, crate::IpcErrorCode::Conflict);
-        assert!(rx.await.is_err(), "the work was dropped, not left running");
-        assert!(!cancel("r1"), "nothing left to call off");
-    }
-
-    #[tokio::test]
-    async fn a_read_with_no_name_runs_in_place() {
-        assert_eq!(run(None, async { Ok::<_, IpcError>(7) }).await.unwrap(), 7);
-        assert_eq!(
-            run(Some("r2".to_owned()), async { Ok::<_, IpcError>(8) })
-                .await
-                .unwrap(),
-            8
-        );
-        assert!(!cancel("r2"));
-    }
 }

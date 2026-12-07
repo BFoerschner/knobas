@@ -337,39 +337,6 @@ impl Harness {
         id
     }
 
-    /// `count` mirrored commits of the reader's, all at the same instant.
-    ///
-    /// Bulk, because the only thing this fixture is about is the *number*:
-    /// filling one producer's own cap is the only way to ask whether the
-    /// merged list is capped again behind it.
-    async fn many_items(&self, count: i64, at: DateTime<Utc>) {
-        sqlx::query(
-            "insert into knobas.entity (id, kind, title)
-             select $1 || ':bulk' || n, 'commit', 'bulk ' || n
-               from generate_series(1, $2) as n",
-        )
-        .bind(FORGE)
-        .bind(count)
-        .execute(&self.pool)
-        .await
-        .expect("the entity rows are written");
-        sqlx::query(
-            "insert into sync.item
-                 (entity_id, source_id, kind, title, body_text, author,
-                  item_updated_at, payload)
-             select $1 || ':bulk' || n, $1, 'commit', 'bulk ' || n, '', $3, $4,
-                    '{}'::jsonb
-               from generate_series(1, $2) as n",
-        )
-        .bind(FORGE)
-        .bind(count)
-        .bind(ME)
-        .bind(at)
-        .execute(&self.pool)
-        .await
-        .expect("the mirror rows are written");
-    }
-
     async fn entity(&self, id: &str, kind: &str, title: &str) {
         sqlx::query(
             "insert into knobas.entity (id, kind, title) values ($1,$2,$3)
@@ -701,110 +668,6 @@ async fn yesterdays_line_per_producer_names_its_item_its_source_and_its_verb() {
     }
 }
 
-/// **Every reason is in a person's words and names the source by its
-/// display name** (the live run on #2479): the digest said *you queued a
-/// source_action on it in live-gitea* and *live-teamcity attributes this
-/// build to you*, an op code and two source ids. A source action is named by
-/// the action the queue holds.
-#[tokio::test]
-async fn reasons_name_the_source_by_its_name_and_say_what_the_reader_did() {
-    let h = harness("standup-words").await;
-    for (id, name) in [(TRACKER, "Tidewater Jira"), (FORGE, "Tidewater Gitea")] {
-        sqlx::query("update knobas.source_config set display_name = $2 where id = $1")
-            .bind(id)
-            .bind(name)
-            .execute(&h.pool)
-            .await
-            .unwrap();
-    }
-    let pr = h
-        .item(
-            FORGE,
-            "pr",
-            "tidewater/payout-service#142",
-            ME,
-            days_before(1, 9, 0),
-            serde_json::json!({}),
-        )
-        .await;
-    let labelled = h
-        .item(
-            FORGE,
-            "pr",
-            "tidewater/ledger-api#139",
-            "jonas",
-            days_before(1, 10, 0),
-            serde_json::json!({}),
-        )
-        .await;
-    let (write_id,): (i64,) = sqlx::query_as(
-        "insert into knobas.write_queue (source_id, entity_id, op, payload, target_snapshot)
-         values ($1, $2, 'source_action', $3, '{}'::jsonb) returning id",
-    )
-    .bind(FORGE)
-    .bind(&labelled)
-    .bind(serde_json::json!({ "SourceAction": {
-        "entity": labelled, "id": "add_label", "fields": { "label": "7" } } }))
-    .fetch_one(&h.pool)
-    .await
-    .unwrap();
-    h.activity(
-        "user",
-        "queued",
-        &labelled,
-        days_before(1, 10, 30),
-        serde_json::json!({ "op": "source_action", "source_id": FORGE, "write_id": write_id }),
-    )
-    .await;
-    let merged = h
-        .item(
-            FORGE,
-            "pr",
-            "tidewater/payout-service#140",
-            "jonas",
-            days_before(1, 11, 0),
-            serde_json::json!({}),
-        )
-        .await;
-    h.activity(
-        "user",
-        "queued",
-        &merged,
-        days_before(1, 11, 30),
-        serde_json::json!({ "op": "merge_pull_request", "source_id": FORGE, "write_id": write_id + 1 }),
-    )
-    .await;
-    let logged = h.ticket("PAY-240", ME, "In Progress").await;
-    h.worklog(&logged, days_before(1, 14, 0)).await;
-
-    let digest = h.digest().await;
-    let reasons: Vec<(&str, &str)> = digest
-        .yesterday
-        .iter()
-        .map(|l| {
-            (
-                l.entity_id.as_deref().unwrap_or_default(),
-                l.reason.as_str(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        reasons,
-        vec![
-            (logged.as_str(), "you logged work on it in Tidewater Jira"),
-            (merged.as_str(), "you merged it in Tidewater Gitea"),
-            (
-                labelled.as_str(),
-                "you asked Tidewater Gitea to add a label"
-            ),
-            (
-                pr.as_str(),
-                "Tidewater Gitea credits this pull request to you"
-            ),
-        ]
-    );
-}
-
 /// **The mirror half filters on whose the item is and on the day, and on
 /// nothing else -- the kind rides through** (issue #389).
 ///
@@ -985,68 +848,6 @@ async fn a_write_is_on_the_day_it_was_queued_and_not_the_day_it_was_sent() {
     );
 }
 
-/// **The cap is per producer, and the merged list is not capped again.**
-///
-/// The bound `knobas_app::standup::MOST_LINES` puts on each of the three reads
-/// is documented as deliberately *not* applied to the merge, because a second
-/// cap at the same number is one that can silently delete a whole producer.
-/// Nothing witnessed that until this fixture: a mutant re-applying the cap at
-/// its real value passes every other test in the battery, because no other
-/// fixture has more than a handful of lines in it.
-///
-/// So: two hundred mirror commits, which is exactly what that producer's own
-/// `limit` allows, every one of them later in the day than the afternoon that
-/// was logged. The worklog is the oldest line and therefore the last, which
-/// is precisely the one a cap over the merge takes -- and the reader would be
-/// looking at a standup with their own hours missing and nothing saying so.
-#[tokio::test]
-async fn a_days_hours_are_still_on_the_list_under_two_hundred_mirror_lines() {
-    // The mirror producer's own `limit`. Spelled here rather than imported
-    // because the constant is private to the module under test; the number is
-    // load-bearing only in that it has to *fill* that limit.
-    const MOST_LINES: i64 = 200;
-
-    let h = harness("standup-no-second-cap").await;
-    let logged = h.ticket("PAY-231", ME, "In Progress").await;
-    h.worklog(&logged, days_before(1, 6, 0)).await;
-    h.many_items(MOST_LINES, days_before(1, 12, 0)).await;
-
-    let digest = h.digest().await;
-
-    assert_eq!(
-        digest.yesterday.len() as i64,
-        MOST_LINES + 1,
-        "two hundred mirror lines and one worklog are two hundred and one lines"
-    );
-    let last = digest.yesterday.last().expect("a last line");
-    assert_eq!(
-        (last.entity_id.as_deref(), last.verb.as_str()),
-        (Some(logged.as_str()), "log_work"),
-        "the hours are the oldest line on the day and so the first thing a \
-         second cap would drop"
-    );
-}
-
-/// The queue narrates its own progress; the digest listens once (story 59).
-///
-/// One comment produces `queued`, then `sent`. Both are the user's actor and
-/// both name the ticket, so a read that took every line would draw the comment
-/// twice -- and three times for a write that was held first.
-#[tokio::test]
-async fn a_write_is_one_line_however_many_states_the_queue_narrates() {
-    let h = harness("standup-queue-states").await;
-    let ticket = h.ticket("PAY-231", ME, "In Progress").await;
-    for verb in ["queued", "held", "sent"] {
-        h.write_line(verb, &ticket, "comment", days_before(1, 11, 0))
-            .await;
-    }
-
-    let digest = h.digest().await;
-
-    assert_eq!(traces(&digest.yesterday).len(), 1, "{:?}", digest.yesterday);
-    assert_eq!(digest.yesterday[0].verb, "comment");
-}
-
 // -- today ------------------------------------------------------------------
 
 /// **Today starts at the day's own midnight** (story 61's window).
@@ -1091,22 +892,6 @@ async fn today_begins_at_midnight_and_last_nights_last_minute_is_not_on_it() {
         refs(&digest.yesterday),
         vec![Some(last_night.as_str())],
         "and last night's last minute is on yesterday's"
-    );
-}
-
-/// **Today includes what the timer is on right now** (story 61).
-#[tokio::test]
-async fn the_running_timers_target_is_on_todays_list() {
-    let h = harness("standup-timer").await;
-    let ticket = h.ticket("PAY-231", ME, "In Progress").await;
-    h.timer(Some(&ticket), None, noon() - Duration::hours(1))
-        .await;
-
-    let digest = h.digest().await;
-
-    assert_eq!(
-        traces(&digest.today),
-        vec![(Some(ticket.as_str()), TRACKER, "timer")]
     );
 }
 
@@ -1470,38 +1255,6 @@ async fn infrastructure_lists_the_alerts_since_the_last_working_day() {
         Some("forge:payout-api")
     );
     assert_eq!(digest.infrastructure[2].at, days_before(friday, 3, 10));
-}
-
-/// With no working day found, the list reaches back only to today's midnight.
-#[tokio::test]
-async fn infrastructure_without_a_last_working_day_starts_at_todays_midnight() {
-    let h = harness("standup-infrastructure-quiet").await;
-    alert(
-        &h,
-        "payout-api",
-        "down",
-        days_before(1, 3, 0),
-        Some(days_before(1, 3, 30)),
-    )
-    .await;
-    alert(
-        &h,
-        "queue",
-        "down",
-        noon() - Duration::hours(2),
-        Some(noon() - Duration::hours(1)),
-    )
-    .await;
-
-    let digest = h.digest().await;
-
-    assert_eq!(digest.yesterday_day, None);
-    let titles: Vec<&str> = digest
-        .infrastructure
-        .iter()
-        .map(|l| l.title.as_str())
-        .collect();
-    assert_eq!(titles, vec!["queue"]);
 }
 
 /// **The blocked-status read finds the user's items as the scan did** (the

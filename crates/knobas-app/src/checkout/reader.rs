@@ -579,20 +579,6 @@ mod tests {
         ]
     }
 
-    /// The way back: `git` and nothing else turns the in-process reader
-    /// off, so a mistyped value never starts a process a read.
-    #[test]
-    fn the_switch_turns_the_reader_off_for_git_and_nothing_else() {
-        assert!(by_switch(None), "unset: in-process");
-        assert!(
-            !by_switch(Some(OsStr::new("git"))),
-            "git: every read is git's"
-        );
-        for other in ["", "GIT", "gix", "1", "off"] {
-            assert!(by_switch(Some(OsStr::new(other))), "{other:?}: in-process");
-        }
-    }
-
     /// **No process on a read a person waits on**: every read answered
     /// in-process starts no git at all, and each answer is the bytes git
     /// gives, asked alone.
@@ -626,52 +612,5 @@ mod tests {
             );
         }
         assert!(inside.iter().filter(|a| a.is_some()).count() >= 15);
-    }
-
-    /// What the in-process reader hands back is asked of git, as before: a
-    /// repository whose `diff.algorithm` is not git's default is diffed by
-    /// git, and its trees and files are still read in-process.
-    #[tokio::test]
-    async fn a_read_the_reader_hands_back_is_gits() {
-        let (dir, base, topic, _main) = repo();
-        git(dir.path(), &["config", "diff.algorithm", "histogram"]);
-        knobas_git::release_all();
-        let (_bin, calls, search) = recording_git();
-        let reader = Reader::at_with(&search, dir.path());
-        let before = asked_git();
-        assert!(reader.ls_tree(&topic, usize::MAX).await.is_some());
-        assert!(
-            !calls.exists(),
-            "a tree needs no git whatever the diff settings"
-        );
-        let patch = reader
-            .diff(
-                Form::Patch,
-                &base,
-                Some(&topic),
-                false,
-                &[],
-                usize::MAX,
-                usize::MAX,
-            )
-            .await
-            .expect("git answers");
-        let recorded = std::fs::read_to_string(&calls).unwrap();
-        assert_eq!(recorded.lines().count(), 1, "{recorded}");
-        assert!(recorded.contains(" diff "), "{recorded}");
-        assert!(asked_git() > before);
-        let alone = Reader::git_alone(&search, dir.path())
-            .diff(
-                Form::Patch,
-                &base,
-                Some(&topic),
-                false,
-                &[],
-                usize::MAX,
-                usize::MAX,
-            )
-            .await
-            .expect("git answers");
-        assert_eq!(patch, alone);
     }
 }

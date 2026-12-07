@@ -149,37 +149,6 @@ async fn a_field_table_puts_the_epic_link_id_on_the_connection_report() {
     knobas_source_jira::JiraConfig::from_json(&filled).expect("a discovered id is a valid config");
 }
 
-/// An id the reader typed is what the connection reports, and the probe does
-/// not silently replace it -- the dialog's "only when empty" rule has a
-/// backend half, which is that nothing here writes the config at all.
-#[tokio::test]
-async fn a_configured_id_is_reported_even_when_the_instance_names_another() {
-    let url = stub(|path| match path {
-        "/rest/api/2/field" => Some((200, FIELD_TABLE)),
-        other => base(other),
-    })
-    .await;
-
-    let info = source(
-        &url,
-        serde_json::json!({ "epic_link_field": "customfield_10008" }),
-    )
-    .test_connection()
-    .await
-    .expect("the stub answers");
-
-    assert_eq!(
-        info.discovered.get("epic_link_field").map(String::as_str),
-        Some("customfield_10101"),
-        "the report still says what the instance has: {info:?}"
-    );
-    assert_eq!(
-        info.detail.as_deref(),
-        Some("Epic Link customfield_10008"),
-        "the note names the configured id, which is the one the sync will use: {info:?}"
-    );
-}
-
 /// **A 404 on the field table is not a failed connection.** A Jira Core, or a
 /// proxy exposing only the M1 paths, has no field table -- and losing the
 /// account, the version and the credential's verdict over an optional

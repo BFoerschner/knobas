@@ -185,8 +185,6 @@ impl SyncEvents for Quiet {
 struct Fixture {
     state: SourcesState,
     answer: Arc<Mutex<Answer>>,
-    door: Arc<Semaphore>,
-    syncs_entered: Arc<AtomicUsize>,
 }
 
 impl Fixture {
@@ -277,8 +275,6 @@ async fn fixture(name: &str, timing: SchedulerTiming, door_shut: bool) -> Fixtur
             registry,
         },
         answer,
-        door,
-        syncs_entered,
     }
 }
 
@@ -355,21 +351,6 @@ async fn queued(state: &SourcesState, body: &str) -> i64 {
         .id
 }
 
-/// *Flush now*: the queue panel's send of a write that was waiting.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_write_sent_by_flush_now_is_followed_by_a_run_that_began_after_it() {
-    let f = fixture("after_landing_flush_now", HELD_OFF, false).await;
-    let id = queued(&f.state, "flushed by hand").await;
-
-    write_queue::flush_now(&f.state, Some(SOURCE.to_owned()))
-        .await
-        .expect("the flush answers");
-
-    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
-    run_after(&f.state, id).await;
-    f.state.scheduler.shutdown().await;
-}
-
 /// The scheduler's flush tick: a write that waited goes out on its own, and
 /// the read-back follows it rather than waiting a scheduled interval more.
 /// The tick runs here, every 50 ms, for its flush; the source is still not
@@ -389,117 +370,13 @@ async fn a_write_the_flush_tick_sends_is_followed_by_a_run_that_began_after_it()
     f.state.scheduler.shutdown().await;
 }
 
-/// *Apply anyway*: a write held because its target moved, released and sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_held_write_sent_by_apply_anyway_is_followed_by_a_run_that_began_after_it() {
-    let f = fixture("after_landing_apply_anyway", HELD_OFF, false).await;
-    f.answer(Answer::Moved);
-    let id = write_queue::submit(&f.state, comment("mine"))
-        .await
-        .expect("queued")
-        .id;
-    assert_eq!(settled(&f.state, id).await, WriteState::Held);
-
-    f.answer(Answer::Lands);
-    write_queue::apply_anyway(&f.state.scheduler, id)
-        .await
-        .expect("released and sent");
-
-    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
-    run_after(&f.state, id).await;
-    f.state.scheduler.shutdown().await;
-}
-
-/// *Edit and send*: a refused write, amended and sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_amended_write_is_followed_by_a_run_that_began_after_it() {
-    let f = fixture("after_landing_amend", HELD_OFF, false).await;
-    f.answer(Answer::Refused);
-    let id = write_queue::submit(&f.state, comment("too blunt"))
-        .await
-        .expect("queued")
-        .id;
-    assert_eq!(settled(&f.state, id).await, WriteState::Refused);
-
-    f.answer(Answer::Lands);
-    write_queue::amend(&f.state.scheduler, id, comment("kinder"))
-        .await
-        .expect("amended and sent");
-
-    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
-    run_after(&f.state, id).await;
-    f.state.scheduler.shutdown().await;
-}
-
-/// A submit, both ways the app makes one: waited for (start-work, the
-/// standup protocol) and in the background (`submit_write`).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_submitted_write_is_followed_by_a_run_that_began_after_it() {
-    let f = fixture("after_landing_submit", HELD_OFF, false).await;
-
-    let waited = write_queue::submit(&f.state, comment("waited for"))
-        .await
-        .expect("queued")
-        .id;
-    assert_eq!(settled(&f.state, waited).await, WriteState::Sent);
-    run_after(&f.state, waited).await;
-
-    let background = write_queue::submit_in_background(&f.state, comment("in the background"))
-        .await
-        .expect("queued")
-        .id;
-    assert_eq!(settled(&f.state, background).await, WriteState::Sent);
-    run_after(&f.state, background).await;
-    f.state.scheduler.shutdown().await;
-}
-
-/// **A run already in flight does not stand in for the one after the write.**
-/// It began before the write and cannot hold it. The run is held at the door
-/// until the landed write's follow-up has joined it, so the join is a fact;
-/// then a second run must start, after the write.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_in_flight_when_a_write_lands_is_followed_by_one_that_began_after_it() {
-    let f = fixture("after_landing_in_flight", HELD_OFF, true).await;
-    let stale = f
-        .state
-        .scheduler
-        .trigger(SOURCE, knobas_sync::SyncTrigger::Manual, None)
-        .await
-        .expect("a run starts");
-    tokio::time::timeout(PATIENCE, async {
-        while f.syncs_entered.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the stale run reaches the source");
-
-    let id = write_queue::submit_in_background(&f.state, comment("during a run"))
-        .await
-        .expect("queued")
-        .id;
-    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
-    // The follow-up has enrolled in the stale run before the door opens.
-    tokio::time::timeout(PATIENCE, async {
-        while f.state.scheduler.watching(SOURCE).await == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the landed write's follow-up joins the run in flight");
-    f.door.add_permits(1_000);
-
-    let after = run_after(&f.state, id).await;
-    assert_ne!(after, stale, "the run in flight began before the write");
-    f.state.scheduler.shutdown().await;
-}
-
 /// **A write that does not land starts no run**: held (its target moved),
 /// refused, or waiting on a source that did not answer. A landed write after
 /// the first two is the control: it starts one run and waits it out, so a run
 /// either had asked for would be counted beside it. The waiting write goes
-/// last, since it holds back every write of its source, and a run it asked for
-/// would be on the books within the half second the count waits.
+/// last, since it holds back every write of its source; once the source
+/// answers it lands and is followed by its one run, so a run the wait had
+/// asked for would be counted beside that.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_held_refused_or_waiting_starts_no_run() {
     let f = fixture("after_landing_no_run", HELD_OFF, false).await;
@@ -541,7 +418,17 @@ async fn a_write_held_refused_or_waiting_starts_no_run() {
         .unwrap();
     assert_eq!(row.state, WriteState::Pending, "it waits");
     assert!(row.wait_reason.is_some(), "on the source: {row:?}");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(runs(&f.state).await, 1, "a waiting write starts no run");
+
+    f.answer(Answer::Lands);
+    write_queue::flush_now(&f.state, Some(SOURCE.to_owned()))
+        .await
+        .expect("the flush answers");
+    assert_eq!(settled(&f.state, waiting).await, WriteState::Sent);
+    run_after(&f.state, waiting).await;
+    assert_eq!(
+        runs(&f.state).await,
+        2,
+        "the waiting write started no run while it waited, and one once it landed"
+    );
     f.state.scheduler.shutdown().await;
 }

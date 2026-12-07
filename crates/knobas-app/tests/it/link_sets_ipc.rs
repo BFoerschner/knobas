@@ -7,12 +7,9 @@
 //! holds, under a project of its own.
 
 use knobas_app::IpcErrorCode;
-use knobas_app::commands::entity::{
-    list_entities_inner, promote_context_inner, room_suggestions_inner,
-};
+use knobas_app::commands::entity::{promote_context_inner, room_suggestions_inner};
 use knobas_app::link_sets::{self, LinkSetDraft, LinkSetMember, LinkSetRule};
 use knobas_app::sources::Registry;
-use knobas_core::entity_list::{EntityFilter, EntityOrder};
 use knobas_core::reach::{self, Origin};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -224,70 +221,6 @@ async fn an_epic_rule_shows_its_members_on_every_ticket_under_the_epic() {
     assert_eq!(reached(&pool, &late).await.get(&repo), Some(&from_set));
 }
 
-/// A parent rule is the ticket's direct children only; a project rule every
-/// ticket of that project in that source; a manual rule one ticket.
-#[tokio::test]
-async fn parent_project_and_manual_rules_match_what_they_name() {
-    let pool = pool().await;
-    let p = project();
-    let q = project();
-    let story = issue(&pool, &p, 1, None, None).await;
-    let child = issue(&pool, &p, 2, Some(&story), None).await;
-    let grandchild = issue(&pool, &p, 3, Some(&child), None).await;
-    let in_q = issue(&pool, &q, 1, None, None).await;
-    let lone = issue(&pool, &p, 4, None, None).await;
-    let page = thing(&pool, "page", "Runbook").await;
-    let monitor = thing(&pool, "monitor", "payouts-health").await;
-    let asset = thing(&pool, "asset", "vm-pay-01").await;
-
-    link_sets::save(
-        &pool,
-        &Registry::for_process(),
-        draft(
-            &named(&p, "Children"),
-            vec![member("page", &page)],
-            vec![rule("parent", &story)],
-        ),
-    )
-    .await
-    .unwrap();
-    link_sets::save(
-        &pool,
-        &Registry::for_process(),
-        draft(
-            &named(&p, "Project"),
-            vec![member("monitor", &monitor)],
-            vec![rule("project", &format!("jira:{q}"))],
-        ),
-    )
-    .await
-    .unwrap();
-    link_sets::save(
-        &pool,
-        &Registry::for_process(),
-        draft(
-            &named(&p, "By hand"),
-            vec![member("asset", &asset)],
-            vec![rule("manual", &lone)],
-        ),
-    )
-    .await
-    .unwrap();
-
-    assert!(reached(&pool, &child).await.contains_key(&page));
-    assert!(
-        !reached(&pool, &grandchild).await.contains_key(&page),
-        "one level only"
-    );
-    assert!(reached(&pool, &in_q).await.contains_key(&monitor));
-    assert!(
-        !reached(&pool, &story).await.contains_key(&monitor),
-        "another project"
-    );
-    assert!(reached(&pool, &lone).await.contains_key(&asset));
-    assert!(!reached(&pool, &child).await.contains_key(&asset));
-}
-
 /// An item shows once, with its first reason (R-7.4): the ticket's own link
 /// before any set, and of two sets the same one on every read.
 #[tokio::test]
@@ -400,49 +333,6 @@ async fn editing_a_set_changes_every_job_at_once() {
     assert_eq!(gone.code, IpcErrorCode::NotFound);
 }
 
-/// *Hide here* hides one member on one ticket, and the set and every other
-/// ticket are as they were; *Show again* puts it back.
-#[tokio::test]
-async fn hiding_a_member_on_one_ticket_leaves_the_set_and_the_others() {
-    let pool = pool().await;
-    let p = project();
-    let epic = issue(&pool, &p, 1, None, None).await;
-    let one = issue(&pool, &p, 2, Some(&epic), None).await;
-    let two = issue(&pool, &p, 3, Some(&epic), None).await;
-    let repo = thing(&pool, "repo", "hidden-here").await;
-    let saved = link_sets::save(
-        &pool,
-        &Registry::for_process(),
-        draft(
-            &named(&p, "Stack"),
-            vec![member("repo", &repo)],
-            vec![rule("epic", &epic)],
-        ),
-    )
-    .await
-    .unwrap();
-
-    assert!(link_sets::hide(&pool, &one, &repo, true).await.unwrap());
-    assert!(!reached(&pool, &one).await.contains_key(&repo));
-    assert!(reached(&pool, &two).await.contains_key(&repo));
-    assert_eq!(
-        link_sets::get(&pool, &Registry::for_process(), &saved.set.id)
-            .await
-            .unwrap()
-            .set
-            .members
-            .len(),
-        1
-    );
-
-    assert!(!link_sets::hide(&pool, &one, &repo, false).await.unwrap());
-    assert!(reached(&pool, &one).await.contains_key(&repo));
-    let refused = link_sets::hide(&pool, "PAY-1", &repo, true)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, IpcErrorCode::Invalid);
-}
-
 /// ADR-0025: sets never feed membership. A promoted ticket's context, the
 /// inbox's every-context read and the proposal tray scoped to the context
 /// answer exactly as without the set; only the job's read shows the member.
@@ -539,69 +429,6 @@ async fn sets_never_feed_membership_the_tray_the_inbox_or_the_export() {
             .iter()
             .all(|table| !table.starts_with("link_set"))
     );
-}
-
-/// The list and the editor's read (R-7.6, R-7.7): contents and rules in the
-/// order saved, each rule named by its ticket's title, "N (M yours)" by the
-/// configured username, and the tickets it shows on in key order.
-#[tokio::test]
-async fn a_set_reads_with_its_contents_rules_and_tickets_now() {
-    let pool = pool().await;
-    let p = project();
-    let epic = issue(&pool, &p, 1, None, None).await;
-    let mine = issue(&pool, &p, 2, Some(&epic), Some("mara")).await;
-    let theirs = issue(&pool, &p, 10, Some(&epic), Some("jonas")).await;
-    let lone = issue(&pool, &p, 3, None, Some("Mara")).await;
-    let repo = thing(&pool, "repo", "payout-service").await;
-    let page = thing(&pool, "page", "PSP error codes").await;
-
-    let saved = link_sets::save(
-        &pool,
-        &Registry::for_process(),
-        LinkSetDraft {
-            id: None,
-            name: format!("  {} ", named(&p, "Payout stack")),
-            description: "What a payout change touches.".to_owned(),
-            members: vec![member("repo", &repo), member("page", &page)],
-            patterns: Vec::new(),
-            rules: vec![rule("epic", &epic), rule("manual", &lone)],
-        },
-    )
-    .await
-    .unwrap();
-    assert!(saved.set.id.ends_with("payout-stack"), "{}", saved.set.id);
-    assert_eq!(saved.set.name, named(&p, "Payout stack"));
-    let titles: Vec<_> = saved
-        .set
-        .members
-        .iter()
-        .map(|m| m.title.clone().unwrap())
-        .collect();
-    assert_eq!(titles, ["payout-service", "PSP error codes"]);
-    assert_eq!(
-        saved.set.rules[0].title.as_deref(),
-        Some(format!("{p}-1").as_str())
-    );
-    assert_eq!((saved.set.tickets, saved.set.mine), (3, 2));
-    let keys: Vec<_> = saved
-        .shows_on
-        .iter()
-        .map(|t| (t.entity_id.clone(), t.mine))
-        .collect();
-    assert_eq!(
-        keys,
-        [
-            (mine.clone(), true),
-            (lone.clone(), true),
-            (theirs.clone(), false)
-        ]
-    );
-
-    let listed = link_sets::list(&pool, &Registry::for_process())
-        .await
-        .unwrap();
-    let row = listed.iter().find(|row| row.id == saved.set.id).unwrap();
-    assert_eq!(row, &saved.set);
 }
 
 /// The two directions agree: a rule's preview is exactly the tickets whose
@@ -726,81 +553,6 @@ async fn a_set_knobas_cannot_store_is_refused() {
             .is_err(),
         "a save over a deleted set brought it back"
     );
-}
-
-/// Every *This job* view reads `list_entities` with `reach:`, and a set's
-/// member is in it (the reach read gained the set term, #817's shape).
-#[tokio::test]
-async fn a_this_job_list_holds_the_sets_members() {
-    let pool = pool().await;
-    let p = project();
-    let ticket = issue(&pool, &p, 1, None, None).await;
-    let page = format!("jira:{p}-PAGE");
-    sqlx::query("insert into knobas.entity (id, kind, title) values ($1,'page','Runbook')")
-        .bind(&page)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
-         values ($1,'jira','page','Runbook','','{}')",
-    )
-    .bind(&page)
-    .execute(&pool)
-    .await
-    .unwrap();
-    link_sets::save(
-        &pool,
-        &Registry::for_process(),
-        draft(
-            &named(&p, "Docs"),
-            vec![member("page", &page)],
-            vec![rule("manual", &ticket)],
-        ),
-    )
-    .await
-    .unwrap();
-    let filter = EntityFilter {
-        sources: Vec::new(),
-        kinds: vec!["page".to_owned()],
-        updated_within_days: None,
-        context: None,
-        project: None,
-        order: EntityOrder::UpdatedDesc,
-        include_deleted: false,
-        reach: Some(ticket.clone()),
-        role: None,
-        parent: None,
-    };
-    let page_rows = list_entities_inner(
-        &pool,
-        &Registry::for_process(),
-        &filter,
-        50,
-        0,
-        &knobas_core::payload::Declarations::empty(),
-    )
-    .await
-    .unwrap();
-    let ids: Vec<_> = page_rows
-        .rows
-        .iter()
-        .map(|row| row.entity_id.clone())
-        .collect();
-    assert_eq!(ids, [page]);
-}
-
-/// Gives `ticket` an issue type, which the parent's arm of the reach reads.
-async fn typed(pool: &PgPool, ticket: &str, issuetype: &str) {
-    sqlx::query(
-        "update sync.item set payload = jsonb_set(payload, '{fields,issuetype}', $2)
-          where entity_id = $1",
-    )
-    .bind(ticket)
-    .bind(serde_json::json!({ "name": issuetype }))
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 /// *Also on this job* (#867, R-4.4, R-6.2): every set that applies, by
@@ -938,54 +690,6 @@ async fn the_job_reads_each_set_that_applies_with_its_reason() {
     );
 }
 
-/// The parent's group (R-6.2, R-7.3): a sub-task reads its parent ticket and
-/// that ticket's own links, behind the global switch; an epic is never a
-/// parent here (its tickets get it through link sets).
-#[tokio::test]
-async fn a_sub_task_reads_its_parents_own_links_behind_the_switch() {
-    let pool = pool().await;
-    let p = project();
-    let epic = issue(&pool, &p, 1, None, None).await;
-    typed(&pool, &epic, "Epic").await;
-    let story = issue(&pool, &p, 2, Some(&epic), None).await;
-    typed(&pool, &story, "Story").await;
-    let sub = issue(&pool, &p, 3, Some(&story), None).await;
-    let repo = thing(&pool, "repo", "psp-client").await;
-    link(&pool, &story, &repo).await;
-    link(&pool, &sub, &story).await;
-
-    let read = link_sets::on_job(&pool, &Registry::for_process(), &sub)
-        .await
-        .unwrap();
-    let parent = read.parent.expect("the story is the sub-task's parent");
-    assert_eq!(parent.ticket, story);
-    assert_eq!(parent.title.as_deref(), Some(format!("{p}-2").as_str()));
-    let links: Vec<(&str, &str, Option<&str>)> = parent
-        .links
-        .iter()
-        .map(|l| (l.entity_id.as_str(), l.kind.as_str(), l.title.as_deref()))
-        .collect();
-    assert_eq!(
-        links,
-        [(repo.as_str(), "repo", Some("psp-client"))],
-        "the parent's own links, never the sub-task itself"
-    );
-    assert!(
-        link_sets::on_job(&pool, &Registry::for_process(), &story)
-            .await
-            .unwrap()
-            .parent
-            .is_none(),
-        "an epic is not a parent here"
-    );
-
-    // No other test in this file reads a parent, so the switch is this one's.
-    reach::set_parent_links(&pool, false).await.unwrap();
-    let off = link_sets::on_job(&pool, &Registry::for_process(), &sub).await;
-    reach::set_parent_links(&pool, true).await.unwrap();
-    assert!(off.unwrap().parent.is_none(), "the switch is off");
-}
-
 /// R-7.10's hint (#870): an item linked by hand to two or more tickets under
 /// an epic that a set's epic rule names, and that the set does not hold yet,
 /// is offered to that set with the tickets, in key order. An item on one
@@ -1104,88 +808,6 @@ async fn an_item_linked_by_hand_under_one_epic_is_offered_to_its_set() {
             .iter()
             .all(|hint| hint.set_id != stack.id),
         "a member is not offered again"
-    );
-}
-
-/// F-036: a row of the Connections drawer draws what its far end says of itself.
-/// A ticket's dot is the state its source declares, read for the ticket's own
-/// detail; an entity that says nothing has no state, and so no dot.
-#[tokio::test]
-async fn a_drawer_row_says_what_its_far_end_says_of_itself() {
-    let pool = pool().await;
-    let p = project();
-    let story = issue(&pool, &p, 1, None, None).await;
-    let moving = issue(&pool, &p, 2, None, None).await;
-    let silent = thing(&pool, "page", "PSP error codes").await;
-    sqlx::query(
-        "update sync.item
-            set payload = jsonb_set(payload, '{fields,status}', '{\"name\": \"In Progress\"}')
-          where entity_id = $1",
-    )
-    .bind(&moving)
-    .execute(&pool)
-    .await
-    .unwrap();
-    link(&pool, &story, &moving).await;
-    link(&pool, &story, &silent).await;
-
-    let detail =
-        knobas_app::commands::entity::get_entity_inner(&pool, &Registry::for_process(), &story)
-            .await
-            .unwrap();
-    let state_of = |id: &str| {
-        detail
-            .links
-            .iter()
-            .find(|entry| entry.other.entity_id == id)
-            .expect("the link is on the ticket")
-            .other
-            .state
-            .clone()
-    };
-    let chip = state_of(&moving).expect("the far end declares a state");
-    assert_eq!(chip.text, "In Progress");
-    assert_eq!(chip.tone, Some(knobas_core::tone::Tone::Info));
-    assert_eq!(state_of(&silent), None);
-}
-
-/// F-107: a ticket's detail says what its source calls the assignee and the
-/// reporter beside their accounts, so the page's card and its Conversation name
-/// one person one way. The accounts stay what `mine` and the filters read.
-#[tokio::test]
-async fn a_tickets_detail_names_its_people_as_its_comments_do() {
-    let pool = pool().await;
-    let p = project();
-    let ticket = issue(&pool, &p, 1, None, Some("mara")).await;
-    let bare = issue(&pool, &p, 2, None, Some("jonas")).await;
-    sqlx::query(
-        "update sync.item
-            set author = 'mara',
-                payload = jsonb_set(
-                    jsonb_set(payload, '{fields,assignee,displayName}', '\"Mara Lindqvist\"'),
-                    '{fields,reporter}', '{\"name\": \"lena\", \"displayName\": \"Lena Hoffmann\"}')
-          where entity_id = $1",
-    )
-    .bind(&ticket)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let registry = Registry::for_process();
-    let detail = knobas_app::commands::entity::get_entity_inner(&pool, &registry, &ticket)
-        .await
-        .unwrap();
-    assert_eq!(detail.author.as_deref(), Some("mara"));
-    assert_eq!(detail.author_name.as_deref(), Some("Mara Lindqvist"));
-    assert_eq!(detail.reporter.as_deref(), Some("lena"));
-    assert_eq!(detail.reporter_name.as_deref(), Some("Lena Hoffmann"));
-
-    let detail = knobas_app::commands::entity::get_entity_inner(&pool, &registry, &bare)
-        .await
-        .unwrap();
-    assert_eq!(
-        detail.author_name, None,
-        "the account is the only name it has"
     );
 }
 

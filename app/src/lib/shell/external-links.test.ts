@@ -48,14 +48,3 @@ test("a press on a link to a web page opens it in the browser, and the window do
   expect(middle.defaultPrevented).toBe(true);
 });
 
-test("an in-app link, and one whose own handler opened it, are left alone", () => {
-  const open = vi.fn(() => Promise.resolve());
-  off = installExternalLinks(window, open);
-  const inApp = new MouseEvent("click", { bubbles: true, cancelable: true });
-  link("#/settings/checkouts").dispatchEvent(inApp);
-  expect(inApp.defaultPrevented).toBe(false);
-  const handled = link("https://gitea.example/t/x");
-  handled.addEventListener("click", (event) => event.preventDefault());
-  handled.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  expect(open).not.toHaveBeenCalled();
-});

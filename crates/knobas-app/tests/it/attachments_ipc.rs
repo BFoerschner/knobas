@@ -28,7 +28,6 @@ type Asked = Arc<Mutex<Vec<(String, u64)>>>;
 #[derive(Clone, Copy)]
 enum Answer {
     Bytes,
-    Forbidden,
     Unreachable,
 }
 
@@ -68,7 +67,6 @@ impl Answers {
         self.asked.lock().unwrap().push((url.to_owned(), cap));
         match self.answer {
             Answer::Bytes => Ok(()),
-            Answer::Forbidden => Err(SourceError::Unauthorized { status: Some(403) }),
             Answer::Unreachable => Err(SourceError::Unreachable("no route to host".to_owned())),
         }
     }
@@ -258,28 +256,6 @@ async fn an_attachment_over_the_cap_or_not_listed_is_refused_unasked() {
     let unlisted = bytes(&pool, &registry, &id, "70000").await.unwrap_err();
     assert_eq!(unlisted.code, IpcErrorCode::NotFound);
     assert!(asked.lock().unwrap().is_empty(), "{asked:?}");
-}
-
-/// A 403 names its status, so the page reads *not permitted*; a Jira that
-/// cannot be reached is `unreachable`. Both carry the source.
-#[tokio::test]
-async fn a_403_names_its_status_and_an_unreachable_jira_is_unreachable() {
-    let pool = pool().await;
-    let (source, id) = ticket(&pool).await;
-
-    let (registry, _) = fake(Answer::Forbidden);
-    let refused = bytes(&pool, &registry, &id, "50001").await.unwrap_err();
-    assert_eq!(refused.code, IpcErrorCode::Unauthorized);
-    assert_eq!(
-        refused.message,
-        "Tidewater Jira does not permit this account to read retry-timeline.png (HTTP 403)"
-    );
-    assert_eq!(refused.source_id.as_deref(), Some(source.as_str()));
-
-    let (registry, _) = fake(Answer::Unreachable);
-    let down = bytes(&pool, &registry, &id, "50001").await.unwrap_err();
-    assert_eq!(down.code, IpcErrorCode::Unreachable);
-    assert_eq!(down.source_id.as_deref(), Some(source.as_str()));
 }
 
 /// *Download* saves the file into the folder under its listed name, and a

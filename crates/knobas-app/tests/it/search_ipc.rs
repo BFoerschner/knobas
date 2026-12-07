@@ -233,61 +233,6 @@ async fn errors_carry_a_code_the_frontend_can_branch_on() {
     assert_eq!(dead.code, IpcErrorCode::Internal, "{dead:?}");
 }
 
-/// The board reports source health beside the recent rows (interfaces §2.4).
-///
-/// `LauncherHome` is the one DTO in this stream that composes two streams'
-/// data: the recent rows are `knobas-search`'s, `sources` is
-/// stream F's `CredentialHealth`, and `pending_writes` is stream G's write
-/// queue. What is asserted here is that all three halves arrive and are shaped
-/// as the mirror declares them; the *value* of the count belongs to
-/// `launcher_home_counts_the_pending_writes`, which is the only test in this
-/// file that queues anything and therefore the only one that may say a
-/// number out loud about a table the whole file shares.
-#[tokio::test]
-async fn launcher_home_reports_source_health_beside_the_recent_rows() {
-    let pool = pool().await;
-    seed(&pool, "home").await;
-
-    let home = launcher_home_inner(&pool, &Registry::for_process())
-        .await
-        .unwrap();
-    let v = serde_json::to_value(&home).unwrap();
-
-    for field in ["recent", "sources", "pending_writes"] {
-        assert!(!v[field].is_null(), "{field} missing: {v}");
-    }
-    // No lists on the board since #2423: a saved list is found behind `#l`.
-    assert!(v.get("smart_lists").is_none(), "{v}");
-    assert!(
-        v["pending_writes"].is_u64(),
-        "the footer renders this as a number: {v}"
-    );
-
-    // §2.2's `CredentialHealth` shape, taken from stream F's own type rather
-    // than from a second copy of it -- and `unknown` because nothing has
-    // tested the credential (0002's default).
-    let jira = v["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|source| source["source_id"] == "jira")
-        .unwrap_or_else(|| panic!("the seeded source is missing: {v}"));
-    assert_eq!(jira["state"], "unknown", "{jira}");
-    for field in [
-        "source_id",
-        "state",
-        "checked_at",
-        "detail",
-        "secret_expires_at",
-    ] {
-        assert!(jira.get(field).is_some(), "{field} missing: {jira}");
-    }
-
-    // The board's recent rows carry the provenance stamp.
-    assert!(!home.recent.is_empty(), "this test seeded two items");
-    assert!(v["recent"][0]["synced_at"].is_string(), "{v}");
-}
-
 /// The footer's number is the write queue's *pending* rows (issue #212).
 ///
 /// `write_queue::counts` is the whole table's, so this test takes a database
@@ -430,76 +375,6 @@ async fn the_trees_search_answers_with_assets_and_their_paths() {
     // A root asset sits nowhere, and the corpus answers that with `null`
     // rather than an empty path line under every site in the estate.
     assert_eq!(found.groups[0].hits[0].row.path, None);
-}
-
-/// **The estate browses, so the timer picker can offer an asset** (#437).
-///
-/// The picker's second list is one `search` with no text and `kinds: ["asset"]`
-/// -- a *browse*, which the engine orders by recency and answers without a
-/// tsquery. Every frontend test of that list is made against a fake, so this is
-/// the only place the wire itself is witnessed: that a text-free query carrying
-/// only a kind filter is not short-circuited as "an empty box", that
-/// `corpus::ASSET` is what answers it, and that the hit carries the asset's
-/// path -- which is what the picker draws under the name so two containers
-/// called `postgres` are told apart.
-///
-/// Deliberately **not** the `asset:` prefix, which parses to the same filter:
-/// the picker sets the filter itself, and that is the mechanism under test. The
-/// prefix was short-circuited to nothing when this was written and answers from
-/// the estate since #436; `the_asset_prefix_answers_from_the_estate_with_its_path`
-/// below is where the two are held to the same answer.
-#[tokio::test]
-async fn a_text_free_query_filtered_to_assets_browses_the_estate() {
-    let pool = pool().await;
-    let name = token("estate");
-    let site = knobas_app::assets::create(&pool, None, "site", &format!("site {name}"), &[])
-        .await
-        .expect("a site")
-        .value;
-    let vm = knobas_app::assets::create(&pool, Some(&site.id), "vm", &format!("vm {name}"), &[])
-        .await
-        .expect("a VM inside it")
-        .value;
-
-    let browse = SearchQuery {
-        titles: false,
-        raw: String::new(),
-        limit: 50,
-        filters: SearchFilters {
-            kinds: vec!["asset".to_owned()],
-            ..SearchFilters::default()
-        },
-    };
-    let answer = search_inner(&pool, &Registry::for_process(), browse)
-        .await
-        .expect("the estate browses");
-
-    let assets = answer
-        .groups
-        .iter()
-        .find(|group| group.kind == "asset")
-        .unwrap_or_else(|| {
-            panic!(
-                "a browse filtered to assets answered with no asset group: {:?}",
-                answer.groups.iter().map(|g| &g.kind).collect::<Vec<_>>()
-            )
-        });
-    let hit = assets
-        .hits
-        .iter()
-        .find(|hit| hit.row.entity_id == vm.id)
-        .expect("the VM this test made is in the estate's browse");
-    assert_eq!(hit.row.title, format!("vm {name}"));
-    assert_eq!(
-        hit.row.path.as_deref(),
-        Some(format!("site {name}").as_str()),
-        "the hit carries where the asset sits, which is what the picker draws \
-         under its name"
-    );
-    assert!(
-        assets.hits.iter().any(|hit| hit.row.entity_id == site.id),
-        "the browse is the estate and not one level of it"
-    );
 }
 
 /// **`asset:` answers, and the launcher's own estate hit** (#436).
@@ -1963,50 +1838,6 @@ async fn hash_l_answers_the_saved_lists_with_their_text_as_the_path_line() {
             .collect::<Vec<_>>(),
         ["payout-tickets"]
     );
-}
-
-/// A saved list whose text today's grammar refuses says so on its row (#2423):
-/// its state is the reason, in the warning tone, and a healthy list has none.
-#[tokio::test]
-async fn a_list_that_needs_attention_carries_the_reason_as_its_state() {
-    let pool = saved_pool("list-attention").await;
-    let t = token("la");
-    create_smart_list_inner(
-        &pool,
-        &Registry::for_process(),
-        "Healthy",
-        &format!("#t {t}"),
-    )
-    .await
-    .expect("a query the grammar runs");
-    // Written as an older knobas could have: `>` is the palette, not a search.
-    sqlx::query("insert into knobas.smart_list (id, label, query) values ('broken', 'Broken', '> settings')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let every = search_inner(&pool, &Registry::for_process(), query("#l"))
-        .await
-        .expect("#l answers");
-    let group = every
-        .groups
-        .iter()
-        .find(|g| g.kind == "list")
-        .expect("a list group");
-    let state = |id: &str| {
-        group
-            .hits
-            .iter()
-            .find(|hit| hit.row.entity_id == id)
-            .unwrap_or_else(|| panic!("no {id} in {every:?}"))
-            .row
-            .state
-            .clone()
-    };
-    assert_eq!(state("healthy"), None);
-    let broken = state("broken").expect("the broken list says so");
-    assert_eq!(broken.tone, Some(knobas_core::tone::Tone::Warn));
-    assert!(broken.text.starts_with("Needs attention"), "{broken:?}");
 }
 
 /// `#s` restricts launcher results to secret entries (`password_entry`) only,

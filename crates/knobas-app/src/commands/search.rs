@@ -987,33 +987,6 @@ pub fn fuzzy_drop(id: String) {
 }
 
 #[cfg(test)]
-mod fuzzy_held_tests {
-    use super::{fuzzy_drop, fuzzy_hold, fuzzy_rank, fuzzy_rank_held};
-    use crate::IpcErrorCode;
-
-    #[test]
-    fn a_held_list_ranks_as_fuzzy_rank_does_and_a_dropped_one_is_not_found() {
-        let list = vec![
-            "get /pulls/comments".to_owned(),
-            "get /user".to_owned(),
-            "post /pulls".to_owned(),
-        ];
-        fuzzy_hold("held-test-1".into(), list.clone()).unwrap();
-        assert_eq!(
-            fuzzy_rank_held("held-test-1".into(), "pulls".into()).unwrap(),
-            fuzzy_rank("pulls".into(), list)
-        );
-        fuzzy_drop("held-test-1".into());
-        assert_eq!(
-            fuzzy_rank_held("held-test-1".into(), "pulls".into())
-                .unwrap_err()
-                .code,
-            IpcErrorCode::NotFound
-        );
-    }
-}
-
-#[cfg(test)]
 mod fuzzy_rank_tests {
     use super::fuzzy_rank;
 

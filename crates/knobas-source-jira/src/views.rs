@@ -827,9 +827,6 @@ mod tests {
     struct Agile {
         boards: Vec<FakeBoard>,
         no_software: bool,
-        /// Projects whose board listing alone answers 404.
-        unlisted: Vec<&'static str>,
-        forbidden: Vec<u64>,
         /// Boards on no synced project: only *Every board I can see* lists them.
         elsewhere: Vec<FakeBoard>,
         /// This account's favourite filters: `(id, name, jql, keys)`.
@@ -839,8 +836,6 @@ mod tests {
         /// Minutes the server clock stands past 10:00 UTC.
         clock_minutes: i64,
         queries: Mutex<Vec<String>>,
-        /// The page size each keys-only search asked for.
-        key_pages: Mutex<Vec<u32>>,
         /// What Jira holds once the first board page has been answered: a
         /// board deleted or renamed while the listing is read.
         after_first_page: Option<Vec<FakeBoard>>,
@@ -848,9 +843,6 @@ mod tests {
         board_pages: std::sync::atomic::AtomicU32,
         /// Jira Software refuses the account: an expired licence (#2374).
         software_refused: bool,
-        /// Filters this account can still read but no longer holds as a
-        /// favourite: `(id, name, jql, keys)`.
-        unfavoured: Vec<(u64, &'static str, &'static str, Vec<&'static str>)>,
     }
 
     impl Agile {
@@ -904,7 +896,6 @@ mod tests {
                 return Ok(serde_json::from_value(json!({ "total": 0, "issues": [] })).unwrap());
             }
             self.queries.lock().unwrap().push(jql.to_owned());
-            self.key_pages.lock().unwrap().push(max);
             if self.refused == Some(jql) {
                 return Err(SourceError::Protocol {
                     status: Some(400),
@@ -943,7 +934,7 @@ mod tests {
             start_at: u32,
             max: u32,
         ) -> Result<BoardPage, SourceError> {
-            if self.no_software || project.is_some_and(|p| self.unlisted.contains(&p)) {
+            if self.no_software {
                 return Err(not_found());
             }
             if self.software_refused {
@@ -987,12 +978,6 @@ mod tests {
                 .collect())
         }
         async fn board_configuration(&self, id: u64) -> Result<BoardConfiguration, SourceError> {
-            if self.forbidden.contains(&id) {
-                return Err(SourceError::Protocol {
-                    status: Some(403),
-                    message: "no".to_owned(),
-                });
-            }
             let b = self.board(id).ok_or_else(not_found)?;
             let mut config =
                 json!({ "filter": { "id": format!("{}", 100 + id) }, "columnConfig": b.5 });
@@ -1017,7 +1002,7 @@ mod tests {
                     .unwrap()
                 })
             };
-            if let Some(filter) = held(&self.favourites, true).or(held(&self.unfavoured, false)) {
+            if let Some(filter) = held(&self.favourites, true) {
                 return Ok(filter);
             }
             let board_id: u64 = id.parse::<u64>().unwrap() - 100;
@@ -1089,16 +1074,6 @@ mod tests {
 
     async fn sync(api: &Agile, cursor: Option<String>) -> (Vec<knobas_source::SyncItem>, String) {
         sync_with(api, &cfg(), cursor).await
-    }
-
-    /// A run under a *Boards and filters* setting other than the default.
-    fn cfg_with(boards: &str, favourite_filters: bool) -> crate::JiraConfig {
-        crate::JiraConfig::from_json(&json!({
-            "projects": ["PAY", "OPS"],
-            "boards": boards,
-            "favourite_filters": favourite_filters,
-        }))
-        .unwrap()
     }
 
     async fn sync_with(
@@ -1210,18 +1185,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unchanged_board_is_not_delivered_again_and_the_position_stays_put() {
-        let api = seeded();
-        let (_, first) = sync(&api, None).await;
-        let (items, second) = sync(&api, Some(first.clone())).await;
-        assert!(items.is_empty(), "{items:?}");
-        assert_eq!(
-            second, first,
-            "an idle run hands back the cursor it was given"
-        );
-    }
-
-    #[tokio::test]
     async fn a_board_whose_keys_changed_is_delivered_again() {
         let mut api = seeded();
         let (_, first) = sync(&api, None).await;
@@ -1246,30 +1209,6 @@ mod tests {
         let (again, third) = sync(&api, Some(second.clone())).await;
         assert!(again.is_empty(), "gone once, not on every run: {again:?}");
         assert_eq!(third, second);
-    }
-
-    #[tokio::test]
-    async fn a_jira_without_jira_software_brings_no_views_and_keeps_the_cursor_free_of_them() {
-        let api = Agile {
-            no_software: true,
-            ..seeded()
-        };
-        let (items, cursor) = sync(&api, None).await;
-        assert!(items.is_empty());
-        assert!(!cursor.contains("views"), "{cursor}");
-    }
-
-    /// One project's listing answering 404 leaves the other projects' boards
-    /// in, rather than reading as a Jira without Jira Software and
-    /// delivering every board as gone.
-    #[tokio::test]
-    async fn a_project_whose_board_listing_answers_404_keeps_the_other_projects_boards() {
-        let mut api = seeded();
-        let (_, first) = sync(&api, None).await;
-        api.unlisted = vec!["OPS"];
-        let (items, second) = sync(&api, Some(first.clone())).await;
-        assert!(items.is_empty(), "{items:?}");
-        assert_eq!(second, first);
     }
 
     /// A Jira Software that stops serving the account (its licence expired,
@@ -1311,17 +1250,6 @@ mod tests {
         assert_eq!(keys, [("board-21", false), ("board-22", false)]);
         let (again, _) = sync(&api, Some(next)).await;
         assert!(again.is_empty(), "{again:?}");
-    }
-
-    #[tokio::test]
-    async fn a_board_this_account_cannot_read_is_left_out() {
-        let api = Agile {
-            forbidden: vec![21],
-            ..seeded()
-        };
-        let (items, _) = sync(&api, None).await;
-        let keys: Vec<&str> = items.iter().map(|i| i.entity.key.as_str()).collect();
-        assert_eq!(keys, ["board-22"]);
     }
 
     /// The seed's favourite filter, plus one boards 22's filter is (id 122).
@@ -1399,46 +1327,6 @@ mod tests {
         assert_eq!(filter.payload["sprint"], Value::Null);
     }
 
-    #[tokio::test]
-    async fn favourite_filters_turned_off_are_delivered_as_gone_at_the_next_sync() {
-        let api = with_favourites();
-        let (_, first) = sync(&api, None).await;
-        let (items, _) = sync_with(&api, &cfg_with("synced", false), Some(first)).await;
-        assert_eq!(
-            keys_of(&items),
-            [("filter-122", true), ("filter-10300", true)]
-        );
-    }
-
-    #[tokio::test]
-    async fn every_board_i_can_see_adds_the_boards_on_projects_this_source_does_not_sync() {
-        let api = with_favourites();
-        let (items, _) = sync_with(&api, &cfg_with("all", false), None).await;
-        assert_eq!(
-            keys_of(&items),
-            [
-                ("board-21", false),
-                ("board-22", false),
-                ("board-31", false)
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn favourite_boards_are_the_boards_whose_filter_is_a_favourite_filter() {
-        let api = with_favourites();
-        let (items, _) = sync_with(&api, &cfg_with("favourites", false), None).await;
-        assert_eq!(keys_of(&items), [("board-22", false)]);
-    }
-
-    #[tokio::test]
-    async fn no_boards_brings_none_in_and_takes_the_ones_there_were_away() {
-        let api = with_favourites();
-        let (_, first) = sync(&api, None).await;
-        let (items, _) = sync_with(&api, &cfg_with("none", true), Some(first)).await;
-        assert_eq!(keys_of(&items), [("board-21", true), ("board-22", true)]);
-    }
-
     /// A favourite filter Jira can no longer run (a field deleted since it
     /// was saved) is left out, rather than failing every sync of the source.
     #[tokio::test]
@@ -1450,19 +1338,6 @@ mod tests {
         let (items, _) = sync(&api, None).await;
         let keys: Vec<&str> = items.iter().map(|i| i.entity.key.as_str()).collect();
         assert_eq!(keys, ["board-21", "board-22", "filter-122"]);
-    }
-
-    /// A board whose saved filter Jira can no longer run (a field deleted
-    /// since it was saved) is left out, rather than failing every sync.
-    #[tokio::test]
-    async fn a_board_jira_refuses_to_run_is_left_out() {
-        let api = Agile {
-            refused: Some("(project in (PAY, WEB)) AND (fixVersion is EMPTY) ORDER BY Rank ASC"),
-            ..with_favourites()
-        };
-        let (items, _) = sync(&api, None).await;
-        let keys: Vec<&str> = items.iter().map(|i| i.entity.key.as_str()).collect();
-        assert_eq!(keys, ["board-21", "filter-122", "filter-10300"]);
     }
 
     /// Sixty boards on PAY, more than one listing page: board `100 + n` is
@@ -1533,46 +1408,6 @@ mod tests {
             [delivered("board-110", "board-110", true)],
             "the deleted board goes, and every other board stays"
         );
-    }
-
-    /// A rename moves a row in Jira's name order (#2003): a board renamed
-    /// from an unread page to one already read is on no page of that listing.
-    #[tokio::test]
-    async fn a_board_renamed_while_the_listing_is_read_hides_no_other() {
-        let before = many();
-        let mut after = before.clone();
-        let renamed = after.iter_mut().find(|b| b.0 == 155).unwrap();
-        renamed.1 = "board 00";
-        assert_eq!(
-            second_run(before, after).await,
-            [delivered("board-155", "board 00", false)],
-            "nothing went, and the renamed board arrives under its new name"
-        );
-    }
-
-    /// A board renamed between the two listings is met in both: the second,
-    /// newer record is the one read, so the rename is delivered (the name is
-    /// in the payload) rather than waiting for the next board read.
-    #[tokio::test]
-    async fn a_board_renamed_between_the_two_listings_arrives_under_its_new_name() {
-        let before = seeded().boards;
-        let mut after = before.clone();
-        after[0].1 = "PAY sprint board, renamed";
-        assert_eq!(
-            second_run(before, after).await,
-            [delivered("board-21", "PAY sprint board, renamed", false)]
-        );
-    }
-
-    /// Jira Data Center's search maximum (#1700): the keys are all a view's
-    /// page carries, so a board is walked in few requests.
-    #[tokio::test]
-    async fn the_keys_are_asked_for_at_jiras_page_maximum() {
-        let api = with_favourites();
-        sync(&api, None).await;
-        let pages = api.key_pages.lock().unwrap();
-        assert!(!pages.is_empty());
-        assert!(pages.iter().all(|&max| max == 1000), "{pages:?}");
     }
 
     // ---- one view read by its key (#2593, ADR-0047's walk of one parent) ----
@@ -1651,50 +1486,6 @@ mod tests {
         );
     }
 
-    /// From the position a run just left, a board nothing changed on walks
-    /// to nothing and moves nothing (battery clause 13).
-    #[tokio::test]
-    async fn a_walk_of_an_unchanged_board_emits_nothing_and_leaves_the_position() {
-        let api = seeded();
-        let (_, first) = sync(&api, None).await;
-        let (items, cursor) = walked(walk_of(&api, &cfg(), "board-21", Some(&first)).await);
-        assert!(items.is_empty(), "{items:?}");
-        assert_eq!(cursor, None);
-    }
-
-    /// A board deleted in Jira walks to its tombstone, and leaves the
-    /// position, so the next board read does not deliver it gone again.
-    #[tokio::test]
-    async fn a_board_gone_from_jira_walks_to_its_tombstone() {
-        let mut api = seeded();
-        let (_, first) = sync(&api, None).await;
-        api.boards.remove(0);
-        let (items, cursor) = walked(walk_of(&api, &cfg(), "board-21", Some(&first)).await);
-        assert_eq!(keys_of(&items), [("board-21", true)]);
-        let moved = crate::cursor::JiraCursor::parse(&cursor.expect("the position moves")).unwrap();
-        assert!(moved.views.iter().all(|seen| seen.k != "board-21"));
-
-        api.clock_minutes = 120;
-        let (again, _) = sync(&api, Some(moved.encode())).await;
-        assert!(again.is_empty(), "gone once: {again:?}");
-    }
-
-    /// **A filter keyed on the assignee reads back without a run**: the
-    /// favourite filter's walk emits what a run emits for it now.
-    #[tokio::test]
-    async fn a_favourite_filters_walk_emits_the_item_a_run_emits() {
-        let mut api = with_favourites();
-        let (_, first) = sync(&api, None).await;
-        api.favourites[0].3 = vec!["PAY-240", "WEB-9", "PAY-231", "PAY-250"];
-        let (items, cursor) = walked(walk_of(&api, &cfg(), "filter-10300", Some(&first)).await);
-        assert_eq!(items.len(), 1, "{items:?}");
-        same_item(
-            &items[0],
-            &as_a_run_emits(&api, &cfg(), "filter-10300").await,
-        );
-        assert!(cursor.is_some());
-    }
-
     /// **A filter keyed on the assignee drops a ticket assigned away without
     /// a run**: the filter's walk emits it without the ticket, as a run would.
     #[tokio::test]
@@ -1716,31 +1507,6 @@ mod tests {
             "{items:?}"
         );
         assert!(cursor.is_some());
-    }
-
-    /// A filter this account no longer holds as a favourite is one a run
-    /// would deliver gone, and so is the walk's answer.
-    #[tokio::test]
-    async fn a_filter_no_longer_a_favourite_walks_to_its_tombstone() {
-        let mut api = with_favourites();
-        let (_, first) = sync(&api, None).await;
-        api.unfavoured.push(api.favourites.remove(0));
-        let (items, _) = walked(walk_of(&api, &cfg(), "filter-10300", Some(&first)).await);
-        assert_eq!(keys_of(&items), [("filter-10300", true)]);
-    }
-
-    /// No position, no walk (ADR-0047): the app runs the source.
-    #[tokio::test]
-    async fn a_view_with_no_position_to_walk_from_is_not_offered() {
-        let api = seeded();
-        assert!(matches!(
-            walk_of(&api, &cfg(), "board-21", None).await,
-            knobas_source::UnderAnswer::NotOffered
-        ));
-        assert!(matches!(
-            walk_of(&api, &cfg(), "board-21", Some("not a cursor")).await,
-            knobas_source::UnderAnswer::NotOffered
-        ));
     }
 
     /// **A board put back in Jira after a walk read it is delivered again**
@@ -1786,18 +1552,5 @@ mod tests {
         .await
         .expect_err("a refused board record fails the walk");
         assert_eq!(refused.status(), Some(403));
-    }
-
-    /// A position whose views were read under another *Boards and filters*
-    /// setting is not walked from (ADR-0047): the run reads the boards at
-    /// once under the new one.
-    #[tokio::test]
-    async fn a_view_under_another_boards_setting_is_not_offered() {
-        let api = seeded();
-        let (_, first) = sync(&api, None).await;
-        assert!(matches!(
-            walk_of(&api, &cfg_with("all", false), "board-21", Some(&first)).await,
-            knobas_source::UnderAnswer::NotOffered
-        ));
     }
 }

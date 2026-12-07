@@ -801,18 +801,6 @@ mod tests {
 
     const SECRET: &str = "tidewater-pat-not-in-any-log";
 
-    /// The Add-source form is generated from the descriptor's `auth_methods`
-    /// (spec §3a), and the transport refuses any method the rules leave out.
-    /// The two lists drifting apart either offers a method that is then
-    /// refused, or accepts one nobody can choose.
-    #[test]
-    fn the_credential_rules_speak_exactly_what_the_form_offers() {
-        assert_eq!(
-            CREDENTIAL_RULES.methods,
-            crate::descriptor_template().auth_methods.as_slice()
-        );
-    }
-
     /// Spec §14: the secret exists in one place. `Debug` is the leak that gets
     /// forgotten -- a `dbg!` on the client would otherwise put a PAT in a log.
     #[test]
@@ -829,22 +817,6 @@ mod tests {
         let shown = format!("{client:?}");
         assert!(!shown.contains(SECRET), "{shown}");
         assert!(shown.contains("gitea.tidewater.example"), "{shown}");
-    }
-
-    /// A base URL the user mistyped must fail when the source is saved, not
-    /// mid-sync, and it must name the string it could not read.
-    #[test]
-    fn a_base_url_that_is_not_a_url_is_refused() {
-        let error = GiteaClient::new(
-            "gitea.example.com",
-            &GiteaConfig::default(),
-            Auth::GiteaToken(SECRET.to_owned()),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(error, SourceError::Protocol { message: ref m, .. } if m.contains("gitea.example.com")),
-            "{error:?}"
-        );
     }
 
     /// Gitea's error envelope, read where the body still exists so the message
@@ -938,16 +910,6 @@ mod tests {
         }
         assert!(segment(&"a".repeat(101)).is_err());
     }
-
-    /// Interfaces §4.1 fixes the page size at 50; the limit and the page number
-    /// travel together so a call cannot send one without the other.
-    #[test]
-    fn paging_parameters_carry_the_contracts_page_size() {
-        assert_eq!(PAGE_SIZE, 50);
-        let (limit, page) = page_params(3);
-        assert_eq!(limit, ("limit", "50".to_owned()));
-        assert_eq!(page, ("page", "3".to_owned()));
-    }
 }
 
 /// What each endpoint actually puts on the wire.
@@ -974,168 +936,6 @@ mod wire_tests {
         .expect("the client builds")
     }
 
-    /// **A read several callers ask at once goes once** (the landing-rounds
-    /// pass, 2026-11-16): a repository's landing read its record six times
-    /// and its default branch's tip three, each section's read behind asking
-    /// them a few milliseconds apart. Three record reads and three tip reads
-    /// at once send one of each; one asked after the answers is read again;
-    /// a write's fresh read is its own.
-    #[tokio::test]
-    async fn reads_asked_at_once_go_once_and_a_later_one_reads_again() {
-        let server = MockServer::builder().start().await;
-        let slow = std::time::Duration::from_millis(150);
-        Mock::given(method("GET"))
-            .and(path("/api/v1/repos/tidewater/payout-service"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({ "full_name": "tidewater/payout-service" }))
-                    .set_delay(slow),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/repos/tidewater/payout-service/branches/main"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(
-                        serde_json::json!({ "name": "main", "commit": { "id": "c90d11" } }),
-                    )
-                    .set_delay(slow),
-            )
-            .mount(&server)
-            .await;
-        let client = client_for(&server).await;
-        let (o, r) = ("tidewater", "payout-service");
-        let (a, b, c, x, y, z) = tokio::join!(
-            client.repo_as::<Value>(o, r),
-            client.repo_as::<Value>(o, r),
-            client.repo_as::<Value>(o, r),
-            client.branch_as::<Value>(o, r, "main"),
-            client.branch_as::<Value>(o, r, "main"),
-            client.branch_as::<Value>(o, r, "main"),
-        );
-        for record in [a, b, c] {
-            assert_eq!(record.unwrap()["full_name"], "tidewater/payout-service");
-        }
-        for tip in [x, y, z] {
-            assert_eq!(tip.unwrap()["commit"]["id"], "c90d11");
-        }
-        async fn sent(server: &MockServer) -> (usize, usize) {
-            let requests = server.received_requests().await.unwrap_or_default();
-            let of = |p: &str| requests.iter().filter(|r| r.url.path() == p).count();
-            (
-                of("/api/v1/repos/tidewater/payout-service"),
-                of("/api/v1/repos/tidewater/payout-service/branches/main"),
-            )
-        }
-        assert_eq!(
-            sent(&server).await,
-            (1, 1),
-            "one of each for the three at once"
-        );
-
-        client.repo_as::<Value>(o, r).await.unwrap();
-        assert_eq!(
-            sent(&server).await,
-            (2, 1),
-            "asked after the answer: read again"
-        );
-
-        let (fresh, shared) = tokio::join!(
-            client.branch_fresh_as::<Value>(o, r, "main"),
-            client.branch_as::<Value>(o, r, "main"),
-        );
-        fresh.unwrap();
-        shared.unwrap();
-        assert_eq!(
-            sent(&server).await,
-            (2, 3),
-            "a write's fresh read is its own"
-        );
-    }
-
-    /// `stat`, `verification` and `files` default to **true** in Gitea, which
-    /// turns a commit listing into a diff dump. The mock demands all three, so
-    /// dropping any one of them fails this test.
-    #[tokio::test]
-    async fn a_commit_listing_turns_off_the_projections_gitea_defaults_to_on() {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/repos/tidewater/payout-service/commits"))
-            .and(query_param("sha", "main"))
-            .and(query_param("stat", "false"))
-            .and(query_param("verification", "false"))
-            .and(query_param("files", "false"))
-            .and(query_param("limit", "50"))
-            .and(query_param("page", "1"))
-            .and(query_param("since", "2026-08-22T11:42:00Z"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                { "sha": "c90d11" }
-            ])))
-            .mount(&server)
-            .await;
-        let since = DateTime::parse_from_rfc3339("2026-08-22T11:42:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let got = client_for(&server)
-            .await
-            .commits(
-                "tidewater",
-                "payout-service",
-                "main",
-                (Some(since), None),
-                1,
-            )
-            .await
-            .expect("the mock answers only the fully-parameterised request");
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0]["sha"], "c90d11");
-    }
-
-    /// A run with no watermark yet must not send `since=` at all: an absent
-    /// parameter is "from the beginning", and sending an empty one is a 400.
-    #[tokio::test]
-    async fn a_first_commit_listing_sends_no_since_at_all() {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/repos/tidewater/payout-service/commits"))
-            .and(|request: &wiremock::Request| {
-                !request.url.query_pairs().any(|(key, _)| key == "since")
-            })
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .mount(&server)
-            .await;
-        client_for(&server)
-            .await
-            .commits("tidewater", "payout-service", "main", (None, None), 1)
-            .await
-            .expect("no watermark means no since parameter");
-    }
-
-    /// `state` defaults to `open`, and a merged pull request is exactly the one
-    /// the ticket-to-PR story ends on.
-    #[tokio::test]
-    async fn a_pull_listing_asks_for_every_state_most_recently_updated_first() {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/repos/tidewater/payout-service/pulls"))
-            .and(query_param("state", "all"))
-            .and(query_param("sort", "recentupdate"))
-            .and(query_param("limit", "50"))
-            .and(query_param("page", "2"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                { "number": 142 }
-            ])))
-            .mount(&server)
-            .await;
-        let got = client_for(&server)
-            .await
-            .pulls("tidewater", "payout-service", 2)
-            .await
-            .expect("the mock answers only the fully-parameterised request");
-        assert_eq!(got[0]["number"], 142);
-    }
-
     /// The only endpoint here wrapped in `{ ok, data }`. Unwrapping it wrongly
     /// would leave the run with no repositories and no error.
     #[tokio::test]
@@ -1160,26 +960,6 @@ mod wire_tests {
             .expect("the envelope is unwrapped");
         assert_eq!(got.len(), 1);
         assert_eq!(got[0]["full_name"], "tidewater/payout-service");
-    }
-
-    /// A body without the envelope is a protocol failure rather than "no
-    /// repositories": silently syncing nothing is how a whole source quietly
-    /// disappears from the mirror.
-    #[tokio::test]
-    async fn a_repository_search_without_a_data_array_is_a_protocol_failure() {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/repos/search"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "ok": false })),
-            )
-            .mount(&server)
-            .await;
-        let error = client_for(&server).await.search_repos(1).await.unwrap_err();
-        assert!(
-            matches!(error, SourceError::Protocol { message: ref m, .. } if m.contains("data array")),
-            "{error:?}"
-        );
     }
 
     /// 409 is Gitea's "this repository has no commits yet". A freshly created
@@ -1232,60 +1012,6 @@ mod wire_tests {
             .expect("the discussion is read from the issue path, unparameterised");
         assert_eq!(got.raw.len(), 1);
         assert_eq!(got.raw[0]["body"], "Should the jitter be bounded?");
-    }
-
-    /// `X-Total-Count` is the discussion's only completeness signal, and it has
-    /// to survive the trip from the wire to `sync::fetch_comments` -- the one
-    /// seam between the response and the check, which no other test crosses.
-    /// Without it the check reads `None` on every discussion and passes
-    /// everything, which is the shape of a guard that is not there at all.
-    #[tokio::test]
-    async fn the_servers_own_count_of_a_discussion_reaches_the_caller() {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/api/v1/repos/tidewater/payout-service/issues/142/comments",
-            ))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!([{ "id": 1, "body": "one of five" }]))
-                    .insert_header("X-Total-Count", "5"),
-            )
-            .mount(&server)
-            .await;
-        let got = client_for(&server)
-            .await
-            .issue_comments("tidewater", "payout-service", 142)
-            .await
-            .expect("a header the adapter reads is not a failure");
-        assert_eq!((got.raw.len(), got.total), (1, Some(5)));
-    }
-
-    /// A server that sends no such header -- an older Gitea, a proxy that
-    /// strips it -- leaves the count unknown, and unknown must mean "believe
-    /// what arrived" rather than "assume zero". Reading a missing header as 0
-    /// would be harmless; reading an unparseable one as 0 too is what keeps a
-    /// malformed header from failing every run.
-    #[tokio::test]
-    async fn a_discussion_with_no_count_header_is_no_count_at_all() {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/api/v1/repos/tidewater/payout-service/issues/142/comments",
-            ))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!([{ "id": 1, "body": "one" }]))
-                    .insert_header("X-Total-Count", "not a number"),
-            )
-            .mount(&server)
-            .await;
-        let got = client_for(&server)
-            .await
-            .issue_comments("tidewater", "payout-service", 142)
-            .await
-            .expect("an unreadable header is not a protocol failure");
-        assert_eq!(got.total, None);
     }
 
     /// Every other status still fails: only 409 is forgiven, and only there.

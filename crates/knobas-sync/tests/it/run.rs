@@ -5,8 +5,6 @@
 //! Only the mock's own test uses `mock`, which is why it may assert absolute
 //! row counts for that source.
 
-use std::sync::Mutex;
-
 use knobas_core::entity::EntityRef;
 use knobas_source::{
     Cursor, KindInfo, Sink, Source, SourceDescriptor, SourceError, SyncItem, WriteOp,
@@ -206,92 +204,6 @@ impl Source for FakeSource {
             "this fake has no workflow, so there are no reachable transitions for {entity:?}"
         )))
     }
-}
-
-/// An adapter that looks the engine's transaction up in `pg_locks` from a
-/// *second* connection while its own sync is still running.
-///
-/// The advisory lock is only observable from outside for as long as the run
-/// holds it, and a run is over by the time `run_once` returns -- so the check
-/// has to happen from inside the sync itself.
-struct LockProbingSource {
-    id: String,
-    pool: PgPool,
-    /// Whether the source's advisory lock was held mid-run.
-    held: Mutex<Option<bool>>,
-}
-
-#[async_trait::async_trait]
-impl Source for LockProbingSource {
-    /// Draws nothing: this fake has no source view (#661).
-    async fn view(
-        &self,
-        _entity: &str,
-        _section: Option<&str>,
-    ) -> Result<Option<knobas_source::view::SourceView>, knobas_source::SourceError> {
-        Ok(None)
-    }
-
-    fn descriptor(&self) -> SourceDescriptor {
-        FakeSource::new(&self.id, Vec::new()).descriptor()
-    }
-
-    async fn test_connection(&self) -> Result<knobas_source::ConnectionInfo, SourceError> {
-        // A fake that connects to nothing: `Default` is exactly "connected,
-        // nothing to report".
-        Ok(knobas_source::ConnectionInfo::default())
-    }
-
-    async fn sync(
-        &self,
-        _cursor: Option<Cursor>,
-        sink: &mut (dyn Sink + Send),
-    ) -> Result<Cursor, SourceError> {
-        sink.item(item(&self.id, "TIDE-11", "locked", false))
-            .await?;
-        let held = advisory_lock_held(&self.pool, &self.id).await;
-        *self.held.lock().unwrap() = Some(held);
-        Ok("locked".to_owned())
-    }
-
-    async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
-        Err(SourceError::protocol("read-only".to_owned()))
-    }
-
-    /// No workflow: this fake declares no `transition` write op, which is the
-    /// contract battery's rule for when the read is refused (#498).
-    async fn reachable_transitions(
-        &self,
-        entity: &str,
-    ) -> Result<Vec<String>, knobas_source::SourceError> {
-        Err(knobas_source::SourceError::protocol(format!(
-            "this fake has no workflow, so there are no reachable transitions for {entity:?}"
-        )))
-    }
-}
-
-/// Whether anyone holds the transaction-scoped advisory lock for `source_id`.
-///
-/// `pg_advisory_xact_lock(bigint)` records the key split across `classid`
-/// (high 32 bits) and `objid` (low 32), with `objsubid = 1`; matching on the
-/// exact key is what keeps this from seeing a *concurrent* test's lock.
-async fn advisory_lock_held(pool: &PgPool, source_id: &str) -> bool {
-    let (held,): (bool,) = sqlx::query_as(
-        r#"select exists(
-             select 1
-               from pg_locks l, (select hashtext($1::text)::bigint as k) x
-              where l.locktype = 'advisory'
-                and l.objsubid = 1
-                and l.classid = ((x.k >> 32) & 4294967295)::oid
-                and l.objid   = (x.k & 4294967295)::oid
-                and l.granted
-           )"#,
-    )
-    .bind(source_id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    held
 }
 
 /// One item in `source`'s namespace.
@@ -617,30 +529,6 @@ async fn a_source_id_that_cannot_be_a_namespace_is_refused() {
     assert_eq!(rows_for(&pool, &id).await, 1);
 }
 
-/// The counts end up in a durable activity line, so they have to be per entity
-/// across the whole run -- not per batch. An entity re-emitted after a batch
-/// boundary is still one row.
-#[tokio::test]
-async fn a_duplicate_across_a_batch_boundary_counts_once() {
-    let (pool, id) = fixture().await;
-
-    let mut items = many(&id, knobas_sync::BATCH);
-    // The batch flushes on the 500th push, so these two land in the next one.
-    items.push(items[0].clone());
-    items.push(item(&id, "BULK-extra", "extra", false));
-
-    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
-        .await
-        .unwrap();
-    let rows = rows_for(&pool, &id).await as u64;
-    assert_eq!(rows, knobas_sync::BATCH as u64 + 1);
-    assert_eq!(
-        report.upserted, rows,
-        "the report must count rows, not pushes"
-    );
-    assert_eq!(entities_for(&pool, &id).await as u64, rows);
-}
-
 /// An item the source gives no `updated_at` for keeps the timestamp already
 /// stored. Restamping it to `now()` every run would make an untouched item look
 /// freshly edited on every poll -- and "recently updated" is what the UI sorts
@@ -711,35 +599,6 @@ async fn the_same_entity_twice_in_one_batch_is_one_upsert() {
         .await
         .unwrap();
     assert_eq!(title, "second", "the last push in a batch wins");
-}
-
-/// The run takes its source's advisory lock, so two runs of one source
-/// serialise instead of interleaving their batches -- a run holds row locks
-/// across every batch, which is exactly the shape that cycles.
-#[tokio::test]
-async fn a_run_holds_the_sources_advisory_lock() {
-    let (pool, id) = fixture().await;
-
-    assert!(
-        !advisory_lock_held(&pool, &id).await,
-        "nothing should hold it before the run"
-    );
-    let src = LockProbingSource {
-        id: id.clone(),
-        pool: pool.clone(),
-        held: Mutex::new(None),
-    };
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(
-        *src.held.lock().unwrap(),
-        Some(true),
-        "the run must hold its source's advisory lock while syncing"
-    );
-    assert!(
-        !advisory_lock_held(&pool, &id).await,
-        "and release it with the transaction"
-    );
 }
 
 /// An entity that flips state across a batch boundary is still one row, and

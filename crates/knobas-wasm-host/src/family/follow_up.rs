@@ -320,3 +320,58 @@ impl follow_up_notes::Host for HostState {
         self.notes.leave(note)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::family::memory::Slots;
+
+    /// A hang guard: generous, and named for the step it guards.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// A follow-up already running when the source is rebuilt is aborted, not
+    /// left to finish (#2666): one held on a request then would find its
+    /// store retired, fail its `set`, and log that it failed. Building the
+    /// source again with another fingerprint (another credential or config)
+    /// retires the old store, whose follow-ups stop at once, and the retired
+    /// store starts none after.
+    #[tokio::test]
+    async fn a_running_follow_up_is_aborted_when_the_source_is_rebuilt() {
+        let slots = Slots::default();
+        let old = slots.kept("behind-aborted", [1; 32], 1024);
+        // Held for good: only an abort ends this follow-up.
+        let (_held, answer) = tokio::sync::oneshot::channel::<()>();
+        let (tell, mut ended) = tokio::sync::mpsc::unbounded_channel::<()>();
+        old.behind.spawn(async move {
+            let _ = answer.await;
+            let _ = tell.send(());
+        });
+        assert_eq!(*old.behind.count.borrow(), 1, "the follow-up runs");
+
+        let _rebuilt = slots.kept("behind-aborted", [2; 32], 1024);
+        assert!(old.retired(), "the rebuild retired the old store");
+        assert_eq!(*old.behind.count.borrow(), 0, "and aborted what it ran");
+        let heard = tokio::time::timeout(PATIENCE, ended.recv())
+            .await
+            .expect("the follow-up outlived the rebuild: it was not aborted");
+        assert!(heard.is_none(), "it was aborted, not finished");
+
+        let (tell, mut ran) = tokio::sync::mpsc::unbounded_channel::<()>();
+        old.behind.spawn(async move {
+            let _ = tell.send(());
+        });
+        assert_eq!(
+            *old.behind.count.borrow(),
+            0,
+            "a retired store starts no follow-up"
+        );
+        assert!(
+            tokio::time::timeout(PATIENCE, ran.recv())
+                .await
+                .expect("the refused follow-up's sender is dropped at once")
+                .is_none(),
+            "a follow-up started on a retired store ran"
+        );
+    }
+}

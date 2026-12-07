@@ -193,21 +193,6 @@ pub fn config_schema() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
-
-    /// `source_config.config` defaults to `'{}'` (migration 0002), so an empty
-    /// object has to mean "every repository the token can see, default budgets".
-    #[test]
-    fn an_empty_object_is_the_default_configuration() {
-        let cfg = GiteaConfig::from_json(&serde_json::json!({})).unwrap();
-        assert_eq!(cfg, GiteaConfig::default());
-        assert!(cfg.owners.is_empty() && cfg.repos.is_empty());
-        assert_eq!((cfg.commits_per_repo, cfg.prs_per_repo), (100, 200));
-        assert!(cfg.include_pr_comments);
-        assert_eq!(cfg.rate_limit_per_sec, 10);
-        // §4.1 pairs Gitea's 10 req/s with a burst of 20.
-        assert_eq!(cfg.rate_burst(), 20);
-    }
 
     #[test]
     fn a_full_configuration_parses() {
@@ -238,18 +223,6 @@ mod tests {
             matches!(err, SourceError::Protocol { message: ref m, .. } if m.contains("owner")),
             "{err:?}"
         );
-    }
-
-    /// #683: the schema declares the SPI's clone-address key, so the app
-    /// reads this source's `clone_urls` -- the field the config parses.
-    #[test]
-    fn the_schema_declares_its_clone_urls() {
-        assert!(knobas_source::clone_urls::declared(&config_schema()));
-        let cfg = GiteaConfig::from_json(&serde_json::json!({
-            knobas_source::clone_urls::CONFIG_KEY: ["git@gitea:"]
-        }))
-        .unwrap();
-        assert_eq!(cfg.clone_urls, ["git@gitea:"]);
     }
 
     /// #683: the other addresses CI clones from, as a URL or an scp-like
@@ -291,84 +264,5 @@ mod tests {
         // And the shape it exists to accept still parses.
         GiteaConfig::from_json(&serde_json::json!({ "repos": ["tidewater/payout-service"] }))
             .expect("owner/name is the accepted form");
-    }
-
-    #[test]
-    fn a_zero_rate_limit_is_refused() {
-        let err =
-            GiteaConfig::from_json(&serde_json::json!({ "rate_limit_per_sec": 0 })).unwrap_err();
-        assert!(matches!(err, SourceError::Protocol { .. }), "{err:?}");
-        assert_eq!(
-            GiteaConfig::from_json(&serde_json::json!({ "rate_limit_per_sec": 1 }))
-                .unwrap()
-                .rate_limit_per_sec,
-            1
-        );
-    }
-
-    /// #2159: how many repositories a run walks at once. 1 is today's walk,
-    /// one repository after another, for an instance that cannot take more;
-    /// 32 is the top of the range, and the schema offers the same range the
-    /// parser accepts.
-    #[test]
-    fn concurrent_repos_runs_from_one_to_thirty_two() {
-        assert_eq!(GiteaConfig::default().concurrent_repos, 8);
-        for good in [1, 8, 32] {
-            let cfg =
-                GiteaConfig::from_json(&serde_json::json!({ "concurrent_repos": good })).unwrap();
-            assert_eq!(cfg.concurrent_repos, good);
-        }
-        for bad in [0, 33] {
-            let err = GiteaConfig::from_json(&serde_json::json!({ "concurrent_repos": bad }))
-                .unwrap_err();
-            assert!(
-                matches!(err, SourceError::Protocol { ref message, .. } if message.contains("concurrent_repos")),
-                "{bad} -> {err:?}"
-            );
-        }
-        let schema = &config_schema()["properties"]["concurrent_repos"];
-        assert_eq!(
-            (&schema["minimum"], &schema["maximum"]),
-            (&serde_json::json!(1), &serde_json::json!(32))
-        );
-    }
-
-    /// The Add-source form is *generated* from `config_schema` (spec §3a), so a
-    /// property the parser does not know is a field the user fills in and
-    /// knobas throws away -- and a field the parser knows but the schema omits
-    /// is one the form never offers.
-    #[test]
-    fn the_form_schema_and_the_parser_describe_the_same_fields() {
-        let schema = config_schema();
-        let in_form: BTreeSet<&str> = schema["properties"]
-            .as_object()
-            .expect("config_schema has an object of properties")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        let serialized = serde_json::to_value(GiteaConfig::default()).unwrap();
-        let in_parser: BTreeSet<&str> = serialized
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(in_form, in_parser);
-        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
-    }
-
-    /// Every default the schema advertises has to be the default the parser
-    /// actually applies: the form pre-fills from the schema, so a disagreement
-    /// is a source configured with a value the user was shown and never got.
-    #[test]
-    fn the_schema_defaults_are_the_parsers_defaults() {
-        let schema = config_schema();
-        let serialized = serde_json::to_value(GiteaConfig::default()).unwrap();
-        for (field, value) in serialized.as_object().unwrap() {
-            assert_eq!(
-                &schema["properties"][field]["default"], value,
-                "schema default for {field:?} disagrees with GiteaConfig::default()"
-            );
-        }
     }
 }

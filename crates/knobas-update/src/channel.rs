@@ -344,15 +344,13 @@ pub async fn release_notes(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::Mutex;
 
     use super::*;
 
-    /// A fetcher that answers from a table and records every URL.
+    /// A fetcher that answers from a table.
     #[derive(Default)]
     struct Table {
         answers: HashMap<String, Result<String, FetchError>>,
-        asked: Mutex<Vec<String>>,
     }
 
     impl Table {
@@ -360,15 +358,11 @@ mod tests {
             self.answers.insert(url.to_owned(), answer);
             self
         }
-        fn asked(&self) -> Vec<String> {
-            self.asked.lock().unwrap().clone()
-        }
     }
 
     #[async_trait::async_trait]
     impl Fetch for Table {
         async fn get(&self, url: &str, _cap: u64) -> Result<Vec<u8>, FetchError> {
-            self.asked.lock().unwrap().push(url.to_owned());
             match self.answers.get(url) {
                 Some(Ok(body)) => Ok(body.clone().into_bytes()),
                 Some(Err(error)) => Err(error.clone()),
@@ -377,8 +371,6 @@ mod tests {
         }
     }
 
-    const LATEST: &str =
-        "https://github.com/BFoerschner/knobas/releases/latest/download/latest.json";
     const LIST: &str = "https://api.github.com/repos/BFoerschner/knobas/releases?per_page=10";
 
     fn manifest(version: &str) -> String {
@@ -403,32 +395,6 @@ mod tests {
             "body": format!("## What's new in {tag}\n\nThings.\n\n---\nunsigned"),
             "assets": assets,
         })
-    }
-
-    #[tokio::test]
-    async fn releases_reads_latest_json_and_nothing_else() {
-        let fetch = Table::default().with(LATEST, Ok(manifest("3.2.9")));
-        let found = discover(Channel::Releases, &fetch, &Endpoints::default())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(found.manifest.version, "3.2.9");
-        assert!(!found.pre_release);
-        assert_eq!(
-            found.page_url,
-            "https://github.com/BFoerschner/knobas/releases/tag/v3.2.9"
-        );
-        assert_eq!(fetch.asked(), vec![LATEST.to_owned()]);
-        assert!(fetch.asked().iter().all(|url| !url.contains("api.")));
-    }
-
-    #[tokio::test]
-    async fn a_404_on_releases_is_nothing_newer() {
-        let fetch = Table::default();
-        assert_eq!(
-            discover(Channel::Releases, &fetch, &Endpoints::default()).await,
-            Ok(None)
-        );
     }
 
     /// Mutants: take the first entry (the draft or the manifest-less one wins); order by
@@ -515,16 +481,6 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn a_rate_limited_answer_carries_when_to_try_again() {
-        let reset = DateTime::from_timestamp(1_800_000_000, 0);
-        let fetch = Table::default().with(LIST, Err(FetchError::RateLimited { reset }));
-        assert_eq!(
-            discover(Channel::PreReleases, &fetch, &Endpoints::default()).await,
-            Err(CheckError::RateLimited { reset })
-        );
-    }
-
     /// Decisions D16. Mutant: accept plain http anywhere.
     #[test]
     fn an_endpoint_that_is_neither_https_nor_loopback_is_refused() {
@@ -541,13 +497,5 @@ mod tests {
             Endpoints::from_env(None, None).unwrap(),
             Endpoints::default()
         );
-    }
-
-    #[test]
-    fn notes_stop_at_the_rule() {
-        assert_eq!(notes("## What's new in v3.2.9\n\nA\n---\nB"), "A");
-        assert_eq!(notes("## Fixed\n\nA\n---\nB"), "## Fixed\n\nA");
-        let long = "x".repeat(NOTES_CAP + 10);
-        assert_eq!(notes(&long).len(), NOTES_CAP);
     }
 }

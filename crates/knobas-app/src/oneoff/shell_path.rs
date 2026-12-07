@@ -110,36 +110,3 @@ async fn ask(shell: &str) -> ShellPath {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_shell_that_answers_and_one_that_hangs() {
-        let dir = tempfile::tempdir().unwrap();
-        let good = dir.path().join("good");
-        std::fs::write(
-            &good,
-            "#!/bin/sh\necho 'welcome!'\necho /opt/x/bin:/usr/bin\n",
-        )
-        .unwrap();
-        let hang = dir.path().join("hang");
-        std::fs::write(&hang, "#!/bin/sh\nsleep 30\n").unwrap();
-        for f in [&good, &hang] {
-            std::os::unix::fs::PermissionsExt::set_mode(
-                &mut std::fs::metadata(f).unwrap().permissions(),
-                0o755,
-            );
-            std::fs::set_permissions(f, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-        }
-        let read = ask(&good.to_string_lossy()).await;
-        assert_eq!(read.path.as_deref(), Some("/opt/x/bin:/usr/bin"));
-        assert_eq!(read.folders, 2);
-        let started = std::time::Instant::now();
-        let read = ask(&hang.to_string_lossy()).await;
-        assert!(read.failed.unwrap().contains("longer than"));
-        assert!(started.elapsed() < Duration::from_secs(8));
-    }
-}

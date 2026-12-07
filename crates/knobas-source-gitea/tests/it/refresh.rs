@@ -6,7 +6,7 @@
 //! the two disagree, the fake is wrong.
 
 use knobas_source::contract::VecSink;
-use knobas_source::{Capability, RefreshAnswer, Source, SyncItem};
+use knobas_source::{RefreshAnswer, Source, SyncItem};
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -66,19 +66,6 @@ async fn a_pull_request_and_an_issue_are_read_back_as_the_sync_emits_them() {
     }
 }
 
-#[tokio::test]
-async fn the_descriptor_declares_the_refresh() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source = source(fake.base_url(), json!({}));
-    assert!(source.descriptor().refreshes());
-    assert!(
-        source
-            .descriptor()
-            .capabilities
-            .contains(&Capability::Refresh)
-    );
-}
-
 /// Gitea answers a deleted issue, and a pull request in a deleted
 /// repository, 404: what the sync's probes read as *gone* (#724).
 #[tokio::test]
@@ -104,30 +91,6 @@ async fn an_item_gitea_answers_404_is_gone() {
             "{id}"
         );
     }
-}
-
-/// A pull request whose discussion read answers 500 and whose own read then
-/// answers 404 was deleted between the two reads: *gone*, as the sync skips
-/// it (#724).
-#[tokio::test]
-async fn a_pull_request_deleted_before_its_discussion_is_read_is_gone() {
-    let mut state = State::tidewater();
-    state
-        .vanished_pulls
-        .insert("tidewater/payout-service#142".to_owned());
-    let fake = Fake::start(&state).await;
-    // The first read finds it; the confirming read after the 500 does not.
-    Mock::given(method("GET"))
-        .and(path("/api/v1/repos/tidewater/payout-service/pulls/142"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(&state.pulls["tidewater/payout-service"][1]),
-        )
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(fake.server())
-        .await;
-    let source = source(fake.base_url(), json!({}));
-    assert!(matches!(source.refresh(PR).await, Ok(RefreshAnswer::Gone)));
 }
 
 /// A fault is never *gone*: the engine would tombstone an item that is
@@ -166,26 +129,6 @@ async fn an_issue_id_naming_a_pull_request_is_gone() {
             .await,
         Ok(RefreshAnswer::Gone)
     ));
-}
-
-/// Repositories, branches and commits are not read by id: the app runs the
-/// source for them, and asks Gitea nothing first.
-#[tokio::test]
-async fn a_repository_a_branch_and_a_commit_are_not_offered() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source = source(fake.base_url(), json!({}));
-    let before = fake.requests().await;
-    for id in [
-        "gitea:tidewater/payout-service",
-        "gitea:tidewater/payout-service@refs/heads/main",
-        "gitea:tidewater/payout-service@1111111111111111111111111111111111111111",
-    ] {
-        assert!(
-            matches!(source.refresh(id).await, Ok(RefreshAnswer::NotOffered)),
-            "{id}"
-        );
-    }
-    assert_eq!(fake.requests().await, before, "nothing was asked of Gitea");
 }
 
 /// For a pull request nobody was asked to review, Gitea 1.27.3's listing

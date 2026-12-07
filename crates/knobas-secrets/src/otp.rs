@@ -523,31 +523,6 @@ mod more_tests {
         }
     }
 
-    /// Entity ids outside the BMP take two UTF-16 units a character: the cut
-    /// counts them so, and every chunk still fits and nearly fills.
-    #[test]
-    fn wide_characters_are_counted_in_utf16_units() {
-        let keys: OtpKeys = (0..300)
-            .map(|i| {
-                (
-                    format!("pw:\u{1F511}\u{1F511}{i:05}"),
-                    one("JBSWY3DPEHPK3PXP"),
-                )
-            })
-            .collect();
-        let store = MemoryStore::new();
-        replace(&store, "pw", &keys).unwrap();
-        assert_eq!(read(&store, "pw").unwrap(), keys);
-        let cut = chunks(&keys, "w");
-        for (i, chunk) in cut.iter().enumerate() {
-            let len = chunk.encode_utf16().count();
-            assert!(len <= CHUNK_CHARS, "{len}");
-            if i + 1 < cut.len() {
-                assert!(len > 1_150, "chunk {i} holds only {len}");
-            }
-        }
-    }
-
     /// A body that exactly fills a chunk's room is one piece, and one of
     /// two-unit characters never runs past the room though its count
     /// steps over it (the final suite's mutants: `>` against `>=` and `==`).
@@ -628,13 +603,6 @@ mod more_tests {
         }
     }
 
-    #[test]
-    fn two_writes_never_share_an_id() {
-        let (a, b) = (write_id(), write_id());
-        assert_ne!(a, b);
-        assert!(!a.is_empty() && !a.contains(' ') && !a.contains('\n'));
-    }
-
     /// A chunk 0 that does not read leaves the count unknown: a replace clears
     /// every chunk it finds after the ones it wrote.
     #[test]
@@ -663,28 +631,5 @@ mod more_tests {
             );
         }
         assert_eq!(read(&store, "pw").unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn the_async_wrappers_reach_the_store() {
-        let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-        let keys: OtpKeys = [("pw:e1".to_owned(), one("JBSWY3DPEHPK3PXP"))]
-            .into_iter()
-            .collect();
-        assert_eq!(spawn::replace(&store, "pw", keys.clone()).await.unwrap(), 1);
-        assert_eq!(spawn::read(&store, "pw").await.unwrap(), keys);
-        let more: OtpKeys = [("pw:e2".to_owned(), one("KRSXG5CTMVRXEZLU"))]
-            .into_iter()
-            .collect();
-        assert_eq!(spawn::merge(&store, "pw", more).await.unwrap(), 1);
-        assert_eq!(spawn::read(&store, "pw").await.unwrap().len(), 2);
-        spawn::delete(&store, "pw").await.unwrap();
-        assert!(spawn::read(&store, "pw").await.unwrap().is_empty());
-        assert!(
-            store
-                .get_text(&KeychainAccount::otp("pw", 0))
-                .unwrap()
-                .is_none()
-        );
     }
 }

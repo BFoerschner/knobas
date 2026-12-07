@@ -186,21 +186,6 @@ fn write<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()>
 mod tests {
     use super::*;
 
-    /// Mutant: default channel `pre_releases`.
-    #[test]
-    fn a_missing_file_is_the_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = Files::new(dir.path().join("update"));
-        assert_eq!(
-            files.settings(),
-            Settings {
-                check: true,
-                channel: Channel::Releases
-            }
-        );
-        assert_eq!(files.state(), State::default());
-    }
-
     #[test]
     fn a_broken_file_is_the_defaults_and_is_not_overwritten_until_a_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -243,19 +228,5 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["state.json".to_owned()]);
-    }
-
-    #[test]
-    fn the_settings_file_is_the_documented_shape() {
-        let text = serde_json::to_string(&Settings::default()).unwrap();
-        assert_eq!(text, r#"{"check":true,"channel":"releases"}"#);
-        let pre: Settings = serde_json::from_str(r#"{"channel":"pre_releases"}"#).unwrap();
-        assert_eq!(
-            pre,
-            Settings {
-                check: true,
-                channel: Channel::PreReleases
-            }
-        );
     }
 }

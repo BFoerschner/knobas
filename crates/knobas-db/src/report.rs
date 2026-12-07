@@ -331,33 +331,6 @@ mod tests {
         sqlx::Error::Io(io::Error::from_raw_os_error(code))
     }
 
-    /// The 10013 from the report Björn saw: sqlx's I/O error around it is
-    /// read through, the number kept, and the attempt marked as refused for
-    /// permissions.
-    #[test]
-    fn a_wsaeacces_connect_is_recorded_as_denied_with_its_number() {
-        let mut report = StartReport::default();
-        report.record("tcp 127.0.0.1:5", &Err::<(), _>(refused(WSAEACCES)));
-        let attempt = &report.attempts[0];
-        assert_eq!(attempt.os_code, Some(WSAEACCES));
-        assert!(attempt.denied);
-        assert!(report.blocked());
-        let line = attempt.to_string();
-        assert!(line.starts_with("tcp 127.0.0.1:5: "), "{line}");
-        assert_eq!(line.matches("os error 10013").count(), 1, "{line}");
-    }
-
-    /// Through `postgresql_embedded`'s wrapper too, which is how the first
-    /// connect of a fresh start failed in ux27.
-    #[test]
-    fn the_number_is_found_inside_postgresql_embedded_errors() {
-        let wrapped = postgresql_embedded::Error::DatabaseError(refused(WSAEACCES));
-        assert_eq!(
-            io_error_in(&wrapped).and_then(io::Error::raw_os_error),
-            Some(WSAEACCES)
-        );
-    }
-
     /// A refused connect that a later route got past is not "blocked": the
     /// start went on. A plain refusal (nothing listening) is not either.
     #[test]

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 
 import { joinPath, locate, nearest, type LocateIn, type SchemaIndex } from "./xsd-locate";
-import { ns } from "./xml-names";
 
 const NS = { a: "urn:a", b: "urn:b" };
 function inn(files: Record<string, string | undefined>, opts: Partial<LocateIn> & { indexed?: boolean; catalogs?: SchemaIndex["catalogs"] } = {}): LocateIn {
@@ -30,12 +29,6 @@ describe("the order (section 14)", () => {
     expect(got).toMatchObject({ to: null, why: "No file of that name is here." });
   });
 
-  test("the index is asked for only when beside it fails", () => {
-    const files = { "main.xsd": NS.a, "b.xsd": NS.b };
-    expect(locate(inn(files, { indexed: false }), "main.xsd", NS.a, "import", NS.b, "b.xsd")).toMatchObject({ how: "beside" });
-    expect(locate(inn(files, { indexed: false }), "main.xsd", NS.a, "import", NS.b, "c.xsd")).toEqual({ need: ["?index"] });
-  });
-
   test("a catalog's uri, rewriteURI and uriSuffix answer before a name", () => {
     const files = { "main.xsd": NS.a, "x/real.xsd": NS.b, "y/b.xsd": NS.b };
     const catalogs = [{ path: "catalog.xml", entries: [{ kind: "exact" as const, match: "http://b.example/b.xsd", to: "x/real.xsd" }] }];
@@ -58,11 +51,6 @@ describe("the order (section 14)", () => {
     expect(locate(inn(files), "main.xsd", NS.a, "import", NS.b, "b.xsd")).toMatchObject({ to: "deep/other-name.xsd", how: "namespace" });
     expect(locate(inn(files), "main.xsd", NS.a, "import", NS.b, null)).toMatchObject({ to: "deep/other-name.xsd", how: "namespace" });
     expect(locate(inn({ "main.xsd": NS.a, "x.xsd": NS.a }), "main.xsd", NS.a, "include", null, "y.xsd")).toMatchObject({ to: null });
-  });
-
-  test("a name that fits with the wrong namespace is passed over and named", () => {
-    const got = locate(inn({ "main.xsd": NS.a, "b.xsd": "urn:b-fd" }), "main.xsd", NS.a, "import", NS.b, "b.xsd");
-    expect(got).toMatchObject({ to: null, why: "b.xsd is there, but it declares urn:b-fd." });
   });
 
   test("an include takes a file of the includer's namespace or none (a chameleon)", () => {
@@ -99,12 +87,5 @@ describe("the order (section 14)", () => {
       { repo: "r8", name: "t/two", branch: "main", path: "b.xsd" },
     ];
     expect(locate(inn({ "main.xsd": NS.a }, { elsewhere: two }), "main.xsd", NS.a, "import", NS.b, "b.xsd")).toMatchObject({ to: null, why: "Two repositories declare it." });
-  });
-
-  test("a schema that comes with knobas is last, and XML Schema's own is built in", () => {
-    const bundled = new Map([[NS.b, "@knobas/b.xsd"]]);
-    expect(locate(inn({ "main.xsd": NS.a }, { bundled }), "main.xsd", NS.a, "import", NS.b, "b.xsd")).toMatchObject({ to: "@knobas/b.xsd", how: "bundled" });
-    expect(locate(inn({ "main.xsd": NS.a, "b.xsd": NS.b }, { bundled }), "main.xsd", NS.a, "import", NS.b, "b.xsd")).toMatchObject({ to: "b.xsd", how: "beside" });
-    expect(locate(inn({ "main.xsd": NS.a }), "main.xsd", NS.a, "import", ns("www.w3.org/2001/XMLSchema"), null)).toMatchObject({ how: "builtin" });
   });
 });

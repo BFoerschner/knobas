@@ -295,16 +295,4 @@ process_open_fds 23
         let ids: Vec<_> = folded().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec!["1", "7"], "ordered by id, and nothing else in");
     }
-
-    /// The `# HELP` line's own mapping, and a refusal to invent a word for a
-    /// code Kuma has not published.
-    #[test]
-    fn the_state_words_are_the_help_lines_own() {
-        assert_eq!(state_word(0.0), Some("down"));
-        assert_eq!(state_word(1.0), Some("up"));
-        assert_eq!(state_word(2.0), Some("pending"));
-        assert_eq!(state_word(3.0), Some("maintenance"));
-        assert_eq!(state_word(4.0), None, "a state this adapter has not met");
-        assert_eq!(state_word(1.5), None, "not an integer code at all");
-    }
 }

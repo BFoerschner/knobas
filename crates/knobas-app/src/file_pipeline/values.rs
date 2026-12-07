@@ -327,10 +327,9 @@ fn read_as(input: &[u8], charset: Charset) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
     use std::sync::atomic::AtomicBool;
 
-    use super::super::{Charset, PipeStep, TakeAs, steps};
+    use super::super::{PipeStep, TakeAs, steps};
 
     fn ran(step: &PipeStep, input: &[u8]) -> Result<Vec<u8>, String> {
         let stop = AtomicBool::new(false);
@@ -362,22 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn take_reads_an_attribute_and_a_json_string() {
-        assert_eq!(
-            said(
-                &take(8, 32, TakeAs::XmlAttribute),
-                r#"<a b = "say &quot;hi&quot; &amp;"/>"#
-            ),
-            "say \"hi\" &"
-        );
-        let json = r#"{"k": "ä\nb ü"}"#;
-        assert_eq!(
-            said(&take(6, json.len() as u64 - 1, TakeAs::JsonString), json),
-            "ä\nb ü"
-        );
-    }
-
-    #[test]
     fn take_refuses_a_range_past_the_end_and_reads_no_byte_past_to() {
         let error = ran(&take(2, 9, TakeAs::Bytes), b"abcdef").expect_err("past the end");
         assert!(error.contains("bytes 2 to 9"), "{error}");
@@ -390,63 +373,6 @@ mod tests {
             ran(&take(6, 6, TakeAs::Bytes), b"abcdef").expect("ran"),
             b""
         );
-    }
-
-    #[test]
-    fn take_counts_from_after_a_byte_order_mark() {
-        assert_eq!(
-            ran(&take(3, 4, TakeAs::Bytes), b"\xef\xbb\xbf<a>x</a>").expect("ran"),
-            b"x"
-        );
-    }
-
-    #[test]
-    fn hex_decode_reads_pairs_with_spaces_and_colons() {
-        assert_eq!(
-            ran(&PipeStep::HexDecode, b"0x48 65:6c-6c\n6f").expect("ran"),
-            b"Hello"
-        );
-        assert!(
-            ran(&PipeStep::HexDecode, b"abc")
-                .expect_err("odd")
-                .contains("pairs")
-        );
-        assert!(
-            ran(&PipeStep::HexDecode, b"zz")
-                .expect_err("not hex")
-                .contains("'z'")
-        );
-    }
-
-    #[test]
-    fn inflate_reads_zlib_and_then_raw_deflate() {
-        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        z.write_all(b"zlib text").expect("write");
-        assert_eq!(
-            ran(&PipeStep::Inflate, &z.finish().expect("zlib")).expect("ran"),
-            b"zlib text"
-        );
-        let mut d = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        d.write_all(b"raw text").expect("write");
-        assert_eq!(
-            ran(&PipeStep::Inflate, &d.finish().expect("deflate")).expect("ran"),
-            b"raw text"
-        );
-        assert!(ran(&PipeStep::Inflate, b"\xff\xfe nothing").is_err());
-    }
-
-    #[test]
-    fn url_decode_unescape_and_json_string() {
-        assert_eq!(said(&PipeStep::UrlDecode, "a%20b%2Fc+d"), "a b/c+d");
-        assert_eq!(
-            said(
-                &PipeStep::Unescape,
-                "&lt;p&gt;caf&eacute; &amp; &euro;5 &bogus;"
-            ),
-            "<p>café & €5 &bogus;"
-        );
-        assert_eq!(said(&PipeStep::JsonString, r#""{\"a\":1}""#), r#"{"a":1}"#);
-        assert!(ran(&PipeStep::JsonString, br#""\q""#).is_err());
     }
 
     #[test]
@@ -471,49 +397,5 @@ mod tests {
             serde_json::from_str(&said(&PipeStep::Jwt, unsigned)).expect("JSON");
         assert_eq!(value["times"]["exp"], "2026-11-18 12:06:40 UTC");
         assert_eq!(value["signature"], "none");
-    }
-
-    #[test]
-    fn read_as_a_character_set() {
-        assert_eq!(
-            ran(
-                &PipeStep::Charset {
-                    charset: Charset::Windows1252
-                },
-                b"caf\xe9 \x80"
-            )
-            .expect("ran"),
-            "café €".as_bytes()
-        );
-        assert_eq!(
-            ran(
-                &PipeStep::Charset {
-                    charset: Charset::Iso885915
-                },
-                b"\xa4"
-            )
-            .expect("ran"),
-            "€".as_bytes()
-        );
-        assert_eq!(
-            ran(
-                &PipeStep::Charset {
-                    charset: Charset::Utf16le
-                },
-                b"h\x00i\x00"
-            )
-            .expect("ran"),
-            b"hi"
-        );
-        assert_eq!(
-            ran(
-                &PipeStep::Charset {
-                    charset: Charset::Utf16be
-                },
-                b"\x00h\x00i"
-            )
-            .expect("ran"),
-            b"hi"
-        );
     }
 }

@@ -387,8 +387,8 @@ its own without a Tauri bridge.
 
 ### House rules
 
-`lib/shell/house-rules.test.ts` and `lib/shell/a11y.test.ts` enforce these by
-scanning the sources on disk, so they cover code no test mounts. Each one
+`lib/shell/house-rules.test.ts` enforces the first two by scanning the
+sources on disk, so it covers code no test mounts. Each one
 breaks only in a bundled build: `tauri dev` loads the Vite server over
 `http://`, which gets no CSP header.
 
@@ -411,14 +411,12 @@ breaks only in a bundled build: `tauri dev` loads the Vite server over
   `app/src/lib/shell/own-frame.ts` for the dev server, #2461), so neither
   reaches the app.
 - Every `listen()` is cleaned up, including when the component unmounts before
-  the promise resolves. `lib/shell/residue.test.svelte.ts` mounts each
-  component with an effect twice and fails on leftovers.
+  the promise resolves.
 - No data call before `db.state === "ready"`. Commands that need `AppState`
   reject with `not_ready` during start-up, and the shell gates on the
   lifecycle.
 - Secrets are never displayed, logged or read back. No command returns one.
 - Contrast is at least 4.5:1 and reduced motion is respected (spec §14).
-  `lib/tf/tf-css.test.ts` checks the palette and the motion rules.
 
 ### QA without Tauri
 

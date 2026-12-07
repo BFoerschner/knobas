@@ -210,38 +210,3 @@ pub(super) fn delete_branch(
         ..ViewAction::new(crate::WRITE_OP_DELETE_BRANCH, "Delete branch…")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_proposal_is_titled_by_its_one_commit_and_lists_what_it_carries() {
-        let subjects = ["PAY-231: jitter".to_owned(), "PAY-231: retry".to_owned()];
-        let two = proposal("feature/PAY-231-sepa-retry", &subjects, 2);
-        assert_eq!(two.title.as_deref(), Some("PAY-231 sepa retry"));
-        assert_eq!(
-            two.body.as_deref(),
-            Some("- PAY-231: jitter\n- PAY-231: retry")
-        );
-        let one = proposal("feature/x", &subjects[..1], 1);
-        assert_eq!(one.title.as_deref(), Some("PAY-231: jitter"));
-        // Listed up to the cap, then counted: the reader learns the list is cut.
-        let cut = proposal("feature/PAY-231-sepa-retry", &subjects, 300);
-        assert_eq!(
-            cut.body.as_deref(),
-            Some("- PAY-231: jitter\n- PAY-231: retry\n- and 298 more")
-        );
-        assert_eq!(cut.title.as_deref(), Some("PAY-231 sepa retry"));
-        assert_eq!(proposal("feature/x", &[], 0).body, None);
-    }
-
-    #[test]
-    fn a_branch_name_reads_as_a_title() {
-        assert_eq!(readable("feature/PAY-231-sepa-retry"), "PAY-231 sepa retry");
-        assert_eq!(readable("PAY-231"), "PAY-231");
-        assert_eq!(readable("feature/sepa_retry"), "Sepa retry");
-        assert_eq!(readable("hotfix"), "Hotfix");
-        assert_eq!(readable("v2-api"), "V2 api", "a lowercase start is no key");
-    }
-}

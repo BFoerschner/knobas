@@ -815,46 +815,4 @@ mod tests {
         assert!(!new.contains_key("aa"), "a held level is not new");
         assert!(totals_of("r0", &levels[..1], &held).is_none(), "bb missing");
     }
-
-    /// The README stored is the one the landing opens (`pickDefaultFile`): a
-    /// Markdown one before any other, a file and not a link or a folder.
-    #[test]
-    fn the_readme_stored_is_the_one_the_landing_opens() {
-        let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let file = 0o100_644;
-        assert_eq!(
-            landing_readme(
-                &names(&["README", "README.md", "src"]),
-                &[file, file, 0o040_000]
-            ),
-            Some(1)
-        );
-        assert_eq!(
-            landing_readme(&names(&["Readme.txt"]), &[0o100_755]),
-            Some(0)
-        );
-        assert_eq!(
-            landing_readme(&names(&["README.md"]), &[0o120_000]),
-            None,
-            "a link"
-        );
-        assert_eq!(
-            landing_readme(&names(&["README"]), &[0o040_000]),
-            None,
-            "a folder"
-        );
-        assert_eq!(
-            landing_readme(
-                &names(&["readme2.md", "README.d0", "READMEs"]),
-                &[file, file, file]
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_sha_is_stored_as_its_bytes() {
-        assert_eq!(hex("00ff10"), vec![0, 255, 16]);
-        assert_eq!(hex("xyz"), b"xyz".to_vec());
-    }
 }

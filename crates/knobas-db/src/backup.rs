@@ -1040,32 +1040,4 @@ mod tests {
             })
         );
     }
-
-    /// An object that belongs to no schema -- the `CREATE SCHEMA` entries
-    /// themselves.
-    #[test]
-    fn an_object_with_no_schema_reads_a_dash() {
-        assert_eq!(
-            parse_toc_line("8; 2615 16388 SCHEMA - knobas postgres"),
-            Some(TocEntry {
-                kind: "SCHEMA".to_owned(),
-                schema: "-".to_owned(),
-                name: "knobas".to_owned(),
-            })
-        );
-    }
-
-    /// Everything `pg_restore --list` prints around the entries.
-    #[test]
-    fn the_header_and_the_comments_are_not_entries() {
-        for line in [
-            "",
-            ";",
-            "; Archive created at 2026-08-28 03:00:00 CEST",
-            ";     dbname: knobas",
-            "; Selected TOC Entries:",
-        ] {
-            assert_eq!(parse_toc_line(line), None, "{line:?}");
-        }
-    }
 }

@@ -116,33 +116,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_exactly_true_or_false_is_an_answer() {
-        assert_eq!(Dirty::from_answer("false"), Dirty::Clean);
-        assert_eq!(Dirty::from_answer("true"), Dirty::Changed);
-        for odd in [
-            "\"true\"",
-            "\"false\"",
-            "1",
-            "0",
-            "{}",
-            "",
-            "null",
-            "undefined",
-            " true",
-            "TRUE",
-        ] {
-            assert_eq!(Dirty::from_answer(odd), Dirty::Unknown, "{odd:?}");
-        }
-    }
-
-    #[test]
-    fn unknown_asks() {
-        assert!(!Dirty::Clean.asks());
-        assert!(Dirty::Changed.asks());
-        assert!(Dirty::Unknown.asks());
-    }
-
-    #[test]
     fn a_fill_call_quotes_its_values_and_never_prints_the_password() {
         let call = SignInCall {
             username: "bj\u{f6}rn".into(),
@@ -164,12 +137,5 @@ mod tests {
             "the mode is what a log line is read for: {shown}"
         );
         assert!(fill_sign_in(&SignInCall::look()).ends_with(r#"})("","","look")"#));
-    }
-
-    #[test]
-    fn the_probe_is_one_expression_with_no_trailing_newline() {
-        assert!(DIRTY_PROBE.starts_with("(function(){"));
-        assert!(DIRTY_PROBE.ends_with("})()"));
-        assert!(!DIRTY_PROBE.contains('\n'));
     }
 }

@@ -87,6 +87,23 @@ debug = "line-tables-only"
 debug = 0
 incremental = false
 
+# The WASM compiler, optimized even in dev and test builds: every test that
+# loads an external adapter compiles the fixture component with Cranelift, and
+# an unoptimized Cranelift made those tests most of `knobas-app`'s test time.
+# Only these crates: everything else keeps the dev profile's fast compile.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+[profile.dev.package.regalloc2]
+opt-level = 3
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+[profile.dev.package.wasmparser]
+opt-level = 3
+
 # sqlx-core 0.9.0 with one patch (ux28, `vendor/sqlx-core/KNOBAS.md`): its
 # `connect_uds` reaches an AF_UNIX socket on Windows too, so knobas can reach
 # its own PostgreSQL where a firewall rule or security software blocks the

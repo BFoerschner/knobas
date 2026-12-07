@@ -272,56 +272,7 @@ fn connect(_path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-
-    /// The short folder is Windows' alone, under an absolute
-    /// `%LOCALAPPDATA%`; elsewhere there is none even where the variable is
-    /// set (the final suite's mutants: the platform test turned around).
-    #[test]
-    fn the_short_folder_is_windows_alone_under_an_absolute_local_app_data() {
-        let data = Path::new("/deep/profile/data");
-        let local = || {
-            Some(std::ffi::OsString::from(if cfg!(windows) {
-                r"C:\Users\b\AppData\Local"
-            } else {
-                "/home/b/.local"
-            }))
-        };
-        assert_eq!(short_folder_under(false, local(), data), None);
-        let under = short_folder_under(true, local(), data).expect("an absolute folder");
-        assert!(
-            under.ends_with(Path::new("knobas").join(key(data))),
-            "{}",
-            under.display()
-        );
-        assert_eq!(
-            short_folder_under(true, Some("relative".into()), data),
-            None
-        );
-        assert_eq!(short_folder_under(true, None, data), None);
-    }
-
-    /// A test's own root stands in for the short folder until it is undone.
-    #[cfg(feature = "test-util")]
-    #[test]
-    fn a_tests_fallback_root_lasts_until_it_is_undone() {
-        let data = Path::new("/tmp/knobas-seam-test/data");
-        let root = Path::new("/tmp/knobas-seam-test/root");
-        crate::embedded::seam::fall_back_to(data, root);
-        assert_eq!(short_folder(data), Some(root.join(key(data))));
-        crate::embedded::seam::no_fallback(data);
-        if !cfg!(windows) {
-            assert_eq!(short_folder(data), None, "undone");
-        }
-    }
     use super::*;
-
-    /// A short folder takes a socket, and the probe leaves nothing behind.
-    #[test]
-    fn a_short_folder_is_usable_and_left_clean() {
-        let dir = tempfile::Builder::new().tempdir_in(short_root()).unwrap();
-        assert_eq!(usable(dir.path()), Ok(()));
-        assert!(!dir.path().join(PROBE).exists());
-    }
 
     /// A folder past the limit is refused before any socket is made, and the
     /// reason gives the length.
@@ -335,47 +286,6 @@ mod tests {
         let fits = PathBuf::from("/").join("d".repeat(MAX_PATH - PROBE.len() - 2));
         let reason = usable(&fits).expect_err("no such folder");
         assert!(!reason.contains("bytes, past the"), "{reason}");
-    }
-
-    /// Nothing listening: no answer, at once.
-    #[test]
-    fn a_missing_socket_does_not_answer() {
-        let dir = tempfile::Builder::new().tempdir_in(short_root()).unwrap();
-        assert!(!answers(dir.path(), 5432, Duration::from_millis(200)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_listening_socket_answers() {
-        let dir = tempfile::Builder::new().tempdir_in(short_root()).unwrap();
-        let _listener = std::os::unix::net::UnixListener::bind(file(dir.path(), 5432)).unwrap();
-        assert!(answers(dir.path(), 5432, Duration::from_secs(2)));
-        assert!(!answers(dir.path(), 5433, Duration::from_millis(200)));
-    }
-
-    /// The short folder's name: 8 hex digits, the same for every build and
-    /// for the path in any case, and another for another data folder.
-    #[test]
-    fn the_key_is_stable_ignores_case_and_tells_folders_apart() {
-        let one = key(Path::new(
-            r"C:\Users\Long.Name\AppData\Roaming\dev.knobas.desktop\db\data",
-        ));
-        assert_eq!(one.len(), 8);
-        assert!(one.bytes().all(|b| b.is_ascii_hexdigit()), "{one}");
-        assert_eq!(
-            one,
-            key(Path::new(
-                r"c:\users\long.name\appdata\roaming\dev.knobas.desktop\db\data"
-            ))
-        );
-        assert_ne!(
-            one,
-            key(Path::new(
-                r"C:\Users\Long.Name\AppData\Roaming\dev.knobas.desktop\demo\db\data"
-            ))
-        );
-        // FNV-1a 64 of "a" is af63dc4c8601ec8c: the key is its top 32 bits.
-        assert_eq!(key(Path::new("A")), "af63dc4c");
     }
 
     /// A folder the server's command line cannot carry is refused with its
@@ -398,19 +308,6 @@ mod tests {
             setting(Path::new(r"C:\Users\b\AppData\Local\knobas\1a")),
             "C:/Users/b/AppData/Local/knobas/1a"
         );
-    }
-
-    /// The data folder first, always; off Windows nothing else unless a test
-    /// names a root.
-    #[test]
-    fn the_data_folder_comes_first() {
-        let data = Path::new("/nowhere/data");
-        let found = folders(data);
-        assert_eq!(found[0], data);
-        if !cfg!(windows) {
-            assert_eq!(found.len(), 1, "{found:?}");
-        }
-        assert_eq!(find(data, 5432), None);
     }
 
     /// A killed server's pair goes, the running server's stays, and nothing

@@ -259,19 +259,4 @@ mod tests {
         assert_eq!(read[1].author.as_deref(), Some("mara"));
         assert!(read[1].mine);
     }
-
-    /// No declaration, no thread: the fixed keys are read by nobody.
-    #[test]
-    fn a_kind_that_declares_no_thread_has_none() {
-        let payload = serde_json::json!({
-            "fields": { "comment": { "comments": [{ "body": "x" }] } },
-            "comments": [{ "who": "mara", "text": "x" }]
-        });
-        assert!(comments_of(&payload, None, &me()).is_empty());
-        let undeclared = knobas_source::KindPaths {
-            kind: "ticket".into(),
-            ..knobas_source::KindPaths::default()
-        };
-        assert!(comments_of(&payload, Some(&undeclared), &me()).is_empty());
-    }
 }

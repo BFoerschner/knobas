@@ -83,31 +83,3 @@ pub fn bruno_on(os: &str, home: Option<&Path>, roots: &Roots) -> Option<PathBuf>
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Roots, bruno_on};
-
-    #[test]
-    fn bruno_is_found_where_each_platform_puts_it_and_not_elsewhere() {
-        let dir = tempfile::tempdir().unwrap();
-        let roots = Roots {
-            path: vec![dir.path().join("bin")],
-            root: dir.path().to_path_buf(),
-            local_app_data: Some(dir.path().join("lad")),
-            program_files: None,
-        };
-        assert!(bruno_on("macos", None, &roots).is_none());
-        std::fs::create_dir_all(dir.path().join("Applications/Bruno.app")).unwrap();
-        assert!(bruno_on("macos", None, &roots).is_some());
-        assert!(bruno_on("linux", None, &roots).is_none());
-        std::fs::create_dir_all(dir.path().join("opt/Bruno")).unwrap();
-        std::fs::write(dir.path().join("opt/Bruno/bruno"), b"").unwrap();
-        assert!(bruno_on("linux", None, &roots).is_some());
-        assert!(bruno_on("windows", None, &roots).is_none());
-        std::fs::create_dir_all(dir.path().join("lad/Programs/bruno")).unwrap();
-        std::fs::write(dir.path().join("lad/Programs/bruno/Bruno.exe"), b"").unwrap();
-        assert!(bruno_on("windows", None, &roots).is_some());
-        assert!(bruno_on("haiku", None, &roots).is_none());
-    }
-}

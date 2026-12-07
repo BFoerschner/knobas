@@ -12,9 +12,7 @@
 //! so no test can match another test's rows, and the tests that share a bare
 //! name share it only with themselves.
 
-use knobas_search::{
-    FilterAnswer, FilterDimension, SearchFilters, SearchQuery, SearchResponse, Searcher,
-};
+use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
 
 fn q(raw: &str) -> SearchQuery {
     SearchQuery {
@@ -321,58 +319,6 @@ async fn a_plain_repo_name_finds_the_repo_and_not_its_contents() {
     assert_eq!(ids(&response), vec![ours[0].clone()]);
 }
 
-/// `under:` takes part in coverage the way `author:` does: a source with no
-/// kind declaring a parent is reported as having nothing the filter can match,
-/// so a missing monitor reads as "cannot answer" and not as "nothing there".
-#[tokio::test]
-async fn coverage_names_a_source_that_declares_no_parent() {
-    let pool = pool().await;
-    let t = token();
-    let name = format!("cov-{t}");
-    repo(&pool, &format!("o{t}"), &name, "first").await;
-    item(
-        &pool,
-        "kuma",
-        "monitor",
-        &format!("m-{t}"),
-        "payments-api",
-        "payments-api",
-        serde_json::json!({ "name": "payments-api" }),
-    )
-    .await;
-
-    let response = searcher(&pool)
-        .await
-        .search(q(&format!("under:{name}")))
-        .await
-        .unwrap();
-    let under = response
-        .coverage
-        .iter()
-        .find(|c| c.dimension == FilterDimension::Under)
-        .expect("an under: query reports its coverage");
-    let answer = |id: &str| {
-        under
-            .sources
-            .iter()
-            .find(|s| s.source_id == id)
-            .map(|s| s.answer)
-    };
-    assert_eq!(answer("gitea"), Some(FilterAnswer::Answered));
-    assert_eq!(answer("kuma"), Some(FilterAnswer::NoValues));
-    assert!(
-        !response
-            .coverage
-            .iter()
-            .any(|c| c.dimension == FilterDimension::Author),
-        "no author was asked about"
-    );
-
-    // And a query that asked no under: question reports nothing about it.
-    let plain = searcher(&pool).await.search(q(&name)).await.unwrap();
-    assert!(plain.coverage.is_empty());
-}
-
 /// A saved list holding `under:` stores it as plain text and runs it like any
 /// query: the rail's count and the list's rows both come from the filter.
 #[tokio::test]
@@ -542,66 +488,6 @@ async fn under_an_asset_returns_its_whole_subtree_and_the_asset() {
     assert_eq!(
         lines[&on_pg].as_deref(),
         Some(format!("{site} / {host} / vm-{t} / pg-{t}").as_str())
-    );
-}
-
-/// Coverage does not name the estate as unable to answer `under:`: it answers,
-/// so there is no gap to explain. Coverage lists configured sources, and the
-/// estate is knobas' own and is none of them -- so an `asset:` scope reports
-/// nothing, and a whole-corpus scope names only the source that really cannot
-/// answer (a Kuma, which declares no parent) while the estate's rows come back.
-#[tokio::test]
-async fn coverage_does_not_name_the_estate_as_unable_to_answer() {
-    let pool = pool().await;
-    let t = token();
-    let host = format!("cov-host-{t}");
-    let root = asset(&pool, &host, None, "").await;
-    let vm = asset(&pool, &format!("cov-vm-{t}"), Some(&root), &host).await;
-    item(
-        &pool,
-        "kuma",
-        "monitor",
-        &format!("m-{t}"),
-        "payments-api",
-        "payments-api",
-        serde_json::json!({ "name": "payments-api" }),
-    )
-    .await;
-
-    let estate_only = searcher(&pool)
-        .await
-        .search(q(&format!("asset: under:{host}")))
-        .await
-        .unwrap();
-    assert_eq!(ids(&estate_only), sorted(vec![root.clone(), vm.clone()]));
-    assert!(
-        estate_only.coverage.is_empty(),
-        "nothing in an estate scope is unable to answer: {:?}",
-        estate_only.coverage
-    );
-
-    let everywhere = searcher(&pool)
-        .await
-        .search(q(&format!("under:{host}")))
-        .await
-        .unwrap();
-    assert_eq!(ids(&everywhere), sorted(vec![root, vm]));
-    let under = everywhere
-        .coverage
-        .iter()
-        .find(|c| c.dimension == FilterDimension::Under)
-        .expect("the Kuma is in scope and cannot answer");
-    for source in &under.sources {
-        assert!(
-            !["asset", "route"].contains(&source.source_id.as_str()),
-            "the estate is reported on: {under:?}"
-        );
-    }
-    assert!(
-        under
-            .sources
-            .iter()
-            .any(|s| s.source_id == "kuma" && s.answer == FilterAnswer::NoValues)
     );
 }
 

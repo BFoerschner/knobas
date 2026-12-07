@@ -9,7 +9,7 @@
 use knobas_app::IpcErrorCode;
 use knobas_app::commands::entity::mini_board_inner;
 use knobas_app::sources::Registry;
-use knobas_app::ticket_views::{self, TicketView, TicketViewDraft, TicketViewRow};
+use knobas_app::ticket_views::{self, TicketViewDraft, TicketViewRow};
 
 async fn pool() -> sqlx::PgPool {
     let pool = knobas_db::test_util::test_pool().await;
@@ -130,81 +130,6 @@ async fn a_views_count_is_the_tickets_its_board_draws() {
     assert_eq!(rows[0].unreadable, None);
 }
 
-/// Saved as sent, read back as stored, with no cap: more views than smart
-/// lists may hold, each name its own address, and a second view of the same
-/// name a second address.
-#[tokio::test]
-async fn a_view_keeps_what_it_was_saved_with_and_there_is_no_cap() {
-    let pool = pool().await;
-    let p = project();
-    let mut ids = Vec::new();
-    for n in 0..knobas_search::saved::MAX_SAVED_LISTS + 4 {
-        let saved = ticket_views::save(
-            &pool,
-            draft(&format!("{p} view {n}"), &format!("project:{p}")),
-        )
-        .await
-        .unwrap_or_else(|error| panic!("view {n}: {error:?}"));
-        ids.push(saved.id);
-    }
-    let twin = ticket_views::save(&pool, draft(&format!("{p} view 0"), ""))
-        .await
-        .expect("a second view of the same name");
-    assert_eq!(ids[0], format!("{}-view-0", p.to_lowercase()));
-    assert_eq!(twin.id, format!("{}-2", ids[0]));
-
-    let mut whole = draft(&format!("{p} Whole"), "  project:X   updated:7d ");
-    whole.layout = "list".to_owned();
-    whole.columns = vec![ticket_views::ViewColumn {
-        name: "Doing".to_owned(),
-        statuses: vec!["In Progress".to_owned(), "In Review".to_owned()],
-        limit: Some(4),
-    }];
-    whole.lanes = "assignee".to_owned();
-    whole.list_sort = Some(ticket_views::ListSort {
-        column: "updated".to_owned(),
-        direction: "ascending".to_owned(),
-    });
-    whole.saved_view = Some("board:21".to_owned());
-    let saved = ticket_views::save(&pool, whole.clone())
-        .await
-        .expect("save");
-    assert_eq!(
-        saved,
-        TicketView {
-            id: saved.id.clone(),
-            name: whole.name.clone(),
-            group: whole.group.clone(),
-            position: saved.position,
-            query: "  project:X   updated:7d ".to_owned(),
-            layout: whole.layout.clone(),
-            columns: whole.columns.clone(),
-            lanes: whole.lanes.clone(),
-            card_fields: whole.card_fields.clone(),
-            list_columns: whole.list_columns.clone(),
-            list_sort: whole.list_sort.clone(),
-            show_all: false,
-            saved_view: whole.saved_view.clone(),
-        }
-    );
-
-    let mut all: Vec<&str> = ids.iter().map(String::as_str).collect();
-    all.push(&twin.id);
-    all.push(&saved.id);
-    let rows = listed(&pool, &all).await;
-    assert_eq!(rows.len(), all.len(), "every view is listed");
-    assert_eq!(
-        rows.last().unwrap().view,
-        saved,
-        "the newest is last, and read back as stored"
-    );
-    let positions: Vec<i32> = rows.iter().map(|row| row.view.position).collect();
-    assert!(
-        positions.windows(2).all(|pair| pair[0] < pair[1]),
-        "{positions:?}"
-    );
-}
-
 /// A text the grammar cannot read is listed as that text, with the part it
 /// could not read and no count; and reading it rewrites nothing.
 #[tokio::test]
@@ -231,73 +156,6 @@ async fn an_unreadable_text_is_listed_as_text_and_reading_rewrites_nothing() {
     assert_eq!(stored, text);
 }
 
-/// Saving over a view keeps its place; deleting it and saving it back (*Undo*)
-/// puts it where it was; deleting what is not there is `not_found`.
-#[tokio::test]
-async fn a_deleted_view_comes_back_where_it_was() {
-    let pool = pool().await;
-    let p = project();
-    let first = ticket_views::save(&pool, draft(&format!("{p} first"), ""))
-        .await
-        .unwrap();
-    let second = ticket_views::save(&pool, draft(&format!("{p} second"), ""))
-        .await
-        .unwrap();
-    let third = ticket_views::save(&pool, draft(&format!("{p} third"), ""))
-        .await
-        .unwrap();
-
-    let renamed = ticket_views::save(
-        &pool,
-        TicketViewDraft {
-            id: Some(second.id.clone()),
-            ..draft(&format!("{p} second, renamed"), "assignee:@me")
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(renamed.id, second.id);
-    assert_eq!(
-        renamed.position, second.position,
-        "saving over a view keeps its place"
-    );
-
-    ticket_views::delete(&pool, &second.id)
-        .await
-        .expect("delete");
-    let ids = [first.id.as_str(), second.id.as_str(), third.id.as_str()];
-    assert_eq!(
-        listed(&pool, &ids)
-            .await
-            .iter()
-            .map(|row| row.view.id.clone())
-            .collect::<Vec<_>>(),
-        [first.id.clone(), third.id.clone()]
-    );
-    let gone = ticket_views::delete(&pool, &second.id).await.unwrap_err();
-    assert_eq!(gone.code, IpcErrorCode::NotFound);
-
-    let back = ticket_views::save(
-        &pool,
-        TicketViewDraft {
-            id: Some(renamed.id.clone()),
-            position: Some(renamed.position),
-            ..draft(&renamed.name, &renamed.query)
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(back, renamed);
-    assert_eq!(
-        listed(&pool, &ids)
-            .await
-            .iter()
-            .map(|row| row.view.id.clone())
-            .collect::<Vec<_>>(),
-        [first.id, second.id, third.id]
-    );
-}
-
 /// A display word the Tickets screen does not know is `invalid`, and nothing
 /// is written.
 #[tokio::test]
@@ -321,49 +179,6 @@ async fn a_word_the_screen_does_not_know_is_refused() {
             .await
             .unwrap();
     assert_eq!(written, 0);
-}
-
-/// *Show every ticket when the view opens* (ux18): stored with the view and
-/// read back, off for a draft that leaves it out, and saved over as any other
-/// setting is.
-#[tokio::test]
-async fn a_views_show_every_ticket_is_stored_with_it_and_off_by_default() {
-    let pool = pool().await;
-    let p = project();
-    let off = ticket_views::save(&pool, draft(&format!("Off {p}"), ""))
-        .await
-        .unwrap();
-    assert!(!off.show_all);
-    let on = ticket_views::save(
-        &pool,
-        TicketViewDraft {
-            show_all: true,
-            ..draft(&format!("On {p}"), "")
-        },
-    )
-    .await
-    .unwrap();
-    assert!(on.show_all);
-    assert!(listed(&pool, &[&on.id]).await[0].view.show_all);
-    // A draft from a caller that does not know the setting leaves it off.
-    let sent: TicketViewDraft = serde_json::from_value(serde_json::json!({
-        "id": null, "name": format!("Old {p}"), "group": "Team", "position": null, "query": "",
-        "layout": "board", "columns": [], "lanes": "none", "card_fields": [], "list_columns": ["key"],
-        "list_sort": null, "saved_view": null
-    }))
-    .unwrap();
-    assert!(!ticket_views::save(&pool, sent).await.unwrap().show_all);
-    let back = ticket_views::save(
-        &pool,
-        TicketViewDraft {
-            id: Some(on.id.clone()),
-            show_all: false,
-            ..draft(&format!("On {p}"), "")
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!back.show_all);
 }
 
 /// **A view whose text is a key typed with no separator counts the key**

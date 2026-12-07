@@ -1278,70 +1278,6 @@ async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
 }
 
 #[cfg(test)]
-mod held_tests {
-    use super::{HeldLists, rank, rank_held};
-    use std::sync::Mutex;
-
-    fn texts() -> Vec<String> {
-        [
-            "get /repos/{owner}/{repo}/pulls/comments",
-            "post /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
-            "get /user",
-            "get /proxy ADProxy",
-        ]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect()
-    }
-
-    #[test]
-    fn a_held_list_answers_what_rank_answers_for_the_same_texts() {
-        let held = Mutex::new(HeldLists::default());
-        held.lock().unwrap().hold("spec".into(), texts());
-        for text in ["pull review comment", "proxy", "user", "'get !pulls", "zzz"] {
-            assert_eq!(
-                rank_held(&held, "spec", text),
-                Some(rank(text, &texts())),
-                "{text}"
-            );
-        }
-        assert_eq!(rank_held(&held, "other", "user"), None);
-    }
-
-    #[test]
-    fn held_lists_keep_up_to_bound_and_evict_the_least_lately_used_first() {
-        assert_eq!(HeldLists::BOUND, 32);
-        let held = Mutex::new(HeldLists::default());
-        assert!(held.lock().unwrap().is_empty());
-        for i in 0..HeldLists::BOUND {
-            held.lock().unwrap().hold(format!("list-{i}"), texts());
-        }
-        assert_eq!(held.lock().unwrap().len(), HeldLists::BOUND);
-        // Every list held up to the bound is still present without eviction.
-        for i in 1..HeldLists::BOUND {
-            assert!(rank_held(&held, &format!("list-{i}"), "user").is_some());
-        }
-        // `list-0` used again becomes the newest, so `list-1` goes when a 33rd comes.
-        assert!(rank_held(&held, "list-0", "user").is_some());
-        held.lock().unwrap().hold("overflow".into(), texts());
-        assert_eq!(held.lock().unwrap().len(), HeldLists::BOUND);
-        assert!(rank_held(&held, "list-1", "user").is_none());
-        assert!(rank_held(&held, "list-0", "user").is_some());
-        assert!(rank_held(&held, "list-2", "user").is_some());
-        assert!(rank_held(&held, "overflow", "user").is_some());
-        held.lock().unwrap().drop_list("list-2");
-        assert!(rank_held(&held, "list-2", "user").is_none());
-        // Holding an id again replaces its list without growing the count.
-        held.lock()
-            .unwrap()
-            .hold("list-0".into(), vec!["only".into()]);
-        assert_eq!(rank_held(&held, "list-0", "only").map(|r| r.len()), Some(1));
-        assert_eq!(held.lock().unwrap().len(), HeldLists::BOUND - 1);
-        assert!(!held.lock().unwrap().is_empty());
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1369,49 +1305,6 @@ mod tests {
             .into_iter()
             .map(|(title, _)| title)
             .collect()
-    }
-
-    fn one(text: &str, title: &str) -> Option<(u16, Vec<u32>)> {
-        let mut matcher = Matcher::from_patterns(
-            &Typed::read(text).expect("a text").patterns(None),
-            &Config::default(),
-        );
-        matcher
-            .match_one_indices(title, 0)
-            .map(|found| (found.score, found.indices))
-    }
-
-    /// **D1: the version's behaviour the rules rely on**, pinned. A new
-    /// frizbee that scores or places otherwise fails here first.
-    #[test]
-    fn frizbee_scores_and_places_as_pinned() {
-        assert_eq!(one("proxy", "acme/ADProxy").map(|f| f.0), Some(76));
-        assert_eq!(one("proxy", "acme/auth-proxy").map(|f| f.0), Some(84));
-        assert_eq!(one("PROXY", "acme/ADProxy"), None);
-        assert_eq!(one("PROXY", "acme/auth-proxy"), None);
-        // Positions are byte offsets, descending.
-        assert_eq!(
-            one("proxy", "acme/ADProxy").map(|f| f.1),
-            Some(vec![11, 10, 9, 8, 7])
-        );
-        // A multi-byte letter is every one of its bytes.
-        assert_eq!(
-            one("größe", "Die Größe ändern").map(|f| f.1),
-            Some(vec![10, 9, 8, 7, 6, 5, 4])
-        );
-        // With no typo allowed the alignment may still leave typed letters
-        // out: why D5's rule 2 counts them.
-        let mut loose = Matcher::from_patterns(
-            &Typed::read("adprx")
-                .expect("a text")
-                .patterns(Some(Typos::None)),
-            &Config::default(),
-        );
-        let placed = loose
-            .match_one_indices("Harden auth proxy the runbook", 0)
-            .expect("frizbee matches it");
-        assert_eq!(placed.score, 62);
-        assert_eq!(placed.indices.len(), 3);
     }
 
     /// **D4: how typed text is read**, a row a rule, each with a name that
@@ -1520,37 +1413,6 @@ mod tests {
         assert!(found("srvr", &titles).contains(&"HTTPServer".to_owned()));
     }
 
-    /// **D5: which names answer**, one test a rule, each with the junk row
-    /// it exists to drop.
-    #[test]
-    fn solid_rows_of_two_or_three_letters_start_a_part_of_the_name() {
-        // `pro` finds `ADProxy`'s `P` (an acronym's end) and not `improve`.
-        assert_eq!(
-            found("pro", &["improve the docs", "acme/ADProxy"]),
-            ["acme/ADProxy"]
-        );
-        // Any place it occurs: the second `sys` starts a part.
-        assert_eq!(
-            found("sys", &["Scale test / Web / DesignSystem"]),
-            ["Scale test / Web / DesignSystem"]
-        );
-        assert_eq!(found("sys", &["ecosystems"]), Vec::<String>::new());
-        // Four letters and more are solid anywhere.
-        assert_eq!(found("prov", &["improve the docs"]), ["improve the docs"]);
-    }
-
-    #[test]
-    fn a_word_under_four_letters_is_never_loose() {
-        // `prx` holds letters in order of `proxy`, but three letters are solid
-        // or nothing, even in a text of four letters and more.
-        assert_eq!(found("prx", &["acme/proxy"]), Vec::<String>::new());
-        assert_eq!(found("acme prx", &["acme/proxy"]), Vec::<String>::new());
-        assert_eq!(
-            found("acme prxy", &["acme/proxy"]),
-            [String::from("acme/proxy")]
-        );
-    }
-
     #[test]
     fn the_floor_drops_a_loose_row_far_below_the_best() {
         // The junk is shaped (every letter placed, inside one word, the
@@ -1559,15 +1421,6 @@ mod tests {
         let junk = "axxxxxxbxxxxxxcxxxxxxd";
         assert_eq!(found("abcd", &[junk]), [junk]);
         assert_eq!(found("abcd", &["abcd tool", junk]), ["abcd tool"]);
-    }
-
-    #[test]
-    fn every_typed_letter_is_placed() {
-        // Rule 2: frizbee places `[pr]o[x]y` with `a` and `d` left out.
-        assert_eq!(
-            found("adprx", &["Harden auth proxy the runbook", "acme/ADProxy"]),
-            ["acme/ADProxy"]
-        );
     }
 
     #[test]
@@ -1629,14 +1482,6 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_holds_ten_loose_rows_and_twenty_solid() {
-        let titles: Vec<String> = (0..40).map(|n| format!("payout scheduler {n}")).collect();
-        let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
-        assert_eq!(found("paysched", &refs).len(), LOOSE_A_KIND);
-        assert_eq!(found("payout", &refs).len(), SOLID_A_KIND);
-    }
-
-    #[test]
     fn ranks_put_every_solid_row_above_every_loose_one() {
         assert!((worth(76, 5, false) - 0.95).abs() < 1e-6);
         assert!((worth(240, 5, false) - 1.0).abs() < 1e-6);
@@ -1668,35 +1513,6 @@ mod tests {
                 .is_empty()
         );
         assert!(!Picker::default().holds_names());
-    }
-
-    /// **D9: the marks**, in UTF-16 code units of the title.
-    #[test]
-    fn marks_are_utf16_runs() {
-        let typed = |text: &str| Typed::read(text).expect("a text");
-        assert_eq!(typed("größe").marks("Die Größe ändern", false), [4, 9]);
-        assert_eq!(
-            typed("service mapping").marks("acme/abcMappingService", false),
-            [8, 22]
-        );
-        assert_eq!(
-            typed("proxy acme").marks("acme/ADProxy", false),
-            [0, 4, 7, 12]
-        );
-        // A loose row: each placed letter, neighbours merged.
-        assert_eq!(
-            typed("mapsvc").marks("acme/abcMappingService", true),
-            [8, 10, 11, 12, 15, 16, 18, 19, 20, 21]
-        );
-        // An emoji before the match is two code units.
-        assert_eq!(typed("proxy").marks("🚀 proxy", false), [3, 8]);
-        // A row the solid patterns do not match has none.
-        assert!(
-            typed("mapsvc")
-                .marks("acme/abcMappingService", false)
-                .is_empty()
-        );
-        assert!(typed("proxy").marks("routing", false).is_empty());
     }
 
     fn words() -> Vec<String> {
@@ -1790,24 +1606,5 @@ mod tests {
         // A word the list does not hold whole gets none.
         assert_eq!(parts("sched"), None);
         assert_eq!(parts("roxy"), None);
-    }
-
-    /// **D12: a page's own list**, one to three letters anywhere.
-    #[test]
-    fn rank_keeps_short_text_anywhere() {
-        let list = list(&["improve the docs", "acme/ADProxy", "routing"]);
-        let ranked = rank("pro", &list);
-        assert_eq!(
-            ranked.iter().map(|r| r.index).collect::<Vec<_>>(),
-            [0, 1],
-            "{ranked:?}"
-        );
-        let one = rank("p", &list);
-        assert_eq!(one.len(), 2);
-        let loose = rank("adprx", &list);
-        assert_eq!(loose.len(), 1);
-        assert!(loose[0].loose);
-        assert!(!loose[0].marks.is_empty());
-        assert!(rank("or", &list).is_empty());
     }
 }

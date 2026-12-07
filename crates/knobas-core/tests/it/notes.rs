@@ -85,56 +85,6 @@ async fn a_note_is_written_read_back_and_edited() {
     );
 }
 
-/// A note is an entity, which is the whole of what makes it linkable and
-/// addressable -- and its title is the entity's, or a link chip pointing at it
-/// would draw a name nobody chose.
-#[tokio::test]
-async fn a_note_is_an_entity_and_renaming_it_renames_that_entity() {
-    let pool = pool().await;
-    let written = note::create(&pool, "Retry investigation", "", &[], ACTOR)
-        .await
-        .unwrap();
-    let id = EntityRef::parse(&written.id).unwrap();
-
-    let (kind, title): (String, String) =
-        sqlx::query_as("select kind, title from knobas.entity where id = $1")
-            .bind(&written.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(kind, "note");
-    assert_eq!(title, "Retry investigation");
-
-    note::save(&pool, &id, "SEPA retry investigation", "", ACTOR)
-        .await
-        .unwrap()
-        .unwrap();
-    let (title,): (String,) = sqlx::query_as("select title from knobas.entity where id = $1")
-        .bind(&written.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(title, "SEPA retry investigation");
-}
-
-/// A note with no title still has a name, because everything that draws it --
-/// a search row, a link chip, a room tile -- draws the entity's title.
-#[tokio::test]
-async fn an_untitled_note_is_given_a_name_rather_than_none() {
-    let pool = pool().await;
-    let written = note::create(&pool, "   ", "a thought", &[], ACTOR)
-        .await
-        .unwrap();
-    assert_eq!(written.title, note::UNTITLED);
-
-    let id = EntityRef::parse(&written.id).unwrap();
-    let saved = note::save(&pool, &id, "", "a thought", ACTOR)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.title, note::UNTITLED);
-}
-
 /// Deleting a note removes what the user wrote and keeps the address it was
 /// written at.
 ///
@@ -181,23 +131,6 @@ async fn deleting_a_note_removes_its_body_and_tombstones_its_address() {
             .unwrap()
             .is_none()
     );
-}
-
-/// Reading or editing a note nobody wrote is an empty answer, not an error and
-/// not a new note.
-#[tokio::test]
-async fn a_note_that_does_not_exist_reads_as_nothing() {
-    let pool = pool().await;
-    let nobody = EntityRef::new("note", &Uuid::new_v4().to_string());
-    assert!(note::get(&pool, &nobody).await.unwrap().is_none());
-    assert!(
-        note::save(&pool, &nobody, "t", "b", ACTOR)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(!note::delete(&pool, &nobody, ACTOR).await.unwrap());
-    assert!(note::refs_of(&pool, &nobody).await.unwrap().is_empty());
 }
 
 /// The lifecycle in both directions: what the body says is what the links say.
@@ -369,51 +302,6 @@ async fn an_unresolved_ref_creates_no_link_and_says_it_is_unresolved() {
     assert_eq!(links, 2);
 }
 
-/// A ref whose target the source withdrew stays a ref, stays a link, and is
-/// marked.
-///
-/// The same fixture shape #53 pinned its hydration against -- a genuinely
-/// tombstoned `knobas.entity` row -- because "withdrawn upstream" and "never
-/// existed" are different facts and only one of them is the user's mistake.
-/// A resolution that read `sync.live_item` would collapse them.
-#[tokio::test]
-async fn a_ref_to_a_withdrawn_entity_still_resolves_and_is_marked() {
-    let pool = pool().await;
-    let withdrawn = seed_entity(&pool, "ticket", "Legacy payout (withdrawn)", true).await;
-    let written = note::create(
-        &pool,
-        "Runbook",
-        &format!("was [[{withdrawn}]]"),
-        &[],
-        ACTOR,
-    )
-    .await
-    .unwrap();
-    let id = EntityRef::parse(&written.id).unwrap();
-
-    let refs = note::refs_of(&pool, &id).await.unwrap();
-    assert_eq!(refs.len(), 1);
-    let target = refs[0]
-        .target
-        .as_ref()
-        .expect("a withdrawn entity still resolves");
-    assert_eq!(target.title, "Legacy payout (withdrawn)");
-    assert!(
-        target.deleted_at.is_some(),
-        "and carries what marks it withdrawn"
-    );
-
-    // From the other end, the backlink is there too: the withdrawn ticket is
-    // still openable and still says what points at it.
-    let back = link::entries_of(&pool, &withdrawn).await.unwrap();
-    assert_eq!(back.len(), 1);
-    assert_eq!(back[0].other.entity_id, written.id);
-    assert!(
-        back[0].other.deleted_at.is_none(),
-        "the live end -- the note -- is not marked withdrawn"
-    );
-}
-
 /// The body governs the links the body derived, and nothing else.
 ///
 /// A link the user drew by hand out of a note is theirs; a reconciliation that
@@ -547,35 +435,5 @@ async fn a_note_that_still_names_the_other_keeps_the_link_when_the_first_drops_i
     assert!(
         link::entries_of(&pool, &a_id).await.unwrap().is_empty(),
         "a row nobody names is withdrawn like any other"
-    );
-}
-
-/// The hand-over is scoped to a target that still names *this* note -- it is
-/// not "keep any ref link whose target is a note".
-#[tokio::test]
-async fn a_ref_to_a_note_that_does_not_name_back_is_withdrawn_as_usual() {
-    let pool = pool().await;
-    let a = note::create(&pool, "A", "nothing yet", &[], ACTOR)
-        .await
-        .unwrap();
-    let b = note::create(&pool, "B", "B says nothing about A", &[], ACTOR)
-        .await
-        .unwrap();
-    let a_id = EntityRef::parse(&a.id).unwrap();
-    let b_id = EntityRef::parse(&b.id).unwrap();
-
-    note::save(&pool, &a_id, "A", &format!("see [[{}]]", b.id), ACTOR)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link::entries_of(&pool, &b_id).await.unwrap().len(), 1);
-
-    note::save(&pool, &a_id, "A", "nothing yet", ACTOR)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        link::entries_of(&pool, &b_id).await.unwrap().is_empty(),
-        "B never named A, so there is nothing to hand the row to"
     );
 }

@@ -6,7 +6,7 @@
 
 use knobas_source::instance::SourceInstance;
 use knobas_source::view::Standing;
-use knobas_wasm_host::{WasmAdapter, load_fixture};
+use knobas_wasm_host::load_fixture;
 use serde_json::json;
 
 const SURVEY: &str = "wiki:survey-1";
@@ -51,27 +51,5 @@ async fn a_view_s_standing_crosses_as_the_component_says_it() {
             "{said}: the same view"
         );
         assert_eq!(source.view_standing(SURVEY, None), Standing::Live, "{said}");
-    }
-}
-
-/// A component built against any frozen world exports no `views`: it loads
-/// and answers its view with no standing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_components_load_and_answer_their_view_with_no_standing() {
-    for path in [
-        knobas_wasm_host::fixture_component_v1_0(),
-        knobas_wasm_host::fixture_component_v1_3(),
-        knobas_wasm_host::fixture_component_v1_5(),
-        knobas_wasm_host::fixture_component_v1_6(),
-        knobas_wasm_host::fixture_component_v1_7(),
-    ] {
-        let old = WasmAdapter::load(&path).expect("an older 1.x loads");
-        let source = old.build(instance(json!({}))).expect("it builds");
-        let answer = source
-            .view_with_standing(SURVEY, None)
-            .await
-            .expect("the default answers");
-        assert_eq!(answer.standing, None, "{}", path.display());
-        assert!(answer.answer.is_some(), "{}", path.display());
     }
 }

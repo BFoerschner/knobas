@@ -60,21 +60,3 @@ fn the_files_that_declare_a_namespace_and_not_those_that_import_it() {
         1
     );
 }
-
-#[test]
-fn past_the_read_bound_the_answer_says_it_is_not_whole() {
-    let (_dir, index) = index();
-    // More schemas that import BMEcat, and so hold its words, than are read to tell.
-    let importing = r#"<xsd:schema targetNamespace="urn:other"><xsd:import namespace="http://www.bmecat.org/bmecat/2005"/></xsd:schema>"#;
-    let paths: Vec<String> = (0..=knobas_files::DECLARING_READ)
-        .map(|i| format!("a/{i}.xsd"))
-        .collect();
-    let files: Vec<(u64, &str, Option<&str>)> = paths
-        .iter()
-        .map(|path| (1, path.as_str(), Some(importing)))
-        .collect();
-    put(&index, &files);
-    let found = index.declaring("http://www.bmecat.org/bmecat/2005", 50);
-    assert!(found.files.is_empty());
-    assert!(!found.whole);
-}

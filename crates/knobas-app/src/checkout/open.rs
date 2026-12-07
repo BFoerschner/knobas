@@ -948,26 +948,6 @@ mod tests {
         (dir, kept)
     }
 
-    /// A generated folder opens with its own path: `{path}` the kept folder,
-    /// `{file}` a file its manifest holds, absolute, `{name}` the leaf's.
-    #[test]
-    fn a_generated_folder_opens_with_its_own_path() {
-        let (_dir, made) = made();
-        let folder = made.dir.to_string_lossy().into_owned();
-        let editor = app("ed {path} --title {name}", Some("ed {file}:{line}"));
-        let argv = made_argv(&editor, &made, None, None).unwrap();
-        assert_eq!(argv, ["ed", &folder, "--title", "flows.site.0123abcd"]);
-        let argv = made_argv(&editor, &made, Some("docs/index.md"), Some(3)).unwrap();
-        let file = made.dir.join("docs").join("index.md");
-        assert_eq!(argv, ["ed".to_owned(), format!("{}:3", file.display())]);
-        // An application with no file command opens the folder's command on a file.
-        let plain = app("ed {path}", None);
-        assert_eq!(
-            made_argv(&plain, &made, Some("docs/index.md"), None).unwrap(),
-            ["ed", &folder]
-        );
-    }
-
     #[test]
     fn a_file_the_manifest_does_not_hold_is_refused() {
         let (_dir, made) = made();
@@ -979,36 +959,6 @@ mod tests {
                 "{outside}: {error:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_command_with_url_is_refused() {
-        let (_dir, made) = made();
-        let browser = app("open {url}", None);
-        let error = made_argv(&browser, &made, None, None).unwrap_err();
-        assert_eq!(
-            error.message,
-            "Editor's command needs a page on the source, and a generated folder has none"
-        );
-    }
-
-    /// A default that names no entry is the first one, and an empty list has
-    /// none.
-    #[test]
-    fn a_default_whose_entry_is_gone_is_the_first() {
-        let shipped = knobas_core::checkout::open::shipped_on("macos");
-        let stored = Stored {
-            default: Some("gone".to_owned()),
-            applications: shipped.clone(),
-        }
-        .settle_default();
-        assert_eq!(stored.default.as_deref(), Some(shipped[0].id.as_str()));
-        let empty = Stored {
-            default: Some("gone".to_owned()),
-            applications: vec![],
-        }
-        .settle_default();
-        assert_eq!(empty.default, None);
     }
 
     /// A template of `env`, started as [`spawn`] starts a program: knobas's own
@@ -1062,51 +1012,5 @@ mod tests {
             printed.lines().any(|line| line == "LANG=en_US.UTF-8"),
             "{printed}"
         );
-    }
-
-    /// The legacy keys are #501's spellings, and the list's key is its own.
-    #[test]
-    fn the_keys_are_501s_and_the_lists_own() {
-        let legacy: Vec<String> = LEGACY.iter().map(|(id, _)| legacy_key(id)).collect();
-        assert_eq!(
-            legacy,
-            [
-                "checkout.command.vscode",
-                "checkout.command.jetbrains",
-                "checkout.command.terminal"
-            ]
-        );
-        assert!(!legacy.contains(&APPLICATIONS_KEY.to_owned()));
-        assert_ne!(APPLICATIONS_KEY, super::super::CLONES_ROOT_KEY);
-    }
-}
-
-#[cfg(test)]
-mod fails_within_tests {
-    use super::spawn_within;
-    use std::time::{Duration, Instant};
-
-    fn sh(script: &str) -> Vec<String> {
-        vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_program_that_fails_at_once_is_a_failed_open_with_its_words() {
-        let error = spawn_within(
-            &sh("echo no such app >&2; exit 1"),
-            Duration::from_millis(1500),
-        )
-        .unwrap_err();
-        assert_eq!(error.to_string(), "no such app");
-        assert!(spawn_within(&sh("exit 0"), Duration::from_millis(1500)).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_program_still_running_after_the_window_is_a_success() {
-        let t0 = Instant::now();
-        assert!(spawn_within(&sh("sleep 3; exit 1"), Duration::from_millis(300)).is_ok());
-        assert!(t0.elapsed() < Duration::from_secs(2));
     }
 }

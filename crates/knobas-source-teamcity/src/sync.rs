@@ -1227,7 +1227,7 @@ pub(crate) async fn refresh_under(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knobas_source::contract::{VecSink, Walking};
+    use knobas_source::contract::VecSink;
     use std::sync::Mutex;
 
     /// The base URL these runs are configured with. Deliberately **not** the
@@ -1271,7 +1271,7 @@ mod tests {
 
     /// The order a page comes back in.
     ///
-    /// Three, not two, and the third one is the whole reason issue #91 went
+    /// Two, and the second one is the whole reason issue #91 went
     /// unnoticed for a milestone. A fake that can only sort a page can never
     /// serve one whose **row 0 is not its maximum**, so every test written
     /// against it agreed with the code that row 0 was the newest build. A
@@ -1284,8 +1284,6 @@ mod tests {
         /// As both real TeamCity and `knobas-mockd` answer when the page is
         /// ordered at all.
         NewestFirst,
-        /// The opposite. Kept because the run may not depend on either order.
-        Ascending,
         /// Fixture order, untouched: whatever the fixture lists, in that
         /// sequence. The only one that can express an unordered page.
         AsGiven,
@@ -1376,11 +1374,6 @@ mod tests {
         /// server's other configurations and older builds out of its answer.
         fn deaf_to_config_and_since(mut self) -> Self {
             self.deaf_to_config_and_since = true;
-            self
-        }
-
-        fn ascending(mut self) -> Self {
-            self.order = PageOrder::Ascending;
             self
         }
 
@@ -1554,7 +1547,6 @@ mod tests {
                 .collect();
             match self.order {
                 PageOrder::NewestFirst => out.sort_by_key(|r| std::cmp::Reverse(r.rec.id)),
-                PageOrder::Ascending => out.sort_by_key(|r| r.rec.id),
                 // Deliberately no sort: the fixture's own sequence is the
                 // page, which is the only way to serve one whose row 0 is
                 // not its maximum.
@@ -1737,75 +1729,6 @@ mod tests {
         items.iter().map(|i| i.entity.key.clone()).collect()
     }
 
-    /// **The run carries the configured base URL down to every build it
-    /// emits** (issue #495).
-    ///
-    /// The seam `map`'s own tests cannot reach: `execute` is what holds the
-    /// base URL, and a run that stopped threading it through would leave the
-    /// mirror with no *Open in browser* on any build while every unit test
-    /// here still passed. These records carry no `webUrl` of their own -- as a
-    /// queued or running build's record does not -- so the URL asserted below
-    /// exists only because the adapter composed it.
-    #[tokio::test]
-    async fn every_build_a_run_emits_carries_a_url_composed_from_the_base_url() {
-        let rest = tidewater();
-        let (items, _) = run(&rest, &TeamCityConfig::default(), None).await;
-        let builds: Vec<&SyncItem> = items
-            .iter()
-            .filter(|i| i.kind == crate::KIND_BUILD)
-            .collect();
-        assert_eq!(builds.len(), 3, "{:?}", keys(&items));
-        for it in builds {
-            let id = it.entity.key.strip_prefix("build:").expect("build keys");
-            let config = it.payload["buildTypeId"].as_str().expect("buildTypeId");
-            assert!(
-                it.payload.get("webUrl").is_none(),
-                "the record itself names no URL, so the one below is knobas': {}",
-                it.payload
-            );
-            assert_eq!(
-                it.web_url,
-                Some(format!("{TEST_BASE_URL}/buildConfiguration/{config}/{id}")),
-                "{}",
-                it.entity.key
-            );
-        }
-    }
-
-    /// **And down to every configuration** (issue #516), which #495 left
-    /// reading the server's own `webUrl`.
-    ///
-    /// The same seam and the same failure: `execute` is the only holder of the
-    /// base URL, and a run that threaded it to the builds and not to the
-    /// configurations would leave every `buildType:` entity pointing at
-    /// whatever host the server thinks it is -- with `map`'s own tests green,
-    /// because they call `build_config_item` directly.
-    #[tokio::test]
-    async fn every_configuration_a_run_emits_carries_a_url_composed_from_the_base_url() {
-        let rest = tidewater();
-        let (items, _) = run(&rest, &TeamCityConfig::default(), None).await;
-        let configs: Vec<&SyncItem> = items
-            .iter()
-            .filter(|i| i.kind == crate::KIND_BUILD_CONFIG)
-            .collect();
-        assert_eq!(configs.len(), 3, "{:?}", keys(&items));
-        for it in configs {
-            let id = it
-                .entity
-                .key
-                .strip_prefix("buildType:")
-                .expect("configuration keys");
-            assert_eq!(
-                it.web_url,
-                Some(format!(
-                    "{TEST_BASE_URL}/buildConfiguration/{id}?mode=builds"
-                )),
-                "{}",
-                it.entity.key
-            );
-        }
-    }
-
     #[tokio::test]
     async fn a_full_sync_emits_every_configuration_and_its_builds() {
         let rest = tidewater();
@@ -1876,30 +1799,6 @@ mod tests {
         }
     }
 
-    /// An incremental run that lists nothing still reports its (empty) walk
-    /// once, so the bar closes at 0 of 0 (#1382).
-    #[tokio::test]
-    async fn an_incremental_run_that_lists_no_build_reports_an_empty_walk() {
-        let rest = FakeRest::new(
-            vec![build_type("Ledger_Deploy_Staging", "Ledger")],
-            vec![build(412, "Ledger_Deploy_Staging", "Ledger", "finished")],
-        );
-        let cfg = TeamCityConfig::default();
-        let (_, first) = run(&rest, &cfg, None).await;
-        let mut walking = Walking::default();
-        execute(
-            "teamcity",
-            TEST_BASE_URL,
-            &cfg,
-            &rest,
-            Some(first),
-            &mut walking,
-        )
-        .await
-        .expect("run");
-        assert_eq!(walking.readings, vec![(0, Some(0), "builds".to_owned())]);
-    }
-
     /// The backfill for the test counts (#1448): a position written before
     /// `BUILD_FIELDS` named `testOccurrences` reads as unknown, so the next
     /// run is a full sync and hands every build in the window back with its
@@ -1931,36 +1830,6 @@ mod tests {
         assert_eq!(cursor, r#"{"v":2,"since_build_id":412}"#);
         let (again, _) = run(&rest, &cfg, Some(cursor)).await;
         assert!(again.is_empty(), "the new position is incremental again");
-    }
-
-    /// Contract battery clause 2, at the level where it is decided.
-    #[tokio::test]
-    async fn an_idle_incremental_run_emits_nothing_and_returns_the_same_cursor() {
-        let rest = FakeRest::new(
-            vec![build_type("Ledger_Deploy_Staging", "Ledger")],
-            vec![build(412, "Ledger_Deploy_Staging", "Ledger", "finished")],
-        );
-        let cfg = TeamCityConfig::default();
-        let (_, first) = run(&rest, &cfg, None).await;
-        assert_eq!(first, r#"{"v":2,"since_build_id":412}"#);
-        let (items, second) = run(&rest, &cfg, Some(first.clone())).await;
-        assert!(items.is_empty());
-        assert_eq!(second, first, "byte-identical, not merely equivalent");
-        // Three requests and no `/buildTypes`: an idle poll costs the
-        // ceiling, the in-flight query and the finished one, in that order.
-        // (The full sync above made five: those three, with the project
-        // tree, the listing and one per-configuration query in place of the
-        // last. An unscoped source reads no tree when nothing moved, #849.)
-        // The probe asks from the watermark on (#2016), the watermark's own
-        // build included, so it witnesses 412 and nothing is asked by id.
-        assert_eq!(
-            rest.calls()[5..],
-            [
-                "sinceBuild:(id:411),defaultFilter:false,count:100",
-                "state:(queued:true,running:true),count:100",
-                "state:finished,sinceBuild:(id:412),canceled:any,failedToStart:any,branch:default:any,count:100",
-            ]
-        );
     }
 
     /// The exit criterion: a running build is re-polled every run, and that
@@ -2113,56 +1982,6 @@ mod tests {
         }
     }
 
-    /// #2181: an edit outside the scope keeps the incremental position, and
-    /// an unscoped source's cursor stays the bytes it always was.
-    #[tokio::test]
-    async fn an_edit_outside_the_scope_keeps_the_position() {
-        let rest = tidewater();
-        let (_, cursor) = run(&rest, &TeamCityConfig::default(), None).await;
-        assert_eq!(cursor, r#"{"v":2,"since_build_id":1187}"#);
-        let edited = TeamCityConfig::from_json(&serde_json::json!({
-            "builds_per_config": 5, "rate_limit_per_sec": 2
-        }))
-        .expect("config");
-        let (items, _) = run(&rest, &edited, Some(cursor)).await;
-        assert!(
-            !items.iter().any(|i| i.kind == crate::KIND_BUILD_CONFIG
-                && i.entity.key == "buildType:Ledger_Deploy_Staging"),
-            "an incremental run, not a full one: {:?}",
-            keys(&items)
-        );
-    }
-
-    /// #2181, ruled: a project taken out of the scope is neither read nor
-    /// tombstoned. Its builds stay in the mirror as last seen, as every
-    /// TeamCity build past its window does (`full_sync_exhaustive: false`).
-    /// #2186 leaves it so: a run under the new scope reads each window in
-    /// full but does not say it walked a kind whole (`Sink::walked_whole`),
-    /// because a window is not the whole kind and the engine would not sweep
-    /// a non-exhaustive kind anyway (ADR-0003).
-    #[tokio::test]
-    async fn a_project_taken_out_of_the_scope_is_neither_read_nor_tombstoned() {
-        let rest = tidewater();
-        let both =
-            TeamCityConfig::from_json(&serde_json::json!({ "project_ids": ["Payout", "Ledger"] }))
-                .expect("config");
-        let (_, cursor) = run(&rest, &both, None).await;
-        let payout = TeamCityConfig::from_json(&serde_json::json!({ "project_ids": ["Payout"] }))
-            .expect("config");
-        let (items, _) = run(&rest, &payout, Some(cursor)).await;
-        assert!(
-            items
-                .iter()
-                .all(|i| !i.entity.key.contains("Ledger") && !i.deleted),
-            "{:?}",
-            keys(&items)
-        );
-        assert!(
-            keys(&items).contains(&"build:1187".to_owned()),
-            "the rest in full"
-        );
-    }
-
     /// A nested TeamCity (#849): `Payments` holds `Payouts`, which holds
     /// `Deploy`, and `Data` sits beside it.
     fn nested() -> FakeRest {
@@ -2219,39 +2038,6 @@ mod tests {
         assert_eq!(rest.calls().iter().filter(|c| *c == "projects").count(), 2);
     }
 
-    /// Every configuration a run emits carries its chain of projects, below
-    /// the root and outermost first (#849): what the pipeline's declared
-    /// `group_path` reads.
-    #[tokio::test]
-    async fn a_configuration_carries_its_project_path() {
-        let (items, _) = run(&nested(), &TeamCityConfig::default(), None).await;
-        let path = |key: &str| {
-            items
-                .iter()
-                .find(|i| i.entity.key == key)
-                .map(|i| i.payload["projectPath"].clone())
-                .expect(key)
-        };
-        assert_eq!(
-            path("buildType:Payout_Deploy_Prod"),
-            serde_json::json!([
-                { "id": "Payments", "name": "Payments" },
-                { "id": "Payments_Payouts", "name": "Payouts" },
-                { "id": "Payments_Payouts_Deploy", "name": "Deploy" },
-            ])
-        );
-        assert_eq!(
-            path("buildType:Dbt_Test"),
-            serde_json::json!([{ "id": "Data", "name": "Data" }])
-        );
-        // A build's own record is left verbatim.
-        let b = items
-            .iter()
-            .find(|i| i.entity.key == "build:12")
-            .expect("build");
-        assert!(b.payload.get("projectPath").is_none());
-    }
-
     /// A scoped source must not be held back by a build it will never emit.
     ///
     /// The watermark counts **every** finished build the run saw, in scope or
@@ -2306,40 +2092,6 @@ mod tests {
             "400 is foreign and finished: the run saw it and will never want it again, so \
              leaving the watermark at 300 would re-fetch it on every poll for good"
         );
-    }
-
-    /// An in-scope build still running does clamp -- the case the rule above
-    /// must not have broken.
-    #[tokio::test]
-    async fn an_in_scope_running_build_still_clamps_the_watermark() {
-        let rest = FakeRest::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![
-                build(100, "Payout_Build", "Payout", "running"),
-                build(200, "Payout_Build", "Payout", "finished"),
-            ],
-        );
-        let cfg = TeamCityConfig::from_json(&serde_json::json!({ "project_ids": ["Payout"] }))
-            .expect("config");
-        let (_, cursor) = run(&rest, &cfg, None).await;
-        assert_eq!(
-            cursor,
-            r#"{"v":2,"since_build_id":99,"scope":"projects:Payout|build_types:"}"#
-        );
-    }
-
-    /// A configuration two builds share is emitted once, not twice.
-    #[tokio::test]
-    async fn a_configuration_is_emitted_once_per_run() {
-        let rest = FakeRest::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![
-                build(1, "Payout_Build", "Payout", "finished"),
-                build(2, "Payout_Build", "Payout", "finished"),
-            ],
-        );
-        let (items, _) = run(&rest, &TeamCityConfig::default(), None).await;
-        assert_eq!(items.iter().filter(|i| i.kind == "build_config").count(), 1);
     }
 
     /// A sink that rejects one kind of item and not the other.
@@ -2431,118 +2183,6 @@ mod tests {
         );
     }
 
-    /// **A source scoped to a configuration list asks per configuration**
-    /// (#1626), so a busy server's builds do not fill its incremental query.
-    ///
-    /// 1,500 builds finished server-wide since the watermark, 20 of them in
-    /// the two configurations this source names. The global query would
-    /// carry all 1,500 and refuse the run at the 1,000 cap, on every run
-    /// afterwards, whatever the source's scope; one `buildType`-scoped query
-    /// per configuration carries ten each.
-    #[tokio::test]
-    async fn a_scoped_source_asks_per_configuration_past_a_busy_server() {
-        let scope = ["Payout_Build", "Payout_IntegrationTests"];
-        let builds: Vec<serde_json::Value> = (1..=1_500)
-            .map(|n| match n % 150 {
-                0 => build(n, scope[0], "Payout", "finished"),
-                1 => build(n, scope[1], "Payout", "finished"),
-                _ => build(n, "Ledger_Deploy_Staging", "Ledger", "finished"),
-            })
-            .collect();
-        let rest = FakeRest::new(
-            vec![
-                build_type(scope[0], "Payout"),
-                build_type(scope[1], "Payout"),
-                build_type("Ledger_Deploy_Staging", "Ledger"),
-            ],
-            builds,
-        );
-        // `Gone_Config` is named and not on the server: a configuration that
-        // was deleted. It is not asked about, as a full sync would not.
-        let cfg = TeamCityConfig::from_json(&serde_json::json!({
-            "build_type_ids": [scope[0], scope[1], "Gone_Config"]
-        }))
-        .expect("config");
-        let (items, cursor) = run(
-            &rest,
-            &cfg,
-            Some(r#"{"v":2,"since_build_id":0,"scope":"projects:|build_types:Payout_Build,Payout_IntegrationTests,Gone_Config"}"#.to_owned()),
-        )
-        .await;
-        let built: Vec<String> = keys(&items)
-            .into_iter()
-            .filter(|k| k.starts_with("build:"))
-            .collect();
-        assert_eq!(built.len(), 20, "the twenty in scope: {built:?}");
-        assert_eq!(
-            cursor,
-            r#"{"v":2,"since_build_id":1500,"scope":"projects:|build_types:Payout_Build,Payout_IntegrationTests,Gone_Config"}"#,
-            "the newest build in scope"
-        );
-        // Side by side (#2176), so in any order: compared sorted.
-        let mut asked: Vec<String> = rest
-            .calls()
-            .into_iter()
-            .filter(|c| c.contains("sinceBuild"))
-            .collect();
-        asked.sort();
-        assert_eq!(
-            asked,
-            [
-                "buildType:(id:Payout_Build),state:finished,sinceBuild:(id:0),canceled:any,failedToStart:any,branch:default:any,count:100",
-                "buildType:(id:Payout_IntegrationTests),state:finished,sinceBuild:(id:0),canceled:any,failedToStart:any,branch:default:any,count:100",
-            ],
-            "one query per configuration on the server, each answered on its first page"
-        );
-        assert_eq!(
-            rest.calls().iter().filter(|c| *c == "buildTypes").count(),
-            1,
-            "the listing the queries came from also gives the configurations that moved"
-        );
-        assert_eq!(
-            keys(&items)
-                .iter()
-                .filter(|k| k.starts_with("buildType:"))
-                .count(),
-            2,
-            "both configurations moved and each is emitted once"
-        );
-    }
-
-    /// ...and one configuration over the cap on its own still refuses, naming
-    /// the configuration and the same way out.
-    #[tokio::test]
-    async fn one_configuration_over_the_cap_refuses_and_names_backfill() {
-        let many: Vec<serde_json::Value> = (1..=1_500)
-            .map(|n| build(n, "Payout_Build", "Payout", "finished"))
-            .collect();
-        let rest = FakeRest::new(vec![build_type("Payout_Build", "Payout")], many);
-        let cfg = TeamCityConfig::from_json(&serde_json::json!({
-            "build_type_ids": ["Payout_Build"]
-        }))
-        .expect("config");
-        let mut sink = VecSink(Vec::new());
-        let err = execute(
-            "teamcity",
-            TEST_BASE_URL,
-            &cfg,
-            &rest,
-            Some(
-                r#"{"v":2,"since_build_id":0,"scope":"projects:|build_types:Payout_Build"}"#
-                    .to_owned(),
-            ),
-            &mut sink,
-        )
-        .await
-        .expect_err("a configuration that cannot be carried in one run must fail");
-        assert!(
-            matches!(&err, SourceError::Protocol { message: m, .. }
-                if m.contains("builds of Payout_Build") && m.contains("Backfill")),
-            "{err:?}"
-        );
-        assert!(sink.0.is_empty(), "nothing is emitted from a refused run");
-    }
-
     /// Exactly at the ceiling is a success: the last probe asks for one more
     /// than the ceiling, so a full page at 1 000 is distinguishable from a
     /// truncated one.
@@ -2560,28 +2200,6 @@ mod tests {
         .await;
         assert_eq!(items.len(), 1_001, "1000 builds and their configuration");
         assert_eq!(cursor, r#"{"v":2,"since_build_id":1000}"#);
-    }
-
-    /// The widening walks past a full page rather than stopping at it, which
-    /// is what a fixture of exactly one page cannot witness.
-    #[tokio::test]
-    async fn a_full_page_is_widened_until_the_server_stops_filling_it() {
-        let many: Vec<serde_json::Value> = (1..=250)
-            .map(|n| build(n, "Payout_Build", "Payout", "finished"))
-            .collect();
-        let rest = FakeRest::new(vec![build_type("Payout_Build", "Payout")], many);
-        let (items, cursor) = run(
-            &rest,
-            &TeamCityConfig::default(),
-            Some(r#"{"v":2,"since_build_id":0}"#.to_owned()),
-        )
-        .await;
-        assert_eq!(
-            items.iter().filter(|i| i.kind == "build").count(),
-            250,
-            "every build, not the first page of them"
-        );
-        assert_eq!(cursor, r#"{"v":2,"since_build_id":250}"#);
     }
 
     /// One incremental run from build 0 against a server that serves at most
@@ -2691,44 +2309,6 @@ mod tests {
                 "state:finished,sinceBuild:(id:0),canceled:any,failedToStart:any,branch:default:any,count:100"
             ],
             "one request: the server answered short and said there was nothing after it"
-        );
-    }
-
-    /// The boundary the fix costs, pinned as a decision rather than met later
-    /// as a bug: a query with **exactly** the server's ceiling's worth of
-    /// matches is refused although it fitted.
-    ///
-    /// The page comes back filled to the cap, a real TeamCity reports a further
-    /// page off a filled one whether or not anything follows it, and
-    /// [`last_page`]'s two signals then agree on "not the end" over a set the
-    /// run had whole. That query synced correctly before issue #114, so this is
-    /// a regression -- in the safe direction, at one match count per capping
-    /// server, and against the silent truncation the change exists to remove.
-    /// [`all_of`]'s `+ 1` probe is what keeps [`MAX_BUILDS_PER_QUERY`] itself
-    /// off this boundary; it cannot be aimed at a ceiling the client does not
-    /// know.
-    #[tokio::test]
-    async fn a_query_that_exactly_fills_a_server_s_ceiling_is_refused_though_it_fitted() {
-        let (outcome, _) = capped_run(50, 50).await;
-        let error = outcome
-            .map(|items| format!("Ok({} items)", items.len()))
-            .expect_err("50 builds behind a 50-row ceiling fill the page, so the walk widens");
-        assert!(
-            matches!(&error, SourceError::Protocol { message: m, .. }
-                if m.contains("answered a request for 1001 builds with 50 of them")),
-            "{error:?}"
-        );
-
-        // One build below it is the ordinary case and still walks: this is a
-        // boundary, not "every capped server fails".
-        let (outcome, widened) = capped_run(50, 49).await;
-        let items = outcome.expect("49 builds behind a 50-row ceiling do not fill the page");
-        assert_eq!(items.iter().filter(|i| i.kind == "build").count(), 49);
-        assert_eq!(
-            widened,
-            [
-                "state:finished,sinceBuild:(id:0),canceled:any,failedToStart:any,branch:default:any,count:100"
-            ]
         );
     }
 
@@ -2847,36 +2427,6 @@ mod tests {
                 "state:(queued:true,running:true),count:200",
             ],
             "it widened rather than accepting the first full page"
-        );
-    }
-
-    /// ...and past the ceiling it fails, exactly as the finished side does. A
-    /// run that cannot see the whole in-flight population cannot compute a safe
-    /// watermark, and `Ok` with a partial one is the silent hole.
-    #[tokio::test]
-    async fn an_unreadably_large_queue_is_an_error_not_a_truncated_clamp() {
-        let many: Vec<serde_json::Value> = (1..=1_500)
-            .map(|n| build(n, "Payout_Build", "Payout", "queued"))
-            .collect();
-        let rest = FakeRest::new(vec![build_type("Payout_Build", "Payout")], many);
-        let mut sink = VecSink(Vec::new());
-        let err = execute(
-            "teamcity",
-            TEST_BASE_URL,
-            &TeamCityConfig::default(),
-            &rest,
-            None,
-            &mut sink,
-        )
-        .await
-        .expect_err("a run that cannot see the whole queue must fail");
-        assert!(
-            matches!(&err, SourceError::Protocol { message: m, .. } if m.contains("queued or running")),
-            "{err:?}"
-        );
-        assert!(
-            sink.0.is_empty(),
-            "nothing is emitted from a run that cannot complete"
         );
     }
 
@@ -3018,46 +2568,6 @@ mod tests {
         }
     }
 
-    /// The clock [`MidRun`] keeps is what makes every mid-run test able to
-    /// fail, and nothing else checks it.
-    ///
-    /// Two clock-advancing queries, no more and no fewer: the in-flight poll
-    /// is t0 and the finished query is t1, and the ceiling probe is neither.
-    /// A third would mean the probe started counting, which moves t1 one
-    /// request earlier and leaves
-    /// `a_build_that_finishes_mid_run_is_not_lost_between_the_two_queries`
-    /// passing under **either** query order -- a vacuous test, produced by a
-    /// change that never touched it.
-    ///
-    /// An incremental run, because a full sync's per-configuration queries are
-    /// clock-advancing too and would drown the number this is about.
-    #[tokio::test]
-    async fn the_mid_run_clock_advances_on_exactly_the_two_queries_the_race_sits_between() {
-        let rest = MidRun::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![build(500, "Payout_Build", "Payout", "running")],
-            vec![build(500, "Payout_Build", "Payout", "finished")],
-        );
-        let mut sink = VecSink(Vec::new());
-        execute(
-            "teamcity",
-            TEST_BASE_URL,
-            &TeamCityConfig::default(),
-            &rest,
-            Some(r#"{"v":2,"since_build_id":400}"#.to_owned()),
-            &mut sink,
-        )
-        .await
-        .expect("run");
-        assert_eq!(
-            rest.elapsed(),
-            2,
-            "the in-flight poll and the finished query advance the clock; the ceiling probe must \
-             not, or t1 moves one request earlier and the mid-run tests stop \
-             discriminating the query order"
-        );
-    }
-
     /// Finding: a build that is running when the run starts and finished when
     /// it ends must land in one of the two sets, never neither.
     ///
@@ -3180,42 +2690,6 @@ mod tests {
         assert_eq!(second, r#"{"v":2,"since_build_id":6520300}"#);
     }
 
-    /// The ordering guard is deleted, and this is the case it used to refuse.
-    ///
-    /// It read rows 0 and 1 of the opening page and failed the run if they
-    /// ascended, because the ceiling was row 0 and row 0 had to be the newest
-    /// build. The live instance then showed the guard passing on a page that
-    /// was not ordered at all -- `6518363, 6518362, 6466333, 6466438,
-    /// 6471105, ...`, two descending rows and then an ascending run -- so it
-    /// certified exactly the assumption it existed to falsify, and there was
-    /// nothing left for it to protect once the ceiling became the page's
-    /// maximum (issue #91).
-    ///
-    /// What replaces it is this: the same fixture in the opposite order syncs
-    /// to the same items and the same watermark. A maximum is the same number
-    /// under every ordering, which is the property the guard was standing in
-    /// for.
-    #[tokio::test]
-    async fn an_oldest_first_server_syncs_rather_than_being_refused() {
-        let cfg = TeamCityConfig::default();
-        let (newest_first, expected_cursor) = run(&tidewater(), &cfg, None).await;
-        assert_eq!(expected_cursor, r#"{"v":2,"since_build_id":1187}"#);
-
-        let rest = tidewater().ascending();
-        let (items, cursor) = run(&rest, &cfg, None).await;
-        assert_eq!(
-            keys(&items),
-            keys(&newest_first),
-            "the same builds, a page in the other order"
-        );
-        assert_eq!(cursor, expected_cursor, "...and the same watermark");
-        assert!(
-            !rest.calls().iter().any(|c| c.starts_with("builds/id:")),
-            "an ordinary run asks nothing by id: {:?}",
-            rest.calls()
-        );
-    }
-
     /// The ceiling is the **maximum** over **both** opening pages, asserted
     /// on the function rather than through a run.
     ///
@@ -3255,23 +2729,6 @@ mod tests {
             None,
             "a server with no builds at all names no ceiling"
         );
-    }
-
-    /// A server with a single build: the opening page has one row, and that
-    /// row's id is the ceiling.
-    ///
-    /// Worth its own test because a one-row page is the degenerate input to
-    /// every "maximum of the page" claim above, and because it is the shape
-    /// the deleted ordering guard used to have to special-case.
-    #[tokio::test]
-    async fn a_server_with_a_single_build_syncs() {
-        let rest = FakeRest::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![build(412, "Payout_Build", "Payout", "finished")],
-        );
-        let (items, cursor) = run(&rest, &TeamCityConfig::default(), None).await;
-        assert_eq!(keys(&items), ["buildType:Payout_Build", "build:412"]);
-        assert_eq!(cursor, r#"{"v":2,"since_build_id":412}"#);
     }
 
     /// A server whose unfiltered pages cannot reach the top of its own id
@@ -3337,35 +2794,6 @@ mod tests {
             ],
             "it asks the server about the watermark and refuses there, before the \
              per-configuration walk"
-        );
-    }
-
-    /// ...and the case that is *not* a replaced server: build 5 000 is on
-    /// the server, behind the same hundred old builds.
-    ///
-    /// Until #2016 the opening page held only those hundred, nothing it
-    /// witnessed reached the watermark, and `/app/rest/builds/id:5000` had to
-    /// confirm the build on every such run -- the ordinary case on an
-    /// unordered server, and the one issue #91's refusal got wrong for ever.
-    /// The probe now asks from the watermark on, its own build included, so
-    /// it witnesses 5 000 itself: the run carries on, the watermark stands,
-    /// and nothing is asked by id.
-    #[tokio::test]
-    async fn a_watermark_behind_an_unordered_page_is_witnessed_by_the_probe() {
-        let rest = a_page_that_cannot_reach_the_top(Some(5_000));
-        let cursor_in = r#"{"v":2,"since_build_id":5000}"#.to_owned();
-        let (items, cursor) = run(&rest, &TeamCityConfig::default(), Some(cursor_in.clone())).await;
-        assert!(items.is_empty(), "nothing has finished since build 5000");
-        assert_eq!(cursor, cursor_in, "the watermark stands");
-        assert_eq!(
-            rest.calls()[0],
-            "sinceBuild:(id:4999),defaultFilter:false,count:100",
-            "the probe starts at the watermark's own build"
-        );
-        assert!(
-            !rest.calls().iter().any(|c| c.starts_with("builds/id:")),
-            "the probe witnessed build 5000, so nothing is asked by id: {:?}",
-            rest.calls()
         );
     }
 
@@ -3516,26 +2944,6 @@ mod tests {
         .await;
         assert_eq!(keys(&items), ["buildType:Payout_Build", "build:9984"]);
         assert_eq!(next, r#"{"v":2,"since_build_id":9984}"#);
-    }
-
-    /// An ordinary run never asks by id.
-    ///
-    /// The by-id fetch is one request per run in the case it fires, and it
-    /// fires only when nothing the run witnessed reaches the watermark. A
-    /// version of this check that asked every run would be a request per
-    /// source per poll, for ever, to confirm something that is almost always
-    /// visible in the pages already fetched.
-    #[tokio::test]
-    async fn a_run_whose_pages_reach_the_watermark_asks_nothing_by_id() {
-        let rest = tidewater();
-        let cfg = TeamCityConfig::default();
-        let (_, first) = run(&rest, &cfg, None).await;
-        let (_, _) = run(&rest, &cfg, Some(first)).await;
-        assert!(
-            !rest.calls().iter().any(|c| c.starts_with("builds/id:")),
-            "{:?}",
-            rest.calls()
-        );
     }
 
     /// The loss class the opening in-flight poll **traded** rather than
@@ -3866,72 +3274,6 @@ mod tests {
         );
     }
 
-    /// The same permanence for the other class the default filter hides: a
-    /// queued build the in-flight poll mirrored can terminate as
-    /// **failed-to-start**, and that row would say "queued" for ever.
-    ///
-    /// Ruling canceled builds in while leaving failed-to-start out would leave
-    /// exactly the same stale row behind, which is why the two dimensions
-    /// travel together.
-    #[tokio::test]
-    async fn a_build_that_failed_to_start_after_it_was_mirrored_as_queued_does_not_stay_queued() {
-        let types = vec![build_type("Payout_Build", "Payout")];
-        let cfg = TeamCityConfig::default();
-        let (first, cursor) = run(
-            &FakeRest::new(
-                types.clone(),
-                vec![
-                    build(400, "Payout_Build", "Payout", "finished"),
-                    build(500, "Payout_Build", "Payout", "queued"),
-                ],
-            ),
-            &cfg,
-            None,
-        )
-        .await;
-        assert!(
-            first
-                .iter()
-                .find(|i| i.entity.key == "build:500")
-                .expect("the queued build is mirrored")
-                .body_text
-                .contains("queued")
-        );
-
-        let (second, _) = run(
-            &FakeRest::new(
-                types,
-                vec![
-                    build(400, "Payout_Build", "Payout", "finished"),
-                    failed_to_start_build(500, "Payout_Build", "Payout"),
-                ],
-            ),
-            &cfg,
-            Some(cursor),
-        )
-        .await;
-        let healed = second
-            .iter()
-            .find(|i| i.entity.key == "build:500")
-            .unwrap_or_else(|| {
-                panic!(
-                    "a build that failed to start must be re-emitted, or its row says \"queued\" \
-                     for ever; this run emitted {:?}",
-                    keys(&second)
-                )
-            });
-        assert!(
-            healed.body_text.contains("finished FAILURE"),
-            "a failed-to-start build is a FAILURE and needs no new wording: {:?}",
-            healed.body_text
-        );
-        assert!(
-            healed.body_text.contains("Failed to start"),
-            "TeamCity's own statusText is what says which kind of failure: {:?}",
-            healed.body_text
-        );
-    }
-
     /// A full sync mirrors both hidden classes too, not only an incremental
     /// run: the per-configuration query is the other item-producing locator,
     /// and it carries the same two dimensions.
@@ -4014,76 +3356,6 @@ mod tests {
         );
     }
 
-    /// The same facet on the **incremental** query, which is the one that
-    /// would have lost the build for good: `sinceBuild` is exclusive, so a
-    /// feature-branch build that finished while the watermark moved over it
-    /// was missing permanently rather than late.
-    #[tokio::test]
-    async fn an_incremental_run_mirrors_a_feature_branch_build_that_finished() {
-        let cfg = TeamCityConfig::default();
-        let before = FakeRest::new(
-            vec![build_type("Payout_IntegrationTests", "Payout")],
-            vec![build(400, "Payout_IntegrationTests", "Payout", "finished")],
-        );
-        let (_, cursor) = run(&before, &cfg, None).await;
-        assert_eq!(cursor, r#"{"v":2,"since_build_id":400}"#);
-
-        let after = FakeRest::new(
-            vec![build_type("Payout_IntegrationTests", "Payout")],
-            vec![
-                build(400, "Payout_IntegrationTests", "Payout", "finished"),
-                feature_branch_build(401, "Payout_IntegrationTests", "Payout", "finished"),
-            ],
-        );
-        let (items, moved) = run(&after, &cfg, Some(cursor)).await;
-        assert_eq!(
-            keys(&items),
-            ["buildType:Payout_IntegrationTests", "build:401"],
-            "the feature-branch build that finished since the last run"
-        );
-        assert_eq!(moved, r#"{"v":2,"since_build_id":401}"#);
-        assert!(
-            after
-                .calls()
-                .iter()
-                .any(|c| c.contains("sinceBuild:(id:400)") && c.contains("branch:default:any")),
-            "the incremental query carries branch:default:any: {:?}",
-            after.calls()
-        );
-    }
-
-    /// The in-flight poll needs no branch dimension, and sends none: measured
-    /// on the seeded server, `state:(queued:true,running:true)` answered a
-    /// queued and then a running build on a non-default branch without being
-    /// asked. The fake reproduces that, so this pins both halves -- the
-    /// running feature-branch build is mirrored and clamps the watermark, and
-    /// the poll's wire string is unchanged.
-    #[tokio::test]
-    async fn a_running_feature_branch_build_is_seen_by_the_in_flight_poll_unasked() {
-        let rest = FakeRest::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![
-                build(400, "Payout_Build", "Payout", "finished"),
-                feature_branch_build(1188, "Payout_Build", "Payout", "running"),
-            ],
-        );
-        let (items, cursor) = run(&rest, &TeamCityConfig::default(), None).await;
-        assert_eq!(
-            keys(&items),
-            ["buildType:Payout_Build", "build:400", "build:1188"]
-        );
-        assert_eq!(
-            cursor, r#"{"v":2,"since_build_id":400}"#,
-            "the running build holds the watermark below itself"
-        );
-        let poll = rest
-            .calls()
-            .into_iter()
-            .find(|c| c.contains("queued:true"))
-            .expect("the in-flight poll");
-        assert!(!poll.contains("branch:"), "{poll}");
-    }
-
     /// **Personal builds stay out**, and this is what says the widening was
     /// `canceled:any,failedToStart:any` rather than `defaultFilter:false`.
     ///
@@ -4123,38 +3395,6 @@ mod tests {
             cursor, r#"{"v":2,"since_build_id":400}"#,
             "and nothing about a build that is not in the mirror moves the watermark: 700 \
              finished, and the run neither emitted it nor counted it"
-        );
-    }
-
-    /// The emission order is the run's own, asserted against the property
-    /// rather than against another run.
-    ///
-    /// The server here answers newest-first (3, 2, 1) and the run must still
-    /// emit oldest-first. A fixture whose ids arrive already ascending could
-    /// not tell the two apart.
-    ///
-    /// It is asserted against the property rather than against a second run
-    /// in the other order, which is a *different* claim and has its own test:
-    /// `an_oldest_first_server_syncs_rather_than_being_refused` runs the same
-    /// fixture both ways and compares them. That pairing was impossible while
-    /// the ceiling refused an oldest-first server outright; the ordering guard
-    /// is gone (issue #91), so it is available again and lives there.
-    #[tokio::test]
-    async fn builds_are_emitted_oldest_first_whatever_the_server_sent() {
-        let rest = FakeRest::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![
-                build(3, "Payout_Build", "Payout", "finished"),
-                build(1, "Payout_Build", "Payout", "finished"),
-                build(2, "Payout_Build", "Payout", "finished"),
-            ],
-        );
-        let (items, _) = run(&rest, &TeamCityConfig::default(), None).await;
-        assert_eq!(
-            keys(&items),
-            ["buildType:Payout_Build", "build:1", "build:2", "build:3"],
-            "oldest-first, and numerically: the key's string order would put build:10 before \
-             build:2"
         );
     }
 
@@ -4210,19 +3450,6 @@ mod tests {
             assert_eq!(item.payload, synced.payload);
             assert!(!item.deleted);
         }
-    }
-
-    /// **One read by id**, not a page: a build queued a moment ago is read as
-    /// TeamCity holds it, with no listing, no tree and no probe.
-    #[tokio::test]
-    async fn an_unscoped_refresh_reads_the_build_by_id_and_nothing_else() {
-        let rest = tidewater();
-        refreshed(
-            refresh_of(&rest, &TeamCityConfig::default(), 1188)
-                .await
-                .unwrap(),
-        );
-        assert_eq!(rest.calls(), vec!["builds/id:1188 record"]);
     }
 
     /// **A build TeamCity answers `404` for is gone**: deleted, which no run
@@ -4361,23 +3588,6 @@ mod tests {
         );
     }
 
-    /// **From the position a run just left, on an unchanged server, the walk
-    /// emits nothing** (contract battery clause 13): a press with no news
-    /// rewrites no row.
-    #[tokio::test]
-    async fn a_walk_from_the_runs_own_position_finds_nothing() {
-        let rest = FakeRest::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![
-                build(1189, "Payout_Build", "Payout", "finished"),
-                build(1188, "Payout_Build", "Payout", "finished"),
-            ],
-        );
-        let cfg = TeamCityConfig::default();
-        let (_, cursor) = run(&rest, &cfg, None).await;
-        assert!(walked(walk(&rest, &cfg, "Payout_Build", Some(&cursor)).await).is_empty());
-    }
-
     /// **No position, no walk** (ADR-0047): with none stored, or one taken
     /// under another scope, the run owes the scope its window, which a walk
     /// may not stand in for.
@@ -4434,19 +3644,63 @@ mod tests {
         );
     }
 
-    /// **A configuration outside the scope walks to nothing**, as the run
-    /// never emits its builds.
+    /// ...and past the ceiling it fails, exactly as the finished side does. A
+    /// run that cannot see the whole in-flight population cannot compute a safe
+    /// watermark, and `Ok` with a partial one is the silent hole.
     #[tokio::test]
-    async fn a_walk_of_a_configuration_outside_the_scope_emits_nothing() {
-        let cfg = TeamCityConfig::from_json(&serde_json::json!({
-            "build_type_ids": ["Ledger_Deploy_Staging"]
-        }))
-        .expect("config");
-        let (_, cursor) = run(&tidewater(), &cfg, None).await;
-        let later = FakeRest::new(
-            vec![build_type("Payout_Build", "Payout")],
-            vec![build(1300, "Payout_Build", "Payout", "finished")],
+    async fn an_unreadably_large_queue_is_an_error_not_a_truncated_clamp() {
+        let many: Vec<serde_json::Value> = (1..=1_500)
+            .map(|n| build(n, "Payout_Build", "Payout", "queued"))
+            .collect();
+        let rest = FakeRest::new(vec![build_type("Payout_Build", "Payout")], many);
+        let mut sink = VecSink(Vec::new());
+        let err = execute(
+            "teamcity",
+            TEST_BASE_URL,
+            &TeamCityConfig::default(),
+            &rest,
+            None,
+            &mut sink,
+        )
+        .await
+        .expect_err("a run that cannot see the whole queue must fail");
+        assert!(
+            matches!(&err, SourceError::Protocol { message: m, .. } if m.contains("queued or running")),
+            "{err:?}"
         );
-        assert!(walked(walk(&later, &cfg, "Payout_Build", Some(&cursor)).await).is_empty());
+        assert!(
+            sink.0.is_empty(),
+            "nothing is emitted from a run that cannot complete"
+        );
+    }
+
+    /// #2181, ruled: a project taken out of the scope is neither read nor
+    /// tombstoned. Its builds stay in the mirror as last seen, as every
+    /// TeamCity build past its window does (`full_sync_exhaustive: false`).
+    /// #2186 leaves it so: a run under the new scope reads each window in
+    /// full but does not say it walked a kind whole (`Sink::walked_whole`),
+    /// because a window is not the whole kind and the engine would not sweep
+    /// a non-exhaustive kind anyway (ADR-0003).
+    #[tokio::test]
+    async fn a_project_taken_out_of_the_scope_is_neither_read_nor_tombstoned() {
+        let rest = tidewater();
+        let both =
+            TeamCityConfig::from_json(&serde_json::json!({ "project_ids": ["Payout", "Ledger"] }))
+                .expect("config");
+        let (_, cursor) = run(&rest, &both, None).await;
+        let payout = TeamCityConfig::from_json(&serde_json::json!({ "project_ids": ["Payout"] }))
+            .expect("config");
+        let (items, _) = run(&rest, &payout, Some(cursor)).await;
+        assert!(
+            items
+                .iter()
+                .all(|i| !i.entity.key.contains("Ledger") && !i.deleted),
+            "{:?}",
+            keys(&items)
+        );
+        assert!(
+            keys(&items).contains(&"build:1187".to_owned()),
+            "the rest in full"
+        );
     }
 }

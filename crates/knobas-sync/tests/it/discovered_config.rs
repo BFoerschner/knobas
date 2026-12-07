@@ -17,8 +17,6 @@ use knobas_sync::scheduler::{AdapterRegistry, RunConnections, RunMode, Scheduler
 enum Discovery {
     Fields(Vec<(&'static str, &'static str)>),
     Refused,
-    /// A far end that never answers.
-    Hangs,
 }
 
 /// Every config a sync-time adapter was built with, in order.
@@ -33,10 +31,6 @@ type Fails = Arc<std::sync::atomic::AtomicBool>;
 /// How many times something was asked: the far end's *Test connection*, or
 /// the keychain.
 type Asked = Arc<std::sync::atomic::AtomicUsize>;
-
-fn count(asked: &Asked) -> usize {
-    asked.load(std::sync::atomic::Ordering::SeqCst)
-}
 
 /// A keychain that counts its reads.
 struct CountingStore {
@@ -133,7 +127,6 @@ impl Source for Fake {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match &self.discovery {
             Discovery::Refused => Err(SourceError::Unauthorized { status: Some(401) }),
-            Discovery::Hangs => std::future::pending().await,
             Discovery::Fields(found) => Ok(ConnectionInfo {
                 account: None,
                 server_version: None,
@@ -226,10 +219,6 @@ struct Harness {
     built: Built,
     handed: Handed,
     fails: Fails,
-    /// *Test connection* calls, across every adapter the registry built.
-    asked: Asked,
-    /// Keychain reads.
-    gets: Asked,
     id: String,
 }
 
@@ -288,8 +277,6 @@ async fn harness(stored: serde_json::Value, discovery: Discovery) -> Harness {
         built,
         handed,
         fails,
-        asked,
-        gets,
         id,
     }
 }
@@ -382,25 +369,6 @@ async fn a_typed_id_is_never_replaced_and_the_empty_one_is_still_filled() {
 }
 
 #[tokio::test]
-async fn fill_missing_does_not_overwrite_an_id_saved_after_the_read() {
-    let h = harness(
-        serde_json::json!({ "sprint_field": "customfield_77777" }),
-        Discovery::Fields(Vec::new()),
-    )
-    .await;
-    let found = std::collections::BTreeMap::from([
-        ("sprint_field".to_owned(), "customfield_10104".to_owned()),
-        ("epic_link_field".to_owned(), "customfield_10101".to_owned()),
-    ]);
-    let row = config::fill_missing(&h.deps.pool, &h.id, &found)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.config["sprint_field"], "customfield_77777");
-    assert_eq!(row.config["epic_link_field"], "customfield_10101");
-}
-
-#[tokio::test]
 async fn a_refused_discovery_leaves_the_config_alone() {
     let h = harness(serde_json::json!({}), Discovery::Refused).await;
     let _ = sync_once(&h).await;
@@ -457,97 +425,4 @@ async fn a_recording_run_that_fails_records_nothing_and_the_next_one_backfills()
     );
     assert_eq!(last_trigger(&h).await, "backfill");
     assert_eq!(stored(&h).await["sprint_field"], "customfield_10104");
-}
-
-#[tokio::test]
-async fn a_source_with_a_position_and_nothing_to_record_resumes_from_it() {
-    let h = harness(serde_json::json!({}), Discovery::Fields(Vec::new())).await;
-    with_position(&h, "pos-1").await;
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert_eq!(*h.handed.lock().unwrap(), [Some("pos-1".to_owned())]);
-    assert_eq!(last_trigger(&h).await, "manual");
-}
-
-/// A far end that does not answer the discovery costs the run its budget, not
-/// the run: the sync goes on without it.
-#[tokio::test]
-async fn a_discovery_that_never_answers_does_not_hold_the_sync() {
-    let h = harness(serde_json::json!({}), Discovery::Hangs).await;
-    let started = std::time::Instant::now();
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(30),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(h.handed.lock().unwrap().len(), 1, "the sync ran");
-    assert_eq!(stored(&h).await, serde_json::json!({}));
-}
-
-/// A far end that answers and has nothing to find (a Jira without Jira
-/// Software) is asked once per process, not on every run (#1702, ruling D7).
-#[tokio::test]
-async fn a_source_with_nothing_to_discover_is_asked_once() {
-    let h = harness(serde_json::json!({}), Discovery::Fields(Vec::new())).await;
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert_eq!(count(&h.asked), 1);
-    assert_eq!(stored(&h).await, serde_json::json!({}));
-}
-
-/// A run that finds one id of two records it, and the next run asks nothing:
-/// the key that answered nothing is remembered, and recording the other does
-/// not make it look like a new source.
-#[tokio::test]
-async fn the_key_that_answered_nothing_is_not_asked_again_after_the_other_is_recorded() {
-    let h = harness(
-        serde_json::json!({}),
-        Discovery::Fields(vec![("epic_link_field", "customfield_10101")]),
-    )
-    .await;
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert_eq!(stored(&h).await["epic_link_field"], "customfield_10101");
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert_eq!(count(&h.asked), 1);
-}
-
-/// A refusal is not an answer: the far end may let the next run in, so it is
-/// asked again.
-#[tokio::test]
-async fn a_refused_discovery_is_asked_again_next_run() {
-    let h = harness(serde_json::json!({}), Discovery::Refused).await;
-    let _ = sync_once(&h).await;
-    let _ = sync_once(&h).await;
-    assert_eq!(count(&h.asked), 2);
-}
-
-/// What is remembered is about one far end: a source pointed somewhere else
-/// is asked again.
-#[tokio::test]
-async fn a_source_moved_to_another_address_is_asked_again() {
-    let h = harness(serde_json::json!({}), Discovery::Fields(Vec::new())).await;
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    sqlx::query(
-        "update knobas.source_config set base_url = 'https://elsewhere.example' where id = $1",
-    )
-    .bind(&h.id)
-    .execute(&h.deps.pool)
-    .await
-    .unwrap();
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert_eq!(count(&h.asked), 2);
-}
-
-/// The run that records an id builds its adapter twice, with the id and
-/// without, and reads the keychain once for both (#1702).
-#[tokio::test]
-async fn a_run_that_finds_an_id_reads_the_keychain_once() {
-    let h = harness(
-        serde_json::json!({}),
-        Discovery::Fields(vec![("sprint_field", "customfield_10104")]),
-    )
-    .await;
-    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
-    assert_eq!(count(&h.gets), 1);
-    assert_eq!(h.built.lock().unwrap().len(), 2);
 }

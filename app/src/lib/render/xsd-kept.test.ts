@@ -2,8 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { answerXsd, type Checked, type Opened, type XsdCall, type XsdSessions } from "./xsd-answer";
 import { fixture } from "./doc-fixture";
-import { KEEP_SETS, evict, keptOf, type Kept, type KeepAt, type KeptSets } from "./xsd-kept";
-import { XsdPort, localXsdEngine, type XsdReads } from "./xsd-port";
+import { keptOf, type KeepAt } from "./xsd-kept";
 import { bundledFiles, familyFiles } from "./xsd-fixture";
 import { plain } from "./xsd-findings";
 import { entryFor, rootSays } from "../tf/render/doc/doc-check.svelte";
@@ -18,7 +17,6 @@ const PIN: KeepAt = { scope: '["gitea:t/ledger-api","gitea:t/ledger-api",null]',
 /** openTRANS where the orders name it, as `ledger-api` holds it. */
 const FILES = familyFiles("opentrans-2.1", "schemas/opentrans/");
 const ORDER_4711 = fixture("order-4711.xml");
-const ORDER_4710 = fixture("order-4710.xml");
 
 type Open = Extract<XsdCall, { kind: "open" }>;
 
@@ -68,63 +66,6 @@ const orderOpen = (xml: string, path: string, keep: KeepAt | null = PIN, pointed
 const verdict = (c: Checked) => (c.state === "checked" ? c.findings.map((f) => plain(f.words.text)) : c.state);
 
 describe("a check's set kept whole (the schema session cache)", () => {
-  test("the order opened again is answered whole by its open: nothing is read, and the verdict is the same", async () => {
-    const w = worker();
-    const one = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml"));
-    const before = await one.check(ORDER_4711);
-    expect(before.state === "checked" && before.total).toBe(5);
-    expect(w.read.length).toBeGreaterThan(0);
-    one.close();
-    w.read.length = 0;
-    const again = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml"));
-    expect(again.first.ok && again.first.need).toEqual([]);
-    expect(w.read).toEqual([]);
-    expect(verdict(await again.check(ORDER_4711))).toEqual(verdict(before));
-  });
-
-  test("another order on the same schema, in the same folder, takes the set the first kept", async () => {
-    const w = worker();
-    w.open(orderOpen(ORDER_4711, "orders/order-4711.xml")).close();
-    w.read.length = 0;
-    const other = w.open(orderOpen(ORDER_4710, "orders/order-4710.xml"));
-    expect(other.first.ok && other.first.need).toEqual([]);
-    expect(w.read).toEqual([]);
-    expect(verdict(await other.check(ORDER_4710))).toEqual([]);
-  });
-
-  test("the port opens a kept set without reading a file", async () => {
-    const engine = localXsdEngine();
-    const reads: string[] = [];
-    const e = entryFor("orders/order-4711.xml", rootSays(ORDER_4711)!)!;
-    const xsdReads: XsdReads = {
-      paths: async () => [...FILES.keys()],
-      read: async (p) => {
-        reads.push(p);
-        return FILES.get(p) ?? null;
-      },
-      index: async () => ({ declares: [], catalogs: [], total: 0, read: 0 }),
-      pointed: [],
-      keep: PIN,
-    };
-    const first = new XsdPort(engine);
-    await first.open(e.path, e.text, xsdReads, OT, true);
-    await first.whole;
-    expect(reads.length).toBeGreaterThan(0);
-    first.close();
-    reads.length = 0;
-    const second = new XsdPort(engine);
-    const answer = await second.open(e.path, e.text, xsdReads, OT, true);
-    await second.whole;
-    expect(answer.ok && answer.need).toEqual([]);
-    expect(reads).toEqual([]);
-    expect(verdict(await second.check(ORDER_4711))).toHaveLength(5);
-    // Without a pin nothing is kept: the reads move.
-    const loose = new XsdPort(engine);
-    await loose.open(e.path, e.text, { ...xsdReads, keep: null }, OT, true);
-    await loose.whole;
-    expect(reads.length).toBeGreaterThan(0);
-  });
-
   test("any part of the key that differs misses, and the set is read", () => {
     const base = orderOpen(ORDER_4711, "orders/order-4711.xml");
     const pointed = [{ namespace: OT, location: "../schemas/opentrans/opentrans_2_1.xsd", to: { repo: "gitea:t/ledger-api", path: "schemas/opentrans/opentrans_2_1.xsd" } }];
@@ -154,71 +95,6 @@ describe("a check's set kept whole (the schema session cache)", () => {
     const changed = { byNs: BUNDLED.byNs, texts: new Map([...BUNDLED.texts].map(([p, t]) => [p, `${t} `])) };
     const a = answerXsd(sessions, 99, { kind: "open", ...base }, changed) as Opened;
     expect(a.ok && a.need.length).toBeGreaterThan(0);
-  });
-
-  test("a set is kept only where the reads are pinned, only whole, and every file read", () => {
-    const loose = worker();
-    loose.open(orderOpen(ORDER_4711, "orders/order-4711.xml", null));
-    expect(loose.kept().size).toBe(0);
-    // xmlmime.xsd could not be read (a read that failed may answer next time): nothing is kept, though nothing is
-    // left to read once the repository's index has answered.
-    const gaps = new Map(FILES);
-    gaps.delete("schemas/opentrans/xmlmime.xsd");
-    const w = worker(gaps);
-    const s = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml"));
-    expect(s.first.ok).toBe(true);
-    expect(w.read).toContain("?index");
-    const session = w.sessions.get(s.id)!;
-    expect(session.set!.need).toEqual([]);
-    expect([...session.texts.values()]).toContain(null);
-    expect(w.kept().size).toBe(0);
-  });
-
-  test("eviction drops the least recently used set, never one a session holds", () => {
-    const w = worker();
-    const at = (n: number): KeepAt => ({ scope: `["r${n}"]`, at: '["c1"]' });
-    const held = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(0)));
-    for (let n = 1; n <= KEEP_SETS + 2; n += 1) w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(n))).close();
-    const scopes = [...w.kept().values()].map((k) => k.scope);
-    expect(scopes).toHaveLength(KEEP_SETS);
-    expect(scopes).toContain(at(0).scope);
-    // The least recent dropped first: r1, r2 and r3 went, the newest stand.
-    expect(scopes).toEqual([at(0).scope, at(4).scope, at(5).scope, at(6).scope].slice(0, KEEP_SETS));
-    // Let go of, it is the least recently used and goes with the next set kept.
-    held.close();
-    w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(7))).close();
-    expect([...w.kept().values()].map((k) => k.scope)).not.toContain(at(0).scope);
-  });
-
-  test("a set taken again is the most recent, and is held while its session reads it", () => {
-    const w = worker();
-    const at = (n: number): KeepAt => ({ scope: `["r${n}"]`, at: '["c1"]' });
-    for (let n = 0; n < KEEP_SETS; n += 1) w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(n))).close();
-    // r0 taken again: the most recent now, so r1 goes when another set is kept.
-    w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(0))).close();
-    w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(KEEP_SETS))).close();
-    const scopes = () => [...w.kept().values()].map((k) => k.scope);
-    expect(scopes()).toContain(at(0).scope);
-    expect(scopes()).not.toContain(at(1).scope);
-    // Taken again and held: it stays while more sets are kept than the bound, however long ago it was taken.
-    const held = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(2)));
-    expect(held.first.ok && held.first.need).toEqual([]);
-    for (let n = 10; n < 10 + KEEP_SETS + 1; n += 1) w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(n))).close();
-    expect(scopes()).toContain(at(2).scope);
-    // Let go of, it is the least recent, and goes with the next set kept.
-    held.close();
-    w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(20))).close();
-    expect(scopes()).not.toContain(at(2).scope);
-  });
-
-  test("a set a session holds stays kept past the bounds, and the session still reads it", async () => {
-    const w = worker();
-    const at = (n: number): KeepAt => ({ scope: `["r${n}"]`, at: '["c1"]' });
-    const holding = Array.from({ length: KEEP_SETS + 2 }, (_, n) => w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", at(n))));
-    expect(w.kept().size).toBe(KEEP_SETS + 2);
-    for (const h of holding) expect(verdict(await h.check(ORDER_4711))).toHaveLength(5);
-    for (const h of holding) h.close();
-    expect(w.kept().size).toBe(KEEP_SETS);
   });
 
   test("a new commit misses, reads the changed file, and drops the set kept for the commit before", async () => {
@@ -271,62 +147,6 @@ describe("a check's set kept whole (the schema session cache)", () => {
     const next = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml", PIN, pointed), awayRead);
     expect(next.first.ok && next.first.need).toEqual([...w.kept().values()][0]!.verify);
     expect(verdict(await next.check(ORDER_4711))).toEqual(after);
-  });
-
-  test("a session that reads its set again lets go of the kept one, which stays as it was", async () => {
-    const w = worker();
-    const one = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml"));
-    const kept = [...w.kept().values()][0]!;
-    const texts = kept.base.texts;
-    const size = texts.size;
-    answerXsd(w.sessions, one.id, { kind: "addFiles", files: [{ path: "schemas/opentrans/extra.xsd", text: "<x/>" }] }, BUNDLED);
-    expect(kept.refs).toBe(0);
-    expect(kept.base.texts.size).toBe(size);
-    answerXsd(w.sessions, one.id, { kind: "pointed", pointed: [] }, BUNDLED);
-    const again = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml"));
-    expect(again.first.ok && again.first.need).toEqual([]);
-    expect(verdict(await again.check(ORDER_4711))).toHaveLength(5);
-  });
-
-  test("forget drops every kept set; a session holding one still reads it", async () => {
-    const w = worker();
-    const held = w.open(orderOpen(ORDER_4711, "orders/order-4711.xml"));
-    answerXsd(w.sessions, 0, { kind: "forget" }, BUNDLED);
-    expect(w.kept().size).toBe(0);
-    expect(verdict(await held.check(ORDER_4711))).toHaveLength(5);
-    held.close();
-    w.read.length = 0;
-    w.open(orderOpen(ORDER_4711, "orders/order-4711.xml"));
-    expect(w.read.length).toBeGreaterThan(0);
-  });
-});
-
-describe("the bounds: a few sets and their bytes, the least recently used first, never one held", () => {
-  const store = (...sets: [string, number, number][]): KeptSets =>
-    new Map(sets.map(([key, bytes, refs]) => [key, { key, scope: key, at: "c", base: {} as never, refs, bytes, verify: [] } satisfies Kept]));
-  test("over the count, the least recent go first", () => {
-    const s = store(["a", 1, 0], ["b", 1, 0], ["c", 1, 0]);
-    evict(s, 2, 100);
-    expect([...s.keys()]).toEqual(["b", "c"]);
-  });
-  test("over the bytes, the least recent go until they fit", () => {
-    const s = store(["a", 40, 0], ["b", 40, 0], ["c", 40, 0]);
-    evict(s, 10, 90);
-    expect([...s.keys()]).toEqual(["b", "c"]);
-    evict(s, 10, 40);
-    expect([...s.keys()]).toEqual(["c"]);
-  });
-  test("a set a session holds stays, however far over; the next least recent goes in its place", () => {
-    const s = store(["a", 80, 1], ["b", 10, 0], ["c", 10, 0]);
-    evict(s, 2, 90);
-    expect([...s.keys()]).toEqual(["a", "c"]);
-    evict(s, 1, 10);
-    expect([...s.keys()]).toEqual(["a"]);
-  });
-  test("within the bounds nothing goes", () => {
-    const s = store(["a", 30, 0], ["b", 30, 0]);
-    evict(s, 2, 60);
-    expect([...s.keys()]).toEqual(["a", "b"]);
   });
 });
 

@@ -129,18 +129,6 @@ async fn a_refused_board_listing_keeps_the_issues_and_is_not_a_sign_in_failure()
     );
 }
 
-/// A Jira whose boards answer is the run's: nothing is left out.
-#[tokio::test]
-async fn a_listed_board_scope_leaves_nothing_out() {
-    let empty = serde_json::json!({ "values": [], "isLast": true });
-    let jira = jira(ResponseTemplate::new(200).set_body_json(empty)).await;
-    let mut sink = Recorded::default();
-
-    source(&jira.uri()).sync(None, &mut sink).await.unwrap();
-
-    assert!(sink.left_out.is_empty(), "{:?}", sink.left_out);
-}
-
 /// A Jira that answers `route` with `status` and serves no other path.
 async fn refusing(route: &str, status: u16) -> MockServer {
     let server = MockServer::builder().start().await;

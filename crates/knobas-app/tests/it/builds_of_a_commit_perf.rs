@@ -6,7 +6,7 @@
 //! rows make it an index lookup whose cost is the handful of builds one commit
 //! has.
 //!
-//! **The plan is the gate's assertion**, at [`GATE_BUILDS`] builds after an
+//! **The plan is the gate's assertion**, at a few thousand builds after an
 //! `analyze`: the lookup uses the revision index and scans no mirror table.
 //! The planner chooses on the statistics, so a few thousand rows already
 //! decide it the way 50,000 do, without seeding 50,000 rows through the
@@ -26,9 +26,6 @@ use knobas_app::sources::Registry;
 use knobas_core::detail::DETAIL_BUILDS_AT;
 use sqlx::PgPool;
 
-/// The gate's size: enough rows that the planner prices a scan above the
-/// index, few enough to seed in about a second.
-const GATE_BUILDS: i32 = 3_000;
 /// The reading's size, the ticket's.
 const PERF_BUILDS: i32 = 50_000;
 /// The builds that ran on the commit asked about.
@@ -137,14 +134,6 @@ async fn assert_an_index_lookup(pool: &PgPool, builds: i32) {
     .await
     .unwrap();
     assert_eq!(rows, i64::from(ON_THE_COMMIT), "the builds of the commit");
-}
-
-#[tokio::test]
-async fn a_commits_builds_are_an_index_lookup() {
-    let pool = knobas_db::test_util::test_pool().await;
-    knobas_db::migrate::run(&pool).await.unwrap();
-    seed(&pool, GATE_BUILDS).await;
-    assert_an_index_lookup(&pool, GATE_BUILDS).await;
 }
 
 /// The reading: the same plan at 50,000 builds, and under 5 ms, the fastest

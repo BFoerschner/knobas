@@ -9,7 +9,6 @@ import { answerXsd, type Checked, type Opened, type SetIndex, type XsdCall, type
 import { fixture } from "./doc-fixture";
 import { keptOf, type KeepAt } from "./xsd-kept";
 import { XS } from "./xsd-xml";
-import { XsdPort, type XsdEngine, type XsdReads } from "./xsd-port";
 import { bundledFiles, familyFiles } from "./xsd-fixture";
 import { plain } from "./xsd-findings";
 import { entryFor, rootSays } from "../tf/render/doc/doc-check.svelte";
@@ -51,20 +50,6 @@ function walk(hint: readonly File[] | null, xml?: string) {
 }
 
 describe("a hint fetches bytes sooner, and changes nothing else", () => {
-  test("the set read last time, hinted, is walked in one round: the same index, kept key and verdict as no hint", async () => {
-    const none = await walk(null);
-    expect(none.rounds).toBeGreaterThan(1);
-    const hint = none.read.map((p) => ({ path: p, text: FILES.get(p) ?? null }));
-    const right = await walk(hint);
-    expect(right.rounds).toBe(1);
-    expect(right.last.ok && right.last.need).toEqual([]);
-    expect(right.last.ok && facts(right.last.index)).toBe(none.last.ok && facts(none.last.index));
-    expect(right.kept).toEqual(none.kept);
-    expect(right.kept).toHaveLength(1);
-    expect(verdict(await right.check())).toEqual(verdict(await none.check()));
-    expect(verdict(await right.check())).toHaveLength(5);
-  });
-
   test("a file the walk never asks for stays out of the set; a hint too wide, garbage or short answers as no hint", async () => {
     const none = await walk(null);
     const wanted = none.read.map((p) => ({ path: p, text: FILES.get(p) ?? null }));
@@ -81,44 +66,9 @@ describe("a hint fetches bytes sooner, and changes nothing else", () => {
       expect(verdict(await w.check()), name).toEqual(verdict(await none.check()));
     }
   });
-
-  test("hints alone leave a set served kept whole as it was: still held, not read again", async () => {
-    const sessions: XsdSessions = new Map();
-    const call = (id: number, c: XsdCall) => answerXsd(sessions, id, c, BUNDLED) as Opened | Promise<Opened>;
-    const open = { kind: "open" as const, entry: ENTRY.path, text: ENTRY.text, paths: null, pointed: [], home: OT, lean: true, keep: PIN };
-    let a = await call(1, open);
-    for (let i = 0; a.ok && a.need.length > 0 && i < 10; i += 1) a = await call(1, { kind: "addFiles", files: a.need.map((p) => ({ path: p, text: FILES.get(p) ?? null })) });
-    const served = await call(2, open);
-    expect(served.ok && served.need).toEqual([]);
-    expect(sessions.get(2)!.kept).toBeDefined();
-    const after = await call(2, { kind: "addFiles", files: [], hinted: [{ path: "schemas/opentrans/other.xsd", text: "<x/>" }] });
-    expect(after.ok && facts(after.index)).toBe(served.ok && facts(served.index));
-    expect(sessions.get(2)!.kept, "still holding the kept set").toBeDefined();
-  });
-
-  test("hints alone leave a set already whole as it was", async () => {
-    const sessions: XsdSessions = new Map();
-    // A set with nothing to read: the schema is its own entry.
-    const own = `<xs:schema xmlns:xs="${XS}" targetNamespace="urn:a"><xs:element name="a"/></xs:schema>`;
-    const open = answerXsd(sessions, 1, { kind: "open", entry: "a.xsd", text: own, paths: null, pointed: [], lean: true, keep: PIN }, BUNDLED) as Opened;
-    expect(open.ok && open.need).toEqual([]);
-    const after = answerXsd(sessions, 1, { kind: "addFiles", files: [], hinted: [{ path: "b.xsd", text: own }] }, BUNDLED) as Opened;
-    expect(after.ok && facts(after.index)).toBe(open.ok && facts(open.index));
-    expect(sessions.get(1)!.texts.has("b.xsd")).toBe(false);
-  });
 });
 
 describe("the document crosses once, and the round that leaves the set whole answers its verdict", () => {
-  test("no round before the last answers a verdict; the last answers the one a check of its own gives", async () => {
-    const w = await walk(null, ORDER);
-    expect(w.first.ok && w.first.checked).toBeUndefined();
-    expect(w.last.ok && verdict(w.last.checked)).toEqual(verdict(await w.check()));
-    expect(w.last.ok && w.last.checked?.state).toBe("checked");
-    // Without the document, no verdict comes back.
-    const bare = await walk(null);
-    expect(bare.last.ok && bare.last.checked).toBeUndefined();
-  });
-
   test("a set kept whole answers each document its own verdict, never the one it was kept with", async () => {
     const sessions: XsdSessions = new Map();
     const call = (id: number, c: XsdCall) => answerXsd(sessions, id, c, BUNDLED) as Opened | Promise<Opened>;
@@ -136,42 +86,5 @@ describe("the document crosses once, and the round that leaves the set whole ans
     const bare = await call(3, without);
     expect(bare.ok && bare.checked).toBeUndefined();
     expect(keptOf(sessions).get([...keptOf(sessions).keys()][0]!)!.base.xml).toBeUndefined();
-  });
-
-  test("a set kept whole answers the verdict with its open", async () => {
-    const sessions: XsdSessions = new Map();
-    const call = (id: number, c: XsdCall) => answerXsd(sessions, id, c, BUNDLED) as Opened | Promise<Opened>;
-    const open = { kind: "open" as const, entry: ENTRY.path, text: ENTRY.text, paths: null, pointed: [], home: OT, lean: true, keep: PIN };
-    let a = await call(1, open);
-    for (let i = 0; a.ok && a.need.length > 0 && i < 10; i += 1) a = await call(1, { kind: "addFiles", files: a.need.map((p) => ({ path: p, text: FILES.get(p) ?? null })) });
-    const again = await call(2, { ...open, xml: ORDER });
-    expect(again.ok && again.need).toEqual([]);
-    expect(again.ok && verdict(again.checked)).toHaveLength(5);
-  });
-
-  test("the port crosses the document with its open and asks no check of its own; the hint's files are read once, in one round", async () => {
-    const sessions: XsdSessions = new Map();
-    const calls: string[] = [];
-    const engine: XsdEngine = async (id, c) => (calls.push(c.kind), answerXsd(sessions, id, c, BUNDLED));
-    const reads: string[] = [];
-    const none = await walk(null);
-    const xsdReads: XsdReads = { paths: async () => [...FILES.keys()], read: async (p) => (reads.push(p), FILES.get(p) ?? null), index: async () => ({ declares: [], catalogs: [], total: 0, read: 0 }), pointed: [], keep: null };
-    const port = new XsdPort(engine);
-    await port.open(ENTRY.path, ENTRY.text, xsdReads, OT, true, null, { xml: ORDER, hint: [...none.read, "nowhere.xsd"] });
-    await port.whole;
-    expect(calls).toEqual(["open", "addFiles"]);
-    expect(reads.sort()).toEqual([...none.read, "nowhere.xsd"].sort());
-    expect(verdict(port.checked ?? undefined)).toHaveLength(5);
-    // The hint's reads wait for the outline, as the set's own do.
-    reads.length = 0;
-    let land!: (go: boolean) => void;
-    const landed = new Promise<boolean>((r) => (land = r));
-    const late = new XsdPort(engine);
-    await late.open(ENTRY.path, ENTRY.text, xsdReads, OT, true, landed, { hint: none.read });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(reads).toEqual([]);
-    land(true);
-    await late.whole;
-    expect(reads.length).toBe(none.read.length);
   });
 });

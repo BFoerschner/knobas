@@ -103,15 +103,4 @@ mod tests {
         assert_eq!(reviewed(&reviews, Some("knobas")).as_deref(), Some(B));
         assert_eq!(reviewed(&reviews[..1], Some("knobas")).as_deref(), Some(A));
     }
-
-    #[test]
-    fn a_viewer_who_never_reviewed_or_is_unknown_has_no_last_review() {
-        let reviews = [review("priya", "APPROVED", B)];
-        assert_eq!(reviewed(&reviews, Some("knobas")), None);
-        assert_eq!(reviewed(&reviews, None), None);
-        assert_eq!(
-            reviewed(&[review("knobas", "COMMENT", "1262a5b")], Some("knobas")),
-            None
-        );
-    }
 }

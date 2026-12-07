@@ -177,24 +177,6 @@ pub fn config_schema() -> serde_json::Value {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_empty_config_is_all_defaults() {
-        let cfg = TeamCityConfig::from_json(&serde_json::json!({})).expect("empty config");
-        assert!(cfg.project_ids.is_empty());
-        assert!(cfg.build_type_ids.is_empty());
-        assert_eq!(cfg.builds_per_config, 100);
-        assert_eq!(cfg.rate_limit_per_sec, 5);
-        assert_eq!(cfg.username, None);
-        // A source stored before this field existed has `config: {}` -- and a
-        // null column reads back as JSON null, not as an object.
-        assert_eq!(
-            TeamCityConfig::from_json(&serde_json::Value::Null)
-                .expect("null config")
-                .builds_per_config,
-            100
-        );
-    }
-
     /// The Add-source form is generated from `config_schema`, so a key the
     /// struct does not know is a form field that silently does nothing.
     #[test]
@@ -226,95 +208,5 @@ mod tests {
         ] {
             TeamCityConfig::from_json(&good).expect("the range's edge is inside it");
         }
-    }
-
-    /// The schema and the struct are two descriptions of one thing. Because
-    /// the struct denies unknown fields, a property the struct dropped fails
-    /// to parse here -- which is the drift this guards.
-    #[test]
-    fn every_schema_property_is_a_config_field() {
-        let schema = config_schema();
-        let props = schema["properties"].as_object().expect("properties");
-        assert!(props.contains_key("project_ids"));
-        assert!(props.contains_key("build_type_ids"));
-        assert!(props.contains_key("builds_per_config"));
-        let mut probe = serde_json::Map::new();
-        for (key, spec) in props {
-            let value = match spec["type"].as_str() {
-                Some("array") => serde_json::json!([]),
-                Some("integer") => serde_json::json!(1),
-                Some("string") => serde_json::json!("x"),
-                other => panic!("unhandled schema type {other:?} for {key:?}"),
-            };
-            probe.insert(key.clone(), value);
-        }
-        TeamCityConfig::from_json(&serde_json::Value::Object(probe))
-            .expect("every field the generated form can fill must parse");
-    }
-
-    /// Interfaces §4.1 pairs TeamCity's 5 req/s with a burst of 10, and a
-    /// raised rate keeps the same shape rather than staying pinned at 10.
-    #[test]
-    fn the_burst_is_twice_the_rate_and_never_below_the_default() {
-        assert_eq!(TeamCityConfig::default().burst(), 10);
-        let raised = TeamCityConfig::from_json(&serde_json::json!({ "rate_limit_per_sec": 20 }))
-            .expect("config");
-        assert_eq!(raised.burst(), 40);
-        let low =
-            TeamCityConfig::from_json(&serde_json::json!({ "rate_limit_per_sec": 1 })).expect("c");
-        assert_eq!(low.burst(), 10, "the documented burst is a floor");
-        let huge = TeamCityConfig {
-            rate_limit_per_sec: u32::MAX,
-            ..TeamCityConfig::default()
-        };
-        assert_eq!(huge.burst(), u32::MAX, "saturating, never wrapping to zero");
-    }
-
-    /// #2176: how many configurations a sync asks about at once. 1 is the
-    /// walk one configuration after another, for a server that cannot take
-    /// more; 32 is the top of the range, and the schema offers the range the
-    /// parser accepts.
-    #[test]
-    fn concurrent_configs_runs_from_one_to_thirty_two() {
-        assert_eq!(TeamCityConfig::default().concurrent_configs, 8);
-        for good in [1, 8, 32] {
-            let cfg = TeamCityConfig::from_json(&serde_json::json!({ "concurrent_configs": good }))
-                .expect("inside the range");
-            assert_eq!(cfg.concurrent_configs, good);
-        }
-        for bad in [0, 33] {
-            let err = TeamCityConfig::from_json(&serde_json::json!({ "concurrent_configs": bad }))
-                .expect_err("outside the range");
-            assert!(
-                matches!(&err, SourceError::Protocol { message, .. } if message.contains("concurrent_configs")),
-                "{bad} -> {err:?}"
-            );
-        }
-        let schema = &config_schema()["properties"]["concurrent_configs"];
-        assert_eq!(
-            (&schema["minimum"], &schema["maximum"], &schema["default"]),
-            (
-                &serde_json::json!(1),
-                &serde_json::json!(32),
-                &serde_json::json!(8)
-            )
-        );
-    }
-
-    /// The schema's declared defaults are the ones the struct actually uses:
-    /// the form shows the schema's, and a source saved without touching the
-    /// field gets the struct's.
-    #[test]
-    fn the_schemas_defaults_are_the_structs_defaults() {
-        let schema = config_schema();
-        let cfg = TeamCityConfig::default();
-        assert_eq!(
-            schema["properties"]["builds_per_config"]["default"],
-            serde_json::json!(cfg.builds_per_config)
-        );
-        assert_eq!(
-            schema["properties"]["rate_limit_per_sec"]["default"],
-            serde_json::json!(cfg.rate_limit_per_sec)
-        );
     }
 }

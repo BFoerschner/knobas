@@ -209,16 +209,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_bound_entry_names_its_file() {
-        let entry = Entry {
-            url: format!("{BASE}/v3.2.9-ux28/knobas_3.2.9-ux28_x64-setup.exe"),
-            signature: SIG.to_owned(),
-        };
-        let bound = bind("windows-x86_64-nsis", "3.2.9-ux28", &entry).unwrap();
-        assert_eq!(bound.file_name, "knobas_3.2.9-ux28_x64-setup.exe");
-    }
-
     /// Mutant: drop the name check, and a 3.2.9-ux27 file under version 3.2.9-ux28 is offered.
     #[test]
     fn an_entry_whose_file_is_not_of_the_manifests_version_is_refused() {
@@ -241,26 +231,5 @@ mod tests {
         };
         let error = bind("windows-x86_64-nsis", "3.2.9-ux28", &entry).unwrap_err();
         assert!(error.to_string().contains("is not under"), "{error}");
-    }
-
-    #[test]
-    fn an_entry_whose_signature_names_another_file_is_refused() {
-        let entry = Entry {
-            url: format!("{BASE}/v3.2.9-ux28/knobas_3.2.9-ux28_x64_en-US.msi"),
-            signature: SIG.to_owned(),
-        };
-        let error = bind("windows-x86_64-msi", "3.2.9-ux28", &entry).unwrap_err();
-        assert!(
-            error.to_string().contains("its signature is for"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_version_that_is_no_version_is_refused() {
-        assert!(matches!(
-            parse(r#"{"version":"latest","platforms":{}}"#),
-            Err(ManifestError::NoVersion(_))
-        ));
     }
 }

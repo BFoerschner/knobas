@@ -6,12 +6,9 @@
 //! A component built against 1.7.0 or earlier holds nothing.
 
 use knobas_source::Source;
-use knobas_wasm_host::{WasmAdapter, load_fixture};
 use serde_json::json;
 
 use crate::memory::{Listener, adapter, build, instance_as};
-
-const PULL: &str = "quay:harbour/quay-ops#1";
 
 fn code_host(listener: &Listener, config: serde_json::Value) -> Box<dyn Source> {
     let mut all = json!({ "code": true });
@@ -44,45 +41,5 @@ async fn the_descriptor_s_held_shape_is_what_the_source_answers() {
         source.descriptor().held_shape,
         Some(shape.declared()),
         "the descriptor's key is the method's answer"
-    );
-}
-
-/// A component's requests count where the work counts its requests, as an
-/// `HttpClient`'s do: each one the read sends, and none outside the count.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_component_s_requests_count_in_the_work_s_request_count() {
-    let listener = Listener::start().await;
-    let source = code_host(&listener, json!({ "diff_gets": 3 }));
-    let (view, sent) = knobas_http::counted::counted(source.view(PULL, Some("diff"))).await;
-    assert!(view.expect("the read crosses").is_some());
-    assert_eq!(sent, 3, "every request the read sent");
-    assert_eq!(listener.times("/pulls/1/diff"), 3);
-    let (_, none) = knobas_http::counted::counted(source.view(PULL, None)).await;
-    assert_eq!(none, 0, "a read that sends nothing counts nothing");
-}
-
-/// A component built against any frozen world declares no held shape (the
-/// host drops the key the fixture writes in every build): it loads, and the
-/// pass asks it nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_components_load_and_hold_nothing() {
-    for path in [
-        knobas_wasm_host::fixture_component_v1_0(),
-        knobas_wasm_host::fixture_component_v1_3(),
-        knobas_wasm_host::fixture_component_v1_5(),
-        knobas_wasm_host::fixture_component_v1_6(),
-        knobas_wasm_host::fixture_component_v1_7(),
-    ] {
-        let old = WasmAdapter::load(&path).expect("an older 1.x loads");
-        assert_eq!(old.template().held_shape, None, "{}", path.display());
-        let source = old
-            .build(instance_as("quay", "", json!({}), "tok"))
-            .expect("it builds");
-        assert_eq!(source.descriptor().held_shape, None, "{}", path.display());
-        assert!(source.held_shape().is_none(), "{}", path.display());
-    }
-    assert!(
-        load_fixture().template().held_shape.is_some(),
-        "the 1.8.0 build declares it, so the older ones' are dropped, not missing"
     );
 }

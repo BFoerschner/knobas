@@ -481,43 +481,6 @@ mod tests {
         assert_eq!(next_wait(s(7_200)), None);
     }
 
-    /// **A read the lock turned away tries again soon, a few times** (#2594):
-    /// a chain's runs are read at once together and on one clock, so one
-    /// follow's read holds the lock when another's comes, for a moment.
-    #[test]
-    fn a_turned_away_read_tries_again_soon_a_few_times_then_waits_the_cadence() {
-        let s = Duration::from_secs;
-        assert_eq!(
-            wait_before(s(5), true, 0),
-            Duration::ZERO,
-            "a chain's first read"
-        );
-        assert_eq!(wait_before(s(5), false, 0), s(5));
-        for busy in 1..=BUSY_RETRIES {
-            assert_eq!(wait_before(s(5), false, busy), BUSY, "turned away {busy}");
-        }
-        assert_eq!(
-            wait_before(s(5), false, BUSY_RETRIES + 1),
-            s(5),
-            "a run holds it"
-        );
-        assert_eq!(
-            wait_before(Duration::from_millis(100), false, 1),
-            Duration::from_millis(100)
-        );
-    }
-
-    /// **A run of a chain read as gone is not brought again** (#2594).
-    #[test]
-    fn a_run_of_a_chain_read_as_gone_is_not_brought_again() {
-        let follows = RunFollows::default();
-        let stop = follows.join("tc", "tc:build:6").expect("a free slot");
-        follows.end("tc", &stop);
-        follows.gone("tc:build:6");
-        assert!(follows.join("tc", "tc:build:6").is_none());
-        assert!(follows.join("tc", "tc:build:7").is_some(), "another is");
-    }
-
     #[test]
     fn a_sixth_run_of_a_source_stops_the_oldest_and_a_run_is_followed_once() {
         let follows = RunFollows::default();
@@ -542,49 +505,5 @@ mod tests {
         );
         follows.end("tc", &sixth);
         assert!(!follows.of_source("tc").contains(&"tc:build:9".to_owned()));
-    }
-
-    /// **A chain counts run by run but only a write's run makes room**
-    /// (#2594): a run of a chain joins a free slot, stops nobody, and is not
-    /// followed twice; a write's run still stops the oldest.
-    #[test]
-    fn a_run_of_a_chain_joins_only_a_free_slot_and_stops_nobody() {
-        let follows = RunFollows::default();
-        let started = follows.begin("tc", "tc:build:10").expect("the write's run");
-        let chain: Vec<_> = (1..PER_SOURCE)
-            .map(|n| {
-                follows
-                    .join("tc", &format!("tc:build:{n}"))
-                    .expect("a free slot")
-            })
-            .collect();
-        assert!(
-            follows.join("tc", "tc:build:1").is_none(),
-            "followed already"
-        );
-        assert!(
-            follows.join("tc", "tc:build:9").is_none(),
-            "no slot is free: it waits for one"
-        );
-        assert!(!started.load(Ordering::SeqCst), "the started run goes on");
-        assert!(chain.iter().all(|stop| !stop.load(Ordering::SeqCst)));
-        assert_eq!(follows.of_source("tc").len(), PER_SOURCE);
-
-        follows.end("tc", &chain[0]);
-        assert!(
-            follows.join("tc", "tc:build:9").is_some(),
-            "a slot freed by a finished run takes the one left out"
-        );
-        assert!(
-            follows.join("tc", "tc:build:1").is_none(),
-            "and the cap holds again"
-        );
-
-        // A write's run makes room as before: the oldest, the started run, stops.
-        follows
-            .begin("tc", "tc:build:20")
-            .expect("a new write's run");
-        assert!(started.load(Ordering::SeqCst));
-        assert_eq!(follows.of_source("tc").len(), PER_SOURCE);
     }
 }

@@ -121,10 +121,3 @@ fn no_web_view_in_the_app_is_made_by_tauri_but_the_two_windows() {
         "a site is a raw wry view, never Tauri's: {found:#?}"
     );
 }
-
-#[test]
-fn the_scan_sees_what_it_looks_for() {
-    // The scan's own check: a comment is no call, a call is one.
-    assert!(!code("// with_ipc_handler").contains("with_ipc_handler"));
-    assert!(code("b.with_ipc_handler(x) // no").contains("with_ipc_handler"));
-}

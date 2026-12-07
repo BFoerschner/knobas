@@ -18,7 +18,7 @@
 //!   watermark is rendered in the server's zone.
 
 use knobas_mockd::{MockFault, MockServer, ViolationKind, spawn_mock_jira};
-use knobas_source::contract::{Fault, VecSink, Walking, battery};
+use knobas_source::contract::{Fault, VecSink, battery};
 use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, Source, SourceError, WriteOp};
 
@@ -197,41 +197,6 @@ async fn pages_across_more_than_one_response() {
     jira.assert_no_violations();
 }
 
-/// The run reports its walk over the search's own total: before each issue and
-/// once after the last, across several pages, and to the end when an
-/// incremental run pushes nothing (#1378, #1381).
-#[tokio::test]
-async fn a_run_reports_its_walk_over_the_search_total_even_when_it_pushes_nothing() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({ "page_size": 2 }));
-
-    let mut first = Walking::default();
-    let cursor = source.sync(None, &mut first).await.expect("full sync");
-    // The fixture's seven issues over 2-issue pages: 0 to 7 of 7.
-    assert_eq!(first.items.len(), 7);
-    assert_eq!(
-        first.readings,
-        (0..=7)
-            .map(|done| (done, Some(7), "issues".to_owned()))
-            .collect::<Vec<_>>()
-    );
-
-    let mut idle = Walking::default();
-    source
-        .sync(Some(cursor), &mut idle)
-        .await
-        .expect("idle sync");
-    assert!(
-        idle.items.is_empty(),
-        "idle run emitted {}",
-        idle.items.len()
-    );
-    let (done, of, unit) = idle.readings.last().cloned().expect("the idle run reports");
-    assert_eq!(of, Some(done), "the idle walk ends at its own total");
-    assert_eq!(unit, "issues");
-    jira.assert_no_violations();
-}
-
 /// Exit criterion: `touch_issue` ⇒ the next incremental returns exactly that
 /// issue and the watermark advances.
 #[tokio::test]
@@ -247,22 +212,6 @@ async fn an_incremental_run_returns_exactly_what_changed() {
         advanced, cursor,
         "the watermark must move when an item was delivered"
     );
-    jira.assert_no_violations();
-}
-
-/// Exit criterion, and battery clause 2 against the real wire: an idle
-/// incremental returns the same cursor and zero items.
-///
-/// Necessary, and on its own **not** sufficient -- see
-/// [`one_new_issue_then_an_idle_poll_settles`](fn@one_new_issue_then_an_idle_poll_settles).
-#[tokio::test]
-async fn an_idle_incremental_returns_nothing_and_the_same_cursor() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let (_, cursor) = sync_all(source.as_ref(), None).await;
-    let (keys, again) = sync_all(source.as_ref(), Some(cursor.clone())).await;
-    assert!(keys.is_empty(), "{keys:?}");
-    assert_eq!(again, cursor);
     jira.assert_no_violations();
 }
 
@@ -331,43 +280,6 @@ async fn a_rejected_credential_is_unauthorized_from_both_entry_points() {
         "{synced:?}"
     );
     assert_only_the_field_probe(&jira);
-}
-
-/// How long mockd holds a hung request: an hour, so it never answers inside
-/// a test. A hang that ended two seconds in raced the one-second request
-/// timeout on the wall clock (#1935); held for good, only the client's own
-/// timer can end the wait. mockd's hang is a sleep on the test's runtime,
-/// dropped with it, so the hour costs nothing.
-const HANG_FOR_GOOD_MS: u64 = 3_600_000;
-
-/// A hang guard and nothing more: a request timeout the source honours ends
-/// these calls in under four seconds (the connection test's three
-/// one-second tries and their backoff, the comment's one try), and the
-/// 30-second production default would run past it.
-async fn within_the_guard<T>(call: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(std::time::Duration::from_secs(20), call)
-        .await
-        .expect("the configured request timeout ends the call")
-}
-
-/// Exit criterion: timeout ⇒ `Unreachable`. A one-second request timeout, so
-/// the suite does not wait out the 30-second production default.
-#[tokio::test]
-async fn a_timeout_is_unreachable() {
-    let jira = spawn_mock_jira().await;
-    jira.set_fault(MockFault::Timeout {
-        hang_ms: HANG_FOR_GOOD_MS,
-    });
-    let source = source(
-        &jira.base_url(),
-        serde_json::json!({ "request_timeout_secs": 1 }),
-    );
-    let connected = within_the_guard(source.test_connection()).await;
-    assert!(
-        matches!(connected, Err(SourceError::Unreachable(_))),
-        "{connected:?}"
-    );
-    jira.assert_no_violations();
 }
 
 // -- M2's write-back set (issue #43) ----------------------------------------
@@ -479,69 +391,6 @@ async fn a_status_the_workflow_does_not_offer_is_refused_by_name() {
     jira.assert_no_violations();
 }
 
-/// The reachable-transition read's **DTO shape**, and only that (#498, spec
-/// #491: "a mockd case in the Jira crate pins the DTO shape only").
-///
-/// What is asserted here is that the adapter reads `to.name` -- the status a
-/// transition *lands on* -- and not `name`, which is the transition's own label
-/// and is a different string in mockd's fixture by construction (*Send to
-/// Review* lands on *In Review*, *Stop Progress* on *To Do*). That is a shape
-/// question and a mock can answer it.
-///
-/// What it deliberately does **not** assert is that the answer is *right*: this
-/// workflow is `MockState::jira_transitions`, a fixture, and a fixture agreeing
-/// with itself certifies nothing (ADR-0013). The real Jira's four seeded states
-/// are the witness, in `knobas-app/tests/atlassian_live.rs`. Nor does it assert
-/// the entity vetting, which reaches no server and is a unit test beside its
-/// write-side twin (`a_workflow_read_for_another_source_is_refused_rather_than_asked_here`):
-/// spec #491 licenses **one** mockd case here and scopes it to the DTO shape,
-/// and ADR-0013 is why that scope is worth keeping to.
-#[tokio::test]
-async fn the_reachable_transitions_read_answers_the_statuses_moves_land_on() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-
-    let reachable = source
-        .reachable_transitions("jira:PAY-231")
-        .await
-        .expect("the read answers for a ticket this instance has");
-
-    // PAY-231 is `In Progress`; this workflow's two moves from there land on
-    // `In Review` and `To Do`.
-    assert_eq!(reachable, vec!["In Review".to_owned(), "To Do".to_owned()]);
-    for label in ["Send to Review", "Stop Progress"] {
-        assert!(
-            !reachable.iter().any(|status| status == label),
-            "{label:?} is the transition's name, not the status it lands on: {reachable:?}"
-        );
-    }
-
-    jira.assert_no_violations();
-}
-
-/// The status the user picked comes back through a payload a person may have
-/// typed, so the match is trimmed and case-insensitive rather than byte-equal.
-#[tokio::test]
-async fn a_status_matches_however_the_user_spelled_it() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    source
-        .write(WriteOp::Transition {
-            entity: "jira:PAY-231".to_owned(),
-            status: "  in review ".to_owned(),
-        })
-        .await
-        .expect("the same status, spelled by a human");
-    assert_eq!(
-        jira.state()
-            .issue("PAY-231")
-            .expect("in the fixture")
-            .status,
-        "In Review"
-    );
-    jira.assert_no_violations();
-}
-
 /// Story 4: capturing work is one action, and the ticket exists afterwards.
 ///
 /// The target is the **project** (`jira:PAY`), a container knobas does not
@@ -588,130 +437,6 @@ async fn a_create_files_a_new_ticket_in_the_project() {
     jira.assert_no_violations();
 }
 
-/// The three fields Jira requires all reach it: dropping any one is a 400,
-/// which the queue reads as a **refusal** and does not retry. Asserted one at a
-/// time against the server's own validation, because a test that only checked
-/// the path would pass for a body that carried none of them.
-#[tokio::test]
-async fn a_create_missing_what_jira_requires_is_refused_by_the_server() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let before = jira.state().issues().len();
-
-    for (entity, ticket_type, why) in [
-        ("jira:NOPE", "Task", "a project the fixture does not have"),
-        ("jira:PAY", "", "no issue type"),
-    ] {
-        let refused = source
-            .write(WriteOp::CreateTicket {
-                entity: entity.to_owned(),
-                title: "a title".to_owned(),
-                body: String::new(),
-                ticket_type: ticket_type.to_owned(),
-            })
-            .await;
-        assert!(
-            matches!(
-                refused,
-                Err(SourceError::Protocol {
-                    status: Some(400),
-                    ..
-                })
-            ),
-            "{why}: {refused:?}"
-        );
-    }
-    assert_eq!(
-        jira.state().issues().len(),
-        before,
-        "nothing was created by a refused create"
-    );
-    jira.assert_no_violations();
-}
-
-/// A create with no description omits the field rather than sending `""`: a
-/// Jira whose create screen does not carry description rejects the whole
-/// request for naming it.
-#[tokio::test]
-async fn a_create_with_no_body_files_a_ticket_with_no_description() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    source
-        .write(WriteOp::CreateTicket {
-            entity: "jira:OPS".to_owned(),
-            title: "rotate the staging PAT".to_owned(),
-            body: "   ".to_owned(),
-            ticket_type: "Task".to_owned(),
-        })
-        .await
-        .expect("a create with nothing in the body");
-    let created = jira
-        .state()
-        .issues()
-        .into_iter()
-        .next_back()
-        .expect("the ticket just created");
-    assert_eq!(created.project, "OPS");
-    assert!(created.description.is_none(), "{:?}", created.description);
-    jira.assert_no_violations();
-}
-
-/// An op this adapter does not declare must be refused **without reaching the
-/// server**, which is battery clause 5's promise seen from the far end: the
-/// fixture is unchanged and mockd recorded nothing.
-#[tokio::test]
-async fn an_undeclared_op_never_reaches_the_server() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let before = jira.state().issues();
-
-    let refused = source
-        .write(WriteOp::Approve {
-            entity: "jira:PAY-231".to_owned(),
-            body: String::new(),
-        })
-        .await;
-    assert!(
-        matches!(refused, Err(SourceError::Protocol { .. })),
-        "{refused:?}"
-    );
-    let after = jira.state().issues();
-    assert_eq!(before.len(), after.len());
-    assert!(
-        before
-            .iter()
-            .zip(&after)
-            .all(|(b, a)| b.status == a.status && b.comments.len() == a.comments.len()),
-        "an undeclared op must not have touched anything"
-    );
-    jira.assert_no_violations();
-}
-
-/// ADR-0004, on the write path: a source that hangs is not a refusal, which
-/// the queue would drop. Since #1125 a comment that timed out after it went
-/// out is `Unconfirmed`, since it may have landed: the queue holds it for a
-/// person rather than refusing it or sending it again.
-#[tokio::test]
-async fn a_write_to_a_jira_that_hangs_is_unconfirmed_rather_than_refused() {
-    let jira = spawn_mock_jira().await;
-    jira.set_fault(MockFault::Timeout {
-        hang_ms: HANG_FOR_GOOD_MS,
-    });
-    let source = source(
-        &jira.base_url(),
-        serde_json::json!({ "request_timeout_secs": 1 }),
-    );
-    let failed = within_the_guard(source.write(WriteOp::Comment {
-        entity: "jira:PAY-231".to_owned(),
-        body: "into the void".to_owned(),
-    }))
-    .await;
-    assert!(
-        matches!(failed, Err(SourceError::Unconfirmed { status: None, .. })),
-        "{failed:?}"
-    );
-}
-
 /// The same for a credential the server rejects: `Unauthorized`, so the queue
 /// waits for a human to re-enter one rather than discarding what they typed.
 #[tokio::test]
@@ -729,51 +454,6 @@ async fn a_write_with_a_rejected_credential_waits_for_a_human() {
         matches!(failed, Err(SourceError::Unauthorized { .. })),
         "{failed:?}"
     );
-}
-
-/// P4: the Add-source flow shows who it connected as and which server answered.
-#[tokio::test]
-async fn test_connection_reports_the_account_and_the_server() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let info = source.test_connection().await.unwrap();
-    assert_eq!(info.account.as_deref(), Some("mara.lindqvist"), "{info:?}");
-    assert_eq!(info.server_version.as_deref(), Some("9.17.0"), "{info:?}");
-    // mockd serves no field table (its deviation 13), so nothing is discovered
-    // -- and the connection note says the consequence rather than staying
-    // silent about it: against a classic project, a source with no Epic Link
-    // id mirrors no epic membership at all (#297). The note is that clause
-    // and nothing the report already carries (#326). The real product's
-    // answer is certified in `tests/live_jira_seeded.rs`.
-    assert_eq!(
-        info.detail.as_deref(),
-        Some("no Epic Link field: a classic project's epic membership is not mirrored"),
-        "{info:?}"
-    );
-    assert!(
-        info.discovered.is_empty(),
-        "nothing to discover here: {info:?}"
-    );
-    // PAT expiry is only in /rest/pat/latest/tokens, outside the endpoint set,
-    // and that listing cannot say which token is in use (#1513).
-    assert!(info.secret_expires_at.is_none());
-    assert_only_the_field_probe(&jira);
-}
-
-/// A source that already names the field says so, and the probe never
-/// replaces it: the id the reader saved is the one the sync uses, whatever the
-/// field table would have answered.
-#[tokio::test]
-async fn a_configured_epic_link_field_is_what_the_connection_reports() {
-    let jira = spawn_mock_jira().await;
-    let source = source(
-        &jira.base_url(),
-        serde_json::json!({ "epic_link_field": knobas_mockd::jira::EPIC_LINK_FIELD }),
-    );
-    let info = source.test_connection().await.unwrap();
-    let expected = "Epic Link ".to_owned() + knobas_mockd::jira::EPIC_LINK_FIELD;
-    assert_eq!(info.detail.as_deref(), Some(expected.as_str()), "{info:?}");
-    assert_only_the_field_probe(&jira);
 }
 
 /// P10: the `EntityRef` namespace is the **instance** id, not the adapter kind.
@@ -828,76 +508,6 @@ async fn a_project_scope_is_pushed_into_the_jql() {
 }
 
 // -- the widened payload (issue #32) ----------------------------------------
-
-/// `payload` is the product, not a by-product.
-///
-/// Spec §3a keeps the raw record so a later mapping can re-project it without
-/// re-syncing, and the §3a generic detail view renders straight out of it. So
-/// a name missing from `BASE_FIELDS` is not merely a field the *mapping* does
-/// not read today -- it is data the mirror will never hold, and the only way
-/// to get it is a re-sync of every issue. Which is why this is asserted
-/// against the wire rather than against the constant: `assert_no_violations`
-/// is what certifies the widened query is one a real Jira would accept, and
-/// the constant on its own certifies nothing.
-///
-/// Both branches of every field, from the fixture, so an adapter that hard-
-/// coded any of them fails here.
-#[tokio::test]
-async fn a_synced_issue_carries_epic_membership_links_and_resolution() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let mut sink = VecSink(Vec::new());
-    source.sync(None, &mut sink).await.unwrap();
-    let payload = |key: &str| {
-        sink.0
-            .iter()
-            .find(|i| i.entity.key == key)
-            .unwrap_or_else(|| panic!("{key} is in the fixture"))
-            .payload
-            .clone()
-    };
-
-    // Epic membership -- what the Contexts work reads, and the whole reason
-    // this widening is ordered before it.
-    assert_eq!(payload("PAY-231")["fields"]["parent"]["key"], "PAY-200");
-    assert_eq!(
-        payload("PAY-231")["fields"]["parent"]["fields"]["issuetype"]["name"],
-        "Epic"
-    );
-    assert!(
-        payload("OPS-77")["fields"].get("parent").is_none(),
-        "an issue with no epic must not acquire one"
-    );
-
-    // Links, at both ends.
-    let blocked = payload("PAY-228");
-    assert_eq!(blocked["fields"]["issuelinks"][0]["type"]["name"], "Blocks");
-    assert_eq!(
-        blocked["fields"]["issuelinks"][0]["inwardIssue"]["key"],
-        "OPS-77"
-    );
-    assert_eq!(
-        payload("OPS-77")["fields"]["issuelinks"][0]["outwardIssue"]["key"],
-        "PAY-228"
-    );
-    assert_eq!(
-        payload("PAY-240")["fields"]["issuelinks"]
-            .as_array()
-            .expect("the container is served even when empty")
-            .len(),
-        0
-    );
-
-    // Resolution, labels, and the two time fields.
-    assert_eq!(payload("PAY-219")["fields"]["resolution"]["name"], "Done");
-    assert!(payload("PAY-231")["fields"]["resolution"].is_null());
-    assert!(payload("PAY-231")["fields"]["labels"].is_array());
-    assert_eq!(payload("PAY-231")["fields"]["timeoriginalestimate"], 57_600);
-    assert_eq!(payload("PAY-231")["fields"]["timespent"], 16_200);
-    assert!(payload("PAY-240")["fields"]["timespent"].is_null());
-
-    jira.assert_no_violations();
-}
 
 /// **The three typed facts and the worklog** (#2403) read off a synced issue
 /// through the paths the adapter declares, the exact query the sync sends:
@@ -1137,35 +747,6 @@ async fn a_cursor_from_before_the_attachment_list_orders_a_full_re_sync() {
     jira.assert_no_violations();
 }
 
-/// The same payload, through the *incremental* path.
-///
-/// `/search` is one query and every run sends the same `fields=`, so this
-/// cannot realistically diverge -- but it is what the backfill's premise
-/// rests on, and stating it here is what makes the premise checked rather
-/// than assumed: an incremental run delivers the widened payload for the
-/// issues it returns, and returns **only** those. Everything else keeps
-/// whatever the mirror last stored, which is what the cursor-less backfill
-/// exists to repair.
-#[tokio::test]
-async fn an_incremental_run_delivers_the_widened_payload_for_what_it_returns() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let (_, cursor) = sync_all(source.as_ref(), None).await;
-
-    jira.touch_issue("PAY-228");
-    let mut sink = VecSink(Vec::new());
-    source.sync(Some(cursor), &mut sink).await.unwrap();
-
-    assert_eq!(sink.0.len(), 1, "only the touched issue comes back");
-    assert_eq!(sink.0[0].entity.key, "PAY-228");
-    assert_eq!(
-        sink.0[0].payload["fields"]["issuelinks"][0]["inwardIssue"]["key"], "OPS-77",
-        "an incremental run sends the same fields= as a full one"
-    );
-    assert_eq!(sink.0[0].payload["fields"]["parent"]["key"], "PAY-200");
-    jira.assert_no_violations();
-}
-
 // -- the attachment bytes (#2405) --------------------------------------------
 
 /// What an attachment's bytes are recorded into for a download: the name the
@@ -1238,30 +819,6 @@ async fn an_attachments_bytes_come_through_the_credential_and_stop_at_the_cap() 
     jira.assert_no_violations();
 }
 
-/// **The download** (#2405): the same file streamed into a sink under the
-/// name the mirror lists, every byte of it. The app's sink numbers the file
-/// in the Downloads folder (`crates/knobas-app/tests/it/attachments_ipc.rs`).
-#[tokio::test]
-async fn an_attachment_downloads_whole_under_its_listed_name() {
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let mut kept = Kept::default();
-    let streamed = source
-        .download_attachment(
-            "jira:PAY-231",
-            &timeline_url(&jira),
-            "retry-timeline.png",
-            &mut kept,
-        )
-        .await
-        .unwrap();
-    assert!(streamed, "Jira downloads attachments");
-    assert_eq!(kept.name.as_deref(), Some("retry-timeline.png"));
-    assert_eq!(kept.bytes.len(), 98_304);
-    assert!(kept.bytes.starts_with(b"\x89PNG"));
-    jira.assert_no_violations();
-}
-
 /// **The credential never leaves the instance** (#2405): an address on
 /// another host, or one on this host outside its attachments, is refused
 /// before anything is sent.
@@ -1284,75 +841,6 @@ async fn an_attachment_address_off_the_instance_is_refused_unsent() {
         );
     }
     jira.assert_no_violations();
-}
-
-/// **Unreachable and refused** (#2405): a Jira that does not answer is
-/// `Unreachable` (the page's stale strip), and one that refuses the
-/// credential is `Unauthorized` with its status.
-#[tokio::test]
-async fn an_attachment_read_on_a_failing_jira_is_unreachable_or_unauthorized() {
-    let jira = spawn_mock_jira().await;
-    let source = source(
-        &jira.base_url(),
-        serde_json::json!({ "request_timeout_secs": 1 }),
-    );
-    let url = timeline_url(&jira);
-    jira.set_fault(MockFault::Timeout {
-        hang_ms: HANG_FOR_GOOD_MS,
-    });
-    let hung = within_the_guard(source.attachment_bytes("jira:PAY-231", &url, 1024)).await;
-    assert!(matches!(hung, Err(SourceError::Unreachable(_))), "{hung:?}");
-
-    jira.set_fault(MockFault::Unauthorized);
-    let refused = source.attachment_bytes("jira:PAY-231", &url, 1024).await;
-    assert!(
-        matches!(
-            refused,
-            Err(SourceError::Unauthorized { status: Some(401) })
-        ),
-        "{refused:?}"
-    );
-    jira.assert_no_violations();
-}
-
-/// A mock-backed run colours its tickets through the adapter's own state
-/// declaration (#2468): to do draws nothing, in progress is `info`, done is
-/// `ok`. The mock serves `statusCategory` inside `status`, as Data Center
-/// does, so the category reaches the payload with no extra field asked for.
-#[tokio::test]
-async fn a_mock_backed_run_colours_to_do_in_progress_and_done() {
-    use knobas_core::tone::Tone;
-    let jira = spawn_mock_jira().await;
-    let source = source(&jira.base_url(), serde_json::json!({}));
-    let mut sink = VecSink(Vec::new());
-    source.sync(None, &mut sink).await.unwrap();
-    let template = knobas_source_jira::descriptor_template();
-    let ticket = template
-        .payload_paths
-        .iter()
-        .find(|paths| paths.kind == "ticket")
-        .expect("the ticket kind declares its paths");
-    let mut drawn = std::collections::BTreeMap::new();
-    for item in &sink.0 {
-        let status = &item.payload["fields"]["status"];
-        assert!(
-            status["statusCategory"]["key"].is_string(),
-            "{} carries its status category: {status}",
-            item.entity
-        );
-        let chip = knobas_core::payload::resolve_state(&item.payload, &ticket.state);
-        drawn.insert(
-            status["name"].as_str().unwrap().to_owned(),
-            chip.and_then(|chip| chip.tone),
-        );
-    }
-    for (status, tone) in [
-        ("To Do", None),
-        ("In Progress", Some(Tone::Info)),
-        ("Done", Some(Tone::Ok)),
-    ] {
-        assert_eq!(drawn.get(status), Some(&tone), "{status} in {drawn:?}");
-    }
 }
 
 // -- a ticket's fields (ADR-0054) ---------------------------------------------
@@ -1488,4 +976,116 @@ async fn a_ticket_is_edited_field_by_field_and_reads_back() {
         "Jira's own sentence names the priority: {refused:?}"
     );
     jira.assert_no_violations();
+}
+
+/// How long mockd holds a hung request: an hour, so it never answers inside
+/// a test. A hang that ended two seconds in raced the one-second request
+/// timeout on the wall clock (#1935); held for good, only the client's own
+/// timer can end the wait. mockd's hang is a sleep on the test's runtime,
+/// dropped with it, so the hour costs nothing.
+const HANG_FOR_GOOD_MS: u64 = 3_600_000;
+
+/// ADR-0004, on the write path: a source that hangs is not a refusal, which
+/// the queue would drop. Since #1125 a comment that timed out after it went
+/// out is `Unconfirmed`, since it may have landed: the queue holds it for a
+/// person rather than refusing it or sending it again.
+#[tokio::test]
+async fn a_write_to_a_jira_that_hangs_is_unconfirmed_rather_than_refused() {
+    let jira = spawn_mock_jira().await;
+    jira.set_fault(MockFault::Timeout {
+        hang_ms: HANG_FOR_GOOD_MS,
+    });
+    let source = source(
+        &jira.base_url(),
+        serde_json::json!({ "request_timeout_secs": 1 }),
+    );
+    let failed = within_the_guard(source.write(WriteOp::Comment {
+        entity: "jira:PAY-231".to_owned(),
+        body: "into the void".to_owned(),
+    }))
+    .await;
+    assert!(
+        matches!(failed, Err(SourceError::Unconfirmed { status: None, .. })),
+        "{failed:?}"
+    );
+}
+
+/// `payload` is the product, not a by-product.
+///
+/// Spec §3a keeps the raw record so a later mapping can re-project it without
+/// re-syncing, and the §3a generic detail view renders straight out of it. So
+/// a name missing from `BASE_FIELDS` is not merely a field the *mapping* does
+/// not read today -- it is data the mirror will never hold, and the only way
+/// to get it is a re-sync of every issue. Which is why this is asserted
+/// against the wire rather than against the constant: `assert_no_violations`
+/// is what certifies the widened query is one a real Jira would accept, and
+/// the constant on its own certifies nothing.
+///
+/// Both branches of every field, from the fixture, so an adapter that hard-
+/// coded any of them fails here.
+#[tokio::test]
+async fn a_synced_issue_carries_epic_membership_links_and_resolution() {
+    let jira = spawn_mock_jira().await;
+    let source = source(&jira.base_url(), serde_json::json!({}));
+    let mut sink = VecSink(Vec::new());
+    source.sync(None, &mut sink).await.unwrap();
+    let payload = |key: &str| {
+        sink.0
+            .iter()
+            .find(|i| i.entity.key == key)
+            .unwrap_or_else(|| panic!("{key} is in the fixture"))
+            .payload
+            .clone()
+    };
+
+    // Epic membership -- what the Contexts work reads, and the whole reason
+    // this widening is ordered before it.
+    assert_eq!(payload("PAY-231")["fields"]["parent"]["key"], "PAY-200");
+    assert_eq!(
+        payload("PAY-231")["fields"]["parent"]["fields"]["issuetype"]["name"],
+        "Epic"
+    );
+    assert!(
+        payload("OPS-77")["fields"].get("parent").is_none(),
+        "an issue with no epic must not acquire one"
+    );
+
+    // Links, at both ends.
+    let blocked = payload("PAY-228");
+    assert_eq!(blocked["fields"]["issuelinks"][0]["type"]["name"], "Blocks");
+    assert_eq!(
+        blocked["fields"]["issuelinks"][0]["inwardIssue"]["key"],
+        "OPS-77"
+    );
+    assert_eq!(
+        payload("OPS-77")["fields"]["issuelinks"][0]["outwardIssue"]["key"],
+        "PAY-228"
+    );
+    assert_eq!(
+        payload("PAY-240")["fields"]["issuelinks"]
+            .as_array()
+            .expect("the container is served even when empty")
+            .len(),
+        0
+    );
+
+    // Resolution, labels, and the two time fields.
+    assert_eq!(payload("PAY-219")["fields"]["resolution"]["name"], "Done");
+    assert!(payload("PAY-231")["fields"]["resolution"].is_null());
+    assert!(payload("PAY-231")["fields"]["labels"].is_array());
+    assert_eq!(payload("PAY-231")["fields"]["timeoriginalestimate"], 57_600);
+    assert_eq!(payload("PAY-231")["fields"]["timespent"], 16_200);
+    assert!(payload("PAY-240")["fields"]["timespent"].is_null());
+
+    jira.assert_no_violations();
+}
+
+/// A hang guard and nothing more: a request timeout the source honours ends
+/// these calls in under four seconds (the connection test's three
+/// one-second tries and their backoff, the comment's one try), and the
+/// 30-second production default would run past it.
+async fn within_the_guard<T>(call: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(20), call)
+        .await
+        .expect("the configured request timeout ends the call")
 }

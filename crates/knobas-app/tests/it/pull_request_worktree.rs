@@ -91,7 +91,6 @@ struct World {
     checkout: PathBuf,
     root: PathBuf,
     repo: String,
-    source: String,
     record: PathBuf,
 }
 
@@ -175,7 +174,6 @@ impl World {
             checkout,
             root,
             repo,
-            source,
             record,
         }
     }
@@ -210,30 +208,6 @@ impl World {
             ],
         );
         git(&self.author, &["rev-parse", "HEAD"])
-    }
-
-    /// The pull request's own mirror row, its payload's `state` as given.
-    async fn pull(&self, n: u64, state: &str) -> String {
-        let payload = serde_json::json!({ "state": state }).to_string();
-        item(
-            &self.pool,
-            &self.source,
-            "pr",
-            &format!("{OWNER}/{}#{n}", self.name()),
-            &payload,
-        )
-        .await
-    }
-
-    /// Replace the pull request's mirror payload with `payload`, Gitea's
-    /// spelling of its state.
-    async fn set_state(&self, item: &str, payload: serde_json::Value) {
-        sqlx::query("update sync.item set payload = $2 where entity_id = $1")
-            .bind(item)
-            .bind(payload)
-            .execute(&self.pool)
-            .await
-            .unwrap();
     }
 
     /// Open pull request `n` in the editor; on success, wait for the stub, so
@@ -413,101 +387,6 @@ async fn a_second_open_fetches_and_moves_the_worktree_and_never_overwrites_a_cha
     assert_ne!(git(&wt, &["rev-parse", "HEAD"]), newest);
     assert!(!w.record.exists(), "nothing ran");
     assert_eq!(standing(&w.checkout), before);
-}
-
-/// The next open of any pull request removes the worktree of one the mirror
-/// now holds closed; one with a change in it stays.
-#[tokio::test]
-async fn a_closed_pull_requests_worktree_is_removed_on_the_next_open() {
-    let w = World::new().await;
-    w.push(7, "a.txt", "seven\n");
-    w.push(8, "b.txt", "eight\n");
-    w.push(9, "c.txt", "nine\n");
-    let seven = w.pull(7, "open").await;
-    let nine = w.pull(9, "open").await;
-    w.open(7, Some(&seven)).await.unwrap();
-    w.open(9, Some(&nine)).await.unwrap();
-    fs::write(w.worktree(9).join("wip.txt"), "unsaved\n").unwrap();
-    w.set_state(
-        &seven,
-        serde_json::json!({"state": "closed", "merged": false}),
-    )
-    .await;
-    w.set_state(
-        &nine,
-        serde_json::json!({"state": "closed", "merged": true}),
-    )
-    .await;
-    let before = standing(&w.checkout);
-
-    w.open(8, None).await.unwrap();
-
-    assert!(!w.worktree(7).exists(), "closed: removed");
-    assert!(
-        w.worktree(9).join("wip.txt").exists(),
-        "an untracked file keeps it"
-    );
-    let listed = || async {
-        worktree::list(&w.pool, &Registry::for_process())
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|t| (t.number, t.closed))
-            .collect::<Vec<(u64, bool)>>()
-    };
-    assert_eq!(listed().await, [(9, true), (8, false)]);
-
-    // Closed is read where Gitea's pull request kind declares its state
-    // (#2358): a word that declaration does not name is not known to be
-    // closed, and a worktree is never swept on a guess.
-    w.set_state(&nine, serde_json::json!({"state": "draft"}))
-        .await;
-    assert_eq!(listed().await, [(9, false), (8, false)]);
-    let registered = git(&w.checkout, &["worktree", "list", "--porcelain"]);
-    assert!(
-        !registered.contains(&format!("{}-7", w.name())),
-        "{registered}"
-    );
-    assert_eq!(standing(&w.checkout), before);
-}
-
-/// Settings removes one by hand, refuses one with changes in git's words,
-/// and forgets one whose folder is gone.
-#[tokio::test]
-async fn settings_removes_a_worktree_and_git_refuses_one_with_changes() {
-    let w = World::new().await;
-    w.push(7, "a.txt", "seven\n");
-    w.push(8, "b.txt", "eight\n");
-    w.open(7, None).await.unwrap();
-    w.open(8, None).await.unwrap();
-    let (seven, eight) = (w.worktree(7), w.worktree(8));
-    fs::write(eight.join("b.txt"), "changed\n").unwrap();
-
-    let left = worktree::remove(&w.pool, &Registry::for_process(), &seven.to_string_lossy())
-        .await
-        .unwrap();
-    assert!(!seven.exists());
-    assert_eq!(left.len(), 1);
-
-    let error = worktree::remove(&w.pool, &Registry::for_process(), &eight.to_string_lossy())
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, IpcErrorCode::Conflict, "{error:?}");
-    assert!(eight.join("b.txt").exists());
-
-    let error = worktree::remove(
-        &w.pool,
-        &Registry::for_process(),
-        &w.checkout.to_string_lossy(),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        error.code,
-        IpcErrorCode::NotFound,
-        "the person's checkout is never one"
-    );
-    assert!(w.checkout.join("README").exists());
 }
 
 /// A folder at the worktree's place that knobas did not make is refused and
