@@ -1,6 +1,7 @@
 //! **A written item is read until it rests** (ADR-0031's read-back, carried
-//! on). Today only a run is followed, by the run rule below; spec #2784 adds
-//! the kinds that declare resting states (#2804).
+//! on, as amended 2026-12-07): a run, by the run rule, and an item of any
+//! other kind that declares the states its items rest in, by its state
+//! (#2804).
 //!
 //! It began as the TeamCity run fix (2026-11-25,
 //! `docs/decisions/2026-11-25-a-started-run-moves-on-at-once.md`, Fable's
@@ -14,8 +15,19 @@
 //! So the read-back goes on. Where the item a landed write was read back by
 //! has not come to rest, it is refreshed by id again
 //! ([`super::refresh::refresh`], `Lock::Try`) on a falling cadence until it
-//! has. **The run rule** ([`by_the_run_rule`]): an item of a kind whose
-//! `frame` is `run` rests once its payload names a `finished` instant.
+//! has. Two rules say whether it has, the run rule first:
+//!
+//! - **The run rule** ([`by_the_run_rule`]): an item of a kind whose `frame`
+//!   is `run` rests once its payload names a `finished` instant. It decides
+//!   for every run, so a run kind that also declares resting states is
+//!   followed once, as a run, and as before.
+//! - **The resting states** ([`by_resting_states`], spec #2784): an item of
+//!   any other kind that declares the states its items rest in (expiry's
+//!   `rest`, ADR-0068) rests once its state is one of them. Its state alone
+//!   decides: no `finished` instant is asked, as expiry asks. An item whose
+//!   state the kind's map does not name has not come to rest, so a state path
+//!   that misses on real records is read on to the 2 h end. A recovered
+//!   process is followed from `running` to its end, its page shown or not.
 //!
 //! - every 2 s for the first 30 s after the read-back, every 5 s up to 5 min,
 //!   every 15 s after that;
@@ -251,7 +263,7 @@ pub fn followed(scheduler: &Scheduler, source: &str) -> Vec<String> {
 }
 
 /// Whether `entity` is live in the mirror and has not come to rest: what
-/// keeps a follow going ([`by_the_run_rule`]).
+/// keeps a follow going ([`by_the_run_rule`], [`by_resting_states`]).
 pub(crate) async fn unrested(scheduler: &Scheduler, entity: &str) -> bool {
     matches!(mirrored(scheduler, entity).await, Mirrored::Unrested { .. })
 }
@@ -287,22 +299,28 @@ async fn mirrored(scheduler: &Scheduler, entity: &str) -> Mirrored {
     };
     declarations
         .get(&parsed.namespace, &kind)
-        .and_then(|paths| by_the_run_rule(paths, &payload, &parsed.namespace))
+        .and_then(|paths| {
+            by_the_run_rule(paths, &payload, &parsed.namespace)
+                .or_else(|| by_resting_states(paths, &payload))
+        })
         .unwrap_or(Mirrored::Settled)
 }
 
 /// **The run rule**: an item of a kind whose `frame` is `run` has not come
 /// to rest while its payload names no `finished` instant, and brings the
-/// runs it waits on (`waits_on`, keys in `namespace`). `None` for a kind
-/// that is no run, or a run that has finished.
+/// runs it waits on (`waits_on`, keys in `namespace`); once it names one,
+/// it has. `None` for a kind that is no run, which the next rule reads.
 fn by_the_run_rule(
     paths: &knobas_core::payload::KindPaths,
     payload: &serde_json::Value,
     namespace: &str,
 ) -> Option<Mirrored> {
     use knobas_core::payload::{Frame, resolve_list, resolve_string};
-    if paths.frame != Some(Frame::Run) || resolve_string(payload, &paths.finished).is_some() {
+    if paths.frame != Some(Frame::Run) {
         return None;
+    }
+    if resolve_string(payload, &paths.finished).is_some() {
+        return Some(Mirrored::Settled);
     }
     Some(Mirrored::Unrested {
         waits_on: resolve_list(payload, &paths.waits_on)
@@ -311,6 +329,24 @@ fn by_the_run_rule(
             .map(|run| run.to_string())
             .collect(),
     })
+}
+
+/// **The resting states** (spec #2784, #2804): an item of a kind that
+/// declares the states its items rest in has not come to rest while its
+/// state is none of them, and brings no chain. `None` for a kind that
+/// declares none, which no rule follows.
+fn by_resting_states(
+    paths: &knobas_core::payload::KindPaths,
+    payload: &serde_json::Value,
+) -> Option<Mirrored> {
+    use knobas_core::expiry::{Rests, rests};
+    match rests(paths, payload) {
+        Rests::Undeclared => None,
+        Rests::Rests => Some(Mirrored::Settled),
+        Rests::DoesNotRest => Some(Mirrored::Unrested {
+            waits_on: Vec::new(),
+        }),
+    }
 }
 
 /// After a landed write's read-back of `entity`: follow it, in the
