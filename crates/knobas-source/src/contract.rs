@@ -4586,8 +4586,8 @@ mod tests {
             Err(SourceError::protocol(format!("unsupported op: {op:?}")))
         }
 
-        /// The conforming adapter draws an overview and a deferred log, so the
-        /// happy path walks both halves of clause 9.
+        /// Handed the payload, the adapter that draws a live item as dropped
+        /// answers a section of its own (#2808); every other one asks `view`.
         async fn view_with_payload(
             &self,
             entity: &str,
@@ -4611,6 +4611,8 @@ mod tests {
             }])))
         }
 
+        /// The conforming adapter draws an overview and a deferred log, so the
+        /// happy path walks both halves of clause 9.
         async fn view(
             &self,
             _entity: &str,

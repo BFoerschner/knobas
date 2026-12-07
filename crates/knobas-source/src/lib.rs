@@ -2765,7 +2765,7 @@ pub trait Source: Send + Sync {
     /// has is drawn as `view` draws it.
     ///
     /// The default asks [`view`](Source::view) and ignores `payload`.
-    /// [`contract::battery`] clause 34 asks it for every item the sync
+    /// [`contract::battery`] clause 34 asks it for every live item the sync
     /// emitted, handed the payload the sync emitted.
     async fn view_with_payload(
         &self,
