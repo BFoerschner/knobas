@@ -999,6 +999,11 @@ where
     //     (`family::pages::page_view`), and that is how the battery sees an
     //     external adapter's, so a page's first address whose read fails
     //     fails here too.
+    // 34. Only a table row's action is bulk-able (spec #2784, #2799): a
+    //     bulk-able action makes its table draw a box on every row, so on
+    //     the toolbar, an actions block, a page head or a note it means
+    //     nothing -- see `SourceView::check_bulk`. Held on the addresses
+    //     clause 33 reads.
     let mut addresses: Vec<crate::page::PageAddress> = d
         .roles
         .iter()
@@ -1020,6 +1025,9 @@ where
         match s.page_view(&address).await {
             Ok(Some(view)) => {
                 if let Err(error) = view.check_tables() {
+                    panic!("page_view of {address:?}: {error}");
+                }
+                if let Err(error) = view.check_bulk() {
                     panic!("page_view of {address:?}: {error}");
                 }
             }
@@ -3466,6 +3474,13 @@ mod tests {
         /// The same two tables behind the external host, which fails the
         /// read of such a view (clause 33).
         DrawsTwoTablesNamingNoneBehindTheHost,
+        /// Claims `test:thing` with a page whose first address answers a
+        /// table whose row carries a bulk-able action: conforming (clause
+        /// 34, #2799).
+        DrawsABulkAbleRowAction,
+        /// The same page with the bulk-able action on its toolbar (clause
+        /// 34).
+        DrawsABulkAbleToolbarAction,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Declares `Capability::Refresh` and reads its item back as the
@@ -3617,6 +3632,8 @@ mod tests {
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
+                        | Behavior::DrawsABulkAbleRowAction
+                        | Behavior::DrawsABulkAbleToolbarAction
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -4168,6 +4185,33 @@ mod tests {
                     "test adapter: page view of \"\": two tables name no `id`: every table of a \
                      view but one names itself",
                 ));
+            }
+            if matches!(
+                self.behavior,
+                Behavior::DrawsABulkAbleRowAction | Behavior::DrawsABulkAbleToolbarAction
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let pause = serde_json::json!({
+                    "write_op": "source_action", "label": "Pause", "confirm": null,
+                    "values": { "id": "pause" }, "bulk": true,
+                });
+                let table = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "table", "columns": [], "empty": "",
+                    "rows": [{ "key": "one", "cells": [], "actions": [pause] }],
+                }))
+                .expect("a table");
+                let mut view = crate::view::SourceView::new(vec![crate::view::ViewSection {
+                    id: "page".into(),
+                    title: "Things".into(),
+                    count: None,
+                    deferred: false,
+                    blocks: vec![table],
+                }]);
+                if self.behavior == Behavior::DrawsABulkAbleToolbarAction {
+                    view.actions = vec![serde_json::from_value(pause).expect("an action")];
+                }
+                return Ok(Some(view));
             }
             let two = match self.behavior {
                 Behavior::DrawsTwoTablesNamedApart => Some("steps"),
@@ -4872,6 +4916,24 @@ mod tests {
         rejects(
             Behavior::DrawsTwoTablesNamingNoneBehindTheHost,
             "fails: protocol: test adapter: page view of \"\": two tables name no `id`",
+        )
+        .await;
+    }
+
+    // -- clause 34: only a table row's action is bulk-able (#2799) --------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_row_action_is_bulk_able() {
+        run(Behavior::DrawsABulkAbleRowAction)
+            .await
+            .expect("a row's action marked bulk-able");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_page_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::DrawsABulkAbleToolbarAction,
+            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
         )
         .await;
     }

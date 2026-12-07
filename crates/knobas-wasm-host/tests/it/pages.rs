@@ -170,6 +170,53 @@ async fn a_row_carries_its_item_and_the_actions_its_state_may_take() {
     }
 }
 
+/// A row's actions are bulk-able in the 1.11.0 build (spec #2784, #2799),
+/// typed as they cross; the transfer's toolbar, which copies them, is not
+/// (battery clause 34). The 1.10.0 build marks none: what 1.11.0 adds stays
+/// off an older world's page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_s_actions_cross_bulk_able_in_1_11_and_not_before() {
+    let bulk_of = |rows: &[knobas_source::table::TableRow]| -> Vec<(String, bool)> {
+        rows.iter()
+            .flat_map(|row| row.actions.iter().map(move |a| (format!("{} {}", row.key, a.label), a.bulk)))
+            .collect()
+    };
+    let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = current
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let rows = rows_of(&view);
+    let marked = bulk_of(&rows);
+    assert!(!marked.is_empty(), "the yard's rows carry actions");
+    assert!(marked.iter().all(|(_, bulk)| *bulk), "{marked:?}");
+    view.check_bulk().expect("only a row's action is bulk-able");
+    let acting = rows.iter().find(|row| !row.actions.is_empty()).expect("a row that acts");
+    let own = current
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{}", acting.key)))
+        .await
+        .expect("the read crosses")
+        .expect("the transfer has its address");
+    let Block::PageHead { actions, .. } = head(&own) else {
+        panic!("a head: {own:?}");
+    };
+    assert!(!actions.is_empty() && actions.iter().all(|a| !a.bulk), "{actions:?}");
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10()),
+        at_noon(),
+    );
+    let view = older
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let marked = bulk_of(&rows_of(&view));
+    assert!(!marked.is_empty(), "the 1.10.0 yard's rows carry actions");
+    assert!(marked.iter().all(|(_, bulk)| !*bulk), "{marked:?}");
+}
+
 /// A row's action lands (#2748): the fixture keeps the write, so
 /// the next read of the page, the transfer's own address and its refresh
 /// show it; one taken in another state is refused by name.
