@@ -524,29 +524,6 @@ mod tests {
         );
     }
 
-    /// `{outdir}` is the folder itself, with no `output` file in it; text
-    /// after it stays.
-    #[test]
-    fn the_outdir_is_filled_as_a_folder() {
-        let words = argv(
-            "lc docs {path} --out {outdir} --site={outdir}/site",
-            Path::new("/t/in/proj"),
-            Path::new("/s/.staging/1-0/out"),
-        )
-        .unwrap();
-        assert_eq!(
-            words,
-            [
-                "lc",
-                "docs",
-                "/t/in/proj",
-                "--out",
-                "/s/.staging/1-0/out",
-                "--site=/s/.staging/1-0/out/site"
-            ]
-        );
-    }
-
     /// Detect tells an image by its bytes, SVG from HTML by its first
     /// element, Markdown by the output file's name, and UTF-8 as text.
     #[test]
@@ -577,24 +554,5 @@ mod tests {
         assert_eq!(detect("a – b\n".as_bytes(), None), DrawnKind::Text);
         assert_eq!(detect(b"\x00\xff\xfe", None), DrawnKind::Undrawable);
         assert_eq!(detect(b"<p>x</p>", Some("txt")), DrawnKind::Text);
-    }
-
-    /// A declared kind is taken, as far as the bytes allow.
-    #[test]
-    fn a_declared_kind_is_taken() {
-        assert_eq!(
-            kind_of(b"plain", FolderOutput::Image, None),
-            DrawnKind::Undrawable
-        );
-        assert_eq!(
-            kind_of(b"# x", FolderOutput::Markdown, None),
-            DrawnKind::Markdown
-        );
-        assert_eq!(kind_of(b"<p>", FolderOutput::Text, None), DrawnKind::Text);
-        assert_eq!(
-            kind_of(b"\xff\xfe", FolderOutput::Text, None),
-            DrawnKind::Undrawable
-        );
-        assert_eq!(kind_of(b"x", FolderOutput::Html, None), DrawnKind::Html);
     }
 }

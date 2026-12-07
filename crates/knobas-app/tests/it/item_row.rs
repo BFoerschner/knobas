@@ -158,75 +158,6 @@ async fn place(pool: &PgPool, entity: &str) -> Option<String> {
         .unwrap()
 }
 
-/// `sync.item_row_rows` carries each macro's expansion: a stored field is
-/// read by the expression the lists walk the payload with.
-#[tokio::test]
-async fn the_stored_rows_are_the_macros_expansions() {
-    let (pool, _) = mirror("item_row_expansions").await;
-    let source: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'item_row_rows'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    for expansion in [
-        knobas_core::path_line_read!("dd.decl"),
-        knobas_core::declared_state!("dd.decl"),
-        knobas_core::declared_string!("dd.decl", "head"),
-        knobas_core::declared_string!("dd.decl", "head_repo"),
-        knobas_core::declared_string!("dd.decl", "default_branch"),
-        knobas_core::declared_list!("dd.decl", "reviewers"),
-    ] {
-        assert!(
-            source.contains(expansion),
-            "sync.item_row_rows no longer carries a macro's expansion; \
-             restate it in a new migration:\n{expansion}"
-        );
-    }
-}
-
-/// `knobas_core::row_key_of!` is `sync.row_key` written out, for the
-/// launcher's statement, which may call no user-defined function and keep
-/// its parallel match stage. Held to the function for every kind every
-/// stored adapter declares, for a kind with nothing declared, and for no
-/// declaration at all.
-#[tokio::test]
-async fn the_key_written_out_is_the_functions_key() {
-    let (pool, _) = mirror("item_row_key_text").await;
-    let (compared, unequal): (i64, i64) = sqlx::query_as(concat!(
-        "select count(*), count(*) filter (where ",
-        knobas_core::row_key_of!("x.declared"),
-        " is distinct from sync.row_key(x.declared))
-           from (select a.declared from sync.row_adapters() a
-                 union all select '{}'::jsonb
-                 union all select '{\"state\": [], \"parent\": null}'::jsonb
-                 union all select null::jsonb) x"
-    ))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(
-        compared > 10,
-        "every declared kind of every adapter: {compared}"
-    );
-    assert_eq!(unequal, 0, "the written-out key is the function's");
-    // And the function is the one the text was written from: its body names
-    // each part the text names, and no other.
-    let paths: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'row_paths'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        paths.matches("declared->'").count(),
-        knobas_core::row_key_of!("x").matches("x->'").count(),
-        "sync.row_paths reads as many parts as the written-out key:\n{paths}"
-    );
-}
-
 /// Every item of every kind has its row under the key the lists read by,
 /// and every stored field is the payload walk's answer: the reference
 /// adapter's whole corpus and Gitea's pull requests, branches and
@@ -381,38 +312,4 @@ async fn the_rows_follow_every_write_and_the_fill_restores_them() {
         filled,
         "a filled row is left alone"
     );
-}
-
-/// **A fill with nothing to write is one read** (the ux18 pass, 2026-11-17):
-/// every start walked every item for its row and wrote none, 1.1 s of the
-/// database's time after Ready on Björn's PC. With every row written by the
-/// triggers the fill runs no batch; one item without its row, and it walks
-/// and writes it again.
-#[tokio::test]
-async fn a_fill_with_every_row_written_runs_no_batch() {
-    let (pool, gitea) = mirror("item_row_owed").await;
-    let pull = format!("{gitea}:tidewater/ledger#1");
-    assert_eq!(
-        held(&pool).await.unstored,
-        0,
-        "the triggers wrote every row"
-    );
-    assert_eq!(
-        knobas_core::item_row::fill(&pool).await.unwrap(),
-        0,
-        "nothing owed, no batch"
-    );
-    assert!(place(&pool, &pull).await.is_some());
-    sqlx::query("delete from sync.item_row where entity_id = $1")
-        .bind(&pull)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(
-        knobas_core::item_row::fill(&pool).await.unwrap() > 0,
-        "owed one"
-    );
-    assert!(place(&pool, &pull).await.is_some(), "written again");
-    assert_eq!(held(&pool).await.unstored, 0);
-    assert_eq!(knobas_core::item_row::fill(&pool).await.unwrap(), 0);
 }

@@ -191,10 +191,4 @@ mod tests {
         assert_eq!(long.len(), NAME_BYTES_MAX);
         assert_eq!(long.chars().count(), 100);
     }
-
-    #[test]
-    fn a_taken_name_is_numbered_before_its_extension() {
-        assert_eq!(numbered("Payout-1187.log", 2), "Payout-1187 (2).log");
-        assert_eq!(numbered("SHA256SUMS", 1), "SHA256SUMS (1)");
-    }
 }

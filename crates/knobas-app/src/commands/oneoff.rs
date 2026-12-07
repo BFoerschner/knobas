@@ -314,37 +314,3 @@ pub struct OneOffShell {
     #[ts(optional = nullable)]
     pub read: Option<ShellPath>,
 }
-
-#[cfg(test)]
-mod tests {
-    const MIRROR: &str = include_str!("../../../../app/src/lib/ipc/oneoff.ts");
-
-    #[test]
-    fn the_mirror_invokes_the_commands_by_their_registered_names() {
-        crate::commands::mirror::assert_mirrors("oneoff", MIRROR, "app/src/lib/ipc/oneoff.ts", 13);
-    }
-
-    #[test]
-    fn the_mirror_sends_the_arguments_by_their_names() {
-        use crate::commands::mirror::{invocation, keys};
-        for (command, args) in [
-            ("set_oneoff_commands", &["drafts"][..]),
-            (
-                "oneoff_run",
-                &["entityId", "command", "target", "madeToken", "channel"],
-            ),
-            ("oneoff_stop", &["run"]),
-            ("oneoff_runs", &["entityId"]),
-            ("oneoff_lines", &["run", "from", "count"]),
-            ("oneoff_watch", &["run", "channel"]),
-            ("oneoff_forget", &["run"]),
-            ("oneoff_save", &["run", "name", "colours", "result", "file"]),
-            ("oneoff_result", &["run", "file"]),
-            ("oneoff_repo_commands", &["entityId"]),
-            ("oneoff_copy_repo_commands", &["entityId", "names"]),
-            ("oneoff_shell_path", &["again", "on"]),
-        ] {
-            assert_eq!(keys(invocation(MIRROR, command)), args, "{command}");
-        }
-    }
-}

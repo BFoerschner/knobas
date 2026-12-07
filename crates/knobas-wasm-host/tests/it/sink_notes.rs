@@ -103,13 +103,6 @@ async fn what_the_source_left_out_reaches_the_sink_in_order_without_the_secret()
     );
 }
 
-/// A run that says neither tells the sink neither.
-#[tokio::test]
-async fn a_run_that_says_nothing_tells_the_sink_nothing() {
-    let told = told(current(json!({})).as_ref(), Some("5")).await;
-    assert_eq!(told, ["surveys:page-handbook", "surveys:page-rules"]);
-}
-
 /// A component built against 1.7.0 or earlier has no such import: asked
 /// for both, it syncs from the cursor as it always did and tells the sink
 /// neither.

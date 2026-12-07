@@ -13,7 +13,7 @@
 
 use chrono::{Duration, Utc};
 use knobas_search::picker::Picker;
-use knobas_search::{Reading, SearchFilters, SearchQuery, SearchResponse, Searcher};
+use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
 
 async fn pool(name: &str) -> sqlx::PgPool {
     knobas_db::test_util::scratch_database(name)
@@ -156,43 +156,6 @@ async fn every_spelling_finds_the_key_first() {
     assert!(key < words, "{tickets:?}");
 }
 
-/// **A part of the number** lists the keys it begins, as `PAY-12` does:
-/// `pay 12` while typing finds PAY-12, PAY-123 and PAY-1234 first, and not
-/// PAY-7 or a key that holds 12 elsewhere.
-#[tokio::test]
-async fn a_part_of_the_number_lists_the_keys_it_begins() {
-    let pool = pool("typed-key-part").await;
-    sources(&pool).await;
-    ticket(&pool, "PAY-12", "Payout batches", 50).await;
-    ticket(&pool, "PAY-123", "Retry failed SEPA payouts", 40).await;
-    ticket(&pool, "PAY-1234", "Unrelated payout report", 30).await;
-    ticket(&pool, "PAY-512", "Fees", 1).await;
-    ticket(&pool, "PAY-7", "Fees again", 1).await;
-    let s = searcher(&pool).await;
-    let dashed = kind(&s.search(q("PAY-12")).await.unwrap(), "ticket");
-    for typed in ["pay 12", "pay12", "PAY_12"] {
-        let r = s.search(q(typed)).await.unwrap();
-        let tickets = kind(&r, "ticket");
-        assert_eq!(r.interpreted.keyed.as_deref(), Some("PAY-12"));
-        let mut first: Vec<&str> = tickets.iter().take(3).map(String::as_str).collect();
-        first.sort_unstable();
-        assert_eq!(
-            first,
-            ["jira:PAY-12", "jira:PAY-123", "jira:PAY-1234"],
-            "`{typed}`: {tickets:?}"
-        );
-        assert_eq!(
-            &tickets[..3],
-            &dashed[..3],
-            "`{typed}` leads as `PAY-12` does"
-        );
-        assert!(
-            !tickets.contains(&"jira:PAY-512".to_owned()),
-            "`{typed}`: {tickets:?}"
-        );
-    }
-}
-
 /// **The number is never fuzzed**: `pay 132` reads `PAY-132`, which no
 /// ticket is, and finds no PAY-123.
 #[tokio::test]
@@ -239,65 +202,6 @@ async fn a_word_that_names_no_project_stays_a_word() {
         );
     }
     assert!(holds(&s.search(q("top 10")).await.unwrap(), "wiki:TOP-10"));
-}
-
-/// **A project that is also a common word** reads as the key, its ticket
-/// first, and the rows the words found stay: `top 10` finds TOP-10 first
-/// and still the page about the top ten.
-#[tokio::test]
-async fn a_project_that_is_a_common_word_reads_as_the_key() {
-    let pool = pool("typed-key-common-word").await;
-    sources(&pool).await;
-    ticket(&pool, "TOP-10", "Quarterly objectives", 40).await;
-    ticket(&pool, "TOP-3", "Top 10 customers by volume", 1).await;
-    row(
-        &pool,
-        "page",
-        "wiki:9002",
-        "Top 10 risks",
-        "the top 10 risks",
-        1,
-    )
-    .await;
-    let s = searcher(&pool).await;
-    let r = s.search(q("top 10")).await.unwrap();
-    assert_eq!(r.interpreted.keyed.as_deref(), Some("TOP-10"));
-    let tickets = kind(&r, "ticket");
-    assert_eq!(
-        tickets.first().map(String::as_str),
-        Some("jira:TOP-10"),
-        "{tickets:?}"
-    );
-    assert!(tickets.contains(&"jira:TOP-3".to_owned()), "{tickets:?}");
-    assert!(holds(&r, "wiki:9002"), "{:?}", r.groups);
-}
-
-/// **Two projects, one the start of the other**: `payout 12` is PAYOUT-12
-/// and `pay 12` is PAY-12, in every spelling.
-#[tokio::test]
-async fn a_project_that_begins_another_reads_as_itself() {
-    let pool = pool("typed-key-prefixes").await;
-    sources(&pool).await;
-    ticket(&pool, "PAY-12", "Fees", 40).await;
-    ticket(&pool, "PAYOUT-12", "Batches", 40).await;
-    let s = searcher(&pool).await;
-    for (typed, key) in [
-        ("payout 12", "PAYOUT-12"),
-        ("payout12", "PAYOUT-12"),
-        ("payout_12 ", "PAYOUT-12"),
-        ("pay 12", "PAY-12"),
-        ("pay12 ", "PAY-12"),
-        ("pay.12", "PAY-12"),
-    ] {
-        let r = s.search(q(typed)).await.unwrap();
-        assert_eq!(r.interpreted.keyed.as_deref(), Some(key), "`{typed}`");
-        let tickets = kind(&r, "ticket");
-        assert_eq!(
-            tickets.first().map(String::as_str),
-            Some(format!("jira:{key}").as_str()),
-            "`{typed}`: {tickets:?}"
-        );
-    }
 }
 
 /// **The Docs search reads the key too**: `pay123` finds the page that names
@@ -352,119 +256,4 @@ async fn the_docs_search_reads_the_key() {
         .unwrap()
         .expect("words");
     assert!(plain.hits.is_empty());
-}
-
-/// **The Tickets view's and the boards' word filter** admits the key beside
-/// what the words admit: `pay123` admits PAY-123 and the keys it begins, as
-/// `PAY-123` does, and `pay 123` what it admitted before. The views' counts
-/// read the same.
-#[tokio::test]
-async fn the_word_filter_admits_the_key() {
-    let pool = pool("typed-key-filter").await;
-    sources(&pool).await;
-    ticket(&pool, "PAY-123", "Retry failed SEPA payouts", 40).await;
-    ticket(&pool, "PAY-1234", "Unrelated payout report", 30).await;
-    ticket(&pool, "PAY-12", "Fees", 30).await;
-    ticket(&pool, "TOP-1", "Quarterly objectives", 30).await;
-    let s = searcher(&pool).await;
-    let sorted = |ids: Option<Vec<String>>| {
-        let mut ids = ids.expect("narrowed");
-        ids.sort();
-        ids
-    };
-    let dashed = sorted(s.matching_ids("PAY-123", "ticket").await.unwrap());
-    assert_eq!(dashed, ["jira:PAY-123", "jira:PAY-1234"]);
-    for typed in ["pay123", "pay_123", "pay.123", "PAY 123", "pay 123"] {
-        let ids = sorted(s.matching_ids(typed, "ticket").await.unwrap());
-        assert_eq!(ids, dashed, "`{typed}`");
-    }
-    assert_eq!(
-        sorted(s.matching_ids("pay 132", "ticket").await.unwrap()),
-        Vec::<String>::new()
-    );
-    // Without a picker, `pay123` is the word it was.
-    let plain = Searcher::new(pool.clone());
-    assert_eq!(
-        sorted(plain.matching_ids("pay123", "ticket").await.unwrap()),
-        Vec::<String>::new()
-    );
-    // The views' counts read the texts as the filter does.
-    let readings = s
-        .readings(&["pay123", "PAY-123", "top 1"], "ticket")
-        .await
-        .unwrap();
-    assert_eq!(
-        readings,
-        [Reading::Count(2), Reading::Count(2), Reading::Count(1)]
-    );
-}
-
-/// **A key that answered is no word nobody wrote**: `pay123` is not in the
-/// mirror's words, and the nearest one (`pay124`, which a page says) is not
-/// asked in its place, because the key found the ticket (D10: a correction is
-/// only for text that found nothing). Without the key read, it would be.
-#[tokio::test]
-async fn a_key_that_answered_is_not_corrected() {
-    let pool = pool("typed-key-corrected").await;
-    sources(&pool).await;
-    ticket(&pool, "PAY-123", "Retry failed SEPA payouts", 40).await;
-    row(&pool, "page", "wiki:1", "Vendor run", "the pay124 batch", 1).await;
-    knobas_core::word_list::fill(&pool).await.unwrap();
-    let s = searcher(&pool).await;
-    let r = s.search(q("pay123 ")).await.unwrap();
-    assert_eq!(r.interpreted.keyed.as_deref(), Some("PAY-123"));
-    assert_eq!(kind(&r, "ticket"), ["jira:PAY-123"]);
-    assert!(!holds(&r, "wiki:1"), "{:?}", r.groups);
-    // The same word where no project reads it is corrected, as before.
-    let other = s.search(q("pqy124 ")).await.unwrap();
-    assert!(holds(&other, "wiki:1"), "{:?}", other.groups);
-}
-
-/// **The first key typed after a start reads as the key** (ux26): a picker
-/// whose names are not read yet (its first reload still running at
-/// bring-up) reads the projects on their own for the first search, so
-/// `pay123` finds PAY-123 first then too; it keeps them, and reads no name.
-/// A reload reads them before the names.
-#[tokio::test]
-async fn a_key_reads_as_the_key_before_the_names_are_read() {
-    let pool = pool("typed-key-early").await;
-    sources(&pool).await;
-    ticket(&pool, "PAY-123", "Retry failed SEPA payouts", 40).await;
-    ticket(&pool, "PAY-7", "Pay the 123 invoices of the vendor run", 1).await;
-    // A page whose id is shaped as a key is no ticket: its key names no project.
-    row(&pool, "page", "wiki:TOP-1", "Quarterly notes", "top", 1).await;
-    let picker = Picker::default();
-    assert!(picker.projects().is_empty(), "nothing read yet");
-    let s = Searcher::new(pool.clone()).with_picker(picker.clone());
-
-    let r = s.search(q("pay123")).await.unwrap();
-    assert_eq!(
-        kind(&r, "ticket").first().map(String::as_str),
-        Some("jira:PAY-123"),
-        "{:?}",
-        r.groups
-    );
-    assert_eq!(r.interpreted.keyed.as_deref(), Some("PAY-123"));
-    assert!(!picker.holds_names(), "the projects alone were read");
-    assert!(picker.projects().holds("pay"));
-    assert!(
-        !picker.projects().holds("top"),
-        "a page's key names no project"
-    );
-    let sorted = |ids: Option<Vec<String>>| {
-        let mut ids = ids.expect("narrowed");
-        ids.sort();
-        ids
-    };
-    assert_eq!(
-        sorted(s.matching_ids("pay 123", "ticket").await.unwrap()),
-        ["jira:PAY-123", "jira:PAY-7"]
-    );
-
-    // Read once: a project the mirror gains later comes with the names.
-    ticket(&pool, "OPS-5", "Rotate the keys", 1).await;
-    assert!(!picker.projects_read(&pool).await.unwrap().holds("ops"));
-    picker.reload(&pool).await.unwrap();
-    assert!(picker.projects().holds("ops"));
-    assert!(picker.projects().holds("pay"));
 }

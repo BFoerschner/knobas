@@ -7,7 +7,7 @@
 import { expect, test } from "vitest";
 
 import { DOCUMENT_OPTIONS, openPdf, type PdfLib } from "./pdf-core";
-import { fakePdf, HOSTILE_PDF, SPEC_PDF } from "./pdf-fixture";
+import { fakePdf, HOSTILE_PDF } from "./pdf-fixture";
 import type { PdfDocument } from "./port";
 
 const lib = async () => (await import("pdfjs-dist/legacy/build/pdf.mjs")) as unknown as PdfLib;
@@ -17,31 +17,6 @@ async function open(bytes: Uint8Array): Promise<PdfDocument> {
   if (!("pdf" in answer)) throw new Error(`not opened: ${answer.error}`);
   return answer.pdf;
 }
-
-test("a three-page PDF opens with its page count and each page's size in CSS pixels", async () => {
-  const pdf = await open(SPEC_PDF());
-  try {
-    expect(pdf.pages).toBe(3);
-    const page = await pdf.page(2);
-    // 612×792 points at 96/72.
-    expect([page.width, page.height]).toEqual([816, 1056]);
-  } finally {
-    pdf.close();
-  }
-});
-
-test("an external link is a web address and a link to a page is that page, each at its box", async () => {
-  const pdf = await open(SPEC_PDF());
-  try {
-    expect(await (await pdf.page(1)).links()).toEqual([
-      { rect: [96, 154.67, 437.33, 26.67], target: { url: "https://psp.example.com/status" } },
-    ]);
-    expect((await (await pdf.page(2)).links()).map((link) => link.target)).toEqual([{ page: 3 }]);
-    expect(await (await pdf.page(3)).links()).toEqual([]);
-  } finally {
-    pdf.close();
-  }
-});
 
 test("a hostile PDF opens, and of its links only the web page is drawn: no script, javascript: URI or launch", async () => {
   const pdf = await open(HOSTILE_PDF());

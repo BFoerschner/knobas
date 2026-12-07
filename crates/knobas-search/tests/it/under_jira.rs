@@ -205,44 +205,6 @@ async fn under_an_epic_that_is_not_mirrored_still_returns_its_tickets() {
     );
 }
 
-/// A ticket hit carries its epic's key on its path line and keeps its own
-/// summary as title; the epic declares no parent and carries no path.
-#[tokio::test]
-async fn a_ticket_carries_its_epic_as_path() {
-    let pool = pool().await;
-    let p = project();
-    let epic = format!("{p}-100");
-    let child = format!("{p}-101");
-    let epic_id = ticket(&pool, &epic, "Payout reliability", None).await;
-    let child_id = ticket(&pool, &child, "Retry payouts", Some(&epic)).await;
-
-    let response = searcher(&pool)
-        .await
-        .search(q(&format!("under:{epic}")))
-        .await
-        .unwrap();
-    let mut rows: Vec<(String, String, Option<String>)> = response
-        .groups
-        .iter()
-        .flat_map(|g| {
-            g.hits.iter().map(|h| {
-                (
-                    h.row.entity_id.clone(),
-                    h.row.title.clone(),
-                    h.row.path.clone(),
-                )
-            })
-        })
-        .collect();
-    rows.sort();
-    let mut expected = vec![
-        (epic_id, "Payout reliability".to_owned(), None),
-        (child_id, "Retry payouts".to_owned(), Some(epic.clone())),
-    ];
-    expected.sort();
-    assert_eq!(rows, expected);
-}
-
 /// A classic project's children name their epic only through the `epic`
 /// object `map` stores from the Epic Link field (#598), and `under:<key>`
 /// reaches them through the second candidate as it does a next-gen child

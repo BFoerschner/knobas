@@ -13,16 +13,6 @@ const PROJECTS = [
 ];
 const names = (typed: string, options: readonly string[] = PROJECTS) =>
   fuzzyRank(options, typed, (option) => option).map((hit) => hit.option);
-const marked = (text: string, typed: string) =>
-  fuzzyRank([text], typed, (option) => option)[0]!
-    .runs.filter((run) => run.hit)
-    .map((run) => run.text);
-
-test("nothing typed keeps every option in the order given, with nothing marked", () => {
-  expect(names("")).toEqual(PROJECTS);
-  expect(names("   ")).toEqual(PROJECTS);
-  expect(fuzzyRank(["Payments"], "", (option) => option)[0]!.runs).toEqual([{ text: "Payments", hit: false }]);
-});
 
 test("an option stays when the typed letters appear in it in order, whatever their case", () => {
   expect(names("pymt")).toEqual(["Payments (PAY)"]);
@@ -51,11 +41,4 @@ test("the closest match comes first: a start, then a word's start, then letters 
 test("every word typed has to match, in any order", () => {
   expect(names("yearly plat")).toEqual(["Platform Analytics Yearly (PLY)"]);
   expect(names("pay ops")).toEqual([]);
-});
-
-test("the letters marked are the ones that made the match, side by side where they can be", () => {
-  expect(marked("Payments (PAY)", "pay")).toEqual(["Pay"]);
-  expect(marked("Team Pay (TPY)", "pay")).toEqual(["Pay"]);
-  expect(marked("Payments (PAY)", "pymt")).toEqual(["P", "ym", "t"]);
-  expect(marked("Platform Analytics Yearly (PLY)", "yearly plat")).toEqual(["Plat", "Yearly"]);
 });

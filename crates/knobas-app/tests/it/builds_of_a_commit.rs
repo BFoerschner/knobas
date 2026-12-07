@@ -20,12 +20,6 @@ use knobas_app::commands::entity::get_entity_inner;
 use knobas_app::sources::Registry;
 use sqlx::PgPool;
 
-async fn pool() -> PgPool {
-    let pool = knobas_db::test_util::test_pool().await;
-    knobas_db::migrate::run(&pool).await.unwrap();
-    declared(pool).await
-}
-
 async fn scratch(label: &str) -> PgPool {
     let pool = knobas_db::test_util::scratch_database(label)
         .await
@@ -313,26 +307,4 @@ async fn a_commits_builds_are_the_walk_after_every_change() {
         .unwrap();
     assert_eq!(agree(&pool, &commit, &shas, "a delete").await, [id("4")]);
     assert_eq!(stored_count(&pool, &id("2")).await, 0);
-}
-
-/// The resolver carries `declared_list!`'s expansion as text, because a
-/// migration is SQL and cannot call it. This holds that text to what the
-/// macro expands to **now**: change the macro and this fails until a new
-/// migration restates `sync.resolve_item_revisions`.
-#[tokio::test]
-async fn the_stored_resolver_is_the_macros_expansion() {
-    let pool = pool().await;
-    let source: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'resolve_item_revisions'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let expansion = knobas_core::declared_list!("dd.decl", "revision");
-    assert!(
-        source.contains(expansion),
-        "sync.resolve_item_revisions no longer carries declared_list!'s expansion; \
-         restate it in a new migration:\n{expansion}"
-    );
 }

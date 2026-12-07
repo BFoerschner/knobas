@@ -18,7 +18,7 @@ import { settleRejections, takeUnhandled, watchRejections } from "./unhandled";
 
 /**
  * Every module-level store goes back to a fresh window after each test
- * (`test-resets.ts` lists them; `test-resets.test.ts` fails on one missing).
+ * (`test-resets.ts` lists them).
  * Each is a singleton like the session it remembers, so without this a test
  * would inherit what the previous one left (FE-14, #1674).
  *

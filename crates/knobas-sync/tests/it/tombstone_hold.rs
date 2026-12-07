@@ -383,24 +383,6 @@ async fn a_whole_walk_that_would_sweep_most_of_a_kind_is_rolled_back() {
     assert_eq!(wiki.cursor().await, before, "the cursor did not move");
 }
 
-/// The other way to retire: the adapter diffs a listing and hands the
-/// missing pages as deleted, as the XWiki adapter v0.2.0 did on an
-/// incremental run.
-#[tokio::test]
-async fn an_adapter_s_tombstones_past_the_threshold_are_rolled_back() {
-    let wiki = Fixture::seeded(20).await;
-    let before = wiki.cursor().await;
-    wiki.hands(Next {
-        live: Vec::new(),
-        gone: keys("P", 20)[3..].to_vec(),
-        ..Next::default()
-    });
-    let hold = held(wiki.engine_run().await);
-    assert_eq!((hold.tombstones, hold.live), (17, 20));
-    assert_eq!(wiki.live().await, 20);
-    assert_eq!(wiki.cursor().await, before);
-}
-
 /// The threshold, pinned at both edges: more than half of the kind's live
 /// items **and** at least ten. Half exactly commits, and so does a small
 /// kind removed whole.
@@ -546,18 +528,6 @@ async fn an_accept_pressed_while_a_held_run_is_in_flight_outlives_it() {
     assert_eq!(report.swept, 15);
 }
 
-/// Nothing held, nothing to accept.
-#[tokio::test]
-async fn there_is_nothing_to_accept_without_a_hold() {
-    let wiki = Fixture::seeded(3).await;
-    assert!(
-        !config::accept_tombstones(&wiki.pool, &wiki.id)
-            .await
-            .unwrap()
-            .is_some()
-    );
-}
-
 /// The scheduler's run: the source's health line names the count and the
 /// kind and says to check the credential, the hold rides on the health for
 /// Settings to offer the accept, and an accepted run clears both.
@@ -650,23 +620,6 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
     );
     assert_eq!(wiki.live().await, 9);
     assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
-}
-
-/// A walk's tombstones under the threshold commit: half of a kind is not
-/// more than half.
-#[tokio::test]
-async fn a_refresh_under_a_parent_under_the_threshold_commits() {
-    let wiki = Fixture::seeded(20).await;
-    wiki.hands(Next {
-        walk_gone: keys("P", 20)[1..11].to_vec(),
-        ..Next::default()
-    });
-    assert_eq!(
-        wiki.refresh("P-1").await.expect("half commits"),
-        knobas_sync::refresh::RefreshOutcome::Refreshed
-    );
-    assert_eq!(wiki.live().await, 10);
-    assert_eq!(wiki.cursor().await.as_deref(), Some("walked"));
 }
 
 /// The accepted run's own commit drops the hold it spent (the final

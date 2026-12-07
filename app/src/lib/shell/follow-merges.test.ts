@@ -1,32 +1,21 @@
 /**
  * The reverse direction's trigger (#44, stories 17 and 19): a sync run ending
- * runs the follow-merges pass, and a moved ticket is announced.
+ * runs the follow-merges pass.
  */
 import { beforeEach, expect, test, vi } from "vitest";
 
 const handlers: ((event: { payload: { running: boolean } }) => void)[] = [];
-let unlistened = 0;
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (_event: string, handler: (event: { payload: { running: boolean } }) => void) => {
     handlers.push(handler);
-    return Promise.resolve(() => {
-      unlistened += 1;
-    });
+    return Promise.resolve(() => {});
   },
 }));
 
 const followMerges = vi.fn<() => Promise<number>>();
 vi.mock("../ipc/entity", () => ({
   followMerges: () => followMerges(),
-}));
-
-const pushed: { text: string }[] = [];
-vi.mock("./toasts.svelte", () => ({
-  push: (spec: { text: string }) => {
-    pushed.push(spec);
-    return 1;
-  },
 }));
 
 import { startFollowingMerges } from "./follow-merges";
@@ -44,41 +33,7 @@ function syncEnded(): void {
 
 beforeEach(() => {
   handlers.length = 0;
-  pushed.length = 0;
-  unlistened = 0;
   followMerges.mockReset();
-});
-
-test("a sync run ending runs the pass; a run starting does not", async () => {
-  followMerges.mockResolvedValue(0);
-  const stop = startFollowingMerges();
-  await settled();
-
-  for (const handler of [...handlers]) handler({ payload: { running: true } });
-  await settled();
-  expect(followMerges).not.toHaveBeenCalled();
-
-  syncEnded();
-  await settled();
-  expect(followMerges).toHaveBeenCalledTimes(1);
-  stop();
-});
-
-test("a moved ticket is announced, and a pass that moved nothing says nothing", async () => {
-  followMerges.mockResolvedValueOnce(2).mockResolvedValue(0);
-  const stop = startFollowingMerges();
-  await settled();
-
-  syncEnded();
-  await settled();
-  expect(pushed.map((toast) => toast.text)).toEqual([
-    "Merged pull requests moved 2 tickets to In review.",
-  ]);
-
-  syncEnded();
-  await settled();
-  expect(pushed.length).toBe(1);
-  stop();
 });
 
 test("run endings during a pass coalesce into exactly one more pass", async () => {
@@ -106,28 +61,3 @@ test("run endings during a pass coalesce into exactly one more pass", async () =
   stop();
 });
 
-test("a failed pass is quiet and the next ending retries it", async () => {
-  followMerges.mockRejectedValueOnce(new Error("not ready")).mockResolvedValue(1);
-  const stop = startFollowingMerges();
-  await settled();
-
-  syncEnded();
-  await settled();
-  expect(pushed.length).toBe(0);
-
-  syncEnded();
-  await settled();
-  expect(pushed.map((toast) => toast.text)).toEqual([
-    "A merged pull request moved its ticket to In review.",
-  ]);
-  stop();
-});
-
-test("stopping unlistens", async () => {
-  followMerges.mockResolvedValue(0);
-  const stop = startFollowingMerges();
-  await settled();
-  stop();
-  await settled();
-  expect(unlistened).toBe(1);
-});

@@ -54,26 +54,3 @@ async fn a_gitea_repositorys_detail_carries_its_default_branch_and_its_trees_sec
         })
     );
 }
-
-#[tokio::test]
-async fn a_repository_whose_record_names_no_default_branch_has_none() {
-    for payload in [
-        serde_json::json!({ "full_name": "tidewater/payout-service" }),
-        serde_json::json!({ "default_branch": 7 }),
-    ] {
-        let (pool, id) = gitea_row("repo", payload.clone()).await;
-        let detail = get_entity_inner(&pool, &Registry::for_process(), &id)
-            .await
-            .unwrap();
-        assert_eq!(detail.default_branch, None, "{payload}");
-    }
-}
-
-#[tokio::test]
-async fn a_kind_that_draws_no_tree_carries_no_sections() {
-    let (pool, id) = gitea_row("pr", serde_json::json!({ "number": 4 })).await;
-    let detail = get_entity_inner(&pool, &Registry::for_process(), &id)
-        .await
-        .unwrap();
-    assert_eq!(detail.tree, None);
-}

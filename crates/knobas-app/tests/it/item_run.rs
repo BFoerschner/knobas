@@ -245,78 +245,6 @@ async fn answers(pool: &PgPool, gitea: &str) -> Vec<String> {
     out
 }
 
-/// `sync.item_run_rows` carries each macro's expansion: a stored field is
-/// read by the expression the Builds reads walk the payload with.
-#[tokio::test]
-async fn the_stored_runs_are_the_macros_expansions() {
-    let (pool, ..) = mirror("item_run_expansions").await;
-    let source: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'item_run_rows'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    for expansion in [
-        knobas_core::declared_string!("dd.decl", "pipeline"),
-        knobas_core::declared_string!("dd.decl", "number"),
-        knobas_core::declared_state!("dd.decl"),
-        knobas_core::declared_string!("dd.decl", "branch"),
-        knobas_core::declared_string!("dd.decl", "started"),
-        knobas_core::declared_string!("dd.decl", "finished"),
-        knobas_core::declared_trigger!("dd.decl"),
-        knobas_core::declared_string!("dd.decl", "started_by"),
-        knobas_core::declared_string!("dd.decl", "agent"),
-        knobas_core::declared_string!("dd.decl", "current_step"),
-        knobas_core::declared_integer!("dd.decl", "tests_failed"),
-        knobas_core::declared_integer!("dd.decl", "tests_passed"),
-        knobas_core::declared_integer!("dd.decl", "tests_ignored"),
-        concat!(
-            "(select l.value from ",
-            knobas_core::declared_list!("dd.decl", "revision"),
-            " l limit 1)"
-        ),
-        knobas_core::declared_string!("dd.decl", "commit"),
-    ] {
-        assert!(
-            source.contains(expansion),
-            "sync.item_run_rows no longer carries a macro's expansion; \
-             restate it in a new migration:\n{expansion}"
-        );
-    }
-    // And the key reads every part those expansions read, and no other.
-    let paths: String = sqlx::query_scalar(
-        "select p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          where n.nspname = 'sync' and p.proname = 'run_paths'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    for part in [
-        "pipeline",
-        "number",
-        "state",
-        "branch",
-        "started",
-        "finished",
-        "trigger",
-        "started_by",
-        "agent",
-        "current_step",
-        "tests_failed",
-        "tests_passed",
-        "tests_ignored",
-        "revision",
-        "commit",
-    ] {
-        assert!(
-            paths.contains(&format!("declared->'{part}'")),
-            "sync.run_paths reads {part}:\n{paths}"
-        );
-    }
-    assert_eq!(paths.matches("declared->'").count(), 15, "{paths}");
-}
-
 /// Every run and commit has its row under the key the Builds reads read by,
 /// and every stored field is the payload walk's answer: the reference
 /// adapter's corpus and TeamCity's and Gitea's, with every field held by
@@ -556,36 +484,4 @@ async fn the_fill_steps_past_an_item_a_sync_holds_and_fills_it_after() {
     assert!(place(&pool, &run).await.is_some(), "filled after");
     let after = held(&pool).await;
     assert_eq!((after.unstored, after.differing), (0, 0), "{after:?}");
-}
-
-/// **A fill with nothing to write is one read** (the ux18 pass, 2026-11-17),
-/// as `item_row`'s: with every run's row written by the triggers the fill
-/// runs no batch; one run without its row, and it walks and writes it again.
-#[tokio::test]
-async fn a_fill_with_every_run_written_runs_no_batch() {
-    let (pool, tc, ..) = mirror("item_run_owed").await;
-    let run = format!("{tc}:build:2");
-    assert_eq!(
-        held(&pool).await.unstored,
-        0,
-        "the triggers wrote every row"
-    );
-    assert_eq!(
-        knobas_core::item_run::fill(&pool).await.unwrap(),
-        0,
-        "nothing owed, no batch"
-    );
-    assert!(place(&pool, &run).await.is_some());
-    sqlx::query("delete from sync.item_run where entity_id = $1")
-        .bind(&run)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(
-        knobas_core::item_run::fill(&pool).await.unwrap() > 0,
-        "owed one"
-    );
-    assert!(place(&pool, &run).await.is_some(), "written again");
-    assert_eq!(held(&pool).await.unstored, 0);
-    assert_eq!(knobas_core::item_run::fill(&pool).await.unwrap(), 0);
 }

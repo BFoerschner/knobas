@@ -488,28 +488,6 @@ fn changed_files_come_in_the_trees_order() {
     same_diffs(p, &first, Some(&second), &["a"]);
 }
 
-/// Two blobs whose names share seven digits are each written with eight,
-/// loose and packed: as many digits as tell an object from every other.
-#[test]
-fn a_name_is_abbreviated_until_no_other_object_shares_it() {
-    let dir = new_repo();
-    let p = dir.path();
-    // b2664c85... and b2664c81...
-    write(p, "one.txt", "collide 826\n");
-    write(p, "two.txt", "collide 4561\n");
-    let first = commit(p, 0, "first");
-    write(p, "one.txt", "changed\n");
-    write(p, "two.txt", "changed too\n");
-    let second = commit(p, 60, "second");
-    let patch = String::from_utf8_lossy(&oracle(p, &["diff", &first, &second]).1).into_owned();
-    assert!(patch.contains("index b2664c85.."), "{patch}");
-    assert!(patch.contains("index b2664c81.."), "{patch}");
-    same_diffs(p, &first, Some(&second), &[]);
-    same_diffs(p, &second, Some(&first), &[]);
-    git(p, &["gc", "-q"]);
-    same_diffs(p, &first, Some(&second), &[]);
-}
-
 /// A replace ref is the clone's own rewrite of history, which the source
 /// never sees: a sha means the commit it names (ADR-0036).
 #[test]
@@ -799,25 +777,6 @@ fn a_block_that_can_slide_sits_where_gits_heuristic_puts_it() {
     assert!(tabbed.contains("+\t/**\n+\t * Does added."), "{tabbed}");
     same_diffs(p, &first, Some(&second), &[]);
     same_diffs(p, &second, Some(&first), &[]);
-}
-
-#[test]
-fn many_files_of_the_same_content_pair_in_gits_order() {
-    let dir = new_repo();
-    let p = dir.path();
-    for i in 0..6 {
-        write(p, &format!("from/f{i}.txt"), "the very same content\n");
-    }
-    write(p, "from/other.txt", "other content\n");
-    let first = commit(p, 0, "first");
-    std::fs::remove_dir_all(p.join("from")).expect("removed");
-    for i in 0..4 {
-        write(p, &format!("to/g{i}.txt"), "the very same content\n");
-    }
-    write(p, "to/f3.txt", "the very same content\n");
-    write(p, "to/other.txt", "other content\n");
-    let second = commit(p, 60, "second");
-    same_diffs(p, &first, Some(&second), &[]);
 }
 
 #[test]

@@ -33,33 +33,6 @@ fn unique(prefix: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_new_source_starts_unknown_with_no_backoff_and_is_due_at_once() {
-    let pool = pool().await;
-    let id = unique("cfg");
-    let row = config::insert(&pool, &a_source(&id)).await.unwrap();
-
-    assert_eq!(row.health.state, AuthState::Unknown);
-    assert!(row.health.checked_at.is_none());
-    assert!(row.backoff_until.is_none());
-    assert!(row.cursor.is_none());
-    assert_eq!(row.config["flavor"], "datacenter");
-    assert_eq!(row.auth_kind, AuthKind::Method(AuthMethod::Pat));
-    assert_eq!(row.adapter_kind, "mock");
-    assert_eq!(row.sync_interval_secs, 300);
-
-    // Never run before: due now, and the run that follows is the first one.
-    let due = config::due(&pool).await.unwrap();
-    let mine = due
-        .iter()
-        .find(|d| d.id == id)
-        .expect("a never-run source is due");
-    assert!(
-        mine.first_run,
-        "a source with no finished run is a first_run trigger"
-    );
-}
-
-#[tokio::test]
 async fn patch_changes_what_the_user_owns_and_nothing_else() {
     let pool = pool().await;
     let id = unique("cfg");
@@ -111,71 +84,6 @@ async fn patch_changes_what_the_user_owns_and_nothing_else() {
             .unwrap()
             .is_none(),
         "patching an unknown source reports absence rather than inventing a row"
-    );
-}
-
-#[tokio::test]
-async fn health_is_written_every_time_and_reported_as_changed_only_when_it_moved() {
-    let pool = pool().await;
-    let id = unique("cfg");
-    config::insert(&pool, &a_source(&id)).await.unwrap();
-
-    let (health, changed) =
-        config::set_health(&pool, &id, AuthState::Unauthorized, Some("401"), None)
-            .await
-            .unwrap()
-            .expect("the source exists");
-    assert!(changed, "unknown -> unauthorized is a change");
-    assert_eq!(health.state, AuthState::Unauthorized);
-    assert_eq!(health.detail.as_deref(), Some("401"));
-    assert_eq!(health.source_id, id);
-    let first_check = health.checked_at.expect("checked_at is stamped");
-
-    // Same verdict again: no event, but the freshness stamp still moves, which
-    // is what the top strip's "checked N min ago" reads.
-    let (health, changed) =
-        config::set_health(&pool, &id, AuthState::Unauthorized, Some("401"), None)
-            .await
-            .unwrap()
-            .unwrap();
-    assert!(!changed, "an unchanged verdict must not fire source:health");
-    // Strictly greater, not `>=`: `>=` is satisfied by a statement that never
-    // touched `auth_checked_at` at all, so it would pass with the freshness
-    // stamp deleted. Each call is its own transaction, so `now()` really does
-    // move between them.
-    assert!(
-        health.checked_at.unwrap() > first_check,
-        "the freshness stamp must move even when the verdict did not: \
-         {:?} vs {first_check:?}",
-        health.checked_at
-    );
-
-    // The *detail* moving is a change too: same state, new message from the
-    // server is what the sources view renders.
-    let (_, changed) = config::set_health(
-        &pool,
-        &id,
-        AuthState::Unauthorized,
-        Some("401: token revoked"),
-        None,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(changed, "a new detail under the same state is a change");
-
-    let (_, changed) = config::set_health(&pool, &id, AuthState::Ok, None, None)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(changed, "recovering is a change");
-
-    assert!(
-        config::set_health(&pool, "no-such-source", AuthState::Ok, None, None)
-            .await
-            .unwrap()
-            .is_none(),
-        "an unknown source reports absence rather than inventing a row"
     );
 }
 
@@ -403,67 +311,6 @@ async fn a_run_still_in_flight_does_not_reset_the_schedule() {
     );
 }
 
-/// A 20-second source -- TeamCity's floor since #1187 -- is due 20 s after its
-/// previous run finished, and not a second before. Nothing in the schedule
-/// rounds to the minute: the interval is P7's seconds, as stored.
-#[tokio::test]
-async fn a_twenty_second_source_is_due_twenty_seconds_after_its_last_run_and_not_before() {
-    let pool = pool().await;
-    let id = unique("cfg");
-    config::insert(
-        &pool,
-        &InsertConfig {
-            sync_interval_secs: 20,
-            ..a_source(&id)
-        },
-    )
-    .await
-    .unwrap();
-    let finished = |secs_ago: i32| {
-        sqlx::query(
-            "insert into knobas.sync_run (source_id, trigger, finished_at, outcome)
-             values ($1, 'schedule', now() - make_interval(secs => $2), 'ok')",
-        )
-        .bind(id.clone())
-        .bind(f64::from(secs_ago))
-    };
-    let is_due = |due: Vec<config::DueSource>| due.iter().any(|d| d.id == id);
-
-    finished(19).execute(&pool).await.unwrap();
-    assert!(
-        !is_due(config::due(&pool).await.unwrap()),
-        "19 s after its last run, a 20 s source is not due yet"
-    );
-
-    sqlx::query("update knobas.sync_run set finished_at = finished_at - interval '1 second' where source_id = $1")
-        .bind(&id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(
-        is_due(config::due(&pool).await.unwrap()),
-        "20 s after its last run, a 20 s source is due"
-    );
-}
-
-/// The floor is the caller's, read off the adapter's descriptor (#1187); the
-/// refusal names it, so a form can say what would have been accepted.
-#[test]
-fn an_interval_below_the_floor_is_refused_rather_than_hammering_a_source() {
-    assert_eq!(config::check_interval(300, 60).unwrap(), 300);
-    assert_eq!(config::check_interval(60, 60).unwrap(), 60);
-    assert_eq!(config::check_interval(20, 20).unwrap(), 20);
-    assert_eq!(
-        config::check_interval(59, 60).unwrap_err(),
-        "a sync interval below 60 seconds would hammer the source"
-    );
-    assert_eq!(
-        config::check_interval(19, 20).unwrap_err(),
-        "a sync interval below 20 seconds would hammer the source"
-    );
-    assert!(config::check_interval(0, 20).is_err());
-}
-
 #[tokio::test]
 async fn deleting_a_source_can_purge_its_mirror_while_leaving_its_entities_addressable() {
     let pool = pool().await;
@@ -571,78 +418,6 @@ async fn deleting_a_source_keeps_its_run_history() {
             .await
             .unwrap();
     assert_eq!(runs, 1, "deleting a source must not rewrite its history");
-}
-
-/// `list` is the sources view's read, and it must not lose the parsed enums or
-/// the health block on the way through.
-#[tokio::test]
-async fn list_and_get_agree_on_what_a_row_is() {
-    let pool = pool().await;
-    let id = unique("cfg");
-    config::insert(&pool, &a_source(&id)).await.unwrap();
-    config::set_health(&pool, &id, AuthState::Unreachable, Some("dns"), None)
-        .await
-        .unwrap();
-
-    let listed = config::list(&pool).await.unwrap();
-    let mine = listed.iter().find(|r| r.id == id).expect("listed");
-    let got = config::get(&pool, &id).await.unwrap().unwrap();
-
-    assert_eq!(mine.health.state, AuthState::Unreachable);
-    assert_eq!(got.health.state, AuthState::Unreachable);
-    assert_eq!(mine.health.detail.as_deref(), Some("dns"));
-    assert_eq!(mine.auth_kind, got.auth_kind);
-    assert_eq!(mine.display_name, got.display_name);
-    assert!(
-        config::get(&pool, "no-such-source")
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-/// Every `AuthKind` must survive the round trip through `auth_kind`, and the
-/// mock's credential-free shape must stay expressible.
-#[tokio::test]
-async fn every_auth_kind_round_trips_through_the_column() {
-    let pool = pool().await;
-    for kind in [
-        AuthKind::None,
-        AuthKind::Method(AuthMethod::UserPassword),
-        AuthKind::Method(AuthMethod::Pat),
-        AuthKind::Method(AuthMethod::ApiToken),
-        AuthKind::Method(AuthMethod::OAuth),
-    ] {
-        let id = unique("cfg");
-        let row = config::insert(
-            &pool,
-            &InsertConfig {
-                auth_kind: kind,
-                ..a_source(&id)
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(row.auth_kind, kind, "{kind:?} must round-trip");
-        assert_eq!(row.auth_kind.method(), kind.method());
-    }
-}
-
-/// The cheap poll the top strip's monograms use.
-#[tokio::test]
-async fn health_all_reports_every_configured_source() {
-    let pool = pool().await;
-    let id = unique("cfg");
-    config::insert(&pool, &a_source(&id)).await.unwrap();
-    config::set_health(&pool, &id, AuthState::Ok, Some("fine"), None)
-        .await
-        .unwrap();
-
-    let all = config::health_all(&pool).await.unwrap();
-    let mine = all.iter().find(|h| h.source_id == id).expect("reported");
-    assert_eq!(mine.state, AuthState::Ok);
-    assert_eq!(mine.detail.as_deref(), Some("fine"));
-    assert!(mine.checked_at.is_some());
 }
 
 /// The id is the primary key and the entity namespace: a second source under

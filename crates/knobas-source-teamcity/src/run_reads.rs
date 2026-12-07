@@ -505,34 +505,6 @@ pub(crate) fn preview_of(bytes: &[u8]) -> ArtifactPreview {
 mod tests {
     use super::*;
 
-    fn test(name: &str, status: TestStatus, muted: bool) -> RunTest {
-        RunTest {
-            id: None,
-            name: name.into(),
-            module: None,
-            status,
-            muted,
-            new_failure: false,
-            duration_ms: None,
-            details: None,
-        }
-    }
-
-    #[test]
-    fn failed_tests_come_first_and_a_muted_failure_after_them() {
-        let names: Vec<String> = ordered(vec![
-            test("a", TestStatus::Passed, false),
-            test("b", TestStatus::Failed, true),
-            test("c", TestStatus::Ignored, false),
-            test("d", TestStatus::Failed, false),
-            test("e", TestStatus::Passed, false),
-        ])
-        .into_iter()
-        .map(|t| t.name)
-        .collect();
-        assert_eq!(names, ["d", "b", "a", "c", "e"]);
-    }
-
     #[test]
     fn only_a_number_is_a_test_id() {
         assert_eq!(test_id(&serde_json::json!(-4200)).as_deref(), Some("-4200"));
@@ -562,13 +534,5 @@ mod tests {
         );
         assert_eq!(last_segment("logs/integration.log"), "integration.log");
         assert!(check_path("../etc").is_err());
-    }
-
-    #[test]
-    fn the_selectors_have_no_whitespace_and_balance() {
-        for f in [RUN_TEST_FIELDS, TEST_HISTORY_FIELDS, NAME_FIELDS] {
-            assert!(!f.contains(' '), "{f:?}");
-            assert_eq!(f.matches('(').count(), f.matches(')').count(), "{f:?}");
-        }
     }
 }

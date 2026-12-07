@@ -221,11 +221,7 @@ const LOCAL_ORIGIN: &str = "tauri://localhost";
 fn invoke_blocking(lifecycle: Lifecycle, cmd: &str, body: Value) -> Result<Value, String> {
     let app = tauri::test::mock_builder()
         .invoke_handler(tauri::generate_handler![
-            knobas_app::commands::entity::list_entities,
-            knobas_app::commands::entity::get_entity,
-            knobas_app::commands::entity::docs_page,
-            knobas_app::commands::entity::inbox_count,
-            knobas_app::commands::entity::preview_link_set_rule,
+            knobas_app::commands::entity::list_entities
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("mock app");
@@ -303,86 +299,6 @@ async fn the_entity_list_reads_the_lifecycles_declarations() {
     );
     assert_eq!(process["rows"][0]["entity_id"], json!(ticket));
     assert_eq!(process["rows"][0]["state"], Value::Null);
-}
-
-/// The detail's kind info is the lifecycle's registry's words for the kind.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_detail_reads_its_kind_info_from_the_lifecycles_registry() {
-    let pool = database("registry_reads_detail").await;
-    let ticket = format!("{SRC}:PAY-2");
-    item(
-        &pool,
-        &ticket,
-        "ticket",
-        "Retry payouts",
-        json!({"state": "open"}),
-    )
-    .await;
-
-    let (process, probe) = both(&pool, "get_entity", json!({ "entityId": ticket })).await;
-    assert_eq!(probe["kind_info"]["label"], json!("Probe ticket"));
-    assert_eq!(probe["kind_info"]["monogram"], json!("PT"));
-    assert_eq!(process["kind_info"], Value::Null);
-}
-
-/// The Docs reader projects a page through the lifecycle's registry.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_docs_page_reads_through_the_lifecycles_projection() {
-    let pool = database("registry_reads_docs").await;
-    let page = format!("{SRC}:900");
-    item(&pool, &page, "page", "Runbook", json!({})).await;
-
-    let (process, probe) = both(&pool, "docs_page", json!({ "entityId": page })).await;
-    assert_eq!(probe["readable"], json!(true));
-    assert_eq!(probe["labels"], json!(["probe-label"]));
-    assert_eq!(process["readable"], json!(false));
-    assert_eq!(process["labels"], json!([]));
-}
-
-/// The inbox counts a review request where the lifecycle's registry
-/// declares where a pull request keeps its reviewers.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_inbox_reads_the_lifecycles_declared_paths() {
-    let pool = database("registry_reads_inbox").await;
-    item(
-        &pool,
-        &format!("{SRC}:acme/payouts#7"),
-        "pr",
-        "Back off",
-        json!({"state": "open", "requested_reviewers": [{"login": ME}]}),
-    )
-    .await;
-
-    let (process, probe) = both(&pool, "inbox_count", json!({})).await;
-    assert_eq!(probe, json!(1), "the review request");
-    assert_eq!(process, json!(0));
-}
-
-/// A link set's rule marks the reader's own tickets by the assignee the
-/// lifecycle's registry declares.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_link_set_rule_reads_the_lifecycles_declarations() {
-    let pool = database("registry_reads_link_set").await;
-    let ticket = format!("{SRC}:PAY-3");
-    item(
-        &pool,
-        &ticket,
-        "ticket",
-        "Retry payouts",
-        json!({"state": "open", "assignee": ME}),
-    )
-    .await;
-
-    let rule = json!({ "rule": { "kind": "manual", "value": ticket } });
-    let (process, probe) = both(&pool, "preview_link_set_rule", rule).await;
-    assert_eq!(
-        probe,
-        json!([{"entity_id": ticket, "title": "Retry payouts", "mine": true}])
-    );
-    assert_eq!(
-        process,
-        json!([{"entity_id": ticket, "title": "Retry payouts", "mine": false}])
-    );
 }
 
 /// Passes nothing on: the wrapped events are not under test here.

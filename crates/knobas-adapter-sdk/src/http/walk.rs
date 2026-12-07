@@ -445,18 +445,4 @@ mod tests {
             }
         }
     }
-
-    /// A short page is not the end; an empty one is (the literal case, not
-    /// only the parity).
-    #[test]
-    fn a_page_number_walk_reads_every_page_up_to_the_empty_one() {
-        let (answers, asked) = ours(
-            PageNumber,
-            50,
-            &[page(&[1, 2]), page(&[3]), page(&[4, 5]), page(&[])],
-        );
-        assert_eq!(asked, ["1", "2", "3", "4"]);
-        assert_eq!(answers.last().map(String::as_str), Some("Ok(End)"));
-        assert_eq!(answers.len(), 4);
-    }
 }

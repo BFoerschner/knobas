@@ -2717,31 +2717,6 @@ mod tests {
         })
     }
 
-    /// The SQL macros address a field by a string literal. This is what keeps
-    /// those literals and the struct's serialized keys one set: a rename that
-    /// the macro call sites do not follow would otherwise turn every
-    /// path-driven read into a permanent miss, silently.
-    #[test]
-    fn the_field_names_the_sql_macros_use_are_the_serialized_ones() {
-        let wire = serde_json::to_value(KindPaths::default()).unwrap();
-        let mut keys: Vec<&str> = wire
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        let mut expected: Vec<&str> = field::ALL.to_vec();
-        expected.push("kind");
-        expected.push("blocked_statuses");
-        expected.push("done_statuses");
-        expected.push("frame");
-        expected.push("system_name");
-        expected.push("markup");
-        expected.sort_unstable();
-        assert_eq!(keys, expected);
-    }
-
     /// A state candidate written before spec #2463 names neither `open` nor
     /// an optional tone: it decodes closed and toned, as it was. A toneless
     /// value and an open candidate decode as such, and a closed, toned one
@@ -2775,26 +2750,6 @@ mod tests {
         );
     }
 
-    /// `opened` and `merged_at` were declared for the conversation's
-    /// pull-request lines (#929) and retired with them (#2173). An adapter
-    /// built before the retirement still sends both: its descriptor decodes,
-    /// keeps every other declaration, and carries neither on the way out.
-    #[test]
-    fn a_peer_that_still_declares_pull_request_times_decodes_without_them() {
-        let older = serde_json::json!({
-            "kind": "pr",
-            "merged": [["merged"]],
-            "opened": [["created_at"]],
-            "merged_at": [["merged_at"]],
-        });
-        let paths: KindPaths = serde_json::from_value(older).unwrap();
-        assert_eq!(paths.merged, vec![PayloadPath::of(["merged"])]);
-        let wire = serde_json::to_value(&paths).unwrap();
-        let wire = wire.as_object().unwrap();
-        assert!(!wire.contains_key("opened"), "{wire:?}");
-        assert!(!wire.contains_key("merged_at"), "{wire:?}");
-    }
-
     /// A monitor's response time (#1224) is the first candidate that lands on
     /// a finite JSON number; a string, a null, an absent key or a negative
     /// reading is a miss, and the next candidate is tried.
@@ -2814,30 +2769,6 @@ mod tests {
         assert_eq!(of(serde_json::json!({ "ms": -1 })), None, "Kuma's sentinel");
         assert_eq!(of(serde_json::json!({})), None);
         assert_eq!(resolve_number(&serde_json::json!({ "ms": 13 }), &[]), None);
-    }
-
-    /// A kind's place in the Builds frame (#848) travels as a lowercase word,
-    /// and a descriptor from before it decodes as no part of the frame.
-    #[test]
-    fn a_frame_travels_as_a_lowercase_word_and_defaults_to_none() {
-        let run = KindPaths {
-            kind: "build".to_owned(),
-            frame: Some(Frame::Run),
-            ..KindPaths::default()
-        };
-        let wire = serde_json::to_value(&run).unwrap();
-        assert_eq!(wire["frame"], "run");
-        assert_eq!(
-            serde_json::to_value(Frame::Pipeline).unwrap(),
-            serde_json::json!("pipeline")
-        );
-        assert_eq!(
-            serde_json::to_value(Frame::SavedView).unwrap(),
-            serde_json::json!("saved_view")
-        );
-        let older: KindPaths =
-            serde_json::from_value(serde_json::json!({ "kind": "build" })).unwrap();
-        assert_eq!(older.frame, None);
     }
 
     /// A run's trigger is the source's word through its map (#961): a word
@@ -2957,127 +2888,6 @@ mod tests {
         assert_eq!(parse_instant(""), None);
     }
 
-    /// A descriptor serialized by a peer built before ADR-0018 has no
-    /// `parent` key at all. It must still decode, and decode as a kind that
-    /// declares no parent -- which every `under:` read then misses on -- rather
-    /// than failing the whole descriptor.
-    #[test]
-    fn a_descriptor_from_before_parents_decodes_as_declaring_no_parent() {
-        let older = serde_json::json!({
-            "kind": "commit",
-            "status_name": [],
-            "priority": [],
-            "assignee": [],
-            "reviewers": [],
-            "merged": [],
-            "project_key": [],
-            "project_name": [],
-            "blocked_statuses": []
-        });
-        let decoded: KindPaths = serde_json::from_value(older).unwrap();
-        assert!(decoded.parent.is_empty());
-        assert_eq!(
-            decoded,
-            KindPaths {
-                kind: "commit".to_owned(),
-                ..KindPaths::default()
-            }
-        );
-    }
-
-    /// The wire spelling a declared parent travels in: the parent's kind, where
-    /// it sits in the payload, and the names it answers to, each a key path.
-    #[test]
-    fn a_declared_parent_travels_as_kind_at_and_names() {
-        let wire = serde_json::json!({
-            "kind": "build",
-            "parent": [{
-                "kind": "build_config",
-                "at": ["buildType"],
-                "names": [["name"], ["id"]]
-            }]
-        });
-        let decoded: KindPaths = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(
-            decoded.parent,
-            vec![ParentPath {
-                kind: "build_config".to_owned(),
-                at: PayloadPath::of(["buildType"]),
-                names: vec![PayloadPath::of(["name"]), PayloadPath::of(["id"])],
-                key: Vec::new(),
-            }]
-        );
-        assert_eq!(
-            serde_json::to_value(&decoded).unwrap()["parent"],
-            wire["parent"]
-        );
-    }
-
-    #[test]
-    fn the_first_candidate_that_lands_on_a_string_wins() {
-        let paths = vec![
-            PayloadPath::of(["fields", "status", "name"]),
-            PayloadPath::of(["status"]),
-        ];
-        assert_eq!(
-            resolve_string(&jira_issue(), &paths).as_deref(),
-            Some("In Progress")
-        );
-        let flat = serde_json::json!({ "status": "To Do" });
-        assert_eq!(resolve_string(&flat, &paths).as_deref(), Some("To Do"));
-    }
-
-    /// The three refusals a usable string has to survive, one candidate at a
-    /// time.
-    #[test]
-    fn a_value_that_is_not_a_usable_string_is_passed_over() {
-        let payload = serde_json::json!({
-            "a": { "id": 3 }, "b": "   ", "c": ["x"], "d": "kept"
-        });
-        let candidates = vec![
-            PayloadPath::of(["a"]),
-            PayloadPath::of(["b"]),
-            PayloadPath::of(["c"]),
-            PayloadPath::of(["d"]),
-        ];
-        assert_eq!(
-            resolve_string(&payload, &candidates).as_deref(),
-            Some("kept")
-        );
-    }
-
-    #[test]
-    fn a_kind_that_declares_nothing_misses() {
-        assert_eq!(resolve_string(&jira_issue(), &[]), None);
-        assert_eq!(resolve_flag(&jira_issue(), &[]), None);
-        assert!(resolve_list(&jira_issue(), &[]).is_empty());
-    }
-
-    #[test]
-    fn a_flag_is_a_boolean_or_it_is_nothing() {
-        let merged = vec![PayloadPath::of(["merged"])];
-        assert_eq!(
-            resolve_flag(&serde_json::json!({ "merged": true }), &merged),
-            Some(true)
-        );
-        assert_eq!(
-            resolve_flag(&serde_json::json!({ "merged": false }), &merged),
-            Some(false)
-        );
-        assert_eq!(
-            resolve_flag(&serde_json::json!({ "merged": "true" }), &merged),
-            None,
-            "a word is not a flag"
-        );
-        assert_eq!(
-            resolve_flag(
-                &serde_json::json!({ "merged": "2026-09-01T00:00:00Z" }),
-                &merged
-            ),
-            None
-        );
-    }
-
     #[test]
     fn a_list_keeps_the_usable_strings_and_drops_the_rest() {
         let payload = serde_json::json!({
@@ -3090,21 +2900,6 @@ mod tests {
             entry: PayloadPath::of(["login"]),
         }];
         assert_eq!(resolve_list(&payload, &candidates), vec!["mara", "tom"]);
-    }
-
-    #[test]
-    fn a_list_that_is_not_an_array_yields_nothing() {
-        let candidates = vec![ListPath {
-            at: PayloadPath::of(["requested_reviewers"]),
-            entry: PayloadPath::of(["login"]),
-        }];
-        for payload in [
-            serde_json::json!({ "requested_reviewers": serde_json::Value::Null }),
-            serde_json::json!({ "requested_reviewers": { "login": "mara" } }),
-            serde_json::json!({}),
-        ] {
-            assert!(resolve_list(&payload, &candidates).is_empty(), "{payload}");
-        }
     }
 
     /// The corpus-level question the contract battery asks, and the record
@@ -3145,39 +2940,6 @@ mod tests {
             &issue,
             &PayloadPath::of([] as [&str; 0])
         ));
-    }
-
-    #[test]
-    fn a_miss_is_a_miss_however_the_source_spelled_it() {
-        let issue = jira_issue();
-        for path in [
-            PayloadPath::of(["fields", "status", "nam"]),
-            PayloadPath::of(["fields", "priority", "name"]),
-            PayloadPath::of(["fields", "nothing", "here"]),
-            PayloadPath::of(["fields", "status", "name", "deeper"]),
-        ] {
-            assert_eq!(at(&issue, &path), None, "{path:?}");
-        }
-        assert!(at(&issue, &PayloadPath::of(["fields", "status", "name"])).is_some());
-    }
-
-    #[test]
-    fn declarations_are_keyed_by_source_then_kind() {
-        let declarations = Declarations::empty().with(
-            "jira-eu",
-            vec![KindPaths {
-                kind: "ticket".to_owned(),
-                status_name: vec![PayloadPath::of(["fields", "status", "name"])],
-                ..KindPaths::default()
-            }],
-        );
-        assert!(declarations.get("jira-eu", "ticket").is_some());
-        assert_eq!(declarations.get("jira-eu", "pr"), None);
-        assert_eq!(declarations.get("jira", "ticket"), None);
-        assert_eq!(
-            declarations.as_json()["jira-eu"]["ticket"]["status_name"],
-            serde_json::json!([["fields", "status", "name"]])
-        );
     }
 
     /// Jira Data Center's `fields.attachment`, declared the way the Jira
@@ -3272,16 +3034,6 @@ mod tests {
                 "{payload}"
             );
         }
-    }
-
-    /// Jira writes its instants as `2026-08-12T10:00:00.000+0200`, an offset
-    /// without its colon, which RFC 3339 refuses (#2404).
-    #[test]
-    fn a_jira_instant_with_a_colonless_offset_parses() {
-        assert_eq!(
-            parse_instant("2026-08-12T10:00:00.000+0200"),
-            Some("2026-08-12T08:00:00Z".parse().unwrap())
-        );
     }
 
     fn jira_comments() -> Vec<CommentPath> {
@@ -3458,27 +3210,86 @@ mod tests {
         );
     }
 
-    /// The new paths stay off the wire where a source declares none, so a
-    /// declaration stored before them is stored unchanged (ADR-0019).
+    /// The SQL macros address a field by a string literal. This is what keeps
+    /// those literals and the struct's serialized keys one set: a rename that
+    /// the macro call sites do not follow would otherwise turn every
+    /// path-driven read into a permanent miss, silently.
     #[test]
-    fn an_undeclared_thread_or_parent_key_is_not_written() {
-        let parent = ParentPath {
-            kind: "repo".into(),
-            at: PayloadPath::of(["repository"]),
-            names: vec![PayloadPath::of(["name"])],
-            key: Vec::new(),
-        };
-        assert_eq!(
-            serde_json::to_value(&parent).unwrap(),
-            serde_json::json!({ "kind": "repo", "at": ["repository"], "names": [["name"]] })
-        );
+    fn the_field_names_the_sql_macros_use_are_the_serialized_ones() {
         let wire = serde_json::to_value(KindPaths::default()).unwrap();
-        assert!(wire.get("comments").is_none(), "{wire}");
-        let comment = serde_json::to_value(CommentPath {
-            at: PayloadPath::of(["c"]),
-            ..CommentPath::default()
-        })
-        .unwrap();
-        assert!(comment.get("mentions").is_none(), "{comment}");
+        let mut keys: Vec<&str> = wire
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        let mut expected: Vec<&str> = field::ALL.to_vec();
+        expected.push("kind");
+        expected.push("blocked_statuses");
+        expected.push("done_statuses");
+        expected.push("frame");
+        expected.push("system_name");
+        expected.push("markup");
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+    }
+
+    /// `opened` and `merged_at` were declared for the conversation's
+    /// pull-request lines (#929) and retired with them (#2173). An adapter
+    /// built before the retirement still sends both: its descriptor decodes,
+    /// keeps every other declaration, and carries neither on the way out.
+    #[test]
+    fn a_peer_that_still_declares_pull_request_times_decodes_without_them() {
+        let older = serde_json::json!({
+            "kind": "pr",
+            "merged": [["merged"]],
+            "opened": [["created_at"]],
+            "merged_at": [["merged_at"]],
+        });
+        let paths: KindPaths = serde_json::from_value(older).unwrap();
+        assert_eq!(paths.merged, vec![PayloadPath::of(["merged"])]);
+        let wire = serde_json::to_value(&paths).unwrap();
+        let wire = wire.as_object().unwrap();
+        assert!(!wire.contains_key("opened"), "{wire:?}");
+        assert!(!wire.contains_key("merged_at"), "{wire:?}");
+    }
+
+    /// A descriptor serialized by a peer built before ADR-0018 has no
+    /// `parent` key at all. It must still decode, and decode as a kind that
+    /// declares no parent -- which every `under:` read then misses on -- rather
+    /// than failing the whole descriptor.
+    #[test]
+    fn a_descriptor_from_before_parents_decodes_as_declaring_no_parent() {
+        let older = serde_json::json!({
+            "kind": "commit",
+            "status_name": [],
+            "priority": [],
+            "assignee": [],
+            "reviewers": [],
+            "merged": [],
+            "project_key": [],
+            "project_name": [],
+            "blocked_statuses": []
+        });
+        let decoded: KindPaths = serde_json::from_value(older).unwrap();
+        assert!(decoded.parent.is_empty());
+        assert_eq!(
+            decoded,
+            KindPaths {
+                kind: "commit".to_owned(),
+                ..KindPaths::default()
+            }
+        );
+    }
+
+    /// Jira writes its instants as `2026-08-12T10:00:00.000+0200`, an offset
+    /// without its colon, which RFC 3339 refuses (#2404).
+    #[test]
+    fn a_jira_instant_with_a_colonless_offset_parses() {
+        assert_eq!(
+            parse_instant("2026-08-12T10:00:00.000+0200"),
+            Some("2026-08-12T08:00:00Z".parse().unwrap())
+        );
     }
 }

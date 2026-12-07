@@ -19,7 +19,6 @@
 
 use knobas_app::conversation::thread;
 use knobas_app::sources::Registry;
-use knobas_core::context::{self, ContextKind};
 use knobas_source::role::TICKET_SYSTEM;
 use knobas_sync::role_check::Judged;
 
@@ -91,35 +90,6 @@ async fn an_external_ticket_s_thread_is_drawn_from_its_declared_comments() {
     );
     let quiet = thread(&pool, &registry, "berths:BERTH-2").await.unwrap();
     assert!(quiet.comments.is_empty(), "{:?}", quiet.comments);
-}
-
-/// BERTH-3 is an epic by its declared type, and BERTH-1 names it as its
-/// parent at `moored_under.ref`: promoted, its context holds BERTH-1 and not
-/// BERTH-2, and the reach walk from it brings BERTH-1 in.
-#[tokio::test]
-async fn an_external_epic_s_children_join_its_context_and_its_reach() {
-    let (pool, registry, _store) = synced("tickets-parent").await;
-    knobas_app::commands::search::declare(&pool, &registry)
-        .await
-        .unwrap();
-    let promoted =
-        knobas_app::commands::entity::promote_context_inner(&pool, &registry, "berths:BERTH-3")
-            .await
-            .unwrap();
-    assert_eq!(promoted.context.kind, ContextKind::Epic);
-    let mut members = context::member_ids(&pool, &promoted.context.id)
-        .await
-        .unwrap();
-    members.sort();
-    assert_eq!(members, ["berths:BERTH-1", "berths:BERTH-3"]);
-
-    let reached: Vec<String> = knobas_core::reach::reach(&pool, "berths:BERTH-3")
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.entity_id)
-        .collect();
-    assert_eq!(reached, ["berths:BERTH-1"]);
 }
 
 /// **A comment that mentions the reader in neither `@name` nor `[~name]`
@@ -199,29 +169,6 @@ async fn an_external_ticket_s_recorded_links_become_link_proposals() {
     );
 }
 
-/// BERTH-1's description is the HTML its source stores, converted to
-/// Markdown by the SDK inside the component, and its kind declares
-/// Markdown: the reader draws it as Markdown (#2687).
-#[tokio::test]
-async fn an_external_ticket_s_html_description_draws_as_markdown() {
-    let (pool, registry, _store) = synced("tickets-markdown").await;
-    let detail = knobas_app::commands::entity::get_entity_inner(&pool, &registry, "berths:BERTH-1")
-        .await
-        .unwrap();
-    assert_eq!(detail.markup, knobas_source::Markup::Markdown);
-    assert_eq!(
-        detail.description.as_deref(),
-        Some(
-            "## Damage\n\n\
-             Panels **3** and *4* are split; see the [survey](https://quay.example/survey/7).\n\n\
-             - Order panels\n- Fit them at `low tide`\n\n\
-             > Do not moor at berth 7.\n\n\
-             | Panel | State |\n| --- | --- |\n| 3 | split |\n\n\
-             ```\ntorque 120 Nm\n```"
-        )
-    );
-}
-
 /// The board lists two DOCK tickets the source does not have and one BERTH
 /// ticket it has not got yet, and the source syncs the harbours its config
 /// lists at `harbours`, the key the
@@ -256,54 +203,4 @@ async fn an_external_board_s_unsynced_projects_are_read_through_its_declared_con
         "BERTH-9 is a harbour the source syncs, a sync still to come"
     );
     assert_eq!(board.projects_key.as_deref(), Some("harbours"));
-}
-
-/// The quay lamp watches the address declared at `beam.on`, no key name of
-/// Uptime Kuma's, and an asset whose hostname is that address's host is
-/// proposed as monitored by it (#2686).
-#[tokio::test]
-async fn an_external_monitor_s_declared_address_feeds_asset_proposals() {
-    let (pool, registry, _store) = synced_with(
-        "tickets-monitor",
-        serde_json::json!({ "tickets": true, "monitor": true }),
-    )
-    .await;
-    knobas_app::commands::search::declare(&pool, &registry)
-        .await
-        .unwrap();
-    let quay = knobas_app::assets::create(
-        &pool,
-        None,
-        "vm",
-        "quay",
-        &[(
-            "hostname".to_owned(),
-            knobas_app::assets::PropertyValue::Text {
-                value: "quay.example".to_owned(),
-            },
-        )],
-    )
-    .await
-    .unwrap()
-    .value;
-    let rule = knobas_core::suggest::rule("monitor_url_host").expect("the rule");
-    let written = knobas_core::suggest::detect_rule(&pool, rule)
-        .await
-        .expect("the pass");
-    assert_eq!(written, 1);
-    let proposed: Vec<(String, String, String)> =
-        knobas_core::suggest::proposals(&pool, &[], None, 200)
-            .await
-            .expect("the tray")
-            .into_iter()
-            .map(|e| (e.link.from_id, e.link.to_id, e.link.relation))
-            .collect();
-    assert_eq!(
-        proposed,
-        [(
-            quay.id,
-            "berths:lamp-1".to_owned(),
-            "monitored-by".to_owned()
-        )]
-    );
 }

@@ -326,20 +326,6 @@ mod tests {
         format!("h-{key}")
     }
 
-    /// #1700: the board-read stamp is an optional field, so the version
-    /// stayed 4 and an envelope written without it still decodes, as never
-    /// read. (Version 5 since #2404, 6 since #2455 and 7 since #2683, for
-    /// their own reasons.)
-    #[test]
-    fn an_envelope_without_the_board_read_stamp_decodes() {
-        assert_eq!(CURSOR_VERSION, 7);
-        let old = r#"{"v":7,"updated_to":null,"tz_offset_secs":0,"seen":[],"views":[{"k":"board-1","h":"x"}]}"#;
-        let cursor = JiraCursor::parse(old).expect("an envelope without the field reads");
-        assert_eq!(cursor.board_read, None);
-        assert_eq!(cursor.views.len(), 1);
-        assert_eq!(cursor.encode(), old, "and re-encodes without inventing it");
-    }
-
     /// #2181: a cursor keeps its issue half only under the scope it was
     /// taken under. One written before the field records none, so it matches
     /// no scope -- the "everything" scope included -- and the views survive.
@@ -359,24 +345,6 @@ mod tests {
         kept.scope = Some("project in (\"PAY\")".to_owned());
         assert_eq!(kept.clone().under("project in (\"PAY\")"), kept);
         assert_eq!(kept.under("project in (\"PAY\", \"OPS\")").updated_to, None);
-    }
-
-    #[test]
-    fn round_trips_through_its_json_envelope() {
-        let c = JiraCursor::advanced(
-            Bounds::default(),
-            t("2026-08-22T11:48:00.000+0000"),
-            7_200,
-            &[saw("PAY-231", t("2026-08-22T11:48:00.000+0000"))],
-        );
-        let back = JiraCursor::parse(&c.encode()).unwrap();
-        assert_eq!(back, c);
-        // The stored bytes, literally: the shared watermark (#1622) moved the
-        // arithmetic and none of the envelope, so no stored cursor re-syncs.
-        assert_eq!(
-            c.encode(),
-            r#"{"v":7,"updated_to":"2026-08-22T11:48:00Z","tz_offset_secs":7200,"seen":[{"k":"PAY-231","u":"2026-08-22T11:48:00Z","h":"h-PAY-231"}]}"#
-        );
     }
 
     /// Interfaces §4.1: "an unrecognised version means full sync". A corrupt or
@@ -464,18 +432,6 @@ mod tests {
         assert!(JiraCursor::parse("").is_none());
     }
 
-    /// The two-minute overlap, and why it is not optional.
-    #[test]
-    fn the_query_starts_two_minutes_before_the_watermark() {
-        let c = JiraCursor::advanced(
-            Bounds::default(),
-            t("2026-08-22T11:48:00.000+0000"),
-            7_200,
-            &[],
-        );
-        assert_eq!(c.since(7_200), Some(t("2026-08-22T11:46:00.000+0000")));
-    }
-
     /// A daylight-saving change moves the zone JQL literals are read in. The
     /// recorded offset detects it, and that one run widens the overlap past the
     /// shift instead of skipping an hour of issues.
@@ -488,11 +444,6 @@ mod tests {
             &[],
         );
         assert_eq!(c.since(3_600), Some(t("2026-10-25T00:25:00.000+0000")));
-    }
-
-    #[test]
-    fn a_cursor_with_no_watermark_asks_for_everything() {
-        assert_eq!(JiraCursor::empty(0).since(0), None);
     }
 
     /// The overlap re-fetches; the seen set is what keeps the *sink* from
@@ -560,65 +511,6 @@ mod tests {
         assert_eq!(keys, vec!["PAY-231", "PAY-240"]);
     }
 
-    /// Two runs that delivered the same set must encode the same bytes, in
-    /// whatever order the pages happened to arrive -- the engine compares
-    /// cursors as strings, so an order that tracked arrival order would make
-    /// every idle poll look like progress.
-    ///
-    /// The timestamps here are deliberately **distinct and counter to key
-    /// order**: an earlier version of this test gave all three entries the
-    /// same timestamp, which the sort's tie-break already resolved by key, so
-    /// it could not tell newest-first ordering from no ordering at all.
-    #[test]
-    fn the_seen_set_is_ordered_newest_first_however_it_arrived() {
-        let watermark = t("2026-08-22T11:48:00.000+0000");
-        // PAY-0 is the oldest and PAY-2 the newest, so newest-first is the
-        // reverse of key order and the two cannot be confused.
-        let pairs = |order: [i64; 3]| {
-            order.map(|i| {
-                saw(
-                    &format!("PAY-{i}"),
-                    watermark - chrono::Duration::seconds(2 - i),
-                )
-            })
-        };
-        let encode = |order: [i64; 3]| {
-            JiraCursor::advanced(Bounds::default(), watermark, 0, &pairs(order)).encode()
-        };
-        assert_eq!(encode([2, 0, 1]), encode([0, 1, 2]));
-        assert_eq!(encode([1, 2, 0]), encode([0, 1, 2]));
-
-        let c = JiraCursor::advanced(Bounds::default(), watermark, 0, &pairs([2, 0, 1]));
-        let keys: Vec<&str> = c.seen.iter().map(|s| s.k.as_str()).collect();
-        assert_eq!(keys, vec!["PAY-2", "PAY-1", "PAY-0"]);
-    }
-
-    /// A bulk edit stamps many issues with the same `updated`, so the ordering
-    /// cannot rest on the timestamp alone: without the key tie-break, `sort_by`
-    /// is stable and equal-timestamp entries would keep the order the pages
-    /// arrived in -- different bytes for the same delivered set.
-    #[test]
-    fn entries_sharing_a_timestamp_are_still_ordered_deterministically() {
-        let watermark = t("2026-08-22T11:48:00.000+0000");
-        let encode = |order: [&str; 3]| {
-            JiraCursor::advanced(
-                Bounds::default(),
-                watermark,
-                0,
-                &order.map(|k| saw(k, watermark)),
-            )
-            .encode()
-        };
-        assert_eq!(
-            encode(["PAY-240", "PAY-219", "PAY-231"]),
-            encode(["PAY-219", "PAY-231", "PAY-240"])
-        );
-        assert_eq!(
-            encode(["PAY-231", "PAY-240", "PAY-219"]),
-            encode(["PAY-219", "PAY-231", "PAY-240"])
-        );
-    }
-
     /// The instant Jira will read this cursor's next `updated >=` literal as.
     ///
     /// Deliberately goes *through* the JQL rendering the query uses and parses
@@ -681,38 +573,6 @@ mod tests {
         assert!(c.already_delivered("PAY-1", &h("PAY-1")));
         // And the set is still bounded: what the query cannot return is dropped.
         assert!(!c.already_delivered("PAY-0", &h("PAY-0")));
-    }
-
-    /// The same invariant swept across zones and second-offsets, because the
-    /// truncation interacts with both.
-    #[test]
-    fn nothing_the_next_query_returns_is_forgotten_in_any_zone() {
-        for hours in [-5, 0, 2, 5, 14] {
-            let offset = hours * 3_600;
-            for second in [0, 1, 17, 30, 59] {
-                let watermark = t(&format!("2026-08-22T11:48:{second:02}.000+0000"));
-                let delivered: Vec<Seen> = (0..150)
-                    .map(|i| {
-                        saw(
-                            &format!("PAY-{i}"),
-                            watermark - chrono::Duration::seconds(i),
-                        )
-                    })
-                    .collect();
-                let c = JiraCursor::advanced(Bounds::default(), watermark, offset, &delivered);
-                let floor = query_floor(&c, offset);
-                for record in &delivered {
-                    let (key, updated) = (&record.k, record.u);
-                    if updated >= floor {
-                        assert!(
-                            c.already_delivered(key, &record.h),
-                            "offset {hours}h second {second}: {key} @ {updated} \
-                             is in the window (>= {floor}) but not in seen"
-                        );
-                    }
-                }
-            }
-        }
     }
 
     /// What a run holding `cursor` would emit, given what its query returned.

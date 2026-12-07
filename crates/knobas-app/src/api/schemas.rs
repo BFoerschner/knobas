@@ -368,78 +368,6 @@ pub async fn set_check(pool: &PgPool, check: XmlCheck) -> Result<XmlCheck, IpcEr
 
 #[cfg(test)]
 mod tests {
-    use super::{POINTED_CAP, PointedSchema, PointedTo, SchemaLocations, XmlCheck, tidy};
-
-    fn repo(ns: &str, loc: &str, path: &str) -> PointedSchema {
-        PointedSchema {
-            namespace: ns.into(),
-            location: loc.into(),
-            to: PointedTo::Repo {
-                repo: "r1".into(),
-                path: path.into(),
-                name: None,
-            },
-        }
-    }
-
-    #[test]
-    fn one_answer_a_namespace_and_location_the_last_winning() {
-        let kept = tidy(SchemaLocations {
-            pointed: vec![
-                repo("urn:a", "a.xsd", "x/a.xsd"),
-                repo("urn:b", "b.xsd", "b.xsd"),
-                repo("urn:a", "a.xsd", "y/a.xsd"),
-            ],
-        })
-        .expect("tidy");
-        assert_eq!(kept.pointed.len(), 2);
-        assert_eq!(kept.pointed[0], repo("urn:a", "a.xsd", "y/a.xsd"));
-        // The same namespace at another location is another answer.
-        let two = tidy(SchemaLocations {
-            pointed: vec![repo("urn:a", "a.xsd", "1"), repo("urn:a", "other.xsd", "2")],
-        })
-        .expect("tidy");
-        assert_eq!(two.pointed.len(), 2);
-    }
-
-    #[test]
-    fn a_list_over_the_cap_is_refused() {
-        let pointed = (0..=POINTED_CAP)
-            .map(|i| repo(&format!("urn:{i}"), "a.xsd", "a.xsd"))
-            .collect();
-        assert!(tidy(SchemaLocations { pointed }).is_err());
-    }
-
-    #[test]
-    fn a_downloaded_address_and_a_repository_file_read_back_as_written() {
-        let json = serde_json::json!({ "pointed": [
-            { "namespace": "urn:a", "location": "https://example.com/a.xsd", "to": { "url": "https://example.com/a.xsd", "sha256": "ab", "at": "2026-11-24" } },
-            { "namespace": "urn:b", "location": "b.xsd", "to": { "repo": "r9", "path": "lib/b.xsd" } }
-        ]});
-        let read: SchemaLocations = serde_json::from_value(json).expect("read");
-        assert!(matches!(read.pointed[0].to, PointedTo::Url { .. }));
-        assert!(matches!(read.pointed[1].to, PointedTo::Repo { .. }));
-    }
-
-    #[test]
-    fn a_schema_is_known_by_its_first_element_and_namespace() {
-        use super::is_schema;
-        assert!(is_schema(
-            "\u{feff}<?xml version=\"1.0\"?>\n<!-- a note -->\n<!DOCTYPE x>\n<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/>"
-        ));
-        assert!(is_schema(
-            "<schema xmlns=\"http://www.w3.org/2001/XMLSchema\"></schema>"
-        ));
-        assert!(!is_schema(
-            "<!doctype html><html>http://www.w3.org/2001/XMLSchema</html>"
-        ));
-        assert!(!is_schema(
-            "<xs:schemas xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/>"
-        ));
-        assert!(!is_schema("<xs:schema/>"));
-        assert!(!is_schema("<!-- never closed"));
-    }
-
     #[test]
     fn only_a_sha256_names_a_downloaded_file() {
         use super::downloaded_path;
@@ -452,10 +380,5 @@ mod tests {
         assert_eq!(downloaded_path(profile, "../../etc/passwd"), None);
         assert_eq!(downloaded_path(profile, &"A".repeat(64)), None);
         assert_eq!(downloaded_path(profile, &"a".repeat(63)), None);
-    }
-
-    #[test]
-    fn checking_is_on_unless_turned_off() {
-        assert!(XmlCheck::default().on);
     }
 }

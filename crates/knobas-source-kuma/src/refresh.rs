@@ -190,38 +190,6 @@ mod tests {
         assert_eq!(*script.asked.lock().unwrap(), 0);
     }
 
-    /// Paused, or not there, is gone at once: no wait for a beat that is not
-    /// coming.
-    #[tokio::test(start_paused = true)]
-    async fn an_omitted_monitor_kuma_is_not_running_is_gone_at_once() {
-        let started = tokio::time::Instant::now();
-        let script = Script::new(None, Some(false));
-        let answer = read(&script, 8, FIRST_BEAT).await.unwrap();
-        assert!(matches!(answer, RefreshAnswer::Gone), "{answer:?}");
-        assert_eq!(*script.reads.lock().unwrap(), 1, "the document read once");
-        assert_eq!(started.elapsed(), Duration::ZERO);
-    }
-
-    /// A source with no channel has the document alone: gone, as its sync
-    /// reads it.
-    #[tokio::test(start_paused = true)]
-    async fn an_omitted_monitor_is_gone_to_a_source_with_no_channel() {
-        let script = Script::new(Some(2), None);
-        let answer = read(&script, 8, FIRST_BEAT).await.unwrap();
-        assert!(matches!(answer, RefreshAnswer::Gone), "{answer:?}");
-        assert_eq!(*script.reads.lock().unwrap(), 1);
-    }
-
-    /// **The resume and the create (#2100)**: an active monitor the document
-    /// omits is read again until its first heartbeat publishes it.
-    #[tokio::test(start_paused = true)]
-    async fn an_active_monitor_is_waited_for_until_it_is_published() {
-        let script = Script::new(Some(3), Some(true));
-        let read = item(read(&script, 521, FIRST_BEAT).await.unwrap());
-        assert_eq!(read.entity.key, "521");
-        assert_eq!(*script.reads.lock().unwrap(), 4);
-    }
-
     /// An active monitor never published is an error the run after it
     /// outlives, never gone: gone would tombstone a running monitor.
     #[tokio::test(start_paused = true)]

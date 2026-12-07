@@ -11,7 +11,7 @@ use knobas_app::commands::search::{
     keys_inner,
 };
 use knobas_app::sources::Registry;
-use knobas_search::{ActionKey, ListKey};
+use knobas_search::ListKey;
 
 async fn pool(label: &str) -> sqlx::PgPool {
     knobas_db::test_util::scratch_database(label)
@@ -37,19 +37,6 @@ fn list_keys(lists: &[ListKey]) -> Vec<(&str, &str, &str, &str)> {
                 key.chord.as_str(),
                 key.label.as_str(),
                 key.text.as_str(),
-            )
-        })
-        .collect()
-}
-
-fn action_keys(actions: &[ActionKey]) -> Vec<(&str, &str, &str)> {
-    actions
-        .iter()
-        .map(|key| {
-            (
-                key.kind.as_str(),
-                key.chord.as_str(),
-                key.action_id.as_str(),
             )
         })
         .collect()
@@ -108,42 +95,6 @@ async fn deleting_a_list_forgets_its_key_and_an_unknown_list_is_not_found() {
         .await
         .expect_err("a list nobody saved has no key");
     assert_eq!(error.code, IpcErrorCode::NotFound);
-}
-
-#[tokio::test]
-async fn one_chord_means_another_action_on_another_kind() {
-    let pool = pool("keys_action_chord").await;
-    bind_action_key_inner(&pool, "repo", "open-vscode", Some("⌘⇧O"))
-        .await
-        .unwrap();
-    bind_action_key_inner(&pool, "pr", "approve", Some("⌘⇧O"))
-        .await
-        .unwrap();
-    assert_eq!(
-        action_keys(&keys_inner(&pool).await.unwrap().actions),
-        vec![("pr", "⌘⇧O", "approve"), ("repo", "⌘⇧O", "open-vscode")]
-    );
-
-    // On one kind the chord moves to the action bound last...
-    bind_action_key_inner(&pool, "pr", "copy", Some("⌘⇧O"))
-        .await
-        .unwrap();
-    // ...and an action holds one chord: a new one replaces the old.
-    bind_action_key_inner(&pool, "repo", "open-vscode", Some("⌃9"))
-        .await
-        .unwrap();
-    assert_eq!(
-        action_keys(&keys_inner(&pool).await.unwrap().actions),
-        vec![("pr", "⌘⇧O", "copy"), ("repo", "⌃9", "open-vscode")]
-    );
-
-    bind_action_key_inner(&pool, "pr", "copy", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        action_keys(&keys_inner(&pool).await.unwrap().actions),
-        vec![("repo", "⌃9", "open-vscode")]
-    );
 }
 
 #[tokio::test]

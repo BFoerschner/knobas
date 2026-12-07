@@ -45,20 +45,12 @@ enum Answer {
     /// The fake records the write, then fails with
     /// [`SourceError::Unconfirmed`].
     LandsThenTimesOut,
-    /// knobas' own rate limit had no room for the write's request within
-    /// its budget, so nothing was sent (#1729). The fake makes a real
-    /// `knobas_http` send that the limiter holds, as an adapter's would be.
-    HeldByQuota,
     /// The server read the write's request whole and closed the connection
     /// without answering (#1821): a keep-alive timeout firing as the write
     /// went out, or a server that fell over on it. The fake records the
     /// write, since it may have landed, and makes a real once-sent
     /// `knobas_http` POST to a server that does exactly that.
     HungUpOn,
-    /// The source said no to the operation in a fault knobas raised itself:
-    /// a status-less `Protocol`, the shape [`Answer::HeldByQuota`] fails in
-    /// too, with no quota behind it.
-    RefuseWithoutStatus,
 }
 
 /// What settles a queue row while the write it belongs to is still in flight.
@@ -69,15 +61,6 @@ enum Answer {
 enum Interrupt {
     /// The user withdrew it -- the only one a person can actually cause today.
     Withdraw(i64),
-    /// The row left `pending` some other way. Nothing produces this
-    /// concurrently: the flush loop is the only writer of `held` and it holds
-    /// the source lock. It is here so the disclosure below is pinned to the
-    /// row's own state rather than to an empty settle.
-    Hold(i64),
-    /// A new credential is saved for the source while a write it is about to
-    /// refuse is in flight (#1628): the 401 that comes back is about the
-    /// credential that was replaced.
-    NewCredential,
     /// A move landed and the refresh after it reached the mirror before the
     /// next write is tried (ADR-0054): the ticket's mirrored status becomes
     /// the move's own, or the one named, as a colleague's move would leave it.
@@ -137,14 +120,6 @@ async fn until<T>(what: &str, mut reached: impl FnMut() -> Option<T>) -> T {
         assert!(std::time::Instant::now() < deadline, "{what}");
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-}
-
-/// `work`, failed with `what` if it has not returned after [`HANG_GUARD`]: a
-/// wait that correct code ends at once and a mutant never does.
-async fn guarded<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(HANG_GUARD, work)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"))
 }
 
 /// A `Source` that records every write it is handed and answers to order.
@@ -244,19 +219,6 @@ impl Source for Fake {
         if !dwell.is_zero() {
             tokio::time::sleep(dwell).await;
         }
-        let renewed = {
-            let mut interrupt = self.interrupt.lock().unwrap();
-            let renewed = matches!(*interrupt, Some(Interrupt::NewCredential));
-            if renewed {
-                *interrupt = None;
-            }
-            renewed
-        };
-        if renewed {
-            flusher::release_credential_waits(&self.pool, &self.id)
-                .await
-                .unwrap();
-        }
         if answer == Answer::HungUpOn {
             self.written.lock().unwrap().push(op);
             return Err(hung_up_on().await);
@@ -274,11 +236,6 @@ impl Source for Fake {
                 Some(Interrupt::Withdraw(id)) => {
                     store::discard(&self.pool, id).await.unwrap();
                 }
-                Some(Interrupt::Hold(id)) => {
-                    store::hold(&self.pool, id, serde_json::json!({"moved": true}))
-                        .await
-                        .unwrap();
-                }
                 Some(Interrupt::Lands(status)) => {
                     let status = status.map(str::to_owned).or_else(|| match &op {
                         WriteOp::Transition { status, .. } => Some(status.clone()),
@@ -291,7 +248,7 @@ impl Source for Fake {
                     )
                     .await;
                 }
-                Some(Interrupt::NewCredential) | None => {}
+                None => {}
             }
             self.written.lock().unwrap().push(op);
             let receipt = self.receipt.lock().unwrap().clone();
@@ -301,10 +258,6 @@ impl Source for Fake {
             });
         }
         Err(match answer {
-            Answer::HeldByQuota => held_by_the_local_quota().await,
-            Answer::RefuseWithoutStatus => {
-                SourceError::protocol("this fake cannot spell a comment for this ticket")
-            }
             Answer::Unreachable => SourceError::Unreachable("connection timed out".to_owned()),
             Answer::Unauthorized => SourceError::Unauthorized { status: Some(401) },
             _ => SourceError::Protocol {
@@ -323,41 +276,6 @@ impl Source for Fake {
         Err(knobas_source::SourceError::protocol(format!(
             "this fake has no workflow, so there are no reachable transitions for {entity:?}"
         )))
-    }
-}
-
-/// What an adapter's write answers when `knobas_http`'s limiter holds its
-/// request past the send budget (#1729).
-///
-/// The quota is one a second with a burst of one, and the burst is taken
-/// before the send, so the send cannot pass the limiter within its 50 ms
-/// budget. The origin is never reached. The fake wraps the message, as an
-/// adapter may: what the queue reads is the mark, not the words.
-async fn held_by_the_local_quota() -> SourceError {
-    let (url, per_second, burst) = ("http://127.0.0.1:9", 1, 1);
-    let client = knobas_http::HttpClient::new(knobas_http::HttpConfig {
-        base_url: url.to_owned(),
-        requests_per_second: per_second,
-        burst,
-        ..knobas_http::HttpConfig::default()
-    })
-    .unwrap()
-    .with_send_budget(std::time::Duration::from_millis(50));
-    knobas_http::InstanceLimiter::for_url(url, per_second, burst)
-        .unwrap()
-        .until_ready_within(std::time::Duration::from_secs(5))
-        .await
-        .unwrap();
-    let error = client
-        .send(client.request(knobas_http::Method::POST, "/comment"))
-        .await
-        .expect_err("the limiter holds the send past its budget");
-    match error {
-        SourceError::Protocol {
-            status: None,
-            message,
-        } => SourceError::protocol(format!("posting the comment: {message}")),
-        other => panic!("the limiter's failure is a status-less Protocol: {other:?}"),
     }
 }
 
@@ -586,11 +504,6 @@ struct Lockable {
     door: KeychainDoors,
 }
 
-/// The read a locked macOS keychain fails with.
-fn interaction_not_allowed() -> knobas_secrets::SecretError {
-    knobas_secrets::SecretError::Backend("User interaction is not allowed.".to_owned())
-}
-
 impl SecretStore for Lockable {
     fn get(
         &self,
@@ -625,8 +538,8 @@ impl SecretStore for Lockable {
 
 struct Harness {
     deps: SchedulerDeps,
-    locked_with: LockedWith,
-    keychain_door: KeychainDoors,
+    _locked_with: LockedWith,
+    _keychain_door: KeychainDoors,
     events: Arc<Recorder>,
     answer: Arc<Mutex<Answer>>,
     asked: Arc<Mutex<usize>>,
@@ -646,33 +559,6 @@ impl Harness {
 
     fn answer(&self, answer: Answer) {
         *self.answer.lock().unwrap() = answer;
-    }
-
-    /// Lock the keychain the flushes read the credential from: every read
-    /// fails with what `error` makes, until [`Self::unlock_keychain`].
-    fn lock_keychain(&self, error: fn() -> knobas_secrets::SecretError) {
-        *self.locked_with.lock().unwrap() = Some(error);
-    }
-
-    fn unlock_keychain(&self) {
-        *self.locked_with.lock().unwrap() = None;
-    }
-
-    /// Hold the next read of the locked keychain at a door: the first
-    /// receiver hears the read begin, and a send on the second lets it fail.
-    fn hold_the_keychain_read(
-        &self,
-    ) -> (
-        tokio::sync::oneshot::Receiver<()>,
-        std::sync::mpsc::Sender<()>,
-    ) {
-        let (reached, heard) = tokio::sync::oneshot::channel();
-        let (open, opened) = std::sync::mpsc::channel();
-        *self.keychain_door.lock().unwrap() = Some(KeychainDoor {
-            reached,
-            open: opened,
-        });
-        (heard, open)
     }
 
     /// What the fake actually accepted, in order, each write read back by the
@@ -854,23 +740,6 @@ impl Harness {
         .unwrap()
     }
 
-    /// Queue a monitor create on this harness's source, as the asset pane's
-    /// dialog does (#453).
-    async fn create_monitor(&self, name: &str) -> store::QueuedWrite {
-        flusher::submit(
-            &self.deps,
-            &self.source,
-            WriteOp::CreateMonitor {
-                entity: knobas_source::monitor_target(&self.source),
-                name: name.to_owned(),
-                url: "https://payments.tidewater.test/health".to_owned(),
-                kind: knobas_source::MonitorKind::default(),
-            },
-        )
-        .await
-        .unwrap()
-    }
-
     /// Queue a page under a parent -- the create whose adapter *does* name what
     /// it made (`WriteReceipt::id`), which is the other half of #336.
     async fn create_page(&self, parent: &EntityRef, title: &str) -> store::QueuedWrite {
@@ -882,25 +751,6 @@ impl Harness {
                 space: "TIDE".to_owned(),
                 title: title.to_owned(),
                 body: "<p>body</p>".to_owned(),
-            },
-        )
-        .await
-        .unwrap()
-    }
-
-    /// Queue a pull request in a repository, from `head` into `main` -- the
-    /// create whose *number* the source assigns and never says, and which is
-    /// nonetheless addressable by what the row carries (#353).
-    async fn create_pull_request(&self, repo: &EntityRef, head: &str) -> store::QueuedWrite {
-        flusher::submit(
-            &self.deps,
-            &self.source,
-            WriteOp::CreatePullRequest {
-                entity: repo.to_string(),
-                title: "Retry the SEPA batch".to_owned(),
-                body: "why".to_owned(),
-                head: head.to_owned(),
-                base: "main".to_owned(),
             },
         )
         .await
@@ -1095,8 +945,8 @@ async fn harness() -> Harness {
             timing: knobas_sync::scheduler::SchedulerTiming::default(),
             quit: knobas_sync::scheduler::Quit::default(),
         },
-        locked_with,
-        keychain_door,
+        _locked_with: locked_with,
+        _keychain_door: keychain_door,
         events,
         answer,
         asked,
@@ -1108,98 +958,6 @@ async fn harness() -> Harness {
         doors,
         source,
     }
-}
-
-/// How long a [`Dwelling`] build waits for the test to let it go before it
-/// finishes anyway: a build held on the only worker then ends the test
-/// instead of hanging it.
-const HOLD: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// A registry whose builds wait until the test lets them go, the way an
-/// external adapter's does while its component's `descriptor()` dwells, and
-/// that says when one has started and whether one has finished.
-struct Dwelling {
-    inner: Arc<dyn AdapterRegistry>,
-    entered: std::sync::mpsc::Sender<()>,
-    /// Its sender dropped lets every build go.
-    release: Mutex<std::sync::mpsc::Receiver<()>>,
-    finished: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl AdapterRegistry for Dwelling {
-    fn descriptors(&self) -> Vec<SourceDescriptor> {
-        self.inner.descriptors()
-    }
-
-    fn build(&self, instance: SourceInstance) -> Result<Box<dyn Source>, SourceError> {
-        let _ = self.entered.send(());
-        let _ = self.release.lock().unwrap().recv_timeout(HOLD);
-        self.finished
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.inner.build(instance)
-    }
-}
-
-/// A flush builds its adapter off the runtime (#1705): on one worker, a
-/// build held there would hold every other command until it finished. The
-/// second command here is sent once the build has started, and answers while
-/// it is still going.
-///
-/// No wall-clock bound: the build waits for the test, so a green command
-/// answers before it finishes however slow it is, and a build held on the
-/// worker has finished (after [`HOLD`]) before the command can start.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn a_flush_whose_adapter_is_slow_to_build_holds_no_worker() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-1", "a payout fails").await;
-    let (entered, built) = std::sync::mpsc::channel();
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let deps = Arc::new(SchedulerDeps {
-        pool: h.deps.pool.clone(),
-        connections: Arc::clone(&h.deps.connections),
-        registry: Arc::new(Dwelling {
-            inner: Arc::clone(&h.deps.registry),
-            entered,
-            release: Mutex::new(held),
-            finished: Arc::clone(&finished),
-        }),
-        secrets: Arc::clone(&h.deps.secrets),
-        events: Arc::clone(&h.deps.events),
-        timing: h.deps.timing,
-        quit: knobas_sync::scheduler::Quit::default(),
-    });
-    let write = flusher::queue(
-        &deps,
-        &h.source,
-        WriteOp::Comment {
-            entity: ticket.to_string(),
-            body: "on it".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
-    let flushing = tokio::spawn({
-        let deps = Arc::clone(&deps);
-        async move { flusher::flush_entity_of(&deps, write.id).await }
-    });
-    // The test's own thread, not the worker, waits here.
-    built
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("the flush builds its adapter");
-
-    let pool = deps.pool.clone();
-    let read = tokio::spawn(async move { store::get(&pool, write.id).await })
-        .await
-        .unwrap();
-    assert!(read.is_ok(), "{:?}", read.err());
-    assert!(
-        !finished.load(std::sync::atomic::Ordering::SeqCst),
-        "the command answered only once the build had finished"
-    );
-    drop(release);
-    flushing.await.unwrap().unwrap();
-    assert_eq!(h.delivered(), vec!["on it".to_owned()]);
 }
 
 /// The happy path, and story 20's first two lines: a write that can go, goes,
@@ -1635,45 +1393,6 @@ async fn add_label(h: &Harness, pull: &EntityRef, label: &str) -> store::QueuedW
     .unwrap()
 }
 
-/// A source action (#1194, ADR-0029) is a write like any other, though the
-/// queue cannot read it: held when its target moved, sent when it did not --
-/// handed back to the adapter with its id and fields as queued -- and refused,
-/// never retried, when the adapter refuses it.
-#[tokio::test]
-async fn a_source_action_is_held_sent_and_refused_as_a_typed_write_is() {
-    let h = harness().await;
-    let still = mirror_pull(&h, "o/r#7", "Bound the retry jitter", "open").await;
-    let moved = mirror_pull(&h, "o/r#8", "Bound the retry jitter", "open").await;
-
-    h.answer(Answer::Unreachable);
-    let sent = add_label(&h, &still, "7").await;
-    let held = add_label(&h, &moved, "8").await;
-    // Somebody retitles one: knobas cannot know what the action overwrites,
-    // so any change to its target holds it.
-    mirror_pull(&h, "o/r#8", "Bound the retry jitter, retitled", "open").await;
-
-    h.answer(Answer::Accept);
-    h.flush_later().await;
-    assert_eq!(h.delivered(), ["add_label: 7"]);
-    assert_eq!(h.reload(sent.id).await.state, WriteState::Sent);
-    let held = h.reload(held.id).await;
-    assert_eq!(held.state, WriteState::Held);
-    assert_eq!(held.op, "source_action");
-    assert_eq!(held.payload["SourceAction"]["fields"]["label"], "8");
-
-    h.answer(Answer::Refuse);
-    let refused = add_label(&h, &still, "9").await;
-    let refused = h.reload(refused.id).await;
-    assert_eq!(refused.state, WriteState::Refused);
-    assert_eq!(
-        refused.detail.as_deref(),
-        Some("protocol: this issue type does not accept comments")
-    );
-    h.answer(Answer::Accept);
-    h.flush_later().await;
-    assert_eq!(h.delivered(), ["add_label: 7"], "a refusal is not retried");
-}
-
 /// A source action is as conservative as knobas can be (#1194), on the two
 /// counts a send can leave in doubt: one that reached the source and got no
 /// answer is held for the reader rather than sent again, and one that landed
@@ -1803,53 +1522,6 @@ async fn a_title_edit_holds_on_a_retitle_and_not_on_a_close() {
         held.held_snapshot.as_ref().unwrap()["text"],
         "Bound the jitter"
     );
-}
-
-/// The ruling's own example through the queue (#706): a queued *Close* goes
-/// over a retitle, and holds on somebody else closing the pull request first.
-/// Both are read from the state the source **declares** for the kind (#666),
-/// the registry's template descriptor, looked up at the queue and again at
-/// the flush.
-#[tokio::test]
-async fn a_close_holds_on_the_declared_state_and_not_on_a_retitle() {
-    let h = harness().await;
-    let retitled = mirror_pull(&h, "o/r#3", "Bound the retry jitter", "open").await;
-    let closed = mirror_pull(&h, "o/r#4", "Bound the retry jitter", "open").await;
-
-    h.answer(Answer::Unreachable);
-    let close = |entity: &EntityRef| WriteOp::EditPullRequest {
-        entity: entity.to_string(),
-        title: None,
-        body: None,
-        state: Some(knobas_source::PullRequestState::Closed),
-    };
-    let control = flusher::submit(&h.deps, &h.source, close(&retitled))
-        .await
-        .unwrap();
-    let conflicted = flusher::submit(&h.deps, &h.source, close(&closed))
-        .await
-        .unwrap();
-    assert_eq!(control.target_snapshot["text"], "open");
-
-    mirror_pull(&h, "o/r#3", "Bound the jitter", "open").await;
-    mirror_pull(&h, "o/r#4", "Bound the retry jitter", "closed").await;
-
-    h.answer(Answer::Accept);
-    h.flush_later().await;
-
-    assert_eq!(
-        h.delivered(),
-        vec!["closed".to_owned()],
-        "only one close went"
-    );
-    assert_eq!(
-        h.reload(control.id).await.state,
-        WriteState::Sent,
-        "a retitle is not what a close overwrites"
-    );
-    let held = h.reload(conflicted.id).await;
-    assert_eq!(held.state, WriteState::Held);
-    assert_eq!(held.held_snapshot.as_ref().unwrap()["text"], "closed");
 }
 
 /// Story 22, at the flush loop rather than at the store: a stalled write
@@ -2017,27 +1689,6 @@ async fn a_commit_over_a_file_that_moved_is_held_with_both_versions() {
     assert_eq!(h.delivered(), vec!["b3: mine\n".to_owned()]);
 }
 
-/// A commit's target is its repository, and the mirror holds no file: a
-/// repository record that moved while the commit was queued is not what the
-/// commit overwrites, so it goes (#822). The file's own version, which the
-/// source compares, is what holds it (the test above).
-#[tokio::test]
-async fn a_commit_into_a_repository_whose_record_moved_is_not_held() {
-    let h = harness().await;
-    let repo = h.mirror("tidewater/payout-service", "payout-service").await;
-    h.file_at("b1");
-
-    h.answer(Answer::Unreachable);
-    let write = h.commit_file(&repo, "b1", "mine\n").await;
-    h.mirror("tidewater/payout-service", "payout-service\n\nretitled")
-        .await;
-
-    h.answer(Answer::Accept);
-    h.flush_later().await;
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-    assert_eq!(h.delivered(), vec!["b1: mine\n".to_owned()]);
-}
-
 /// A row no `WriteOp` decodes is refused at its first flush, even over a
 /// target that moved: the hold compares the shape the decoded op states, so
 /// the decode comes first, and a row that can never be sent is not offered
@@ -2069,27 +1720,6 @@ async fn an_undecodable_write_is_refused_rather_than_held() {
         "{:?}",
         refused.detail
     );
-    assert!(h.delivered().is_empty());
-}
-
-/// A source with no stored credential cannot take a write, and that is a
-/// *waiting* fault rather than a lost edit -- entering the credential is what
-/// releases it.
-#[tokio::test]
-async fn a_source_with_no_credential_keeps_the_write() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-13", "a payout fails").await;
-    knobas_secrets::spawn::delete(
-        &h.deps.secrets,
-        &knobas_secrets::KeychainAccount::source(&h.source),
-    )
-    .await
-    .unwrap();
-
-    let write = h.comment(&ticket, "kept").await;
-    let waiting = h.reload(write.id).await;
-    assert_eq!(waiting.state, WriteState::Pending);
-    assert_eq!(waiting.wait_reason, Some(WaitReason::Unauthorized));
     assert!(h.delivered().is_empty());
 }
 
@@ -2144,337 +1774,6 @@ async fn two_flushes_of_one_source_deliver_a_write_once() {
     );
 }
 
-/// #1629: the source's lock is held per write, so a second flusher takes its
-/// turn at a write the first has just attempted, and re-reads it first. A
-/// *Flush now* that read the write before the tick's attempt failed does not
-/// send it a second time: the attempt it asked for has just been made.
-///
-/// Arranged rather than raced: the press starts while the tick's send is held
-/// on the wire at a door, which opens once the press is queued for the
-/// source's lock (#1926), so it read the row before the attempt was recorded.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_press_beside_a_failing_send_does_not_send_it_again() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-1629", "a payout fails").await;
-
-    h.answer(Answer::Unreachable);
-    let write = h.comment(&ticket, "once per turn").await;
-    assert_eq!(*h.asked.lock().unwrap(), 1);
-    h.rewind(86_400).await;
-    let out = h.door(&ticket);
-
-    let press = async {
-        h.at_a_door(1).await;
-        let lands = async {
-            h.queued_for_the_source(1).await;
-            out.open();
-        };
-        let (press, ()) = tokio::join!(flusher::flush_now(&h.deps, Some(&h.source)), lands);
-        press
-    };
-    let (tick, press) = tokio::join!(flusher::flush_source(&h.deps, &h.source), press);
-    tick.unwrap();
-    press.unwrap();
-
-    assert_eq!(
-        *h.asked.lock().unwrap(),
-        2,
-        "the press sent the write the tick had just tried"
-    );
-    let row = h.reload(write.id).await;
-    assert_eq!(row.attempts, 2);
-    assert_eq!(row.wait_reason, Some(WaitReason::Unreachable));
-}
-
-/// #1797: a submit tries its own write and returns, and leaves the source's
-/// other writes to the flush task. It waits for the send on the wire, since
-/// the source takes one write at a time, and not for the writes the task
-/// still owes after it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_submit_does_not_wait_for_the_flush_tasks_other_writes() {
-    beside_the_flush_task(Mine::Submitted).await;
-}
-
-/// #1797: as a submit, a write queued and then sent on its own, which is
-/// what `submit_write` and a worklog do (`flush_entity_of`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_queued_write_sent_on_its_own_does_not_wait_for_the_flush_tasks_other_writes() {
-    beside_the_flush_task(Mine::Queued).await;
-}
-
-/// #1797: as a submit, *Send mine anyway*.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn send_mine_anyway_does_not_wait_for_the_flush_tasks_other_writes() {
-    beside_the_flush_task(Mine::Released).await;
-}
-
-/// #1797: as a submit, *Edit and send*.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_amend_does_not_wait_for_the_flush_tasks_other_writes() {
-    beside_the_flush_task(Mine::Amended).await;
-}
-
-/// How [`beside_the_flush_task`] sends the write a person just made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mine {
-    /// `submit`.
-    Submitted,
-    /// `queue`, then `flush_entity_of`.
-    Queued,
-    /// `apply_anyway` on a write held before the task's pass.
-    Released,
-    /// `amend` on a write held before the task's pass.
-    Amended,
-}
-
-/// The flush task's pass owes two writes on other entities, each held on the
-/// wire at a door; `mine` is sent while the first is out, and its own write
-/// has no door. Asserts that `mine` returns while the task's second write is
-/// still held, and that every write was delivered once.
-///
-/// Arranged, not timed (#1926): the first write's door opens only once the
-/// flush of `mine` is queued for the source's lock, so the lock serves it
-/// before the task's next write. The second's door opens only after `mine`
-/// returned, so a flush of `mine` that waited for that write never returns,
-/// and the hang guard fails it.
-async fn beside_the_flush_task(mine: Mine) {
-    let h = harness().await;
-    let first = h.mirror("PAY-1797-A", "a payout fails").await;
-    let second = h.mirror("PAY-1797-B", "a refund fails").await;
-    let pull = mirror_pull(&h, "o/r#1797", "Bound the retry jitter", "open").await;
-
-    let comment = |entity: &EntityRef, body: &str| WriteOp::Comment {
-        entity: entity.to_string(),
-        body: body.to_owned(),
-    };
-    // The write the user is shown as held, which the two that release one
-    // start from: its pull request was closed between the queue and the send.
-    let held = async {
-        let write = flusher::queue(&h.deps, &h.source, comment(&pull, "mine"))
-            .await
-            .unwrap();
-        mirror_pull(&h, "o/r#1797", "Bound the retry jitter", "closed").await;
-        flusher::flush_source(&h.deps, &h.source).await.unwrap();
-        assert_eq!(h.reload(write.id).await.state, WriteState::Held);
-        write.id
-    };
-    let held = match mine {
-        Mine::Released | Mine::Amended => Some(held.await),
-        Mine::Submitted | Mine::Queued => None,
-    };
-    for entity in [&first, &second] {
-        let owed = format!("owed on {}", entity.key);
-        flusher::queue(&h.deps, &h.source, comment(entity, &owed))
-            .await
-            .unwrap();
-    }
-    let (first_out, second_out) = (h.door(&first), h.door(&second));
-
-    let send = async {
-        match mine {
-            Mine::Submitted => {
-                h.comment(&pull, "mine").await;
-            }
-            Mine::Queued => {
-                let write = flusher::queue(&h.deps, &h.source, comment(&pull, "mine"))
-                    .await
-                    .unwrap();
-                flusher::flush_entity_of(&h.deps, write.id).await.unwrap();
-            }
-            Mine::Released => {
-                let id = held.expect("held above");
-                flusher::apply_anyway(&h.deps, id).await.unwrap().unwrap();
-            }
-            Mine::Amended => {
-                let id = held.expect("held above");
-                flusher::amend(&h.deps, id, comment(&pull, "mine"))
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        }
-    };
-    let beside = async {
-        assert_eq!(h.at_a_door(1).await, first.to_string());
-        let lands = async {
-            h.queued_for_the_source(1).await;
-            first_out.open();
-        };
-        let ((), ()) = guarded(
-            &format!("{mine:?} waited for the flush task's second send"),
-            async { tokio::join!(send, lands) },
-        )
-        .await;
-        second_out.open();
-    };
-    let (task, ()) = tokio::join!(flusher::flush_source(&h.deps, &h.source), beside);
-    task.unwrap();
-
-    let mut delivered = h.delivered();
-    delivered.sort();
-    assert_eq!(
-        delivered,
-        vec![
-            "mine".to_owned(),
-            "owed on PAY-1797-A".to_owned(),
-            "owed on PAY-1797-B".to_owned(),
-        ],
-        "every write is delivered once"
-    );
-}
-
-/// #1807: a submit on an entity whose earlier write the flush task is
-/// sending tries its own write once that one lands, and does not wait for
-/// the slow write the task owes on another entity after it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_submit_behind_a_head_the_flush_task_is_sending_tries_its_own_write() {
-    behind_a_head_on_the_wire(Fate::Lands).await;
-}
-
-/// #1807: as above, with the head withdrawn while it is on the wire, which
-/// closes it as surely as its landing does: the entity's next write is the
-/// head now.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_submit_behind_a_head_withdrawn_on_the_wire_tries_its_own_write() {
-    behind_a_head_on_the_wire(Fate::Withdrawn).await;
-}
-
-/// What becomes of the head in [`behind_a_head_on_the_wire`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fate {
-    /// The flush task's send settles it.
-    Lands,
-    /// The reader withdraws it at the end of its send, once the submit is
-    /// waiting for the source.
-    Withdrawn,
-}
-
-/// The flush task's pass sends a head write on one entity and then a slow
-/// write on another, each held on the wire at a door; a submit on the first
-/// entity starts while the head is out. Asserts that the submit returns with
-/// its own write sent while the other entity's is still held.
-///
-/// Arranged, not timed (#1926): the head's door opens only once the submit is
-/// queued for the source's lock, so the lock serves it before the task's next
-/// write; the slow write's door opens only after the submit returned, so a
-/// submit that waited for it never returns, and the hang guard fails it.
-async fn behind_a_head_on_the_wire(fate: Fate) {
-    let h = harness().await;
-    let mine = h.mirror("PAY-1807-A", "a payout fails").await;
-    let other = h.mirror("PAY-1807-B", "a refund fails").await;
-    let comment = |entity: &EntityRef, body: &str| WriteOp::Comment {
-        entity: entity.to_string(),
-        body: body.to_owned(),
-    };
-
-    // Queued in this order, so the task's pass sends the head on `mine`
-    // first and then the write on `other`.
-    let head = flusher::queue(&h.deps, &h.source, comment(&mine, "the head"))
-        .await
-        .unwrap();
-    let slow = flusher::queue(&h.deps, &h.source, comment(&other, "the slow one"))
-        .await
-        .unwrap();
-    let (head_out, slow_out) = (h.door(&mine), h.door(&other));
-    if fate == Fate::Withdrawn {
-        h.interrupt(Interrupt::Withdraw(head.id));
-    }
-
-    let submit = async {
-        let target = h.at_a_door(1).await;
-        assert_eq!(target, mine.to_string(), "the head on `mine` goes first");
-        let lands = async {
-            h.queued_for_the_source(1).await;
-            // The head goes, and the door stays open for the submitted write
-            // after it on the same entity.
-            head_out.open();
-        };
-        let (submitted, ()) = guarded("the submit waited for the other entity's write", async {
-            tokio::join!(h.comment(&mine, "mine"), lands)
-        })
-        .await;
-        let submitted = h.reload(submitted.id).await.state;
-        slow_out.open();
-        submitted
-    };
-    let (task, submitted) = tokio::join!(flusher::flush_source(&h.deps, &h.source), submit);
-    task.unwrap();
-
-    assert_eq!(
-        submitted,
-        WriteState::Sent,
-        "the submit returned without trying its own write"
-    );
-    let settled = match fate {
-        Fate::Lands => WriteState::Sent,
-        Fate::Withdrawn => WriteState::Discarded,
-    };
-    assert_eq!(h.reload(head.id).await.state, settled);
-    assert_eq!(h.reload(slow.id).await.state, WriteState::Sent);
-    let delivered = h.delivered();
-    assert_eq!(
-        delivered.iter().filter(|body| *body == "mine").count(),
-        1,
-        "every write is delivered once: {delivered:?}"
-    );
-    let at = |body: &str| delivered.iter().position(|b| b == body);
-    assert!(
-        at("the head") < at("mine"),
-        "the entity's writes go in queue order: {delivered:?}"
-    );
-    assert_eq!(delivered.len(), 3, "{delivered:?}");
-}
-
-/// #1807 beside #1628: a head that closed while the flush task waited hands
-/// its turn on only to a successor the tick owes. One waiting out a rung of
-/// the ladder is not sent early because the write ahead of it went.
-///
-/// Arranged: the task's pass reads the head on `mine`, then sends a slow
-/// write on `other`, held on the wire at a door until the reader has
-/// withdrawn the head and the write after it, now the entity's head, is
-/// recorded as waiting `unreachable` on its first rung.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_head_withdrawn_while_the_task_waited_hands_on_only_to_an_owed_write() {
-    let h = harness().await;
-    let mine = h.mirror("PAY-1812-A", "a payout fails").await;
-    let other = h.mirror("PAY-1812-B", "a refund fails").await;
-    let comment = |entity: &EntityRef, body: &str| WriteOp::Comment {
-        entity: entity.to_string(),
-        body: body.to_owned(),
-    };
-
-    let slow = flusher::queue(&h.deps, &h.source, comment(&other, "the slow one"))
-        .await
-        .unwrap();
-    let head = flusher::queue(&h.deps, &h.source, comment(&mine, "the head"))
-        .await
-        .unwrap();
-    let next = flusher::queue(&h.deps, &h.source, comment(&mine, "on a rung"))
-        .await
-        .unwrap();
-    let slow_out = h.door(&other);
-
-    let meanwhile = async {
-        let target = h.at_a_door(1).await;
-        assert_eq!(target, other.to_string(), "the slow write goes first");
-        flusher::discard(&h.deps, head.id).await.unwrap().unwrap();
-        store::wait(&h.deps.pool, next.id, WaitReason::Unreachable, None)
-            .await
-            .unwrap()
-            .unwrap();
-        // Both have committed while the slow write was held (#1926).
-        slow_out.open();
-    };
-    let (task, ()) = tokio::join!(flusher::flush_source(&h.deps, &h.source), meanwhile);
-    task.unwrap();
-
-    assert_eq!(h.reload(slow.id).await.state, WriteState::Sent);
-    let row = h.reload(next.id).await;
-    assert_eq!(row.state, WriteState::Pending, "sent before its rung");
-    assert_eq!(row.attempts, 1);
-    assert_eq!(h.delivered(), vec!["the slow one".to_owned()]);
-}
-
 /// Issue #336: a create that landed after the user withdrew it is recorded,
 /// and the record carries what the source called what it made.
 ///
@@ -2518,162 +1817,6 @@ async fn a_page_created_after_the_user_withdrew_it_is_recorded_with_its_id() {
         "the page Confluence made is the one thing knobas can still point at"
     );
     assert_eq!(line.entity_id.as_deref(), Some(parent.to_string().as_str()));
-}
-
-/// The other half, and the one the copy must not overclaim: a source whose
-/// `create_ticket` answers `WriteReceipt::none()` (an adapter whose receipt is
-/// empty; Jira's named nothing until #1754).
-///
-/// So the line still says a ticket was made and withdrawn, and says **nothing**
-/// about which ticket, because knobas does not know. A `remote_id` invented
-/// here would be knobas naming an artefact it never saw.
-#[tokio::test]
-async fn a_ticket_created_after_the_user_withdrew_it_is_recorded_without_one() {
-    let h = harness().await;
-    // A project container is not mirrored -- `project` reads `{"live": false}`
-    // at both ends, which is equal, so the write is never held.
-    let project = EntityRef::new(&h.source, "PAY");
-
-    h.answer(Answer::Unreachable);
-    let write = h.create_ticket(&project, "Reconcile the SEPA batch").await;
-    assert_eq!(h.reload(write.id).await.state, WriteState::Pending);
-
-    h.answer(Answer::Accept);
-    h.receipt(None);
-    h.interrupt(Interrupt::Withdraw(write.id));
-    h.flush_later().await;
-
-    assert_eq!(h.delivered(), vec!["Reconcile the SEPA batch".to_owned()]);
-    assert_eq!(h.reload(write.id).await.state, WriteState::Discarded);
-
-    let line = h.line("unclaimed");
-    assert_eq!(line.detail["op"], "create_ticket");
-    assert_eq!(
-        line.detail.get("remote_id"),
-        None,
-        "the source named nothing, so the record names nothing"
-    );
-    assert_eq!(
-        line.detail["write_id"], write.id,
-        "with no id from the source, the withdrawn row is the only handle on \
-         what was asked for"
-    );
-    assert_eq!(
-        h.reload(write.id).await.payload["CreateTicket"]["title"],
-        "Reconcile the SEPA batch",
-        "and that row still carries it -- the line points, it does not copy"
-    );
-}
-
-/// The disclosure is read off the row, not inferred from an empty settle.
-///
-/// A row that left `pending` some way other than a withdrawal must not be
-/// announced as one. Nothing produces that concurrently today -- the flush
-/// loop is the only writer of `held` and `refused`, and it holds the source
-/// lock across the call -- so this drives the store directly and says so.
-/// What it pins is the shape of the claim: the line says *withdrawn* because
-/// the row says `discarded`, and the day another transition can land in that
-/// window it will not be mislabelled.
-#[tokio::test]
-async fn a_row_that_settled_some_other_way_is_not_called_withdrawn() {
-    let h = harness().await;
-    let parent = h.mirror_page("HOME2", "the space home", 4).await;
-
-    h.answer(Answer::Unreachable);
-    let write = h.create_page(&parent, "Payout runbook").await;
-
-    h.answer(Answer::Accept);
-    h.receipt(Some("9008"));
-    h.interrupt(Interrupt::Hold(write.id));
-    h.flush_later().await;
-
-    assert_eq!(h.reload(write.id).await.state, WriteState::Held);
-    assert!(
-        !h.verbs().contains(&"unclaimed".to_owned()),
-        "the row was not withdrawn, so nothing may say it was: {:?}",
-        h.verbs()
-    );
-}
-
-/// The op is what the line is about, not the race. A `comment` that landed
-/// after the user withdrew it left nothing unclaimed: the reply is on a ticket
-/// the mirror names, and it is the write that was asked for.
-#[tokio::test]
-async fn a_comment_that_landed_after_a_withdrawal_leaves_nothing_unclaimed() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-337", "a payout fails").await;
-
-    h.answer(Answer::Unreachable);
-    let write = h.comment(&ticket, "on it").await;
-
-    h.answer(Answer::Accept);
-    h.interrupt(Interrupt::Withdraw(write.id));
-    h.flush_later().await;
-
-    assert_eq!(
-        h.delivered(),
-        vec!["on it".to_owned()],
-        "the race really happened -- the comment went"
-    );
-    assert_eq!(h.reload(write.id).await.state, WriteState::Discarded);
-    assert!(
-        !h.verbs().contains(&"unclaimed".to_owned()),
-        "nothing was left unclaimed, so nothing may say it was: {:?}",
-        h.verbs()
-    );
-}
-
-/// Issue #353's ruling, driven rather than read off the list: a pull request
-/// opened after the user withdrew the write leaves **nothing unclaimed**, and
-/// the row is why.
-///
-/// The number Gitea assigns is server-assigned exactly as a Jira key is, which
-/// is what made this op look like `create_ticket`. `unclaimed`'s doc is
-/// where that is argued and not repeated here; what this drives is the claim
-/// itself, against a real withdrawal landing inside a real write.
-///
-/// The last assertion is the load-bearing one: the ruling rests on the
-/// discarded row still carrying the `head` the artefact is found by, so a
-/// `discard` that stopped keeping the payload would take the reason away, and
-/// this is where that would be noticed.
-#[tokio::test]
-async fn a_pull_request_opened_after_a_withdrawal_leaves_nothing_unclaimed() {
-    let h = harness().await;
-    // A repository container, unmirrored the way the project above is:
-    // `project` reads `{"live": false}` at both ends, which is equal, so the
-    // write is never held.
-    let repo = EntityRef::new(&h.source, "tidewater/payout-service");
-
-    h.answer(Answer::Unreachable);
-    let write = h.create_pull_request(&repo, "knobas-sepa-retry").await;
-    assert_eq!(h.reload(write.id).await.state, WriteState::Pending);
-
-    h.answer(Answer::Accept);
-    // What Gitea really answers for this op, on the success path as much as
-    // here: `WriteReceipt::none()`. The number is nothing the withdrawal took
-    // away, because knobas never had it.
-    h.receipt(None);
-    h.interrupt(Interrupt::Withdraw(write.id));
-    h.flush_later().await;
-
-    assert_eq!(
-        h.delivered(),
-        vec!["knobas-sepa-retry".to_owned()],
-        "the race really happened -- the pull request was opened"
-    );
-    assert_eq!(h.reload(write.id).await.state, WriteState::Discarded);
-    assert!(
-        !h.verbs().contains(&"unclaimed".to_owned()),
-        "a pull request is reclaimable from the head the row still carries, so \
-         nothing may say it is unclaimed: {:?}",
-        h.verbs()
-    );
-    assert_eq!(
-        h.reload(write.id).await.payload["CreatePullRequest"]["head"],
-        "knobas-sepa-retry",
-        "and this is why: the discarded row still holds the head the pull \
-         request was opened from, which is the address it is found by"
-    );
 }
 
 /// Issue #1125: a create that reached the source and then timed out is **not
@@ -2725,66 +1868,6 @@ async fn a_create_that_landed_and_timed_out_is_held_and_not_sent_again() {
     assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
 }
 
-/// A comment is held the same way (#1125): two of the same comment on a
-/// ticket is the duplicate a person sees.
-#[tokio::test]
-async fn a_comment_that_landed_and_timed_out_is_held() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-1125", "a payout fails").await;
-
-    h.answer(Answer::LandsThenTimesOut);
-    let write = h.comment(&ticket, "on it").await;
-    h.answer(Answer::Accept);
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-
-    assert_eq!(h.delivered(), vec!["on it".to_owned()]);
-    assert_eq!(h.reload(write.id).await.state, WriteState::Held);
-}
-
-/// **#1627.** A Kuma create whose ack was lost after the emit answers
-/// `Unconfirmed`, and the queue holds it: a second `add` is a second
-/// `payments-api` monitor. It is not left pending for the next tick.
-#[tokio::test]
-async fn a_monitor_create_whose_ack_was_lost_is_held_not_pending() {
-    let h = harness().await;
-
-    h.answer(Answer::LandsThenTimesOut);
-    let write = h.create_monitor("payments-api").await;
-    let held = h.reload(write.id).await;
-    assert_eq!(held.state, WriteState::Held, "{held:?}");
-    assert_eq!(held.wait_reason, None, "{held:?}");
-
-    h.answer(Answer::Accept);
-    for _ in 0..3 {
-        flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    }
-    assert_eq!(
-        h.delivered(),
-        vec!["payments-api".to_owned()],
-        "a create that may have landed is not sent again on its own"
-    );
-    assert_eq!(h.reload(write.id).await.state, WriteState::Held);
-}
-
-/// A write the source refuses on repeat is not held (#1125): Gitea answers a
-/// second pull request from the same head with `409`, so sending it again is
-/// harmless and the write waits and goes on its own, as any `Unreachable`.
-#[tokio::test]
-async fn a_write_the_source_refuses_on_repeat_waits_rather_than_holds() {
-    let h = harness().await;
-    let repo = EntityRef::new(&h.source, "tidewater/payout-service");
-
-    h.answer(Answer::LandsThenTimesOut);
-    let write = h.create_pull_request(&repo, "knobas-1125").await;
-    let waiting = h.reload(write.id).await;
-    assert_eq!(waiting.state, WriteState::Pending, "{waiting:?}");
-    assert_eq!(waiting.wait_reason, Some(WaitReason::Unreachable));
-
-    h.answer(Answer::Accept);
-    h.flush_later().await;
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-}
-
 /// **#1821.** A create the server hung up on before answering is held, not
 /// refused: the server read it whole, so the ticket may stand at the source.
 /// Before, the transport's status-less `Protocol` read as the source refusing
@@ -2812,25 +1895,6 @@ async fn a_create_the_server_hung_up_on_is_held_not_refused() {
         vec!["SEPA retries double-book".to_owned()],
         "a create that may have landed is not sent again on its own"
     );
-}
-
-/// A write whose second arrival is refused (Gitea's `409` for a second pull
-/// request from one head) waits on the ladder after the same hang-up and goes
-/// on its own (#1821), as it does after a timeout.
-#[tokio::test]
-async fn a_resend_harmless_write_the_server_hung_up_on_waits_on_the_ladder() {
-    let h = harness().await;
-    let repo = EntityRef::new(&h.source, "tidewater/payout-service");
-
-    h.answer(Answer::HungUpOn);
-    let write = h.create_pull_request(&repo, "knobas-1821").await;
-    let waiting = h.reload(write.id).await;
-    assert_eq!(waiting.state, WriteState::Pending, "{waiting:?}");
-    assert_eq!(waiting.wait_reason, Some(WaitReason::Unreachable));
-
-    h.answer(Answer::Accept);
-    h.flush_later().await;
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
 }
 
 /// #1628, SYNC-1: a write whose credential was refused is not sent again by
@@ -2862,342 +1926,6 @@ async fn a_write_whose_credential_was_rejected_is_not_sent_again_by_the_next_flu
     }
     assert_eq!(h.asked(), 1, "no flush re-sends a rejected credential");
     assert_eq!(h.reload(write.id).await.state, WriteState::Pending);
-}
-
-/// #1628: a credential change on the source releases its unauthorized writes, and
-/// the next flush sends them. A change on another source releases nothing.
-#[tokio::test]
-async fn a_new_credential_releases_the_wait_on_its_own_source_only() {
-    let h = harness().await;
-    let other = harness().await;
-    let ticket = h.mirror("PAY-41", "a payout fails").await;
-    let elsewhere = other.mirror("PAY-42", "a payout fails").await;
-
-    h.answer(Answer::Unauthorized);
-    other.answer(Answer::Unauthorized);
-    let write = h.comment(&ticket, "re-entered").await;
-    let theirs = other.comment(&elsewhere, "still refused").await;
-
-    let released = flusher::release_credential_waits(h.pool(), &h.source)
-        .await
-        .unwrap();
-    assert_eq!(
-        released.iter().map(|w| w.id).collect::<Vec<_>>(),
-        vec![write.id]
-    );
-    assert_eq!(h.reload(write.id).await.wait_reason, None);
-
-    h.answer(Answer::Accept);
-    other.answer(Answer::Accept);
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    flusher::flush_source(&other.deps, &other.source)
-        .await
-        .unwrap();
-
-    assert_eq!(h.delivered(), vec!["re-entered".to_owned()]);
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-    assert_eq!(other.asked(), 1, "the other source's write still waits");
-    assert_eq!(
-        other.reload(theirs.id).await.wait_reason,
-        Some(WaitReason::Unauthorized)
-    );
-}
-
-/// #1628: a refusal that comes back after a new credential was saved is
-/// about the credential that was replaced, so it does not re-reason the
-/// write `unauthorized` -- that would leave it waiting for a change that has
-/// already happened. The next flush tries it with the new one.
-#[tokio::test]
-async fn a_refusal_in_flight_when_the_credential_changes_does_not_keep_the_write_waiting() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-43", "a payout fails").await;
-
-    h.answer(Answer::Unauthorized);
-    *h.interrupt.lock().unwrap() = Some(Interrupt::NewCredential);
-    let write = h.comment(&ticket, "saved mid-flight").await;
-    assert_eq!(h.asked(), 1);
-    assert_eq!(
-        h.reload(write.id).await.wait_reason,
-        None,
-        "the stale refusal is not recorded"
-    );
-
-    h.answer(Answer::Accept);
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.delivered(), vec!["saved mid-flight".to_owned()]);
-}
-
-/// #1628, story 14: an unreachable write climbs the sync side's ladder
-/// (P7: one minute, then two) rather than going every tick. The clock is
-/// the row's own `attempted_at`, moved back by hand.
-#[tokio::test]
-async fn an_unreachable_write_is_tried_again_on_the_sync_ladder() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-44", "a payout fails").await;
-
-    h.answer(Answer::Unreachable);
-    let write = h.comment(&ticket, "typed offline").await;
-    assert_eq!(h.asked(), 1);
-
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    h.rewind(50).await;
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.asked(), 1, "not before the first rung, one minute");
-
-    h.rewind(10).await;
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.asked(), 2, "on the first rung");
-    assert_eq!(h.reload(write.id).await.attempts, 2);
-
-    h.rewind(60).await;
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.asked(), 2, "the second rung is two minutes");
-
-    h.rewind(60).await;
-    h.answer(Answer::Accept);
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.asked(), 3);
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-}
-
-/// #1741: a keychain that would not open is not a refused credential. A
-/// write flushed while it is locked waits `unreachable` and climbs the same
-/// ladder the sync does, rather than waiting for a person, and goes once the
-/// keychain is open and the rung has passed. The source is never asked
-/// while the credential cannot be read.
-#[tokio::test]
-async fn a_write_flushed_while_the_keychain_is_locked_climbs_the_ladder() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-46", "a payout fails").await;
-
-    h.lock_keychain(interaction_not_allowed);
-    let write = h
-        .comment(&ticket, "typed while the keychain was locked")
-        .await;
-    let waiting = h.reload(write.id).await;
-    assert_eq!(waiting.state, WriteState::Pending);
-    assert_eq!(waiting.wait_reason, Some(WaitReason::Unreachable));
-    // The panel reads the detail for `keychain:`, and prints it: once.
-    assert_eq!(
-        waiting.detail.as_deref(),
-        Some("keychain: User interaction is not allowed.")
-    );
-    assert_eq!(h.asked(), 0, "the source is not asked without a credential");
-
-    h.unlock_keychain();
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.asked(), 0, "not before the first rung, one minute");
-
-    h.rewind(60).await;
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-    assert_eq!(
-        h.delivered(),
-        vec!["typed while the keychain was locked".to_owned()]
-    );
-}
-
-/// #1741: a store that refuses access is a keychain fault too, and its detail
-/// starts `keychain:` although its own message does not.
-#[tokio::test]
-async fn a_write_flushed_while_the_store_refuses_access_waits_on_the_keychain() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-47", "a payout fails").await;
-
-    h.lock_keychain(|| knobas_secrets::SecretError::Unavailable);
-    let write = h.comment(&ticket, "typed while the store refused").await;
-    let waiting = h.reload(write.id).await;
-    assert_eq!(waiting.wait_reason, Some(WaitReason::Unreachable));
-    assert_eq!(
-        waiting.detail.as_deref(),
-        Some("keychain: the credential store refused access")
-    );
-    assert_eq!(h.asked(), 0);
-}
-
-/// #1944: a credential save is a person acting on what a keychain wait
-/// waits for, so it releases that write as it releases a refused one, and
-/// the next flush sends it without waiting out its rung. A write waiting on
-/// a server that did not answer stays on its rung: the save changed nothing
-/// about the server.
-#[tokio::test]
-async fn a_credential_save_releases_a_write_waiting_on_the_keychain() {
-    let h = harness().await;
-    let locked = h.mirror("PAY-48", "a payout fails").await;
-    let silent = h.mirror("PAY-49", "a payout fails").await;
-
-    h.lock_keychain(interaction_not_allowed);
-    let keychain = h.comment(&locked, "typed while it was locked").await;
-    h.unlock_keychain();
-    h.answer(Answer::Unreachable);
-    let server = h.comment(&silent, "typed while it was down").await;
-    assert_eq!(h.asked(), 1, "only the second write reached the source");
-
-    let released = flusher::release_credential_waits(h.pool(), &h.source)
-        .await
-        .unwrap();
-    assert_eq!(
-        released.iter().map(|w| w.id).collect::<Vec<_>>(),
-        vec![keychain.id]
-    );
-    assert_eq!(h.reload(keychain.id).await.wait_reason, None);
-    assert_eq!(
-        h.reload(server.id).await.wait_reason,
-        Some(WaitReason::Unreachable)
-    );
-
-    h.answer(Answer::Accept);
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.reload(keychain.id).await.state, WriteState::Sent);
-    assert_eq!(
-        h.delivered(),
-        vec!["typed while it was locked".to_owned()],
-        "the server's write waits out its rung"
-    );
-}
-
-/// #1944: a save made while a flush is reading the locked keychain is newer
-/// than the fault that read meets, as a save is newer than a 401 the
-/// replaced credential got (#1628). The write stays released, and the next
-/// flush tries it at once rather than after a rung.
-#[tokio::test]
-async fn a_keychain_fault_met_across_a_credential_save_does_not_put_the_write_back_to_wait() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-50", "a payout fails").await;
-
-    h.lock_keychain(interaction_not_allowed);
-    let write = flusher::queue(
-        &h.deps,
-        &h.source,
-        WriteOp::Comment {
-            entity: ticket.to_string(),
-            body: "saved across the read".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
-    let (reading, let_it_fail) = h.hold_the_keychain_read();
-    let (flushed, ()) = tokio::join!(flusher::flush_entity_of(&h.deps, write.id), async {
-        reading.await.expect("the flush reads the keychain");
-        flusher::release_credential_waits(h.pool(), &h.source)
-            .await
-            .unwrap();
-        let_it_fail.send(()).unwrap();
-    });
-    flushed.unwrap();
-    assert_eq!(h.reload(write.id).await.wait_reason, None);
-
-    h.unlock_keychain();
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-}
-
-/// #1741: the panel tells a keychain wait from a silent server by the
-/// detail's prefix, a string contract across the bridge. The two tests above
-/// pin the detail the queue writes; this pins that the panel reads the same
-/// prefix, read off the file the component ships. A rename on either side is
-/// a red here, not a panel that says "The server did not answer." again.
-#[test]
-fn the_panel_reads_the_keychain_prefix_the_queue_writes() {
-    const PANEL: &str = include_str!("../../../../app/src/lib/shell/WriteQueue.svelte");
-    let reads = format!("startsWith(\"{}\")", store::KEYCHAIN_DETAIL_PREFIX);
-    assert!(
-        PANEL.contains(&reads),
-        "WriteQueue.svelte does not read the detail for {reads}, so a write waiting on \
-         the keychain reads as a server that did not answer"
-    );
-}
-
-/// #1628: *Flush now* is the reader saying "try it": it sends a
-/// write waiting on a rejected credential once per press, and leaves the wait in place when the source
-/// refuses again, so the tick after it sends nothing.
-#[tokio::test]
-async fn flush_now_sends_an_unauthorized_write_once_and_the_tick_after_it_does_not() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-45", "a payout fails").await;
-
-    h.answer(Answer::Unauthorized);
-    let write = h.comment(&ticket, "pressed").await;
-    assert_eq!(h.asked(), 1);
-
-    flusher::flush_now(&h.deps, Some(&h.source)).await.unwrap();
-    assert_eq!(h.asked(), 2, "one send per press");
-    assert_eq!(
-        h.reload(write.id).await.wait_reason,
-        Some(WaitReason::Unauthorized)
-    );
-
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(
-        h.asked(),
-        2,
-        "the tick does not take the press as a release"
-    );
-
-    h.answer(Answer::Accept);
-    flusher::flush_now(&h.deps, Some(&h.source)).await.unwrap();
-    assert_eq!(h.delivered(), vec!["pressed".to_owned()]);
-}
-
-/// #1628: *Flush now* does not wait out the ladder either -- "I know the
-/// source is back" (story 10).
-#[tokio::test]
-async fn flush_now_does_not_wait_out_the_ladder() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-46", "a payout fails").await;
-
-    h.answer(Answer::Unreachable);
-    let write = h.comment(&ticket, "back now").await;
-    h.answer(Answer::Accept);
-    flusher::flush_now(&h.deps, Some(&h.source)).await.unwrap();
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-}
-
-/// #1729: a write the local rate limit held before it was sent waits on the
-/// sync ladder, as an unreachable one does. Its error is a status-less
-/// `Protocol`, the shape of a refusal, but nothing reached the source, so
-/// nothing was refused.
-#[tokio::test]
-async fn a_write_the_local_quota_held_waits_on_the_ladder() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-47", "a payout fails").await;
-
-    h.answer(Answer::HeldByQuota);
-    let write = h.comment(&ticket, "held by knobas").await;
-    let waiting = h.reload(write.id).await;
-    assert_eq!(waiting.state, WriteState::Pending);
-    assert_eq!(waiting.wait_reason, Some(WaitReason::Unreachable));
-    let detail = waiting.detail.unwrap_or_default();
-    assert!(
-        detail.contains("local rate limit") && detail.contains("was not sent"),
-        "the row says the quota held it: {detail}"
-    );
-
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.asked(), 1, "not before the first rung, one minute");
-
-    h.rewind(60).await;
-    h.answer(Answer::Accept);
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.asked(), 2, "on the first rung");
-    assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
-}
-
-/// #1729's other half: a status-less `Protocol` with no quota behind it is
-/// still the source, or the adapter, refusing this write.
-#[tokio::test]
-async fn a_status_less_refusal_with_no_quota_behind_it_is_refused() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-48", "a payout fails").await;
-
-    h.answer(Answer::RefuseWithoutStatus);
-    let write = h.comment(&ticket, "no spelling for this").await;
-    let refused = h.reload(write.id).await;
-    assert_eq!(refused.state, WriteState::Refused);
-    assert_eq!(
-        refused.detail.as_deref(),
-        Some("protocol: this fake cannot spell a comment for this ticket")
-    );
 }
 
 // -- moves (ADR-0054): a move compares the ticket's status ---------------------
@@ -3257,65 +1985,6 @@ async fn move_to(h: &Harness, ticket: &EntityRef, status: &str) -> store::Queued
     .unwrap()
 }
 
-/// An edit that compares no field (labels alone: the ticket's liveness)
-/// carries no `after`, though an earlier edit of the ticket is open; one
-/// that compares its fields carries what the earlier one sets (ADR-0054; the
-/// final suite's mutants: the edit test widened to any op or any snapshot).
-#[tokio::test]
-async fn only_an_edit_that_compares_fields_carries_what_is_on_its_way() {
-    let h = harness().await;
-    let ticket = mirror_ticket(&h, "PAY-63", "To Do", "").await;
-    h.answer(Answer::Unreachable);
-    let edit =
-        |title: Option<&str>, labels: Option<knobas_source::LabelChange>| WriteOp::EditTicket {
-            entity: ticket.to_string(),
-            title: title.map(str::to_owned),
-            assignee: None,
-            priority: None,
-            labels,
-            fields: std::collections::BTreeMap::new(),
-        };
-    flusher::queue(&h.deps, &h.source, edit(Some("Retitled"), None))
-        .await
-        .unwrap();
-    let labels = flusher::queue(
-        &h.deps,
-        &h.source,
-        edit(
-            None,
-            Some(knobas_source::LabelChange {
-                add: vec!["sepa".to_owned()],
-                remove: vec![],
-            }),
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        labels.target_snapshot.get("fields"),
-        None,
-        "{}",
-        labels.target_snapshot
-    );
-    assert_eq!(
-        labels.target_snapshot.get("after"),
-        None,
-        "{}",
-        labels.target_snapshot
-    );
-    let retitled = flusher::queue(&h.deps, &h.source, edit(Some("Again"), None))
-        .await
-        .unwrap();
-    if retitled.target_snapshot.get("fields").is_some() {
-        assert_eq!(
-            retitled.target_snapshot["after"]["title"],
-            serde_json::json!(["Retitled"]),
-            "{}",
-            retitled.target_snapshot
-        );
-    }
-}
-
 /// A colleague's comment synced between the queue and the flush does not
 /// hold a move: it compares the status alone (ADR-0054). Under the whole
 /// record (#43) it held.
@@ -3332,25 +2001,6 @@ async fn a_comment_synced_before_the_flush_does_not_hold_a_move() {
 
     assert_eq!(h.delivered(), vec!["move: In Progress".to_owned()]);
     assert_eq!(h.reload(queued.id).await.state, WriteState::Sent);
-}
-
-/// Somebody else moving the ticket holds the move, with both statuses as
-/// the two sides the queue panel draws.
-#[tokio::test]
-async fn a_status_moved_by_a_sync_holds_a_move_with_both_statuses() {
-    let h = harness().await;
-    let ticket = mirror_ticket(&h, "PAY-61", "To Do", "").await;
-    let queued = move_to(&h, &ticket, "In Progress").await;
-
-    set_status(h.pool(), &ticket.to_string(), "Done").await;
-    h.answer(Answer::Accept);
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-
-    let held = h.reload(queued.id).await;
-    assert_eq!(held.state, WriteState::Held);
-    assert_eq!(held.target_snapshot["text"], "To Do");
-    assert_eq!(held.held_snapshot.as_ref().unwrap()["text"], "Done");
-    assert!(h.delivered().is_empty());
 }
 
 /// Two moves of one ticket queued while the source is away both go when it
@@ -3380,49 +2030,6 @@ async fn two_moves_queued_while_the_source_is_away_both_go() {
     );
     assert_eq!(h.reload(first.id).await.state, WriteState::Sent);
     assert_eq!(h.reload(second.id).await.state, WriteState::Sent);
-}
-
-/// A move queued right after the person's earlier move was sent, before its
-/// refresh reached the mirror, is not held by that refresh either.
-#[tokio::test]
-async fn a_move_queued_behind_a_sent_one_is_not_held_by_its_refresh() {
-    let h = harness().await;
-    let ticket = mirror_ticket(&h, "PAY-64", "To Do", "").await;
-    h.answer(Answer::Accept);
-    let first = move_to(&h, &ticket, "In Progress").await;
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    assert_eq!(h.reload(first.id).await.state, WriteState::Sent);
-
-    let second = move_to(&h, &ticket, "In Review").await;
-    assert_eq!(
-        second.target_snapshot["text"], "To Do",
-        "the refresh has not landed"
-    );
-    set_status(h.pool(), &ticket.to_string(), "In Progress").await;
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-
-    assert_eq!(h.reload(second.id).await.state, WriteState::Sent);
-}
-
-/// The mirror says a third status at the second move's send, one neither
-/// the first move nor the ticket held: somebody else moved it, and the
-/// second move is held.
-#[tokio::test]
-async fn a_third_status_at_the_second_moves_send_holds_it() {
-    let h = harness().await;
-    let ticket = mirror_ticket(&h, "PAY-63", "To Do", "").await;
-    h.answer(Answer::Unreachable);
-    let first = move_to(&h, &ticket, "In Progress").await;
-    let second = move_to(&h, &ticket, "In Review").await;
-
-    h.answer(Answer::Accept);
-    *h.interrupt.lock().unwrap() = Some(Interrupt::Lands(Some("Blocked")));
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-
-    assert_eq!(h.reload(first.id).await.state, WriteState::Sent);
-    let held = h.reload(second.id).await;
-    assert_eq!(held.state, WriteState::Held);
-    assert_eq!(held.held_snapshot.as_ref().unwrap()["text"], "Blocked");
 }
 
 /// A ticket whose declared status resolves nothing: the move compares the

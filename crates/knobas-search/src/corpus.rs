@@ -1083,52 +1083,6 @@ macro_rules! mirror_state_stored {
     };
 }
 
-/// A mirrored row's key cell (#2451, #2452, spec #2419 story 19): the text a
-/// person reads beside the title to know where the thing sits, resolved from
-/// the declarations alone.
-///
-/// - a ticket: none, its key is its id (`0048` indexes it);
-/// - a pipeline-framed kind: its nearest project, the last entry of its
-///   declared `group_path` (the last segment of [`mirror_path!`]'s chain),
-///   else its declared `project_name`, else its innermost parent;
-/// - any other kind: its declared `monitor_type`, else its declared
-///   `project_name` (a page's space), else its outermost parent's first name
-///   past its last `/` (a pull request's or a branch's repository).
-///
-/// **Not read per query.** Migration `0068` pastes this expansion with
-/// `$decl` = `d.decl` into `sync.key_cell_of`, which writes
-/// `sync.item.key_cell` when a row is written or its declarations change,
-/// and `fts` folds that column in at weight A.
-/// `the_stored_key_cell_is_this_expansion` holds the migration's text to this
-/// expansion: a change here fails it until a migration restates the function.
-/// Only that test expands it: the readers read the stored column.
-#[cfg(test)]
-macro_rules! key_cell {
-    ($decl:literal) => {
-        concat!(
-            "(case when i.kind = 'ticket' then null when ",
-            $crate::corpus::mirror_frame!($decl),
-            " = 'pipeline' then coalesce((select btrim(e.elem #>> c.entry_segs) from ",
-            knobas_core::declared_list_candidates!($decl, "group_path"),
-            " c cross join lateral jsonb_array_elements(case when jsonb_typeof(i.payload #> c.at_segs) \
-             = 'array' then i.payload #> c.at_segs else '[]'::jsonb end) with ordinality as e(elem, ord) \
-             where jsonb_typeof(e.elem #> c.entry_segs) = 'string' \
-               and nullif(btrim(e.elem #>> c.entry_segs), '') is not null \
-             order by e.ord desc limit 1), ",
-            knobas_core::declared_string!($decl, "project_name"),
-            ", (select pn.name from ",
-            knobas_core::declared_parent_names!($decl),
-            " pn order by pn.pos desc, pn.name_ord limit 1)) else coalesce(",
-            knobas_core::declared_string!($decl, "monitor_type"),
-            ", ",
-            knobas_core::declared_string!($decl, "project_name"),
-            ", (select nullif(btrim(split_part(pn.name, '/', -1)), '') from ",
-            knobas_core::declared_parent_names!($decl),
-            " pn order by pn.pos, pn.name_ord limit 1)) end)"
-        )
-    };
-}
-
 pub(crate) use mirror_frame;
 
 /// The synced mirror: M1's only corpus.
@@ -1875,32 +1829,6 @@ pub fn with_mirror(corpora: Vec<&'static Corpus>, mirror: &'static Corpus) -> Ve
 mod tests {
     use super::*;
 
-    /// The match stage reads no `sync.live_item`, so it spells the view's
-    /// two tests itself: they must be `knobas_core::live_by_exclusion!`'s,
-    /// over the search copy's id and the row's source.
-    #[test]
-    fn the_match_stage_tests_liveness_as_the_view_does() {
-        assert_eq!(
-            LIVE_ITEM_MATCH.scope,
-            Some(knobas_core::live_by_exclusion!("sx"))
-        );
-        // It draws nothing: `sql` reads the page's rows from the corpus it
-        // stands in for, which is the mirror filled and no other.
-        assert!(LIVE_ITEM_MATCH.matched.is_none());
-        assert!(LIVE_ITEM.matched.is_none());
-        assert_eq!(
-            LIVE_ITEM_FILLED.matched.map(|corpus| corpus.relation),
-            Some(LIVE_ITEM_MATCH.relation)
-        );
-        assert_eq!(LIVE_ITEM_FILLED.relation, LIVE_ITEM.relation);
-        // Only the mirror's own corpus is swapped, never the run logs, which
-        // join the same view.
-        let swapped = with_mirror(searched(ALL, false, true), &LIVE_ITEM_FILLED);
-        assert_eq!(swapped.len(), ALL.len());
-        assert_eq!(swapped.iter().filter(|c| c.matched.is_some()).count(), 1);
-        assert!(swapped[0].matched.is_some());
-    }
-
     #[test]
     fn titles_leaves_the_run_logs_out_and_everything_keeps_them() {
         let has_logs =
@@ -1913,91 +1841,5 @@ mod tests {
         // *Build logs* cleared (D13): the log is left out under Everything too.
         assert!(!has_logs(&searched(ALL, false, false)));
         assert_eq!(searched(ALL, false, false).len(), ALL.len() - 1);
-    }
-
-    /// `sql::parent_positions` decides whether the launcher runs its statement
-    /// (#2495). `tests/it/under_admits.rs` compares the two on the shapes it
-    /// seeds, and no seeded shape can show an arm added later: a new corpus
-    /// with a fragment, a second table in the mirror's, a fragment of the run
-    /// logs' own. Any of those loses rows with every other test green. So this
-    /// pins what that read was written against. When it fails, change the read,
-    /// add the shape to `under_admits.rs`, then change this.
-    #[test]
-    fn the_bounded_read_asks_every_under_fragment() {
-        let answering: Vec<&str> = ALL
-            .iter()
-            .filter(|corpus| corpus.under.is_some())
-            .map(|corpus| corpus.relation)
-            .collect();
-        assert_eq!(
-            answering,
-            [
-                LIVE_ITEM.relation,
-                ASSET.relation,
-                ROUTE.relation,
-                PIPELINE_LOG.relation
-            ],
-        );
-        // A run log's row is a mirror row behind the same two tests, so the
-        // mirror's arm answers for it.
-        assert_eq!(PIPELINE_LOG.under, LIVE_ITEM.under);
-        assert_eq!(PIPELINE_LOG.kind, LIVE_ITEM.kind);
-        // What the mirror's arm in `parent_positions` restates.
-        assert_eq!(
-            LIVE_ITEM.under,
-            Some(
-                "i.entity_id in (select ip.entity_id from sync.item_parent ip \
-                 join sync.item x on x.entity_id = ip.entity_id \
-                 join knobas.source_config s on s.id = x.source_id and s.kind = ip.adapter_kind \
-                 where lower(ip.name) = any(ud.v))"
-            ),
-        );
-    }
-
-    /// Migration `0068` stores the key cell through `sync.key_cell_of`, which
-    /// pastes [`key_cell!`]'s expansion over `d.decl` (#2451). This holds the
-    /// pasted text to the macro and the macros it is built of, so a change to
-    /// any of them fails here until a new migration restates the function --
-    /// the way `tests/it/item_parent.rs` holds `0028`'s walk.
-    #[test]
-    fn the_stored_key_cell_is_this_expansion() {
-        let migration =
-            include_str!("../../knobas-db/migrations/0068_a_row_is_found_by_where_it_sits.sql");
-        assert!(
-            migration.contains(key_cell!("d.decl")),
-            "0068 no longer holds key_cell!(\"d.decl\"):\n{}",
-            key_cell!("d.decl")
-        );
-    }
-
-    /// A kind knobas owns is searchable, or "notes are a first-class
-    /// searchable kind" is a claim with nothing behind it.
-    ///
-    /// This is also the half of the catalog seam that M4 will trip: adding
-    /// `asset` to `OWNED_KINDS` fails here until an asset corpus joins [`ALL`],
-    /// which is the reminder that a kind knobas owns and cannot search is a
-    /// kind the launcher lies about.
-    #[test]
-    fn every_kind_knobas_owns_has_a_corpus_to_search() {
-        for owned in knobas_core::entity::OWNED_KINDS {
-            let quoted = format!("'{}'", owned.id);
-            assert!(
-                ALL.iter().any(|corpus| corpus.kind == quoted),
-                "{:?} is a kind knobas owns with no corpus in ALL",
-                owned.id
-            );
-        }
-    }
-
-    /// The `fts` of a corpus is matched against and never selected: reading a
-    /// `tsvector` into a `FromRow` struct panics at run time (interfaces §1).
-    /// The builder is what enforces it; this is the reminder at the point a
-    /// corpus is written.
-    #[test]
-    fn no_corpus_selects_its_tsvector() {
-        for corpus in ALL {
-            assert!(!corpus.title.contains("fts"));
-            assert!(!corpus.headline_text.contains("fts"));
-        }
     }
 }

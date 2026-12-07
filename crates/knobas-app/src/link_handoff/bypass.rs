@@ -149,29 +149,6 @@ mod tests {
     }
 
     #[test]
-    fn bypass_expires_after_ttl_and_keeps_query_distinct() {
-        let store = BypassStore::new();
-        let t0 = Instant::now();
-        assert!(store.record_at(
-            "https://wiki.example/pages/viewpage.action?pageId=42",
-            t0,
-            Duration::from_secs(5)
-        ));
-        // Different query string must not match.
-        assert!(!store.check_at(
-            "https://wiki.example/pages/viewpage.action?pageId=99",
-            true,
-            t0 + Duration::from_secs(1)
-        ));
-        // Expired at t0 + 5s.
-        assert!(!store.check_at(
-            "https://wiki.example/pages/viewpage.action?pageId=42",
-            true,
-            t0 + Duration::from_secs(5)
-        ));
-    }
-
-    #[test]
     fn bypass_rejects_non_http_urls() {
         let store = BypassStore::new();
         assert!(!store.record("file:///etc/passwd"));

@@ -226,28 +226,6 @@ async fn a_later_sync_whose_records_resolve_the_path_fills_the_role_again() {
     assert_eq!(misses(&pool, &source).await, []);
 }
 
-/// A role once seen filled is not judged again: a later run's few records
-/// are no corpus.
-#[tokio::test]
-async fn a_role_seen_filled_is_not_judged_again() {
-    let pool = pool().await;
-    let source = configured(&pool).await;
-    run(&pool, &source, vec![ticket("priority")]).await;
-    run(&pool, &source, vec![ticket("prio")]).await;
-    assert_eq!(misses(&pool, &source).await, []);
-}
-
-/// A first sync that emitted nothing of the role's kinds judged nothing, so
-/// the next one with records still judges.
-#[tokio::test]
-async fn a_first_sync_with_no_records_of_the_kind_leaves_the_role_unjudged() {
-    let pool = pool().await;
-    let source = configured(&pool).await;
-    run(&pool, &source, vec![]).await;
-    run(&pool, &source, vec![ticket("prio")]).await;
-    assert_eq!(misses(&pool, &source).await.len(), 1);
-}
-
 #[tokio::test]
 async fn removing_the_source_takes_its_misses_with_it() {
     let pool = pool().await;

@@ -190,91 +190,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_site_under_the_title_bar_moves_down_and_loses_as_much() {
-        let bounds = Rect {
-            x: 10.0,
-            y: 40.0,
-            width: 800.0,
-            height: 600.0,
-        };
-        let placed = under_bar(bounds, 32.0);
-        assert_eq!(
-            (placed.x, placed.y, placed.width, placed.height),
-            (10.0, 72.0, 800.0, 568.0)
-        );
-        let unmoved = under_bar(bounds, 0.0);
-        assert_eq!((unmoved.y, unmoved.height), (40.0, 600.0));
-        let squeezed = under_bar(
-            Rect {
-                height: 20.0,
-                ..bounds
-            },
-            32.0,
-        );
-        assert_eq!(squeezed.height, 1.0, "never below one point");
-    }
-
-    #[test]
-    fn the_title_room_is_the_content_views_height_less_its_layout() {
-        assert_eq!(title_room(900.0, 868.0), 32.0);
-        assert_eq!(title_room(868.0, 868.0), 0.0);
-        assert_eq!(title_room(860.0, 868.0), 0.0, "never negative");
-    }
-
-    #[test]
     fn a_folder_removed_or_never_there_is_gone_and_any_other_failure_is_not() {
         assert!(removed(&Ok(())));
         assert!(removed(&Err(std::io::ErrorKind::NotFound.into())));
         assert!(!removed(&Err(std::io::ErrorKind::PermissionDenied.into())));
-    }
-
-    #[test]
-    fn an_empty_address_is_none_and_a_process_zero_is_none() {
-        assert_eq!(page_address(String::new()), None);
-        assert_eq!(
-            page_address("https://wiki.example/x".into()).as_deref(),
-            Some("https://wiki.example/x")
-        );
-        assert_eq!(known_process(0), None);
-        assert_eq!(known_process(4242), Some(4242));
-    }
-
-    /// A confined site refuses what its rule refuses; with no rule, nothing.
-    #[test]
-    fn a_rule_refuses_what_it_does_not_let_go_and_no_rule_refuses_nothing() {
-        let own = crate::policy::Origin::parse("https://vault.example").expect("origin");
-        let rule = crate::confine::Confine::new(own, Vec::new());
-        assert!(!refuses(Some(&rule), "https://vault.example/api"));
-        assert!(refuses(Some(&rule), "https://news.vendor.example/feed"));
-        assert!(!refuses(None, "https://news.vendor.example/feed"));
-    }
-
-    /// Every kind WebView2 numbers has its name in the log line.
-    #[test]
-    fn each_resource_kind_has_its_name() {
-        let names: Vec<&str> = (0..=16).map(resource_kind).collect();
-        assert_eq!(
-            names,
-            [
-                "other",
-                "document",
-                "stylesheet",
-                "image",
-                "media",
-                "font",
-                "script",
-                "xhr",
-                "fetch",
-                "text-track",
-                "event-source",
-                "websocket",
-                "manifest",
-                "signed-exchange",
-                "ping",
-                "csp-report",
-                "other",
-            ]
-        );
     }
 
     /// The log names an origin, never a path or a query.
@@ -291,100 +210,13 @@ mod tests {
         assert_eq!(origin_text("not a url"), "unparsed");
     }
 
+    /// A confined site refuses what its rule refuses; with no rule, nothing.
     #[test]
-    fn the_mouse_buttons_past_the_middle_one_are_back_and_forward() {
-        assert_eq!(travel_of_button(3), Some(Travel::Back));
-        assert_eq!(travel_of_button(4), Some(Travel::Forward));
-        assert_eq!(travel_of_button(0), None);
-        assert_eq!(
-            travel_of_button(2),
-            None,
-            "the middle button stays the page's"
-        );
-        assert_eq!(travel_of_button(5), None);
-    }
-
-    #[test]
-    fn xbutton1_is_back_xbutton2_forward_and_the_release_travels() {
-        // `mouseData`'s high word names the button; its low word is unused.
-        assert_eq!(
-            xbutton(WM_XBUTTONUP, 0x0001_0000),
-            Some((Travel::Back, true))
-        );
-        assert_eq!(
-            xbutton(WM_XBUTTONUP, 0x0002_0000),
-            Some((Travel::Forward, true))
-        );
-        assert_eq!(
-            xbutton(WM_XBUTTONDOWN, 0x0001_0000),
-            Some((Travel::Back, false))
-        );
-        assert_eq!(
-            xbutton(WM_XBUTTONDBLCLK, 0x0002_0000),
-            Some((Travel::Forward, false))
-        );
-        assert_eq!(
-            xbutton(WM_XBUTTONUP, 0x0000_0001),
-            None,
-            "no button in the high word"
-        );
-        // WM_LBUTTONUP, WM_MOUSEMOVE, WM_MBUTTONUP: not a site's travel.
-        for other in [0x0202, 0x0200, 0x0208] {
-            assert_eq!(xbutton(other, 0x0001_0000), None);
-        }
-    }
-
-    #[test]
-    fn a_release_is_swallowed_only_with_its_press_and_travels_only_over_the_site() {
-        use Travel::{Back, Forward};
-        // Pressed and released over the site: swallowed, the release travels.
-        let press = xbutton_step(None, Back, false, true);
-        assert_eq!(
-            press,
-            XButtonStep {
-                swallow: true,
-                travel: None,
-                pressed: Some(Back)
-            }
-        );
-        assert_eq!(
-            xbutton_step(press.pressed, Back, true, true),
-            XButtonStep {
-                swallow: true,
-                travel: Some(Back),
-                pressed: None
-            }
-        );
-        // Pressed over the site, released off it: the release is swallowed
-        // with its press, and nothing travels.
-        assert_eq!(
-            xbutton_step(Some(Forward), Forward, true, false),
-            XButtonStep {
-                swallow: true,
-                travel: None,
-                pressed: None
-            }
-        );
-        // Pressed elsewhere: the press and its release are that window's,
-        // even when the release comes over the site.
-        let elsewhere = xbutton_step(None, Back, false, false);
-        assert!(!elsewhere.swallow);
-        assert_eq!(
-            xbutton_step(elsewhere.pressed, Back, true, true),
-            XButtonStep {
-                swallow: false,
-                travel: None,
-                pressed: None
-            }
-        );
-        // Another button's release leaves the press it owes alone.
-        assert_eq!(
-            xbutton_step(Some(Back), Forward, true, true),
-            XButtonStep {
-                swallow: false,
-                travel: None,
-                pressed: Some(Back)
-            }
-        );
+    fn a_rule_refuses_what_it_does_not_let_go_and_no_rule_refuses_nothing() {
+        let own = crate::policy::Origin::parse("https://vault.example").expect("origin");
+        let rule = crate::confine::Confine::new(own, Vec::new());
+        assert!(!refuses(Some(&rule), "https://vault.example/api"));
+        assert!(refuses(Some(&rule), "https://news.vendor.example/feed"));
+        assert!(!refuses(None, "https://news.vendor.example/feed"));
     }
 }

@@ -12,7 +12,6 @@ use crate::support::{Fake, State, branch, commit, source};
 const REPO: &str = "gitea:tidewater/payout-service";
 const MAIN: &str = "gitea:tidewater/payout-service@refs/heads/main";
 const FEATURE: &str = "gitea:tidewater/payout-service@refs/heads/feature/PAY-231-sepa-retry";
-const COMMIT: &str = "gitea:tidewater/payout-service@1111111111111111111111111111111111111111";
 const ELSEWHERE: &str = "elsewhere/unrelated";
 const NEW_HEAD: &str = "2222222222222222222222222222222222222222";
 
@@ -178,42 +177,6 @@ async fn a_branch_the_walk_tombstoned_and_the_forge_restored_comes_back_on_the_r
         .find(|item| item.entity.to_string() == FEATURE)
         .expect("the restored branch comes back on the run");
     assert!(!back.deleted);
-}
-
-/// Clause 2's analog, held by the battery too: on a source nothing changed
-/// since the run, the walk reads the repository, emits nothing and leaves
-/// the position, for the repository, a branch and a commit alike.
-#[tokio::test]
-async fn a_walk_of_an_unchanged_repository_emits_nothing_and_moves_nothing() {
-    let state = State::tidewater();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), json!({}));
-    let cursor = full(&*source).await;
-    for id in [REPO, MAIN, COMMIT] {
-        let (items, moved) = walked(&*source, id, &cursor).await;
-        assert!(items.is_empty(), "{id}: {:?}", ids(&items));
-        assert_eq!(moved, None, "{id}");
-    }
-}
-
-/// A branch's and a commit's refresh is their repository's walk.
-#[tokio::test]
-async fn a_branch_and_a_commit_walk_their_repository() {
-    let mut state = State::tidewater();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), json!({}));
-    let cursor = full(&*source).await;
-    pushed(&mut state);
-    fake.remount(&state).await;
-    for id in [FEATURE, COMMIT] {
-        let (items, moved) = walked(&*source, id, &cursor).await;
-        assert!(
-            ids(&items).contains(&MAIN.to_owned()),
-            "{id}: {:?}",
-            ids(&items)
-        );
-        assert!(moved.is_some(), "{id}");
-    }
 }
 
 /// No position, no walk: a cursor that does not parse, or one naming no

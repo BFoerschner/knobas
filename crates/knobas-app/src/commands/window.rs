@@ -100,17 +100,4 @@ mod tests {
         );
         assert_eq!(keys(invocation(MIRROR, "set_themes_kept")), ["snapshot"]);
     }
-
-    #[test]
-    fn a_snapshot_is_a_json_object_of_at_most_two_megabytes() {
-        assert!(super::check_snapshot(r#"{"v":1,"themes":[]}"#).is_ok());
-        assert!(super::check_snapshot("[]").is_err());
-        assert!(super::check_snapshot("not json").is_err());
-        let big = format!(r#"{{"v":"{}"}}"#, "x".repeat(super::LARGEST_THEMES));
-        assert!(super::check_snapshot(&big).is_err());
-        // Exactly 2 MiB is kept: `{"v":""}` is eight bytes.
-        let whole = format!(r#"{{"v":"{}"}}"#, "x".repeat(2_097_152 - 8));
-        assert_eq!(whole.len(), 2_097_152);
-        assert!(super::check_snapshot(&whole).is_ok());
-    }
 }

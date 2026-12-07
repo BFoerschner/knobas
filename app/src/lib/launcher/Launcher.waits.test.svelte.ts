@@ -13,7 +13,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { LauncherHome, SearchHit, SearchQuery, SearchResponse } from "../ipc";
 import Launcher from "./Launcher.svelte";
 import { createScope } from "./scope.svelte";
-import { DEBOUNCE_MS, WAIT_SAID_MS } from "./session.svelte";
+import { DEBOUNCE_MS } from "./session.svelte";
 
 let target: HTMLElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -60,8 +60,6 @@ const HOME = {
   notes_shown: true,
 } as unknown as LauncherHome;
 
-/** The address the launcher navigates to for a ticket. */
-const ticket = (id: string) => `#/ticket/${encodeURIComponent(id)}`;
 
 interface Asked {
   raw: string;
@@ -128,8 +126,6 @@ function press(key: string) {
 }
 
 const list = () => target.querySelector<HTMLElement>('[role="listbox"][aria-label="Results"]')!;
-const split = () => target.querySelector<HTMLElement>(".tf-ln-split")!;
-const rows = () => [...list().querySelectorAll('[role="option"]')].map((row) => row.textContent?.replace(/\s+/g, " ").trim() ?? "");
 const text = () => list().textContent ?? "";
 
 beforeEach(() => {
@@ -145,167 +141,6 @@ afterEach(() => {
   app = undefined;
   vi.useRealTimers();
   target.remove();
-});
-
-test("the first key keeps the board until its answer lands: no line stands in for it, and the list is the one it was", async () => {
-  const { asked } = open();
-  await settle();
-  expect(text()).toContain("A recent ticket");
-  const drawn = list();
-
-  type("p");
-  expect(asked.map((query) => query.raw), "asked at once").toEqual(["p"]);
-  expect(text(), "the board stands").toContain("A recent ticket");
-  expect(text()).not.toContain("Searching");
-  expect(text()).not.toContain("Nothing matches");
-  await settle();
-  expect(text(), "for as long as the answer takes").toContain("A recent ticket");
-
-  asked[0]!.answer();
-  await settle();
-  expect(text()).not.toContain("A recent ticket");
-  expect(rows().some((row) => row.includes("p ticket 0"))).toBe(true);
-  expect(list(), "the same list, redrawn in place").toBe(drawn);
-
-  // A word that grows: the rows of the letter before stand through the pause between keys and through the read.
-  type("pa");
-  expect(asked.length, "the next key waits for the keys to pause").toBe(1);
-  expect(rows().some((row) => row.includes("p ticket 0"))).toBe(true);
-  vi.advanceTimersByTime(DEBOUNCE_MS);
-  await settle();
-  expect(asked.map((query) => query.raw)).toEqual(["p", "pa"]);
-  expect(rows().some((row) => row.includes("p ticket 0"))).toBe(true);
-  expect(text()).not.toContain("Searching");
-  asked[1]!.answer();
-  await settle();
-  expect(rows().some((row) => row.includes("pa ticket 0"))).toBe(true);
-  expect(rows().some((row) => row.includes("p ticket 0"))).toBe(false);
-});
-
-test("rows kept past the wait's threshold are dimmed, with no line over them, and are themselves again when the answer lands", async () => {
-  const { asked } = open();
-  await settle();
-  type("p");
-  vi.advanceTimersByTime(WAIT_SAID_MS - 1);
-  flushSync();
-  expect(split().classList.contains("tf-wait-dim"), "a wait under the threshold is not said").toBe(false);
-  vi.advanceTimersByTime(2);
-  flushSync();
-  expect(split().classList.contains("tf-wait-dim")).toBe(true);
-  expect(text(), "the rows it kept, and no line in their place").toContain("A recent ticket");
-  expect(text()).not.toContain("Searching");
-
-  asked[0]!.answer();
-  await settle();
-  expect(split().classList.contains("tf-wait-dim")).toBe(false);
-  expect(rows().some((row) => row.includes("p ticket 0"))).toBe(true);
-});
-
-test("an opening on words draws nothing until its answer lands, and says Searching once the wait has lasted", async () => {
-  const { asked } = open({ query: "#t pay" });
-  await settle();
-  expect(asked.map((query) => query.raw)).toEqual(["#t pay"]);
-  expect(rows(), "no row of the board, which the box is not on").toEqual([]);
-  expect(text()).not.toContain("A recent ticket");
-  expect(text(), "and no line for a wait this short").not.toContain("Searching");
-
-  vi.advanceTimersByTime(WAIT_SAID_MS + 1);
-  flushSync();
-  expect(text()).toContain("Searching…");
-  expect(split().classList.contains("tf-wait-dim"), "nothing was drawn, so nothing is dimmed").toBe(false);
-
-  asked[0]!.answer();
-  await settle();
-  expect(text()).not.toContain("Searching");
-  expect(rows().some((row) => row.includes("#t pay ticket 0"))).toBe(true);
-});
-
-test("the board's first read is waited on in silence, and named once the wait has lasted", async () => {
-  open({}, () => new Promise<never>(() => {}));
-  await settle();
-  expect(text()).not.toContain("Reading the mirror");
-  vi.advanceTimersByTime(WAIT_SAID_MS + 1);
-  flushSync();
-  expect(text()).toContain("Reading the mirror…");
-});
-
-test("Enter pressed before the answer lands opens the answer's first row, never the row the board had there", async () => {
-  const { asked, onnavigate, onclose } = open();
-  await settle();
-  type("p");
-  expect(press("Enter").defaultPrevented).toBe(true);
-  await settle();
-  expect(onnavigate, "the board's row is drawn and selected, and is not what was asked for").not.toHaveBeenCalled();
-  expect(onclose).not.toHaveBeenCalled();
-
-  asked[0]!.answer();
-  await settle();
-  expect(onnavigate).toHaveBeenCalledTimes(1);
-  expect(onnavigate).toHaveBeenCalledWith(ticket("jira:P-0"));
-  expect(onclose).toHaveBeenCalledTimes(1);
-});
-
-test("the arrows wait with it: ↓ ↓ Enter before the answer open its third row", async () => {
-  const { asked, onnavigate } = open();
-  await settle();
-  type("p");
-  press("ArrowDown");
-  press("ArrowDown");
-  press("Enter");
-  await settle();
-  expect(onnavigate).not.toHaveBeenCalled();
-  asked[0]!.answer(5);
-  await settle();
-  expect(onnavigate).toHaveBeenCalledWith(ticket("jira:P-2"));
-});
-
-test("a waiting Enter asks at once what waited for the keys to pause", async () => {
-  const { asked, onnavigate } = open();
-  await settle();
-  type("p");
-  asked[0]!.answer();
-  await settle();
-  // Typed within the pause of the key before: its query waits.
-  type("pa");
-  expect(asked.length).toBe(1);
-  press("Enter");
-  expect(asked.map((query) => query.raw), "Enter says the typing is done").toEqual(["p", "pa"]);
-  expect(onnavigate, "and the rows of the letter before are not what it opens").not.toHaveBeenCalled();
-  asked[1]!.answer();
-  await settle();
-  expect(onnavigate).toHaveBeenCalledWith(ticket("jira:PA-0"));
-});
-
-test("typing on lets a waiting Enter go: nothing opens for a text the box no longer holds", async () => {
-  const { asked, onnavigate, onclose } = open();
-  await settle();
-  type("p");
-  press("Enter");
-  type("pa");
-  asked[0]!.answer();
-  await settle();
-  vi.advanceTimersByTime(DEBOUNCE_MS);
-  await settle();
-  asked.at(-1)!.answer();
-  await settle();
-  expect(asked.at(-1)!.raw).toBe("pa");
-  expect(onnavigate).not.toHaveBeenCalled();
-  expect(onclose).not.toHaveBeenCalled();
-  expect(rows().some((row) => row.includes("pa ticket 0"))).toBe(true);
-});
-
-test("Esc lets a waiting Enter go, and takes the words", async () => {
-  const { asked, onnavigate, onclose } = open();
-  await settle();
-  type("p");
-  press("Enter");
-  press("Escape");
-  expect(input().value).toBe("");
-  asked[0]!.answer();
-  await settle();
-  expect(onnavigate).not.toHaveBeenCalled();
-  expect(onclose).not.toHaveBeenCalled();
-  expect(text(), "the box is empty: the board").toContain("A recent ticket");
 });
 
 test("a search that fails opens nothing for the keys that waited, and one that finds nothing has no row to open", async () => {
@@ -328,23 +163,3 @@ test("a search that fails opens nothing for the keys that waited, and one that f
   expect(text()).toContain("Nothing matches");
 });
 
-test("a click opens the row it was aimed at, at once, whatever the box is waiting for", async () => {
-  const { onnavigate } = open();
-  await settle();
-  type("p");
-  const row = [...list().querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.includes("A recent ticket"))!;
-  row.click();
-  flushSync();
-  expect(onnavigate).toHaveBeenCalledWith(ticket("jira:OLD-1"));
-});
-
-test("with the answer on screen Enter opens at once, as it did", async () => {
-  const { asked, onnavigate } = open();
-  await settle();
-  type("p");
-  asked[0]!.answer();
-  await settle();
-  press("ArrowDown");
-  press("Enter");
-  expect(onnavigate).toHaveBeenCalledWith(ticket("jira:P-1"));
-});

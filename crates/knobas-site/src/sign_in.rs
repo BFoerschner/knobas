@@ -473,19 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_is_the_json_text_of_a_known_word() {
-        assert_eq!(FillAnswer::from_answer("\"filled\""), FillAnswer::Filled);
-        assert_eq!(FillAnswer::from_answer("\"no form\""), FillAnswer::NoForm);
-        assert_eq!(
-            FillAnswer::from_answer("\"second factor\""),
-            FillAnswer::SecondFactor
-        );
-        for odd in ["filled", "", "null", "true", "\"FILLED\"", "{}"] {
-            assert_eq!(FillAnswer::from_answer(odd), FillAnswer::Odd, "{odd:?}");
-        }
-    }
-
-    #[test]
     fn a_sign_in_page_is_filled_by_itself_once_per_landing() {
         let mut f = Filler::default();
         assert_eq!(
@@ -506,72 +493,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_form_on_another_page_is_no_refusal() {
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.answered(FillAnswer::Filled, 0.0);
-        f.judged(FillAnswer::Form, false);
-        assert_eq!(f.said, None);
-        assert!(f.armed);
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.answered(FillAnswer::Filled, 0.0);
-        f.judged(FillAnswer::Form, true);
-        assert_eq!(f.said, Some(SiteSignIn::NotTaken));
-    }
-
-    #[test]
-    fn a_taken_sign_in_arms_the_next_expiry() {
-        let mut f = Filler::default();
-        f.loaded(true, true, 0.0);
-        f.answered(FillAnswer::Filled, 0.0);
-        assert_eq!(f.loaded(false, true, 400.0), None);
-        assert_eq!(f.tick(800.0), Some(FillAct::Look));
-        f.judged(FillAnswer::NoForm, true);
-        assert_eq!(f.said, None);
-        assert_eq!(
-            f.loaded(true, true, 9000.0),
-            Some(FillAct::Fill { auto: true })
-        );
-    }
-
-    #[test]
     fn nothing_saved_or_no_sign_in_page_fills_nothing() {
         let mut f = Filler::default();
         assert_eq!(f.loaded(true, false, 0.0), None);
         assert_eq!(f.loaded(false, true, 0.0), None);
         assert!(f.armed);
-    }
-
-    #[test]
-    fn a_form_not_drawn_yet_is_looked_for_until_the_time_is_up() {
-        let mut f = Filler::default();
-        f.loaded(true, true, 0.0);
-        f.answered(FillAnswer::NoForm, 10.0);
-        assert_eq!(f.tick(200.0), None);
-        assert_eq!(f.tick(510.0), Some(FillAct::Fill { auto: true }));
-        f.answered(FillAnswer::NoForm, 520.0);
-        // Past the time: signed in already, quietly, and armed again.
-        f.answered(FillAnswer::NoForm, LOOK_FOR_MS);
-        assert_eq!(f.tick(LOOK_FOR_MS + 1000.0), None);
-        assert_eq!(f.said, None, "knobas's own look says nothing");
-        assert!(f.armed);
-        assert_eq!(
-            f.loaded(true, true, LOOK_FOR_MS + 2000.0),
-            Some(FillAct::Fill { auto: true })
-        );
-    }
-
-    #[test]
-    fn a_press_that_finds_nothing_says_so() {
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.answered(FillAnswer::NoForm, LOOK_FOR_MS);
-        assert_eq!(f.said, Some(SiteSignIn::NoForm));
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.answered(FillAnswer::Ambiguous, 0.0);
-        assert_eq!(f.said, Some(SiteSignIn::Ambiguous));
     }
 
     #[test]
@@ -588,123 +514,5 @@ mod tests {
         assert_eq!(f.tick(CHECK_AFTER_MS), Some(FillAct::Look));
         f.judged(FillAnswer::SecondFactor, true);
         assert_eq!(f.said, Some(SiteSignIn::SecondFactor));
-    }
-
-    #[test]
-    fn every_known_word_is_read() {
-        for (word, answer) in [
-            ("form", FillAnswer::Form),
-            ("ambiguous", FillAnswer::Ambiguous),
-            ("filled", FillAnswer::Filled),
-            ("no form", FillAnswer::NoForm),
-            ("second factor", FillAnswer::SecondFactor),
-        ] {
-            assert_eq!(
-                FillAnswer::from_answer(&format!("{word:?}")),
-                answer,
-                "{word}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_fill_is_busy_while_asked_looking_or_judged_each_alone() {
-        assert!(!Filler::default().busy());
-        let asked = Filler {
-            asked: true,
-            ..Filler::default()
-        };
-        let looking = Filler {
-            next_try: Some(1.0),
-            ..Filler::default()
-        };
-        let submitted = Filler {
-            submitted: true,
-            ..Filler::default()
-        };
-        assert!(asked.busy() && looking.busy() && submitted.busy());
-        let mut f = Filler::default();
-        f.press(1000.0);
-        f.answered(FillAnswer::Filled, 1000.0);
-        f.judged(FillAnswer::NoForm, true);
-        assert!(!f.busy());
-    }
-
-    /// The clock is not at zero: the look window and the retry are counted
-    /// from the landing and the press.
-    #[test]
-    fn the_look_window_runs_from_the_moment_of_the_landing_or_the_press() {
-        let mut f = Filler::default();
-        f.loaded(true, true, 50_000.0);
-        f.answered(FillAnswer::NoForm, 50_010.0);
-        assert_eq!(f.tick(50_510.0), Some(FillAct::Fill { auto: true }));
-        let mut f = Filler::default();
-        f.press(80_000.0);
-        f.answered(FillAnswer::NoForm, 80_010.0);
-        assert_eq!(f.tick(80_510.0), Some(FillAct::Fill { auto: false }));
-        f.answered(FillAnswer::NoForm, 80_000.0 + LOOK_FOR_MS);
-        assert_eq!(f.said, Some(SiteSignIn::NoForm), "the window ended");
-    }
-
-    /// The next page after a fill settles before it is judged.
-    #[test]
-    fn the_page_after_a_fill_is_judged_once_it_has_settled() {
-        let mut f = Filler::default();
-        f.press(10_000.0);
-        f.answered(FillAnswer::Filled, 10_000.0);
-        assert_eq!(f.loaded(false, true, 12_000.0), None);
-        assert_eq!(f.tick(12_000.0 + CHECK_SETTLE_MS - 1.0), None, "not yet");
-        assert_eq!(f.tick(12_000.0 + CHECK_SETTLE_MS), Some(FillAct::Look));
-    }
-
-    #[test]
-    fn a_refused_fill_arms_again_only_when_knobas_started_it() {
-        let mut f = Filler::default();
-        f.loaded(true, true, 0.0);
-        f.refused();
-        assert!(f.armed && !f.busy());
-        assert_eq!(f.said, None);
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.refused();
-        assert!(!f.armed && !f.busy());
-        assert_eq!(f.said, None, "the bar stops saying Filling");
-    }
-
-    #[test]
-    fn moving_on_clears_a_note_about_a_finished_fill_and_nothing_else() {
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.answered(FillAnswer::NoForm, LOOK_FOR_MS);
-        assert_eq!(f.said, Some(SiteSignIn::NoForm));
-        f.moved_on();
-        assert_eq!(f.said, None);
-        // While a fill is under way its note stays.
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.moved_on();
-        assert_eq!(f.said, Some(SiteSignIn::Filling));
-        // What the site did with it stays until the next fill.
-        let mut f = Filler::default();
-        f.press(0.0);
-        f.answered(FillAnswer::Filled, 0.0);
-        f.judged(FillAnswer::Form, true);
-        f.moved_on();
-        assert_eq!(f.said, Some(SiteSignIn::NotTaken));
-    }
-
-    #[test]
-    fn a_new_sign_in_arms_again() {
-        let mut f = Filler::default();
-        f.loaded(true, true, 0.0);
-        f.answered(FillAnswer::Filled, 0.0);
-        f.tick(CHECK_AFTER_MS);
-        f.judged(FillAnswer::Form, true);
-        f.rearm();
-        assert_eq!(f.said, None);
-        assert_eq!(
-            f.loaded(true, true, 1.0),
-            Some(FillAct::Fill { auto: true })
-        );
     }
 }

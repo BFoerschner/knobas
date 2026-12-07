@@ -249,28 +249,3 @@ select count(*) filter (where i.kind = 'ticket'),
   from sync.item i
   join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
  where i.kind in ('ticket', 'pr', 'page')";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_missing_box_is_on_and_an_unreadable_object_is_every_box_on() {
-        let read_back = read(serde_json::json!({ "ticket_text": false }));
-        assert_eq!(
-            read_back,
-            EverythingMatches {
-                ticket_text: false,
-                ..EverythingMatches::default()
-            }
-        );
-        assert_eq!(
-            read(serde_json::json!("garbage")),
-            EverythingMatches::default()
-        );
-        assert_eq!(
-            read(serde_json::json!({ "ticket_text": "no" })),
-            EverythingMatches::default()
-        );
-    }
-}

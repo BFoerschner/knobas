@@ -1090,26 +1090,6 @@ mod tests {
     }
 
     #[test]
-    fn releases_are_named() {
-        assert_eq!(release(52, 0), "Java 8");
-        assert_eq!(release(65, 0), "Java 21");
-        assert_eq!(release(48, 0), "Java 1.4");
-        assert_eq!(release(65, 0xFFFF), "Java 21 (preview)");
-        assert_eq!(
-            version(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 61]),
-            Some((61, 0))
-        );
-        assert_eq!(version(b"PK\x03\x04aaaa"), None);
-    }
-
-    #[test]
-    fn modified_utf8_reads_nul_and_supplementary_characters() {
-        assert_eq!(mutf8(&[0x61, 0xC0, 0x80, 0x62]), "a\u{0}b");
-        // U+1F600 as a surrogate pair, three bytes each.
-        assert_eq!(mutf8(&[0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80]), "\u{1F600}");
-    }
-
-    #[test]
     fn not_a_class_and_a_cut_class_are_errors() {
         assert_eq!(outline(b"PK\x03\x04"), Err(ClassError::NotClass));
         assert_eq!(

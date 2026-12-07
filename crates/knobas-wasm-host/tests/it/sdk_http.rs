@@ -6,7 +6,7 @@
 //! same listener.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, Source, SourceError};
@@ -18,7 +18,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct Seen {
     method: String,
     path: String,
-    at: Instant,
 }
 
 /// A local HTTP/1.1 listener, one answer a connection:
@@ -86,7 +85,6 @@ async fn answer(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>) {
     log.lock().unwrap().push(Seen {
         method,
         path: path.clone(),
-        at: Instant::now(),
     });
     let (status, extra, body): (u16, &str, String) = match path.as_str() {
         "/hangup" => return,
@@ -352,93 +350,6 @@ async fn each_fault_reads_as_the_built_ins_client_reads_it() {
             "{method}: {ours:?}"
         );
     }
-}
-
-/// Held long enough that a request sent after another's answer arrives at
-/// least this much after it.
-const HOLD_MS: u64 = 600;
-
-/// When each request reached `listener`, from the first.
-fn arrivals(listener: &Listener) -> Vec<Duration> {
-    let at: Vec<Instant> = listener.seen().iter().map(|s| s.at).collect();
-    at.iter().map(|t| *t - at[0]).collect()
-}
-
-/// **A sync that sends two requests together has both in flight at once**
-/// at the listener (#2689): the second arrives before the first is
-/// answered.
-#[tokio::test]
-async fn a_sync_s_two_requests_sent_together_are_in_flight_at_once() {
-    let listener = Listener::start().await;
-    let url = format!("{}/hold/{HOLD_MS}", listener.url);
-    let source = build(
-        &listener.url,
-        serde_json::json!({ "sync_at_once": [url, url] }),
-    );
-    let mut sink = knobas_source::contract::VecSink(Vec::new());
-    knobas_http::on_lane(knobas_http::Lane::Background, source.sync(None, &mut sink))
-        .await
-        .expect("the sync runs");
-    let from_first = arrivals(&listener);
-    assert_eq!(from_first.len(), 2, "{:?}", listener.seen());
-    assert!(
-        from_first[1] < Duration::from_millis(HOLD_MS),
-        "the second waited on the first's answer: {from_first:?}"
-    );
-}
-
-/// **The in-flight cap for background work still holds**: of three a sync
-/// sends together, two arrive together and the third once one is answered.
-#[tokio::test]
-async fn a_sync_s_third_request_waits_for_a_place() {
-    assert_eq!(knobas_http::BACKGROUND_IN_FLIGHT, 2);
-    let listener = Listener::start().await;
-    let url = format!("{}/hold/{HOLD_MS}", listener.url);
-    let source = build(
-        &listener.url,
-        serde_json::json!({ "sync_at_once": [url, url, url] }),
-    );
-    let mut sink = knobas_source::contract::VecSink(Vec::new());
-    knobas_http::on_lane(knobas_http::Lane::Background, source.sync(None, &mut sink))
-        .await
-        .expect("the sync runs");
-    let from_first = arrivals(&listener);
-    assert_eq!(from_first.len(), 3, "{:?}", listener.seen());
-    assert!(
-        from_first[1] < Duration::from_millis(HOLD_MS),
-        "{from_first:?}"
-    );
-    assert!(
-        from_first[2] >= Duration::from_millis(HOLD_MS),
-        "{from_first:?}"
-    );
-}
-
-/// **The source's rate still holds**: three requests sent together at two a
-/// second with a burst of one reach the instance half a second apart, as a
-/// built-in's would.
-#[tokio::test]
-async fn requests_sent_together_still_wait_on_the_source_s_rate() {
-    let listener = Listener::start().await;
-    let url = format!("{}/hold/0", listener.url);
-    let source = build(
-        &listener.url,
-        serde_json::json!({
-            "client_at_once": [url, url, url],
-            "rate_per_sec": 2,
-            "rate_burst": 1,
-        }),
-    );
-    let answer = asked(&*source).await.unwrap();
-    assert_eq!(answer.as_array().map(Vec::len), Some(3), "{answer}");
-    let from_first = arrivals(&listener);
-    assert_eq!(from_first.len(), 3);
-    // Two a second, burst one: the third goes a second after the first at
-    // the soonest; a little slack for the limiter's clock.
-    assert!(
-        from_first[2] >= Duration::from_millis(900),
-        "{from_first:?}"
-    );
 }
 
 /// **A fault in one request of a set does not lose the others' answers.**

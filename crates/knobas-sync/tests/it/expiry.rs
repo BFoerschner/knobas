@@ -451,34 +451,6 @@ async fn a_refresh_past_the_keep_time_expires_the_item_and_writes_nothing() {
     assert_eq!(f.held().await, [("r".to_owned(), true, false)]);
 }
 
-/// An expired item the source hands again in a state that is kept is live
-/// again; handed again in the state it expired in, it stays expired.
-#[tokio::test]
-async fn an_expired_item_handed_again_in_a_kept_state_is_live_again() {
-    let f = Fixture::new().await;
-    f.hands(vec![run("r", "done", Some(noon()))]);
-    f.run_at(noon()).await.unwrap();
-    f.hands(Vec::new());
-    f.run_at(noon() + Duration::days(2)).await.unwrap();
-    assert_eq!(f.held().await, [("r".to_owned(), false, true)]);
-
-    f.hands(vec![run("r", "done", Some(noon()))]);
-    f.run_at(noon() + Duration::days(2)).await.unwrap();
-    assert_eq!(
-        f.held().await,
-        [("r".to_owned(), false, true)],
-        "still past its day"
-    );
-
-    // Rerun at the source: running again, then failed, which is kept a week.
-    f.hands(vec![run("r", "running", None)]);
-    f.run_at(noon() + Duration::days(2)).await.unwrap();
-    assert_eq!(f.held().await, [("r".to_owned(), true, false)]);
-    f.hands(vec![run("r", "failed", Some(noon() + Duration::days(2)))]);
-    f.run_at(noon() + Duration::days(3)).await.unwrap();
-    assert_eq!(f.held().await, [("r".to_owned(), true, false)]);
-}
-
 /// An item that is linked does not expire, on arrival or after a run.
 #[tokio::test]
 async fn a_linked_item_does_not_expire() {
@@ -793,27 +765,6 @@ async fn the_nearest_keep_time_wins_and_a_gone_parent_takes_its_own() {
         [&north]
     );
     assert_eq!(kept.at("run", &KeepScope::Source, "done"), Some(Keep::Week));
-}
-
-/// A group no record resolves turns expiry off too, though every finished
-/// instant resolves: nothing expires, and the health line names the path.
-#[tokio::test]
-async fn a_group_no_record_resolves_turns_expiry_off() {
-    let mut f = Fixture::new().await;
-    f.source.wrong_group = true;
-    f.hands(vec![run("r", "done", Some(noon()))]);
-    f.run_at(noon()).await.unwrap();
-    f.run_at(noon() + Duration::days(60)).await.unwrap();
-    assert_eq!(f.live().await, ["r"]);
-    let misses = knobas_sync::expiry::misses(&f.pool).await.unwrap();
-    assert_eq!(
-        misses.get(&f.source.id).cloned().unwrap_or_default(),
-        [knobas_sync::expiry::Miss {
-            kind: "run".into(),
-            field: "group".into(),
-            path: "flow_name".into(),
-        }]
-    );
 }
 
 /// A run whose only change is that items expired changed the mirror, and

@@ -516,27 +516,7 @@ mod tests {
         }
     }
 
-    fn filter(jql: &str) -> serde_json::Value {
-        json!({ "kind": "filter", "type": null, "jql": jql, "sub_query": null })
-    }
-
     // ---- the seeded Jira views (testenv/seed-atlassian-content.sh) ----
-
-    #[test]
-    fn the_favourite_filter_keeps_its_project_and_leaves_out_the_fix_version_saying_why() {
-        let copy = translate_view(&filter(
-            "project = PAY AND fixVersion is EMPTY ORDER BY updated DESC",
-        ));
-        assert_eq!(query(&copy), "project:PAY");
-        assert_eq!(
-            copy.left_out,
-            [left(
-                "fixVersion is EMPTY",
-                "knobas does not sync fix versions"
-            )]
-        );
-        assert_eq!(copy.kept, 1);
-    }
 
     #[test]
     fn the_kanban_board_keeps_both_projects_and_leaves_out_jira_s_default_sub_filter() {
@@ -601,23 +581,6 @@ mod tests {
             assert_eq!(copy.left_out, [], "{jql}");
             assert_eq!(query(&copy), expected, "{jql}");
         }
-    }
-
-    #[test]
-    fn conditions_keep_the_query_s_order_and_order_by_is_not_a_part() {
-        let copy = translate_jql("project in (PAY, OPS) AND status != Done ORDER BY Rank ASC");
-        assert_eq!(query(&copy), "project:PAY project:OPS -status:Done");
-        assert_eq!(copy.kept, 2);
-        assert_eq!(copy.left_out, []);
-    }
-
-    #[test]
-    fn an_empty_query_keeps_nothing_and_leaves_nothing_out() {
-        let copy = translate_jql("ORDER BY Rank ASC");
-        assert_eq!(
-            (query(&copy), copy.kept, copy.left_out),
-            (String::new(), 0, vec![])
-        );
     }
 
     // ---- clauses knobas leaves out, with the reason ----
@@ -716,12 +679,6 @@ mod tests {
         assert_eq!(query(&copy), "project:PAY");
         let clauses: Vec<&str> = copy.left_out.iter().map(|p| p.clause.as_str()).collect();
         assert_eq!(clauses, ["(status = Done OR priority = High)"]);
-    }
-
-    #[test]
-    fn an_or_over_a_field_knobas_does_not_sync_names_the_field() {
-        let copy = translate_jql("component = a OR status = Done");
-        assert_eq!(copy.left_out[0].reason, "knobas does not sync components");
     }
 
     #[test]

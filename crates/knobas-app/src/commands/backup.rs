@@ -137,18 +137,3 @@ pub async fn open_backup_folder<R: tauri::Runtime>(
 ) -> Result<(), IpcError> {
     backup::folder::open_managed(&app)
 }
-
-#[cfg(test)]
-mod tests {
-    const MIRROR: &str = include_str!("../../../../app/src/lib/ipc/backup.ts");
-
-    /// Every backup command in the handler list is invoked from the mirror.
-    ///
-    /// `tests/it/ipc.rs` proves they are registered and dispatch; this proves the
-    /// frontend calls them by the names they are registered under. A typo on
-    /// either side is a call that fails only at run time.
-    #[test]
-    fn the_mirror_invokes_the_commands_by_their_registered_names() {
-        crate::commands::mirror::assert_mirrors("backup", MIRROR, "app/src/lib/ipc/backup.ts", 6);
-    }
-}

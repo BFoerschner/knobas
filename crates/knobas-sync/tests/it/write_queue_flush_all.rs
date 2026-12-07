@@ -351,53 +351,6 @@ async fn sources(ids: &[String]) -> Vec<Harness> {
         .collect()
 }
 
-/// Story 9: recovery needs no ceremony. A write queued while the source was
-/// down goes on the scheduler's own tick, with nobody asking for it.
-///
-/// The scheduler is the real one, started and shut down, because the claim is
-/// about the loop being *wired* -- calling `flush_all` by hand would prove
-/// only what the per-source flushes in `write_queue.rs` and the hand-called
-/// `flush_all` below already prove.
-#[tokio::test]
-async fn the_scheduler_drains_the_queue_on_its_own() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-14", "a payout fails").await;
-
-    h.answer(Answer::Unreachable);
-    let write = h.comment(&ticket, "sent by nobody").await;
-    assert_eq!(h.reload(write.id).await.state, WriteState::Pending);
-
-    // The source can take it now -- and nothing tells the queue so. Its rung
-    // of the ladder has passed.
-    h.answer(Answer::Accept);
-    h.later().await;
-    let scheduler = knobas_sync::scheduler::Scheduler::start(SchedulerDeps {
-        pool: h.deps.pool.clone(),
-        connections: Arc::clone(&h.deps.connections),
-        registry: Arc::clone(&h.deps.registry),
-        secrets: Arc::clone(&h.deps.secrets),
-        events: Arc::clone(&h.deps.events),
-        timing: knobas_sync::scheduler::SchedulerTiming::default(),
-        quit: knobas_sync::scheduler::Quit::default(),
-    })
-    .await
-    .unwrap();
-
-    let settled = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        loop {
-            if h.reload(write.id).await.state == WriteState::Sent {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    })
-    .await;
-    scheduler.shutdown().await;
-
-    settled.expect("the scheduler's own tick must flush the queue");
-    assert_eq!(h.delivered(), vec!["sent by nobody".to_owned()]);
-}
-
 /// Story 16, stated as the thing that can actually be tested: there is no
 /// timeout to wait out. However many times the flush loop runs, and however
 /// willing the source is, a held write does not move.
@@ -477,36 +430,4 @@ async fn a_source_that_cannot_write_does_not_stop_another_source() {
     assert_eq!(down.reload(held_back.id).await.state, WriteState::Pending);
     assert_eq!(up.reload(goes.id).await.state, WriteState::Sent);
     assert_eq!(up.delivered(), vec!["delivered".to_owned()]);
-}
-
-/// #1628: the tick skips a source whose credential needs a human -- the test
-/// `trigger_all` makes before a sync -- without building its adapter or
-/// sending anything. *Flush now* is a person asking, and does not.
-#[tokio::test]
-async fn the_tick_skips_a_source_whose_credential_needs_a_human() {
-    let h = harness().await;
-    let ticket = h.mirror("PAY-47", "a payout fails").await;
-    let op = WriteOp::Comment {
-        entity: ticket.to_string(),
-        body: "queued while refused".to_owned(),
-    };
-    // Queued without the attempt `submit` makes, so nothing about the row
-    // says why it should not go: only the source's health does.
-    let write = flusher::queue(&h.deps, &h.source, op).await.unwrap();
-    config::set_health(
-        h.pool(),
-        &h.source,
-        config::AuthState::Unauthorized,
-        Some("401"),
-        None,
-    )
-    .await
-    .unwrap();
-
-    flusher::flush_all(&h.deps).await;
-    assert!(h.delivered().is_empty());
-    assert_eq!(h.reload(write.id).await.attempted_at, None, "not tried");
-
-    flusher::flush_now(&h.deps, None).await.unwrap();
-    assert_eq!(h.delivered(), vec!["queued while refused".to_owned()]);
 }

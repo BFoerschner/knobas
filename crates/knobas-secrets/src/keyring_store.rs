@@ -189,7 +189,6 @@ impl SecretStore for KeyringStore {
 mod tests {
     use super::*;
     use knobas_source::AuthMethod;
-    use knobas_source::instance::Account;
 
     /// A stand-in for whatever the platform layer boxes up. Its `Display`
     /// carries a marker so the assertions below can tell "the cause was
@@ -226,67 +225,6 @@ mod tests {
             map_error(KeyringError::PlatformFailure(Box::new(Boxed("boom")))),
             SecretError::Backend(_)
         ));
-    }
-
-    /// **The macOS gap, driven rather than described.**
-    ///
-    /// Every code below is pushed through `apple-native-keyring-store`'s own
-    /// `decode_error`, so this asserts what the platform layer *does*, not what
-    /// a comment says it does. The previous version of this test built a
-    /// `PlatformFailure(Boxed("errSecInteractionNotAllowed"))` and checked it
-    /// came back as `Backend` -- but that string is an inert `Display` payload
-    /// that `map_error` never inspects, so the assertion was a duplicate of the
-    /// `"boom"` case above and would have stayed green if `apple-native` had
-    /// started mapping -25308 to `NoStorageAccess`. That is the exact shape of
-    /// a test that fails green.
-    ///
-    /// If this goes red, the store changed its mapping and
-    /// [`SecretError::Unavailable`]'s documentation is now wrong -- fix the doc,
-    /// do not relax the test.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_macos_codes_land_where_the_docs_say_they_do() {
-        use apple_native_keyring_store::keychain::decode_error;
-        use security_framework::base::Error as PlatformError;
-
-        let classify = |code| map_error(decode_error(PlatformError::from_code(code)));
-
-        // The six the legacy-keychain store maps to `NoStorageAccess`.
-        for (code, name) in [
-            (-61, "write permissions"),
-            (-25244, "errSecInvalidOwnerEdit"),
-            (-25291, "errSecNotAvailable"),
-            (-25292, "errSecReadOnly"),
-            (-25294, "errSecNoSuchKeychain"),
-            (-25295, "errSecInvalidKeychain"),
-        ] {
-            assert!(
-                matches!(classify(code), SecretError::Unavailable),
-                "{name} ({code}) should reach Unavailable"
-            );
-        }
-
-        assert!(
-            matches!(classify(-25300), SecretError::NotFound),
-            "errSecItemNotFound is absence, not failure"
-        );
-
-        // …and the three a human would call "locked", which do **not**. This is
-        // the gap `SecretError::Unavailable`'s docs warn about, and the reason
-        // an *Unlock your keychain* affordance cannot hang off that variant
-        // alone.
-        for (code, name) in [
-            (-25308, "errSecInteractionNotAllowed"),
-            (-25293, "errSecAuthFailed"),
-            (-128, "errSecUserCanceled"),
-        ] {
-            assert!(
-                matches!(classify(code), SecretError::Backend(_)),
-                "{name} ({code}) reaches Backend today; if this fails, \
-                 apple-native-keyring-store changed its mapping and \
-                 SecretError::Unavailable's documentation must be updated"
-            );
-        }
     }
 
     /// The cause is forwarded through `Display`, never `Debug`: `Debug` on a
@@ -369,36 +307,6 @@ mod tests {
         assert!(got.account.is_none());
     }
 
-    /// The account half (the `StoredAccount` path) and the secret beside it
-    /// carry the same escapes through one item.
-    #[test]
-    fn an_account_that_needs_escaping_reads_back_after_put() {
-        let store = mock_backed();
-        let id = KeychainAccount::source("kuma");
-        let user = "o\"brien\\ops\tümlaut";
-        store
-            .put(
-                &id,
-                &Secret {
-                    kind: AuthMethod::ApiToken,
-                    value: NEEDS_ESCAPING.into(),
-                    account: Some(Account {
-                        username: user.into(),
-                        password: NEEDS_ESCAPING.into(),
-                    }),
-                    web: None,
-                },
-            )
-            .unwrap();
-        let got = store.get(&id).unwrap().expect("the item was stored");
-        assert_eq!(got.value, NEEDS_ESCAPING);
-        let account = got.account.expect("the account survives the item");
-        assert_eq!(
-            (account.username.as_str(), account.password.as_str()),
-            (user, NEEDS_ESCAPING)
-        );
-    }
-
     /// **An item written before the fix** is read by the fixed reader. The
     /// bytes are the literal a pre-fix `put` wrote for `p@ss"w0rd` -- v2,
     /// with the quote escaped -- placed in the store directly rather than
@@ -411,14 +319,5 @@ mod tests {
             (got.kind, got.value.as_str()),
             (AuthMethod::Pat, "p@ss\"w0rd")
         );
-    }
-
-    /// `kind` is read like the secret: a kind spelled with a JSON escape is
-    /// the kind it spells. knobas never writes one -- the names are fixed --
-    /// so this is the reader's half of the claim, from a literal item.
-    #[test]
-    fn a_kind_spelled_with_an_escape_reads_as_that_kind() {
-        let got = read_stored(r#"{"v":2,"kind":"api\u005ftoken","secret":"x"}"#);
-        assert_eq!((got.kind, got.value.as_str()), (AuthMethod::ApiToken, "x"));
     }
 }

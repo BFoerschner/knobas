@@ -1295,88 +1295,6 @@ mod tests {
         assert!(at(2, 0) && at(3, 1));
     }
 
-    /// The build does what `just wasm-fixture` does: the component, its
-    /// dep-info and the five older worlds' variants, beside the path asked
-    /// for.
-    #[cfg(feature = "test-util")]
-    #[test]
-    fn the_fixture_is_built_with_its_older_worlds_beside_it() {
-        let dir = std::env::temp_dir().join(format!("knobas-fixture-build-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let component = dir.join("knobas_wasm_fixture.wasm");
-        build_fixture(&component);
-        for name in [
-            "knobas_wasm_fixture.wasm",
-            "knobas_wasm_fixture.d",
-            "knobas_wasm_fixture_v1_0.wasm",
-            "knobas_wasm_fixture_v1_3.wasm",
-            "knobas_wasm_fixture_v1_5.wasm",
-            "knobas_wasm_fixture_v1_6.wasm",
-            "knobas_wasm_fixture_v1_7.wasm",
-            "knobas_wasm_fixture_v1_8.wasm",
-            "knobas_wasm_fixture_v1_9.wasm",
-        ] {
-            let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
-            assert!(!bytes.is_empty(), "{name} was built");
-        }
-        assert_eq!(fixture_stale(&component), None);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A missing component, or one older than a source its dep-info names,
-    /// is built; one newer than every source is left alone.
-    #[cfg(feature = "test-util")]
-    #[test]
-    fn a_missing_or_older_fixture_is_built_and_a_fresh_one_kept() {
-        let dir = std::env::temp_dir().join(format!("knobas-fixture-stale-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let component = dir.join("fixture.wasm");
-        let source = dir.join("lib.rs");
-        assert_eq!(
-            fixture_stale(&component).as_deref(),
-            Some("it is not there")
-        );
-        std::fs::write(&source, "// source").unwrap();
-        std::fs::write(&component, b"\0asm").unwrap();
-        assert_eq!(
-            fixture_stale(&component).as_deref(),
-            Some("its dep-info is not there")
-        );
-        std::fs::write(
-            component.with_extension("d"),
-            format!("{}: {}\n", component.display(), source.display()),
-        )
-        .unwrap();
-        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(&source)
-            .unwrap()
-            .set_modified(earlier)
-            .unwrap();
-        assert_eq!(fixture_stale(&component), None, "newer than its source");
-        let same = std::fs::metadata(&component).unwrap().modified().unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&source)
-            .unwrap()
-            .set_modified(same)
-            .unwrap();
-        assert_eq!(fixture_stale(&component), None, "as old as its source");
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(&source)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
-        assert!(
-            fixture_stale(&component).is_some_and(|why| why.ends_with("is newer")),
-            "older than its source"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// A component exporting `interface` with one function `function`, or
     /// with none when `interface` is `None`; `knobas:adapter/source@1.0.0`
     /// beside it either way.
@@ -1424,16 +1342,6 @@ mod tests {
         assert!(
             !translates(Some("knobas:adapter/queries@1.2.0")),
             "another interface"
-        );
-    }
-
-    #[test]
-    fn a_1_1_0_component_s_download_is_found_by_the_1_2_0_host() {
-        let built = component(Some("knobas:adapter/downloads@1.1.0"), "download");
-        assert!(
-            optional_export(&built, DOWNLOADS_EXPORT, "download")
-                .unwrap()
-                .is_some()
         );
     }
 

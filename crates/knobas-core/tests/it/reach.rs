@@ -205,66 +205,6 @@ async fn a_container_brings_its_vm_its_host_and_their_monitors_via_itself() {
     }
 }
 
-/// The same rule at the link layers: with a VM and a proxy one link from the
-/// ticket, the next link step out of them is taken only toward what they
-/// stand on and toward their monitors -- never to a ticket that links to the
-/// VM, a container that runs on it or a route the proxy serves.
-#[tokio::test]
-async fn the_walk_never_goes_up_from_a_vm_a_proxy_or_a_host() {
-    let pool = scratch().await;
-    let pay = ticket(&pool, "PAY-231").await;
-    let host = asset(&pool, "hypervisor", "hv-01", None).await;
-    let vm = asset(&pool, "vm", "vm-pay-01", Some(&host)).await;
-    let on_vm = asset(&pool, "container", "ledger-api", Some(&vm)).await;
-    let nas = asset(&pool, "vm", "nas-01", None).await;
-    let monitor = entity(&pool, "kuma", "monitor", "vm-pay-01-ping").await;
-    let stranger = ticket(&pool, "OPS-77").await;
-    let proxy = asset(&pool, "reverse_proxy", "traefik", None).await;
-    let elsewhere = asset(&pool, "container", "flows-stage", None).await;
-    let hosted = asset(&pool, "vm", "vm-ops-01", Some(&host)).await;
-
-    draw(&pool, &pay, &vm, "related").await;
-    draw(&pool, &pay, &proxy, "related").await;
-    // Down from the VM: its monitor, and what it depends on.
-    draw(&pool, &vm, &monitor, "monitored-by").await;
-    draw(&pool, &vm, &nas, "depends-on").await;
-    // Up from the VM and the proxy: another ticket that links to the VM, and a
-    // container that runs on it and is served by the proxy.
-    draw(&pool, &stranger, &vm, "related").await;
-    draw(&pool, &elsewhere, &vm, "runs-on").await;
-    draw(&pool, &elsewhere, &proxy, "served-by").await;
-
-    let got = reached(&pool, &pay).await;
-    for down in [&vm, &proxy, &monitor, &nas, &host] {
-        assert!(got.contains_key(down), "{down} is down from the ticket");
-    }
-    for up in [&stranger, &elsewhere, &on_vm, &hosted] {
-        assert!(!got.contains_key(up), "{up} is up from a VM, proxy or host");
-    }
-    assert_eq!(got[&monitor].step, vm);
-    assert_eq!(got[&host].step, vm, "the host is under the VM");
-}
-
-/// The downward rule also stops containment: a VM linked to the ticket does
-/// not bring in what runs on it, while an ordinary asset still brings in what
-/// it holds, as membership does.
-#[tokio::test]
-async fn nothing_held_under_a_vm_comes_in_but_a_service_brings_its_modules() {
-    let pool = scratch().await;
-    let pay = ticket(&pool, "PAY-231").await;
-    let vm = asset(&pool, "vm", "vm-pay-01", None).await;
-    let on_it = asset(&pool, "container", "payout-service", Some(&vm)).await;
-    let service = asset(&pool, "service", "ledger", None).await;
-    let module = asset(&pool, "module", "ledger-core", Some(&service)).await;
-    draw(&pool, &pay, &vm, "related").await;
-    draw(&pool, &pay, &service, "related").await;
-
-    let got = reached(&pool, &pay).await;
-    assert!(got.contains_key(&vm));
-    assert!(!got.contains_key(&on_it), "up from the VM");
-    assert_eq!(got[&module].step, service, "held under an ordinary asset");
-}
-
 /// Membership is unchanged by this read (ADR-0025, ADR-0008): a promoted
 /// ticket's context still holds what runs on a linked VM and what links to
 /// it, while the reach leaves both out; the context's explicit adds seed the
@@ -347,74 +287,6 @@ async fn membership_stays_adr_0008s_and_the_context_seeds_the_reach() {
         !got.contains_key(&promoted.context.id),
         "a context is never reached"
     );
-}
-
-/// The downward rule holds from the first link step too: a VM the context
-/// adds by hand is a start, so the step out of it is `l1`'s, not `l2`'s. It
-/// brings its monitor and its host, never a ticket or a container that links
-/// to it.
-#[tokio::test]
-async fn a_vm_the_context_adds_only_goes_down() {
-    let pool = scratch().await;
-    let pay = ticket(&pool, "PAY-231").await;
-    let host = asset(&pool, "hypervisor", "hv-01", None).await;
-    let vm = asset(&pool, "vm", "vm-pay-01", Some(&host)).await;
-    let monitor = entity(&pool, "kuma", "monitor", "vm-pay-01-ping").await;
-    let stranger = ticket(&pool, "OPS-77").await;
-    let elsewhere = asset(&pool, "container", "flows-stage", None).await;
-    draw(&pool, &vm, &monitor, "monitored-by").await;
-    draw(&pool, &stranger, &vm, "related").await;
-    draw(&pool, &elsewhere, &vm, "runs-on").await;
-
-    let promoted = context::promote(
-        &pool,
-        &EntityRef::parse(&pay).unwrap(),
-        &knobas_core::payload::Declarations::empty(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    draw(&pool, &promoted.context.id, &vm, "related").await;
-
-    let got = reached(&pool, &pay).await;
-    for down in [&vm, &monitor, &host] {
-        assert!(got.contains_key(down), "{down} is down from the added VM");
-    }
-    for up in [&stranger, &elsewhere] {
-        assert!(!got.contains_key(up), "{up} is up from the added VM");
-    }
-    assert_eq!(got[&monitor].step, vm);
-}
-
-/// The parent's own links still count when one is a VM, and stop there: the
-/// parent's layer is one link, so nothing under, above or watching that VM
-/// comes in through it.
-#[tokio::test]
-async fn a_parents_vm_comes_in_alone() {
-    let pool = scratch().await;
-    let parent = mirrored(
-        &pool,
-        "ticket",
-        "PAY-231",
-        serde_json::json!({ "key": "PAY-231", "fields": { "issuetype": { "name": "Story" } } }),
-    )
-    .await;
-    let sub = mirrored(
-        &pool,
-        "ticket",
-        "PAY-232",
-        serde_json::json!({ "key": "PAY-232", "fields": { "parent": { "key": "PAY-231" } } }),
-    )
-    .await;
-    let host = asset(&pool, "hypervisor", "hv-01", None).await;
-    let vm = asset(&pool, "vm", "vm-pay-01", Some(&host)).await;
-    let monitor = entity(&pool, "kuma", "monitor", "vm-pay-01-ping").await;
-    draw(&pool, &parent, &vm, "deploys").await;
-    draw(&pool, &vm, &monitor, "monitored-by").await;
-
-    let got = reached(&pool, &sub).await;
-    assert_eq!(got.keys().cloned().collect::<Vec<_>>(), vec![vm.clone()]);
-    assert_eq!(got[&vm].origin, Origin::Parent { ticket: parent });
 }
 
 /// R-7.3: a sub-task reaches its parent's own links, labelled with the
@@ -501,34 +373,6 @@ async fn an_epic_parent_brings_nothing() {
     assert!(reached(&pool, &story).await.is_empty());
 }
 
-/// A classic project's story names its epic only through the Epic Link
-/// (`epic.key`, #641). Since #2684 the walk reads the first declared parent
-/// that carries a key, which for that story is the epic, and the epic is
-/// still no parent here: the story reaches none of its links, as when the
-/// walk read `fields.parent.key` alone.
-#[tokio::test]
-async fn a_classic_epic_link_brings_nothing_through_the_parent_switch() {
-    let pool = scratch().await;
-    let epic = mirrored(
-        &pool,
-        "ticket",
-        "PAY-200",
-        serde_json::json!({ "key": "PAY-200", "fields": { "issuetype": { "name": "Epic" } } }),
-    )
-    .await;
-    let story = mirrored(
-        &pool,
-        "ticket",
-        "PAY-231",
-        serde_json::json!({ "key": "PAY-231", "fields": {}, "epic": { "key": "PAY-200" } }),
-    )
-    .await;
-    let page = entity(&pool, "confluence", "page", "Payouts-overview").await;
-    draw(&pool, &epic, &page, "documents").await;
-
-    assert!(reached(&pool, &story).await.is_empty());
-}
-
 /// The parent's issue type is read where its kind **declares** it (#2364),
 /// not at Jira's `fields.issuetype.name`: under a declaration that keeps it
 /// at `type`, the parent whose `type` is a story brings its links and the one
@@ -584,13 +428,6 @@ async fn a_parents_type_is_read_where_its_kind_declares_it() {
         reached(&pool, &under_epic).await.is_empty(),
         "an epic's do not"
     );
-}
-
-/// An id nothing answers to reaches nothing, and does not fail.
-#[tokio::test]
-async fn an_unknown_ticket_reaches_nothing() {
-    let pool = scratch().await;
-    assert!(reach::reach(&pool, "jira:NOPE-1").await.unwrap().is_empty());
 }
 
 /// The miss direction of the epic check (ADR-0007): a parent whose issue

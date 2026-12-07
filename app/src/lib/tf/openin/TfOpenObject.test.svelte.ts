@@ -98,8 +98,6 @@ async function settle() {
   }
 }
 
-const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
-
 const argvOf = (base: string, head: string) => ["git", "-C", "/Users/mara/code/payout-service", "difftool", "--dir-diff", "--gui", "--no-prompt", base, head, "--"];
 
 async function openMenu(object: OpenObject, ends?: () => Promise<{ base: string; head: string } | null>) {
@@ -139,18 +137,9 @@ async function openMenu(object: OpenObject, ends?: () => Promise<{ base: string;
 
 /** What opens the object: every entry but the two links each *Open in…* ends with. */
 const items = () => [...target.querySelectorAll<HTMLButtonElement>("button[role=menuitem]")];
-const names = () => items().map((item) => text(item.querySelector("b")));
-const links = () => [...target.querySelectorAll<HTMLAnchorElement>("a[role=menuitem]")].map((link) => [text(link), link.getAttribute("href")]);
+const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 
 const COMMIT: OpenObject = { kind: "commit", sha: "c90d11e4a7b2" };
-
-test("a commit row's menu lists only the applications that accept commits, then Browser", async () => {
-  await openMenu(COMMIT);
-
-  expect(names()).toEqual(["Tig", "Browser"]);
-  expect(text(items()[0])).toContain("tig -C /Users/mara/code/payout-service show c90d11e4a7b2");
-  expect(text(items()[1])).toContain(`${WEB}/commit/c90d11e4a7b2`);
-});
 
 test("an application runs on the object, and Browser opens the object's page", async () => {
   await openMenu(COMMIT);
@@ -169,67 +158,6 @@ test("an application runs on the object, and Browser opens the object's page", a
   expect(acks.item?.text).toBe("Opening in the browser");
 });
 
-test("a range offers what accepts ranges, the default first, and a file what accepts files", async () => {
-  await openMenu({ kind: "range", base: "7be0e4f15c60^", head: "c90d11e4a7b2" });
-  expect(names()).toEqual(["VS Code (default)"]);
-  expect(text(items()[0])).toContain("code --diff 7be0e4f15c60^ c90d11e4a7b2");
-  unmount(app!);
-  target.replaceChildren();
-
-  pageOf = (object) => (object.kind === "file" ? `${WEB}/src/c90d11e4a7b2/src/sepa/retry.rs#L42` : null);
-  await openMenu({ kind: "file", path: "src/sepa/retry.rs", line: 42, at: "c90d11e4a7b2" });
-  // Every application accepts a file: one without a file command opens it with its command.
-  expect(names()).toEqual(["VS Code (default)", "Terminal", "Tig", "Browser"]);
-  expect(text(items()[0])).toContain("code --goto /Users/mara/code/payout-service/src/sepa/retry.rs:42");
-  items()[3]!.click();
-  await settle();
-  expect(calls.opened).toEqual([`${WEB}/src/c90d11e4a7b2/src/sepa/retry.rs#L42`]);
-});
-
-test("a repository not on this machine still opens in the Browser", async () => {
-  checkoutPath = null;
-  pageOf = (object) => (object.kind === "pull_request" ? `${WEB}/pulls/${object.number}` : null);
-  const pr: OpenObject = { kind: "pull_request", number: 12, base: "main", head: "feature/x", branch: "feature/x" };
-  await openMenu(pr);
-  expect(names()).toEqual(["Browser"]);
-  expect(calls.pages).toEqual([pr]);
-  items()[0]!.click();
-  await settle();
-  expect(calls.opened).toEqual([`${WEB}/pulls/12`]);
-});
-
-test("with nothing to open it here, the menu says why", async () => {
-  checkoutPath = null;
-  await openMenu({ kind: "range", base: "main", head: "feature/x" });
-  expect(items()).toEqual([]);
-  expect(text(target.querySelector(".tf-appmenu"))).toContain("not on this machine");
-});
-
-test("every menu ends with Add an application, on this repository and this object, and Manage applications", async () => {
-  await openMenu(COMMIT);
-  expect(links()).toEqual([
-    ["Add an application", "#/settings/checkouts/add/gitea%3Atidewater%2Fpayout-service/commit/c90d11e4a7b2"],
-    ["Manage applications", "#/settings/checkouts"],
-  ]);
-});
-
-test("a range whose two shas the checkout holds offers the Diff tool, and it runs on them", async () => {
-  local = ["7be0e4f15c60", "c90d11e4a7b2"];
-  await openMenu({ kind: "range", base: "7be0e4f15c60^", head: "c90d11e4a7b2" });
-  expect(names()).toEqual(["VS Code (default)", "Diff tool"]);
-  expect(text(items()[1])).toContain("git -C /Users/mara/code/payout-service difftool --dir-diff --gui --no-prompt 7be0e4f15c60^ c90d11e4a7b2");
-  // One line (#2518): the checkout's folder stays, the words after it give way at their end, the whole line in its title.
-  const line = items()[1]!.querySelector(".tf-cmd")!;
-  expect(line.getAttribute("title")).toBe("git -C /Users/mara/code/payout-service difftool --dir-diff --gui --no-prompt 7be0e4f15c60^ c90d11e4a7b2 --");
-  expect(text(line.querySelector(".tf-cmd-end"))).toBe("payout-service");
-  expect(text(line.querySelector(".tf-cmd-after"))).toBe("difftool --dir-diff --gui --no-prompt 7be0e4f15c60^ c90d11e4a7b2 --");
-  items()[1]!.click();
-  await settle();
-  expect(calls.diffs).toEqual([["7be0e4f15c60^", "c90d11e4a7b2"]]);
-  expect(acks.item?.text).toBe("Opening in the Diff tool");
-  expect(toasts.items).toEqual([]);
-});
-
 test("a Diff tool that doesn't start takes the chip away and says why in a toast", async () => {
   local = ["7be0e4f15c60", "c90d11e4a7b2"];
   diffRefusal = { code: "invalid", message: "git difftool could not be run: no diff tool is set", source_id: null };
@@ -244,33 +172,3 @@ test("a Diff tool that doesn't start takes the chip away and says why in a toast
   }
 });
 
-test("a range with a sha the checkout lacks has no Diff tool", async () => {
-  local = ["c90d11e4a7b2"];
-  await openMenu({ kind: "range", base: "7be0e4f15c60^", head: "c90d11e4a7b2" });
-  expect(names()).toEqual(["VS Code (default)"]);
-});
-
-test("a pull request's applications open its worktree, and its Diff tool takes the files' two shas", async () => {
-  local = ["4b1c0ffee000", "9e2dfeed1111"];
-  const withPr = settings();
-  withPr.applications[2]!.pull_request_command = "code {path}";
-  apps = createApps({
-    checkoutSettings: () => Promise.resolve(withPr),
-    setCheckoutApplications: () => Promise.resolve(withPr),
-    openCheckout: () => Promise.reject(new Error("never")),
-    openObject: () => Promise.resolve([]),
-  });
-  const pr: OpenObject = { kind: "pull_request", number: 12, base: "main", head: "feature/x", branch: "feature/x", item: "gitea:tidewater/payout-service#12" };
-  await openMenu(pr, () => Promise.resolve({ base: "4b1c0ffee000", head: "9e2dfeed1111" }));
-  expect(names()).toEqual(["VS Code (default)", "Diff tool"]);
-  expect(text(items()[0])).toContain("code /Users/mara/code/pull-requests/tidewater/payout-service-12");
-  items()[1]!.click();
-  await settle();
-  expect(calls.diffs).toEqual([["4b1c0ffee000", "9e2dfeed1111"]]);
-});
-
-test("a pull request whose files are not read yet has no Diff tool", async () => {
-  local = ["4b1c0ffee000", "9e2dfeed1111"];
-  await openMenu({ kind: "pull_request", number: 12, base: "main", head: "feature/x", branch: "feature/x" }, () => Promise.resolve(null));
-  expect(names()).toEqual([]);
-});

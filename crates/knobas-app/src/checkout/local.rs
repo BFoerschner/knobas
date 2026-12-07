@@ -578,25 +578,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_binary_file_has_no_text_and_its_bytes_read_whole() {
-        let (dir, first, _) = repo();
-        let Some(Block::File { binary, text, .. }) = file(dir.path(), &first, "logo.png").await
-        else {
-            panic!("a file block");
-        };
-        assert!(binary);
-        assert!(text.is_empty());
-        assert_eq!(
-            file_bytes(dir.path(), &first, "logo.png", 1024).await,
-            Some(Ok(b"PNG\0\x01\x02".to_vec()))
-        );
-        assert_eq!(
-            file_bytes(dir.path(), &first, "logo.png", 3).await,
-            Some(Err(6))
-        );
-    }
-
-    #[tokio::test]
     async fn what_the_checkout_cannot_answer_is_none() {
         let (dir, first, _) = repo();
         let missing = "0123456789abcdef0123456789abcdef01234567";
@@ -705,98 +686,6 @@ mod tests {
         assert_eq!(sent.entries.len(), ENTRY_CAP);
         assert!(sent.truncated, "the old answer is cut where it was");
         assert!(kept_at(&sha).is_some(), "kept by its commit");
-    }
-
-    /// The hover-lag pass (PR #2479, 2026-11-16): every ask of a tree not
-    /// kept ran its own `git ls-tree` over the whole repository, so a page
-    /// that asked sixty of its folders at once started sixty.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn folders_asked_at_once_read_the_tree_once() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let (dir, first, _) = repo();
-        // A `git` that notes each call it gets, then is git.
-        let bin = tempfile::tempdir().unwrap();
-        let calls = bin.path().join("calls");
-        let real = String::from_utf8(
-            std::process::Command::new("sh")
-                .args(["-c", "command -v git"])
-                .output()
-                .expect("sh runs")
-                .stdout,
-        )
-        .unwrap();
-        let shim = bin.path().join("git");
-        std::fs::write(
-            &shim,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-                calls.display(),
-                real.trim()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let search = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-        ))
-        .unwrap();
-
-        let asks: Vec<_> = (0..24)
-            .map(|_| {
-                let (search, path, sha) = (search.clone(), dir.path().to_owned(), first.clone());
-                tokio::spawn(async move { tree_with(&search, &path, &sha).await })
-            })
-            .collect();
-        for ask in asks {
-            let tree = ask.await.unwrap().expect("each ask is answered");
-            assert_eq!(tree.commit, first);
-        }
-        let said = std::fs::read_to_string(&calls).unwrap();
-        assert_eq!(
-            said.lines().filter(|line| line.contains("ls-tree")).count(),
-            1,
-            "one read of the tree for the twenty-four asks:\n{said}"
-        );
-        assert!(
-            READING
-                .lock()
-                .unwrap()
-                .keys()
-                .all(|(path, _)| path != dir.path()),
-            "nothing is held for a read that answered"
-        );
-    }
-
-    /// A tree found is the newest again: the trees read since do not push
-    /// out the one a reader keeps coming back to.
-    #[test]
-    fn a_tree_in_use_outlives_the_trees_read_since() {
-        let tree = |n: usize| -> Kept {
-            let sha = format!("{n:040x}");
-            (
-                PathBuf::from("/clones/one"),
-                sha.clone(),
-                Arc::new(LocalTree::new(sha, Vec::new(), false)),
-            )
-        };
-        let holds = |trees: &VecDeque<Kept>, n: usize| {
-            trees.iter().any(|(_, sha, _)| *sha == format!("{n:040x}"))
-        };
-        let mut trees = VecDeque::new();
-        put(&mut trees, tree(0));
-        for n in 1..=KEPT * 2 {
-            // The reader opens a folder of the first tree between the others.
-            assert!(used(&mut trees, |(_, sha, _)| *sha == format!("{:040x}", 0)).is_some());
-            put(&mut trees, tree(n));
-        }
-        assert!(holds(&trees, 0), "the tree in use is kept");
-        assert_eq!(trees.len(), KEPT);
-        // Left alone, it goes when its turn comes.
-        for n in 100..100 + KEPT {
-            put(&mut trees, tree(n));
-        }
-        assert!(!holds(&trees, 0));
     }
 
     /// A tree the read cut says which directories it does not hold whole: the

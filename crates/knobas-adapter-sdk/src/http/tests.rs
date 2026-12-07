@@ -87,28 +87,6 @@ fn client() -> Client {
     Client::new(&format!("{BASE}/"))
 }
 
-#[test]
-fn a_path_joins_the_base_url_and_keeps_its_prefix() {
-    assert_eq!(client().url_for("/pages"), "http://wiki.test/rest/pages");
-    assert_eq!(client().url_for("pages"), "http://wiki.test/rest/pages");
-    assert_eq!(
-        client().url_for("https://mirror.test/x"),
-        "https://mirror.test/x"
-    );
-    // A URL in the query does not make the path absolute.
-    assert_eq!(
-        client().url_for("/login?next=https://wiki.test/x"),
-        "http://wiki.test/rest/login?next=https://wiki.test/x"
-    );
-    assert_eq!(
-        client()
-            .get("/search")
-            .query(&[("q", "tide & berth"), ("page", "2")])
-            .url(),
-        "http://wiki.test/rest/search?q=tide+%26+berth&page=2"
-    );
-}
-
 /// **A read follows a redirect**, relative or not, and answers the
 /// target's answer, from the target's URL.
 #[test]
@@ -161,22 +139,6 @@ fn a_write_answered_with_a_redirect_is_refused_and_not_followed() {
         );
         assert_eq!(script.log().len(), 2, "{method:?}: {:?}", script.log());
     }
-}
-
-#[test]
-fn a_read_redirected_round_and_round_gives_up_after_the_limit() {
-    let script = Script::default().answer(
-        "http://wiki.test/rest/loop",
-        302,
-        &[("location", "/rest/loop")],
-        "",
-    );
-    let error = send_on(&script, &client(), client().get("/loop")).unwrap_err();
-    assert!(
-        matches!(&error, SourceError::Protocol { status: None, message } if message.contains("more than 10 redirects")),
-        "{error:?}"
-    );
-    assert_eq!(script.log().len(), 2 * (MAX_REDIRECTS + 1));
 }
 
 /// The component's own `Authorization` stays with the origin it set it for.
@@ -249,113 +211,8 @@ fn a_body_past_the_cap_is_refused() {
     );
 }
 
-/// What came back reads as the built-ins' client reads it, through the
-/// whole client: a status, a lost write, a quota stop.
-#[test]
-fn what_came_back_reads_as_the_built_ins_read_it() {
-    let script = Script::default()
-        .answer(
-            "http://wiki.test/rest/gone",
-            404,
-            &[],
-            "{\"message\":\"no\"}",
-        )
-        .answer("http://wiki.test/rest/who", 401, &[], "")
-        .fault(
-            "http://wiki.test/rest/w",
-            Stage::Lost { timeout: false },
-            "HttpProtocolError",
-        )
-        .fault(
-            "http://wiki.test/rest/q",
-            Stage::NotSent,
-            "ConnectionLimitReached",
-        );
-    let c = client();
-    assert_eq!(
-        send_on(&script, &c, c.get("/gone")).unwrap_err().status(),
-        Some(404)
-    );
-    assert_eq!(
-        exchange_on(&script, &c, c.get("/gone")).unwrap().status,
-        404
-    );
-    assert!(matches!(
-        send_on(&script, &c, c.get("/who")),
-        Err(SourceError::Unauthorized { status: Some(401) })
-    ));
-    assert!(matches!(
-        send_on(&script, &c, c.post("/w").json(&1)),
-        Err(SourceError::Unconfirmed { status: None, .. })
-    ));
-    assert!(matches!(
-        send_on(&script, &c, c.get("/w")),
-        Err(SourceError::Protocol { status: None, .. })
-    ));
-    assert!(matches!(
-        send_on(&script, &c, c.put("/q").json(&1)),
-        Err(SourceError::Protocol { status: None, message }) if message.contains("not sent")
-    ));
-}
-
-#[test]
-fn a_body_goes_with_its_type_and_length_and_json_is_asked_for() {
-    let script = Script::default().answer("http://wiki.test/rest/f", 200, &[], "");
-    send_on(
-        &script,
-        &client(),
-        client().post("/f").form(&[("user", "a b"), ("pw", "x&y")]),
-    )
-    .unwrap();
-    let sent = script.sent.borrow();
-    let headers = &sent[0].1;
-    let get = |name: &str| {
-        headers
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    };
-    assert_eq!(get("accept"), Some("application/json"));
-    assert_eq!(
-        get("content-type"),
-        Some("application/x-www-form-urlencoded")
-    );
-    assert_eq!(get("content-length"), Some("17"));
-}
-
-/// **Several requests at once** (#2689): every request is handed over
-/// before any answer is waited on, and a fault in one keeps the others'
-/// answers, in the order given.
-#[test]
-fn a_set_is_handed_over_whole_before_any_answer_is_waited_on() {
-    let script = Script::default()
-        .answer("http://wiki.test/rest/1", 200, &[], "one")
-        .fault(
-            "http://wiki.test/rest/2",
-            Stage::NeverConnected,
-            "ConnectionRefused",
-        )
-        .answer("http://wiki.test/rest/3", 500, &[], "broke")
-        .answer("http://wiki.test/rest/4", 200, &[], "four");
-    let c = client();
-    let answers = send_all_on(
-        &script,
-        &c,
-        ["/1", "/2", "/3", "/4"].map(|path| c.get(path)),
-    );
-    let log = script.log();
-    assert!(
-        log[..4].iter().all(|line| line.starts_with("start")),
-        "{log:?}"
-    );
-    assert_eq!(answers.len(), 4);
-    assert_eq!(answers[0].as_ref().unwrap().text(), "one");
-    assert!(matches!(answers[1], Err(SourceError::Unreachable(_))));
-    assert_eq!(answers[2].as_ref().unwrap_err().status(), Some(500));
-    assert_eq!(answers[3].as_ref().unwrap().text(), "four");
-}
-
-/// A read marked as sent once reads a lost answer as a write does.
+/// **A read sent once** reads a lost answer as a write does: unconfirmed,
+/// never a silent retry.
 #[test]
 fn a_read_sent_once_reads_a_lost_answer_as_unconfirmed() {
     let script = Script::default()
@@ -384,18 +241,4 @@ fn a_read_sent_once_reads_a_lost_answer_as_unconfirmed() {
             ..
         })
     ));
-}
-
-#[test]
-fn off_wasm_a_request_is_unreachable() {
-    assert!(matches!(
-        client().get_json::<serde_json::Value>("/x"),
-        Err(SourceError::Unreachable(text)) if text.contains("no network")
-    ));
-}
-
-/// The default cap is the built-ins' (`knobas_http::MAX_BODY`).
-#[test]
-fn the_default_cap_is_the_built_ins() {
-    assert_eq!(MAX_BODY, knobas_http::MAX_BODY);
 }

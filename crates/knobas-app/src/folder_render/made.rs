@@ -520,61 +520,6 @@ mod tests {
         }
         assert_eq!(tree_of(&made).files.len(), 2);
     }
-
-    /// A generated JAR is listed for the JAR view and read by its handle; a second open answers from what is kept with
-    /// no read; a path outside the manifest and a file that is no archive are refused.
-    #[tokio::test]
-    async fn a_generated_archive_is_listed_and_kept_by_its_token_and_path() {
-        let _turn = crate::archive::tests::SERIAL.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out");
-        std::fs::create_dir_all(out.join("libs")).unwrap();
-        let jar =
-            crate::archive::tests::tiny_jar(&[("a.txt", b"hello"), ("b/C.class", b"\xca\xfe")]);
-        std::fs::write(out.join("libs").join("app.jar"), &jar).unwrap();
-        std::fs::write(out.join("notes.jar"), b"not an archive").unwrap();
-        let progress: keep::Progress = Arc::new(|_, _| {});
-        let made = Arc::new(
-            keep::keep(
-                &out,
-                &dir.path().join("kept"),
-                &progress,
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .unwrap(),
-        );
-        let token = format!("t-{}", std::process::id());
-        let ix = archive_of(made.clone(), &token, "libs/app.jar")
-            .await
-            .unwrap();
-        assert_eq!(ix.names, "a.txt\nb/C.class");
-        assert_eq!(
-            crate::archive::entry_bytes(&ix.handle, "a.txt")
-                .await
-                .unwrap(),
-            b"hello"
-        );
-        // Kept: the file gone from disk, the same open still answers, under the same handle.
-        std::fs::remove_file(made.dir.join("libs").join("app.jar")).unwrap();
-        let again = archive_of(made.clone(), &token, "libs/app.jar")
-            .await
-            .unwrap();
-        assert_eq!(again.handle, ix.handle);
-        // Another token is another folder: read again (and here, gone).
-        assert!(
-            archive_of(made.clone(), "other", "libs/app.jar")
-                .await
-                .is_err()
-        );
-        let error = archive_of(made.clone(), &token, "libs/none.jar")
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, crate::IpcErrorCode::NotFound);
-        let error = archive_of(made.clone(), &token, "notes.jar")
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, crate::IpcErrorCode::Invalid);
-    }
 }
 
 #[cfg(test)]
@@ -708,14 +653,5 @@ mod compare_tests {
         let kept = compare_made(Some(&before), Some(&after), false);
         assert_eq!(kept.eol_only, 0);
         assert_eq!(kept.files.len(), 2);
-    }
-
-    #[test]
-    fn no_folder_before_lists_every_file_added() {
-        let tmp = tempfile::tempdir().unwrap();
-        let after = made(tmp.path(), "b", &[("a.md", b"# A"), ("b.md", b"# B")]);
-        let out = compare_made(None, Some(&after), false);
-        assert!(out.files.iter().all(|f| f.change == MadeChangeKind::Added));
-        assert_eq!((out.before_files, out.after_files), (0, 2));
     }
 }

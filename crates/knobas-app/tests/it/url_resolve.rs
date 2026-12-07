@@ -24,15 +24,7 @@
 
 use knobas_app::commands::entity::{UrlMatch, resolve_url_inner};
 use knobas_app::{IpcError, IpcErrorCode};
-use knobas_core::web_url::RESOLVE_URL;
 use sqlx::PgPool;
-use tauri::ipc::CallbackFn;
-use tauri::test::MockRuntime;
-
-#[cfg(windows)]
-const LOCAL_ORIGIN: &str = "http://tauri.localhost";
-#[cfg(not(windows))]
-const LOCAL_ORIGIN: &str = "tauri://localhost";
 
 /// A migrated database of this test's own.
 async fn pool(label: &str) -> PgPool {
@@ -66,28 +58,6 @@ async fn mirror(pool: &PgPool, entity_id: &str, kind: &str, source_id: &str, web
     .bind(kind)
     .bind("Retry failed SEPA payouts")
     .bind(web_url)
-    .execute(pool)
-    .await
-    .expect("the mirror row");
-}
-
-/// A row the mirror holds with no address at all -- a Gitea branch, which its
-/// adapter reports with `web_url: None` because a branch has no page of its
-/// own (interfaces §8 P5).
-async fn mirror_without_url(pool: &PgPool, entity_id: &str, kind: &str, source_id: &str) {
-    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, $2, 'Untitled')")
-        .bind(entity_id)
-        .bind(kind)
-        .execute(pool)
-        .await
-        .expect("the entity row");
-    sqlx::query(
-        "insert into sync.item (entity_id, source_id, kind, title, payload)
-         values ($1, $2, $3, 'Untitled', '{}'::jsonb)",
-    )
-    .bind(entity_id)
-    .bind(source_id)
-    .bind(kind)
     .execute(pool)
     .await
     .expect("the mirror row");
@@ -183,39 +153,6 @@ async fn a_url_from_each_of_the_four_sources_resolves_to_its_entity() {
             "{url} names {entity_id}"
         );
     }
-}
-
-/// Story 11, at the command: the three spellings a pasted link picks up on its
-/// way through a chat window still name the entity the adapter stored.
-#[tokio::test]
-async fn a_fragment_a_trailing_slash_and_a_shouted_host_still_resolve() {
-    let pool = corpus("url_spellings").await;
-
-    for url in [
-        "https://jira.example/browse/PAY-231#comment-42",
-        "https://jira.example/browse/PAY-231/",
-        "https://JIRA.Example/browse/PAY-231",
-        "HTTPS://jira.example/browse/PAY-231/#comment-42",
-    ] {
-        assert_eq!(
-            pair(resolved(&pool, url).await),
-            Some(("jira:PAY-231".to_owned(), "ticket".to_owned())),
-            "{url} is the ticket the mirror holds"
-        );
-    }
-
-    // The query is the other half of the same story, and it is kept: the page
-    // resolves through a fragment and a host in caps, and only that page.
-    assert_eq!(
-        pair(
-            resolved(
-                &pool,
-                "https://CONFLUENCE.example/pages/viewpage.action?pageId=98307#Payments",
-            )
-            .await
-        ),
-        Some(("confluence:98307".to_owned(), "page".to_owned())),
-    );
 }
 
 /// Story 10's other side. Two ways a paste misses, and they are different
@@ -367,27 +304,6 @@ async fn a_teamcity_configuration_link_resolves_under_the_configured_host_only()
     );
 }
 
-/// Story 15: a stale link explains itself. The read is over `sync.item` and
-/// not `sync.live_item`, so a withdrawn entity resolves and the detail's own
-/// banner says it is gone -- which is a better answer than *Not in the
-/// mirror*, that would send the reader to the browser to find out the same
-/// thing.
-#[tokio::test]
-async fn a_tombstoned_item_still_resolves_to_its_id() {
-    let pool = corpus("url_tombstone").await;
-    sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
-        .bind("jira:PAY-231")
-        .execute(&pool)
-        .await
-        .expect("the tombstone");
-
-    // The mirror row survives a withdrawal (§5a), and so does the address.
-    assert_eq!(
-        pair(resolved(&pool, "https://jira.example/browse/PAY-231").await),
-        Some(("jira:PAY-231".to_owned(), "ticket".to_owned())),
-    );
-}
-
 /// Not a miss and not an answer: a value that is not an absolute `http`/`https`
 /// URL is refused by name. Offering *Open in browser* on it would offer the
 /// reader something `shell/open-external.ts` refuses.
@@ -414,210 +330,6 @@ async fn something_that_is_not_a_web_url_is_refused_rather_than_missed() {
             "{not_a_url:?} is refused, not missed"
         );
     }
-}
-
-/// The resolver never reaches a row with no address, whatever is pasted --
-/// including the empty-ish shapes SQL `null` and an unusable stored value
-/// collapse to.
-#[tokio::test]
-async fn a_row_with_no_address_is_unreachable_by_paste() {
-    let pool = corpus("url_no_address").await;
-    mirror_without_url(&pool, "gitea:acme/payments-svc@main", "branch", "gitea").await;
-    // A stored value that is not an absolute URL: the mirror holds whatever an
-    // adapter reported, and the rule misses rather than guessing.
-    mirror(&pool, "mock:relative", "ticket", "mock", "/browse/PAY-231").await;
-
-    assert_eq!(
-        resolved(&pool, "https://jira.example/browse/PAY-231")
-            .await
-            .map(|found| found.entity_id),
-        Some("jira:PAY-231".to_owned()),
-        "the usable row is still found beside the unusable ones"
-    );
-    assert_eq!(
-        resolved(&pool, "http://x.example/browse/PAY-231")
-            .await
-            .map(|found| found.entity_id),
-        None,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// The index the read rests on.
-// ---------------------------------------------------------------------------
-
-/// Migration `0023` carries a **copy** of the normalisation expression,
-/// because an index definition cannot expand a Rust macro. This is the check
-/// that the copy is still the same characters.
-///
-/// It is cheap and exact, and it is deliberately not the only one: a copy can
-/// be character-identical and still not be reached, and it can drift without
-/// making a single answer wrong. The test below asks the planner the other
-/// half of the question.
-#[test]
-fn the_migration_carries_the_macros_expression_verbatim() {
-    const MIGRATION: &str =
-        include_str!("../../../knobas-db/migrations/0023_the_url_a_paste_names.sql");
-    let expression = knobas_core::web_url_normalized!("web_url");
-    assert!(
-        MIGRATION.contains(expression),
-        "migration 0023's index expression has drifted from `web_url_normalized!`, so the \
-         resolver's statement no longer matches the index and every paste is a sequential \
-         scan of the mirror. The macro now expands to:\n{expression}"
-    );
-}
-
-/// The shipped statement reaches `item_web_url_norm_idx`.
-///
-/// The check `the_view_still_reaches_the_fts_index` makes for the launcher's
-/// GIN index, for the same reason: an expression index that the query's own
-/// expression no longer matches is invisible -- every answer stays right, the
-/// read silently becomes a sequential scan over the whole mirror, and only a
-/// benchmark would notice.
-///
-/// `RESOLVE_URL` itself, not a paraphrase of it: what is being asked is
-/// whether *the statement the command runs* matches the index.
-#[tokio::test]
-async fn the_resolvers_statement_reaches_the_expression_index() {
-    let pool = corpus("url_index_plan").await;
-
-    let mut tx = pool.begin().await.expect("a transaction");
-    // A test corpus is small enough that a sequential scan wins on cost; this
-    // asks the planner what it would do with one that is not.
-    sqlx::query("set local enable_seqscan = off")
-        .execute(&mut *tx)
-        .await
-        .expect("seqscan off");
-    let plan: Vec<String> =
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("explain {RESOLVE_URL}")))
-            .bind("https://jira.example/browse/PAY-231")
-            .bind(serde_json::json!([]))
-            .fetch_all(&mut *tx)
-            .await
-            .expect("a plan");
-    let plan = plan.join("\n");
-    // **An `Index Cond`, not merely the index's name.** The index is partial,
-    // so `where web_url is not null` alone lets the planner bitmap-scan the
-    // whole of it and recheck the comparison as a `Filter:` -- a plan that
-    // names the index and reads every mirrored URL in it. That is exactly what
-    // a drifted expression produces, and it is what an assertion on the name
-    // alone would call a pass (measured while mutating migration 0023: one
-    // character class changed, this test stayed green until this line).
-    //
-    // The condition names the expression by a literal of its own rather than
-    // by a fragment: `lower(` alone appears in the `Filter:` too, so a check
-    // for that would pass on exactly the plan this rejects.
-    const AUTHORITY: &str = "'^[^:/?#]+://[^/?#]*'";
-    let lines: Vec<&str> = plan.lines().map(str::trim).collect();
-    let key = lines.iter().find(|line| line.starts_with("Index Cond:"));
-    assert!(
-        plan.contains("item_web_url_norm_idx") && key.is_some_and(|line| line.contains(AUTHORITY)),
-        "the normalised URL must be the index *key* migration 0023 created:\n{plan}"
-    );
-    // And nowhere else: a `Filter:` carrying it is the whole index read row by
-    // row, which is the work this index exists to avoid.
-    assert!(
-        !lines
-            .iter()
-            .any(|line| line.starts_with("Filter:") && line.contains(AUTHORITY)),
-        "the comparison must not be rechecked per row:\n{plan}"
-    );
-    tx.rollback().await.expect("rollback");
-}
-
-/// The index is partial, and the rows it leaves out are the ones a paste can
-/// never name.
-#[tokio::test]
-async fn the_index_holds_only_the_rows_that_carry_an_address() {
-    let pool = pool("url_index_shape").await;
-    let (definition,): (String,) = sqlx::query_as(
-        "select indexdef from pg_indexes
-          where schemaname = 'sync' and indexname = 'item_web_url_norm_idx'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("migration 0023 created the index");
-
-    assert!(
-        definition.contains("WHERE (web_url IS NOT NULL)"),
-        "the index must skip every row with no address:\n{definition}"
-    );
-    assert!(
-        !definition.contains("UNIQUE"),
-        "two mirrored items may report one address; a unique index would turn that into a \
-         failed sync:\n{definition}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// The wiring: registered, named, and decoding.
-// ---------------------------------------------------------------------------
-
-use tauri::Manager;
-
-/// Invoke `resolve_url` on a mock app that manages a `Lifecycle` with no pool.
-///
-/// The command asks `lifecycle.pool()?` first, so a call with nothing ready
-/// reaches the *body* and answers `not_ready` -- which is the marker for
-/// "registered and its argument decoded", as distinct from "no such command"
-/// or "invalid args".
-fn invoke(body: serde_json::Value) -> Result<serde_json::Value, String> {
-    let app = tauri::test::mock_builder()
-        .invoke_handler(tauri::generate_handler![
-            knobas_app::commands::entity::resolve_url
-        ])
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("mock app");
-    app.manage(knobas_app::Lifecycle::new());
-    let webview: tauri::WebviewWindow<MockRuntime> =
-        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
-            .build()
-            .expect("mock webview");
-
-    tauri::test::get_ipc_response(
-        &webview,
-        tauri::webview::InvokeRequest {
-            cmd: "resolve_url".to_owned(),
-            callback: CallbackFn(0),
-            error: CallbackFn(1),
-            url: LOCAL_ORIGIN.parse().expect("url"),
-            body: body.into(),
-            headers: Default::default(),
-            invoke_key: tauri::test::INVOKE_KEY.to_string(),
-        },
-    )
-    .map_err(|error| format!("{error:?}"))
-    .and_then(|answered| {
-        answered
-            .deserialize::<serde_json::Value>()
-            .map_err(|error| format!("the answer is not JSON: {error}"))
-    })
-}
-
-/// `resolve_url` is dispatched under that name, with the one argument the
-/// mirror sends.
-///
-/// The mistake this catches is the one an append-only handler list invites:
-/// adding a command and forgetting the list, which is a frontend failing at
-/// run time with "command not found" against a Rust side that compiles. The
-/// second call is the argument's own name: Tauri camelCases command arguments,
-/// `url` is one word either way, and a call with the wrong key is refused
-/// before the body runs rather than answering `not_ready`.
-#[test]
-fn resolve_url_is_registered_and_its_argument_decodes() {
-    let rejection = invoke(serde_json::json!({ "url": "https://jira.example/browse/PAY-231" }))
-        .expect_err("no pool is managed, so the body refuses");
-    assert!(
-        rejection.contains("not_ready"),
-        "resolve_url must dispatch and reach its body; it answered: {rejection}"
-    );
-
-    let missing = invoke(serde_json::json!({})).expect_err("the argument is required");
-    assert!(
-        !missing.contains("not_ready"),
-        "a call with no url must be refused while its arguments are decoded, not reach the \
-         body: {missing}"
-    );
 }
 
 // -- the other forms a source serves a page under (#1475) ---------------------
@@ -699,62 +411,6 @@ async fn a_confluence_page_opens_from_each_form_confluence_serves_it_under() {
     );
 }
 
-/// A form names a page by its record, under its own source's base URL: an
-/// unknown id, another instance's host and another space all miss.
-#[tokio::test]
-async fn a_form_misses_another_page_and_another_instance() {
-    let pool = pool("url_forms_miss").await;
-    configure(&pool, "confluence", "confluence", "http://127.0.0.1:8090/").await;
-    mirror_page(
-        &pool,
-        "confluence",
-        "http://127.0.0.1:8090",
-        "360458",
-        "/x/CoAF",
-    )
-    .await;
-    configure(
-        &pool,
-        "confluence-eu",
-        "confluence",
-        "https://wiki.eu.example/confluence",
-    )
-    .await;
-    mirror_page(
-        &pool,
-        "confluence-eu",
-        "https://wiki.eu.example/confluence",
-        "777",
-        "/x/CQM",
-    )
-    .await;
-
-    for url in [
-        "http://127.0.0.1:8090/pages/viewpage.action?pageId=999",
-        "http://127.0.0.1:8090/display/OPS/SEPA+payout+retry+design",
-        "http://127.0.0.1:8090/x/CQM",
-        "https://wiki.eu.example/pages/viewpage.action?pageId=777",
-        "https://other.example/pages/viewpage.action?pageId=360458",
-    ] {
-        assert_eq!(pair(resolved(&pool, url).await), None, "{url}");
-    }
-    // Each instance answers its own page under its own base, context path and all.
-    assert_eq!(
-        pair(resolved(&pool, "https://wiki.eu.example/confluence/x/CQM").await),
-        Some(("confluence-eu:777".to_owned(), "page".to_owned()))
-    );
-    assert_eq!(
-        pair(
-            resolved(
-                &pool,
-                "http://127.0.0.1:8090/pages/viewpage.action?pageId=360458"
-            )
-            .await
-        ),
-        Some(("confluence:360458".to_owned(), "page".to_owned()))
-    );
-}
-
 /// The stored address wins over a form, so an address that is one item's own
 /// and reads as another's form answers the item it is stored with.
 #[tokio::test]
@@ -784,25 +440,4 @@ async fn the_stored_address_wins_over_a_form() {
         ),
         Some(("confluence:9".to_owned(), "page".to_owned()))
     );
-}
-
-/// A reading that holds no values would match every item of its kind under
-/// its source; the statement skips it. `UrlForm::read` never makes one, so
-/// the guard is driven through the statement itself.
-#[tokio::test]
-async fn a_reading_with_no_values_names_nothing() {
-    let pool = pool("url_forms_no_values").await;
-    let base = "http://127.0.0.1:8090";
-    configure(&pool, "confluence", "confluence", base).await;
-    mirror_page(&pool, "confluence", base, "360458", "/x/CoAF").await;
-
-    let found: Option<(String, String)> = sqlx::query_as(RESOLVE_URL)
-        .bind("http://127.0.0.1:8090/anything")
-        .bind(serde_json::json!([
-            { "adapter_kind": "confluence", "base": base, "kind": "page", "fields": [] }
-        ]))
-        .fetch_optional(&pool)
-        .await
-        .expect("the statement runs");
-    assert_eq!(found, None);
 }

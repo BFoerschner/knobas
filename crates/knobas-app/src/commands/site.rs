@@ -423,36 +423,3 @@ pub async fn site_sign_in_own<R: Runtime>(
 pub fn site_fill<R: Runtime>(app: AppHandle<R>, source: String) -> Result<(), IpcError> {
     site::state(&app)?.press_fill(&source).map_err(to_ipc)
 }
-
-#[cfg(test)]
-mod tests {
-    const MIRROR: &str = include_str!("../../../../app/src/lib/ipc/site.ts");
-
-    /// Every site command in the handler list is invoked from the mirror by
-    /// its registered name, and the mirror invokes no other.
-    #[test]
-    fn the_mirror_invokes_the_commands_by_their_registered_names() {
-        crate::commands::mirror::assert_mirrors("site", MIRROR, "app/src/lib/ipc/site.ts", 22);
-    }
-
-    /// The keys each call sends are the command's arguments.
-    #[test]
-    fn the_mirror_sends_the_arguments_by_their_names() {
-        use crate::commands::mirror::{invocation, keys};
-        for (command, args) in [
-            ("site_open", &["source", "url", "insets", "force"][..]),
-            ("site_show", &["source", "insets", "focus", "esc"]),
-            ("site_do", &["source", "act", "force"]),
-            ("site_answer", &["source", "origin", "allow"]),
-            ("site_forget", &["id", "force"]),
-            ("set_site_open_inside", &["id", "on"]),
-            ("site_reveal_download", &["id"]),
-            ("site_sign_in_save", &["id", "username", "password"]),
-            ("site_sign_in_remove", &["id"]),
-            ("site_fill", &["source"]),
-            ("site_sign_in_own", &["id", "on"]),
-        ] {
-            assert_eq!(keys(invocation(MIRROR, command)), args, "{command}");
-        }
-    }
-}

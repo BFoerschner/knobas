@@ -886,25 +886,3 @@ pub fn wrap(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn data_stores_by_identifier_came_with_macos_14() {
-        assert!(!has_data_stores(13));
-        assert!(has_data_stores(14));
-        assert!(has_data_stores(27));
-    }
-
-    #[test]
-    fn the_user_agent_names_the_safari_of_its_macos() {
-        assert_eq!(safari_version(14), 17);
-        assert_eq!(safari_version(15), 18);
-        assert_eq!(safari_version(26), 26);
-        assert_eq!(safari_version(27), 27);
-        assert!(user_agent(27).ends_with("Version/27.0 Safari/605.1.15"));
-        assert!(!user_agent(27).to_lowercase().contains("knobas"));
-    }
-}

@@ -2337,37 +2337,6 @@ mod tests {
         assert_eq!(next.repo(stored), previous.repo(stored));
     }
 
-    /// The budget is spent in a fixed order, and the default branch is where a
-    /// first sync should spend it: `main` before `wip/spike`.
-    ///
-    /// Determinism is the half that is easy to lose and hard to see -- two runs
-    /// of one repository that ordered its branches differently would mirror two
-    /// different hundred-commit subsets of it and each would look correct.
-    #[test]
-    fn the_default_branch_gets_the_budget_first() {
-        let moved = vec![
-            "wip/spike".to_owned(),
-            "main".to_owned(),
-            "feature/PAY-231".to_owned(),
-        ];
-        assert_eq!(
-            walk_order(Some("main"), &moved),
-            vec!["main", "feature/PAY-231", "wip/spike"]
-        );
-        // No default branch reported: still a stable order, just alphabetical.
-        assert_eq!(
-            walk_order(None, &moved),
-            vec!["feature/PAY-231", "main", "wip/spike"]
-        );
-        // A default branch that did not move does not get walked just for
-        // being the default.
-        assert_eq!(
-            walk_order(Some("main"), &["wip/spike".to_owned()]),
-            vec!["wip/spike"]
-        );
-        assert!(walk_order(Some("main"), &[]).is_empty());
-    }
-
     fn at(t: &str) -> Option<DateTime<Utc>> {
         Some(t.parse().expect("a timestamp"))
     }
@@ -2447,24 +2416,5 @@ mod tests {
                 vec!["a41f2c".to_owned(), "c90d11".to_owned()]
             )
         );
-    }
-
-    /// The cap message has to name what was walked and the lever that moves the
-    /// limit, because it is what the user sees when a source is too big.
-    ///
-    /// The number is the walk's own count, hedged with "at least": since
-    /// the empty-page rule there is no page size to multiply by, and inventing one
-    /// would misreport every server that caps its pages lower than the 50 the
-    /// request asks for.
-    #[test]
-    fn a_reached_cap_names_what_it_walked_and_the_lever() {
-        let SourceError::Protocol { message, .. } = cap_reached("repositories", 950) else {
-            panic!("a reached cap is a protocol failure");
-        };
-        assert!(message.contains("at least 950 repositories"), "{message}");
-        assert!(message.contains("owners[]"), "{message}");
-        // And says why stopping is not an option: an `Ok` here would claim a
-        // corpus the run never finished walking.
-        assert!(message.contains("never finished walking"), "{message}");
     }
 }

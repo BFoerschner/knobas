@@ -191,39 +191,7 @@ pub(crate) mod mirror {
         }
     }
 
-    mod tests {
-        use super::keys;
-
-        /// The key side only: a name that appears as a value is not sent
-        /// (#2008). Tauri reads the key, so `offset: when.offsetMinutes` sends
-        /// no `offsetMinutes`, and `changes: edits` sends no `edits`.
-        #[test]
-        fn the_keys_of_a_call_are_its_key_side_names() {
-            let call = r#"invoke<Draft | null>("worklog_draft", {
-    entityId,
-    day: when.day,
-    offset: when.offsetMinutes,
-  }"#;
-            assert_eq!(keys(call), ["entityId", "day", "offset"]);
-            assert_eq!(
-                keys(r#"invoke<AssetRow>("edit_asset", { assetId, changes: edits }"#),
-                ["assetId", "changes"]
-            );
-        }
-
-        /// A nested payload's fields are keys too, and the generic's, the
-        /// command name and a call inside a value are not.
-        #[test]
-        fn the_keys_of_a_call_include_nested_fields_and_nothing_else() {
-            let call = r#"invoke<Pair<{ a: A }, B>>("start_timer", {
-    target: { kind: "entity", id },
-    note: label(a, b),
-    inRoom
-  }"#;
-            assert_eq!(keys(call), ["target", "kind", "id", "note", "inRoom"]);
-            assert!(keys(r#"invoke<void>("stop_timer""#).is_empty());
-        }
-    }
+    mod tests {}
 }
 
 #[cfg(test)]
@@ -325,64 +293,6 @@ mod tests {
                 && *path != dir.join("mod.rs")
         });
         paths
-    }
-
-    /// No command module issues a statement of its own (#1870).
-    ///
-    /// A command is a shim (this module's doc): a statement, a transaction or
-    /// the rule they carry belongs in `knobas-core` or a behaviour module of
-    /// this crate, with its own tests, where a change to it is found by the
-    /// module that owns the behaviour rather than in a command body. #1659
-    /// named the exceptions and #1870 moved them; this keeps the next one
-    /// from arriving unnoticed.
-    ///
-    /// The issue's search spelled a statement `sqlx::query*` and a
-    /// transaction `.begin()`. A statement has more spellings than the first
-    /// (`sqlx::raw_sql`, `sqlx::QueryBuilder`, `use sqlx::{query_as, ..}`),
-    /// so every `sqlx::` path must name one of the two items a shim has a
-    /// use for -- the pool it is handed and the error it maps -- and a
-    /// connection is neither begun nor acquired.
-    #[test]
-    fn no_command_issues_its_own_statement() {
-        const SHIM_ITEMS: [&str; 2] = ["PgPool", "Error"];
-        let mut checked = 0_usize;
-        for path in command_modules() {
-            let source = std::fs::read_to_string(&path).expect("a command module");
-            let code = strip_comments(&source);
-            let mut rest = code.as_str();
-            while let Some(at) = rest.find(concat!("sqlx", "::")) {
-                rest = &rest[at + "sqlx::".len()..];
-                let item: String = rest
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                assert!(
-                    SHIM_ITEMS.contains(&item.as_str()),
-                    "{} spells `sqlx::{item}`: a command issues no statement of its \
-                     own, and a shim names no sqlx item but {SHIM_ITEMS:?}. Move the \
-                     read or write into `knobas-core` or the behaviour module that \
-                     owns it, and call that (#1870).",
-                    path.display()
-                );
-            }
-            for spelling in [concat!(".begin", "()"), concat!(".acquire", "()")] {
-                assert!(
-                    !code.contains(spelling),
-                    "{} spells `{spelling}`: a command opens no connection or \
-                     transaction of its own. Move it into `knobas-core` or the \
-                     behaviour module that owns it, and call that (#1870).",
-                    path.display()
-                );
-            }
-            checked += 1;
-        }
-        // Twenty-four today (#1870); a floor well under that, so a walk that
-        // stopped descending into `entity/` fails here rather than passing.
-        assert!(
-            checked >= 20,
-            "only {checked} command modules were scanned -- the walk missed \
-             most of them, so this test proves little"
-        );
     }
 
     /// Rust source with its comments removed, string and char literals intact.

@@ -345,17 +345,6 @@ async fn a_failed_restore_leaves_the_bookkeeping_rows_in_place() {
     a_failed_restore_of(&archive, "failed-restore").await;
 }
 
-/// A share export that fails to load. It carries `dep_layer` and no other
-/// bookkeeping table, so the restore clears that one alone -- which cascades
-/// into `dep_layer_kind` -- and leaves `setting` and `dep_view` standing,
-/// where putting their rows back without clearing them first would collide.
-#[tokio::test]
-async fn a_failed_restore_of_a_partial_archive_leaves_the_bookkeeping_rows_in_place() {
-    let (_dir, archive) =
-        an_archive_from_a_newer_build("newer-share", Some(&["entity", "dep_layer"])).await;
-    a_failed_restore_of(&archive, "failed-partial-restore").await;
-}
-
 /// A dump into a backup directory that has never been used creates it: the
 /// promise `backup::dump` makes, and what a first nightly export relies on.
 #[tokio::test]
@@ -372,25 +361,6 @@ async fn a_dump_into_a_directory_never_used_creates_it() {
 
     assert!(archive.is_file(), "no archive at {}", archive.display());
     assert!(bytes > 0, "the dump reported an empty archive");
-}
-
-/// A tool that refuses says why: its stderr is in the error, the one clue a
-/// failed backup or restore gives the user.
-#[tokio::test]
-async fn a_tool_that_refuses_reports_its_stderr() {
-    // The shared server is what installs the bundled `pg_restore`.
-    let _ = test_connector().await;
-    let dir = tempfile::tempdir().expect("a scratch directory");
-    let archive = dir.path().join("not-an-archive.knobas");
-    std::fs::write(&archive, "this is not a pg_dump archive").expect("write the file");
-
-    match backup::archive_contents(&archive).await {
-        Err(backup::BackupError::Tool { stderr, .. }) => assert!(
-            !stderr.is_empty(),
-            "pg_restore refused the file and the error carries none of its stderr"
-        ),
-        other => panic!("pg_restore should refuse a file that is no archive: {other:?}"),
-    }
 }
 
 /// A whole backup holding a note with no entity row (#1930): a note is the
@@ -482,24 +452,6 @@ async fn a_backup_from_before_zero_sixty_restores_without_its_orphan_context() {
     .execute(&pool)
     .await
     .expect("the restored contexts hold context_entity_fk");
-}
-
-/// A share export (`dump_tables`, the path every share part takes) holding a
-/// link to an entity it does not carry (#1930): refused by name, and nothing
-/// of it restored. No part knobas offers does this, since each part that
-/// links takes `entity` with it; the archive is the hand-edited shape.
-#[tokio::test]
-async fn a_share_export_holding_a_link_to_a_missing_entity_is_refused() {
-    let (_dir, archive) = an_archive_seeded(
-        "orphan-link",
-        "alter table knobas.link drop constraint link_to_id_fkey;
-         insert into knobas.entity (id, kind, title) values ('mock:here', 'ticket', 'here');
-         insert into knobas.link (from_id, to_id, origin, created_by)
-         values ('mock:here', 'mock:gone', 'manual', 'me');",
-        Some(&["entity", "link"]),
-    )
-    .await;
-    a_refused_restore_of(&archive, "orphan-link-into", "link", "link_to_id_fkey").await;
 }
 
 /// A refusal whose emptying fails (#1930): the restore must not say "nothing

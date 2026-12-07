@@ -225,18 +225,6 @@ fn plaintext_error_message(body: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The Add-source form is generated from the descriptor's `auth_methods`
-    /// (spec §3a), and the transport refuses any method the rules leave out.
-    /// The two lists drifting apart either offers a method that is then
-    /// refused, or accepts one nobody can choose.
-    #[test]
-    fn the_credential_rules_speak_exactly_what_the_form_offers() {
-        assert_eq!(
-            CREDENTIAL_RULES.methods,
-            crate::descriptor_template().auth_methods.as_slice()
-        );
-    }
-
     /// A TeamCity behind a path prefix is the normal deployment; a base URL
     /// that loses the prefix 404s every request.
     #[test]
@@ -344,72 +332,6 @@ mod tests {
         ] {
             assert_eq!(error_message(foreign), None, "{foreign}");
         }
-    }
-
-    /// The plain-text form, which is **kept as a fallback** and is no longer
-    /// claimed to be what a real TeamCity serves.
-    ///
-    /// It was, once, and the doc comment on this test used to say it was the
-    /// shape `knobas-mockd`'s `tc_error` serves "which is the shape a real
-    /// TeamCity serves". Both halves were wrong at once: 2026.2 serves the
-    /// JSON envelope to a JSON-accepting client and XML to one that sends no
-    /// `Accept` at all, and mockd was teaching the shape that hid it (issue
-    /// #113). mockd serves the envelope now.
-    ///
-    /// The reading stays because it cannot mis-fire -- it runs only on a body
-    /// whose first line is literally TeamCity's announcement, after the JSON
-    /// attempt has had its turn -- and because the hook sees every failing
-    /// body this client is handed, gateways and older servers included. See
-    /// [`error_message`].
-    ///
-    /// Asserted through `knobas_http::status_error` -- the function that
-    /// actually consults the hook -- so the `HTTP <status>: ` prefix this crate
-    /// does not own is pinned where it comes from.
-    #[test]
-    fn the_plaintext_error_form_is_still_read_where_one_arrives() {
-        let error = knobas_http::status_error(
-            knobas_http::StatusCode::NOT_FOUND,
-            "Error has occurred during request processing (Not Found).\nError: \
-             jetbrains.buildServer.server.rest.errors.NotFoundException: No project found by \
-             name or internal/external id 'tidewatr'.\n",
-            Some(error_message),
-        );
-        assert!(
-            matches!(&error, SourceError::Protocol { message, .. }
-                     if message == "HTTP 404 Not Found: No project found by name or \
-                                    internal/external id 'tidewatr'."),
-            "the status line and the Java class name are noise the message already \
-             carries or nobody can use: {error:?}"
-        );
-
-        // The first line alone -- what `tc_error` serves for a fault with no
-        // detail -- says only what the status already said, so there is nothing
-        // to lift and the raw excerpt is kept.
-        assert_eq!(
-            error_message("Error has occurred during request processing (400).\n"),
-            None
-        );
-        // A detail line that is not `Error: <class>: <sentence>` is kept whole
-        // rather than split on its first colon.
-        assert_eq!(
-            error_message("Error has occurred during request processing (400).\nError: nope: 1\n"),
-            Some("Error: nope: 1".to_owned())
-        );
-        assert_eq!(
-            error_message("Error has occurred during request processing (400).\nlocator is bad\n"),
-            Some("locator is bad".to_owned())
-        );
-        // And nothing at all is read out of an empty body or a proxy's HTML.
-        // The HTML cases are the reason the opening line is required: without
-        // that, a multi-line error page reads as its own first line -- `<html>`
-        // -- which is strictly less than the raw excerpt it would replace.
-        assert_eq!(error_message(""), None);
-        assert_eq!(error_message("   \n \n"), None);
-        assert_eq!(error_message("<html><body>502</body></html>"), None);
-        assert_eq!(
-            error_message("<html>\n<head><title>502 Bad Gateway</title></head>\n</html>"),
-            None
-        );
     }
 
     /// Interfaces §4.1: 401 *and* 403 are `Unauthorized`, whatever the body

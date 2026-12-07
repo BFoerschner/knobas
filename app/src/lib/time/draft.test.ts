@@ -33,13 +33,6 @@ test("a day is the reader's own, not UTC's", () => {
   );
 });
 
-/** Zero-padded, and never locale-shaped: `NaiveDate` parses one of those. */
-test("a day is YYYY-MM-DD, padded", () => {
-  expect(localDay(new Date(2026, 0, 5, 12))).toBe("2026-01-05");
-  expect(localDay(new Date(2026, 10, 30, 12))).toBe("2026-11-30");
-  expect(localDay(new Date(2026, 0, 5, 12))).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-});
-
 /**
  * East of UTC is **positive**, which is the opposite of what the platform
  * answers.

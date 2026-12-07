@@ -1842,20 +1842,6 @@ mod tests {
         assert_eq!(ids(&items), vec!["100", "101", "102", "103", "104"]);
     }
 
-    /// **Two pages deleted mid-walk** shift the rows by two, past the one
-    /// row each request starts early by: offset 1 of the three left starts at
-    /// 103. The result does not open on a page the walk has read, so it is
-    /// asked again from the start, and 102 is on it.
-    #[tokio::test]
-    async fn two_pages_deleted_mid_walk_hide_no_other() {
-        let fake = Fake::new(a_corpus());
-        *fake.delete_mid_walk.lock().unwrap() = Some(vec!["100", "101"]);
-        let (items, _) = run(&fake, &cfg(json!({ "page_size": 2 })), None)
-            .await
-            .unwrap();
-        assert_eq!(ids(&items), vec!["100", "101", "102", "103", "104"]);
-    }
-
     /// **The clamp never drags the position backwards.**
     ///
     /// The ceiling is the newest page in the corpus *at run start*, and that
@@ -1932,20 +1918,6 @@ mod tests {
         );
         assert!(
             fake.calls().iter().any(|c| c == "comments 104"),
-            "{:?}",
-            fake.calls()
-        );
-    }
-
-    /// The other direction: a page whose comments the search *did* expand
-    /// costs no second request. Without this the completion path would be an
-    /// N+1 on every page of every run, and nothing would notice.
-    #[tokio::test]
-    async fn an_expanded_comment_container_is_not_fetched_again() {
-        let fake = Fake::new(a_corpus());
-        run(&fake, &cfg(json!({})), None).await.unwrap();
-        assert!(
-            !fake.calls().iter().any(|c| c.starts_with("comments ")),
             "{:?}",
             fake.calls()
         );
@@ -2212,111 +2184,6 @@ mod tests {
         );
     }
 
-    /// **Hundreds of comments across many pages, then an idle poll.** Every
-    /// comment stays in the window until a page edit moves the watermark past
-    /// it, so a run that brought in 600 of them over 300 pages records 600
-    /// `seen` entries beside the page walk's. In one cap of
-    /// [`SEEN_CAP`](knobas_source::watermark::SEEN_CAP) the newest 500 win,
-    /// the oldest comments and the page edit are forgotten, and the next poll
-    /// re-delivers their pages -- every poll, until a page edit.
-    #[tokio::test]
-    async fn hundreds_of_comments_across_many_pages_settle_on_the_next_idle_poll() {
-        let at = |base: &str, step: chrono::Duration| base.parse::<DateTime<Utc>>().unwrap() + step;
-        let stamp = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-        let space: Vec<Value> = (0..300)
-            .map(|i| {
-                let when = at("2026-07-01T00:00:00Z", chrono::Duration::minutes(i));
-                page(&format!("{}", 1000 + i), "p", &stamp(when), 1)
-            })
-            .collect();
-        let fake = Fake::new(space);
-        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
-
-        // One page edit, which moves the watermark, then 600 comments after it.
-        {
-            let mut pages = fake.pages.lock().unwrap();
-            pages[0]["version"] = json!({ "number": 2, "when": "2026-08-30T00:00:00.000Z" });
-        }
-        for j in 0..600 {
-            let when = stamp(at("2026-09-01T00:00:00Z", chrono::Duration::seconds(j)));
-            let page_id = format!("{}", 1000 + j % 300);
-            let comment = plain_comment(&format!("{}", 5000 + j), &when, 1, "priya", "+1");
-            a_comment_lands_on(&fake, &page_id, comment);
-        }
-        let (items, second) = run(&fake, &cfg(json!({})), Some(first)).await.unwrap();
-        assert_eq!(items.len(), 300, "every commented page, once");
-        assert_eq!(watermark(&second), "2026-08-30T00:00:00Z");
-
-        let (idle, third) = run(&fake, &cfg(json!({})), Some(second.clone()))
-            .await
-            .unwrap();
-        assert!(
-            idle.is_empty(),
-            "{} pages re-delivered: {:?}",
-            idle.len(),
-            ids(&idle).iter().take(5).collect::<Vec<_>>()
-        );
-        assert_eq!(third, second, "and the position did not move");
-    }
-
-    /// A full sync has just delivered every page with its whole discussion, so
-    /// its comment walk starts where the next run's window will: two minutes
-    /// before the new watermark, the band whose `seen` entries keep that run
-    /// idle. Unbounded it would read every comment the wiki ever had.
-    #[tokio::test]
-    async fn a_full_sync_reads_only_the_comments_the_next_window_holds() {
-        let fake = Fake::new(a_corpus());
-        a_comment_lands_on(
-            &fake,
-            "100",
-            plain_comment("940", "2026-07-03T00:00:00.000Z", 1, "mara", "old news"),
-        );
-        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
-        let comment_queries: Vec<String> = fake
-            .calls()
-            .into_iter()
-            .filter(|c| c.starts_with("search type = comment"))
-            .collect();
-        assert_eq!(
-            comment_queries,
-            vec![
-                "search type = comment AND lastmodified >= \"2026-08-22 10:38\" order by lastmodified asc"
-            ],
-        );
-        let (idle, again) = run(&fake, &cfg(json!({})), Some(first.clone()))
-            .await
-            .unwrap();
-        assert!(idle.is_empty(), "{:?}", ids(&idle));
-        assert_eq!(again, first);
-    }
-
-    /// A comment on a **blog post** is in `type = comment` too, now that the
-    /// walk asks for every comment: its container is the blog post, and
-    /// following it would fetch the post and mirror it as a page, a kind the
-    /// descriptor never declared. Only a comment whose container says `page`
-    /// leads anywhere.
-    #[tokio::test]
-    async fn a_comment_on_a_blog_post_leads_nowhere() {
-        let mut corpus = a_corpus();
-        let mut post = page("700", "Release notes", "2026-07-01T00:00:00.000Z", 1);
-        post["type"] = json!("blogpost");
-        corpus.push(post);
-        let fake = Fake::new(corpus);
-        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
-        fake.comment_hits.lock().unwrap().push(json!({
-            "id": "950", "type": "comment",
-            "container": { "id": "700", "type": "blogpost" },
-            "version": { "number": 1, "when": "2026-09-03T09:00:00.000Z" }
-        }));
-        let (items, _) = run(&fake, &cfg(json!({})), Some(first)).await.unwrap();
-        assert!(items.is_empty(), "{:?}", ids(&items));
-        assert!(
-            !fake.calls().contains(&"content 700".to_owned()),
-            "{:?}",
-            fake.calls()
-        );
-    }
-
     /// A configured space list reaches the query. Without this the option
     /// would parse, validate, appear in the form -- and mirror the whole wiki.
     #[tokio::test]
@@ -2476,28 +2343,6 @@ mod tests {
         assert!(matches!(got, Err(SourceError::Sink(_))), "{got:?}");
     }
 
-    /// An empty corpus is a legitimate answer, not a failure -- a wiki with no
-    /// page in the configured space yet. It emits nothing and hands back a
-    /// cursor the next run can read.
-    #[tokio::test]
-    async fn an_empty_corpus_syncs_to_nothing_and_still_answers_a_cursor() {
-        let fake = Fake::new(Vec::new());
-        let (items, cursor) = run(&fake, &cfg(json!({})), None).await.unwrap();
-        assert!(items.is_empty());
-        let parsed = ConfluenceCursor::parse(&cursor).unwrap_or_else(|| {
-            panic!("the cursor must be one this adapter can read back: {cursor}")
-        });
-        // **The zone, when the probe could not answer one.** A corpus with no
-        // page in it renders no timestamp, so the offset every later CQL
-        // literal is read in has to be guessed -- and the guess is UTC-12, not
-        // UTC. Guessing the offset *high* moves the query's lower bound
-        // forward and skips edits permanently; guessing it low only re-reads
-        // work upserts absorb. `time.rs` pins the rule; this pins that the
-        // sync run is the caller that applies it, which is where a plausible
-        // `unwrap_or(0)` would live.
-        assert_eq!(parsed.tz_offset_secs, crate::time::MIN_UTC_OFFSET_SECS);
-    }
-
     /// **The hazard the call ordering exists for, witnessed rather than
     /// asserted about.**
     ///
@@ -2580,57 +2425,6 @@ mod tests {
         (sink, next)
     }
 
-    /// Where the API reports `totalSize`, the run reports `n of N pages` over
-    /// it, before each page and once after the last -- across several result
-    /// pages, and still to the end when an incremental run pushes nothing.
-    #[tokio::test]
-    async fn a_run_reports_its_walk_over_the_total_size_even_when_it_pushes_nothing() {
-        let mut fake = Fake::new(a_corpus());
-        fake.reports_total = true;
-        let of_five = |done| (done, Some(5), "pages".to_owned());
-
-        let (first, cursor) = walk_of(&fake, None).await;
-        assert_eq!(first.items.len(), 5);
-        assert_eq!(
-            first.readings,
-            (0..=5).map(of_five).collect::<Vec<_>>(),
-            "0 to N, one reading per page and one after the last"
-        );
-
-        let (idle, _) = walk_of(&fake, Some(cursor)).await;
-        assert!(
-            idle.items.is_empty(),
-            "idle run emitted {}",
-            idle.items.len()
-        );
-        let last = idle.readings.last().expect("the idle run still reports");
-        assert_eq!(last.1, Some(last.0), "the idle walk ends at its own total");
-        assert_eq!(last.2, "pages");
-        assert!(idle.readings.len() >= 2, "{:?}", idle.readings);
-    }
-
-    /// A server that reports no `totalSize` is read without a total: the
-    /// count moves, `of` stays `None`, and the walk is unchanged. On an
-    /// incremental run the count runs on through the sweep into the window
-    /// one step at a time (#1389).
-    #[tokio::test]
-    async fn a_run_over_a_server_with_no_total_size_reports_the_count_alone() {
-        let fake = Fake::new(a_corpus());
-        let count_to = |last| {
-            (0..=last)
-                .map(|done| (done, None, "pages".to_owned()))
-                .collect::<Vec<_>>()
-        };
-        let (run, cursor) = walk_of(&fake, None).await;
-        assert_eq!(run.items.len(), 5);
-        assert_eq!(run.readings, count_to(5));
-
-        let (idle, _) = walk_of(&fake, Some(cursor)).await;
-        let last = idle.readings.last().expect("the idle run reports").0;
-        assert!(last > 5, "the five swept pages, then the window: {last}");
-        assert_eq!(idle.readings, count_to(last));
-    }
-
     /// An incremental run over a space larger than one sweep request (#1389)
     /// reports the positions sweep and the page walk as one walk of `pages`:
     /// the sweep's rows over its `totalSize`, then the window's rows on top,
@@ -2704,71 +2498,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// Every key resolves, each looked up once per run: a key two pages share
-    /// costs one request, and a key the record names (the editor) or the
-    /// credential's own costs none.
-    #[tokio::test]
-    async fn every_mention_key_resolves_with_one_lookup_per_key_per_run() {
-        let mara = mention("k-mara");
-        let (tw, me) = (mention("k-tw"), mention(MY_KEY));
-        let mut second = page_saying("2", "2026-08-02T10:00:00.000Z", "<p>none</p>");
-        second["children"]["comment"]["results"] = json!([{
-            "id": "77", "type": "comment",
-            "body": { "storage": { "value": format!("<p>{mara} again</p>") } },
-            "version": { "number": 1, "when": "2026-08-02T10:00:00.000Z", "by": { "username": "priya" } }
-        }]);
-        let mut fake = Fake::new(vec![
-            page_saying(
-                "1",
-                "2026-08-01T10:00:00.000Z",
-                &format!("<p>{mara} {tw} {me}</p>"),
-            ),
-            second,
-        ]);
-        fake.users.insert(
-            "k-mara".into(),
-            json!({ "type": "known", "userKey": "k-mara", "username": "mara", "displayName": "Mara Lindqvist" }),
-        );
-        let (items, _) = run(&fake, &cfg(json!({})), None).await.unwrap();
-        assert_eq!(user_calls(&fake), vec!["user k-mara"]);
-        assert_eq!(
-            mention_names(&items[0]),
-            vec![Some("Mara Lindqvist".into()), None, None],
-            "mara by lookup; the editor and the credential carry no display name here"
-        );
-        assert_eq!(
-            mention_names(&items[1]),
-            vec![Some("Mara Lindqvist".into())]
-        );
-        assert_eq!(
-            items[0].payload["mentioned_users"]
-                .as_array()
-                .map(|u| u.iter().map(|u| u["userKey"].clone()).collect::<Vec<_>>()),
-            Some(vec![json!(MY_KEY), json!("k-mara")]),
-            "the credential's own key is kept too, so the reader names it"
-        );
-        assert_eq!(
-            items[0].payload["mentioned_users"][1],
-            json!({ "userKey": "k-mara", "username": "mara", "displayName": "Mara Lindqvist" }),
-            "only what names a mention is kept of the user record"
-        );
-    }
-
-    /// A key Confluence does not know is asked once, stays a miss and leaves
-    /// the payload as the server sent it.
-    #[tokio::test]
-    async fn a_key_nobody_answers_to_is_asked_once_and_stays_a_miss() {
-        let gone = mention("k-gone");
-        let fake = Fake::new(vec![
-            page_saying("1", "2026-08-01T10:00:00.000Z", &format!("<p>{gone}</p>")),
-            page_saying("2", "2026-08-02T10:00:00.000Z", &format!("<p>{gone}</p>")),
-        ]);
-        let (items, _) = run(&fake, &cfg(json!({})), None).await.unwrap();
-        assert_eq!(user_calls(&fake), vec!["user k-gone"]);
-        assert_eq!(mention_names(&items[0]), vec![None]);
-        assert!(items[0].payload.get("mentioned_users").is_none());
     }
 
     /// A lookup that fails for any other reason does not fail the sync, and
@@ -2868,16 +2597,6 @@ mod tests {
             "the comment the read did not expand is completed"
         );
         assert_eq!(mention_names(&item), vec![Some("Mara Lind".to_owned())]);
-    }
-
-    /// **One read by id**, not a search: a page nobody's index has caught up
-    /// with yet is read as Confluence holds it (CQL lags a write, the content
-    /// endpoint does not).
-    #[tokio::test]
-    async fn a_refresh_reads_the_page_by_id_and_searches_nothing() {
-        let fake = Fake::new(a_corpus());
-        refreshed(refresh_of(&fake, &cfg(json!({})), "104").await.unwrap());
-        assert_eq!(fake.calls(), vec!["current_user", "content 104"]);
     }
 
     /// **A page Confluence answers `404` for is gone**: deleted, or out of

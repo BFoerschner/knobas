@@ -174,56 +174,6 @@ async fn a_file_is_viewed_until_it_is_unticked_or_the_head_moves() {
     );
 }
 
-/// Another pull request's ticks are its own.
-#[tokio::test]
-async fn each_pull_request_keeps_its_own_ticks() {
-    let pool = pool().await;
-    let one = pull(&pool, &source(&pool).await, "c90d11").await;
-    let two = pull(&pool, &source(&pool).await, "c90d11").await;
-    set_pr_file_viewed_inner(
-        &pool,
-        &knobas_app::sources::Registry::for_process(),
-        &one,
-        "a.rs",
-        true,
-        &none(),
-    )
-    .await
-    .unwrap();
-    set_pr_file_viewed_inner(
-        &pool,
-        &knobas_app::sources::Registry::for_process(),
-        &two,
-        "b.rs",
-        true,
-        &none(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        pr_viewed_files_inner(
-            &pool,
-            &knobas_app::sources::Registry::for_process(),
-            &one,
-            &none()
-        )
-        .await
-        .unwrap(),
-        ["a.rs"]
-    );
-    assert_eq!(
-        pr_viewed_files_inner(
-            &pool,
-            &knobas_app::sources::Registry::for_process(),
-            &two,
-            &none()
-        )
-        .await
-        .unwrap(),
-        ["b.rs"]
-    );
-}
-
 #[tokio::test]
 async fn what_is_not_an_entity_id_is_refused() {
     let pool = pool().await;

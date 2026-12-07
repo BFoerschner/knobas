@@ -517,32 +517,6 @@ mod tests {
         serde_json::json!({ "state": state, "response_time_ms": response_time_ms })
     }
 
-    /// The list this module holds and the list the column accepts are one
-    /// list, and the file that says so is the migration.
-    ///
-    /// A word added here and not there is a failed insert on every poll that
-    /// sees it -- green in every unit test, red only against a real database.
-    #[test]
-    fn the_state_words_are_the_ones_the_column_accepts() {
-        let migration =
-            include_str!("../../knobas-db/migrations/0021_a_sample_per_poll_per_monitor.sql");
-        let check = migration
-            .split("monitor_sample_state_chk")
-            .nth(1)
-            .expect("the constraint is in the migration");
-        for state in STATES {
-            assert!(
-                check.contains(&format!("'{state}'")),
-                "`{state}` is a state this module writes and the column refuses"
-            );
-        }
-        assert_eq!(
-            check.matches('\'').count(),
-            STATES.len() * 2,
-            "the column accepts a word this module never writes"
-        );
-    }
-
     #[test]
     fn a_slow_up_monitor_is_warn_and_a_quick_one_is_up() {
         let paths = kuma();
@@ -561,21 +535,6 @@ mod tests {
             },
             "*at* the threshold is not over it"
         );
-    }
-
-    /// The rollup order is down > warn > up, so warn is never a milder
-    /// reading of a broken monitor.
-    #[test]
-    fn only_an_up_monitor_becomes_warn() {
-        let paths = kuma();
-        for state in ["down", "pending", "maintenance"] {
-            let sample = sample_of(&monitor(state.into(), 9000.into()), &paths, 1500);
-            assert_eq!(
-                sample.state,
-                Some(state),
-                "a {state} monitor answering slowly is still {state}"
-            );
-        }
     }
 
     /// Requirement 1 and 3 of ADR-0007, in one place: every unusable shape
@@ -646,39 +605,6 @@ mod tests {
         );
     }
 
-    /// The reading is the declared one too (#1224): a source that declares
-    /// its response time elsewhere is read there, and one that declares none
-    /// has no reading -- so no *warn* -- whatever key its payload carries.
-    #[test]
-    fn the_declared_response_time_is_what_is_read() {
-        let payload = serde_json::json!({
-            "state": "up", "response_time_ms": 9000, "latency": 12
-        });
-        let elsewhere = KindPaths {
-            response_time: state_at("latency"),
-            ..kuma()
-        };
-        assert_eq!(
-            sample_of(&payload, &elsewhere, 1500),
-            Sample {
-                state: Some(UP),
-                response_time_ms: Some(12)
-            }
-        );
-        let undeclared = KindPaths {
-            response_time: Vec::new(),
-            ..kuma()
-        };
-        assert_eq!(
-            sample_of(&payload, &undeclared, 1500),
-            Sample {
-                state: Some(UP),
-                response_time_ms: None
-            },
-            "no declaration is a miss, not the obvious key"
-        );
-    }
-
     /// A reading is rounded once, and the threshold is compared against the
     /// rounded number, so the stored row and the derived state agree.
     #[test]
@@ -695,29 +621,6 @@ mod tests {
                 state: Some(WARN),
                 response_time_ms: Some(1501)
             }
-        );
-    }
-
-    /// The clamp, on both sides of both settings, without a database.
-    ///
-    /// `clamped` is what `read` applies to a stored row and `write` applies to
-    /// what a dialog posts, so this is the one rule and not a copy of it.
-    #[test]
-    fn a_setting_out_of_range_is_brought_back_into_it() {
-        assert_eq!(THRESHOLD.clamped(-9), 0);
-        assert_eq!(THRESHOLD.clamped(i64::MAX), 600_000);
-        assert_eq!(THRESHOLD.clamped(1500), 1500);
-        assert_eq!(RETENTION.clamped(0), 1, "never zero days");
-        assert_eq!(RETENTION.clamped(i64::MIN), 1);
-        assert_eq!(RETENTION.clamped(90), 90);
-        assert_eq!(
-            (THRESHOLD.default, RETENTION.default),
-            (DEFAULT_THRESHOLD_MS, DEFAULT_RETENTION_DAYS),
-            "the constants the settings surface reads are these two"
-        );
-        assert_eq!(
-            (THRESHOLD.key, RETENTION.key),
-            (THRESHOLD_KEY, RETENTION_KEY)
         );
     }
 

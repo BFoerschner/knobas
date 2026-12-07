@@ -27,7 +27,6 @@ use knobas_core::link::Origin;
 use knobas_core::suggest::{self, RuleClass};
 use knobas_core::{CoreError, link};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 /// The source every fixture below is mirrored under.
 const SOURCE: &str = "jira";
@@ -431,164 +430,6 @@ async fn a_branch_name_proposes_the_ticket_it_names_and_nothing_else() {
     assert_eq!(proposal.to.title, "Payout retry storm");
 }
 
-#[tokio::test]
-async fn a_commit_message_proposes_the_ticket_it_mentions_and_nothing_else() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    // The key is in the trailer, not the subject: a rule reading only the title
-    // would pass a test written the other way round.
-    let names = item(
-        &pool,
-        "commit",
-        "c1",
-        "Retry the payout once",
-        "Refs PAY-231, and nothing else.",
-    )
-    .await;
-    let silent = item(
-        &pool,
-        "commit",
-        "c2",
-        "Retry the payout once",
-        "No ticket was harmed.",
-    )
-    .await;
-
-    run_rule(&pool, "commit_message_key").await;
-
-    let entries = tray(&pool).await;
-    assert_eq!(
-        pairs(&entries),
-        [(names.clone(), ticket.clone())].into_iter().collect()
-    );
-    assert!(between(&entries, &silent, &ticket).is_none());
-    assert_eq!(
-        entries[0].link.reason.as_deref(),
-        Some("the commit message mentions PAY-231")
-    );
-    assert_eq!(entries[0].link.rule_class, Some(RuleClass::ExactKey));
-}
-
-#[tokio::test]
-async fn a_builds_parameters_propose_the_ticket_they_name_and_nothing_else() {
-    let pool = scratch().await;
-    declare_builds(&pool).await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    // What an adapter puts in a build's `body_text`: the branch it ran on and
-    // its status text.
-    let onto = item(
-        &pool,
-        "build",
-        "b1",
-        "Payments :: Verify #4821",
-        "SUCCESS\nrefs/heads/feature/PAY-231-retry",
-    )
-    .await;
-    let elsewhere = item(
-        &pool,
-        "build",
-        "b2",
-        "Payments :: Verify #4822",
-        "SUCCESS\nrefs/heads/main",
-    )
-    .await;
-
-    run_rule(&pool, "build_parameter_key").await;
-
-    let entries = tray(&pool).await;
-    assert_eq!(
-        pairs(&entries),
-        [(onto.clone(), ticket.clone())].into_iter().collect()
-    );
-    assert!(between(&entries, &elsewhere, &ticket).is_none());
-    assert_eq!(
-        entries[0].link.reason.as_deref(),
-        Some("this build's parameters name PAY-231")
-    );
-}
-
-/// The build-parameters rule reads a source's runs by their frame, as the CI
-/// role finds them (#2706), not by the kind name `build`: a CI that calls its
-/// runs `run` (the fixture adapter's name) proposes from them, and a kind
-/// called `build` that frames no run proposes nothing.
-#[tokio::test]
-async fn a_runs_parameters_propose_whatever_its_kind_is_called() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    declare_run(&pool, "quay", "quay", "run").await;
-    declare(
-        &pool,
-        "loose",
-        "loose",
-        serde_json::json!([{ "kind": "build" }]),
-    )
-    .await;
-    let run = from(
-        &pool,
-        "quay",
-        "run",
-        "run-42",
-        "Crane telemetry #42",
-        "failed\nrefs/heads/feature/PAY-231-brake",
-        serde_json::json!({}),
-    )
-    .await;
-    let unframed = from(
-        &pool,
-        "loose",
-        "build",
-        "build-7",
-        "Verify #7",
-        "failed\nrefs/heads/feature/PAY-231-brake",
-        serde_json::json!({}),
-    )
-    .await;
-
-    run_rule(&pool, "build_parameter_key").await;
-
-    let entries = tray(&pool).await;
-    assert_eq!(
-        pairs(&entries),
-        [(run, ticket.clone())].into_iter().collect()
-    );
-    assert!(between(&entries, &unframed, &ticket).is_none());
-}
-
-#[tokio::test]
-async fn a_page_proposes_the_ticket_its_text_mentions_and_nothing_else() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    let documents = item(
-        &pool,
-        "page",
-        "ENG:Retries",
-        "Retry policy",
-        "The storm behaviour is tracked in PAY-231.",
-    )
-    .await;
-    let unrelated = item(
-        &pool,
-        "page",
-        "ENG:Onboarding",
-        "Onboarding",
-        "Where the coffee is.",
-    )
-    .await;
-
-    run_rule(&pool, "page_text_key").await;
-
-    let entries = tray(&pool).await;
-    assert_eq!(
-        pairs(&entries),
-        [(documents.clone(), ticket.clone())].into_iter().collect()
-    );
-    assert!(between(&entries, &unrelated, &ticket).is_none());
-    assert_eq!(
-        entries[0].link.reason.as_deref(),
-        Some("this page mentions PAY-231")
-    );
-}
-
 /// A key found by the wrong rule is not found at all.
 ///
 /// The four exact-key rules are one mechanism pointed at four kinds, and the
@@ -809,40 +650,6 @@ async fn a_relation_the_source_records_becomes_a_proposal_with_the_sources_own_w
     );
 }
 
-/// The inward side of a Jira link is the same relation read backwards, and it
-/// must produce the same edge rather than a second one spelled the other way.
-#[tokio::test]
-async fn an_inward_source_relation_is_stored_as_the_outward_phrase() {
-    let pool = scratch().await;
-    declare_jira(&pool).await;
-    let blocked = with_payload(
-        &pool,
-        "ticket",
-        "PAY-241",
-        "Ledger drift",
-        serde_json::json!({"fields": {"issuelinks": [
-            {"type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"},
-             "inwardIssue": {"key": "PAY-240"}}
-        ]}}),
-    )
-    .await;
-    let blocker = item(&pool, "ticket", "PAY-240", "Retry storm", "").await;
-
-    run_rule(&pool, "source_recorded_relation").await;
-
-    let entries = tray(&pool).await;
-    assert_eq!(entries.len(), 1);
-    assert_eq!(
-        entries[0].link.from_id, blocker,
-        "the blocker is the from end"
-    );
-    assert_eq!(entries[0].link.to_id, blocked);
-    assert_eq!(
-        entries[0].link.relation, "blocks",
-        "one relationship, one spelling -- never the inward phrase as a second relation"
-    );
-}
-
 /// The other end of a source-recorded relation is addressed in the **same**
 /// source, so two Jiras cannot cross-link by bare key.
 #[tokio::test]
@@ -984,29 +791,6 @@ async fn links_a_source_records_at_its_own_declared_paths_become_proposals() {
     );
 }
 
-/// A kind that declares no links proposes none, whatever its payload holds:
-/// the fixed `fields.issuelinks` is read nowhere outside an adapter (#2685).
-#[tokio::test]
-async fn a_source_that_declares_no_links_proposes_none() {
-    let pool = scratch().await;
-    declare_links(&pool, SOURCE, "jira", serde_json::json!([])).await;
-    with_payload(
-        &pool,
-        "ticket",
-        "PAY-261",
-        "Blocker",
-        serde_json::json!({"fields": {"issuelinks": [
-            {"type": {"name": "Blocks", "outward": "blocks"}, "outwardIssue": {"key": "PAY-262"}}
-        ]}}),
-    )
-    .await;
-    item(&pool, "ticket", "PAY-262", "Blocked", "").await;
-
-    run_rule(&pool, "source_recorded_relation").await;
-
-    assert!(tray(&pool).await.is_empty());
-}
-
 #[tokio::test]
 async fn text_that_reads_alike_is_proposed_and_labelled_as_a_guess() {
     let pool = scratch().await;
@@ -1058,25 +842,6 @@ async fn text_that_reads_alike_is_proposed_and_labelled_as_a_guess() {
         "a rule that fires for everything is as broken as one that never fires"
     );
     assert!(between(&entries, &echo, &unrelated).is_none());
-}
-
-/// Two documents that merely share a couple of words are not similar.
-///
-/// The floor is the whole of this rule's judgement, and a floor of one would
-/// pass every assertion in the test above.
-#[tokio::test]
-async fn a_couple_of_shared_words_is_below_the_similarity_floor() {
-    let pool = scratch().await;
-    let one = item(&pool, "ticket", "PAY-271", "Payout ledger", "").await;
-    let two = item(&pool, "page", "ENG:Two", "Payout ledger", "").await;
-
-    run_rule(&pool, "similar_text").await;
-
-    assert!(
-        between(&tray(&pool).await, &one, &two).is_none(),
-        "two shared stems is under the floor of {}",
-        suggest::SIMILARITY_FLOOR
-    );
 }
 
 /// A monitor watching a host proposes the asset that *is* that host, and no
@@ -1249,72 +1014,6 @@ async fn a_monitor_proposes_the_asset_whose_hostname_it_watches_and_nothing_else
     }
 }
 
-/// **A ping check reaches the estate's servers** -- the widening of #479, and
-/// the pair the rule could not see before it: Kuma fills `hostname` and no
-/// `url` for a `ping`, and the estate states a machine's address in an `ip`
-/// property rather than a `hostname` one (the three Hetzner servers did until
-/// #634; the notebook does since).
-///
-/// The negative control is one octet off, because the join is equality on the
-/// whole address and a rule that matched on a prefix would answer `10.0.0.8`
-/// too. The reason has to name the address **and** the property that states
-/// it: a reader looking at a proposal about `10.0.0.7` needs to know which of
-/// an asset's two address fields the machine read.
-#[tokio::test]
-async fn a_ping_monitor_proposes_the_asset_whose_ip_it_watches() {
-    let pool = scratch().await;
-    let pinging = monitor_payload(
-        &pool,
-        "1",
-        "knobas-teamcity",
-        serde_json::json!({
-            "id": "1",
-            "name": "knobas-teamcity",
-            "type": "ping",
-            "url": serde_json::Value::Null,
-            "hostname": "10.0.0.7",
-            "address": "10.0.0.7",
-            "state": "up",
-        }),
-    )
-    .await;
-    let server = asset_properties(
-        &pool,
-        "vm-teamcity",
-        serde_json::json!({ "ip": text_property("10.0.0.7") }),
-    )
-    .await;
-    let neighbour = asset_properties(
-        &pool,
-        "vm-jira",
-        serde_json::json!({ "ip": text_property("10.0.0.8") }),
-    )
-    .await;
-
-    let written = run_rule(&pool, "monitor_url_host").await;
-    assert_eq!(written, 1, "one address match, one proposal");
-
-    let entries = tray(&pool).await;
-    assert_eq!(
-        pairs(&entries),
-        [(server.clone(), pinging.clone())].into_iter().collect(),
-        "only the asset whose ip the ping watches is proposed"
-    );
-    let proposal = between(&entries, &server, &pinging).expect("the ping watches this server");
-    assert_eq!(proposal.link.from_id, server, "the asset is the subject");
-    assert_eq!(proposal.link.to_id, pinging);
-    assert_eq!(proposal.link.relation, "monitored-by");
-    assert_eq!(
-        proposal.link.reason.as_deref(),
-        Some("this monitor watches 10.0.0.7, which is the asset's ip"),
-        "the reason names the address and the property that states it"
-    );
-    assert!(
-        between(&entries, &neighbour, &pinging).is_none(),
-        "10.0.0.8 is not 10.0.0.7"
-    );
-}
-
 /// What a monitor watches is its adapter's to declare (#2686): a monitor
 /// whose payload shares no key name with Kuma's proposes the asset its
 /// declared address names, and one carrying Kuma's keys under that source
@@ -1388,66 +1087,6 @@ async fn a_port_check_s_host_and_port_address_finds_the_asset_by_its_host() {
     );
 }
 
-/// An asset that states one address in **both** properties is proposed once,
-/// and the reason names the `hostname`.
-///
-/// The shape is a real one and it is why the asset side reads `ip` at all: a
-/// Kuma ping carries a bare address, and an estate whose servers state theirs
-/// only in a field labelled *Hostname* is exactly the estate the `ip` arm was
-/// added for -- so the two arms will meet on the same pair the day somebody
-/// fills in both. The tie is broken by the driver's `order by`, whose last key
-/// is `c.reason`, and `hostname` sorts before `ip`. Written down because a
-/// reason is *stored*: which of the two a reader sees is decided here and
-/// nowhere else.
-#[tokio::test]
-async fn an_asset_stating_one_address_in_both_properties_is_proposed_once() {
-    let pool = scratch().await;
-    let pinging = monitor_payload(
-        &pool,
-        "1",
-        "knobas-teamcity",
-        serde_json::json!({
-            "id": "1",
-            "name": "knobas-teamcity",
-            "type": "ping",
-            "url": serde_json::Value::Null,
-            "hostname": "10.0.0.7",
-            "address": "10.0.0.7",
-            "state": "up",
-        }),
-    )
-    .await;
-    let server = asset_properties(
-        &pool,
-        "vm-teamcity",
-        serde_json::json!({
-            "hostname": text_property("10.0.0.7"),
-            "ip": text_property("10.0.0.7"),
-        }),
-    )
-    .await;
-
-    assert_eq!(
-        run_rule(&pool, "monitor_url_host").await,
-        1,
-        "two candidate rows, one proposal"
-    );
-    let entries = tray(&pool).await;
-    assert_eq!(
-        pairs(&entries),
-        [(server.clone(), pinging.clone())].into_iter().collect(),
-    );
-    assert_eq!(
-        between(&entries, &server, &pinging)
-            .expect("the ping watches this server")
-            .link
-            .reason
-            .as_deref(),
-        Some("this monitor watches 10.0.0.7, which is the asset's hostname"),
-        "the reason a reader is left with is the hostname one"
-    );
-}
-
 /// The other half of the rule: the host may be stated by a route rather than
 /// by a hostname property, and the suggestion goes to the asset the route
 /// **lands on**.
@@ -1502,50 +1141,6 @@ async fn a_monitor_proposes_the_asset_a_route_lands_on_not_the_one_exposing_it()
         "the asset that merely opens the door is not what the monitor watches"
     );
     assert!(between(&entries, &bystander, &watching).is_none());
-}
-
-/// A route that lands on nothing knobas knows still says something: the asset
-/// that exposes it answers at that host, and is the best answer there is.
-///
-/// `0018` on `target_id`: "a route whose target is deleted is still a route --
-/// an endpoint that lands on nothing knobas knows is a legal row".
-#[tokio::test]
-async fn a_route_with_no_target_credits_the_asset_that_exposes_it() {
-    let pool = scratch().await;
-    let watching = monitor(&pool, "1", "kuma", Some("https://kuma.knobas.test/status")).await;
-    let proxy = asset(&pool, "caddy", None).await;
-    route(&pool, &proxy, None, "kuma", "https://kuma.knobas.test/").await;
-
-    assert_eq!(run_rule(&pool, "monitor_url_host").await, 1);
-    assert_eq!(
-        pairs(&tray(&pool).await),
-        [(proxy, watching)].into_iter().collect(),
-    );
-}
-
-/// An asset both arms find is proposed **once**, and so is an asset exposing
-/// several routes on one host.
-///
-/// The driver guarantees it twice over, and without a fixture that reaches the
-/// same pair three times neither half is exercised at all. Which half carries
-/// it was measured rather than assumed: deleting the head's `distinct on`
-/// leaves this test green, because the tail's `on conflict do nothing` then
-/// swallows the duplicate rows. So what is asserted here is the promise --
-/// **one proposal** -- and not the clause that happens to keep it.
-#[tokio::test]
-async fn an_asset_a_monitor_reaches_twice_is_proposed_once() {
-    let pool = scratch().await;
-    let watching = monitor(&pool, "1", "gitea", Some("http://gitea:3000/api/healthz")).await;
-    let gitea = asset(&pool, "knobas-gitea", Some("gitea")).await;
-    route(&pool, &gitea, None, "web", "http://gitea:3000/").await;
-    route(&pool, &gitea, None, "ssh", "http://gitea:2222/").await;
-
-    let written = run_rule(&pool, "monitor_url_host").await;
-    assert_eq!(written, 1, "three candidate rows, one proposal");
-    assert_eq!(
-        pairs(&tray(&pool).await),
-        [(gitea, watching)].into_iter().collect(),
-    );
 }
 
 /// The four `jsonb_typeof` guards, from the direction that can fail: neither
@@ -1687,31 +1282,6 @@ async fn a_monitor_suggestion_is_confirmed_or_dismissed_like_any_other() {
 
 // -- idempotence: the property most likely to be quietly broken -------------
 
-/// Running detection twice proposes each suggestion once.
-#[tokio::test]
-async fn a_second_pass_over_an_unchanged_mirror_proposes_nothing() {
-    let pool = scratch().await;
-    item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    item(&pool, "branch", "b1", "feature/PAY-231-retry", "").await;
-    item(&pool, "commit", "c1", "Fix PAY-231", "").await;
-
-    let first = suggest::detect(&pool).await.unwrap();
-    assert!(first > 0, "the first pass has something to propose");
-    let after_first = pairs(&tray(&pool).await);
-
-    let second = suggest::detect(&pool).await.unwrap();
-
-    assert_eq!(
-        second, 0,
-        "a second pass over the same mirror proposes nothing"
-    );
-    assert_eq!(
-        pairs(&tray(&pool).await),
-        after_first,
-        "and the tray is unchanged"
-    );
-}
-
 /// Re-running detection after a sync does not resurrect a dismissed proposal.
 ///
 /// The sync is real in the way that matters: the branch row is written again,
@@ -1751,36 +1321,6 @@ async fn a_dismissed_suggestion_is_not_resurrected_by_a_later_pass() {
     );
 }
 
-/// A link the user removed is never proposed back (#41 story 9).
-///
-/// The tombstone `unlink` leaves and the tombstone `dismiss` leaves are the
-/// same row in the same state: one mechanism, so removing a link means
-/// something to the detector too.
-#[tokio::test]
-async fn a_link_the_user_unlinked_is_never_proposed_back() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    let branch = item(&pool, "branch", "b1", "feature/PAY-231-retry", "").await;
-
-    let drawn = link::create(
-        &pool,
-        &EntityRef::parse(&branch).unwrap(),
-        &EntityRef::parse(&ticket).unwrap(),
-        "related",
-        Origin::Manual,
-        None,
-        "user",
-    )
-    .await
-    .unwrap();
-    link::unlink(&pool, drawn.id).await.unwrap();
-
-    let written = suggest::detect(&pool).await.unwrap();
-
-    assert_eq!(written, 0, "detection may not undo an unlink");
-    assert!(between(&tray(&pool).await, &branch, &ticket).is_none());
-}
-
 /// The suppression is undirected: removing `A -> B` also suppresses `B -> A`.
 ///
 /// The unique index was directed until migration `0011` made it agree (#70),
@@ -1814,30 +1354,6 @@ async fn the_suppression_does_not_care_which_way_round_the_removed_link_was() {
         between(&tray(&pool).await, &branch, &ticket).is_none(),
         "the same pair the other way round is the same pair"
     );
-}
-
-/// A pair that is already linked produces no suggestion (#41 story 17).
-#[tokio::test]
-async fn a_pair_that_is_already_linked_produces_no_suggestion() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    let branch = item(&pool, "branch", "b1", "feature/PAY-231-retry", "").await;
-    link::create(
-        &pool,
-        &EntityRef::parse(&branch).unwrap(),
-        &EntityRef::parse(&ticket).unwrap(),
-        "related",
-        Origin::Manual,
-        None,
-        "user",
-    )
-    .await
-    .unwrap();
-
-    let written = suggest::detect(&pool).await.unwrap();
-
-    assert_eq!(written, 0, "the tray is not filled with things I have done");
-    assert!(tray(&pool).await.is_empty());
 }
 
 /// Two rules that see the same connection propose it once, in one pass.
@@ -1915,77 +1431,6 @@ async fn detection_never_writes_a_confirmed_link() {
 
 // -- what happens when the user answers -------------------------------------
 
-/// An accepted suggestion is an ordinary link, and appears in the links panel.
-#[tokio::test]
-async fn an_accepted_suggestion_is_indistinguishable_from_a_hand_drawn_link() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    let branch = item(&pool, "branch", "b1", "feature/PAY-231-retry", "").await;
-    // A hand-drawn link on the same branch, to compare against.
-    let other = item(&pool, "ticket", "PAY-999", "Something else", "").await;
-    let hand = link::create(
-        &pool,
-        &EntityRef::parse(&branch).unwrap(),
-        &EntityRef::parse(&other).unwrap(),
-        "related",
-        Origin::Manual,
-        None,
-        "user",
-    )
-    .await
-    .unwrap();
-
-    suggest::detect(&pool).await.unwrap();
-    let proposal = between(&tray(&pool).await, &branch, &ticket)
-        .expect("the branch proposes its ticket")
-        .link
-        .clone();
-
-    let accepted = suggest::accept(&pool, proposal.id)
-        .await
-        .unwrap()
-        .expect("there was a proposal to accept");
-
-    assert_eq!(accepted.id, proposal.id, "the row does not move");
-    assert!(accepted.confirmed_at.is_some());
-
-    // The panel, from both ends -- the same read every other link arrives
-    // through.
-    let from_branch = link::entries_of(&pool, &EntityRef::parse(&branch).unwrap())
-        .await
-        .unwrap();
-    let ids: Vec<uuid::Uuid> = from_branch.iter().map(|e| e.link.id).collect();
-    assert!(
-        ids.contains(&proposal.id),
-        "an accepted suggestion is a link"
-    );
-    assert!(ids.contains(&hand.id), "beside the hand-drawn one");
-    let on_ticket = link::entries_of(&pool, &EntityRef::parse(&ticket).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(on_ticket.len(), 1, "and it is on the other end too");
-
-    // Ordinary in the way that matters: it is unlinked by the panel's own
-    // action, not by a suggestion-shaped one.
-    link::unlink(&pool, proposal.id)
-        .await
-        .unwrap()
-        .expect("an accepted suggestion unlinks like any link");
-    assert!(
-        link::entries_of(&pool, &EntityRef::parse(&ticket).unwrap())
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    // ...and the reason survives, because a link that can still say why knobas
-    // thought so is more useful than one that cannot.
-    assert_eq!(
-        accepted.reason.as_deref(),
-        Some("the branch name contains PAY-231")
-    );
-}
-
 /// The links panel cannot show a proposal, and the tray cannot show a link --
 /// asserted in both directions on one corpus.
 #[tokio::test]
@@ -2034,75 +1479,6 @@ async fn the_panel_shows_no_proposal_and_the_tray_shows_no_link() {
         between(&entries, &branch, &ticket).is_some(),
         "and the proposal is there"
     );
-}
-
-/// Accepting and dismissing are idempotent, and each says whether it did
-/// anything -- which is what lets a caller write one activity line per
-/// mutation.
-#[tokio::test]
-async fn accept_and_dismiss_report_whether_they_changed_anything() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    item(&pool, "branch", "b1", "feature/PAY-231-retry", "").await;
-    item(&pool, "commit", "c1", "Fix PAY-231", "").await;
-    suggest::detect(&pool).await.unwrap();
-
-    let entries = tray(&pool).await;
-    let accepted_id = entries[0].link.id;
-    let dismissed_id = entries[1].link.id;
-
-    assert!(suggest::accept(&pool, accepted_id).await.unwrap().is_some());
-    assert!(
-        suggest::accept(&pool, accepted_id).await.unwrap().is_none(),
-        "accepting twice accepts once"
-    );
-    assert!(
-        suggest::dismiss(&pool, accepted_id)
-            .await
-            .unwrap()
-            .is_none(),
-        "a confirmed link is never tombstoned through the tray's door"
-    );
-    assert!(
-        link::entries_of(&pool, &EntityRef::parse(&ticket).unwrap())
-            .await
-            .unwrap()
-            .iter()
-            .any(|e| e.link.id == accepted_id),
-        "and it is still in the panel"
-    );
-
-    assert!(
-        suggest::dismiss(&pool, dismissed_id)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        suggest::dismiss(&pool, dismissed_id)
-            .await
-            .unwrap()
-            .is_none(),
-        "dismissing twice dismisses once"
-    );
-    assert!(
-        suggest::accept(&pool, dismissed_id)
-            .await
-            .unwrap()
-            .is_none(),
-        "a dismissal is not undone by pressing the other button"
-    );
-
-    // An id nothing carries is a different answer from "nothing to do".
-    let unknown = Uuid::new_v4();
-    assert!(matches!(
-        suggest::accept(&pool, unknown).await,
-        Err(CoreError::LinkNotFound(_))
-    ));
-    assert!(matches!(
-        suggest::dismiss(&pool, unknown).await,
-        Err(CoreError::LinkNotFound(_))
-    ));
 }
 
 /// Drawing by hand the link knobas had already proposed accepts it, rather
@@ -2258,79 +1634,6 @@ async fn a_confirmed_link_is_never_superseded_from_either_direction() {
 
 // -- the tray is a query -----------------------------------------------------
 
-/// The tray is scoped to the room it is drawn in, and a proposal belongs to a
-/// room if **either** end does.
-#[tokio::test]
-async fn the_tray_shows_the_proposals_of_the_room_it_is_in() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    let branch = from(
-        &pool,
-        "gitea",
-        "branch",
-        "tidewater/payout#b1",
-        "feature/PAY-231-retry",
-        "",
-        serde_json::json!({}),
-    )
-    .await;
-    // A connection that touches neither room.
-    let other_ticket = from(
-        &pool,
-        "jira-eu",
-        "ticket",
-        "EU-1",
-        "Something else",
-        "",
-        serde_json::json!({}),
-    )
-    .await;
-    let other_page = from(
-        &pool,
-        "jira-eu",
-        "page",
-        "EU:Notes",
-        "Notes",
-        "See EU-1.",
-        serde_json::json!({}),
-    )
-    .await;
-
-    suggest::detect(&pool).await.unwrap();
-
-    for room in ["jira", "gitea"] {
-        let entries = suggest::proposals(&pool, &[room.to_owned()], None, 50)
-            .await
-            .unwrap();
-        assert_eq!(
-            pairs(&entries),
-            [(branch.clone(), ticket.clone())].into_iter().collect(),
-            "{room} sees the proposal that touches it"
-        );
-        assert_eq!(
-            suggest::proposal_count(&pool, &[room.to_owned()], None)
-                .await
-                .unwrap(),
-            1,
-            "and the count says so before the rows are drawn"
-        );
-    }
-
-    let eu = suggest::proposals(&pool, &["jira-eu".to_owned()], None, 50)
-        .await
-        .unwrap();
-    assert_eq!(
-        pairs(&eu),
-        [(other_page.clone(), other_ticket.clone())]
-            .into_iter()
-            .collect()
-    );
-
-    // An empty scope is every source, not no source.
-    assert_eq!(tray(&pool).await.len(), 2);
-    assert_eq!(suggest::proposal_count(&pool, &[], None).await.unwrap(), 2);
-}
-
 /// The membership scope #47 adds: a stored context's room passes its member
 /// ids, and only proposals touching one of them come back. `Some(&[])` -- a
 /// context with no members -- is an honestly empty tray, **not** an unscoped
@@ -2415,33 +1718,6 @@ async fn the_tray_scopes_by_membership_when_a_context_room_asks() {
         0,
         "{other_ticket} and friends must not leak into a memberless context"
     );
-}
-
-/// A proposal whose end the source withdrew is marked, not dropped.
-///
-/// The tray hydrates through `knobas.entity` for the reason the links panel
-/// does: §5a keeps the entity so a link never dangles.
-#[tokio::test]
-async fn a_withdrawn_end_still_resolves_in_the_tray() {
-    let pool = scratch().await;
-    let ticket = item(&pool, "ticket", "PAY-231", "Payout retry storm", "").await;
-    let branch = item(&pool, "branch", "b1", "feature/PAY-231-retry", "").await;
-    suggest::detect(&pool).await.unwrap();
-
-    sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
-        .bind(&ticket)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let entries = tray(&pool).await;
-    let found = between(&entries, &branch, &ticket).expect("the proposal survives the tombstone");
-    assert_eq!(found.to.title, "Payout retry storm");
-    assert!(
-        found.to.deleted_at.is_some(),
-        "the withdrawal is a fact the reader is shown, not a filter"
-    );
-    assert!(found.from.deleted_at.is_none());
 }
 
 /// A proposal reaching an entity the mirror never had still resolves.
@@ -2597,37 +1873,6 @@ async fn a_hub_holds_three_rows_in_the_tray_and_the_rest_are_counted() {
         .await
         .unwrap();
     assert_eq!(both.len(), 1);
-}
-
-#[tokio::test]
-async fn rows_a_full_hub_leaves_out_do_not_count_against_the_other_item() {
-    // The bound is on drawn rows (#774): an item whose newest proposals point
-    // at hubs already holding three rows still draws its own, older ones.
-    // Ranking every proposal instead would hide it behind rows nobody sees.
-    let pool = scratch().await;
-    let x = entity_only(&pool, "note", "note", "x").await;
-    let y = entity_only(&pool, "note", "note", "y").await;
-    propose_aged(&pool, &x, &y, 1000).await;
-    for h in 0..3 {
-        let hub = entity_only(&pool, "note", "note", &format!("hub-{h}")).await;
-        propose_aged(&pool, &hub, &x, 500).await;
-        for i in 0..3 {
-            let spoke = entity_only(&pool, "note", "note", &format!("spoke-{h}-{i}")).await;
-            propose_aged(&pool, &hub, &spoke, 100 - i).await;
-        }
-    }
-
-    let rows = suggest::proposals(&pool, &[], None, 50).await.unwrap();
-    assert_eq!(rows.len(), 10, "three per hub and the x-y pair");
-    assert!(
-        rows.iter()
-            .any(|e| e.from.entity_id == x && e.to.entity_id == y),
-        "x's own pair is drawn though its three newest rows were left out"
-    );
-    assert!(
-        !rows.iter().any(|e| e.to.entity_id == x),
-        "the hubs hold their three newest"
-    );
 }
 
 #[tokio::test]

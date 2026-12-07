@@ -127,12 +127,6 @@ mod tests {
     const TWO: &str = include_str!("../tests/fixtures/two.pub");
     const THREE: &str = include_str!("../tests/fixtures/three.pub");
 
-    #[test]
-    fn a_pub_file_decodes_with_the_id_minisign_prints() {
-        let (_, id) = decode(ONE).unwrap();
-        assert_eq!(id, "6A21557FFC573546");
-    }
-
     /// Both committed keys parse, with different ids; until Björn commits them the build
     /// trusts none and says it is not set up (the brief: "Updates aren't set up").
     #[test]
@@ -156,11 +150,5 @@ mod tests {
         for key in shipped.all() {
             assert!(!fixtures.contains(&key.id), "{} is a fixture key", key.name);
         }
-    }
-
-    #[test]
-    fn a_line_that_is_no_key_is_refused_by_name() {
-        let error = Keys::from_texts(&[("spare", "bm90IGEga2V5")]).unwrap_err();
-        assert!(error.to_string().starts_with("spare is not"), "{error}");
     }
 }

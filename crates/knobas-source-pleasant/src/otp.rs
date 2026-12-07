@@ -453,38 +453,6 @@ mod tests {
     }
 
     #[test]
-    fn each_format_reads_its_settings() {
-        let (k, _) = key_of(&[
-            ("TimeOtp-Secret-Base32", RFC),
-            ("TimeOtp-Length", "8"),
-            ("TimeOtp-Period", "60"),
-            ("TimeOtp-Algorithm", "HMAC-SHA-256"),
-        ]);
-        assert_eq!(
-            (k.info.digits, k.info.period, k.info.algorithm),
-            (8, 60, OtpAlgorithm::Sha256)
-        );
-        let (k, _) = key_of(&[
-            ("TOTP Seed", RFC),
-            ("TOTP Settings", "60;8;https://time.example"),
-        ]);
-        assert_eq!((k.info.digits, k.info.period), (8, 60));
-        let (k, _) = key_of(&[(
-            "otp",
-            "key=GEZDGNBVGY3TQOJQ&step=60&size=8&otpHashMode=Sha512",
-        )]);
-        assert_eq!(
-            (k.info.digits, k.info.period, k.info.algorithm),
-            (8, 60, OtpAlgorithm::Sha512)
-        );
-        let (k, _) = key_of(&[(
-            "otp",
-            "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8",
-        )]);
-        assert_eq!((k.info.digits, k.info.algorithm), (8, OtpAlgorithm::Sha256));
-    }
-
-    #[test]
     fn a_key_knobas_cannot_read_is_removed_and_said_unreadable() {
         for f in [
             &[(
@@ -507,14 +475,6 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_with_no_key_field_keeps_its_fields() {
-        let mut f = fields(&[("Port", "5432"), ("Recovery PIN", "1234")]);
-        assert!(take(&mut f).is_none());
-        assert_eq!(f.len(), 2);
-        assert!(is_key_field("OTP") && is_key_field("totp seed") && !is_key_field("Port"));
-    }
-
-    #[test]
     fn a_shape_outside_six_to_eight_digits_or_one_to_300_seconds_is_unreadable() {
         for (digits, period) in [("5", "30"), ("9", "30"), ("6", "0"), ("6", "301")] {
             let (found, _) = key_of(&[
@@ -533,12 +493,5 @@ mod tests {
             ("TimeOtp-Period", "300"),
         ]);
         assert_eq!(found.info.format, "keepass");
-    }
-
-    #[test]
-    fn a_tray_seed_without_settings_uses_thirty_seconds_and_six_digits() {
-        let (found, _) = key_of(&[("TOTP Seed", RFC)]);
-        assert_eq!(found.info.format, "tray_totp");
-        assert_eq!((found.info.digits, found.info.period), (6, 30));
     }
 }

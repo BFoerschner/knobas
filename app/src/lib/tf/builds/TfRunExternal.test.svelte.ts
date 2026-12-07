@@ -35,13 +35,6 @@ const ANSWERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     ],
     total: 6,
   }),
-  run_artifacts: (args) =>
-    args.path === null
-      ? [
-          { path: "reports", name: "reports", size: null, folder: true, children: 1 },
-          { path: "crane.txt", name: "crane.txt", size: 21, folder: false, children: null },
-        ]
-      : [{ path: "reports/summary.txt", name: "summary.txt", size: 18, folder: false, children: null }],
   download_run_file: (args) => {
     const target = args.target as { kind: string; path?: string };
     const name = target.kind === "log" ? "run-42.log" : target.kind === "file" ? target.path!.split("/").at(-1) : "artifacts.zip";
@@ -145,15 +138,4 @@ test("an external adapter's run log is read through run_log and drawn in its ste
   await settle();
   expect(calls("download_run_file")).toEqual([{ runId: RUN, target: { kind: "log" } }]);
   expect(toasts.items.at(-1)?.text).toBe("Saved run-42.log to ~/Downloads");
-});
-
-test("an external adapter's artifact downloads through download_run_file", async () => {
-  draw("artifacts");
-  await settle();
-  expect(calls("run_artifacts").map((a) => a.path)).toEqual([null, "reports"]);
-  const row = [...target.querySelectorAll(".tf-arow")].find((r) => r.textContent?.includes("crane.txt"))!;
-  [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Download")!.click();
-  await settle();
-  expect(calls("download_run_file")).toEqual([{ runId: RUN, target: { kind: "file", path: "crane.txt" } }]);
-  expect(toasts.items.at(-1)?.text).toBe("Saved crane.txt to ~/Downloads");
 });

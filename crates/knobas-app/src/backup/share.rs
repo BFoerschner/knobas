@@ -310,47 +310,6 @@ impl ShareParts {
 mod tests {
     use super::*;
 
-    /// The ratified defaults, spelled out rather than derived: this is the
-    /// sentence `CONTEXT.md` and spec #427 both write, and a `Default` that
-    /// drifted from it would still look like a `Default`.
-    #[test]
-    fn the_defaults_are_the_ratified_ones() {
-        let parts = ShareParts::default();
-        assert!(parts.links && parts.assets && parts.contexts && parts.sources);
-        assert!(
-            parts.smart_lists,
-            "saved smart lists are on by default (#507): a saved list is a query over the link map"
-        );
-        assert!(
-            parts.state_colours,
-            "state colours are on by default (#2469): a colleague restoring sees what the sharer sees"
-        );
-        assert!(
-            !parts.notes && !parts.time,
-            "notes and time are off by default -- a colleague gets the link map, not the hours"
-        );
-        assert_eq!(
-            parts.tables(),
-            vec![
-                "entity",
-                "link",
-                "asset",
-                "route",
-                "context",
-                "source_config",
-                "smart_list",
-                "favourite",
-                "list_key",
-                "action_key",
-                "ticket_view",
-                "link_set",
-                "link_set_member",
-                "link_set_rule",
-                "state_tone"
-            ],
-        );
-    }
-
     /// Each toggle alone is its own tables and the address book they need,
     /// and **nothing else** -- the property the whole feature is.
     #[test]

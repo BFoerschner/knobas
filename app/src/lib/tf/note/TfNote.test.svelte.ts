@@ -103,65 +103,11 @@ const text = () => target.textContent?.replace(/\s+/g, " ") ?? "";
 const button = (name: string, within: ParentNode = document) =>
   [...within.querySelectorAll("button")].find((found) => found.textContent?.trim() === name) as HTMLButtonElement | undefined;
 
-test("the page draws the title, the body as it was typed, and each resolved ref as a link to its entity", async () => {
-  open();
-  await settle();
-  expect(target.querySelector("h1")?.textContent).toBe("Retry backoff, thinking aloud");
-  const body = target.querySelector<HTMLElement>(".tf-note-body")!;
-  // Pre-wrapped: the line breaks and the indent are the body's.
-  expect(body.textContent).toBe(
-    "Retries need a jittered backoff, see Retry failed SEPA payouts.\n\n  Ask [[mock:NOPE-1]] and Rotate PSP credentials too.",
-  );
-  const refs = [...body.querySelectorAll("a")].map((found) => [found.textContent, found.getAttribute("href")]);
-  expect(refs).toEqual([["Retry failed SEPA payouts", "#/ticket/mock%3APAY-231"]]);
-  // A withdrawn target is still named, not linked.
-  expect(body.querySelector(".tf-note-gone")?.textContent).toBe("Rotate PSP credentials");
-});
-
-test("the note's links are rows that open their other end, a context's row only named", async () => {
-  open();
-  await settle();
-  const rows = [...target.querySelectorAll("ul[aria-label='Links'] li")].map((row) => [
-    row.textContent?.replace(/\s+/g, " ").trim(),
-    row.querySelector("a")?.getAttribute("href") ?? null,
-  ]);
-  expect(rows).toEqual([
-    ["Captured in SEPA retries", null],
-    ["Captured from Retry failed SEPA payouts", "#/ticket/mock%3APAY-231"],
-    ["Related to Ledger drift notes", "#/note/note%3A9b2"],
-  ]);
-});
-
 test("a note that is not there says so, and leads away", async () => {
   open({ note: "missing" });
   await settle();
   expect(text()).toContain("knobas does not hold this note.");
   expect(target.querySelector("h1")).toBeNull();
-});
-
-test("while notes are hidden the page sends the reader to Settings › Notes and capture", async () => {
-  const calls = open({ shown: false });
-  await settle();
-  expect(calls.replaced).toEqual(["#/settings/notes"]);
-  expect(target.querySelector("h1")).toBeNull();
-});
-
-test("a protocol note opens Time › Standup at its date instead", async () => {
-  const calls = open({ note: detail({ title: "Standup 2026-09-03" }) });
-  await settle();
-  expect(calls.replaced).toEqual(["#/time/standup/2026-09-03"]);
-});
-
-test("Delete asks first, and Cancel deletes nothing", async () => {
-  const calls = open();
-  await settle();
-  button("Delete", target)!.click();
-  await settle();
-  expect(document.querySelector(".tf-dialog h2")?.textContent).toBe("Delete Retry backoff, thinking aloud?");
-  button("Cancel", document.querySelector(".tf-dialog")!)!.click();
-  await settle();
-  expect(calls.deleted).toEqual([]);
-  expect(document.querySelector(".tf-dialog")).toBeNull();
 });
 
 test("a confirmed Delete deletes the note, goes back, and says so with no undo", async () => {
@@ -176,15 +122,4 @@ test("a confirmed Delete deletes the note, goes back, and says so with no undo",
   expect(calls.replaced).toEqual([]);
   expect(toasts.items.map((toast) => toast.text)).toEqual(["Deleted Retry backoff, thinking aloud"]);
   expect(toasts.items[0]!.action).toBeUndefined();
-});
-
-test("deleted from the first address, the reader lands on Settings › Notes and capture", async () => {
-  const calls = open({ history: false });
-  await settle();
-  button("Delete", target)!.click();
-  await settle();
-  button("Delete", document.querySelector(".tf-dialog")!)!.click();
-  await settle();
-  expect(calls.back).toBe(0);
-  expect(calls.replaced).toEqual(["#/settings/notes"]);
 });

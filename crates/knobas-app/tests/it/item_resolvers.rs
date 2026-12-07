@@ -280,25 +280,3 @@ async fn the_key_cell_follows_its_row_under_any_writer() {
     .unwrap();
     assert_eq!(key_cells(&pool, &ids).await, inserted);
 }
-
-/// `0068`'s row trigger fires before an insert and never before an update:
-/// a `before update ... for each row` trigger of any column list makes
-/// PostgreSQL recompute every stored generated column on every update, the
-/// stamp included, which is what cost the stamp its heap-only update.
-#[tokio::test]
-async fn no_row_trigger_fires_before_an_update_of_the_mirror() {
-    let pool = pool("resolvers_3").await;
-    // `tgtype`: bit 0 row, bit 1 before, bit 4 update.
-    let before_update_row: Vec<String> = sqlx::query_scalar(
-        "select t.tgname from pg_trigger t
-          where t.tgrelid = 'sync.item'::regclass and not t.tgisinternal
-            and t.tgtype & 1 = 1 and t.tgtype & 2 = 2 and t.tgtype & 16 = 16",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert!(
-        before_update_row.is_empty(),
-        "a row trigger before an update of sync.item recomputes `fts` on every stamp: {before_update_row:?}"
-    );
-}

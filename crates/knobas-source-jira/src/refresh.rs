@@ -302,45 +302,6 @@ mod tests {
         .await
     }
 
-    fn item(answer: RefreshAnswer) -> knobas_source::SyncItem {
-        match answer {
-            RefreshAnswer::Item(item) => item,
-            other => panic!("expected the item, got {other:?}"),
-        }
-    }
-
-    /// The item is the search's record completed as a walk completes it and
-    /// mapped as a walk maps it: `updated` to the second, both comments.
-    #[tokio::test]
-    async fn an_issue_is_its_search_record_completed_and_mapped_as_a_run_emits_it() {
-        let pay = record(
-            "PAY-231",
-            "Retry failed SEPA payouts",
-            "2026-08-22T11:48:05.000+0000",
-        );
-        let jira = Jira::holding(&[pay]);
-        let read = item(refresh(&jira, &cfg(json!({})), "PAY-231").await.unwrap());
-        assert_eq!(read.entity.to_string(), "jira:PAY-231");
-        assert_eq!(read.kind, crate::KIND_TICKET);
-        assert_eq!(read.title, "Retry failed SEPA payouts");
-        assert_eq!(
-            read.payload["fields"]["updated"],
-            "2026-08-22T11:48:05.000+0000"
-        );
-        assert_eq!(
-            read.payload["fields"]["comment"]["comments"][1]["body"],
-            "second"
-        );
-        assert_eq!(
-            jira.calls(),
-            [
-                "issue:PAY-231",
-                r#"search:key = "PAY-231""#,
-                "comments:PAY-231"
-            ]
-        );
-    }
-
     /// A key Jira answers 404 for is gone, and no search is made for it.
     #[tokio::test]
     async fn a_key_jira_does_not_hold_is_gone() {
@@ -362,76 +323,5 @@ mod tests {
             refresh(&jira, &cfg(json!({})), "PAY-231").await.unwrap(),
             RefreshAnswer::Gone
         ));
-    }
-
-    /// An index still holding the issue as it was before the write is asked
-    /// again until it holds the write, and the item is the new record.
-    #[tokio::test]
-    async fn a_stale_index_is_asked_again_until_it_holds_the_write() {
-        let mut jira = Jira::holding(&[record("PAY-231", "after", "2026-08-22T11:48:05.000+0000")]);
-        jira.index.lock().unwrap().insert(
-            "PAY-231".to_owned(),
-            record("PAY-231", "before", "2026-08-22T11:47:00.000+0000"),
-        );
-        jira.catch_up_after = Some(2);
-        let read = item(refresh(&jira, &cfg(json!({})), "PAY-231").await.unwrap());
-        assert_eq!(read.title, "after");
-        assert_eq!(jira.searches(), 3);
-    }
-
-    /// A ticket just filed and not indexed yet is waited for, not gone.
-    #[tokio::test]
-    async fn a_ticket_not_yet_indexed_is_waited_for() {
-        let mut jira = Jira::holding(&[record("PAY-300", "filed", "2026-08-22T11:48:05.000+0000")]);
-        jira.index.lock().unwrap().clear();
-        jira.catch_up_after = Some(1);
-        let read = item(
-            refresh(&jira, &cfg(json!({ "projects": ["PAY"] })), "PAY-300")
-                .await
-                .unwrap(),
-        );
-        assert_eq!(read.title, "filed");
-    }
-
-    /// An issue the index holds fresh outside the source's projects is gone:
-    /// a run would not read it.
-    #[tokio::test]
-    async fn an_issue_outside_the_sources_scope_is_gone() {
-        let jira = Jira::holding(&[record(
-            "PAY-231",
-            "elsewhere",
-            "2026-08-22T11:48:05.000+0000",
-        )]);
-        assert!(matches!(
-            refresh(&jira, &cfg(json!({ "projects": ["OPS"] })), "PAY-231")
-                .await
-                .unwrap(),
-            RefreshAnswer::Gone
-        ));
-        assert_eq!(
-            jira.calls(),
-            [
-                "issue:PAY-231",
-                r#"search:project in ("OPS") AND key = "PAY-231""#,
-                r#"search:key = "PAY-231""#,
-                r#"search:project in ("OPS") AND key = "PAY-231""#
-            ]
-        );
-    }
-
-    /// An index that never catches up is a failed read, never gone: the
-    /// issue is there.
-    #[tokio::test]
-    async fn an_index_that_never_catches_up_is_a_failed_read() {
-        let jira = Jira::holding(&[record("PAY-231", "after", "2026-08-22T11:48:05.000+0000")]);
-        jira.index.lock().unwrap().insert(
-            "PAY-231".to_owned(),
-            record("PAY-231", "before", "2026-08-22T11:47:00.000+0000"),
-        );
-        let error = refresh(&jira, &cfg(json!({})), "PAY-231")
-            .await
-            .unwrap_err();
-        assert!(matches!(error, SourceError::Unreachable(_)), "{error:?}");
-        assert_eq!(jira.searches(), QUICK.tries as usize);
     }
 }

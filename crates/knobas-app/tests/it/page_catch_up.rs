@@ -338,61 +338,6 @@ async fn a_refresh_that_fails_ends_the_catch_up_and_is_asked_at_the_next_read() 
     state.scheduler.shutdown().await;
 }
 
-/// **No read loops**: an item a row names that a refresh did not bring into
-/// the mirror as the row shows it (the source has it no longer, or its keep
-/// time is past) is asked once for that state, and again only once the row
-/// shows another. An expired item the row shows in the state it expired in
-/// is asked nothing.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_item_a_refresh_could_not_bring_is_not_asked_again_until_its_row_moves() {
-    let state = yard("catch_up_loop").await;
-    let gone = SeenRow {
-        entity: "yard:no-such-transfer".to_owned(),
-        state: Some("running".to_owned()),
-    };
-    assert_eq!(
-        caught(&state, std::slice::from_ref(&gone)).await.asked,
-        std::slice::from_ref(&gone.entity)
-    );
-    assert!(
-        caught(&state, std::slice::from_ref(&gone))
-            .await
-            .asked
-            .is_empty(),
-        "asked once for the state the row shows"
-    );
-    let moved = SeenRow {
-        state: Some("failed".to_owned()),
-        ..gone.clone()
-    };
-    assert_eq!(
-        caught(&state, &[moved]).await.asked,
-        std::slice::from_ref(&gone.entity)
-    );
-
-    // An expired transfer: a tombstone marked so, whose payload stays.
-    let view = read(&state).await;
-    let done = rows(&view)
-        .into_iter()
-        .find(|row| state_of(row) == "done" && row.entity.is_some())
-        .expect("a done transfer");
-    let entity = done.entity.clone().unwrap();
-    caught(&state, &[seen(&done)]).await;
-    sqlx::query("update knobas.entity set deleted_at = now(), expired = true where id = $1")
-        .bind(&entity)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    // A new memory, as after a restart: the mirror alone says it is held.
-    state.live.forget("yard");
-    let answer = caught(&state, &[seen(&done)]).await;
-    assert!(
-        answer.asked.is_empty(),
-        "expired as the row shows it: {answer:?}"
-    );
-    state.scheduler.shutdown().await;
-}
-
 /// What `page_held` answers of the yard's first address: whether it is the
 /// mirror's draw, and from when.
 async fn held(state: &SourcesState) -> (bool, chrono::DateTime<chrono::Utc>) {

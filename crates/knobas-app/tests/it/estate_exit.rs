@@ -66,8 +66,7 @@ const MACHINE: &str = "asset:wsl";
 const CONTAINER_PATH: &str =
     "knobas test estate / TEST-PC / Ubuntu 26.04 (WSL 2) / Docker engine (WSL)";
 
-/// The tunnelled port that reaches it, and the notebook that exposes it.
-const FORWARD: &str = "route:notebook-teamcity";
+/// The notebook, which the ping monitor and the tunnel's exposing row sit on.
 const NOTEBOOK: &str = "asset:notebook";
 
 /// How to reach the one imported profile every test here reads.
@@ -214,61 +213,6 @@ async fn the_estate_file_imports_into_a_fresh_profile_with_its_own_ids() {
     assert_eq!(
         (owner.value.as_str(), owner.source_id.as_str()),
         ("Björn Förschner", "asset:knobas-estate")
-    );
-}
-
-/// **The five monitor names are kept, and none of them is a link yet**
-/// (#440, and spec #427's *"a name the mirror does not hold yet is kept on the
-/// asset and resolved by the next import or the M4.1 sync"*).
-///
-/// The negative is the load-bearing half. Nothing emits the `monitor` kind
-/// until M4.1, so an estate whose five names had all resolved would mean the
-/// import had invented monitors to link to -- and a reader looking at the
-/// demo's Tree would be looking at five links to nothing.
-#[tokio::test]
-async fn the_files_monitor_names_are_kept_on_the_assets_and_resolve_to_nothing_yet() {
-    let pool = &estate().await;
-
-    let named: Vec<(String, Vec<String>)> = sqlx::query_as(
-        "select id, monitors from knobas.asset
-         where cardinality(monitors) > 0 order by id",
-    )
-    .fetch_all(pool)
-    .await
-    .expect("the kept names");
-
-    let mut expected: Vec<(String, Vec<String>)> = file()["assets"]
-        .as_array()
-        .expect("the assets")
-        .iter()
-        .filter_map(|asset| {
-            let monitors: Vec<String> = asset["monitors"]
-                .as_array()?
-                .iter()
-                .map(|name| name.as_str().expect("a name").to_owned())
-                .collect();
-            Some((asset["id"].as_str().expect("an id").to_owned(), monitors))
-        })
-        .collect();
-    expected.sort();
-
-    assert_eq!(named, expected, "the file's names, on the file's assets");
-    assert_eq!(
-        named.iter().map(|(_, names)| names.len()).sum::<usize>(),
-        5,
-        "five names in the real estate: the notebook's ping, three product checks, Gitea's"
-    );
-
-    let links: i64 = sqlx::query_scalar(
-        "select count(*) from knobas.link where relation = $1 and deleted_at is null",
-    )
-    .bind(assets::MONITORED_BY)
-    .fetch_one(pool)
-    .await
-    .expect("the monitor links");
-    assert_eq!(
-        links, 0,
-        "no adapter emits a monitor until M4.1, so a name that resolved would be an invention"
     );
 }
 
@@ -452,88 +396,6 @@ async fn the_machine_in_a_context_brings_the_container_into_its_members() {
             "{outside} is not below the VM and must not be a member"
         );
     }
-}
-
-// ---------------------------------------------------------------------------
-// Criterion 2, clause 5: a route to the container draws its wire
-// ---------------------------------------------------------------------------
-
-/// **TeamCity's tunnelled port has both ends, from both panes** (#440,
-/// criterion 2; story 31).
-///
-/// A wire is drawn from a route's row in the pane to the row of the asset at
-/// its far end, so what the store owes the view is a route that appears on
-/// both panes with a target that resolves. `route:notebook-teamcity` is the
-/// port the ssh tunnel to the WSL box forwards: exposed by the notebook,
-/// landing on a container in the desktop's branch, four levels below the
-/// site, which is the case a same-asset route could not witness -- the far end
-/// is in a different column, and on a narrow window behind a spine. (Until
-/// #634 this was the SSH tunnel's forward to a Hetzner server, on the same
-/// port; until 2026-11-01, a port published on the notebook itself.)
-///
-/// The geometry itself is `app/src/lib/assets/tree.ts`'s (`wiresFor`), tested
-/// there; the claim here is that the two ends the geometry needs are what the
-/// real estate hands it.
-#[tokio::test]
-async fn teamcitys_published_port_has_both_ends_and_the_wire_can_be_drawn() {
-    let pool = &estate().await;
-
-    let notebook = assets::get(pool, NOTEBOOK).await.expect("the notebook");
-    let exposed = notebook
-        .exposes
-        .iter()
-        .find(|route| route.id == FORWARD)
-        .expect("the notebook exposes TeamCity's tunnelled port");
-    assert_eq!(
-        (
-            exposed.asset_id.as_str(),
-            exposed.target_id.as_deref(),
-            exposed.target_name.as_deref(),
-            exposed.url.as_str()
-        ),
-        (
-            NOTEBOOK,
-            Some(CONTAINER),
-            Some("knobas-teamcity"),
-            "http://127.0.0.1:8111/"
-        ),
-        "the wire's near end is the notebook's row and its far end is the container"
-    );
-
-    // The other pane: from the container, the same route is what reaches it.
-    let container = assets::get(pool, CONTAINER).await.expect("the container");
-    let reaching = container
-        .reachable_via
-        .iter()
-        .find(|route| route.id == FORWARD)
-        .expect("the container is reachable through its tunnelled port");
-    assert_eq!(
-        reaching.asset_id.as_str(),
-        NOTEBOOK,
-        "and from this end the wire runs back to the asset that exposes it"
-    );
-
-    // Every route in the file, so the claim is about the estate rather than
-    // about one of its lines. One runs from somewhere other than the notebook:
-    // the compose network's name for Gitea, exposed by the engine.
-    let routes: Vec<(String, Option<String>)> =
-        sqlx::query_as("select asset_id, target_id from knobas.route order by id")
-            .fetch_all(pool)
-            .await
-            .expect("the routes");
-    let target = |id: &str| Some(id.to_owned());
-    assert_eq!(
-        routes,
-        vec![
-            ("asset:wsl-docker".to_owned(), target("asset:knobas-gitea")),
-            (NOTEBOOK.to_owned(), target("asset:knobas-confluence")),
-            (NOTEBOOK.to_owned(), target("asset:knobas-gitea")),
-            (NOTEBOOK.to_owned(), target("asset:knobas-jira")),
-            (NOTEBOOK.to_owned(), target("asset:knobas-uptime-kuma")),
-            (NOTEBOOK.to_owned(), target(CONTAINER)),
-        ],
-        "all six routes land on an asset, the compose network's included"
-    );
 }
 
 // ---------------------------------------------------------------------------

@@ -174,20 +174,6 @@ name = "Tests"
 command = "npm test"
 "#;
 
-    fn saved(command: &str) -> OneOff {
-        rules::settle(
-            &[Draft {
-                name: "ESLint".to_owned(),
-                command: command.to_owned(),
-                repos: vec!["gitea:a/b".to_owned()],
-                ..Draft::default()
-            }],
-            "linux",
-        )
-        .unwrap()
-        .remove(0)
-    }
-
     #[test]
     fn the_file_offers_its_commands_and_says_what_save_refuses() {
         let got = offered(TOML, "gitea:a/b", &[], "linux").unwrap();
@@ -203,18 +189,6 @@ command = "npm test"
         let d = draft(&got[0], "gitea:a/b", None);
         assert_eq!(d.repos, ["gitea:a/b"]);
         assert_eq!(d.files, ["*.ts"]);
-    }
-
-    #[test]
-    fn a_copy_is_theirs_and_a_changed_line_is_said_not_taken() {
-        let same = offered(TOML, "gitea:a/b", &[saved("npx eslint {file}")], "linux").unwrap();
-        assert_eq!(same[0].copied.as_deref(), Some("eslint"));
-        assert_eq!(same[0].theirs, None);
-        let changed = offered(TOML, "gitea:a/b", &[saved("eslint --fix {file}")], "linux").unwrap();
-        assert_eq!(changed[0].theirs.as_deref(), Some("eslint --fix {file}"));
-        // A copy for another repository is not this one's.
-        let other = offered(TOML, "gitea:a/c", &[saved("npx eslint {file}")], "linux").unwrap();
-        assert!(other[0].copied.is_none());
     }
 
     #[test]

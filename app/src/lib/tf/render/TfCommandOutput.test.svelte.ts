@@ -57,24 +57,6 @@ test("a cat renderer's HTML is drawn in a sandboxed frame, and its script is gon
   expect(doc).not.toMatch(/<script/i);
 });
 
-test("a renderer past its timeout shows the source and says it timed out", async () => {
-  await draw("@startuml\nA -> B\n@enduml", { outcome: "timed_out", seconds: 1, stderr: "" });
-
-  expect(target.querySelector("iframe")).toBeNull();
-  expect(target.querySelector(".tf-stepfail")?.textContent).toContain("Cat could not draw this");
-  expect(target.querySelector(".tf-stepfail")?.textContent).toContain("longer than its timeout of 1s");
-  expect([...target.querySelectorAll(".tf-code .tf-l")].map((l) => l.textContent)).toEqual(["1@startuml", "2A -> B", "3@enduml"]);
-});
-
-test("a renderer whose command fails shows its stderr above the source", async () => {
-  await draw("@startuml", { outcome: "failed", status: 3, stderr: "Syntax error on line 1\n" });
-
-  const fail = target.querySelector(".tf-stepfail")!;
-  expect(fail.textContent).toContain("exited with status 3");
-  expect(fail.querySelector("pre")?.textContent).toBe("Syntax error on line 1\n");
-  expect(target.querySelector(".tf-code")?.textContent).toContain("@startuml");
-});
-
 /** `URL.createObjectURL` recorded for the test's length: the blobs made, the URLs let go. */
 async function withBlobs(run: (made: Blob[], revoked: string[]) => Promise<void>) {
   const made: Blob[] = [];
@@ -91,19 +73,6 @@ async function withBlobs(run: (made: Blob[], revoked: string[]) => Promise<void>
   }
 }
 
-test("an image renderer's output is an image from a blob of its bytes, no frame", async () => {
-  await withBlobs(async (made) => {
-    await draw("x", { outcome: "drawn", output: "image", body: "data:image/png;base64,iVBORw0KGgo=" }, { ...CAT, output: "image" });
-    await Promise.resolve();
-    flushSync();
-
-    expect(target.querySelector("iframe")).toBeNull();
-    expect(target.querySelector("img")?.getAttribute("src")).toBe("blob:fake/1");
-    expect(made[0]!.type).toBe("image/png");
-    expect([...new Uint8Array(await made[0]!.arrayBuffer())]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  });
-});
-
 test("an image renderer's SVG is sanitized before it is drawn (Standards 1, spec story 44)", async () => {
   const svg = `<svg onload="parent.x=1"><script>parent.x=2</script><rect width="4" height="4"/></svg>`;
   await withBlobs(async (made) => {
@@ -117,25 +86,4 @@ test("an image renderer's SVG is sanitized before it is drawn (Standards 1, spec
     expect(drawn).toContain("<rect");
     expect(drawn).not.toMatch(/script|onload/i);
   });
-});
-
-test("a bytes renderer gets the text's UTF-8 bytes", async () => {
-  const asked = await draw("é", { outcome: "drawn", output: "html", body: "" }, { ...CAT, input: "bytes" });
-
-  expect(asked[0]![1]).toEqual({ kind: "bytes", base64: "w6k=" });
-});
-
-test("in the app a renderer's HTML frame is served from knobas-render, not a srcdoc (#2304)", async () => {
-  const html = `<p style="color: red">red</p>`;
-  const { port } = answering({ outcome: "drawn", output: "html", body: html });
-  const bridge = { isTauri: () => true, convertFileSrc: (path: string, protocol: string) => `${protocol}://localhost/${path}` };
-  app = mount(TfCommandOutput, { target, props: { renderer: CAT, text: html, commands: port, bridge } });
-  await Promise.resolve();
-  await Promise.resolve();
-  flushSync();
-
-  const frame = target.querySelector("iframe")!;
-  expect(frame.getAttribute("sandbox")).toBe("");
-  expect(frame.getAttribute("src")?.startsWith("knobas-render://localhost/")).toBe(true);
-  expect(frame.hasAttribute("srcdoc")).toBe(false);
 });

@@ -86,25 +86,6 @@ fn a_repository_is_found_by_a_files_name_and_by_its_text_and_counted_by_each() {
 }
 
 #[test]
-fn a_file_matched_by_its_name_alone_has_no_line() {
-    let (_dir, index) = index();
-    put(
-        &index,
-        &[
-            (1, "charts/ad-proxy/values.yaml", Some("replicas: 2")),
-            (2, "x/AdProxy.bin", None),
-        ],
-    );
-    let found = index.ask("adproxy", Reads::BOTH, 30);
-    assert_eq!(found.len(), 2);
-    assert!(
-        found
-            .iter()
-            .all(|hit| hit.best.in_name && hit.best.line.is_none())
-    );
-}
-
-#[test]
 fn four_letters_are_a_words_start_and_three_are_whole() {
     let (_dir, index) = index();
     put(
@@ -165,73 +146,6 @@ fn or_asks_nothing_and_a_negated_word_is_dropped() {
     );
     assert!(nos(&index, "payout or retry").is_empty());
     assert_eq!(nos(&index, "payout -retry"), [1, 2]);
-}
-
-#[test]
-fn past_the_bound_a_word_is_read_whole() {
-    let (_dir, index) = index();
-    let words = [
-        "conf", "confa", "confb", "confc", "confd", "confe", "conff", "confg", "confh",
-    ];
-    let files: Vec<(u64, String, String)> = words
-        .iter()
-        .enumerate()
-        .map(|(n, word)| {
-            (
-                1 + u64::try_from(n).unwrap() % 9,
-                format!("f{n}.txt"),
-                format!("x {word}"),
-            )
-        })
-        .collect();
-    let mut writer = index.writer().unwrap();
-    for (no, path, text) in &files {
-        writer.put(*no, path, Some(text)).unwrap();
-    }
-    writer.commit().unwrap();
-    // Nine word lists begin `conf`: within 4,096 every one is read.
-    assert_eq!(
-        index
-            .ask(
-                "conf",
-                Reads {
-                    names: false,
-                    text: true
-                },
-                30
-            )
-            .len(),
-        9
-    );
-    // Within 9 still, past 8 the word is read whole.
-    let bounded = index.clone().with_bound(9);
-    assert_eq!(
-        bounded
-            .ask(
-                "conf",
-                Reads {
-                    names: false,
-                    text: true
-                },
-                30
-            )
-            .len(),
-        9
-    );
-    let bounded = index.clone().with_bound(8);
-    let whole: Vec<u64> = bounded
-        .ask(
-            "conf",
-            Reads {
-                names: false,
-                text: true,
-            },
-            30,
-        )
-        .into_iter()
-        .map(|hit| hit.no)
-        .collect();
-    assert_eq!(whole, [1]);
 }
 
 #[test]

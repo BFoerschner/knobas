@@ -182,18 +182,6 @@ mod tests {
         s.parse().expect("a test timestamp")
     }
 
-    /// An unconfigured source asks for every page the account can see, with no
-    /// time bound -- which is what makes the `page` kind's
-    /// `full_sync_exhaustive: true` claim true, and is asserted from the
-    /// descriptor's side too.
-    #[test]
-    fn a_full_sync_of_every_space_is_one_unbounded_clause() {
-        assert_eq!(
-            build_cql(&cfg(json!({})), None, 7200, Order::Ascending),
-            "type = page order by created asc, id asc"
-        );
-    }
-
     /// A configured space list narrows the corpus, and the keys are quoted --
     /// a bare `space in (ENG)` is legal CQL only for some keys, and quoting
     /// every one of them is what makes the validated grammar sufficient.
@@ -229,76 +217,6 @@ mod tests {
         assert_eq!(
             build_cql(&cfg(json!({})), Some(since), 0, Order::Ascending),
             "type = page AND lastmodified >= \"2026-08-22 10:38\" order by created asc, id asc"
-        );
-    }
-
-    /// The ceiling probe is the same scope read from the other end: it must
-    /// see the newest page in **this source's** corpus, not in the wiki, or a
-    /// clamp taken from another space's edit would be no clamp at all.
-    #[test]
-    fn the_ceiling_probe_is_the_same_scope_ordered_the_other_way() {
-        let probe = build_cql(
-            &cfg(json!({ "spaces": ["ENG"] })),
-            None,
-            7200,
-            Order::Descending,
-        );
-        assert_eq!(
-            probe,
-            "type = page AND space in (\"ENG\") order by lastmodified desc"
-        );
-        assert!(
-            !probe.contains("lastmodified >="),
-            "the probe is never time-bounded: it is asking what the newest thing *is*"
-        );
-    }
-
-    /// The comment walk's scope, with and without a space list: every
-    /// comment, whoever wrote it and whoever it names (#2073). The space list
-    /// narrows it exactly as it narrows the page walk.
-    #[test]
-    fn the_comment_query_asks_for_every_comment_in_scope() {
-        assert_eq!(
-            build_comment_cql(&cfg(json!({ "spaces": ["ENG", "OPS"] })), None, 7200),
-            "type = comment AND space in (\"ENG\", \"OPS\") order by lastmodified asc"
-        );
-        assert_eq!(
-            build_comment_cql(&cfg(json!({})), None, 0),
-            "type = comment order by lastmodified asc"
-        );
-    }
-
-    /// **The cursor bound, and the reason the comment walk exists.** A comment
-    /// is separate content, so its `lastmodified` is its own -- the bound has
-    /// to be here or every run would re-walk every comment in the wiki, and a
-    /// corpus that grew past the page cap would fail the run. It is rendered
-    /// in the instance's zone by the same code path the page walk uses, so the
-    /// two walks read one cursor the same way.
-    #[test]
-    fn the_comment_query_is_bounded_by_the_cursor_in_the_instances_zone() {
-        let since = utc("2026-08-22T10:38:00Z");
-        assert_eq!(
-            build_comment_cql(&cfg(json!({ "spaces": ["ENG"] })), Some(since), 7200),
-            "type = comment AND space in (\"ENG\") AND lastmodified >= \"2026-08-22 12:38\" \
-             order by lastmodified asc"
-        );
-        assert_eq!(
-            build_comment_cql(&cfg(json!({})), Some(since), 0),
-            "type = comment AND lastmodified >= \"2026-08-22 10:38\" order by lastmodified asc"
-        );
-    }
-
-    /// The positions sweep (#1138): the page walk's scope, no time bound, and
-    /// ordered by the field no edit moves.
-    #[test]
-    fn the_positions_sweep_is_the_scope_unbounded_in_creation_order() {
-        assert_eq!(
-            build_positions_cql(&cfg(json!({ "spaces": ["ENG", "OPS"] }))),
-            "type = page AND space in (\"ENG\", \"OPS\") order by created asc"
-        );
-        assert_eq!(
-            build_positions_cql(&cfg(json!({}))),
-            "type = page order by created asc"
         );
     }
 

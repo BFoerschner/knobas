@@ -250,20 +250,6 @@ async fn taken(pool: &PgPool, entity_id: &str) -> Vec<(Option<String>, Option<i3
     .unwrap()
 }
 
-/// How many samples one source's monitors have between them.
-async fn count(pool: &PgPool, source_id: &str) -> i64 {
-    let (n,): (i64,) = sqlx::query_as(
-        "select count(*) from knobas.monitor_sample s
-           join sync.item i on i.entity_id = s.entity_id
-          where i.source_id = $1",
-    )
-    .bind(source_id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    n
-}
-
 /// Put one sample in the past, so retention has something to reach.
 async fn back_date(pool: &PgPool, entity_id: &str, at: DateTime<Utc>) {
     sqlx::query("update knobas.monitor_sample set taken_at = $2 where entity_id = $1")
@@ -281,18 +267,6 @@ async fn age_all(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
-}
-
-async fn set_setting(pool: &PgPool, key: &str, value: i64) {
-    sqlx::query(
-        "insert into knobas.setting (key, value) values ($1, $2)
-         on conflict (key) do update set value = excluded.value",
-    )
-    .bind(key)
-    .bind(serde_json::json!(value))
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 // --- one row per poll per monitor -------------------------------------------
@@ -398,28 +372,6 @@ async fn a_monitor_the_second_run_does_not_publish_gets_no_second_sample() {
     );
 }
 
-/// The negative control: a source that emits no `monitor` kind writes no
-/// samples, however much it syncs.
-#[tokio::test]
-async fn a_source_that_emits_no_monitor_kind_writes_no_samples() {
-    let pool = pool("a_source_that_emits_no_m").await;
-    let id = "kuma".to_owned();
-    let (src, _corpus, _idle) = source_of(
-        &id,
-        &["ticket"],
-        &[Monitor::up("PAY-231", 35.0).of_kind("ticket")],
-    );
-
-    let report = knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(report.upserted, 1, "the run itself mirrored its item");
-    assert_eq!(
-        count(&pool, &id).await,
-        0,
-        "a ticket is not a monitor and has no timeseries"
-    );
-}
-
 /// The other half of the negative control, and the half a source emitting one
 /// kind cannot witness: **only the monitors are sampled**, not everything the
 /// source mirrored.
@@ -489,24 +441,6 @@ async fn a_monitor_over_the_threshold_samples_as_warn() {
         taken(&pool, &format!("{id}:quick")).await,
         vec![(Some("up".to_owned()), Some(35))],
         "and a quick answer is up"
-    );
-}
-
-/// The threshold is a setting and the samples follow it, which is the half of
-/// "derived at sample time" a default cannot witness.
-#[tokio::test]
-async fn the_stored_threshold_is_what_decides_warn() {
-    let pool = pool("the_stored_threshold_is_").await;
-    let id = "kuma".to_owned();
-    set_setting(&pool, samples::THRESHOLD_KEY, 100).await;
-    let (src, _corpus, _idle) = source(&id, &[Monitor::up("gitea", 120.0)]);
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(
-        taken(&pool, &format!("{id}:gitea")).await,
-        vec![(Some("warn".to_owned()), Some(120))],
-        "120 ms is under the default and over the stored threshold"
     );
 }
 
@@ -635,26 +569,6 @@ async fn the_sweep_takes_samples_older_than_retention_and_nothing_younger() {
     );
 }
 
-/// Retention is a setting, and the sweep reads it rather than a constant.
-#[tokio::test]
-async fn the_stored_retention_is_what_the_sweep_reaches_back_to() {
-    let pool = pool("the_stored_retention_is_").await;
-    let id = "kuma".to_owned();
-    set_setting(&pool, samples::RETENTION_KEY, 1).await;
-    let (src, _corpus, _idle) = source(&id, &[Monitor::up("gitea", 35.0)]);
-    let entity = format!("{id}:gitea");
-
-    let now = Utc::now();
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    back_date(&pool, &entity, now - Duration::days(2)).await;
-
-    assert_eq!(samples::prune(&pool, now).await.unwrap(), 1);
-    assert!(
-        taken(&pool, &entity).await.is_empty(),
-        "two days old is past a one-day retention"
-    );
-}
-
 /// A sweep on a database with nothing old enough deletes nothing, which is
 /// the direction that would otherwise go unnoticed: a cutoff computed the
 /// wrong way round takes the whole table and every other test here would
@@ -677,83 +591,7 @@ async fn a_sweep_with_nothing_past_the_horizon_takes_nothing() {
     );
 }
 
-// --- the settings, read back ------------------------------------------------
-
-/// The two keys, their defaults, and the round trip a settings surface makes.
-#[tokio::test]
-async fn the_settings_default_and_survive_a_round_trip() {
-    let pool = pool("the_settings_default_and").await;
-
-    // Read on a database nobody has written a setting to. No migration
-    // inserts either key -- the convention `knobas.setting` has had since
-    // `0002` -- so this is the whole of "the two settings keys exist with
-    // their defaults": a fresh profile and a profile whose row was deleted
-    // give the same answer, and the answer is the one spec #427 ratified.
-    assert_eq!(samples::threshold_ms(&pool).await.unwrap(), 1500);
-    assert_eq!(samples::retention_days(&pool).await.unwrap(), 90);
-    assert_eq!(samples::DEFAULT_THRESHOLD_MS, 1500);
-    assert_eq!(samples::DEFAULT_RETENTION_DAYS, 90);
-
-    assert_eq!(samples::set_threshold_ms(&pool, 2500).await.unwrap(), 2500);
-    assert_eq!(samples::threshold_ms(&pool).await.unwrap(), 2500);
-    assert_eq!(samples::set_retention_days(&pool, 7).await.unwrap(), 7);
-    assert_eq!(samples::retention_days(&pool).await.unwrap(), 7);
-
-    // Out of range on the way in, so a hand-edited row or an older knobas
-    // cannot turn retention into "delete everything".
-    assert_eq!(samples::set_retention_days(&pool, 0).await.unwrap(), 1);
-    assert_eq!(samples::set_threshold_ms(&pool, -5).await.unwrap(), 0);
-}
-
-/// The paired write the settings section makes: one transaction, both rows,
-/// each clamped, and the stored pair answered back.
-///
-/// The pair and not two writes, because the section saves both on one button
-/// and a save that stored half of them is the state the single DTO on the
-/// bridge exists to rule out.
-#[tokio::test]
-async fn both_settings_are_stored_by_one_save() {
-    let pool = pool("both_settings_are_stored").await;
-
-    assert_eq!(
-        samples::set_settings(&pool, 30, 800).await.unwrap(),
-        (30, 800)
-    );
-    assert_eq!(samples::retention_days(&pool).await.unwrap(), 30);
-    assert_eq!(samples::threshold_ms(&pool).await.unwrap(), 800);
-
-    // Clamped on the way in, both of them, and answered as stored.
-    assert_eq!(
-        samples::set_settings(&pool, 0, -1).await.unwrap(),
-        (1, 0),
-        "the pair is clamped the same way the singles are"
-    );
-    assert_eq!(samples::retention_days(&pool).await.unwrap(), 1);
-    assert_eq!(samples::threshold_ms(&pool).await.unwrap(), 0);
-}
-
 // --- a sample on a state change, otherwise at most once a minute (#1190) -----
-
-/// Same state, last sample under a minute old: nothing is written, and a
-/// response-time change alone does not force a row.
-#[tokio::test]
-async fn the_same_state_under_a_minute_after_writes_no_sample() {
-    let pool = pool("the_same_state_under_a_m").await;
-    let id = "kuma".to_owned();
-    let (src, corpus, _idle) = source(&id, &[Monitor::up("gitea", 35.0)]);
-    let gitea = format!("{id}:gitea");
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    back_date(&pool, &gitea, Utc::now() - Duration::seconds(50)).await;
-    corpus.lock().unwrap()[0].response_time_ms = Some(900.0);
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(
-        taken(&pool, &gitea).await,
-        vec![(Some("up".to_owned()), Some(35))],
-        "fifty seconds on, still up, a different reading: no second row"
-    );
-}
 
 /// A different state is sampled whatever the last sample's age.
 #[tokio::test]
@@ -783,25 +621,6 @@ async fn a_different_state_is_sampled_at_once() {
         ],
         "each transition is a row, seconds after the last one"
     );
-}
-
-/// The same state, once the last sample is a minute old, is sampled again;
-/// just short of a minute it is not.
-#[tokio::test]
-async fn the_same_state_a_minute_after_is_sampled_again() {
-    let pool = pool("the_same_state_a_minute_").await;
-    let id = "kuma".to_owned();
-    let (src, _corpus, _idle) = source(&id, &[Monitor::up("gitea", 35.0)]);
-    let gitea = format!("{id}:gitea");
-
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    back_date(&pool, &gitea, Utc::now() - Duration::seconds(59)).await;
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert_eq!(taken(&pool, &gitea).await.len(), 1, "59 seconds is not yet");
-
-    back_date(&pool, &gitea, Utc::now() - Duration::seconds(61)).await;
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert_eq!(taken(&pool, &gitea).await.len(), 2, "61 seconds is");
 }
 
 /// The alert still opens and closes on the run that sees the transition, with

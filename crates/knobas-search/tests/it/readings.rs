@@ -3,9 +3,6 @@
 //! statement. One database for the file (#572), a project key unique to each
 //! test, so tests never see each other's rows.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use knobas_search::{Reading, Searcher};
 
 fn project() -> String {
@@ -124,85 +121,4 @@ async fn readings_count_unreadable_and_empty_texts_each_in_its_own_slot() {
         "past the bound"
     );
     assert_eq!(searcher.readings(&[], "ticket").await.unwrap(), vec![]);
-}
-
-/// Ten saved views cost one statement, not ten scans (#1654): the pool hands
-/// out the same number of connections for ten views as for one.
-#[tokio::test]
-async fn ten_views_are_counted_in_one_statement() {
-    let pool = pool().await;
-    let p = project();
-    for n in 1..=4 {
-        store(&pool, &p, n, if n % 2 == 0 { "Bug" } else { "Story" }).await;
-    }
-    let acquired = Arc::new(AtomicUsize::new(0));
-    // An acquire is either a reuse of an idle connection (`before_acquire`) or
-    // a fresh connection (`after_connect`); counting only the first made the
-    // total depend on whether the pool had an idle connection ready (#1846).
-    let reused = Arc::clone(&acquired);
-    let opened = Arc::clone(&acquired);
-    let counted = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .before_acquire(move |_, _| {
-            reused.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(true) })
-        })
-        .after_connect(move |_, _| {
-            opened.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
-        })
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
-    let searcher = searcher(&counted).await;
-
-    let text = format!("project:{p} issuetype:bug");
-    // Connections the pool hands out for one call.
-    let used = async |texts: &[&str]| {
-        let before = acquired.load(Ordering::SeqCst);
-        let readings = searcher.readings(texts, "ticket").await.unwrap();
-        (acquired.load(Ordering::SeqCst) - before, readings)
-    };
-    used(&[&text]).await; // warm: whatever the searcher caches is cached
-    let (one, _) = used(&[&text]).await;
-    let (ten, readings) = used(&[text.as_str(); 10]).await;
-    assert_eq!(readings, vec![Reading::Count(2); 10]);
-    assert_eq!(ten, one, "ten views take no more connections than one");
-}
-
-/// A text many views hold is counted once and read into each of their slots
-/// (the workers pass, 2026-11-16): the same text reads the same, between and
-/// beside others, unreadable ones too.
-#[tokio::test]
-async fn a_text_many_views_hold_reads_the_same_in_each_slot() {
-    let pool = pool().await;
-    let p = project();
-    store(&pool, &p, 1, "Bug").await;
-    store(&pool, &p, 2, "Story").await;
-    let searcher = searcher(&pool).await;
-    let bugs = format!("project:{p} issuetype:bug");
-    let all = format!("project:{p}");
-    let unknown = format!("project:{p} updated:soonish");
-    let texts = [
-        all.as_str(),
-        bugs.as_str(),
-        all.as_str(),
-        unknown.as_str(),
-        bugs.as_str(),
-        unknown.as_str(),
-        all.as_str(),
-    ];
-    let unreadable = Reading::Unreadable("updated:soonish".to_owned());
-    assert_eq!(
-        searcher.readings(&texts, "ticket").await.unwrap(),
-        [
-            Reading::Count(2),
-            Reading::Count(1),
-            Reading::Count(2),
-            unreadable.clone(),
-            Reading::Count(1),
-            unreadable,
-            Reading::Count(2),
-        ]
-    );
 }

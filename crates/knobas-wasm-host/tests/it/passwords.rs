@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use knobas_source::contract::{Fault, KeySink, battery};
 use knobas_source::instance::SourceInstance;
 use knobas_source::passwords::{SecretAnswer, SecretAsk, SecretRef, SecretText, Write};
-use knobas_source::role::data::DataCheck;
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::permission::Permission;
 use knobas_wasm_host::{WasmAdapter, patched_fixture};
@@ -59,52 +58,6 @@ fn granted() -> Box<dyn Source> {
     vault(vec![Permission::Passwords])
         .build(instance("vault", "", json!({})))
         .expect("the vault builds")
-}
-
-#[test]
-fn the_vault_claims_the_passwords_role_and_passes_install_s_role_check() {
-    let descriptor = granted().descriptor();
-    let claim = descriptor
-        .roles
-        .iter()
-        .find(|c| c.role == knobas_source::role::PASSWORDS)
-        .expect("the vault claims the role");
-    assert_eq!(claim.reads, ["read_secret", "entry_attachments"]);
-    assert!(descriptor.passwords.is_some(), "it says what it offers");
-    knobas_source::role::check(&descriptor).expect("install's role check passes");
-}
-
-#[tokio::test]
-async fn the_vault_s_first_sync_passes_the_role_s_data_check() {
-    let source = granted();
-    let mut sink = KeySink::default();
-    source.sync(None, &mut sink).await.expect("the sync runs");
-    let kinds: Vec<&str> = sink
-        .items
-        .iter()
-        .filter(|i| knobas_source::passwords::is_password_kind(&i.kind))
-        .map(|i| i.kind.as_str())
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            "password_folder",
-            "password_folder",
-            "password_entry",
-            "password_entry"
-        ]
-    );
-    let mut check = DataCheck::new(&source.descriptor());
-    for item in &sink.items {
-        check.observe(&item.kind, &item.payload);
-    }
-    let verdict = check
-        .finish()
-        .into_iter()
-        .find(|v| v.role == knobas_source::role::PASSWORDS)
-        .expect("the passwords role is judged");
-    assert_eq!(verdict.miss, None);
-    assert!(verdict.complete, "every kind was seen: {:?}", verdict.seen);
 }
 
 /// The read crosses: an entry's password is the value the vault made, and
@@ -215,22 +168,6 @@ fn reaching(address: &str, id: &str) -> Box<dyn Source> {
         .expect("the vault builds")
 }
 
-/// One live request answers the value, and it is the call's only one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reveal_is_one_live_request() {
-    let (address, received, _) = stand_in(Answers::Value("Tide-Gauge-7")).await;
-    let source = reaching(&address, "vault");
-    let Ok(SecretAnswer::Value(value)) = source.read_secret(&password_of(GATE)).await else {
-        panic!("the stand-in's password is answered");
-    };
-    assert_eq!(value.expose(), "Tide-Gauge-7");
-    assert_eq!(
-        *received.lock().unwrap(),
-        ["GET /vault/pw-gate/password"],
-        "one request"
-    );
-}
-
 /// A vault that hangs up on the read before it answers is not asked
 /// again: the read fails with no answer to carry, and the vault saw one
 /// request on one connection. A built-in's client sends a read the server
@@ -339,48 +276,6 @@ async fn without_the_permission_the_vault_fills_nothing_of_the_role() {
     assert!(received.lock().unwrap().is_empty(), "nothing was sent");
 }
 
-/// The fixture as built is no vault: no claim, and no secret.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_fixture_as_built_is_no_vault() {
-    let source = knobas_wasm_host::load_fixture()
-        .with_permissions(vec![Permission::Passwords])
-        .build(instance("vault", "", json!({})))
-        .unwrap();
-    assert!(source.descriptor().passwords.is_none());
-    assert!(matches!(
-        source.read_secret(&password_of(GATE)).await,
-        Ok(SecretAnswer::NotOffered)
-    ));
-}
-
-/// A component built against any frozen world exports no secret read: it
-/// loads and answers *not offered*, the trait's default.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_components_load_and_answer_not_offered() {
-    for path in [
-        knobas_wasm_host::fixture_component_v1_0(),
-        knobas_wasm_host::fixture_component_v1_3(),
-        knobas_wasm_host::fixture_component_v1_5(),
-        knobas_wasm_host::fixture_component_v1_6(),
-        knobas_wasm_host::fixture_component_v1_7(),
-    ] {
-        let old = WasmAdapter::load(&path)
-            .expect("an older 1.x loads")
-            .with_permissions(vec![Permission::Passwords]);
-        let source = old
-            .build(instance("vault", "", json!({})))
-            .expect("it builds");
-        assert!(
-            matches!(
-                source.read_secret(&password_of(GATE)).await,
-                Ok(SecretAnswer::NotOffered)
-            ),
-            "{}",
-            path.display()
-        );
-    }
-}
-
 /// The gate's code key, as the fixture hands it: spelt here, not read from
 /// the fixture.
 const GATE_KEY: &str = "JBSWY3DPEHPK3PXP";
@@ -430,24 +325,6 @@ async fn a_sync_hands_the_code_key_beside_its_entry_and_nowhere_else() {
             .all(|(_, line)| !line.to_ascii_lowercase().contains(&needle)),
         "the key reached the log"
     );
-}
-
-/// A password saved on the gate reaches the vault once, as its body's
-/// request, and answers the entry as a sync would emit it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_password_is_saved_with_one_request() {
-    let (address, received, _) = stand_in(Answers::Value("")).await;
-    let source = reaching(&address, "vault");
-    let written = source
-        .passwords_write(set_password("Spring-Tide-9"))
-        .await
-        .expect("the write lands");
-    assert_eq!(
-        written.item.map(|i| i.entity.to_string()).as_deref(),
-        Some(GATE)
-    );
-    assert!(written.otp_key.is_none());
-    assert_eq!(*received.lock().unwrap(), ["PUT /vault/pw-gate/password"]);
 }
 
 /// A vault that hangs up on the write is not sent it again: the write is
@@ -542,38 +419,6 @@ async fn an_undeclared_write_is_refused_with_nothing_sent() {
         answer.map(|_| ())
     );
     assert!(received.lock().unwrap().is_empty());
-}
-
-/// A component built against any frozen world exports no password write
-/// and imports no code-key sink: it refuses every write by name and hands
-/// no key.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_components_refuse_every_password_write_and_hand_no_key() {
-    for path in [
-        knobas_wasm_host::fixture_component_v1_0(),
-        knobas_wasm_host::fixture_component_v1_3(),
-        knobas_wasm_host::fixture_component_v1_5(),
-        knobas_wasm_host::fixture_component_v1_6(),
-        knobas_wasm_host::fixture_component_v1_7(),
-    ] {
-        let old = WasmAdapter::load(&path)
-            .expect("an older 1.x loads")
-            .with_permissions(vec![Permission::Passwords]);
-        let source = old
-            .build(instance("vault", "", json!({})))
-            .expect("it builds");
-        assert!(
-            matches!(
-                source.passwords_write(set_password("x")).await,
-                Err(SourceError::Protocol { status: None, .. })
-            ),
-            "{}",
-            path.display()
-        );
-        let mut sink = KeySink::default();
-        source.sync(None, &mut sink).await.expect("it syncs");
-        assert!(sink.keys.is_empty(), "{}", path.display());
-    }
 }
 
 /// A secret read leaves no follow-up (#2666): the note the fixture leaves

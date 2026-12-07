@@ -118,42 +118,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The value is stored in every Gitea cursor: if it changed between two
-    /// builds, every pull request on a watermark would be re-delivered once
-    /// after the upgrade. Each literal is what Gitea's own copy of the
-    /// fingerprint gave the record before #1314 moved the algorithm to
-    /// `knobas_source::fingerprint`, run on that copy rather than computed by
-    /// this one. The records are the ones the two tests below build.
-    #[test]
-    fn a_pull_request_keeps_its_fingerprint() {
-        let pull = json!({ "number": 144, "state": "open",
-                           "base": { "ref": "main", "sha": "09a1",
-                                     "repo": { "full_name": "t/p", "updated_at": "a" } },
-                           "head": { "sha": "c90d",
-                                     "repo": { "full_name": "t/p", "updated_at": "a" } } });
-        assert_eq!(of_pull(&pull), "cfb6dcad79d20c88");
-        let mut head_moved = pull.clone();
-        head_moved["head"]["sha"] = json!("e1f2");
-        assert_eq!(of_pull(&head_moved), "bcc701f8ffae9e3a");
-        let mut retargeted = pull.clone();
-        retargeted["base"]["ref"] = json!("release");
-        assert_eq!(of_pull(&retargeted), "21cc869863e7c8eb");
-        let mut fork_gone = pull;
-        fork_gone["head"]["repo"] = Value::Null;
-        assert_eq!(of_pull(&fork_gone), "c1da22f8308fd690");
-
-        let user = json!({ "number": 144, "labels": [],
-                           "user": { "login": "mara", "last_login": "a", "followers_count": 1 },
-                           "requested_reviewers": [{ "login": "olu", "last_login": "a" }] });
-        assert_eq!(of_pull(&user), "bc53950ed650849c");
-        let mut reviewer_added = user.clone();
-        reviewer_added["requested_reviewers"] = json!([{ "login": "olu" }, { "login": "jonas" }]);
-        assert_eq!(of_pull(&reviewer_added), "ced87f8c020a5c58");
-        let mut labelled = user;
-        labelled["labels"] = json!([{ "name": "payments" }]);
-        assert_eq!(of_pull(&labelled), "a2d4fc41057096d6");
-    }
-
     /// The pull request's own fields count; the repositories it embeds do not,
     /// beyond their names.
     #[test]

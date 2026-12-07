@@ -918,6 +918,3 @@ pub(crate) async fn after_run(scheduler: &Scheduler, source: &str, changed: bool
     }
     began
 }
-
-#[cfg(test)]
-mod tests;

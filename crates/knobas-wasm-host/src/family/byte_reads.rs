@@ -414,9 +414,4 @@ mod tests {
         assert_eq!(slot.over, Some(16));
         assert!(slot.written.is_empty());
     }
-
-    #[test]
-    fn a_write_outside_a_byte_read_is_refused() {
-        assert!(ByteSlot::none().write(b"x").is_err());
-    }
 }

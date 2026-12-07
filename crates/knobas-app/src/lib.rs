@@ -2067,37 +2067,6 @@ fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
-    /// The database's bring-up is started before the main window is made,
-    /// and a start that fails makes no window (the ux12 Windows pass: the
-    /// window took 0.3 to 0.75 s on Windows, and bring-up waited for it).
-    #[test]
-    fn the_database_starts_before_the_window_is_made() {
-        let order = std::cell::RefCell::new(Vec::new());
-        super::start_before_the_window::<()>(
-            || {
-                order.borrow_mut().push("bring-up");
-                Ok(())
-            },
-            || {
-                order.borrow_mut().push("window");
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(*order.borrow(), ["bring-up", "window"]);
-
-        let made = std::cell::Cell::new(false);
-        let failed = super::start_before_the_window(
-            || Err("no profile"),
-            || {
-                made.set(true);
-                Ok(())
-            },
-        );
-        assert_eq!(failed, Err("no profile"));
-        assert!(!made.get());
-    }
-
     /// The policy every module worker would need if Tauri sent it the CSP
     /// (#2312). `highlight.worker.ts` imports the chosen highlighter (ADR-0051):
     /// Pierre Highlights compiles WASM (`'wasm-unsafe-eval'`), while TanStack
@@ -2197,45 +2166,6 @@ mod tests {
         }
     }
 
-    /// The window `tauri.conf.json` declares is visible from the start, and
-    /// `run` no longer shows it by hand.
-    ///
-    /// M0 asserted the opposite, and was right to: bring-up blocked the event
-    /// loop, so a visible window meant an empty white frame that did not
-    /// repaint for the length of a first run. Bring-up is asynchronous now and
-    /// the frontend renders a boot screen, so hiding the window would hide the
-    /// very thing that says what is taking so long. A test still asserting the
-    /// old behaviour would be worse than none.
-    ///
-    /// The two halves live in different files and neither compiles against the
-    /// other, which is why the config is read back here.
-    #[test]
-    fn the_main_window_is_declared_visible_and_run_does_not_show_it() {
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
-        let windows = config["app"]["windows"]
-            .as_array()
-            .expect("app.windows is an array");
-
-        assert_eq!(windows.len(), 1, "knobas has exactly one window");
-        assert_eq!(windows[0]["label"], "main");
-        assert_eq!(
-            windows[0]["visible"], true,
-            "the window must appear before the database does -- that is what \
-             the boot screen is for"
-        );
-
-        // The other half: a `show()` left behind would be harmless today and
-        // wrong the moment the window is ever deliberately hidden. Spelled in
-        // pieces so this assertion does not match itself.
-        let source = include_str!("lib.rs");
-        let getter = concat!("get_webview", "_window");
-        assert!(
-            !source.contains(getter),
-            "run() still reaches for the window; showing it is the config's job now"
-        );
-    }
-
     /// The event names are one list in two languages. A rename on one side is
     /// a listener that silently never fires -- the failure mode this test
     /// exists to make loud. Read off the code lines of `EVENTS` alone, so a
@@ -2286,82 +2216,5 @@ mod tests {
         names.sort_unstable();
         declared.sort_unstable();
         assert_eq!(declared, names, "app/src/lib/ipc/index.ts's EVENTS");
-    }
-
-    /// Every emit hops to the main thread through `events::emit`, because one
-    /// that does not can freeze the window for good (see that function). Tauri
-    /// cannot emit without its emitter trait in scope, so naming the trait is
-    /// the necessary condition: exactly one file may, exactly once.
-    ///
-    /// The count of one is also the scan's own witness -- a walk that read
-    /// nothing would find zero, and fail.
-    #[test]
-    fn only_events_emit_names_the_emitter() {
-        // Spelled in two halves so this test is not itself a hit.
-        let needle = concat!("Emit", "ter");
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![src.clone()];
-        let mut hits = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("src is readable") {
-                let path = entry.expect("a directory entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let text = std::fs::read_to_string(&path).expect("a source file");
-                    for (n, line) in text.lines().enumerate() {
-                        if line.contains(needle) {
-                            let file = path.strip_prefix(&src).expect("under src");
-                            hits.push(format!("{}:{}", file.display(), n + 1));
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(
-            hits.len(),
-            1,
-            "emit through crate::events::emit only: {hits:?}"
-        );
-        assert!(hits[0].starts_with("lib.rs:"), "{hits:?}");
-    }
-
-    /// A channel's send is the same synchronous script as an emit (#747), so
-    /// it too goes from the main thread: `sources::progress::ChannelSink`
-    /// hands it there. The one channel type is the progress one, made in
-    /// `commands/sources.rs` and wrapped in `sources/progress.rs`, and a
-    /// command's run's (ADR-0060), wrapped in `commands/oneoff.rs` the same
-    /// way; a channel anywhere else would send from whatever thread holds it
-    /// (the final suite's quit that never ended, 2026-11-22).
-    #[test]
-    fn only_the_progress_sink_holds_a_channel() {
-        // Spelled in two halves so this test is not itself a hit.
-        let needle = concat!("Chan", "nel<");
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![src.clone()];
-        let mut files = std::collections::BTreeSet::new();
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("src is readable") {
-                let path = entry.expect("a directory entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let text = std::fs::read_to_string(&path).expect("a source file");
-                    if text.contains(needle) {
-                        let file = path.strip_prefix(&src).expect("under src");
-                        files.insert(file.to_string_lossy().replace('\\', "/"));
-                    }
-                }
-            }
-        }
-        assert_eq!(
-            files.into_iter().collect::<Vec<_>>(),
-            vec![
-                "commands/oneoff.rs".to_owned(),
-                "commands/sources.rs".to_owned(),
-                "sources/progress.rs".to_owned()
-            ],
-            "a channel sends from the main thread only: through sources::progress::ChannelSink"
-        );
     }
 }

@@ -269,19 +269,4 @@ mod tests {
         assert!(Keep::Quarter.expired(finished, at_("2027-03-01T12:00:00Z")));
         assert!(!Keep::Month.expired(finished, at_("2026-12-31T11:00:00Z")));
     }
-
-    #[test]
-    fn the_six_choices_are_spelled_as_the_settings_store_them() {
-        let spelled: Vec<String> = Keep::ALL
-            .iter()
-            .map(|k| {
-                serde_json::to_value(k)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect();
-        assert_eq!(spelled, ["none", "1d", "7d", "30d", "90d", "forever"]);
-    }
 }

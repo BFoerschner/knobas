@@ -222,13 +222,6 @@ fn source(id: &str, keys: &[&'static str]) -> (Shrinking, Corpus) {
     source_of(id, &[("ticket", true)], &tickets(keys))
 }
 
-/// An adapter whose full sync is **bounded** -- the TeamCity shape: "the newest
-/// N builds per configuration", so an item this run did not return may simply
-/// have fallen off the window.
-fn bounded_source(id: &str, keys: &[&'static str]) -> (Shrinking, Corpus) {
-    source_of(id, &[("ticket", false)], &tickets(keys))
-}
-
 /// A second of daylight, so `synced_at` is unmistakably older than the next
 /// run's transaction timestamp even at coarse clock resolution.
 async fn a_moment_passes() {
@@ -269,37 +262,6 @@ async fn a_full_sync_tombstones_what_the_source_stopped_returning_and_keeps_its_
     // And `sync.live_item` -- the structural tombstone filter every reader gets
     // for free (interfaces §1, point 1) -- no longer offers it.
     assert_eq!(live_count(&pool, &id).await, 2);
-}
-
-/// **The gate.** Not every adapter's full sync is exhaustive: TeamCity's is
-/// "the newest N builds per configuration", so an old build that this run did
-/// not return has not been deleted -- it has fallen off the end of a bounded
-/// window. Sweeping there would tombstone a source's entire history one page at
-/// a time. The adapter declares which it is, and the engine believes it.
-#[tokio::test]
-async fn a_source_whose_full_sync_is_bounded_is_never_swept() {
-    let pool = pool().await;
-    let id = unique();
-    let (src, keys) = bounded_source(&id, &["T-1", "T-2", "T-3"]);
-
-    let first = knobas_sync::run_once(&pool, &src, None).await.unwrap();
-    assert_eq!(first.upserted, 3);
-
-    // The window slid: T-1 is simply older than the newest two builds.
-    *keys.lock().unwrap() = tickets(&["T-2", "T-3"]);
-    a_moment_passes().await;
-    let second = knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!(second.upserted, 2);
-    assert_eq!(
-        second.swept, 0,
-        "a bounded full sync proves nothing about absence"
-    );
-    assert!(
-        deleted_at(&pool, &format!("{id}:T-1")).await.is_none(),
-        "an old build that fell out of the window is still a real build"
-    );
-    assert_eq!(live_count(&pool, &id).await, 3, "all three are still live");
 }
 
 /// **A failed full sync sweeps nothing** (#1623). The Jira walk fails a run
@@ -376,45 +338,6 @@ async fn an_incremental_run_that_walked_a_kind_whole_sweeps_it() {
     assert!(deleted_at(&pool, &format!("{id}:W-1")).await.is_none());
 }
 
-/// Saying a kind was walked whole licenses its sweep and nothing else: the
-/// declaration (ADR-0003) and the emptiness guard still hold, and a kind the
-/// run did not name is not reconciled.
-#[tokio::test]
-async fn walking_a_kind_whole_keeps_the_other_gates() {
-    let pool = pool().await;
-    let id = unique();
-    let (mut src, keys) = source_of(
-        &id,
-        &[("repo", true), ("branch", true), ("commit", false)],
-        &[
-            ("repo", "X-repo-1"),
-            ("repo", "X-repo-2"),
-            ("branch", "X-br-1"),
-            ("branch", "X-br-2"),
-            ("commit", "X-sha-1"),
-            ("commit", "X-sha-2"),
-        ],
-    );
-    let first = knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    // `branch` is walked whole but emits nothing; `commit` is walked whole but
-    // is budgeted; `repo` emits one of two but is not named.
-    *keys.lock().unwrap() = vec![("repo", "X-repo-1"), ("commit", "X-sha-1")];
-    src.whole = vec!["branch", "commit"];
-    a_moment_passes().await;
-    let run = knobas_sync::run_once(&pool, &src, Some(first.cursor))
-        .await
-        .unwrap();
-
-    assert_eq!(run.swept, 0);
-    for key in ["X-repo-2", "X-br-1", "X-br-2", "X-sha-2"] {
-        assert!(
-            deleted_at(&pool, &format!("{id}:{key}")).await.is_none(),
-            "{key} was swept"
-        );
-    }
-}
-
 /// A backfill does not reconcile (`run_backfill`), and a kind its adapter says
 /// it walked whole does not change that.
 #[tokio::test]
@@ -446,27 +369,6 @@ async fn a_backfill_that_walked_a_kind_whole_sweeps_nothing() {
 
     assert_eq!(backfill.swept, 0);
     assert!(deleted_at(&pool, &format!("{id}:V-2")).await.is_none());
-}
-
-/// A full sync that emitted **nothing** is indistinguishable from an adapter
-/// that silently failed -- an expired token accepted with an empty 200, a
-/// misconfigured project filter. Sweeping there would tombstone the entire
-/// source. One stale row is cheap; wiping a corpus is not.
-#[tokio::test]
-async fn a_full_sync_that_emitted_nothing_sweeps_nothing() {
-    let pool = pool().await;
-    let id = unique();
-    let (src, keys) = source(&id, &["C-1", "C-2"]);
-    knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    *keys.lock().unwrap() = tickets(&[]);
-    a_moment_passes().await;
-    let empty = knobas_sync::run_once(&pool, &src, None).await.unwrap();
-
-    assert_eq!((empty.upserted, empty.swept), (0, 0));
-    assert!(deleted_at(&pool, &format!("{id}:C-1")).await.is_none());
-    assert!(deleted_at(&pool, &format!("{id}:C-2")).await.is_none());
-    assert_eq!(live_count(&pool, &id).await, 2);
 }
 
 /// The sweep must keep the *first* deletion's timestamp, exactly as

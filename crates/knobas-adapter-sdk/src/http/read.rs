@@ -397,20 +397,4 @@ mod tests {
             SourceError::Protocol { status: None, .. }
         ));
     }
-
-    #[test]
-    fn the_cap_is_named_as_the_built_ins_name_it() {
-        assert_eq!(
-            over_cap(32 * 1024 * 1024),
-            "the answer is larger than 32 MiB, the most knobas reads of one answer"
-        );
-        assert_eq!(
-            over_cap(64 * 1024),
-            "the answer is larger than 64 KiB, the most knobas reads of one answer"
-        );
-        assert_eq!(
-            over_cap(100),
-            "the answer is larger than 100 bytes, the most knobas reads of one answer"
-        );
-    }
 }

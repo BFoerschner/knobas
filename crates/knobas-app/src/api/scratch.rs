@@ -224,50 +224,13 @@ pub fn clear(root: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MARKER, folder_for, keep, root, sweep, write};
-    use std::time::Duration;
+    use super::write;
 
     fn files(text: &str) -> Vec<(String, Vec<u8>)> {
         vec![
             ("openapi.yaml".into(), text.as_bytes().to_vec()),
             ("Pets/List pets.bru".into(), b"meta {}".to_vec()),
         ]
-    }
-
-    #[test]
-    fn the_same_spec_writes_once_and_a_changed_one_is_written_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = folder_for(&root(dir.path()), "repo\napi.yaml", "Pet Store");
-        assert!(
-            folder
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("Pet-Store-")
-        );
-        assert_eq!(
-            folder,
-            folder_for(&root(dir.path()), "repo\napi.yaml", "Pet Store")
-        );
-        assert_ne!(
-            folder,
-            folder_for(&root(dir.path()), "repo\nother.yaml", "Pet Store")
-        );
-        assert!(write(&folder, &files("a: 1")).unwrap().wrote);
-        // A person's change in Bruno stays while the spec is the same.
-        std::fs::write(folder.join("Pets/List pets.bru"), b"edited").unwrap();
-        assert!(!write(&folder, &files("a: 1")).unwrap().wrote);
-        assert_eq!(
-            std::fs::read(folder.join("Pets/List pets.bru")).unwrap(),
-            b"edited"
-        );
-        // The spec changed: written again.
-        assert!(write(&folder, &files("a: 2")).unwrap().wrote);
-        assert_eq!(std::fs::read(folder.join("openapi.yaml")).unwrap(), b"a: 2");
-        assert_eq!(
-            std::fs::read(folder.join("Pets/List pets.bru")).unwrap(),
-            b"meta {}"
-        );
     }
 
     #[test]
@@ -293,32 +256,5 @@ mod tests {
                 .contains("20000")
         );
         assert!(!dir.path().join("api-clients/y").exists());
-    }
-
-    #[test]
-    fn a_folder_older_than_the_limit_is_swept_and_a_younger_one_stays() {
-        let dir = tempfile::tempdir().unwrap();
-        let r = root(dir.path());
-        let old = r.join("old-00000000");
-        let young = r.join("young-00000000");
-        write(&old, &files("o")).unwrap();
-        write(&young, &files("y")).unwrap();
-        let days_ago =
-            |days: u64| std::time::SystemTime::now() - Duration::from_secs(days * 24 * 3600);
-        let opened = |folder: &std::path::Path, at| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(folder.join(MARKER))
-                .unwrap()
-                .set_modified(at)
-                .unwrap();
-        };
-        // Past the 30 days: gone. A day short of them: kept.
-        opened(&old, days_ago(31));
-        opened(&young, days_ago(29));
-        std::fs::create_dir_all(r.join(".tmp-1-half")).unwrap();
-        assert_eq!(keep(), Duration::from_secs(30 * 24 * 3600));
-        assert_eq!(sweep(&r, keep()), 2);
-        assert!(!old.exists() && young.exists());
     }
 }

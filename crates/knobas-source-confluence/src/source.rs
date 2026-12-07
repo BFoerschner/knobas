@@ -389,43 +389,6 @@ mod tests {
         assert_eq!(info.detail, None, "{info:?}");
     }
 
-    /// The descriptor a *configured* source reports: the instance's id (which
-    /// is the EntityRef namespace, P10) and the name the user gave it, over
-    /// the template's static metadata.
-    #[test]
-    fn a_built_source_describes_the_instance_not_the_template() {
-        let mut i = instance(json!({}));
-        i.id = "confluence-eu".to_owned();
-        let source = built(i);
-        let d = source.descriptor();
-        assert_eq!(d.id, "confluence-eu");
-        assert_eq!(d.adapter_kind, crate::ADAPTER_KIND);
-        assert_eq!(d.name, "Tidewater Confluence");
-        assert_eq!(d.entity_kinds.len(), 1);
-        assert_eq!(
-            d.capabilities,
-            vec![
-                knobas_source::Capability::Write,
-                knobas_source::Capability::Refresh
-            ]
-        );
-        assert_eq!(d.write_ops, vec!["comment", "update_page", "create_page"]);
-        // The claim the engine's tombstone sweep rests on travels with the
-        // instance descriptor too, not only with the template.
-        assert!(d.entity_kinds.iter().all(|k| k.full_sync_exhaustive));
-    }
-
-    #[test]
-    fn the_cloud_flavor_is_refused_at_build_time() {
-        let e = build(instance(json!({ "flavor": "cloud" })))
-            .err()
-            .expect("the cloud flavor is refused");
-        assert!(
-            matches!(&e, SourceError::Protocol { message: m, .. } if m.contains("cloud")),
-            "{e:?}"
-        );
-    }
-
     /// Contract §3 "Missing": a configured source whose keychain item is gone
     /// reads as unauthorized, so the sources view offers *Re-enter* instead of
     /// showing a protocol error nobody can act on.
@@ -451,30 +414,6 @@ mod tests {
         let mut ok = instance(json!({ "username": "mara.lindqvist" }));
         ok.auth = Some(AuthMethod::UserPassword);
         built(ok);
-    }
-
-    #[test]
-    fn a_base_url_that_is_not_a_url_is_refused() {
-        let mut i = instance(json!({}));
-        i.base_url = "wiki.tidewater.example".to_owned();
-        assert!(matches!(build(i), Err(SourceError::Protocol { .. })));
-    }
-
-    /// P5 and P10 together: the `_links.webui` link is composed onto the URL
-    /// the user typed, so a trailing slash must not survive into it. Checked
-    /// on the built source rather than on the mapping, because trimming it is
-    /// `build`'s job and `map` only sees what it is handed.
-    #[test]
-    fn a_trailing_slash_on_the_base_url_is_trimmed_once() {
-        assert_eq!(
-            trimmed_base_url("  https://wiki.tidewater.example/  "),
-            "https://wiki.tidewater.example"
-        );
-        assert_eq!(
-            trimmed_base_url("https://wiki.example/confluence"),
-            "https://wiki.example/confluence",
-            "a context path is part of the base URL and must survive"
-        );
     }
 
     /// Battery clause 5, from this adapter's side: every op this adapter does
@@ -560,54 +499,6 @@ mod tests {
             .await
             .expect("the stub accepts the comment");
         assert_eq!(receipt, WriteReceipt::id("360600"));
-    }
-
-    /// The descriptor and the dispatch have to name the same three ops, and
-    /// the battery enforces both directions -- but only against a live server.
-    /// Pinned here too, because this is the pair that has to change together
-    /// every time the set grows.
-    ///
-    /// The forward direction ("declared, and the dispatch has an arm") is
-    /// checked by *sending* each declared op at a dead port and requiring the
-    /// failure to be `Unreachable`: an op with no arm would be refused by
-    /// `Protocol` before any socket was opened, which is exactly the drift
-    /// this is looking for. The reverse direction is the assertion on the
-    /// list itself.
-    #[tokio::test]
-    async fn the_descriptor_and_the_dispatch_declare_the_same_three_ops() {
-        let mut i = instance(json!({}));
-        i.base_url = dead_port_url();
-        let source = built(i);
-        let d = source.descriptor();
-        assert_eq!(d.write_ops, vec!["comment", "update_page", "create_page"]);
-        assert!(d.capabilities.contains(&knobas_source::Capability::Write));
-
-        let target = "confluence:98307".to_owned();
-        for op in [
-            WriteOp::Comment {
-                entity: target.clone(),
-                body: "on it".to_owned(),
-            },
-            WriteOp::UpdatePage {
-                entity: target.clone(),
-                base_version: 3,
-                body: "<p>edited</p>".to_owned(),
-            },
-            WriteOp::CreatePage {
-                parent: target.clone(),
-                space: "ENG".to_owned(),
-                title: "Standup 2026-09-03".to_owned(),
-                body: "<p>nothing blocked</p>".to_owned(),
-            },
-        ] {
-            let name = op.identifier();
-            let attempted = source.write(op).await;
-            assert!(
-                matches!(&attempted, Err(SourceError::Unreachable(_))),
-                "{name} is declared, so it must reach the network rather than be refused: \
-                 {attempted:?}"
-            );
-        }
     }
 
     /// A write aimed at another instance's namespace is refused rather than

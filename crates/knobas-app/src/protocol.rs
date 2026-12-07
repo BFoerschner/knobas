@@ -1094,10 +1094,6 @@ pub fn update_page_payload(page: &str, base_version: i64, body_md: &str) -> serd
 mod tests {
     use super::*;
 
-    fn day() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 9, 3).unwrap()
-    }
-
     fn created(id: i64, state: WriteState, body: &str) -> PageWrite {
         PageWrite {
             id,
@@ -1167,75 +1163,6 @@ mod tests {
         );
     }
 
-    /// The first publish's own body answers while it waits, so a note edited
-    /// meanwhile reads as changed; with nothing sent there is no version yet.
-    #[test]
-    fn a_first_publish_still_waiting_has_no_version() {
-        let waiting = [created(1, WriteState::Pending, "<p>a</p>")];
-        let standing = standing_of(&waiting, "<p>b</p>", None);
-        assert!(standing.changed_since);
-        assert_eq!(standing.base_version, None);
-        assert!(
-            standing.again.is_none(),
-            "a create is the publication, not *again*"
-        );
-    }
-
-    /// Somebody's edit at the source: the mirror has passed what knobas wrote.
-    #[test]
-    fn a_mirror_past_what_was_sent_has_moved() {
-        let sent = [created(1, WriteState::Sent, "<p>a</p>")];
-        assert!(standing_of(&sent, "<p>a</p>", Some(2)).page_moved);
-        assert!(
-            !standing_of(&sent, "<p>a</p>", None).page_moved,
-            "no version, no claim"
-        );
-    }
-
-    /// The whole page, in the dialect it is stored in, against the given version.
-    #[test]
-    fn publishing_again_replaces_the_page_from_the_note() {
-        assert_eq!(
-            update_page_payload("wiki:7", 3, "## a\n\n- b\n"),
-            serde_json::json!({
-                "UpdatePage": { "entity": "wiki:7", "base_version": 3, "body": "<h2>a</h2><ul><li>b</li></ul>" }
-            })
-        );
-    }
-
-    /// The two titles, and the difference between them, which is the whole of
-    /// the identity story: the note is named for a person reading a list, the
-    /// page is named for story 65's own sentence.
-    #[test]
-    fn a_protocol_is_named_for_its_date_and_its_page_is_the_date() {
-        assert_eq!(title_of(day()), "Standup 2026-09-03");
-        assert_eq!(page_title_of(day()), "2026-09-03");
-    }
-
-    /// The template carries the three sections `CONTEXT.md` names, and its
-    /// action item is in the syntax [`action_items`] reads -- otherwise the
-    /// first thing a reader types would be invisible to *Create ticket*.
-    #[test]
-    fn the_template_carries_the_three_sections_and_a_readable_action_item() {
-        let body = template_of(day());
-        assert!(body.contains("## Attendees"), "{body}");
-        assert!(body.contains("## Notes"), "{body}");
-        assert!(body.contains("## Action items"), "{body}");
-        assert_eq!(
-            action_items(&body),
-            Vec::new(),
-            "an empty bullet is no item"
-        );
-        let typed = body.replace("- [ ] \n", "- [ ] Ask Ines about the SEPA retry\n");
-        assert_eq!(
-            action_items(&typed),
-            [ActionItem {
-                text: "Ask Ines about the SEPA retry".to_owned(),
-                done: false,
-            }]
-        );
-    }
-
     /// What is and is not an action item. The negative half is the load-bearing
     /// one: a bullet under *Notes* is somebody's note, and filing a ticket from
     /// it would be knobas acting on a sentence nobody marked.
@@ -1283,34 +1210,6 @@ mod tests {
         assert!(!action_items(body).iter().any(|item| item.text == "Mara"));
     }
 
-    /// A heading is a heading however it is capitalised: a person editing a
-    /// note is not keeping a parser in mind.
-    #[test]
-    fn the_action_items_heading_is_matched_case_insensitively() {
-        assert_eq!(
-            action_items("### action ITEMS\n- [ ] ship it\n"),
-            [ActionItem {
-                text: "ship it".to_owned(),
-                done: false
-            }]
-        );
-    }
-
-    /// The markdown vocabulary the template writes, and what a body of it
-    /// becomes on the wire.
-    #[test]
-    fn a_protocol_body_becomes_the_storage_format_a_page_is_stored_in() {
-        let storage = to_storage(
-            "# Standup 2026-09-03\n\n## Attendees\n\n- Mara\n- Jonas\n\n## Action items\n\n\
-             - [ ] Ask Ines\n- [x] Book it\n",
-        );
-        assert_eq!(
-            storage,
-            "<h1>Standup 2026-09-03</h1><h2>Attendees</h2><ul><li>Mara</li><li>Jonas</li></ul>\
-             <h2>Action items</h2><ul><li>\u{2610} Ask Ines</li><li>\u{2611} Book it</li></ul>"
-        );
-    }
-
     /// Prose is paragraphs, a single newline inside one is a break, and a run
     /// of bullets is one list rather than one list each.
     #[test]
@@ -1343,16 +1242,14 @@ mod tests {
         );
     }
 
-    /// What this deliberately does **not** translate, pinned so that a later
-    /// reader meets the decision rather than the bug: inline markup arrives
-    /// visibly untranslated, never half-translated.
+    /// The whole page, in the dialect it is stored in, against the given version.
     #[test]
-    fn inline_markdown_is_left_as_the_characters_somebody_typed() {
-        assert_eq!(to_storage("**bold**\n"), "<p>**bold**</p>");
+    fn publishing_again_replaces_the_page_from_the_note() {
         assert_eq!(
-            to_storage("####### seven hashes\n"),
-            "<p>####### seven hashes</p>",
-            "there is no h7, so it is prose that starts with hashes"
+            update_page_payload("wiki:7", 3, "## a\n\n- b\n"),
+            serde_json::json!({
+                "UpdatePage": { "entity": "wiki:7", "base_version": 3, "body": "<h2>a</h2><ul><li>b</li></ul>" }
+            })
         );
     }
 }

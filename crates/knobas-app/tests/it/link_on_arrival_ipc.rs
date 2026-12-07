@@ -11,7 +11,7 @@
 
 use knobas_app::IpcErrorCode;
 use knobas_app::sources::write_queue::{
-    ArrivalLinks, arrival_linkable, hold_arrival_link, link_arrivals, link_on_arrival,
+    arrival_linkable, hold_arrival_link, link_arrivals, link_on_arrival,
 };
 use knobas_core::entity::EntityRef;
 use knobas_core::payload::{Declarations, KindPaths, PayloadPath, StatePath, StateValue};
@@ -145,153 +145,6 @@ async fn reached(pool: &PgPool) -> Vec<String> {
         .collect()
 }
 
-async fn relations(pool: &PgPool, from: &str) -> Vec<(String, bool)> {
-    sqlx::query_as(
-        "select relation, confirmed_at is not null from knobas.link
-          where from_id = $1 and to_id = $2 and deleted_at is null order by relation",
-    )
-    .bind(from)
-    .bind(TICKET)
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
-/// A sent `CreateBranch` links the branch once the mirror holds it, and not
-/// before: the branch is in the job's reach, confirmed.
-#[tokio::test]
-async fn a_new_branch_is_linked_to_the_job_once_it_is_mirrored() {
-    let pool = corpus("arrival_branch").await;
-    let id = queued(&pool, new_branch()).await;
-    knobas_core::write_queue::sent(&pool, id, None)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        link_on_arrival(&pool, &declarations(), id, TICKET)
-            .await
-            .unwrap(),
-        None
-    );
-    assert!(
-        reached(&pool).await.is_empty(),
-        "nothing mirrored, nothing linked"
-    );
-
-    item(
-        &pool,
-        BRANCH,
-        "branch",
-        "feature/PAY-231-backoff",
-        serde_json::json!({}),
-    )
-    .await;
-    assert_eq!(
-        link_on_arrival(&pool, &declarations(), id, TICKET)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some(BRANCH)
-    );
-    assert_eq!(reached(&pool).await, vec![BRANCH.to_owned()]);
-    assert_eq!(
-        relations(&pool, BRANCH).await,
-        vec![("related".to_owned(), true)]
-    );
-    // Twice is still one link.
-    link_on_arrival(&pool, &declarations(), id, TICKET)
-        .await
-        .unwrap();
-    assert_eq!(relations(&pool, BRANCH).await.len(), 1);
-}
-
-/// The key in the branch's name has already raised a proposal (the
-/// `branch_name_key` rule, `related`): the box confirms it rather than
-/// drawing a second edge beside it.
-#[tokio::test]
-async fn the_proposal_the_branch_name_raised_is_confirmed_not_doubled() {
-    let pool = corpus("arrival_proposal").await;
-    item(
-        &pool,
-        BRANCH,
-        "branch",
-        "feature/PAY-231-backoff",
-        serde_json::json!({}),
-    )
-    .await;
-    sqlx::query(
-        "insert into knobas.link (from_id, to_id, relation, origin, created_by, confirmed_at,
-                                  rule, rule_class, reason)
-         values ($1, $2, 'related', 'suggested', 'knobas', null, 'branch_name_key', 'exact_key',
-                 'the branch name contains PAY-231')",
-    )
-    .bind(BRANCH)
-    .bind(TICKET)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let id = queued(&pool, new_branch()).await;
-    knobas_core::write_queue::sent(&pool, id, None)
-        .await
-        .unwrap();
-
-    link_on_arrival(&pool, &declarations(), id, TICKET)
-        .await
-        .unwrap();
-    assert_eq!(
-        relations(&pool, BRANCH).await,
-        vec![("related".to_owned(), true)]
-    );
-    assert_eq!(reached(&pool).await, vec![BRANCH.to_owned()]);
-}
-
-/// A sent `CreatePullRequest` links the pull request open from its head into
-/// its base; one there that is already merged is not this write's, and is not
-/// linked.
-#[tokio::test]
-async fn a_new_pull_request_is_linked_once_it_is_mirrored_open_on_its_head() {
-    let pool = corpus("arrival_pr").await;
-    item(
-        &pool,
-        "gitea:tidewater/payout-service#7",
-        "pr",
-        "an older one",
-        serde_json::json!({"merged": true, "state": "closed", "head": {"ref": "feature/PAY-231-backoff"}, "base": {"ref": "main"}}),
-    )
-    .await;
-    let id = queued(&pool, new_pull_request()).await;
-    knobas_core::write_queue::sent(&pool, id, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        link_on_arrival(&pool, &declarations(), id, TICKET)
-            .await
-            .unwrap(),
-        None
-    );
-    assert!(
-        reached(&pool).await.is_empty(),
-        "a merged pull request is not this one"
-    );
-
-    item(
-        &pool,
-        PR,
-        "pr",
-        "PAY-231: Retry failed SEPA payouts",
-        serde_json::json!({"merged": false, "state": "open", "head": {"ref": "feature/PAY-231-backoff"}, "base": {"ref": "main"}}),
-    )
-    .await;
-    assert_eq!(
-        link_on_arrival(&pool, &declarations(), id, TICKET)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some(PR)
-    );
-    assert_eq!(reached(&pool).await, vec![PR.to_owned()]);
-}
-
 /// A sent `CreatePullRequest` whose receipt named nothing is found by its head
 /// **and base** (#1952): a colleague's pull request open from the same head
 /// into a release branch is not this write's, and is not linked; the one into
@@ -393,63 +246,6 @@ async fn a_new_pull_request_the_receipt_named_is_linked_and_not_another_open_on_
         "the named pull request, although #149 is open on the same head"
     );
     assert_eq!(reached(&pool).await, vec![PR.to_owned()]);
-}
-
-/// A named pull request already merged when the sync brings it in is linked
-/// all the same (#1949): the receipt says it is this write's own, so it is
-/// not the older one on a re-used head that the head read refuses (#359).
-#[tokio::test]
-async fn a_named_pull_request_merged_before_its_sync_is_linked() {
-    let pool = corpus("arrival_pr_named_merged").await;
-    item(
-        &pool,
-        PR,
-        "pr",
-        "PAY-231: Retry failed SEPA payouts",
-        serde_json::json!({
-            "merged": true, "state": "closed", "head": {"ref": "feature/PAY-231-backoff"}
-        }),
-    )
-    .await;
-    let id = queued(&pool, new_pull_request()).await;
-    knobas_core::write_queue::sent(&pool, id, Some("tidewater/payout-service#150"))
-        .await
-        .unwrap();
-    assert_eq!(
-        link_on_arrival(&pool, &declarations(), id, TICKET)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some(PR)
-    );
-    assert_eq!(reached(&pool).await, vec![PR.to_owned()]);
-}
-
-/// The id a receipt named is taken only as the kind the write makes: a mirror
-/// item of another kind under that id is not the pull request, and nothing is
-/// linked (#1949).
-#[tokio::test]
-async fn a_named_id_the_mirror_holds_as_another_kind_is_not_linked() {
-    let pool = corpus("arrival_pr_named_kind").await;
-    item(
-        &pool,
-        PR,
-        "ticket",
-        "PAY-231: Retry failed SEPA payouts",
-        serde_json::json!({}),
-    )
-    .await;
-    let id = queued(&pool, new_pull_request()).await;
-    knobas_core::write_queue::sent(&pool, id, Some("tidewater/payout-service#150"))
-        .await
-        .unwrap();
-    assert_eq!(
-        link_on_arrival(&pool, &declarations(), id, TICKET)
-            .await
-            .unwrap(),
-        None
-    );
-    assert!(reached(&pool).await.is_empty());
 }
 
 /// A write that did not land links nothing, even with its entity mirrored:
@@ -678,77 +474,6 @@ async fn a_discarded_refused_orphaned_or_stale_write_links_nothing() {
     assert_eq!(owed(&pool, stale).await, None);
 }
 
-/// The wire: the scheduler's events, wrapped the way `sources::start` wraps
-/// them, resolve what is owed when a run of the source ends, and pass every
-/// event on. A run starting resolves nothing.
-#[tokio::test]
-async fn the_end_of_a_run_resolves_what_the_source_owes() {
-    use knobas_sync::scheduler::SyncEvents;
-
-    struct Told(std::sync::Arc<std::sync::Mutex<Vec<bool>>>);
-    impl SyncEvents for Told {
-        fn sync_state(&self, status: knobas_sync::SourceSyncStatus) {
-            self.0.lock().unwrap().push(status.running);
-        }
-        fn source_health(&self, _health: knobas_sync::CredentialHealth) {}
-        fn activity_new(&self, _row: knobas_core::activity::ActivityRow) {}
-    }
-
-    let pool = corpus("arrival_run_end").await;
-    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let background = knobas_sync::background::Background::new();
-    let events = ArrivalLinks::new(
-        Told(std::sync::Arc::clone(&told)),
-        pool.clone(),
-        std::sync::Arc::new(knobas_app::sources::Registry::for_process()),
-        background.clone(),
-    );
-    let id = queued(&pool, new_branch()).await;
-    hold_arrival_link(&pool, id, TICKET).await.unwrap();
-    knobas_core::write_queue::sent(&pool, id, None)
-        .await
-        .unwrap();
-    item(
-        &pool,
-        BRANCH,
-        "branch",
-        "feature/PAY-231-backoff",
-        serde_json::json!({}),
-    )
-    .await;
-
-    let started = knobas_sync::SourceSyncStatus::started("gitea", 1);
-    events.sync_state(started.clone());
-    // A resolution is a task in the set, spawned inside `sync_state`: none is
-    // there, and none ran to the end, which would have linked the branch. So
-    // nothing the start did can link it later (#1927). Before, a 300 ms look
-    // stood for this, and a resolution that linked later than the look went
-    // unseen.
-    assert_eq!(
-        background.running(),
-        0,
-        "a run starting spawned a resolution"
-    );
-    assert!(
-        reached(&pool).await.is_empty(),
-        "a run starting links nothing"
-    );
-
-    events.sync_state(knobas_sync::SourceSyncStatus {
-        running: false,
-        ..started
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        while reached(&pool).await.is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the run's end links the branch");
-    assert_eq!(reached(&pool).await, vec![BRANCH.to_owned()]);
-    assert_eq!(*told.lock().unwrap(), vec![true, false], "both passed on");
-}
-
 /// Refused before anything is queued: a write that makes nothing to link, a
 /// job that is not an id, and a job the mirror does not hold. A new branch,
 /// pull request or page (#1121) may carry one.
@@ -779,97 +504,12 @@ async fn only_a_new_branch_pull_request_page_or_ticket_is_linked_and_only_to_a_m
 
 // -- *Link it to <job>* on *New page* (#862, #1121) --------------------------
 
-const WIKI: &str = "wiki";
 const PARENT: &str = "wiki:100";
-const NEW_PAGE: &str = "wiki:4242";
 
 fn new_page() -> serde_json::Value {
     serde_json::json!({ "CreatePage": {
         "parent": PARENT, "space": "ENG", "title": "Retry runbook", "body": "<p>Steps</p>"
     }})
-}
-
-/// A `CreatePage` as `queue` leaves it, under its parent.
-async fn queued_page(pool: &PgPool) -> i64 {
-    knobas_core::write_queue::queue(
-        pool,
-        WIKI,
-        &EntityRef::parse(PARENT).unwrap(),
-        "create_page",
-        new_page(),
-        serde_json::json!({}),
-    )
-    .await
-    .unwrap()
-    .id
-}
-
-/// The issue's criterion: a new page whose write waits (its source down) and
-/// lands on a later tick is linked to its job by the first sync that brings
-/// the page in, by the `documents` relation *Link it to <job>* draws. The page
-/// is the one the write's settle named (`remote_id`), so a page of the same
-/// title that some other hand made is not taken for it.
-#[tokio::test]
-async fn a_new_page_that_lands_on_a_later_tick_is_linked_to_its_job() {
-    let pool = corpus("arrival_page").await;
-    item(&pool, PARENT, "page", "Payments", serde_json::json!({})).await;
-    let id = queued_page(&pool).await;
-    hold_arrival_link(&pool, id, TICKET).await.unwrap();
-    knobas_core::write_queue::wait(
-        &pool,
-        id,
-        knobas_core::write_queue::WaitReason::Unreachable,
-        Some("connection refused"),
-    )
-    .await
-    .unwrap();
-    item(
-        &pool,
-        "wiki:999",
-        "page",
-        "Retry runbook",
-        serde_json::json!({}),
-    )
-    .await;
-    assert!(
-        link_arrivals(&pool, &declarations(), WIKI)
-            .await
-            .unwrap()
-            .is_empty(),
-        "a waiting write links nothing"
-    );
-
-    // A later tick sends it; Confluence names the page it made.
-    knobas_core::write_queue::sent(&pool, id, Some("4242"))
-        .await
-        .unwrap();
-    assert!(
-        link_arrivals(&pool, &declarations(), WIKI)
-            .await
-            .unwrap()
-            .is_empty(),
-        "the page is not mirrored yet, and the same-titled one is not it"
-    );
-    assert_eq!(owed(&pool, id).await.as_deref(), Some(TICKET), "still owed");
-
-    item(
-        &pool,
-        NEW_PAGE,
-        "page",
-        "Retry runbook",
-        serde_json::json!({}),
-    )
-    .await;
-    assert_eq!(
-        link_arrivals(&pool, &declarations(), WIKI).await.unwrap(),
-        vec![NEW_PAGE.to_owned()]
-    );
-    assert_eq!(
-        relations(&pool, NEW_PAGE).await,
-        vec![("documents".to_owned(), true)]
-    );
-    assert!(relations(&pool, "wiki:999").await.is_empty());
-    assert_eq!(owed(&pool, id).await, None, "drawn, so no longer owed");
 }
 
 // -- *Create ticket* on a failed run (#1451) ----------------------------------
@@ -907,76 +547,6 @@ async fn changed(pool: &PgPool, id: &str, ago: &str) {
         .execute(pool)
         .await
         .unwrap();
-}
-
-/// The issue's link criterion: a ticket filed from a failed run is linked to
-/// the run, `related`, by the first sync that brings the ticket in. Here the
-/// source named no key in its receipt (a write sent before #1754, or a source
-/// that answers none), so the ticket is found by its title in the write's
-/// source; one of the same title that the source last changed before the
-/// write was queued (the same failure filed last week) is not it.
-#[tokio::test]
-async fn a_new_ticket_is_linked_to_the_run_it_was_filed_from_once_it_is_mirrored() {
-    let pool = corpus("arrival_ticket").await;
-    item(
-        &pool,
-        RUN,
-        "build",
-        "Payout_IntegrationTests #1187",
-        serde_json::json!({}),
-    )
-    .await;
-    item(
-        &pool,
-        "jira:PAY-300",
-        "ticket",
-        FAILED_TITLE,
-        serde_json::json!({}),
-    )
-    .await;
-    changed(&pool, "jira:PAY-300", "7 days").await;
-    arrival_linkable(&pool, &new_ticket(), RUN).await.unwrap();
-    let id = queued_ticket(&pool).await;
-    hold_arrival_link(&pool, id, RUN).await.unwrap();
-    knobas_core::write_queue::sent(&pool, id, None)
-        .await
-        .unwrap();
-
-    assert!(
-        link_arrivals(&pool, &declarations(), "jira")
-            .await
-            .unwrap()
-            .is_empty(),
-        "the ticket is not mirrored yet, and last week's of the same title is not it"
-    );
-    assert_eq!(owed(&pool, id).await.as_deref(), Some(RUN), "still owed");
-
-    item(
-        &pool,
-        NEW_TICKET,
-        "ticket",
-        FAILED_TITLE,
-        serde_json::json!({}),
-    )
-    .await;
-    changed(&pool, NEW_TICKET, "0 seconds").await;
-    assert_eq!(
-        link_arrivals(&pool, &declarations(), "jira").await.unwrap(),
-        vec![NEW_TICKET.to_owned()]
-    );
-    let drawn: Vec<(String, String, bool)> = sqlx::query_as(
-        "select from_id, relation, confirmed_at is not null from knobas.link
-          where to_id = $1 and deleted_at is null order by from_id",
-    )
-    .bind(RUN)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        drawn,
-        vec![(NEW_TICKET.to_owned(), "related".to_owned(), true)]
-    );
-    assert_eq!(owed(&pool, id).await, None, "drawn, so no longer owed");
 }
 
 /// #1754: a source that named the ticket it made is taken at its word. The

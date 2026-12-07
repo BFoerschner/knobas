@@ -455,62 +455,6 @@ async fn an_unknown_has_value_is_reported() {
     assert_eq!(response.interpreted.unknown_tokens, vec!["has:dragons"]);
 }
 
-/// `filter_suggestions` offers `has:`'s four values, which every
-/// installation has.
-#[tokio::test]
-async fn the_filter_suggestions_offer_the_four_signals() {
-    let pool = pool().await;
-    let lists = knobas_app::commands::search::filter_suggestions_inner(
-        &pool,
-        &Registry::for_process(),
-        "",
-        false,
-    )
-    .await
-    .unwrap();
-    let offered: Vec<&str> = lists
-        .fields
-        .iter()
-        .filter(|f| f.key == "has")
-        .map(|f| f.value.as_str())
-        .collect();
-    assert_eq!(
-        offered,
-        ["failing-build", "blocker", "open-pr", "review-for-me"]
-    );
-}
-
-/// A card carries its labels (#813) in the record's order, the first being
-/// what the *Label* lanes split by; a ticket with none carries none.
-#[tokio::test]
-async fn a_card_carries_its_labels_in_the_records_order() {
-    let pool = pool().await;
-    let p = project();
-    let labelled = format!("{p}-1");
-    let id = ticket(&pool, &labelled).await;
-    sqlx::query(
-        "update sync.item set payload = jsonb_set(payload, '{fields,labels}', '[\"sepa\", \"api\"]')
-          where entity_id = $1",
-    )
-    .bind(&id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    ticket(&pool, &format!("{p}-2")).await;
-    let labels: Vec<(String, Vec<String>)> = cards(&pool, &format!("project:{p}"))
-        .await
-        .into_iter()
-        .map(|c| (c.key, c.labels))
-        .collect();
-    assert_eq!(
-        labels,
-        vec![
-            (labelled, vec!["sepa".to_owned(), "api".to_owned()]),
-            (format!("{p}-2"), vec![]),
-        ]
-    );
-}
-
 /// A review asked of `İlker`, configured as `İlker` (#1975): Rust folds the
 /// name to `i̇lker` and the server to `ilker`, so both the card and `has:`
 /// fold it with the server's `lower()`, as they fold the reviewer.

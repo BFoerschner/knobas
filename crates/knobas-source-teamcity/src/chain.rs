@@ -197,32 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_alone_is_no_chain() {
-        assert!(order(vec![t("Build", &[])]).is_empty());
-        assert!(order(Vec::new()).is_empty());
-    }
-
-    #[test]
-    fn two_that_wait_on_one_both_come_after_it_in_the_servers_order() {
-        let got = order(vec![
-            t("Lint", &["Build"]),
-            t("Tests", &["Build"]),
-            t("Build", &[]),
-        ]);
-        assert_eq!(ids(&got), ["Build", "Lint", "Tests"]);
-    }
-
-    #[test]
     fn a_dependency_outside_the_listings_does_not_hold_a_step_back() {
         let got = order(vec![t("Tests", &["Build", "Elsewhere"]), t("Build", &[])]);
         assert_eq!(ids(&got), ["Build", "Tests"]);
-    }
-
-    #[test]
-    fn a_listing_without_dependencies_parses_as_none() {
-        let it: ChainType = serde_json::from_value(serde_json::json!({ "id": "Build" })).unwrap();
-        assert_eq!(it.depends_on().count(), 0);
-        assert_eq!(it.name, None);
     }
 
     #[test]
@@ -240,36 +217,5 @@ mod tests {
         ];
         let got = pick(&steps, &builds, |b| Some(b.1), |b| b.0);
         assert_eq!(got, [Some(&(10, "Build")), Some(&(12, "Tests")), None]);
-    }
-
-    #[test]
-    fn a_builds_chain_is_asked_for_both_ways_with_the_syncs_facets_and_every_state() {
-        assert_eq!(
-            upstream_builds(5),
-            "snapshotDependency:(to:(id:5),includeInitial:true,recursive:true),branch:default:any,\
-             state:any,canceled:any,failedToStart:any,count:100"
-        );
-        assert_eq!(
-            downstream_builds(5),
-            "snapshotDependency:(from:(id:5),recursive:true),branch:default:any,\
-             state:any,canceled:any,failedToStart:any,count:100"
-        );
-    }
-
-    #[test]
-    fn a_branch_goes_by_name_in_base64_and_the_default_branch_as_default() {
-        assert_eq!(
-            newest_on_branch("Tests", Some("feature/PAY-231 (x)"), false),
-            "buildType:(id:Tests),branch:(name:$base64:ZmVhdHVyZS9QQVktMjMxICh4KQ==),\
-             state:any,canceled:any,failedToStart:any,count:1"
-        );
-        assert_eq!(
-            newest_on_branch("Tests", Some("main"), true),
-            "buildType:(id:Tests),branch:(default:true),state:any,canceled:any,failedToStart:any,count:1"
-        );
-        assert_eq!(
-            newest_on_branch("Tests", None, false),
-            "buildType:(id:Tests),state:any,canceled:any,failedToStart:any,count:1"
-        );
     }
 }

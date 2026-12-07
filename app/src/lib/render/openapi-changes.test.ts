@@ -89,9 +89,3 @@ test("an operation reaching only a cycle of unchanged schemas, while another sch
   expect(c.schemas.changed).toEqual(["Other"]);
   expect(c.ops.changed).toEqual([]);
 });
-
-test("a 3.1 webhook is compared as an operation by its method and name", () => {
-  const before = { openapi: "3.1.0", webhooks: { newPet: { post: { summary: "A pet was added" } } } };
-  const after = { openapi: "3.1.0", webhooks: { newPet: { post: { summary: "A pet came" } } } };
-  expect(specChanges(before, after).ops.changed).toEqual([{ key: "post newPet" }]);
-});

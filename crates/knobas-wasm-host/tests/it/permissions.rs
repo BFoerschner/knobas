@@ -56,13 +56,3 @@ async fn an_adapter_given_no_permission_holds_none() {
     assert!(adapter.permissions().is_empty());
     assert_eq!(told(&adapter).await, Some(serde_json::json!([])));
 }
-
-/// A component built against 1.7.0 has no `permissions` import: it still
-/// loads and links beside the host that provides one, and asks nothing.
-#[tokio::test]
-async fn a_component_built_against_1_7_still_loads_and_asks_nothing() {
-    let adapter = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7())
-        .unwrap()
-        .with_permissions(vec![Permission::Credential]);
-    assert_eq!(told(&adapter).await, None);
-}

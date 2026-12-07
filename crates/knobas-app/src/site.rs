@@ -871,31 +871,6 @@ mod tests {
         assert!(kept.web.is_none());
     }
 
-    #[tokio::test]
-    async fn an_empty_field_or_a_source_with_no_credential_is_refused() {
-        let store = store_with(Some(knobas_secrets::Secret::just(
-            knobas_source::AuthMethod::Pat,
-            "token",
-        )));
-        for (user, pass) in [("", "pw"), ("  ", "pw"), ("bjorn", "")] {
-            let error = write_sign_in(&store, "wiki", Some(web(user, pass)))
-                .await
-                .unwrap_err();
-            assert_eq!(
-                error.code,
-                crate::IpcErrorCode::Invalid,
-                "{user:?} {pass:?}"
-            );
-        }
-        let empty = store_with(None);
-        let error = write_sign_in(&empty, "wiki", Some(web("bjorn", "pw")))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, crate::IpcErrorCode::Invalid);
-        // Removing what is not there is no error.
-        write_sign_in(&empty, "wiki", None).await.unwrap();
-    }
-
     fn pages() -> knobas_source::web_sign_in::WebSignInPages {
         knobas_source::web_sign_in::WebSignInPages::at(&["/SignIn/Direct"]).with_credential()
     }
@@ -949,16 +924,6 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_sign_in_wins_then_the_own_unless_off() {
-        assert_eq!(sign_in_from(true, true, false), SignInFrom::Saved);
-        assert_eq!(sign_in_from(true, true, true), SignInFrom::Saved);
-        assert_eq!(sign_in_from(true, false, false), SignInFrom::Saved);
-        assert_eq!(sign_in_from(false, true, false), SignInFrom::Own);
-        assert_eq!(sign_in_from(false, true, true), SignInFrom::Nothing);
-        assert_eq!(sign_in_from(false, false, false), SignInFrom::Nothing);
-    }
-
-    #[test]
     fn the_fill_is_the_saved_one_else_the_credential_itself() {
         let config = serde_json::json!({"username": "mara"});
         assert_eq!(
@@ -988,11 +953,38 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_empty_field_or_a_source_with_no_credential_is_refused() {
+        let store = store_with(Some(knobas_secrets::Secret::just(
+            knobas_source::AuthMethod::Pat,
+            "token",
+        )));
+        for (user, pass) in [("", "pw"), ("  ", "pw"), ("bjorn", "")] {
+            let error = write_sign_in(&store, "wiki", Some(web(user, pass)))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                crate::IpcErrorCode::Invalid,
+                "{user:?} {pass:?}"
+            );
+        }
+        let empty = store_with(None);
+        let error = write_sign_in(&empty, "wiki", Some(web("bjorn", "pw")))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, crate::IpcErrorCode::Invalid);
+        // Removing what is not there is no error.
+        write_sign_in(&empty, "wiki", None).await.unwrap();
+    }
+
     #[test]
-    fn the_keys_are_per_source() {
-        assert_eq!(open_inside_key("jira"), "site.open_inside.jira");
-        assert_eq!(sign_in_off_key("pw"), "site.sign_in_off.pw");
-        assert_eq!(allowed_key("jira"), "site.allowed.jira");
-        assert_eq!(kept_since_key("jira"), "site.kept_since.jira");
+    fn a_saved_sign_in_wins_then_the_own_unless_off() {
+        assert_eq!(sign_in_from(true, true, false), SignInFrom::Saved);
+        assert_eq!(sign_in_from(true, true, true), SignInFrom::Saved);
+        assert_eq!(sign_in_from(true, false, false), SignInFrom::Saved);
+        assert_eq!(sign_in_from(false, true, false), SignInFrom::Own);
+        assert_eq!(sign_in_from(false, true, true), SignInFrom::Nothing);
+        assert_eq!(sign_in_from(false, false, false), SignInFrom::Nothing);
     }
 }

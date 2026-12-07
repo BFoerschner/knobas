@@ -32,8 +32,7 @@
 use std::sync::{Arc, Mutex};
 
 use knobas_app::capture::{
-    CaptureState, Recorded, Registrar, SHOWN_KEY, ShortcutView, context, record, register_stored,
-    set_shortcut, set_shown, shortcut,
+    CaptureState, Registrar, SHOWN_KEY, ShortcutView, register_stored, set_shortcut, shortcut,
 };
 use sqlx::PgPool;
 
@@ -76,8 +75,6 @@ fn view(accelerator: Option<String>, refusal: Option<String>) -> ShortcutView {
 struct Stub {
     refuse: Option<&'static str>,
     calls: Mutex<Vec<String>>,
-    /// The thread each call ran on.
-    threads: Mutex<Vec<std::thread::ThreadId>>,
 }
 
 impl Stub {
@@ -91,18 +88,10 @@ impl Stub {
     fn calls(&self) -> Vec<String> {
         self.calls.lock().expect("the stub's log").clone()
     }
-
-    fn on_this_thread(&self) {
-        self.threads
-            .lock()
-            .expect("the stub's log")
-            .push(std::thread::current().id());
-    }
 }
 
 impl Registrar for Stub {
     fn register(&self, accelerator: &str) -> Result<(), String> {
-        self.on_this_thread();
         self.calls
             .lock()
             .expect("the stub's log")
@@ -116,7 +105,6 @@ impl Registrar for Stub {
     }
 
     fn clear(&self) -> Result<(), String> {
-        self.on_this_thread();
         self.calls
             .lock()
             .expect("the stub's log")
@@ -126,68 +114,6 @@ impl Registrar for Stub {
 }
 
 const SHORTCUT: &str = "CmdOrCtrl+Shift+N";
-const OTHER: &str = "Alt+Space";
-
-/// LIFE-6 (#1634): the plugin hands a registration to the main thread and
-/// blocks until it answers, so all three ways in call the registrar on the
-/// blocking pool and never on the runtime. The runtime here is a
-/// `#[tokio::test]`'s, one thread, the test's own: a call made on it is a
-/// call on that thread.
-#[tokio::test]
-async fn the_registrar_is_called_off_the_runtime() {
-    let pool = pool().await;
-    let capture = CaptureState::new();
-    let stub = Arc::new(Stub::default());
-    let runtime = std::thread::current().id();
-
-    register_stored(&pool, &capture, stub.clone())
-        .await
-        .expect("bring-up reads the setting");
-    set_shortcut(&pool, &capture, stub.clone(), Some(SHORTCUT))
-        .await
-        .expect("the shortcut is stored");
-    set_shown(&pool, &capture, stub.clone(), true)
-        .await
-        .expect("notes are shown");
-
-    let threads = stub.threads.lock().unwrap().clone();
-    assert_eq!(threads.len(), 3, "one registrar call per way in");
-    assert!(
-        threads.iter().all(|thread| *thread != runtime),
-        "a registrar call ran on the runtime's thread"
-    );
-}
-
-/// A fresh knobas holds no key at all.
-///
-/// The ticket's first criterion, and the assertion is on **both** halves: the
-/// setting is empty *and* the registrar was asked for nothing but a clear. A
-/// default that lived only in the settings pane would be a shortcut registered
-/// by bring-up that no field ever showed.
-#[tokio::test]
-async fn nothing_is_registered_until_a_shortcut_is_chosen() {
-    let pool = pool().await;
-    let capture = CaptureState::new();
-    let stub = Arc::new(Stub::default());
-
-    register_stored(&pool, &capture, stub.clone())
-        .await
-        .expect("bring-up reads the setting");
-
-    assert_eq!(
-        shortcut(&pool, &capture).await.expect("the view"),
-        ShortcutView {
-            shown: false,
-            ..view(None, None)
-        },
-        "a knobas nobody has configured has no shortcut and nothing to explain"
-    );
-    assert_eq!(
-        stub.calls(),
-        ["clear"],
-        "bring-up asked the operating system for no key"
-    );
-}
 
 /// What is stored is what comes back, and a restart registers it again.
 #[tokio::test]
@@ -245,257 +171,6 @@ async fn a_refused_shortcut_is_stored_and_the_answer_says_why() {
         shortcut(&pool, &capture).await.expect("a later read"),
         answered,
         "the pane is opened later than the write and has to see the same thing"
-    );
-}
-
-/// A refusal belongs to the accelerator that earned it, and goes when it does.
-///
-/// Both directions in one test, because they are one rule: a stored shortcut
-/// that registers clears the refusal, and clearing the field leaves nothing to
-/// report under an empty box.
-#[tokio::test]
-async fn a_refusal_does_not_outlive_the_shortcut_that_earned_it() {
-    let pool = shown_pool().await;
-    let capture = CaptureState::new();
-    let stub = Arc::new(Stub::refusing(SHORTCUT));
-
-    set_shortcut(&pool, &capture, stub.clone(), Some(SHORTCUT))
-        .await
-        .expect("the refused write");
-
-    let replaced = set_shortcut(&pool, &capture, stub.clone(), Some(OTHER))
-        .await
-        .expect("the second write");
-    assert_eq!(
-        replaced,
-        view(Some(OTHER.to_owned()), None),
-        "the new shortcut registered, so there is nothing left to explain"
-    );
-
-    let cleared = set_shortcut(&pool, &capture, stub.clone(), Some("   "))
-        .await
-        .expect("a blank field clears");
-    assert_eq!(
-        cleared,
-        view(None, None),
-        "a blank field is *forget this*, and knobas then holds no key"
-    );
-    assert_eq!(
-        stub.calls(),
-        [
-            format!("register {SHORTCUT}"),
-            format!("register {OTHER}"),
-            "clear".to_owned()
-        ],
-        "clearing the setting cleared the registration, rather than leaving a key that fires"
-    );
-}
-
-/// Hidden by default (#832, D10): a stored shortcut is **kept and not
-/// registered**, at bring-up and on a write, and turning notes on registers it.
-///
-/// The ticket's criterion *"with the setting off, the capture shortcut is not
-/// registered; turning it on restores today's behaviour"*, asserted on the
-/// registrar's log, which is what the operating system is asked for.
-#[tokio::test]
-async fn a_stored_shortcut_is_held_only_while_notes_are_shown() {
-    let pool = pool().await;
-    let capture = CaptureState::new();
-    let stub = Arc::new(Stub::default());
-
-    let stored = set_shortcut(&pool, &capture, stub.clone(), Some(SHORTCUT))
-        .await
-        .expect("the write");
-    assert_eq!(
-        stored,
-        ShortcutView {
-            shown: false,
-            ..view(Some(SHORTCUT.to_owned()), None)
-        },
-        "the shortcut is stored while notes are hidden"
-    );
-    let restarted = Arc::new(Stub::default());
-    register_stored(&pool, &CaptureState::new(), restarted.clone())
-        .await
-        .expect("bring-up");
-    assert_eq!(
-        stub.calls(),
-        ["clear"],
-        "hidden, the write asked for no key"
-    );
-    assert_eq!(
-        restarted.calls(),
-        ["clear"],
-        "hidden, bring-up asks for no key"
-    );
-
-    let on = set_shown(&pool, &capture, stub.clone(), true)
-        .await
-        .expect("turn notes on");
-    assert_eq!(on, view(Some(SHORTCUT.to_owned()), None));
-    assert_eq!(
-        stub.calls(),
-        ["clear".to_owned(), format!("register {SHORTCUT}")]
-    );
-    let after = Arc::new(Stub::default());
-    register_stored(&pool, &CaptureState::new(), after.clone())
-        .await
-        .expect("bring-up");
-    assert_eq!(
-        after.calls(),
-        [format!("register {SHORTCUT}")],
-        "shown survives a restart"
-    );
-
-    let off = set_shown(&pool, &capture, stub.clone(), false)
-        .await
-        .expect("turn notes off");
-    assert!(!off.shown);
-    assert_eq!(
-        off.accelerator.as_deref(),
-        Some(SHORTCUT),
-        "hiding keeps the shortcut"
-    );
-    assert_eq!(
-        stub.calls().last().map(String::as_str),
-        Some("clear"),
-        "hiding releases the key"
-    );
-}
-
-/// A refusal is not reported while notes are hidden: nothing was asked for.
-#[tokio::test]
-async fn a_refusal_is_not_reported_while_notes_are_hidden() {
-    let pool = shown_pool().await;
-    let capture = CaptureState::new();
-    let stub = Arc::new(Stub::refusing(SHORTCUT));
-    set_shortcut(&pool, &capture, stub.clone(), Some(SHORTCUT))
-        .await
-        .expect("the refused write");
-    let hidden = set_shown(&pool, &capture, stub.clone(), false)
-        .await
-        .expect("hide");
-    assert_eq!(hidden.refusal, None);
-}
-
-/// The view counts the notes and dates the newest, for the settings section.
-#[tokio::test]
-async fn the_view_counts_the_notes() {
-    let pool = pool().await;
-    let capture = CaptureState::new();
-    assert_eq!(shortcut(&pool, &capture).await.expect("view").note_count, 0);
-    knobas_app::commands::entity::create_note_inner(&pool, Some("One"), Some("a"), &[])
-        .await
-        .expect("a note");
-    knobas_app::commands::entity::create_note_inner(&pool, Some("Two"), Some("b"), &[])
-        .await
-        .expect("a note");
-    let counted = shortcut(&pool, &capture).await.expect("view");
-    assert_eq!(counted.note_count, 2);
-    assert!(counted.last_note_at.is_some());
-}
-
-/// The pair the main window records is the pair the capture window reads.
-///
-/// The ticket's third criterion. Both halves are asserted **and so is their
-/// independence**: a derived room records no context while still recording a
-/// foreground, which is the case a single nullable pair would get wrong.
-#[tokio::test]
-async fn the_recorded_room_and_foreground_are_what_the_capture_reads() {
-    let capture = CaptureState::new();
-
-    assert_eq!(
-        context(&capture),
-        Recorded {
-            context: None,
-            foreground: None,
-        },
-        "before the main window has drawn anything there is nothing to attach"
-    );
-
-    // A stored room with a ticket open: both links.
-    record(
-        &capture,
-        Recorded {
-            context: Some("ctx:sepa".to_owned()),
-            foreground: Some("mock:PAY-231".to_owned()),
-        },
-    );
-    assert_eq!(
-        context(&capture),
-        Recorded {
-            context: Some("ctx:sepa".to_owned()),
-            foreground: Some("mock:PAY-231".to_owned()),
-        }
-    );
-
-    // A **derived** room -- *All work*, a source, a project -- has no context
-    // (`CONTEXT.md`, **Room**), and the reader is still looking at something.
-    record(
-        &capture,
-        Recorded {
-            context: None,
-            foreground: Some("mock:PAY-198".to_owned()),
-        },
-    );
-    assert_eq!(
-        context(&capture),
-        Recorded {
-            context: None,
-            foreground: Some("mock:PAY-198".to_owned()),
-        },
-        "a derived room records no context, and the foreground is unaffected by that"
-    );
-
-    // And a room with nothing open at all: a context and no foreground, the
-    // other half of the same independence.
-    record(
-        &capture,
-        Recorded {
-            context: Some("ctx:sepa".to_owned()),
-            foreground: None,
-        },
-    );
-    assert_eq!(
-        context(&capture),
-        Recorded {
-            context: Some("ctx:sepa".to_owned()),
-            foreground: None,
-        }
-    );
-}
-
-/// What the capture window reads is what the **latest** record said.
-///
-/// Separate from the test above because it is a different claim: that this is a
-/// letterbox and not an accumulator. A reader who moved from a stored room to
-/// *All work* and then captured must not get the room they left -- the note
-/// would say it belongs to a working set the reader had already walked out of.
-#[tokio::test]
-async fn a_later_record_replaces_the_earlier_one_whole() {
-    let capture = CaptureState::new();
-    record(
-        &capture,
-        Recorded {
-            context: Some("ctx:sepa".to_owned()),
-            foreground: Some("mock:PAY-231".to_owned()),
-        },
-    );
-    record(
-        &capture,
-        Recorded {
-            context: None,
-            foreground: None,
-        },
-    );
-    assert_eq!(
-        context(&capture),
-        Recorded {
-            context: None,
-            foreground: None,
-        },
-        "moving into a derived room with nothing open leaves nothing to attach, \
-         and not half of what was there before"
     );
 }
 

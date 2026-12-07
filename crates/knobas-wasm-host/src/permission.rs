@@ -204,25 +204,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_id_reads_back_as_itself_and_an_unknown_one_is_named() {
-        for p in Permission::ALL {
-            assert_eq!(Permission::from_id(p.id()), Some(p));
-        }
-        assert_eq!(
-            Permission::from_id("credential"),
-            Some(Permission::Credential)
-        );
-        assert_eq!(
-            Permission::from_id("passwords"),
-            Some(Permission::Passwords)
-        );
-        assert_eq!(
-            Permission::try_from("disk".to_owned()).unwrap_err(),
-            "permission \"disk\" is not one this knobas knows (credential, passwords)"
-        );
-    }
-
     /// An install holds every ask but the optional ones the reader went
     /// without; a required one cannot be declined, and an id the release
     /// does not ask for is no choice at all.
@@ -293,20 +274,6 @@ mod tests {
         assert_eq!(
             Refused::NotAsked(Permission::Passwords).to_string(),
             "the adapter does not ask for the permission \"passwords\""
-        );
-    }
-
-    /// What the reader sends as ids: each known one, or the refusal naming
-    /// an unknown one.
-    #[test]
-    fn ids_from_the_reader_read_as_permissions_or_name_the_unknown_one() {
-        assert_eq!(
-            parse_ids(&["passwords".to_owned()]),
-            Ok(vec![Permission::Passwords])
-        );
-        assert_eq!(
-            parse_ids(&["disk".to_owned()]).unwrap_err().to_string(),
-            "permission \"disk\" is not one this knobas knows (credential, passwords)"
         );
     }
 

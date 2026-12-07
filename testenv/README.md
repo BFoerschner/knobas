@@ -315,13 +315,12 @@ demand, for the one run — except that Björn creates and deletes it himself: n
 agent and no recipe does (the deputy's ruling on #634).
 
 `testenv/live-test.sh` holds the refusals and the put-back rule to account
-against a stub `docker`, and `testenv/live-lock-test.sh` the lock — a second
-run waits and goes on, a dead holder's lock is taken over, the wait ends in
-a refusal naming the holder, `live_session` takes the lock before the guard
-and lets it go after the put-back, a `live-up` product's keeper holds it
-against other worktrees until `live-down`, and a Gitea session queues on
-the Gitea lock and never on the JVM one — both in `just witness-unit` and so
-in `just check`.
+against a stub `docker`, in `just witness-unit` and so in `just check`. The
+lock: a second run waits and goes on, a dead holder's lock is taken over, the
+wait ends in a refusal naming the holder, `live_session` takes the lock before
+the guard and lets it go after the put-back, a `live-up` product's keeper
+holds it against other worktrees until `live-down`, and a Gitea session queues
+on the Gitea lock and never on the JVM one.
 
 ### The https front (#2377)
 
@@ -3041,7 +3040,6 @@ Retina to points), `press <label> [n]`, `focus <label> [n]`, `click-at
 | `./live.env.example` | The template for `live.env`, which says where the live products run: here, or a remote machine. |
 | `./wsl/setup-windows.ps1`, `./wsl/setup-wsl.sh`, `./wsl/connect.sh` | Setting up a WSL box as the 24/7 host of the live products, one script per machine. See *Live products on a remote machine (WSL)*. |
 | `./live-test.sh` | Its unit tests against a stub `docker`: the one-JVM refusal, the remote-context refusal, what a run puts back, and that no run stops a Gitea it started, TeamCity's or Gitea's own (#698); `live.env`'s reading and a remote target's rules; the licence renewal and the one retry from empty. `just witness-unit`, and part of `just check`. |
-| `./live-lock-test.sh` | The JVM lock's unit tests (#690), against a stub `docker` and a scratch lock: a second run waits for the first, a stale lock is taken over, the wait times out naming the holder. On a remote target: runs on two products go at once, two on one product take turns, a lock with no product is none, and the memory section serialises its takers. `just witness-unit`, and part of `just check`. |
 | `./seed-teamcity.sh` | The real TeamCity container's first start, an access token and one authorised agent (`--profile real-teamcity`); then runs the script below. |
 | `./seed-teamcity-builds.sh` | The Tidewater projects, build configurations, VCS roots and builds in the real TeamCity; `--running` for the fixture's running build. |
 | `./seed-scale.sh` | Fills one live product to Björn's scale beside the seed (`testenv/scale/`); `--plan-only` prints the plan. See *Björn's scale*. |

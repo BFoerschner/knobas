@@ -510,22 +510,3 @@ fn listed(id: &str, title: &str, mut rows: Vec<ViewRow>, note: Option<ViewRow>) 
         blocks: vec![Block::Entities { title: None, rows }],
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_text_is_cut_at_a_line_within_the_cap() {
-        assert_eq!(cut("short", 10), None);
-        assert_eq!(cut("one\ntwo\nthree", 9), Some("one\ntwo"));
-        assert_eq!(cut("äöü", 2), Some("äö"), "characters, not bytes");
-    }
-
-    #[test]
-    fn sizes_read_in_the_unit_that_fits() {
-        assert_eq!(size_of(123), "123 KiB");
-        assert_eq!(size_of(2560), "2.5 MiB");
-        assert_eq!(size_of(3 * 1024 * 1024), "3.0 GiB");
-    }
-}

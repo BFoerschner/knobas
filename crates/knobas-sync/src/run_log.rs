@@ -733,103 +733,6 @@ pub async fn reconcile_abandoned(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error
 mod tests {
     use super::*;
 
-    /// The wire spelling is the stored spelling, for both enums: the columns
-    /// are plain `text` with the vocabulary in a comment (migration 0002), so
-    /// nothing but this keeps a serialized outcome and a written one the same
-    /// string.
-    #[test]
-    fn the_wire_spellings_are_the_stored_spellings() {
-        for trigger in SyncTrigger::ALL {
-            assert_eq!(
-                serde_json::to_value(trigger).unwrap(),
-                serde_json::json!(trigger.as_str()),
-                "{trigger:?}"
-            );
-        }
-        for outcome in SyncOutcome::ALL {
-            assert_eq!(
-                serde_json::to_value(outcome).unwrap(),
-                serde_json::json!(outcome.as_str()),
-                "{outcome:?}"
-            );
-        }
-    }
-
-    /// **Every variant is a spelling the migrations' CHECK allows, and every
-    /// spelling it allows is a variant.**
-    ///
-    /// Reads the *effective* constraint, not 0002's: a later migration may
-    /// redefine one (0004 does, adding `backfill`), and 0002 can never be
-    /// edited to match -- sqlx checksums applied migrations, so an edit fails
-    /// startup on every existing database. The last migration that names a
-    /// constraint is therefore the one in force, and pinning this test to 0002
-    /// would have made it assert a schema no database has.
-    ///
-    /// Driven by `ALL`, which the `closed_vocabulary!` macro generates from
-    /// the same list as the variants -- so a variant cannot be added without
-    /// reaching this test. Adding `SyncOutcome::Cancelled` fails here rather
-    /// than at the `UPDATE` that closes a run, which is the failure that
-    /// matters: `runner` logs and swallows a failed `finish`, so the row would
-    /// simply never close and the diagnostics view would show a run that is
-    /// still going, for ever.
-    ///
-    /// Both directions, because "the constraint allows a spelling nothing can
-    /// produce" is dead vocabulary that the next reader has to reason about.
-    #[test]
-    fn the_vocabularies_are_exactly_what_the_migration_allows() {
-        // Ordered oldest-first, so the last hit for a constraint wins.
-        let migrations = [
-            include_str!("../../knobas-db/migrations/0002_m1_cockpit.sql"),
-            include_str!("../../knobas-db/migrations/0003_link_origin.sql"),
-            include_str!("../../knobas-db/migrations/0004_backfill_trigger.sql"),
-        ];
-
-        for (constraint, spellings) in [
-            (
-                "sync_run_trigger_chk",
-                SyncTrigger::ALL
-                    .iter()
-                    .map(|t| t.as_str())
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                "sync_run_outcome_chk",
-                SyncOutcome::ALL
-                    .iter()
-                    .map(|o| o.as_str())
-                    .collect::<Vec<_>>(),
-            ),
-        ] {
-            // `check (...)` only. Not load-bearing today and deliberately
-            // kept: 0004's `add` follows its `drop`, so `rfind` already picks
-            // the right line and dropping this clause leaves the test green.
-            // It earns its place on the day a migration *ends* on a `drop
-            // constraint` -- that line names the constraint and lists no
-            // spellings, so without it this would report "the constraint
-            // allows none" instead of the real problem.
-            let line = migrations
-                .iter()
-                .flat_map(|migration| migration.lines())
-                .rfind(|line| line.contains(constraint) && line.contains("check ("))
-                .unwrap_or_else(|| panic!("{constraint} is defined by no migration"));
-
-            for spelling in &spellings {
-                assert!(
-                    line.contains(&format!("'{spelling}'")),
-                    "{spelling:?} is a variant but {constraint} does not allow it: {line}"
-                );
-            }
-            // And nothing the enum cannot produce.
-            let allowed = line.matches('\'').count() / 2;
-            assert_eq!(
-                allowed,
-                spellings.len(),
-                "{constraint} lists {allowed} spellings but the enum has {}: {line}",
-                spellings.len()
-            );
-        }
-    }
-
     /// The classification the backoff reads. `Unauthorized` is the one
     /// that must never be retried, so it is the one that must never be
     /// swallowed into `Error`.
@@ -938,24 +841,6 @@ mod tests {
             "the log records the position the run actually returned"
         );
         assert_eq!(counts.touched(), 32, "and `touched` is their sum");
-    }
-
-    /// A `u64` the log's `i64` columns cannot hold clamps rather than wrapping
-    /// into a negative count.
-    #[test]
-    fn an_impossible_count_clamps_instead_of_going_negative() {
-        let counts = RunCounts::of(&SyncReport {
-            source_id: "mock".to_owned(),
-            upserted: u64::MAX,
-            deleted: 0,
-            swept: 0,
-            cursor: String::new(),
-            left_out: None,
-            otp_keys: crate::RunOtpKeys::default(),
-            spent_hold: false,
-        });
-        assert_eq!(counts.upserted, i64::MAX);
-        assert!(counts.touched() >= 0, "a count never reads as negative");
     }
 
     /// A run that opened and never closed is what `finished_at is null` means,

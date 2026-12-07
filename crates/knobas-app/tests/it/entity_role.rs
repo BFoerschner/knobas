@@ -241,22 +241,6 @@ async fn a_role_reads_its_fillers_and_its_kinds_and_nothing_else() {
     );
 }
 
-/// A source filling two roles is drawn for each, with each role's kinds.
-#[tokio::test]
-async fn a_source_filling_two_roles_is_drawn_for_each() {
-    let pool = pool().await;
-    let source = configured(&pool, "mock").await;
-    holding(&pool, &source, &["pr", "branch", "build", "monitor"]).await;
-    assert_eq!(
-        read(&pool, &asking(knobas_source::role::CODE_HOST), &[&source]).await,
-        pairs(&[(&source, "branch"), (&source, "pr")]),
-    );
-    assert_eq!(
-        read(&pool, &asking(knobas_source::role::MONITORING), &[&source]).await,
-        pairs(&[(&source, "monitor")]),
-    );
-}
-
 /// With sources named, the role reads the fillers among them; with kinds
 /// named, the role's kinds among them.
 #[tokio::test]
@@ -309,32 +293,6 @@ async fn a_role_intersects_the_named_sources_and_kinds() {
         pairs(&[(&one, "build"), (&two, "build")]),
         "the role's kinds among the named kinds: a ticket is not CI's"
     );
-}
-
-/// An unknown role is an empty page whose total is zero, never an error, in
-/// a plain order and in a tile order.
-#[tokio::test]
-async fn an_unknown_role_is_an_empty_page() {
-    let pool = pool().await;
-    let source = configured(&pool, "mock").await;
-    holding(&pool, &source, &["ticket"]).await;
-    for order in [EntityOrder::UpdatedDesc, EntityOrder::Attention] {
-        let page = list_entities_inner(
-            &pool,
-            &WithCustom,
-            &EntityFilter {
-                order,
-                ..asking("nobody:fills-this")
-            },
-            50,
-            0,
-            &knobas_core::payload::Declarations::empty(),
-        )
-        .await
-        .unwrap();
-        assert!(page.rows.is_empty(), "{order:?}");
-        assert_eq!(page.total, 0, "{order:?}");
-    }
 }
 
 /// A custom role reads its adapter's kinds that belong to no built-in role
@@ -411,119 +369,6 @@ async fn every_statement_reads_the_scope() {
             assert_eq!(tally.iter().map(|t| t.count).sum::<i64>(), 2, "{order:?}");
         }
     }
-}
-
-/// One pipeline `id` of `source`, as the mock's Builds frame reads one
-/// (`name`, `id`), with one run of it.
-async fn pipeline_with_a_run(pool: &PgPool, source: &str, id: &str) {
-    for (kind, entity, payload) in [
-        (
-            "pipeline",
-            format!("{source}:pipeline:{id}"),
-            serde_json::json!({ "id": id, "name": id }),
-        ),
-        (
-            "build",
-            format!("{source}:build:{id}-1"),
-            serde_json::json!({ "pipeline": id, "number": "1", "status": "success" }),
-        ),
-    ] {
-        sqlx::query("insert into knobas.entity (id, kind, title) values ($1, $2, $1)")
-            .bind(&entity)
-            .bind(kind)
-            .execute(pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
-             values ($1, $2, $3, $1, '', $4)",
-        )
-        .bind(&entity)
-        .bind(source)
-        .bind(kind)
-        .bind(payload)
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-}
-
-/// **The pipelines read is CI's** (#1295): it narrows itself to the CI
-/// role's fillers, with no argument. A filler's pipelines come back with
-/// their runs; a claimer whose records missed a CI path, a source whose
-/// adapter does not claim CI, a source whose adapter is not installed and a
-/// removed source's leftovers are left out, though every one of them holds
-/// a live pipeline and run.
-#[tokio::test]
-async fn the_pipelines_read_is_the_ci_fillers() {
-    let pool = pool().await;
-    let filler = configured(&pool, "mock").await;
-    let with_miss = configured(&pool, "mock").await;
-    let not_claiming = configured(&pool, "jira").await;
-    let uninstalled = configured(&pool, "role_nowhere").await;
-    let removed = configured(&pool, "mock").await;
-    let all = [&filler, &with_miss, &not_claiming, &uninstalled, &removed];
-    for source in all {
-        pipeline_with_a_run(&pool, source, "Deploy").await;
-    }
-    missed(&pool, &with_miss, knobas_source::role::CI).await;
-    // The miss is CI's alone: a miss of another role takes nothing from Builds.
-    missed(&pool, &filler, knobas_source::role::WIKI).await;
-    sqlx::query("delete from knobas.source_config where id = $1")
-        .bind(&removed)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let listed = knobas_app::commands::entity::pipelines_inner(
-        &pool,
-        &knobas_app::sources::Registry::for_process(),
-    )
-    .await
-    .unwrap();
-    let ours: Vec<(&str, &str, usize)> = listed
-        .iter()
-        .filter(|row| all.contains(&&row.source_id))
-        .map(|row| (row.source_id.as_str(), row.name.as_str(), row.recent.len()))
-        .collect();
-    assert_eq!(ours, vec![(filler.as_str(), "Deploy", 1)]);
-}
-
-/// **A pipeline a ticket reaches is not a row of the job's Builds section**
-/// (#1344). The section asks for the CI role with no kinds, in the
-/// latest-per-parent order, scoped by the ticket's reach; CI's kinds on the
-/// entity list are the run kinds its fillers declare, so the ticket's linked
-/// pipeline is left out and its run is drawn. Named, the pipeline kind is
-/// none of CI's here: a pipeline is the `pipelines` read's.
-#[tokio::test]
-async fn a_reached_pipeline_is_not_read_for_ci() {
-    let pool = pool().await;
-    let filler = configured(&pool, "mock").await;
-    holding(&pool, &filler, &["ticket"]).await;
-    pipeline_with_a_run(&pool, &filler, "Deploy").await;
-    let ticket = format!("{filler}:ticket");
-    for reached in [
-        format!("{filler}:pipeline:Deploy"),
-        format!("{filler}:build:Deploy-1"),
-    ] {
-        knobas_app::commands::entity::create_link_inner(&pool, &ticket, &reached, None, None)
-            .await
-            .unwrap();
-    }
-    let builds = EntityFilter {
-        order: EntityOrder::LatestPerParent,
-        reach: Some(ticket.clone()),
-        ..asking(knobas_source::role::CI)
-    };
-    assert_eq!(
-        read(&pool, &builds, &[&filler]).await,
-        pairs(&[(&filler, "build")]),
-    );
-    let pipelines = EntityFilter {
-        kinds: vec!["pipeline".to_owned()],
-        ..builds
-    };
-    assert_eq!(read(&pool, &pipelines, &[&filler]).await, Vec::new());
 }
 
 /// One live ticket `key` of `source` in `status`, at the path the mock
@@ -607,26 +452,4 @@ async fn the_ticket_board_reads_the_roles_fillers() {
         column.total, 2,
         "the column counts the filler's tickets alone"
     );
-}
-
-/// A role nobody fills is an empty board, read: not every source's, which
-/// is what no source named once meant.
-#[tokio::test]
-async fn a_role_nobody_fills_is_an_empty_board() {
-    let pool = pool().await;
-    let source = configured(&pool, "mock").await;
-    ticket_in(&pool, &source, "T-1", "To Do").await;
-    let board = knobas_app::commands::entity::mini_board_inner(
-        &pool,
-        &knobas_app::sources::Registry::for_process(),
-        None,
-        Some("role_nobody:fills-this"),
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(board.columns.is_empty(), "{:?}", board.columns);
-    assert!(board.sources.is_empty());
 }

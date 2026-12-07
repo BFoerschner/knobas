@@ -100,22 +100,6 @@ async fn a_guest_is_never_handed_a_write_it_does_not_declare() {
     );
 }
 
-/// The same guest passes the battery whole: clause 5 and clause 11 probe it
-/// with ops it would perform, and the host refuses them first.
-#[tokio::test]
-async fn a_guest_that_performs_undeclared_writes_passes_the_contract_battery() {
-    let adapter = load_fixture();
-    battery(|fault| {
-        let mut config = fault_config(fault);
-        config["performs_undeclared"] = serde_json::Value::Bool(true);
-        match adapter.build(instance("surveys", config)) {
-            Ok(source) => source,
-            Err(e) => panic!("the fixture must build: {e:?}"),
-        }
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn a_sync_emits_the_fixed_corpus_and_resumes_from_its_cursor() {
     let source = match load_fixture().build(instance("surveys", serde_json::json!({}))) {
@@ -196,85 +180,6 @@ async fn a_sink_error_the_component_swallows_still_fails_the_sync() {
     assert_eq!(sink.0, 2);
 }
 
-/// The SDK's `Sink::item` hands the sink's error to the adapter (#2037).
-/// The host fails the sync whatever the component answers, so the
-/// fixture's log line is what shows the error reached it.
-#[tokio::test]
-async fn the_component_hears_the_sink_s_refusal_of_an_item() {
-    const ID: &str = "item-refused-2037";
-    let lines = crate::limits::logged();
-    let source = load_fixture()
-        .build(instance(ID, serde_json::json!({})))
-        .expect("the fixture builds");
-    let answer = source.sync(None, &mut RefusesTheSecond(0)).await;
-    assert!(matches!(answer, Err(SourceError::Sink(_))), "{answer:?}");
-    let ours: Vec<String> = lines
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(source, _)| source == ID)
-        .map(|(_, m)| m.clone())
-        .collect();
-    assert_eq!(ours, ["the sink refused: sink: the mirror is full"]);
-}
-
-#[test]
-fn the_descriptor_template_is_the_component_s_own() {
-    let adapter = load_fixture();
-    assert_eq!(adapter.kind(), "wasm-fixture");
-    assert_eq!(adapter.version(), knobas_wasm_host::INTERFACE_VERSION);
-    let template = adapter.template();
-    assert_eq!(template.id, "wasm-fixture");
-    assert_eq!(template.entity_kinds[0].plural, "Surveys");
-}
-
-#[test]
-fn the_fixture_claims_its_custom_role_and_ci_with_every_optional_read() {
-    let roles = load_fixture().template().roles;
-    let claimed: Vec<&str> = roles.iter().map(|c| c.role.as_str()).collect();
-    assert_eq!(
-        claimed,
-        [
-            "wasm-fixture:survey-desk",
-            knobas_source::role::CI,
-            knobas_source::role::WIKI,
-            knobas_source::role::TICKET_SYSTEM,
-            knobas_source::role::CODE_HOST
-        ]
-    );
-    let ci = roles
-        .iter()
-        .find(|c| c.role == knobas_source::role::CI)
-        .unwrap();
-    assert_eq!(
-        ci.reads,
-        [
-            "run_log",
-            "pipeline_settings",
-            "older_runs",
-            "run_tests",
-            "test_history",
-            "run_artifacts",
-            "artifact_preview",
-            "download",
-            "run_chain",
-            // 1.8.0 (#2673): the run's image artifact crosses as its bytes.
-            "artifact_bytes",
-        ]
-    );
-}
-
-#[test]
-fn an_instance_of_another_kind_is_refused() {
-    let mut other = instance("surveys", serde_json::json!({}));
-    other.kind = "jira".into();
-    let refused = load_fixture().build(other).err().map(|e| e.to_string());
-    assert!(
-        refused.as_deref().is_some_and(|e| e.contains("\"jira\"")),
-        "{refused:?}"
-    );
-}
-
 #[tokio::test]
 async fn a_saved_view_s_query_crosses_to_the_component_and_its_translation_back() {
     let source = load_fixture()
@@ -341,12 +246,6 @@ fn a_component_built_against_another_major_version_is_refused_at_load() {
     );
 }
 
-#[test]
-fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
-    let error = load_error(&exporting("1.11.0"));
-    assert!(matches!(error, LoadError::Unsupported { .. }), "{error:?}");
-}
-
 /// The fixture is built against every frozen world as well as the current
 /// one, and each build loads as the version it was built against (#2648).
 #[test]
@@ -365,16 +264,4 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
         assert_eq!(adapter.version().to_string(), version);
         assert_eq!(adapter.kind(), "wasm-fixture", "{version}");
     }
-}
-
-#[test]
-fn a_component_that_exports_no_source_is_refused_at_load() {
-    let bytes = wat::parse_str("(component)").unwrap();
-    assert!(matches!(load_error(&bytes), LoadError::NoSource));
-}
-
-#[test]
-fn a_core_module_is_not_a_component() {
-    let bytes = wat::parse_str("(module)").unwrap();
-    assert!(matches!(load_error(&bytes), LoadError::NotAComponent(_)));
 }

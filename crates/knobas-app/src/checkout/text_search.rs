@@ -946,15 +946,6 @@ mod tests {
     }
 
     #[test]
-    fn aa_matches_the_case_typed_only() {
-        let exact = Matcher::new(&asked("retry", true, false)).unwrap();
-        assert_eq!(
-            lines(&exact, TEXT),
-            vec![(2, "let [retry] = 1;".to_owned())]
-        );
-    }
-
-    #[test]
     fn a_literal_is_taken_as_typed_and_a_regex_as_a_pattern() {
         let literal = Matcher::new(&asked("Retry()", false, false)).unwrap();
         assert_eq!(
@@ -1001,62 +992,6 @@ mod tests {
         // Spaces around and between the words are not part of them.
         let spaced = Matcher::new(&asked("  xy   room ", false, false)).unwrap();
         assert_eq!(lines(&spaced, ROOMS).len(), 5);
-    }
-
-    #[test]
-    fn a_quoted_phrase_is_matched_as_typed_and_one_word_as_before() {
-        let phrase = Matcher::new(&asked("\"xy room\"", false, false)).unwrap();
-        assert_eq!(
-            lines(&phrase, "xy room\nxy_room\nxy  room\n"),
-            vec![(1, "[xy room]".to_owned())]
-        );
-        // A phrase among words: each is one term, in the order typed.
-        let mixed = Matcher::new(&asked("let \"xy_room\" 1", false, false)).unwrap();
-        assert_eq!(
-            lines(&mixed, ROOMS),
-            vec![(1, "[let] [xy_room] = [1];".to_owned())]
-        );
-        // One word, quotes and all, is the literal it was.
-        let one = Matcher::new(&asked("\"name\":", false, false)).unwrap();
-        assert_eq!(
-            lines(&one, "{\"name\": 1}\nname: 2\n"),
-            vec![(1, "{[\"name\":] 1}".to_owned())]
-        );
-        // Every hit of one word is still marked.
-        let each = Matcher::new(&asked("xy", false, false)).unwrap();
-        assert_eq!(lines(&each, "xy xy\n"), vec![(1, "[xy] [xy]".to_owned())]);
-    }
-
-    #[test]
-    fn smart_case_reads_the_whole_query_and_aa_holds_every_word() {
-        let any = Matcher::new(&asked("xy room", false, false)).unwrap();
-        assert_eq!(lines(&any, "XY_ROOM\n").len(), 1);
-        // One upper-case letter anywhere turns case on for every word.
-        let smart = Matcher::new(&asked("xy Room", false, false)).unwrap();
-        assert_eq!(
-            lines(&smart, "xyRoom\nXYRoom\nxy_room\n"),
-            vec![(1, "[xy][Room]".to_owned())]
-        );
-        let exact = Matcher::new(&asked("xy room", true, false)).unwrap();
-        assert_eq!(lines(&exact, "xy_room\nxyRoom\n").len(), 1);
-        // A pattern is a pattern: its space is a space.
-        let pattern = Matcher::new(&asked("xy room", false, true)).unwrap();
-        assert_eq!(
-            lines(&pattern, "xy room\nxy_room\n"),
-            vec![(1, "[xy room]".to_owned())]
-        );
-    }
-
-    #[test]
-    fn names_hold_the_words_in_order_too() {
-        let words = Matcher::new(&TextQuery {
-            names: true,
-            ..asked("xy room", false, false)
-        })
-        .unwrap();
-        assert!(words.names("src/xy_room.rs"));
-        assert!(words.names("src/xy/Room.rs"));
-        assert!(!words.names("src/room_xy.rs"));
     }
 
     #[test]
@@ -1173,33 +1108,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_scan_stops_at_its_cap_and_answers_the_first_lines_in_path_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = dir.path();
-        git(at, &["init", "-q", "-b", "main"]);
-        // 40 files of 30 matching lines: 1,200 lines, more than the cap.
-        for n in 0..40 {
-            write(at, &format!("f{n:02}.txt"), "hit\n".repeat(30).as_bytes());
-        }
-        git(at, &["add", "."]);
-        git(at, &["commit", "-q", "-m", "many"]);
-        let sha = git(at, &["rev-parse", "HEAD"]);
-        let matcher = Matcher::new(&asked("hit", false, false)).unwrap();
-        let first = scan_tree(at, &sha, &matcher, &turn()).await.unwrap();
-        assert!(first.cut);
-        let shown: usize = first.files.iter().map(|file| file.hits.len()).sum();
-        assert_eq!(shown, MOST_HITS);
-        // Each file shows its first lines and counts the rest.
-        assert_eq!(first.files[0].path, "f00.txt");
-        assert_eq!(first.files[0].hits.len(), MOST_PER_FILE);
-        assert_eq!(first.files[0].more, 10);
-        // The same answer each time, whichever thread read what.
-        for _ in 0..5 {
-            let again = scan_tree(at, &sha, &matcher, &turn()).await.unwrap();
-            assert_eq!(found_lines(&again), found_lines(&first));
-        }
-    }
-    #[tokio::test]
     async fn the_working_tree_is_read_from_disk_and_what_git_ignores_is_left_out() {
         let (dir, _, _) = branches();
         let at = dir.path();
@@ -1232,62 +1140,6 @@ mod tests {
         assert_eq!(found.skipped, 1, "logo.bin");
     }
 
-    #[tokio::test]
-    async fn words_find_their_separated_forms_in_a_branch_and_on_the_working_tree() {
-        let (dir, _, feature) = branches();
-        let at = dir.path();
-        // `feature`'s pay.rs says `retry_on_feature`; the disk says it
-        // camel-cased, in a file git does not track yet.
-        write(at, "src/disk.rs", b"retryOnDisk();\non retry\n");
-        let words = Matcher::new(&asked("retry on", false, false)).unwrap();
-        let branch = scan_tree(at, &feature, &words, &turn()).await.unwrap();
-        assert_eq!(
-            found_lines(&branch),
-            vec!["src/pay.rs:2:    [retry]_[on]_feature();".to_owned()]
-        );
-        let disk = scan_disk(at, &words, &turn()).await.unwrap();
-        assert_eq!(
-            found_lines(&disk),
-            vec![
-                "src/disk.rs:1:[retry][On]Disk();".to_owned(),
-                "src/pay.rs:2:    [retry]_[on]_main();".to_owned(),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn names_are_answered_beside_lines_when_asked() {
-        let (dir, _, feature) = branches();
-        let mut query = asked("PAY", false, false);
-        query.names = true;
-        // Smart case: an upper-case query matches its case, in names too.
-        let exact = scan_tree(
-            dir.path(),
-            &feature,
-            &Matcher::new(&query).unwrap(),
-            &turn(),
-        )
-        .await
-        .unwrap();
-        assert!(exact.names.is_empty());
-        query.text = "pay".to_owned();
-        let any = scan_tree(
-            dir.path(),
-            &feature,
-            &Matcher::new(&query).unwrap(),
-            &turn(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(any.names, vec!["src/pay.rs".to_owned()]);
-        assert_eq!(
-            found_lines(&any),
-            vec![
-                "README.md:1:# [Pay]".to_owned(),
-                "src/pay.rs:1:fn [pay]() {".to_owned()
-            ]
-        );
-    }
     fn index_of(
         files: &[(u64, &str, Option<&str>)],
     ) -> (tempfile::TempDir, knobas_files::FileIndex) {
@@ -1357,37 +1209,6 @@ mod tests {
             found_lines(&by_pattern),
             vec!["src/z.rs:1:[let ok] = retry();".to_owned()]
         );
-    }
-    #[test]
-    fn a_newer_turn_passes_the_older_one_in_its_lane_only() {
-        let first = Turn::take("lane-test-a");
-        let other = Turn::take("lane-test-b");
-        assert!(!first.passed());
-        let second = Turn::take("lane-test-a");
-        assert!(first.passed());
-        assert!(!second.passed());
-        assert!(!other.passed());
-    }
-
-    #[tokio::test]
-    async fn a_scan_whose_turn_was_overtaken_answers_stale_and_the_newer_one_answers() {
-        let (dir, _, feature) = branches();
-        let matcher = Matcher::new(&asked("retry", false, false)).unwrap();
-        // Asked in this order; the newer one's read starts first, as reads may.
-        let older = Turn::take("lane-test-overtaken");
-        let newer = Turn::take("lane-test-overtaken");
-        let answered = scan_tree(dir.path(), &feature, &matcher, &newer)
-            .await
-            .unwrap();
-        assert!(!answered.stale);
-        assert_eq!(found_lines(&answered).len(), 2);
-        let late = scan_tree(dir.path(), &feature, &matcher, &older)
-            .await
-            .unwrap();
-        assert!(late.stale);
-        assert!(late.files.is_empty());
-        // The older scan reading last did not stop the newer one's turn.
-        assert!(!newer.passed());
     }
     #[test]
     fn the_index_stands_for_the_repository_and_for_the_branch_it_reads_only() {

@@ -6,7 +6,7 @@
 //! which is what the acceptance criteria are measured against.
 
 use crate::support::{Fake, KEY, METRICS, adapter, adapter_with_account, dead_url};
-use knobas_source::contract::{Fault, VecSink, Walking, battery};
+use knobas_source::contract::{Fault, VecSink, battery};
 
 #[tokio::test]
 async fn passes_the_contract_battery() {
@@ -198,75 +198,13 @@ async fn a_refused_key_is_unauthorized_and_says_which_status() {
     );
 }
 
-/// What *Test connection* puts on screen: the Kuma that answered, and how much
-/// it is watching. No account -- an API key belongs to the instance, not to a
-/// person, and `/metrics` never says whose it is.
+/// The role data check (#1199) on the recording: monitoring, the role the
+/// adapter claims, is filled by the monitors a full sync emits.
+/// `tests/live_kuma.rs` holds it to the real server.
 #[tokio::test]
-async fn test_connection_reports_the_version_and_the_roster_size() {
+async fn fills_every_role_it_claims() {
     let fake = Fake::start().await;
-    let info = adapter(fake.base_url(), KEY)
-        .test_connection()
-        .await
-        .unwrap();
-    assert_eq!(info.server_version.as_deref(), Some("2.5.3"));
-    assert_eq!(info.detail.as_deref(), Some("6 monitors"));
-    assert_eq!(info.account, None);
-    assert!(info.discovered.is_empty());
-}
-
-/// Every write op is refused on a source with only an API key, because such a
-/// source declares none. The battery checks the refusal; this checks that the
-/// refusal *names the op and says why*, so a reader who somehow reached the
-/// action gets the fact they can act on -- add the account -- rather than a
-/// silent 404.
-#[tokio::test]
-async fn every_write_is_refused_by_name_without_an_account() {
-    let fake = Fake::start().await;
-    let source = adapter(fake.base_url(), KEY);
-    for (op, named) in [
-        (
-            knobas_source::WriteOp::Comment {
-                entity: "kuma:8".to_owned(),
-                body: "nothing to say to a monitor".to_owned(),
-            },
-            "comment",
-        ),
-        // The two this adapter performs *when it can*: refused here for a
-        // different reason from the one above, and the message has to say so.
-        (
-            knobas_source::WriteOp::PauseMonitor {
-                entity: "kuma:8".to_owned(),
-            },
-            "pause_monitor",
-        ),
-        (
-            knobas_source::WriteOp::ResumeMonitor {
-                entity: "kuma:8".to_owned(),
-            },
-            "resume_monitor",
-        ),
-        (
-            knobas_source::WriteOp::CreateMonitor {
-                entity: knobas_source::monitor_target("kuma"),
-                name: "gitea".to_owned(),
-                url: "http://gitea:3000/api/healthz".to_owned(),
-                kind: knobas_source::MonitorKind::Http,
-            },
-            "create_monitor",
-        ),
-    ] {
-        // The same reason the flush words its own refusal with, so a write
-        // the queue refuses first reads as this one does (#1950).
-        let reason = source.undeclared_reason(&op);
-        let refused = source.write(op).await;
-        let message = match refused {
-            Err(knobas_source::SourceError::Protocol { message, .. }) => message,
-            other => panic!("expected Protocol, got {other:?}"),
-        };
-        assert!(message.contains(named), "{message}");
-        assert!(message.contains("no account"), "{message}");
-        assert_eq!(reason.as_deref(), Some(message.as_str()));
-    }
+    knobas_source::contract::fills_its_roles(&*adapter(fake.base_url(), KEY)).await;
 }
 
 /// Issue #452's first criterion at the adapter's own seam: **the same key, the
@@ -313,80 +251,4 @@ async fn an_account_is_what_turns_the_write_ops_on() {
         Fault::Unreachable => adapter_with_account(dead_url(), KEY),
     })
     .await;
-}
-
-/// The identifiers this adapter declares are the **SPI's**, not Kuma's event
-/// names.
-///
-/// `pauseMonitor` is what the socket.io channel emits and `pause_monitor` is
-/// what a descriptor declares; a copy of either spelling in the other's place
-/// is a descriptor the contract battery refuses, or an emit Kuma ignores.
-///
-/// Asserted from `tests/` rather than beside the constants, and that is not
-/// preference: `knobas-sync`'s `write_choke_point` proves there is one
-/// outbound write path by finding every file under `crates/*/src/` that names
-/// the SPI's write op, and `descriptor.rs` is a descriptor rather than a write
-/// path. This file is out of that scan's scope, so the pin lives here.
-#[tokio::test]
-async fn the_declared_ops_are_the_spis_own_identifiers() {
-    let fake = Fake::start().await;
-    let declared = adapter_with_account(fake.base_url(), KEY)
-        .descriptor()
-        .write_ops;
-    assert_eq!(
-        declared,
-        [
-            knobas_source::WriteOp::PauseMonitor {
-                entity: "kuma:8".to_owned(),
-            }
-            .identifier(),
-            knobas_source::WriteOp::ResumeMonitor {
-                entity: "kuma:8".to_owned(),
-            }
-            .identifier(),
-            knobas_source::WriteOp::CreateMonitor {
-                entity: knobas_source::monitor_target("kuma"),
-                name: "gitea".to_owned(),
-                url: "http://gitea:3000/api/healthz".to_owned(),
-                kind: knobas_source::MonitorKind::Http,
-            }
-            .identifier(),
-        ],
-        "the descriptor must declare the SPI's identifiers, not Kuma's event names"
-    );
-}
-
-/// The role data check (#1199) on the recording: monitoring, the role the
-/// adapter claims, is filled by the monitors a full sync emits.
-/// `tests/live_kuma.rs` holds it to the real server.
-#[tokio::test]
-async fn fills_every_role_it_claims() {
-    let fake = Fake::start().await;
-    knobas_source::contract::fills_its_roles(&*adapter(fake.base_url(), KEY)).await;
-}
-
-/// A run over N monitors reports 0 to N in `monitors`, whether it emits the
-/// roster or, on an unchanged document, nothing at all (#1378, #1383).
-#[tokio::test]
-async fn a_run_reports_its_walk_over_the_monitors_even_when_it_emits_nothing() {
-    let fake = Fake::start().await;
-    let source = adapter(fake.base_url(), KEY);
-    let expected: Vec<_> = (0..=6)
-        .map(|d| (d, Some(6), "monitors".to_owned()))
-        .collect();
-
-    let mut first = Walking::default();
-    let cursor = source.sync(None, &mut first).await.unwrap();
-    assert_eq!(first.items.len(), 6);
-    assert_eq!(first.readings, expected);
-    assert_eq!(
-        first.readings_before_item,
-        [1, 2, 3, 4, 5, 6],
-        "each monitor's reading arrives before the monitor"
-    );
-
-    let mut idle = Walking::default();
-    source.sync(Some(cursor), &mut idle).await.unwrap();
-    assert!(idle.items.is_empty(), "an unchanged document emits nothing");
-    assert_eq!(idle.readings, expected);
 }

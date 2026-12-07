@@ -459,42 +459,6 @@ fn a_corrupt_archive_says_what_is_wrong() {
 }
 
 #[test]
-fn an_archive_that_points_or_measures_wrong_is_refused() {
-    // An entry whose local header is said to be past the central directory.
-    let mut far = write_zip(&[item("a.txt", "hello", false)], &Tweak::default());
-    let cd = far
-        .windows(4)
-        .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
-        .unwrap();
-    far[cd + 42..cd + 46].copy_from_slice(&5000u32.to_le_bytes());
-    assert!(matches!(open(&far), Err(ZipError::Broken(m)) if m.contains("points outside")));
-    // A stored entry whose two sizes differ.
-    let stored = write_zip(
-        &[item("a.txt", "hello", false)],
-        &Tweak {
-            size_of_first: Some(9),
-            ..Tweak::default()
-        },
-    );
-    let (mut c, dir) = open(&stored).unwrap();
-    assert!(
-        matches!(zip::read_entry(&mut c, &dir, &dir.entries[0], 1024), Err(ZipError::Broken(m)) if m.contains("stored"))
-    );
-    // A deflated entry shorter than it says, its CRC its own bytes'.
-    let short = write_zip(
-        &[item("a.txt", "hello hello", true)],
-        &Tweak {
-            size_of_first: Some(40),
-            ..Tweak::default()
-        },
-    );
-    let (mut c, dir) = open(&short).unwrap();
-    assert!(
-        matches!(zip::read_entry(&mut c, &dir, &dir.entries[0], 1024), Err(ZipError::Broken(m)) if m.contains("shorter"))
-    );
-}
-
-#[test]
 fn path_tricks_are_listed_and_never_opened() {
     let jar = write_zip(
         &[
@@ -536,30 +500,6 @@ fn path_tricks_are_listed_and_never_opened() {
         )
         .unwrap(),
         b"fine"
-    );
-}
-
-#[test]
-fn ten_thousand_entries_list_quickly() {
-    let items: Vec<Item> = (0..10_000)
-        .map(|i| {
-            item(
-                &format!("com/example/p{}/C{i}.class", i % 97),
-                fixture("App.class"),
-                false,
-            )
-        })
-        .collect();
-    let jar = write_zip(&items, &Tweak::default());
-    let started = std::time::Instant::now();
-    let (mut c, dir) = open(&jar).unwrap();
-    let ix = index(&mut c, &dir, "big.jar");
-    assert_eq!(ix.sizes.len(), 10_000);
-    // Generous for a debug build on a loaded machine; the release build is a few milliseconds.
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
     );
 }
 

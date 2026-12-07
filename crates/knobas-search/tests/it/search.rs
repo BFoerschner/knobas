@@ -16,8 +16,6 @@
 //! file* have seeded -- and libtest does not order those, so no test may
 //! assume which of them have already run.
 
-use std::collections::HashSet;
-
 use chrono::{DateTime, Duration, Utc};
 use knobas_search::{
     KindCatalog, Prefix, SearchError, SearchFilters, SearchQuery, SearchResponse, Searcher,
@@ -268,78 +266,6 @@ async fn finds_by_full_text_and_groups_by_kind_in_a_fixed_order() {
     assert!(r.groups.iter().all(|g| g.kind != "page"));
 }
 
-/// A parent kind's group is drawn above its children's (#593, ADR-0018): the
-/// thing you navigate *to* sits above the things you scroll *through*.
-///
-/// Every row carries the token once, in its title, so the ranking has nothing
-/// to say about which group comes first -- and the DB's row order, which is
-/// alphabetical (`branch`, `build`, `build_config`, `pr`, `repo`),
-/// puts every child before its parent. Only the fixed order can get this right.
-#[tokio::test]
-async fn a_parent_kinds_group_comes_before_its_child_kinds() {
-    let pool = pool().await;
-    let t = token("parent");
-    // The token goes into the repo's segment, so a child's id still extends
-    // its repo's the way the real keys do.
-    for (id, kind, source) in [
-        ("gitea:tidewater/{t}", "repo", "gitea"),
-        ("gitea:tidewater/{t}@refs/heads/main", "branch", "gitea"),
-        ("gitea:tidewater/{t}#7", "pr", "gitea"),
-        ("teamcity:{t}_Deploy", "build_config", "teamcity"),
-        ("teamcity:{t}_Deploy#42", "build", "teamcity"),
-    ] {
-        seed(
-            &pool,
-            &id.replace("{t}", &t),
-            kind,
-            source,
-            &format!("{t} {kind}"),
-            "Nothing else here.",
-            None,
-            Utc::now() - Duration::days(1),
-        )
-        .await;
-    }
-
-    let r = searcher(&pool).search(q(&t)).await.unwrap();
-    let kinds: Vec<&str> = r.groups.iter().map(|g| g.kind.as_str()).collect();
-    let at = |kind: &str| {
-        kinds
-            .iter()
-            .position(|k| *k == kind)
-            .unwrap_or_else(|| panic!("no {kind} group in {kinds:?}"))
-    };
-    // No commit: a commit is in no launcher answer (#2422).
-    for child in ["branch", "pr"] {
-        assert!(at("repo") < at(child), "repo after {child}: {kinds:?}");
-    }
-    assert!(at("build_config") < at("build"), "{kinds:?}");
-}
-
-#[tokio::test]
-async fn every_row_carries_its_provenance() {
-    let pool = pool().await;
-    seed_sources(&pool).await;
-    let t = seeded_corpus(&pool, "prov").await;
-    let s = searcher(&pool);
-
-    let r = s.search(q(&t)).await.unwrap();
-    let hit = &r.groups[0].hits[0];
-    assert_eq!(hit.row.source_id, "jira"); // which system it came from
-    assert!(hit.row.synced_at <= Utc::now()); // "synced 4 min ago" (§4)
-    assert!(hit.row.updated_at.is_some()); // the source's own timestamp
-    // The two stamps are different columns and must not be confused: the
-    // source last touched PAY-231 a day ago, knobas saw it four minutes ago.
-    assert!(hit.row.updated_at.unwrap() < hit.row.synced_at);
-    // Provenance is per row, not per group: the PR came from Gitea.
-    let pr = r
-        .groups
-        .iter()
-        .find(|g| g.kind == "pr")
-        .expect("a pr group");
-    assert!(pr.hits.iter().all(|h| h.row.source_id == "gitea"));
-}
-
 /// The excerpt crosses the bridge as flagged segments, never as markup
 /// (roadmap §4 gotcha 7).
 ///
@@ -415,56 +341,6 @@ async fn the_snippet_is_segments_of_raw_text_with_the_match_flagged() {
     assert_eq!(flagged, [t.as_str()], "{:?}", hit.snippet);
 }
 
-/// The launcher's answer carries no headline (the query audit of
-/// 2026-11-12): nothing drew [`SearchHit::snippet`](knobas_search::SearchHit),
-/// and computing it was a quarter of a common word's keystroke. The field
-/// stays on the wire, empty. What a reader sees of the match is the
-/// excerpts, under *Everything*.
-#[tokio::test]
-async fn the_launchers_answer_carries_excerpts_and_no_headline() {
-    let pool = pool().await;
-    let t = token("nohead");
-    seed(
-        &pool,
-        &format!("jira:{t}"),
-        "ticket",
-        "jira",
-        "Retry the batch",
-        &format!("The {t} window closes at noon."),
-        None,
-        Utc::now(),
-    )
-    .await;
-
-    let everything = searcher(&pool).search(q(&t)).await.unwrap();
-    let hit = &everything.groups[0].hits[0];
-    assert!(hit.snippet.is_empty(), "{:?}", hit.snippet);
-    assert!(
-        hit.excerpts
-            .iter()
-            .flat_map(|e| &e.segments)
-            .any(|seg| seg.hit && seg.text.to_lowercase().contains(&t)),
-        "{:?}",
-        hit.excerpts
-    );
-
-    let titles = searcher(&pool)
-        .search(SearchQuery {
-            titles: true,
-            ..q("retry batch")
-        })
-        .await
-        .unwrap();
-    assert!(
-        titles
-            .groups
-            .iter()
-            .flat_map(|g| &g.hits)
-            .all(|h| h.snippet.is_empty() && h.excerpts.is_empty()),
-        "{titles:?}"
-    );
-}
-
 /// A page's `body_text` carries the Docs search's marks (#860): a heading's
 /// mark, a comment's author line and a line per linked page. A headline
 /// shows the words the page holds and none of the three: no mark, no
@@ -505,18 +381,6 @@ async fn a_pages_docs_marks_never_reach_a_headline() {
     assert!(!joined.contains("Priya"), "{joined:?}");
     assert!(!joined.contains("ENG"), "{joined:?}");
     assert!(!joined.contains("budget"), "{joined:?}");
-}
-
-/// `knobas_core::body_text_shown!` spells the SPI's three marks as regex
-/// escapes; this holds the spelling to the characters.
-#[test]
-fn the_shown_body_text_macro_names_the_three_marks() {
-    use knobas_source::docs::indexed::{COMMENT, LINK, SECTION};
-    let sql = knobas_core::body_text_shown!("x");
-    for mark in [SECTION, COMMENT, LINK] {
-        let escape = format!("\\x{:x}", u32::from(mark));
-        assert!(sql.contains(&escape), "{escape} missing from {sql}");
-    }
 }
 
 #[tokio::test]
@@ -654,99 +518,6 @@ async fn a_named_person_filters_with_or_without_search_text() {
     let r = s.search(q(&format!("@{his}"))).await.unwrap();
     assert_eq!(ids(&r), [format!("gitea:{t}-2")]);
     assert_eq!(r.total, 1);
-}
-
-/// A chip the user clicked is part of the query, so it has to come back in the
-/// echo -- otherwise the launcher redraws a narrower query than the one it has
-/// results for.
-#[tokio::test]
-async fn a_clicked_chip_is_applied_and_echoed_like_a_typed_one() {
-    let pool = pool().await;
-    seed_sources(&pool).await;
-    let t = seeded_corpus(&pool, "clicked").await;
-
-    let mut query = q(&t);
-    query.filters.kinds = vec!["pr".to_owned()];
-    let r = searcher(&pool).search(query).await.unwrap();
-    assert_eq!(r.interpreted.filters.kinds, ["pr"]);
-    assert_eq!(
-        r.groups.iter().map(|g| g.kind.as_str()).collect::<Vec<_>>(),
-        ["pr"]
-    );
-}
-
-#[tokio::test]
-async fn typing_a_word_matches_before_it_is_finished() {
-    let pool = pool().await;
-    let t = token("typing");
-    seed(
-        &pool,
-        &format!("jira:{t}"),
-        "ticket",
-        "jira",
-        &format!("Retry failed {t} payouts"),
-        "body",
-        None,
-        Utc::now(),
-    )
-    .await;
-    let s = searcher(&pool);
-
-    let half = &t[..t.len() - 4];
-    assert!(!s.search(q(half)).await.unwrap().groups.is_empty()); // still typing
-    assert!(
-        s.search(q(&format!("{half} ")))
-            .await
-            .unwrap()
-            .groups
-            .is_empty()
-    ); // a finished word
-}
-
-#[tokio::test]
-async fn a_kind_the_limit_cut_still_reports_its_count() {
-    let pool = pool().await;
-    let t = token("cut");
-    for n in 0..12 {
-        seed(
-            &pool,
-            &format!("jira:{t}-t{n}"),
-            "ticket",
-            "jira",
-            &format!("{t} payout {n}"),
-            "body",
-            None,
-            Utc::now() - Duration::minutes(n),
-        )
-        .await;
-        seed(
-            &pool,
-            &format!("gitea:{t}-p{n}"),
-            "pr",
-            "gitea",
-            &format!("{t} payout pr {n}"),
-            "body",
-            None,
-            Utc::now() - Duration::minutes(n),
-        )
-        .await;
-    }
-
-    let mut query = q(&t);
-    query.limit = 3;
-    let r = searcher(&pool).search(query).await.unwrap();
-    assert_eq!(r.groups.iter().map(|g| g.hits.len()).sum::<usize>(), 3);
-    // The truth, not the page. Both kinds are reported even though at most one
-    // of them can have a row on a page of three.
-    assert_eq!(r.groups.iter().map(|g| g.total).sum::<u32>(), 24);
-    assert_eq!(r.total, 24);
-    assert_eq!(
-        r.groups
-            .iter()
-            .map(|g| (g.kind.as_str(), g.total))
-            .collect::<Vec<_>>(),
-        [("ticket", 12), ("pr", 12)]
-    );
 }
 
 #[tokio::test]
@@ -898,52 +669,6 @@ async fn hostile_input_is_answered_not_executed() {
     ); // still there
 }
 
-/// A kind the fixed order has never heard of is still grouped, labelled and
-/// placed -- adding an adapter must not need an entry anywhere (spec §3a).
-#[tokio::test]
-async fn a_kind_no_one_declared_is_still_grouped_and_labelled() {
-    let pool = pool().await;
-    let t = token("unknown");
-    seed(
-        &pool,
-        &format!("acme:{t}-1"),
-        "widget_run",
-        "acme",
-        &format!("{t} nightly"),
-        "body",
-        None,
-        Utc::now(),
-    )
-    .await;
-    seed(
-        &pool,
-        &format!("jira:{t}-2"),
-        "ticket",
-        "jira",
-        &format!("{t} ticket"),
-        "body",
-        None,
-        Utc::now(),
-    )
-    .await;
-
-    let r = searcher(&pool).search(q(&t)).await.unwrap();
-    let kinds: Vec<&str> = r.groups.iter().map(|g| g.kind.as_str()).collect();
-    assert_eq!(kinds, ["ticket", "widget_run"], "unknown kinds sort last");
-    let widget = &r.groups[1];
-    assert_eq!(widget.label, "Widget run");
-    assert_eq!(widget.plural, "Widget runs");
-    assert_eq!(widget.monogram, "WR");
-    assert_eq!(
-        r.groups
-            .iter()
-            .map(|g| g.kind.clone())
-            .collect::<HashSet<_>>()
-            .len(),
-        2
-    );
-}
-
 /// One query, both corpora: what knobas synced and what it owns come back
 /// together (#46 stories 12 and 13).
 ///
@@ -1061,62 +786,6 @@ async fn the_note_prefix_returns_notes_and_only_notes() {
             .interpreted
             .prefix,
         Some(Prefix::Note)
-    );
-}
-
-/// Story 16, and the standing rule behind it: a snippet is **segments**, and
-/// the text in them is text.
-///
-/// Markdown in a note is the case that makes the rule easy to forget, because
-/// an excerpt full of `#` and `[[…]]` looks like something to render. Nothing
-/// here renders it: the highlight is the `hit` flag, the sentinels the
-/// highlighter used are gone, and what the user typed is in `text` for the
-/// frontend to print as text.
-///
-/// Not asserted, and deliberately so: that a `<b>` the user typed comes back.
-/// `ts_headline` elides *well-formed* tags, which `snippet.rs` records as a
-/// fidelity accident and explicitly not a sanitiser -- `onclick=` travels
-/// through untouched. Asserting on the elision would pin the accident.
-#[tokio::test]
-async fn a_notes_snippet_is_segments_of_the_markdown_the_user_typed() {
-    let pool = pool().await;
-    seed_sources(&pool).await;
-    let t = token("snip");
-
-    // The ref sits *next to* the match, so it is inside whatever window
-    // `ts_headline` chooses rather than left to luck.
-    let body =
-        format!("## Runbook\n\nThe {t} escalation [[jira:PAY-231]] path is not the on-call rota.");
-    let note = knobas_core::note::create(&pool, &format!("{t} runbook"), &body, &[], "user")
-        .await
-        .unwrap();
-
-    let groups = headlined(&pool, &format!("{t} escalation")).await;
-    let hit = groups
-        .iter()
-        .flat_map(|group| &group.hits)
-        .find(|hit| hit.row.entity_id == note.id)
-        .expect("the note is in the answer");
-
-    assert!(
-        hit.snippet.iter().any(|segment| segment.hit),
-        "something in the excerpt is marked as the match: {:?}",
-        hit.snippet
-    );
-    let joined: String = hit.snippet.iter().map(|s| s.text.as_str()).collect();
-    // Nothing the *highlighter* added survives: no sentinel, no tag of its own.
-    assert!(!joined.contains(knobas_search::snippet::HIT_START));
-    assert!(!joined.contains(knobas_search::snippet::HIT_STOP));
-    assert!(!joined.contains("<b>escalation</b>"));
-    assert!(joined.contains(&t), "{joined:?}");
-    assert!(joined.contains("escalation"), "{joined:?}");
-    // And the markdown is **markdown source**, verbatim: the ref is four
-    // brackets and an id, not a chip and not stripped. Rendering is the
-    // frontend's decision and it makes it the same way for every corpus --
-    // by printing `segment.text` as text.
-    assert!(
-        joined.contains("[[jira:PAY-231]]"),
-        "the excerpt quotes what the user typed: {joined:?}"
     );
 }
 

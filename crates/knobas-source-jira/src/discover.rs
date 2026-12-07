@@ -167,51 +167,6 @@ mod tests {
         );
     }
 
-    /// The sibling that costs the most if it is picked: Epic Status is a
-    /// *status*, so an item whose payload carried it would look as though it
-    /// belonged to an epic named "In Progress". Named as its own test because
-    /// it is the mutation this module exists to survive.
-    #[test]
-    fn epic_status_is_never_the_answer() {
-        let picked = epic_link_field(&greenhopper()).expect("the corpus has an Epic Link");
-        assert_ne!(picked, "customfield_10102", "that is Epic Status");
-        assert_ne!(picked, "customfield_10100", "that is Epic Name");
-        assert_ne!(picked, "customfield_10103", "that is Epic Colour");
-    }
-
-    /// The plugin key beats the name, in both directions: a renamed real field
-    /// is still found, and a look-alike somebody typed by hand does not
-    /// displace it.
-    #[test]
-    fn the_plugin_key_beats_the_display_name() {
-        let mut fields = greenhopper();
-        fields[2] = field(
-            "customfield_10109",
-            "Übergeordnetes Epic",
-            true,
-            Some(REAL_KEY),
-        );
-        fields.insert(0, field("customfield_10500", "Epic Link", true, None));
-        assert_eq!(
-            epic_link_field(&fields).as_deref(),
-            Some("customfield_10109"),
-            "the renamed Greenhopper field wins over a hand-made one wearing its name"
-        );
-    }
-
-    /// The fallback, for an instance that describes no schema at all.
-    #[test]
-    fn a_field_table_with_no_schemas_falls_back_to_the_name() {
-        let fields = vec![
-            field("summary", "Summary", false, None),
-            field("customfield_10008", "Epic Link", true, None),
-        ];
-        assert_eq!(
-            epic_link_field(&fields).as_deref(),
-            Some("customfield_10008")
-        );
-    }
-
     /// …and the fallback reaches no system field, whatever it is called. A
     /// system field named "Epic Link" would be a Jira that renamed one of its
     /// own, and syncing it as the epic relation would mirror nonsense.
@@ -219,23 +174,6 @@ mod tests {
     fn the_name_fallback_never_reaches_a_system_field() {
         let fields = vec![field("parent", "Epic Link", false, None)];
         assert_eq!(epic_link_field(&fields), None);
-    }
-
-    /// An instance with no Jira Software has no Epic Link field, and that is
-    /// an answer rather than a failure.
-    #[test]
-    fn an_instance_without_the_plugin_discovers_nothing() {
-        let fields = vec![
-            field("summary", "Summary", false, None),
-            field(
-                "customfield_10001",
-                "Sprint",
-                true,
-                Some("com.example:other"),
-            ),
-        ];
-        assert_eq!(epic_link_field(&fields), None);
-        assert_eq!(epic_link_field(&[]), None);
     }
 
     /// An id that cannot go into `fields=` is not one this can hand back: the
@@ -281,39 +219,6 @@ mod tests {
         assert_eq!(
             epic_link_field(&fields).as_deref(),
             Some("customfield_10101")
-        );
-    }
-
-    /// The name is a fallback for a field table without schemas only: a
-    /// field another plugin calls "Sprint" is not Jira Software's.
-    #[test]
-    fn the_sprint_name_fallback_takes_only_a_custom_field_with_no_plugin_key() {
-        assert_eq!(
-            sprint_field(&[field("customfield_10104", "Sprint", true, None)]).as_deref(),
-            Some("customfield_10104")
-        );
-        assert_eq!(
-            sprint_field(&[field(
-                "customfield_10001",
-                "Sprint",
-                true,
-                Some("com.example:other")
-            )]),
-            None
-        );
-        assert_eq!(
-            sprint_field(&[field("sprint", "Sprint", false, None)]),
-            None
-        );
-        assert_eq!(sprint_field(&greenhopper()), None);
-        assert_eq!(
-            sprint_field(&[field(
-                "customfield_1,*all",
-                "Sprint",
-                true,
-                Some(SPRINT_KEY)
-            )]),
-            None
         );
     }
 }

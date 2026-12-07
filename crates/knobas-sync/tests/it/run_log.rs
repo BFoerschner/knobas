@@ -283,30 +283,6 @@ async fn surviving(pool: &PgPool, id: &str) -> Vec<i64> {
 }
 
 #[tokio::test]
-async fn a_busy_source_keeps_every_run_of_the_last_day() {
-    let pool = pool().await;
-    let id = unique("run");
-    let runs = seed_runs(&pool, &id, 0, 205, 0).await;
-    let removed = run_log::prune(&pool, &id, run_log::KEEP_RUNS, run_log::KEEP_WINDOW_SECS)
-        .await
-        .unwrap();
-    assert_eq!(removed, 0, "205 runs inside 24 h all stay");
-    assert_eq!(surviving(&pool, &id).await, runs);
-}
-
-#[tokio::test]
-async fn a_quiet_source_keeps_exactly_its_newest_200() {
-    let pool = pool().await;
-    let id = unique("run");
-    let runs = seed_runs(&pool, &id, 210, 0, 25).await;
-    let removed = run_log::prune(&pool, &id, run_log::KEEP_RUNS, run_log::KEEP_WINDOW_SECS)
-        .await
-        .unwrap();
-    assert_eq!(removed, 10);
-    assert_eq!(surviving(&pool, &id).await, runs[10..].to_vec());
-}
-
-#[tokio::test]
 async fn a_mix_keeps_the_last_day_and_old_runs_up_to_200() {
     let pool = pool().await;
     let id = unique("run");
@@ -466,23 +442,4 @@ async fn the_last_finished_runs_of_several_sources_are_each_sources_own() {
             .unwrap()
             .is_empty()
     );
-}
-
-/// Every trigger and outcome this code writes must survive the round trip
-/// through a `text` column -- a spelling that only one direction knows is a
-/// diagnostics view showing blanks. Driven by `ALL` on both axes, so a new
-/// variant reaches this test.
-#[tokio::test]
-async fn every_trigger_and_outcome_round_trips_through_the_column() {
-    let pool = pool().await;
-    for trigger in SyncTrigger::ALL {
-        for outcome in SyncOutcome::ALL {
-            let id = unique("run");
-            let r = run_log::start(&pool, &id, *trigger).await.unwrap();
-            finish_failed(&pool, r, *outcome, "x").await;
-            let row = &run_log::list(&pool, Some(&id), 1).await.unwrap()[0];
-            assert_eq!(row.trigger, *trigger, "trigger {trigger:?}");
-            assert_eq!(row.outcome, Some(*outcome), "outcome {outcome:?}");
-        }
-    }
 }

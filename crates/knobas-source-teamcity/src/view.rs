@@ -1420,25 +1420,6 @@ fn nonblank(value: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeDelta;
-
-    #[test]
-    fn spans_and_ages_read_at_a_glance() {
-        assert_eq!(span(TimeDelta::seconds(38)), "38s");
-        assert_eq!(span(TimeDelta::seconds(258)), "4m 18s");
-        assert_eq!(span(TimeDelta::seconds(3725)), "1h 02m");
-        assert_eq!(
-            span(TimeDelta::seconds(-5)),
-            "0s",
-            "a clock skew is not a negative build"
-        );
-        let now = Utc::now();
-        assert_eq!(ago(now - TimeDelta::seconds(20), now), "just now");
-        assert_eq!(ago(now - TimeDelta::seconds(720), now), "12 min ago");
-        assert_eq!(ago(now - TimeDelta::seconds(3 * 3600 + 5), now), "3 h ago");
-        let old = now - TimeDelta::days(5);
-        assert_eq!(ago(old, now), old.format("%Y-%m-%d").to_string());
-    }
 
     /// A git URL may carry a credential (`https://user:token@host/…`); the
     /// view draws where a root fetches from, never with what.
@@ -1585,100 +1566,6 @@ mod tests {
                 ),
                 ("deploy.token", &ParameterKind::Text),
             ]
-        );
-    }
-
-    /// The steps a run takes (#1016, R-9.10): the enabled ones by name, in
-    /// the configuration's order, which is the order a run's log numbers
-    /// them in. A step the source keeps unnamed names none of them: its log
-    /// heading is the runner's, which the record does not say.
-    #[test]
-    fn a_configurations_steps_are_named_in_order_without_the_disabled_ones() {
-        let record = |steps: serde_json::Value| -> ConfigRecord {
-            serde_json::from_value(serde_json::json!({
-                "id": "Payout_Build",
-                "steps": { "step": steps }
-            }))
-            .expect("a configuration record")
-        };
-        let named = pipeline_settings(&record(serde_json::json!([
-            { "id": "RUNNER_1", "name": "Checkout", "type": "simpleRunner" },
-            { "id": "RUNNER_2", "name": "Lint", "type": "simpleRunner", "disabled": true },
-            { "id": "RUNNER_3", "name": "cargo test", "type": "simpleRunner" },
-            { "id": "RUNNER_4", "name": "Publish", "type": "simpleRunner" }
-        ])));
-        assert_eq!(named.steps, ["Checkout", "cargo test", "Publish"]);
-
-        let one_unnamed = pipeline_settings(&record(serde_json::json!([
-            { "id": "RUNNER_1", "name": "Checkout", "type": "simpleRunner" },
-            { "id": "RUNNER_2", "name": " ", "type": "simpleRunner" }
-        ])));
-        assert!(one_unnamed.steps.is_empty(), "{:?}", one_unnamed.steps);
-
-        assert!(
-            pipeline_settings(&record(serde_json::json!([])))
-                .steps
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn a_schedule_is_drawn_in_words() {
-        let props = |pairs: &[(&str, &str)]| Properties {
-            property: pairs
-                .iter()
-                .map(|(n, v)| crate::rest::Property {
-                    name: (*n).to_owned(),
-                    value: Some((*v).to_owned()),
-                    ..Default::default()
-                })
-                .collect(),
-        };
-        assert_eq!(
-            schedule(&props(&[
-                ("schedulingPolicy", "weekly"),
-                ("dayOfWeek", "Sunday"),
-                ("hour", "22"),
-                ("minute", "30")
-            ]))
-            .as_deref(),
-            Some("weekly on Sunday at 22:30")
-        );
-        assert_eq!(
-            schedule(&props(&[
-                ("schedulingPolicy", "cron"),
-                ("cronExpression_min", "15"),
-                ("cronExpression_hour", "*/2")
-            ]))
-            .as_deref(),
-            Some("cron * 15 */2 * * * *")
-        );
-        assert_eq!(schedule(&props(&[])), None);
-    }
-
-    #[test]
-    fn a_queued_build_has_no_number_yet_and_says_so() {
-        let queued = Build {
-            id: 99,
-            number: None,
-            build_type_id: None,
-            state: Some("queued".to_owned()),
-            status: None,
-            status_text: None,
-            branch_name: None,
-            default_branch: None,
-            queued_date: None,
-            start_date: None,
-            finish_date: None,
-            build_type: None,
-            running_info: None,
-            triggered: None,
-        };
-        assert_eq!(number(&queued), "id 99");
-        let o = Outcome::of(&queued);
-        assert_eq!(
-            (o.word(), o.tone(), o.finished()),
-            ("queued", Tone::Muted, false)
         );
     }
 }

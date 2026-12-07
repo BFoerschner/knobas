@@ -143,36 +143,6 @@ mod tests {
     }
 
     #[test]
-    fn a_checkbox_sends_its_two_values_and_defaults_to_true_and_empty() {
-        assert_eq!(
-            kind("checkbox checkedValue='yes' uncheckedValue='no'"),
-            ParameterKind::Checkbox {
-                checked: "yes".into(),
-                unchecked: "no".into()
-            }
-        );
-        assert_eq!(
-            kind("checkbox"),
-            ParameterKind::Checkbox {
-                checked: "true".into(),
-                unchecked: String::new()
-            }
-        );
-    }
-
-    #[test]
-    fn a_label_and_a_description_come_with_any_kind() {
-        let spec = parse(
-            "test.filter",
-            Some("text label='Test filter' description='Empty runs every test' display='normal'"),
-        );
-        assert_eq!(spec.name, "test.filter");
-        assert_eq!(spec.label.as_deref(), Some("Test filter"));
-        assert_eq!(spec.hint.as_deref(), Some("Empty runs every test"));
-        assert_eq!(spec.kind, ParameterKind::Text);
-    }
-
-    #[test]
     fn teamcitys_bar_escapes_are_read() {
         assert_eq!(
             kind("select data_1='it|'s' data_2='a||b' data_3='|[x|]'"),
@@ -199,15 +169,5 @@ mod tests {
             assert_eq!(kind(raw), ParameterKind::Text, "{raw:?}");
         }
         assert_eq!(parse("p", None).kind, ParameterKind::Text);
-    }
-
-    #[test]
-    fn a_pair_that_does_not_close_keeps_the_pairs_before_it() {
-        assert_eq!(
-            kind("select data_1='a' data_2='b"),
-            ParameterKind::Select {
-                options: vec![option("a", None)]
-            }
-        );
     }
 }

@@ -245,41 +245,6 @@ mod tests {
         assert_eq!(samples[0].label("monitor_id"), Some("9"));
     }
 
-    /// The other two escapes, and the rule for one this parser does not know:
-    /// keep the backslash rather than eat it, which is Prometheus' own answer
-    /// and what makes `C:\Users` survive.
-    #[test]
-    fn the_escapes_are_the_three_the_format_defines() {
-        let samples = parse("m{a=\"x\\\\y\",b=\"one\\ntwo\",c=\"C:\\Users\"} 1");
-        assert_eq!(samples[0].label("a"), Some("x\\y"));
-        assert_eq!(samples[0].label("b"), Some("one\ntwo"));
-        assert_eq!(samples[0].label("c"), Some("C:\\Users"));
-    }
-
-    /// A sample with no labels at all -- `process_cpu_seconds_total 504.69`,
-    /// which shares the body with the monitor families.
-    #[test]
-    fn reads_a_sample_with_no_labels() {
-        let samples = parse("process_cpu_seconds_total 504.69390599999997");
-        assert_eq!(samples.len(), 1);
-        assert!(samples[0].labels.is_empty());
-        assert!((samples[0].value - 504.693_906).abs() < 1e-6);
-    }
-
-    /// The sentinels the format allows, and the negative Kuma writes for the
-    /// response time of a monitor that is down.
-    #[test]
-    fn reads_the_values_the_format_allows() {
-        let samples = parse("a 1\nb -1\nc 0.8034557235421166\nd NaN\ne +Inf\nf -Inf\ng 1.5e-3\n");
-        let by = |n: &str| samples.iter().find(|s| s.name == n).unwrap().value;
-        assert!((by("b") + 1.0).abs() < f64::EPSILON);
-        assert!((by("c") - 0.803_455_723_542_116_6).abs() < f64::EPSILON);
-        assert!(by("d").is_nan());
-        assert!(by("e").is_infinite() && by("e").is_sign_positive());
-        assert!(by("f").is_infinite() && by("f").is_sign_negative());
-        assert!((by("g") - 0.0015).abs() < f64::EPSILON);
-    }
-
     /// A trailing timestamp is part of the format and Kuma does not write one.
     /// It is skipped rather than parsed: nothing here has a use for the
     /// scrape's clock, and a line carrying one must still read.

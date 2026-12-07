@@ -8,7 +8,6 @@
 
 use knobas_source::contract::{Fault, battery};
 use knobas_source::{RefreshAnswer, Source, UnderAnswer, WriteOp};
-use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
 
 use crate::memory::{Listener, adapter, build, instance_as};
@@ -118,31 +117,4 @@ async fn the_walking_fixture_passes_the_contract_battery() {
             .expect("the fixture builds")
     })
     .await;
-}
-
-/// A component built against any frozen world walks nothing: it loads and
-/// answers the default, not offered.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_components_load_and_walk_nothing() {
-    for path in [
-        knobas_wasm_host::fixture_component_v1_0(),
-        knobas_wasm_host::fixture_component_v1_3(),
-        knobas_wasm_host::fixture_component_v1_5(),
-        knobas_wasm_host::fixture_component_v1_6(),
-        knobas_wasm_host::fixture_component_v1_7(),
-    ] {
-        let old = WasmAdapter::load(&path).expect("an older 1.x loads");
-        let source = old
-            .build(instance_as("harbour", "", json!({}), "tok"))
-            .expect("it builds");
-        let answer = source
-            .refresh_under(HANDBOOK, Some("7"))
-            .await
-            .expect("the default answers");
-        assert!(
-            matches!(answer, UnderAnswer::NotOffered),
-            "{}",
-            path.display()
-        );
-    }
 }

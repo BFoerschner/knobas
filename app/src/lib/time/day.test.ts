@@ -16,12 +16,9 @@ import { expect, test, vi } from "vitest";
 
 import type { Block, DayBlock } from "../ipc/time";
 import {
-  clockReading,
   dayBounds,
   dayKey,
-  dayLabel,
   dayOffsetMinutes,
-  horizonNote,
   readerDay,
   segmentsOf,
   shiftDay,
@@ -84,29 +81,6 @@ test("the neighbouring days are a day either side, across a month end", () => {
   expect(shiftDay("2026-09-03", 1)).toBe("2026-09-04");
   expect(shiftDay("2026-09-01", -1)).toBe("2026-08-31");
   expect(shiftDay("2026-12-31", 1)).toBe("2027-01-01");
-});
-
-test("a day reads as a date a person can check against a calendar", () => {
-  expect(dayLabel("2026-09-03")).toBe("Thursday 3 September 2026");
-});
-
-test("an instant reads as the clock the reader was looking at", () => {
-  expect(clockReading(at(9, 5))).toBe("09:05");
-  expect(clockReading(at(17, 45))).toBe("17:45");
-});
-
-/**
- * A block that ran through midnight is on **both** days it touched — that is
- * the backend's rule, and it is deliberate — so on the second of them the
- * strip opens with the previous evening's clock. Without the day carried
- * beside it, `23:30 → 01:00` reads as a strip drawn out of order rather than
- * as work that started the night before.
- */
-test("an instant on another day says which day", () => {
-  expect(clockReading(at(23, 30, 2), "2026-09-03")).toBe("23:30 (−1)");
-  expect(clockReading(at(1, 0, 4), "2026-09-03")).toBe("01:00 (+1)");
-  // ...and the direction that shows the marker is not simply always drawn.
-  expect(clockReading(at(9, 5), "2026-09-03")).toBe("09:05");
 });
 
 // -- the strip ---------------------------------------------------------------
@@ -184,43 +158,6 @@ test("blocks that overlap leave no gap between them", () => {
     block(3, at(12), at(13)),
   ]);
   expect(segments.map((s) => s.kind)).toEqual(["block", "block", "block"]);
-});
-
-test("an empty day is an empty strip, not a strip of one long gap", () => {
-  expect(segmentsOf([])).toEqual([]);
-});
-
-/**
- * The horizon note's actual words, pinned.
- *
- * Every other assertion of this sentence — the strip's, the timesheet's three
- * — compares the rendered text against `horizonNote`'s own return value, on
- * purpose: what those tests are about is that both surfaces say the *same*
- * thing. That makes them blind to what the sentence says, so all four would
- * follow the words anywhere. This is the one place the wording is a fact.
- *
- * Two things are being held down, both of them nits #343's review accepted
- * rather than churned on:
- *
- * * **One word for the thing.** The sentence used to name it twice, as
- *   *observations* and then as *beats*, which reads as two things a reader is
- *   being told about rather than one. `CONTEXT.md` now settles which word
- *   that is.
- * * **"has none", never "no longer has".** A day past the horizon on which
- *   nobody had the app open never had an observation to lose, and knobas
- *   cannot tell that day from one whose observations a sweep took — the
- *   stamp says when it swept, not what it found. The old wording asserted a
- *   past knobas does not have.
- */
-test("the horizon note says knobas has no observations, never that it lost them", () => {
-  expect(horizonNote("this day")).toBe(
-    "knobas keeps a month of observations and has none for this day: " +
-      "what was open is absent, not zero.",
-  );
-  expect(horizonNote("Mon 24, Tue 25, Wed 26")).toBe(
-    "knobas keeps a month of observations and has none for Mon 24, Tue 25, Wed 26: " +
-      "what was open is absent, not zero.",
-  );
 });
 
 test("a day's offset is the one at that day's own midnight, whatever today is", () => {

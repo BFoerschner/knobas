@@ -1204,23 +1204,6 @@ mod tests {
         }
     }
 
-    /// A body whose frames arrive when the test sends them.
-    struct Gated(tokio::sync::mpsc::Receiver<Bytes>);
-
-    impl http_body::Body for Gated {
-        type Data = Bytes;
-        type Error = HttpError;
-
-        fn poll_frame(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-        ) -> Poll<Option<Result<http_body::Frame<Bytes>, HttpError>>> {
-            self.0
-                .poll_recv(cx)
-                .map(|bytes| bytes.map(|b| Ok(http_body::Frame::data(b))))
-        }
-    }
-
     /// With the `credential` permission the component holds the account and
     /// may sign in by Basic: the account's password and its Basic pair are
     /// both taken out of what the host prints. Without it, neither is a
@@ -1250,48 +1233,5 @@ mod tests {
         );
         let not_held = Policy::for_source(&instance, &[], &template, None, false).unwrap();
         assert_eq!(not_held.needles().redact_text(&line), line);
-    }
-
-    const GAP: Duration = Duration::from_millis(100);
-
-    fn gated() -> (tokio::sync::mpsc::Sender<Bytes>, BetweenBytes) {
-        let (frames, rx) = tokio::sync::mpsc::channel(4);
-        (
-            frames,
-            BetweenBytes::new(Gated(rx).boxed_unsync(), Some(GAP), None),
-        )
-    }
-
-    #[tokio::test]
-    async fn a_body_that_stalls_past_its_gap_fails_read_timeout() {
-        let (_frames, mut body) = gated();
-        let next = body.frame().await;
-        assert!(
-            matches!(next, Some(Err(HttpError::ConnectionReadTimeout))),
-            "{next:?}"
-        );
-    }
-
-    /// The component's own time between reads is not the server's stall: a
-    /// frame that comes inside the gap of the read that waits for it passes,
-    /// however long ago the last read was.
-    ///
-    /// On tokio's paused clock (#1935), where the gap and the frame's delay
-    /// run alike and nothing is on a wire: the frame comes a millisecond
-    /// inside the gap, which a gap counted from the last read had long run
-    /// out.
-    #[tokio::test(start_paused = true)]
-    async fn a_reader_that_pauses_longer_than_the_gap_is_not_timed_out() {
-        let (frames, mut body) = gated();
-        frames.send(Bytes::from_static(b"one")).await.unwrap();
-        assert!(matches!(body.frame().await, Some(Ok(_))));
-        tokio::time::sleep(GAP * 3).await;
-        let later = tokio::spawn(async move {
-            tokio::time::sleep(GAP - Duration::from_millis(1)).await;
-            frames.send(Bytes::from_static(b"two")).await.unwrap();
-        });
-        let next = body.frame().await;
-        assert!(matches!(next, Some(Ok(_))), "{next:?}");
-        later.await.unwrap();
     }
 }

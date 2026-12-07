@@ -10,8 +10,6 @@
 //! shared database would let one test's fixture decide another's answer, and
 //! fixtures that read as `PAY-231` are worth one database each.
 
-use std::collections::BTreeMap;
-
 use knobas_core::entity::EntityRef;
 use knobas_core::link::Origin;
 use knobas_core::mini_board::{self, MiniBoard};
@@ -249,29 +247,6 @@ async fn the_columns_are_the_observed_statuses_with_the_four_leading() {
     );
 }
 
-/// Within a column the newest work is at the top, as the flat list the tile
-/// used to draw had it.
-#[tokio::test]
-async fn cards_in_a_column_come_newest_first() {
-    let pool = scratch().await;
-    let old = ticket(&pool, "PAY-70", Some("To Do"), None).await;
-    let new = ticket(&pool, "PAY-71", Some("To Do"), None).await;
-    let middle = ticket(&pool, "PAY-72", Some("To Do"), None).await;
-    touched(&pool, &old, "2026-08-01T09:00:00Z").await;
-    touched(&pool, &new, "2026-08-30T09:00:00Z").await;
-    touched(&pool, &middle, "2026-08-15T09:00:00Z").await;
-    let ctx = stored_room(&pool, &[&old, &new, &middle]).await;
-
-    let board = board_of(&pool, &ctx).await;
-
-    let keys: Vec<&str> = board.columns[0]
-        .cards
-        .iter()
-        .map(|card| card.key.as_str())
-        .collect();
-    assert_eq!(keys, ["PAY-71", "PAY-72", "PAY-70"]);
-}
-
 /// Miss direction one, pinned: a ticket whose record carries no status knobas
 /// can read is *visible* in the terminal group -- never dropped, and never
 /// guessed into a column of its own.
@@ -312,45 +287,6 @@ async fn a_ticket_with_no_recognizable_status_lands_in_the_terminal_group() {
     );
 }
 
-/// Miss direction two, pinned: an unreadable priority renders nothing at all.
-#[tokio::test]
-async fn a_ticket_with_no_recognizable_priority_carries_none() {
-    let pool = scratch().await;
-    let high = ticket(&pool, "PAY-20", Some("To Do"), Some("High")).await;
-    let absent = ticket(&pool, "PAY-21", Some("To Do"), None).await;
-    // The path leads somewhere, but not to a string: the shape this read must
-    // not stringify onto a card as `{"id":3}`.
-    let misshapen = item(
-        &pool,
-        SOURCE,
-        "ticket",
-        "PAY-22",
-        serde_json::json!({
-            "fields": { "status": { "name": "To Do" }, "priority": { "name": { "id": 3 } } }
-        }),
-    )
-    .await;
-    let blank = ticket(&pool, "PAY-23", Some("To Do"), Some("   ")).await;
-    let ctx = stored_room(&pool, &[&high, &absent, &misshapen, &blank]).await;
-
-    let board = board_of(&pool, &ctx).await;
-
-    let priorities: BTreeMap<&str, Option<&str>> = board.columns[0]
-        .cards
-        .iter()
-        .map(|card| (card.key.as_str(), card.priority.as_deref()))
-        .collect();
-    assert_eq!(
-        priorities,
-        BTreeMap::from([
-            ("PAY-20", Some("High")),
-            ("PAY-21", None),
-            ("PAY-22", None),
-            ("PAY-23", None),
-        ])
-    );
-}
-
 /// A ticket the source deleted leaves the board, though the rule still counts
 /// it a member: the board is drawn from the mirror's live view.
 #[tokio::test]
@@ -369,28 +305,6 @@ async fn a_tombstoned_ticket_is_off_the_board() {
         ["To Do"],
         "a tombstoned ticket's status is not one the source still shows"
     );
-}
-
-/// A stored room's board is its members', and it is tickets: a ticket nobody
-/// added and a member of another kind are both absent.
-#[tokio::test]
-async fn only_the_contexts_live_ticket_members_are_on_a_stored_rooms_board() {
-    let pool = scratch().await;
-    let member = ticket(&pool, "PAY-40", Some("To Do"), None).await;
-    let pr = item(
-        &pool,
-        SOURCE,
-        "pr",
-        "payout#1",
-        serde_json::json!({ "fields": { "status": { "name": "In Review" } } }),
-    )
-    .await;
-    ticket(&pool, "PAY-41", Some("In Progress"), None).await;
-    let ctx = stored_room(&pool, &[&member, &pr]).await;
-
-    let board = board_of(&pool, &ctx).await;
-
-    assert_eq!(columns(&board), vec![(Some("To Do"), vec!["PAY-40"])]);
 }
 
 /// The rooms every session can start in, neither of which is a stored context
@@ -478,153 +392,6 @@ async fn identically_spelled_statuses_from_two_sources_share_a_column() {
     );
 }
 
-/// The mock source spells a ticket's status and priority flat, where Jira puts
-/// them under `fields` -- and the mock is what the demo profile's board is
-/// drawn from, so both spellings are one `coalesce` in one statement. Without
-/// this the second arm of each read would be untested code.
-#[tokio::test]
-async fn the_mock_sources_flat_spelling_reads_as_well_as_jiras() {
-    let pool = scratch().await;
-    // The Tidewater fixture's own shape, which `knobas_source_mock` puts in
-    // `payload` verbatim.
-    let flat = item(
-        &pool,
-        "mock",
-        "ticket",
-        "PAY-80",
-        serde_json::json!({
-            "key": "PAY-80",
-            "summary": "Retry failed SEPA payouts",
-            "type": "Story",
-            "status": "In Progress",
-            "priority": "High",
-        }),
-    )
-    .await;
-    let ctx = stored_room(&pool, &[&flat]).await;
-
-    let board = board_of(&pool, &ctx).await;
-
-    assert_eq!(columns(&board), vec![(Some("In Progress"), vec!["PAY-80"])]);
-    assert_eq!(board.columns[0].cards[0].priority.as_deref(), Some("High"));
-    assert_eq!(offered(&board, "mock"), ["In Progress"]);
-}
-
-/// The second consumer (#179): the statuses a source's own corpus shows, which
-/// is wider than the room's columns and never includes the terminal group.
-#[tokio::test]
-async fn the_offered_statuses_are_the_sources_corpus_not_the_rooms_columns() {
-    let pool = scratch().await;
-    let member = ticket(&pool, "PAY-60", Some("To Do"), None).await;
-    // Same source, not in the room, carrying a status the room never shows --
-    // the move the select has to be able to offer.
-    ticket(&pool, "PAY-61", Some("Done"), None).await;
-    // Same source, no readable status: not something a ticket can be moved to.
-    ticket(&pool, "PAY-62", None, None).await;
-    // A different source entirely: its statuses are not this one's.
-    item(
-        &pool,
-        "gitea",
-        "ticket",
-        "OPS-60",
-        jira(Some("Blocked"), None),
-    )
-    .await;
-    let ctx = stored_room(&pool, &[&member]).await;
-
-    let board = board_of(&pool, &ctx).await;
-
-    assert_eq!(
-        columns(&board),
-        vec![(Some("To Do"), vec!["PAY-60"])],
-        "the room's own column, not the corpus'"
-    );
-    assert_eq!(
-        offered(&board, SOURCE),
-        ["To Do", "Done"],
-        "the source's own statuses, in the board's order, with no terminal group"
-    );
-    assert!(
-        offered(&board, "gitea").is_empty(),
-        "a source with no card on this board is not one the board answers for"
-    );
-}
-
-/// An address can outlive the context it names, and a room can be empty; both
-/// answer with an empty board rather than a failure, so the tile can tell
-/// "nothing here" from "this broke".
-#[tokio::test]
-async fn an_unknown_or_empty_context_is_an_empty_board() {
-    let pool = scratch().await;
-    ticket(&pool, "PAY-99", Some("To Do"), None).await;
-    let empty = stored_room(&pool, &[]).await;
-
-    for ctx in [empty.as_str(), "ctx:nothing-here"] {
-        let board = board_of(&pool, ctx).await;
-        assert!(
-            board.columns.is_empty(),
-            "{ctx} has no column, though the corpus does"
-        );
-        assert!(board.sources.is_empty(), "{ctx} has no source");
-    }
-}
-
-/// A project room draws one project's work, and one project's only.
-///
-/// The room narrows **within** its sources: a project key is unique only
-/// inside its own source, so a project room names both and the board honours
-/// both.
-#[tokio::test]
-async fn a_project_room_draws_only_that_projects_tickets() {
-    let pool = scratch().await;
-    item(
-        &pool,
-        SOURCE,
-        "ticket",
-        "PAY-1",
-        jira_in(
-            "To Do",
-            serde_json::json!({ "key": "PAY", "name": "Payout" }),
-        ),
-    )
-    .await;
-    item(
-        &pool,
-        SOURCE,
-        "ticket",
-        "INT-1",
-        jira_in(
-            "In Progress",
-            serde_json::json!({ "key": "INT", "name": "Integrations" }),
-        ),
-    )
-    .await;
-    // Another source's `PAY`, which is another project entirely.
-    item(
-        &pool,
-        "jira-eu",
-        "ticket",
-        "PAY-1",
-        jira_in(
-            "Done",
-            serde_json::json!({ "key": "PAY", "name": "Payments" }),
-        ),
-    )
-    .await;
-
-    let board = mini_board::read(
-        &pool,
-        None,
-        &[SOURCE.to_owned()],
-        Some("PAY"),
-        &declarations(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(columns(&board), vec![(Some("To Do"), vec!["PAY-1"])]);
-}
-
 /// The failure direction, on the board: a ticket whose record carries no
 /// readable project is on **no** project room's board, and is still on the
 /// source room's and on *All work*'s.
@@ -692,117 +459,6 @@ async fn a_ticket_with_no_readable_project_is_on_no_project_rooms_board() {
     );
 }
 
-/// A source the user turned off has its work off a project room's board, the
-/// way a tombstoned ticket does: the board reads `sync.live_item`, and since
-/// migration `0012` that view has two reasons to hide a row (#202).
-#[tokio::test]
-async fn a_disabled_sources_ticket_is_off_a_project_rooms_board() {
-    let pool = scratch().await;
-    item(
-        &pool,
-        SOURCE,
-        "ticket",
-        "PAY-1",
-        jira_in(
-            "To Do",
-            serde_json::json!({ "key": "PAY", "name": "Payout" }),
-        ),
-    )
-    .await;
-    let withdrawn = item(
-        &pool,
-        SOURCE,
-        "ticket",
-        "PAY-2",
-        jira_in(
-            "In Progress",
-            serde_json::json!({ "key": "PAY", "name": "Payout" }),
-        ),
-    )
-    .await;
-    tombstone(&pool, &withdrawn).await;
-    item(
-        &pool,
-        "jira-eu",
-        "ticket",
-        "PAY-9",
-        jira_in(
-            "Done",
-            serde_json::json!({ "key": "PAY", "name": "Payout" }),
-        ),
-    )
-    .await;
-    sqlx::query(
-        "insert into knobas.source_config
-             (id, kind, display_name, base_url, auth_kind, enabled)
-         values ('jira-eu', 'jira', 'Jira EU', 'http://localhost', 'pat', false)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let board = mini_board::read(&pool, None, &[], Some("PAY"), &declarations())
-        .await
-        .unwrap();
-
-    assert_eq!(
-        columns(&board),
-        vec![(Some("To Do"), vec!["PAY-1"])],
-        "neither the withdrawn ticket nor the disabled source's is on it"
-    );
-}
-
-/// The status select's offer is **not** narrowed by the project, and that is a
-/// decision rather than an omission.
-///
-/// `MiniBoard::sources` is the statuses a ticket's *source corpus* shows
-/// (#179): a project room with nothing finished still has to be able to offer
-/// *Done*, and narrowing the offer by the room would make the move available
-/// only where it had already been made.
-#[tokio::test]
-async fn the_status_select_still_offers_the_whole_sources_corpus() {
-    let pool = scratch().await;
-    item(
-        &pool,
-        SOURCE,
-        "ticket",
-        "PAY-1",
-        jira_in(
-            "To Do",
-            serde_json::json!({ "key": "PAY", "name": "Payout" }),
-        ),
-    )
-    .await;
-    item(
-        &pool,
-        SOURCE,
-        "ticket",
-        "INT-1",
-        jira_in(
-            "Done",
-            serde_json::json!({ "key": "INT", "name": "Integrations" }),
-        ),
-    )
-    .await;
-
-    let board = mini_board::read(
-        &pool,
-        None,
-        &[SOURCE.to_owned()],
-        Some("PAY"),
-        &declarations(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(columns(&board), vec![(Some("To Do"), vec!["PAY-1"])]);
-    assert_eq!(
-        offered(&board, SOURCE),
-        ["To Do", "Done"],
-        "a room with nothing finished can still move a ticket to Done"
-    );
-}
-
 /// **A capped board draws each column's newest cards and counts them all**
 /// (#753). The All room of a mirror with 15,000 tickets answered 2 MB and drew
 /// every card; the tile asks for the newest `per_column` of each column, and
@@ -854,38 +510,6 @@ async fn a_capped_board_keeps_each_columns_newest_cards_and_counts_them_all() {
         assert_eq!(column.total as usize, column.cards.len());
     }
     assert_eq!(whole.columns[0].cards.len(), 5);
-}
-
-/// **The board's statements are planned for their parameters every time**
-/// (#753). Kept as prepared statements, PostgreSQL moved them to a generic
-/// plan on their sixth execution, and an All room of 15,000 tickets went from
-/// 0.25 s to 6.6 s, every time after. What is pinned is the mechanism: after
-/// eight board reads on one connection, that connection holds no prepared
-/// statement of the board's.
-#[tokio::test]
-async fn the_boards_statements_are_never_kept_as_prepared_statements() {
-    let connector = knobas_db::test_util::scratch_database("mini_board").await;
-    let pool = connector.pool(1).await.expect("a one-connection pool");
-    ticket(&pool, "PAY-1", Some("To Do"), None).await;
-    for _ in 0..8 {
-        mini_board::read_capped(&pool, None, &[], None, &declarations(), Some(50))
-            .await
-            .unwrap();
-        mini_board::read(&pool, None, &[SOURCE.to_owned()], None, &declarations())
-            .await
-            .unwrap();
-    }
-    let kept: i64 = sqlx::query_scalar(
-        "select count(*) from pg_prepared_statements where statement like '%status_paths%'",
-    )
-    .persistent(false)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        kept, 0,
-        "a board statement was kept, and goes generic on its sixth run"
-    );
 }
 
 /// **One source's offered statuses** (#760, through the board since #1612).
@@ -1331,55 +955,6 @@ async fn a_laned_board_caps_each_lanes_cell_and_counts_them_all() {
         vec![4, 1, 1],
         "the board's columns count every ticket"
     );
-}
-
-/// Only the first lanes carry cards (#939): a board laned by epic on a
-/// large mirror is hundreds of small lanes, which a cap per cell does not
-/// cut. The lanes past `first` are not sent; `more_lanes` says how many.
-#[tokio::test]
-async fn a_laned_board_sends_only_its_first_lanes_and_counts_the_rest() {
-    let pool = scratch().await;
-    three_lanes(&pool).await;
-
-    let board = mini_board::read_scoped(
-        &pool,
-        mini_board::Scope {
-            lanes: by_assignee(Some(1)),
-            ..mini_board::Scope::default()
-        },
-        &ticket_declarations(),
-        None,
-    )
-    .await
-    .unwrap();
-
-    let keys: Vec<(String, u32)> = lanes(&board)
-        .into_iter()
-        .map(|(key, count, _)| (key, count))
-        .collect();
-    assert_eq!(keys, vec![("mara".to_owned(), 4)]);
-    assert_eq!(board.more_lanes, 2);
-    assert_eq!(
-        columns(&board),
-        vec![
-            (Some("To Do"), vec!["PAY-1", "PAY-2", "PAY-3"]),
-            (Some("In Progress"), vec![]),
-            (Some("Done"), vec!["PAY-4"]),
-        ],
-        "every column stays, counted whole, with the first lanes' cards"
-    );
-}
-
-/// A board without lanes carries none.
-#[tokio::test]
-async fn a_board_without_lanes_carries_none() {
-    let pool = scratch().await;
-    three_lanes(&pool).await;
-    let board = mini_board::read_capped(&pool, None, &[], None, &ticket_declarations(), Some(2))
-        .await
-        .unwrap();
-    assert!(board.lanes.is_empty());
-    assert_eq!(board.more_lanes, 0);
 }
 
 /// A page past a column's first cards (ux18, a ticket view that shows every

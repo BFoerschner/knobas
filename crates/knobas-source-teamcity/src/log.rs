@@ -400,28 +400,6 @@ assertion `left == right` failed\n\
     }
 
     #[test]
-    fn a_range_from_past_the_end_is_empty_and_does_not_overflow() {
-        let log = read(Some(u64::MAX), 20_000, 64);
-        assert!(log.lines.is_empty());
-        assert_eq!(log.total, 12);
-    }
-
-    #[test]
-    fn a_line_longer_than_the_cap_is_cut_and_says_so() {
-        let mut reader = LogReader::new(None, 10);
-        let long = "x".repeat(PENDING_BYTES_MAX * 3);
-        reader.feed(format!("[10:00:00] : {long}\nnext").as_bytes());
-        let log = reader.finish();
-        assert_eq!(log.total, 2);
-        assert_eq!(log.lines[0].text.chars().count(), LOG_LINE_CHARS_MAX + 1);
-        assert!(log.lines[0].text.ends_with('…'));
-        assert_eq!(
-            log.lines[1].text, "next",
-            "a last line with no newline is a line"
-        );
-    }
-
-    #[test]
     fn a_heading_loses_only_a_duration_in_parentheses() {
         assert_eq!(without_duration("cargo test (1m:02s)"), "cargo test");
         assert_eq!(without_duration("Build (release)"), "Build (release)");

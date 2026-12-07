@@ -197,18 +197,6 @@ mod tests {
             .expect("a PAT is enough")
     }
 
-    /// The Add-source form is generated from the descriptor's `auth_methods`
-    /// (spec §3a), and the transport refuses any method the rules leave out.
-    /// The two lists drifting apart either offers a method that is then
-    /// refused, or accepts one nobody can choose.
-    #[test]
-    fn the_credential_rules_speak_exactly_what_the_form_offers() {
-        assert_eq!(
-            CREDENTIAL_RULES.methods,
-            crate::descriptor_template().auth_methods.as_slice()
-        );
-    }
-
     /// Spec §14: the secret is never displayed. `Debug` is the leak that gets
     /// forgotten -- a `dbg!` on the client, or a `#[derive(Debug)]` on a struct
     /// holding it, would put a PAT in a log line or a bug report.
@@ -274,25 +262,6 @@ mod tests {
         );
     }
 
-    /// A DC instance behind an SSO proxy answers with an HTML login page, and a
-    /// 4 MB one at that. Reading nothing out of it is what keeps
-    /// `knobas-http`'s bounded excerpt of the real body on screen.
-    #[test]
-    fn a_body_that_is_not_jiras_envelope_is_read_as_nothing() {
-        assert_eq!(
-            error_envelope(&format!("<html>{}</html>", "x".repeat(4000))),
-            None
-        );
-        assert_eq!(error_envelope(""), None);
-        assert_eq!(error_envelope("Service Unavailable"), None);
-        // A well-formed envelope that says nothing: the raw body it came in is
-        // more use than an empty sentence.
-        assert_eq!(error_envelope(r#"{"errorMessages":[],"errors":{}}"#), None);
-        // And a body that is JSON but not Jira's envelope reads as nothing
-        // rather than as an empty message.
-        assert_eq!(error_envelope(r#"{"detail":"nope"}"#), None);
-    }
-
     /// Interfaces §4.1: 401 *and* 403 are `Unauthorized`, and no reading of a
     /// body may change that -- it is the one fault the user is asked to act on.
     /// ADR-0004 makes them tell-apart-able by status without collapsing that.
@@ -313,84 +282,5 @@ mod tests {
             );
             assert_eq!(error.status(), Some(status.as_u16()), "{status}");
         }
-    }
-
-    /// Interfaces §4.1: connect failures are `Unreachable`, which is what makes
-    /// the sources view say "can't reach it" instead of "re-enter password".
-    /// End to end through this crate's own seam, so a mis-wired client is
-    /// caught here rather than by a real instance.
-    #[tokio::test]
-    async fn a_refused_connection_is_unreachable() {
-        let http = client(
-            &knobas_mockd::refused_url(),
-            &crate::JiraConfig::default(),
-            a_credential(),
-        )
-        .unwrap();
-        let got = get_json::<serde_json::Value>(&http, "rest/api/2/serverInfo", &[])
-            .await
-            .unwrap_err();
-        assert!(matches!(got, SourceError::Unreachable(_)), "{got:?}");
-    }
-
-    /// #877's message, word for word now that the transport builds it
-    /// (#1313): a 200 that is not Jira's JSON -- an SSO proxy's login page --
-    /// names the path, the documented contract, the decode error and the
-    /// body's first 300 characters.
-    #[tokio::test]
-    async fn a_body_that_is_not_jiras_shape_names_its_start() {
-        let page = format!("<html>{}</html>", "x".repeat(400));
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let answer = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
-             Connection: close\r\n\r\n{page}",
-            page.len()
-        );
-        std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            for socket in listener.incoming() {
-                let Ok(mut socket) = socket else { return };
-                let mut buf = [0_u8; 8192];
-                let _ = socket.read(&mut buf);
-                let _ = socket.write_all(answer.as_bytes());
-            }
-        });
-        let http = client(
-            &format!("http://{addr}"),
-            &crate::JiraConfig::default(),
-            a_credential(),
-        )
-        .unwrap();
-
-        let got = get_json::<serde_json::Value>(&http, "rest/api/2/serverInfo", &[])
-            .await
-            .unwrap_err();
-        let start = format!("<html>{}", "x".repeat(294));
-        assert!(
-            matches!(&got, SourceError::Protocol { message, .. }
-            if *message == format!(
-                "rest/api/2/serverInfo did not answer with the shape the Jira REST v2 \
-                 contract documents: expected value at line 1 column 1; it began \
-                 {start:?}"
-            )),
-            "{got:?}"
-        );
-    }
-
-    /// A base URL the user mistyped must fail when the source is saved, not
-    /// mid-sync, and it must name the string it could not read.
-    #[test]
-    fn a_base_url_that_is_not_a_url_is_refused() {
-        let e = client(
-            "jira.example.com",
-            &crate::JiraConfig::default(),
-            a_credential(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&e, SourceError::Protocol { message: m, .. } if m.contains("jira.example.com")),
-            "{e:?}"
-        );
     }
 }

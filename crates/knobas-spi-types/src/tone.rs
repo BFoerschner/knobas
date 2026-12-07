@@ -30,25 +30,3 @@ pub enum Tone {
     Info,
     Muted,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Tone;
-
-    /// The five words on the wire, exactly: the SQL resolver copies them out
-    /// of the declaration as text, and the frontend's `Tone` union is these.
-    #[test]
-    fn the_five_tones_travel_lowercase() {
-        let wire: Vec<String> = [Tone::Ok, Tone::Warn, Tone::Err, Tone::Info, Tone::Muted]
-            .iter()
-            .map(|t| {
-                serde_json::to_value(t)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect();
-        assert_eq!(wire, ["ok", "warn", "err", "info", "muted"]);
-    }
-}

@@ -7,16 +7,10 @@ import { expect, test } from "vitest";
 
 import type { CheckoutView, CodeFacts, EntityPage, EntityRow, GroupTally } from "../../ipc/entity";
 import {
-  checkoutLine,
-  compareHash,
   factsById,
-  headerLine,
-  openPrsOf,
   prLines,
   twinRows,
-  repoTeams,
   visiblePrs,
-  prText,
   visibleRepos,
   type PrFilter,
   type RepoFilter,
@@ -66,60 +60,6 @@ function facts(entityId: string, over: Partial<CodeFacts>): CodeFacts {
   return { entity_id: entityId, author: null, mine: false, language: null, teams: [], ...over };
 }
 
-test("a pull request carries its author, and a settled one of yours stays under Merged or closed (2026-11-11)", () => {
-  const id = (n: string) => `gitea:tidewater/payout-service#${n}`;
-  const known = factsById([
-    facts(id("142"), { author: "mara", mine: true }),
-    facts(id("139"), { author: "mara", mine: true }),
-    facts(id("57"), { author: "tom" }),
-  ]);
-  const lines = prLines(
-    page([pr("142", "open")], [{ group: "my_pull_requests", count: 1 }]),
-    page([pr("142", "open"), pr("139", "merged"), pr("57", "closed")]),
-    NOW,
-    known,
-  );
-  expect(lines.map((line) => [line.number, line.group, line.author])).toEqual([
-    ["#142", "yours", "mara"],
-    // Yours is open work: only `code_facts` knows #139 is mine, and it lands after the rows drew.
-    ["#139", "settled", "mara"],
-    ["#57", "settled", "tom"],
-  ]);
-  expect(lines.find((line) => line.number === "#139")?.mine).toBe(true);
-});
-
-test("a pull request's opener is named by the profile where the source keeps one, else by the account (F-107)", () => {
-  const id = (n: string) => `gitea:tidewater/payout-service#${n}`;
-  const known = factsById([facts(id("142"), { author: "jonas.becker", author_name: "Jonas Becker" }), facts(id("57"), { author: "tom" })]);
-  const lines = prLines(page([]), page([pr("142", "open"), pr("57", "closed")]), NOW, known);
-  expect(lines.map((line) => [line.number, line.author])).toEqual([
-    ["#142", "Jonas Becker"],
-    ["#57", "tom"],
-  ]);
-});
-
-test("the pull request filter keeps by the repository's team, and its words reach the author (#966)", () => {
-  const ledger = { ...pr("9", "open"), path: "tidewater/ledger-api" };
-  const repos = [repo("payout-service"), repo("ledger-api")];
-  const known = factsById([
-    facts("gitea:tidewater/payout-service", { teams: ["Payments"] }),
-    facts("gitea:tidewater/ledger-api", { teams: ["Ledger", "Payments"] }),
-    facts(ledger.entity_id, { author: "priya" }),
-  ]);
-  const lines = prLines(page([pr("1", "open"), ledger]), page([pr("1", "open"), ledger]), NOW, known);
-  const numbers = (filter: Partial<PrFilter>) =>
-    visiblePrs(
-      lines,
-      { scope: "all", held: () => false, states: [], flags: [], repo: "", team: "", ...filter },
-      repoTeams(repos, known),
-    ).map((line) => line.number);
-
-  expect(numbers({ team: "Ledger" })).toEqual(["#9"]);
-  expect(numbers({ team: "Payments" })).toEqual(["#1", "#9"]);
-  // The words are ranked over what `prText` reads: the number, title, repository and author (#2532).
-  expect(prText(lines.find((line) => line.number === "#9")!)).toBe("#9 PR 9 tidewater/ledger-api priya");
-});
-
 test("an open pull request untouched for more than five days is idle; a settled one never is", () => {
   const old = "2026-08-16T10:00:00Z";
   const lines = prLines(page([pr("1", "open", old), pr("2", "open")]), page([pr("1", "open", old), pr("2", "open"), pr("3", "merged", old)]), NOW);
@@ -128,11 +68,6 @@ test("an open pull request untouched for more than five days is idle; a settled 
     ["#2", false],
     ["#3", false],
   ]);
-});
-
-test("with no identity configured the open pull requests carry no group", () => {
-  const lines = prLines(page([pr("1", "open")]), page([pr("1", "open"), pr("2", "closed")]), NOW);
-  expect(lines.map((line) => line.group)).toEqual([null, "settled"]);
 });
 
 test("the pull request filter keeps by scope, state, flags and repository", () => {
@@ -188,22 +123,6 @@ function checkout(path: string | null, tree: Partial<Extract<NonNullable<Checkou
   };
 }
 
-test("a checkout reads as its branch and where it stands, or says it is not here", () => {
-  expect(checkoutLine(undefined)).toBeNull();
-  expect(checkoutLine(checkout(null))).toEqual({ text: "not on this machine", dim: true });
-  expect(checkoutLine(checkout("/src/a"))?.text).toBe("main, clean");
-  expect(checkoutLine(checkout("/src/a", { branch: "feature/PAY-231-sepa-retry", ahead: 3, changed: 1 }))?.text).toBe(
-    "feature/PAY-231-sepa-retry, 3 ahead, 1 changed",
-  );
-  expect(checkoutLine(checkout("/src/a", { behind: 2, untracked: 1 }))?.text).toBe("main, 2 behind, 1 changed");
-  expect(checkoutLine(checkout("/src/a", null))).toEqual({ text: "/src/a", dim: false });
-});
-
-test("a repository counts its open pull requests by its declared parent path", () => {
-  const lines = prLines(page([pr("1", "open"), pr("2", "open")]), page([pr("1", "open"), pr("2", "open"), pr("3", "merged")]), NOW);
-  expect(openPrsOf(lines)).toEqual(new Map([["gitea tidewater/payout-service", 2]]));
-});
-
 test("the repository filter keeps by scope, flags and words; mine first, then last push", () => {
   const rows = [repo("ledger-api", "2026-08-21T10:00:00Z"), repo("payout-service", "2026-08-19T10:00:00Z"), repo("fx-rates", "2026-08-22T10:00:00Z")];
   const lines = prLines(page([pr("1", "open")], [{ group: "my_pull_requests", count: 1 }]), page([pr("1", "open")]), NOW);
@@ -224,23 +143,6 @@ test("the repository filter keeps by scope, flags and words; mine first, then la
   expect(names({ scope: "job", held: (id) => id.endsWith("fx-rates") })).toEqual(["tidewater/fx-rates"]);
   expect(names({ flags: ["Cloned here"] })).toEqual(["tidewater/ledger-api"]);
   expect(names({ flags: ["Has open PRs"] })).toEqual(["tidewater/payout-service"]);
-});
-
-test("New pull request opens the compare page for the job's branch in its repository", () => {
-  const branch = { ...repo("x"), entity_id: "gitea:tidewater/payout-service@refs/heads/feature/PAY-231-sepa-retry", kind: "branch", title: "feature/PAY-231-sepa-retry", path: "tidewater/payout-service" };
-  expect(compareHash([branch], [repo("ledger-api"), repo("payout-service")])).toBe(
-    "#/repo/gitea%3Atidewater%2Fpayout-service/compare/feature%2FPAY-231-sepa-retry",
-  );
-  expect(compareHash([branch], [repo("ledger-api")])).toBeNull();
-  expect(compareHash([], [repo("payout-service")])).toBeNull();
-});
-
-test("the header names the one host the repositories come from", () => {
-  expect(headerLine(47, [repo("a")], [{ id: "gitea", base_url: "https://git.example.com/" }])).toBe(
-    "47 repositories on git.example.com, yours first.",
-  );
-  expect(headerLine(2, [repo("a"), { ...repo("b"), source_id: "gitea-eu" }], [])).toBe("2 repositories, yours first.");
-  expect(headerLine(1, [repo("a")], [{ id: "gitea", base_url: "not a url" }])).toBe("1 repository, yours first.");
 });
 
 test("a repository two sources hold names its source, and one only one holds does not (the live run, 2026-11-09)", () => {

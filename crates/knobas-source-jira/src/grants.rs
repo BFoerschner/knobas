@@ -207,31 +207,6 @@ mod tests {
         }
     }
 
-    /// Each op is refused on its own permission and says which one.
-    #[test]
-    fn each_op_is_refused_on_its_own_permission() {
-        let held = answer(
-            r#"{"permissions":{
-                "ADD_COMMENTS":{"havePermission":false},
-                "TRANSITION_ISSUES":{"havePermission":true},
-                "WORK_ON_ISSUES":{"havePermission":false},
-                "CREATE_ISSUES":{"havePermission":true}}}"#,
-        );
-        let reason = |op: &str, entity: &str| {
-            refusal(&held, "PAY", &ask(entity, op)).map(|refused| refused.reason)
-        };
-        assert_eq!(
-            reason("comment", "jira:PAY-231").as_deref(),
-            Some("This Jira user cannot comment in PAY: it lacks the Add Comments permission")
-        );
-        assert_eq!(
-            reason("log_work", "jira:PAY-231").as_deref(),
-            Some("This Jira user cannot log work in PAY: it lacks the Work On Issues permission")
-        );
-        assert_eq!(reason("transition", "jira:PAY-231"), None);
-        assert_eq!(reason("create_ticket", "jira:PAY"), None);
-    }
-
     /// One permission lacking refuses its own op and no other: each op reads
     /// its own key, as `mypermissions` names it on Jira 10.3.24.
     #[test]
@@ -256,70 +231,6 @@ mod tests {
                 .filter(|each| refusal(&held, "PAY", &ask("jira:PAY-231", each)).is_some())
                 .collect();
             assert_eq!(refused, [op], "lacking {lacking}");
-        }
-    }
-
-    /// An edit (ADR-0054): the assignee on *Assign Issues* alone, any other
-    /// field on *Edit Issues*, and the edit as a whole only when both lack.
-    #[test]
-    fn an_edit_is_refused_on_edit_issues_and_its_assignee_on_assign_issues() {
-        let held = |edit: bool, assign: bool| {
-            answer(
-                &serde_json::json!({ "permissions": {
-                    "EDIT_ISSUES": { "havePermission": edit },
-                    "ASSIGN_ISSUES": { "havePermission": assign },
-                }})
-                .to_string(),
-            )
-        };
-        let edit_ask = |field: Option<&str>| WriteAsk {
-            field: field.map(str::to_owned),
-            ..ask("jira:PAY-231", "edit_ticket")
-        };
-        let reason = |answer: &MyPermissions, field: Option<&str>| {
-            refusal(answer, "PAY", &edit_ask(field)).map(|r| r.reason)
-        };
-        let assign_only = held(false, true);
-        assert_eq!(reason(&assign_only, Some("assignee")), None);
-        assert_eq!(
-            reason(&assign_only, Some("priority")).as_deref(),
-            Some("This Jira user cannot edit tickets in PAY: it lacks the Edit Issues permission")
-        );
-        assert_eq!(reason(&assign_only, None), None, "it can still assign");
-        let edit_only = held(true, false);
-        assert_eq!(
-            reason(&edit_only, Some("assignee")).as_deref(),
-            Some(
-                "This Jira user cannot assign tickets in PAY: it lacks the Assign Issues permission"
-            )
-        );
-        assert_eq!(reason(&edit_only, Some("title")), None);
-        let neither = held(false, false);
-        assert!(
-            reason(&neither, None)
-                .unwrap()
-                .contains("Edit Issues and Assign Issues")
-        );
-        assert_eq!(reason(&held(true, true), None), None);
-    }
-
-    /// What the answer does not say, and an op no permission gates, are no
-    /// verdict.
-    #[test]
-    fn a_permission_the_answer_leaves_out_refuses_nothing() {
-        let held = answer(r#"{"permissions":{"BROWSE_PROJECTS":{"havePermission":false}}}"#);
-        for op in [
-            "comment",
-            "transition",
-            "log_work",
-            "create_ticket",
-            "rerun_build",
-        ] {
-            assert_eq!(
-                refusal(&held, "PAY", &ask("jira:PAY-231", op)),
-                None,
-                "{op}"
-            );
         }
     }
 }

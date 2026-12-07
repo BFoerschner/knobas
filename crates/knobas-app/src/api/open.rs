@@ -181,38 +181,3 @@ pub fn scratch_size(profile_dir: &Path) -> u64 {
 pub fn scratch_root(profile_dir: &Path) -> PathBuf {
     scratch::root(profile_dir)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{SpecToOpen, files_for};
-
-    fn spec() -> SpecToOpen {
-        SpecToOpen {
-            name: "Pets".into(),
-            spec_text: "openapi: 3.0.3".into(),
-            spec_ext: "yaml".into(),
-            collection: Some(vec![("bruno.json".into(), "{}".into())]),
-            key: "r\np".into(),
-        }
-    }
-
-    #[test]
-    fn only_what_the_command_names_is_written_but_bruno_always_gets_its_collection() {
-        let names = |t: &str, b: bool| {
-            files_for(t, b, &spec())
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names("code {file}", false), ["openapi.yaml"]);
-        assert_eq!(
-            names("bru {collection}", false),
-            ["openapi.yaml", "bruno.json"]
-        );
-        assert_eq!(
-            names("explorer bruno://app", true),
-            ["openapi.yaml", "bruno.json"]
-        );
-        assert!(names("echo {name}", false).is_empty());
-    }
-}

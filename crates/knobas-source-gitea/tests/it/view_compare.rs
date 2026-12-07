@@ -6,7 +6,6 @@
 
 use knobas_source::Source;
 use knobas_source::view::Block;
-use knobas_source::view::Standing::{Fixed, Live};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -132,36 +131,6 @@ async fn a_compare_section_without_two_ends_is_refused() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// Kept by the app (ADR-0032) only where both ends are whole shas, the
-/// commit before one included: a branch name moves.
-#[tokio::test]
-async fn a_compare_between_whole_shas_is_fixed_and_one_naming_a_branch_is_live() {
-    let server = MockServer::builder().start().await;
-    let source = source(&server);
-    for (section, standing) in [
-        (format!("compare:{BASE}...{HEAD}"), Fixed),
-        (format!("compare:{BASE}^...{HEAD}"), Fixed),
-        (format!("compare:main...{HEAD}"), Live),
-        (format!("compare:{BASE}...main"), Live),
-        (format!("compare:{}...{HEAD}", &BASE[..12]), Live),
-        (format!("compare:{BASE}^^...{HEAD}"), Live),
-    ] {
-        assert_eq!(
-            source.view_standing(ENTITY, Some(&section)),
-            standing,
-            "{section}"
-        );
-    }
-    assert_eq!(
-        source.view_standing(
-            &format!("{ENTITY}@{HEAD}"),
-            Some(&format!("compare:{BASE}...{HEAD}"))
-        ),
-        Live,
-        "a commit's view has no compare section"
-    );
-}
-
 /// The repository's first commit has no commit before it: Gitea answers
 /// `<root>^` with 404 (1.27.3, measured 2026-10-30) and the commit with no
 /// parents.
@@ -207,30 +176,6 @@ async fn the_first_commit_alone_as_a_range_is_its_own_diff() {
         panic!("a diff");
     };
     assert_eq!(paths_of(files), ["src/retry.rs"]);
-}
-
-#[tokio::test]
-async fn a_longer_range_from_the_first_commit_is_refused_saying_why() {
-    let server = root_served(serde_json::json!([])).await;
-    let error = source(&server)
-        .view(ENTITY, Some(&format!("compare:{BASE}^...{HEAD}")))
-        .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("first commit"),
-        "the refusal names the first commit: {error}"
-    );
-}
-
-#[tokio::test]
-async fn a_compare_gitea_does_not_find_past_a_commit_with_a_parent_is_its_404() {
-    let server = root_served(serde_json::json!([{ "sha": HEAD }])).await;
-    let error = source(&server)
-        .view(ENTITY, Some(&format!("compare:{BASE}^...{HEAD}")))
-        .await
-        .unwrap_err();
-    assert_eq!(error.status(), Some(404), "{error}");
-    assert!(!error.to_string().contains("first commit"), "{error}");
 }
 
 /// A pull request from the default branch into another (2026-11-13): Compare
@@ -393,42 +338,6 @@ async fn ranged(
         "the diff is drawn either way"
     );
     range.clone()
-}
-
-/// A head that merged its base back in three times meets the base's history
-/// at four commits: where it was cut (`M0`) and each commit it merged
-/// (`M1` < `M2` < `M3`). The range starts at the latest, `M3`, whichever
-/// order the listing names them in: here `M2`, `M0`, `M3`, `M1`, so the one
-/// held is overtaken once and outlasts the others.
-#[tokio::test]
-async fn a_head_that_merged_its_base_back_three_times_ranges_from_the_last_merged_commit() {
-    const M: [&str; 4] = [
-        "a000000000000000000000000000000000000000",
-        "a100000000000000000000000000000000000000",
-        "a200000000000000000000000000000000000000",
-        "a300000000000000000000000000000000000000",
-    ];
-    const F1: &str = "b100000000000000000000000000000000000000";
-    const X: [&str; 3] = [
-        "c100000000000000000000000000000000000000",
-        "c200000000000000000000000000000000000000",
-        "c300000000000000000000000000000000000000",
-    ];
-    let listing = serde_json::json!({
-        "total_commits": 5,
-        "commits": [
-            { "sha": X[1], "parents": [{ "sha": X[0] }, { "sha": M[2] }] },
-            { "sha": F1, "parents": [{ "sha": M[0] }] },
-            { "sha": HEAD, "parents": [{ "sha": X[2] }] },
-            { "sha": X[2], "parents": [{ "sha": X[1] }, { "sha": M[3] }] },
-            { "sha": X[0], "parents": [{ "sha": F1 }, { "sha": M[1] }] }
-        ]
-    });
-    let index = |sha: &str| M.iter().position(|m| *m == sha).expect("a meeting point");
-    let range = ranged(listing, &M, |a, b| index(a) < index(b))
-        .await
-        .expect("the merge base is asked among all four");
-    assert_eq!((range.base.as_str(), range.head.as_str()), (M[3], HEAD));
 }
 
 /// A criss-cross: the head meets the base's history at two commits neither

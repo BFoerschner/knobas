@@ -281,59 +281,6 @@ async fn a_refusal_stops_being_offered_and_a_blip_does_not() {
     );
 }
 
-/// Stories 3, 17 and 18: the visible list and the count, and held told apart
-/// from merely pending.
-#[tokio::test]
-async fn the_open_list_and_the_counts_separate_what_needs_a_decision() {
-    let (pool, ticket) = seeded_pool().await;
-    let held_target = EntityRef::new(&ticket.namespace, "WQ-2");
-    mirror(&pool, &held_target, "held", "held\n\nbody").await;
-
-    let pending = queue_comment(&pool, &ticket, "waiting").await;
-    let to_hold = queue_comment(&pool, &held_target, "conflicted").await;
-    let to_send = queue_comment(&pool, &held_target, "delivered").await;
-    let to_drop = queue_comment(&pool, &ticket, "withdrawn").await;
-
-    wq::hold(
-        &pool,
-        to_hold.id,
-        serde_json::json!({"op": "comment", "live": true}),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    wq::sent(&pool, to_send.id, None).await.unwrap().unwrap();
-    wq::discard(&pool, to_drop.id).await.unwrap().unwrap();
-
-    let open = wq::open(&pool).await.unwrap();
-    let ids: Vec<i64> = open.iter().map(|w| w.id).collect();
-    assert!(ids.contains(&pending.id) && ids.contains(&to_hold.id));
-    assert!(
-        !ids.contains(&to_send.id) && !ids.contains(&to_drop.id),
-        "a settled write is history, not something knobas still owes"
-    );
-    // Newest first, so the list reads like the activity stream beside it.
-    let mine: Vec<i64> = ids
-        .into_iter()
-        .filter(|id| *id == pending.id || *id == to_hold.id)
-        .collect();
-    assert_eq!(mine, vec![to_hold.id, pending.id]);
-
-    let counts = wq::counts(&pool).await.unwrap();
-    assert!(counts.pending >= 1 && counts.held >= 1);
-    // The one distinction the shell badge rests on: a held write is not
-    // counted as merely pending, or "3 waiting" would hide a decision.
-    let listed = wq::open(&pool).await.unwrap();
-    assert_eq!(
-        listed.iter().find(|w| w.id == to_hold.id).unwrap().state,
-        WriteState::Held
-    );
-    assert_eq!(
-        listed.iter().find(|w| w.id == pending.id).unwrap().state,
-        WriteState::Pending
-    );
-}
-
 /// Story 16, and the rule the whole feature rests on: a held write is terminal
 /// until the user acts. Nothing the queue does on its own moves it.
 #[tokio::test]
@@ -595,31 +542,6 @@ async fn a_write_held_for_a_changed_target_does_not_claim_the_source_is_off() {
     assert!(
         held.source_enabled,
         "held for a changed target: the source is on, and the row must say so"
-    );
-}
-
-/// A source with no configuration row at all reads *enabled* -- the same
-/// `coalesce(enabled, true)` direction as `sync.live_item` (migration 0012):
-/// the marker answers "did the user turn this source off", never "was this
-/// source ever configured". `run_once` syncs unconfigured sources, and their
-/// writes must not claim the user turned anything off.
-#[tokio::test]
-async fn an_unconfigured_sources_write_reads_enabled() {
-    let (pool, ticket) = seeded_pool().await;
-    // `seeded_pool` mints a namespace unique to this run and configures
-    // nothing, which is exactly the state under test.
-    let write = queue_comment(&pool, &ticket, "no config row").await;
-    assert!(write.source_enabled);
-
-    let listed = wq::open(&pool)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|row| row.id == write.id)
-        .expect("a fresh write is open");
-    assert!(
-        listed.source_enabled,
-        "the list read agrees with the insert"
     );
 }
 

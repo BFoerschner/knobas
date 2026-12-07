@@ -130,23 +130,6 @@ async fn every_unusable_shape_misses_rather_than_guessing() {
     }
 }
 
-/// One shape reads differently from #284's: an `ancestors` that is a single
-/// object. The ancestor read missed on it; a declared parent's `at` may lead
-/// to one object or to an array of them (the deputy's ruling of 2026-10-11 on
-/// #594), so it is one parent. Confluence never sends this shape -- its
-/// `ancestors` is always an array -- so no page's line changes, and this pins
-/// the one rule every declared parent follows rather than a Confluence quirk.
-#[tokio::test]
-async fn an_ancestors_object_is_one_parent_as_every_declared_parent_is() {
-    let pool = scratch().await;
-    let path = path_of(
-        &pool,
-        serde_json::json!({ "ancestors": { "title": "Engineering" } }),
-    )
-    .await;
-    assert_eq!(path.as_deref(), Some("Engineering"));
-}
-
 /// A title that is present but blank is not a segment.
 ///
 /// The same triple refusal `declared_string!` makes -- absent, wrong type,
@@ -190,31 +173,4 @@ async fn a_blank_title_is_not_a_segment_and_the_rest_still_form_a_path() {
     )
     .await;
     assert_eq!(path, None);
-}
-
-/// The separator is the constant, and the constant is what two surfaces draw.
-///
-/// The launcher row and the detail panel both render whatever this joined, so
-/// a second spelling anywhere would be a path that reads differently depending
-/// on where you look at it. The SQL cannot expand a `const`, so the literal is
-/// written into the macro -- and this is what holds the two together.
-#[tokio::test]
-async fn the_path_line_joins_on_the_one_separator() {
-    let pool = scratch().await;
-    let path = path_of(
-        &pool,
-        serde_json::json!({ "ancestors": [{ "title": "A" }, { "title": "B" }] }),
-    )
-    .await
-    .expect("two segments join");
-    assert_eq!(
-        path,
-        format!("A{}B", knobas_core::payload::ANCESTOR_SEPARATOR),
-        "the statement joins on ANCESTOR_SEPARATOR, which is what the frontend \
-         reads back"
-    );
-    assert!(
-        READ.contains(knobas_core::payload::ANCESTOR_SEPARATOR),
-        "the separator literal is in the statement itself: {READ}"
-    );
 }

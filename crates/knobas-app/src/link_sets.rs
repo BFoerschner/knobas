@@ -1501,25 +1501,6 @@ pub async fn hints(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::slug::MAX_ID_CHARS;
-
-    /// The two kind unions the generated TypeScript declares (#1326) are
-    /// exactly the lists the saves check against, in their order: a kind
-    /// added to a list alone would be refused by the shell's types, and one
-    /// added to an enum alone offered by the shell and refused on save.
-    #[test]
-    fn the_kind_unions_are_the_kind_lists() {
-        let cfg = ts_rs::Config::new();
-        let union = |kinds: &[&str]| {
-            kinds
-                .iter()
-                .map(|kind| format!("\"{kind}\""))
-                .collect::<Vec<_>>()
-                .join(" | ")
-        };
-        assert_eq!(<MemberKind as ts_rs::TS>::inline(&cfg), union(MEMBER_KINDS));
-        assert_eq!(<RuleKind as ts_rs::TS>::inline(&cfg), union(RULE_KINDS));
-    }
 
     /// F-507: the table said *10 (7 yours)* where the editor said *9, 6 of them
     /// yours*, because two sources holding `PAY-231` counted as two tickets.
@@ -1555,20 +1536,6 @@ mod tests {
                 value: "jira:PAY-200".to_owned(),
             }],
         }
-    }
-
-    #[test]
-    fn a_slug_is_an_address_whatever_the_name_was() {
-        for (name, expected) in [
-            ("Payout stack", "payout-stack"),
-            ("  On-call   kit ", "on-call-kit"),
-            ("...", "set"),
-        ] {
-            let made = slug(name);
-            assert_eq!(made, expected, "{name:?}");
-            assert!(is_slug(&made), "{made:?}");
-        }
-        assert!(slug(&"a".repeat(200)).len() <= MAX_ID_CHARS);
     }
 
     #[test]

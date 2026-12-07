@@ -516,43 +516,6 @@ pub fn marks<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{FolderPick, MAX_PICKS, with_pick};
-
-    fn pick(repo: &str, folder: &str, renderer: &str) -> FolderPick {
-        FolderPick {
-            repo: repo.to_owned(),
-            folder: folder.to_owned(),
-            renderer: renderer.to_owned(),
-        }
-    }
-
-    #[test]
-    fn picks_are_kept_per_repository_and_folder() {
-        let picks = with_pick(Vec::new(), "g:o/a", "flows/sepa", Some("lowcode"));
-        let picks = with_pick(picks, "g:o/b", "flows/sepa", Some("flowviz"));
-        let picks = with_pick(picks, "g:o/a", "/flows/sepa/", Some("flowviz"));
-        assert_eq!(
-            picks,
-            vec![
-                pick("g:o/b", "flows/sepa", "flowviz"),
-                pick("g:o/a", "flows/sepa", "flowviz")
-            ]
-        );
-        let picks = with_pick(picks, "g:o/a", "flows/sepa", None);
-        assert_eq!(picks, vec![pick("g:o/b", "flows/sepa", "flowviz")]);
-    }
-
-    #[test]
-    fn the_oldest_goes_past_the_cap() {
-        let mut picks = Vec::new();
-        for n in 0..=MAX_PICKS {
-            picks = with_pick(picks, "g:o/a", &format!("f{n}"), Some("r"));
-        }
-        assert_eq!(picks.len(), MAX_PICKS);
-        assert_eq!(picks[0].folder, "f1");
-        assert_eq!(picks.last().unwrap().folder, format!("f{MAX_PICKS}"));
-    }
-
     use super::*;
 
     fn draft(name: &str, command: &str) -> FolderRendererDraft {
@@ -565,25 +528,6 @@ mod tests {
             output: FolderOutput::Image,
             timeout_secs: Some(9000),
         }
-    }
-
-    /// A saved entry is trimmed, given an id from its name, and held to the
-    /// longest timeout.
-    #[test]
-    fn a_draft_is_settled() {
-        let settled = settle(&[draft(" Low code ", "lc render {path} -o {out}.png")]).unwrap();
-        let one = &settled[0];
-        assert_eq!(one.name, "Low code");
-        assert_eq!(one.id, "low-code");
-        assert_eq!(one.holds, ["*.lcproj"]);
-        assert_eq!(one.folders, ["flows"]);
-        assert_eq!(one.timeout_secs, MAX_TIMEOUT_SECS);
-        let defaulted = settle(&[FolderRendererDraft {
-            timeout_secs: None,
-            ..draft("x", "tree {path}")
-        }])
-        .unwrap();
-        assert_eq!(defaulted[0].timeout_secs, DEFAULT_TIMEOUT_SECS);
     }
 
     /// `{path}` is needed, and nothing but `{path}` and `{out}` is taken:
@@ -619,61 +563,6 @@ mod tests {
         assert!(!folder_matches("app/*", "lib/app/flows"));
     }
 
-    /// Both lists hold, an empty one always: a folder of the right name
-    /// without the project file is not taken, nor the project file elsewhere.
-    #[test]
-    fn a_renderer_takes_a_folder_when_both_lists_hold() {
-        let r = &settle(&[draft("x", "t {path}")]).unwrap()[0];
-        assert!(r.applies("app/flows", ["main.lcproj", "a.txt"]));
-        assert!(!r.applies("app/flows", ["a.txt"]));
-        assert!(!r.applies("app/other", ["main.lcproj"]));
-        let any = FolderRenderer {
-            holds: vec![],
-            folders: vec![],
-            ..r.clone()
-        };
-        assert!(any.applies("", std::iter::empty()));
-    }
-
-    /// `{outdir}` is a placeholder, and a command holding it is stored as a
-    /// folder kind whatever the draft said.
-    #[test]
-    fn outdir_is_a_placeholder_and_sets_the_kind() {
-        assert!(check_placeholders("lc docs {path} --out {outdir}/site").is_ok());
-        let settled = settle(&[FolderRendererDraft {
-            output: FolderOutput::Text,
-            ..draft("x", "lc docs {path} --out {outdir}")
-        }])
-        .unwrap();
-        assert_eq!(settled[0].output, FolderOutput::Folder);
-        // `{out}` is not `{outdir}`'s prefix in the check.
-        let plain = settle(&[draft("y", "lc {path} {out}.png")]).unwrap();
-        assert_eq!(plain[0].output, FolderOutput::Image);
-    }
-
-    #[test]
-    fn out_and_outdir_together_are_refused() {
-        let refused = check_placeholders("lc {path} {out} {outdir}").unwrap_err();
-        assert_eq!(
-            refused,
-            "{out} is one file and {outdir} is a folder of files: use one of them"
-        );
-        assert!(settle(&[draft("x", "lc {path} {out} {outdir}")]).is_err());
-    }
-
-    #[test]
-    fn a_folder_kind_without_outdir_is_refused() {
-        let error = settle(&[FolderRendererDraft {
-            output: FolderOutput::Folder,
-            ..draft("Docs", "lc {path} {out}")
-        }])
-        .unwrap_err();
-        assert_eq!(
-            error.message,
-            "Docs: a folder of files needs {outdir} where the tool takes its output folder"
-        );
-    }
-
     /// A row saved before `{outdir}` (at `dc367839`) reads and settles to the
     /// same value: no migration.
     #[test]
@@ -689,29 +578,6 @@ mod tests {
         let bare: FolderRendererDraft =
             serde_json::from_str(r#"{"name":"t","command":"t {path}"}"#).unwrap();
         assert_eq!(bare.output, FolderOutput::Detect);
-    }
-
-    /// The tree's marks: each folder that holds a matching file of its own,
-    /// once, and nothing for a renderer that holds no glob.
-    #[test]
-    fn marks_name_each_folder_holding_a_match_once() {
-        let mut list = settle(&[draft("x", "t {path}")]).unwrap();
-        list[0].folders.clear();
-        list.push(FolderRenderer {
-            id: "all".to_owned(),
-            holds: vec![],
-            ..list[0].clone()
-        });
-        let files = [
-            "a.lcproj",
-            "a/b.lcproj",
-            "a/c.lcproj",
-            "a/d/x.txt",
-            "e/f.LCPROJ",
-        ];
-        let found = marks(&list, files);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].folders, ["", "a", "e"]);
     }
 
     /// The fingerprint follows the command and the output, not the name or

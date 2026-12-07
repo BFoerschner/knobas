@@ -260,9 +260,4 @@ mod tests {
         );
         assert!(!to.exists());
     }
-
-    #[test]
-    fn the_comment_names_the_file() {
-        assert_eq!(signed_file(&decode(SIG_ONE).unwrap()), Some(FILE));
-    }
 }

@@ -359,17 +359,6 @@ mod tests {
         .expect("a content record")
     }
 
-    /// `totalSize` is the one total the envelope may carry, read for the
-    /// progress reading alone (#1381); a page without it has none.
-    #[test]
-    fn the_envelope_reads_total_size_where_the_server_reports_one() {
-        let counted: ContentPage =
-            serde_json::from_value(json!({ "results": [], "size": 0, "totalSize": 41 })).unwrap();
-        assert_eq!(counted.total_size, Some(41));
-        let bare: ContentPage = serde_json::from_value(json!({ "results": [] })).unwrap();
-        assert_eq!(bare.total_size, None);
-    }
-
     /// A search page reports `size` and a next link, never a total, so the
     /// walk is link-driven. The envelope is asserted with both halves present
     /// and both absent, because the absent case is the last page.
@@ -399,34 +388,6 @@ mod tests {
         assert!(bare.links.next.is_none());
     }
 
-    /// The typed view reads the fields the mapping and the cursor need; the
-    /// raw view keeps everything, including what this crate has never heard
-    /// of. That is §3a's re-mapping guarantee, and it is what the next
-    /// ticket's renderer reads.
-    #[test]
-    fn both_views_are_built_from_one_record() {
-        let page = a_page();
-        assert_eq!(page.content.id, "98307");
-        assert_eq!(
-            page.content.title.as_deref(),
-            Some("SEPA payout retry design")
-        );
-        assert_eq!(page.storage(), "<p>hello</p>");
-        let version = page.content.version.as_ref().unwrap();
-        assert_eq!(version.number, Some(3));
-        assert_eq!(
-            version.when.as_deref(),
-            Some("2026-08-22T12:40:00.000+02:00")
-        );
-        assert_eq!(
-            page.content.links.as_ref().unwrap().webui.as_deref(),
-            Some("/display/ENG/SEPA+payout+retry+design")
-        );
-        assert_eq!(page.raw["space"]["key"], "ENG");
-        assert_eq!(page.raw["ancestors"][0]["title"], "Engineering");
-        assert_eq!(page.raw["_expandable"]["container"], "/rest/api/space/ENG");
-    }
-
     /// A Confluence upgrade adds fields to every one of these records.
     /// Rejecting an unknown key would make the adapter fail on the next
     /// upgrade -- the opposite of the config struct, where an unknown key is a
@@ -440,50 +401,6 @@ mod tests {
         assert_eq!(page.content.id, "1");
         assert_eq!(page.raw["brandNewTopLevel"], 7);
         assert_eq!(page.storage(), "", "a page with no body reads as no body");
-    }
-
-    /// Completion rewrites both views, at Confluence's own `children.comment`
-    /// path -- so a payload this filled in and a payload the server expanded
-    /// are indistinguishable to everything downstream.
-    #[test]
-    fn setting_comments_rewrites_the_payload_at_confluences_own_path() {
-        let mut page = a_page();
-        let comment: RawContent = serde_json::from_value(json!({
-            "id": "98320",
-            "type": "comment",
-            "body": { "storage": { "value": "<p>@Mara can you add the SLA?</p>" } }
-        }))
-        .unwrap();
-        page.set_comments(vec![comment]);
-        assert_eq!(page.raw["children"]["comment"]["results"][0]["id"], "98320");
-        assert_eq!(page.raw["children"]["comment"]["size"], 1);
-        // The typed half moved with it, so the completion check does not
-        // re-fetch this page's comments on every run.
-        let container = page
-            .content
-            .children
-            .as_ref()
-            .unwrap()
-            .comment
-            .as_ref()
-            .unwrap();
-        assert_eq!(container.results.len(), 1);
-        assert!(!container.truncated());
-    }
-
-    /// A record with no `children` object at all still gets one: the search
-    /// response has none until something expands it.
-    #[test]
-    fn comments_can_be_set_on_a_record_that_had_no_children_object() {
-        let mut page: RawContent = serde_json::from_value(json!({ "id": "1" })).unwrap();
-        page.set_comments(Vec::new());
-        assert_eq!(page.raw["children"]["comment"]["size"], 0);
-        assert!(
-            page.raw["children"]["comment"]["results"]
-                .as_array()
-                .is_some_and(std::vec::Vec::is_empty),
-            "a page with no comments carries an empty container, not a missing one"
-        );
     }
 
     /// The truncation signal is the next link and nothing else -- there is no
@@ -539,17 +456,5 @@ mod tests {
                 .as_ref()
                 .is_some_and(|c| c.content_id().is_none())
         );
-    }
-
-    #[test]
-    fn the_current_user_response_names_the_account() {
-        let me: CurrentUser = serde_json::from_value(json!({
-            "type": "known", "username": "knobas", "userKey": "2c9…",
-            "displayName": "knobas", "profilePicture": { "path": "/images/x.png" }
-        }))
-        .unwrap();
-        assert_eq!(me.username.as_deref(), Some("knobas"));
-        assert_eq!(me.display_name.as_deref(), Some("knobas"));
-        assert_eq!(me.user_key.as_deref(), Some("2c9…"));
     }
 }

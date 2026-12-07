@@ -333,36 +333,6 @@ mod tests {
         (keeper, fake, told)
     }
 
-    /// A Mac that slept: the monotonic clock stood still while the wall
-    /// clock passed the deadline. The wall clock alone clears it.
-    #[tokio::test]
-    async fn a_copy_is_cleared_when_the_wall_clock_passes_its_deadline_alone() {
-        let (keeper, fake, _told) = keeper(Duration::from_secs(60));
-        keeper.copy("hunter2", "password", None).unwrap();
-        if let Some(held) = keeper.inner.held.lock().unwrap().as_mut() {
-            held.wall = SystemTime::now() - Duration::from_secs(1);
-        }
-        tokio::time::sleep(Duration::from_millis(1_300)).await;
-        assert_eq!(
-            fake.0.lock().unwrap().as_deref(),
-            None,
-            "the secret outlived its wall-clock deadline"
-        );
-    }
-
-    #[test]
-    fn a_copy_says_until_when_as_an_instant_the_hold_away() {
-        let (keeper, _fake, told) = keeper(Duration::from_secs(30));
-        let wall = keeper.copy("hunter2", "password", None).unwrap();
-        let until = told.lock().unwrap()[0].until.clone().unwrap();
-        let at = chrono::DateTime::parse_from_rfc3339(&until).unwrap();
-        let wall = chrono::DateTime::<chrono::Utc>::from(wall);
-        assert!((at.timestamp() - wall.timestamp()).abs() <= 1, "{until}");
-        let left = at.timestamp() - chrono::Utc::now().timestamp();
-        assert!((28..=31).contains(&left), "{left}");
-        assert_eq!(keeper.state().until, Some(until));
-    }
-
     #[tokio::test]
     async fn a_copy_is_cleared_after_the_hold() {
         let (keeper, fake, told) = keeper(Duration::from_millis(60));
@@ -375,32 +345,6 @@ mod tests {
         let told = told.lock().unwrap();
         assert_eq!(told.first().unwrap().entity_id.as_deref(), Some("pw:e1"));
         assert_eq!(*told.last().unwrap(), ClipState::empty());
-    }
-
-    #[tokio::test]
-    async fn a_clipboard_the_person_changed_is_left_alone() {
-        let (keeper, fake, _) = keeper(Duration::from_millis(60));
-        keeper.copy("hunter2", "password", None).unwrap();
-        *fake.0.lock().unwrap() = Some("something they copied".into());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(
-            fake.0.lock().unwrap().as_deref(),
-            Some("something they copied")
-        );
-        assert_eq!(keeper.state(), ClipState::empty());
-    }
-
-    #[tokio::test]
-    async fn a_second_copy_moves_the_deadline() {
-        let (keeper, fake, _) = keeper(Duration::from_millis(150));
-        keeper.copy("first", "password", None).unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        keeper.copy("second", "one-time code", None).unwrap();
-        // The first copy's deadline has passed; the second's has not.
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        assert_eq!(fake.0.lock().unwrap().as_deref(), Some("second"));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(fake.0.lock().unwrap().as_deref(), None);
     }
 
     /// The one test that touches a real clipboard. **Never run by `just

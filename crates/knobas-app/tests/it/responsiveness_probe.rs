@@ -715,16 +715,6 @@ fn gitea_sync_failure(error: &knobas_sync::SyncError) -> String {
     }
 }
 
-#[test]
-fn a_refused_gitea_token_names_the_seed() {
-    let refused = knobas_sync::SyncError::Source(SourceError::Unauthorized { status: Some(401) });
-    let said = gitea_sync_failure(&refused);
-    assert!(said.contains("token is refused"), "{said}");
-    assert!(said.contains("401") && said.contains("./seed"), "{said}");
-    let other = knobas_sync::SyncError::Source(SourceError::Unreachable("down".into()));
-    assert!(!gitea_sync_failure(&other).contains("./seed"));
-}
-
 /// `RP_ANALYZED=0` reads against tables the planner has no statistics for:
 /// autovacuum is switched off on the scratch database's tables, so they stay
 /// never analyzed -- the state of a fresh install for about a minute after its

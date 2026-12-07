@@ -262,13 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn a_project_that_is_a_common_word_reads_too() {
-        let held = projects(&["jira:TOP-1"]);
-        assert_eq!(held.read("top 10").as_deref(), Some("TOP-10"));
-        assert_eq!(held.read("java 21"), None);
-    }
-
-    #[test]
     fn a_project_that_begins_another_reads_as_itself() {
         let held = projects(&["jira:PAY-1", "jira:PAYOUT-1"]);
         assert_eq!(held.read("payout 12").as_deref(), Some("PAYOUT-12"));

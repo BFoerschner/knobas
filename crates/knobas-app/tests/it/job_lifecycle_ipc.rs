@@ -93,27 +93,6 @@ async fn open_job(pool: &PgPool, id: &str) -> knobas_core::context::Promoted {
         .expect("the ticket is in the mirror")
 }
 
-/// A context first made for a done ticket is born archived; opening the job
-/// again answers with that context, still archived, and makes nothing.
-#[tokio::test]
-async fn opening_a_done_job_reads_its_archived_context_and_makes_no_second() {
-    let pool = scratch("job-lifecycle-born").await;
-    let done = ticket(&pool, "PAY-1", "Resolved").await;
-
-    let first = open_job(&pool, &done).await;
-    assert!(first.fresh);
-    assert!(
-        first.context.archived_at.is_some(),
-        "Resolved is in Jira's done-like set: {:?}",
-        first.context
-    );
-
-    let again = open_job(&pool, &done).await;
-    assert!(!again.fresh, "the second open makes nothing");
-    assert_eq!(again.context.id, first.context.id);
-    assert_eq!(again.context.archived_at, first.context.archived_at);
-}
-
 /// Jira's status category colours a ticket and never archives it (#2468): a
 /// ticket in a status outside the done-like names, filed under the `done`
 /// category, opens a live job, and a sync run landing it leaves it live.

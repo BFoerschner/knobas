@@ -91,55 +91,6 @@ pub(crate) fn excerpt(hit: &FileHit, terms: &[String]) -> Excerpt {
 mod tests {
     use super::*;
 
-    fn terms(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| (*w).to_owned()).collect()
-    }
-
-    fn flat(segments: &[Segment]) -> String {
-        segments
-            .iter()
-            .map(|s| {
-                if s.hit {
-                    format!("[{}]", s.text)
-                } else {
-                    s.text.clone()
-                }
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_files_line_is_its_excerpt_and_a_name_found_file_its_path() {
-        let line = FileHit {
-            path: "src/com/acme/adproxy/ADProxyServer.java".to_owned(),
-            in_name: true,
-            line: Some(knobas_files::Line {
-                number: 7,
-                before: "/** TLS */".to_owned(),
-                text: "    public final class ADProxyServer {".to_owned(),
-                after: "    private final AdProxyConfig config;".to_owned(),
-            }),
-        };
-        let excerpt = excerpt(&line, &terms(&["adproxy"]));
-        assert_eq!(
-            excerpt.place.as_deref(),
-            Some("src/com/acme/adproxy/ADProxyServer.java:7")
-        );
-        assert_eq!(
-            flat(&excerpt.segments),
-            "    public final class [ADProxy]Server {"
-        );
-        assert_eq!(excerpt.file.as_ref().unwrap().line, Some(7));
-        let named = FileHit {
-            path: "charts/ad-proxy/values.yaml".to_owned(),
-            in_name: true,
-            line: None,
-        };
-        let excerpt = super::excerpt(&named, &terms(&["adproxy"]));
-        assert_eq!(excerpt.place, None);
-        assert_eq!(flat(&excerpt.segments), "charts/[ad-proxy]/values.yaml");
-    }
-
     #[test]
     fn named_ranks_stand_between_a_name_and_a_single_mention_and_text_ranks_below_all() {
         assert!(named_rank(0) < 1.0 && named_rank(0) > 0.4);

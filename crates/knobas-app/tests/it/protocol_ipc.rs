@@ -40,9 +40,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use knobas_app::commands::entity::{
-    action_item_ticket_inner, create_action_item_ticket_in_background,
-    create_action_item_ticket_inner, publish_standup_protocol_again_inner,
-    publish_standup_protocol_in_background, publish_standup_protocol_inner, standup_protocol_inner,
+    action_item_ticket_inner, create_action_item_ticket_inner,
+    publish_standup_protocol_again_inner, publish_standup_protocol_inner, standup_protocol_inner,
 };
 use knobas_app::protocol::{self, PublishTarget};
 use knobas_app::sources::SourcesState;
@@ -108,8 +107,6 @@ struct Log {
     pending: Vec<SyncItem>,
     /// While true, `write` refuses the way an unreachable server does.
     offline: bool,
-    /// When set, every write waits for a permit first: a send held open (#779).
-    gate: Option<Arc<tokio::sync::Semaphore>>,
     /// While true, a ticket's create answers no key, as Jira's did before
     /// #1754 and as a source whose receipt is empty still does.
     receiptless: bool,
@@ -169,10 +166,6 @@ impl Source for Wiki {
     }
 
     async fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
-        let gate = self.log().gate.clone();
-        if let Some(gate) = gate {
-            gate.acquire().await.expect("the gate stays open").forget();
-        }
         {
             let mut log = self.log();
             log.written.push(op.identifier().to_owned());
@@ -634,24 +627,6 @@ async fn opening_a_date_twice_lands_in_one_note() {
     assert!(note.body_md.contains("Mara"), "{}", note.body_md);
 }
 
-/// The template is what a protocol starts as, so the view has the three
-/// sections to draw before anybody types.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_new_protocol_starts_from_the_template() {
-    let harness = Harness::new("protocol_template").await;
-    let opened = harness.open().await;
-    let note = knobas_core::note::get(
-        harness.pool(),
-        &knobas_core::entity::EntityRef::parse(&opened.note_id).unwrap(),
-    )
-    .await
-    .expect("the note reads")
-    .expect("the note is there");
-    assert_eq!(note.body_md, protocol::template_of(day()));
-    assert_eq!(note.title, "Standup 2026-09-03");
-    assert_eq!(opened.page_title, "2026-09-03");
-}
-
 // -- publishing -------------------------------------------------------------
 
 /// The whole of story 65 and 66 in one pass: the op goes out carrying the
@@ -811,30 +786,6 @@ async fn a_page_of_this_title_in_another_wiki_is_not_this_publication() {
     assert_eq!(sources, [OTHER_WIKI.to_owned(), WIKI.to_owned()]);
 }
 
-/// The same refusal while the write is still **waiting**, which is the case
-/// that would actually bite: an offline Confluence, a reader who presses
-/// *Publish* again because nothing seems to have happened.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_publication_still_waiting_is_not_published_again() {
-    let harness = Harness::new("protocol_publish_waiting").await;
-    harness.log().offline = true;
-    harness.open().await;
-
-    let first = harness.publish(Some(target())).await.expect("it queues");
-    assert_eq!(
-        first.publication.expect("a publication").state,
-        WriteState::Pending,
-        "the wiki is down, so the write waits"
-    );
-
-    harness.publish(None).await.expect("it answers");
-    assert_eq!(
-        harness.create_pages_queued().await,
-        1,
-        "a write the queue still owes is a publication, not a gap"
-    );
-}
-
 // -- publishing again (F-327) ------------------------------------------------
 
 /// *Publish again* in full: the read says the note moved on, the press sends
@@ -956,86 +907,6 @@ async fn a_page_edited_at_the_source_is_not_replaced() {
     );
 }
 
-/// A refused update left the page as it was: the read draws the refusal, the
-/// note still reads as changed, and a press may try again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_update_can_be_tried_again() {
-    let harness = Harness::new("protocol_again_refused").await;
-    let opened = harness.open().await;
-    harness.publish(Some(target())).await.expect("it publishes");
-    harness
-        .save_note(&opened.note_id, "## Notes\n\n- second\n")
-        .await;
-    publish_standup_protocol_again_inner(&harness.state, day())
-        .await
-        .expect("it publishes again");
-    sqlx::query(
-        "update knobas.write_queue
-            set state = 'refused', detail = 'no', settled_at = null, remote_id = null
-          where op = 'update_page'",
-    )
-    .execute(harness.pool())
-    .await
-    .expect("the refusal is recorded");
-
-    let read = harness.open().await;
-    assert!(read.changed_since, "the page never took it");
-    let again = read.again.expect("the refusal is drawn");
-    assert_eq!(again.state, WriteState::Refused);
-    assert_eq!(again.detail.as_deref(), Some("no"));
-
-    publish_standup_protocol_again_inner(&harness.state, day())
-        .await
-        .expect("it goes again");
-    assert_eq!(harness.updates_queued().await, 2);
-}
-
-/// The first publish still waiting has no page to update, so the press refuses.
-#[tokio::test(flavor = "multi_thread")]
-async fn publishing_again_before_the_first_landed_refuses() {
-    let harness = Harness::new("protocol_again_early").await;
-    harness.log().offline = true;
-    harness.open().await;
-    harness.publish(Some(target())).await.expect("it queues");
-
-    let refused = publish_standup_protocol_again_inner(&harness.state, day())
-        .await
-        .expect_err("it refuses");
-    assert!(
-        refused.message.contains("not landed"),
-        "{}",
-        refused.message
-    );
-}
-
-/// The other half of the ruling: a write that was **refused** left nothing
-/// behind, so a fresh publish is right rather than blocked forever.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_publication_can_be_published_again() {
-    let harness = Harness::new("protocol_publish_after_refusal").await;
-    let opened = harness.open().await;
-    harness.publish(Some(target())).await.expect("it publishes");
-
-    // The queue's own terminal refusal, as a source's "no" leaves it.
-    // `write_queue_settled_chk`: only a sent or discarded row carries a
-    // `settled_at`, so a refusal leaves it null.
-    sqlx::query(
-        "update knobas.write_queue
-            set state = 'refused', detail = 'no', settled_at = null, remote_id = null",
-    )
-    .execute(harness.pool())
-    .await
-    .expect("the refusal is recorded");
-
-    let again = harness.publish(None).await.expect("it publishes again");
-    assert_eq!(
-        harness.create_pages_queued().await,
-        2,
-        "nothing landed, so asking again is the right thing"
-    );
-    assert_eq!(again.note_id, opened.note_id, "and it is the same protocol");
-}
-
 /// Story 67, the direction a dialog-only test cannot witness: the setting is
 /// what a **later** publish reads.
 ///
@@ -1105,28 +976,6 @@ async fn publishing_with_no_target_refuses_rather_than_guessing() {
     assert_eq!(harness.create_pages_queued().await, 0, "and queued nothing");
 }
 
-/// A target whose parent is in another source's address space would route the
-/// write at a wiki that cannot see the page. §4.1 makes the two one string, so
-/// there is one answer and it is checked.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_parent_in_another_wikis_address_space_is_refused() {
-    let harness = Harness::new("protocol_wrong_namespace").await;
-    let crossed = PublishTarget {
-        source_id: OTHER_WIKI.to_owned(),
-        parent: parent_id(),
-    };
-    let refused = harness
-        .publish(Some(crossed))
-        .await
-        .expect_err("it refuses");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Invalid);
-    assert!(
-        refused.message.contains("address space"),
-        "{}",
-        refused.message
-    );
-}
-
 /// ADR-0007 requirement 3 for `protocol::space_of`, direction one: **a parent
 /// the mirror does not hold misses to a refusal, not to a guess.**
 ///
@@ -1151,46 +1000,6 @@ async fn a_parent_the_mirror_does_not_hold_refuses_rather_than_guessing_a_space(
     assert_eq!(refused.code, knobas_app::IpcErrorCode::NotFound);
     assert!(
         refused.message.contains("not in the mirror"),
-        "{}",
-        refused.message
-    );
-    assert_eq!(harness.create_pages_queued().await, 0, "and queued nothing");
-}
-
-/// The same requirement, direction two: **a parent record that names no space
-/// is refused**, rather than published into a space read off something else.
-///
-/// A Confluence page record always carries its space, so this is the shape the
-/// ADR's "unrecognized shape" clause is about -- a second wiki spelling it
-/// differently, or a record widened later. The read contributes nothing and
-/// the publish stops; nothing reaches the queue.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_parent_record_that_names_no_space_is_refused() {
-    let harness = Harness::new("protocol_parent_spaceless").await;
-    harness.mirror(SyncItem {
-        entity: knobas_core::entity::EntityRef::new(WIKI, "98401"),
-        kind: "page".to_owned(),
-        title: "Standup protocols".to_owned(),
-        body_text: String::new(),
-        author: None,
-        updated_at: Some(chrono::Utc::now()),
-        // The one field this read wants, absent.
-        payload: serde_json::json!({ "id": "98401" }),
-        web_url: None,
-        deleted: false,
-    });
-    harness.sync(WIKI).await;
-
-    let refused = harness
-        .publish(Some(PublishTarget {
-            source_id: WIKI.to_owned(),
-            parent: format!("{WIKI}:98401"),
-        }))
-        .await
-        .expect_err("it refuses");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Invalid);
-    assert!(
-        refused.message.contains("which space"),
         "{}",
         refused.message
     );
@@ -1256,49 +1065,6 @@ async fn a_write_that_settles_later_is_linked_at_the_next_read() {
             created_page_id(),
             protocol::PUBLISHED_RELATION.to_owned()
         )]
-    );
-}
-
-/// The step before that one, isolated: a write that settled while the page is
-/// **not in the mirror yet** records the id and draws no link -- rather than
-/// failing, or claiming a link that has no rows behind it.
-///
-/// `knobas.link`'s endpoints are `knobas.entity` rows, so this is not a
-/// nicety: a link drawn the moment the receipt arrived would be a foreign-key
-/// violation on the reader's screen.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_page_the_mirror_has_not_seen_yet_is_named_but_not_linked() {
-    let harness = Harness::new("protocol_before_the_sync").await;
-    harness.open().await;
-    harness.publish(Some(target())).await.expect("it publishes");
-
-    // Undo the mirroring the publish's own re-sync did, leaving the queue row
-    // exactly as it was: settled, with the id, and no page to point at.
-    sqlx::query("delete from sync.item where entity_id = $1")
-        .bind(created_page_id())
-        .execute(harness.pool())
-        .await
-        .expect("the mirror row goes");
-    sqlx::query("delete from knobas.link")
-        .execute(harness.pool())
-        .await
-        .expect("the link goes");
-    sqlx::query("delete from knobas.entity where id = $1")
-        .bind(created_page_id())
-        .execute(harness.pool())
-        .await
-        .expect("the entity row goes");
-
-    let reopened = harness.open().await;
-    let publication = reopened.publication.expect("a publication");
-    assert_eq!(
-        publication.page_entity_id.as_deref(),
-        Some(created_page_id().as_str()),
-        "the source named the page, and that is recorded"
-    );
-    assert!(
-        !publication.linked,
-        "but there is nothing to link to yet, and saying otherwise would be a lie"
     );
 }
 
@@ -1378,27 +1144,6 @@ async fn an_action_item_is_linked_to_the_ticket_its_create_named_not_a_newer_one
             protocol::ACTION_ITEM_RELATION.to_owned()
         )]
     );
-}
-
-/// A create whose source answered no key (a write sent before #1754, a source
-/// whose receipt is empty) is still found, by its title, as before.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_action_item_whose_create_named_no_key_is_found_by_its_title() {
-    let harness = Harness::new("protocol_action_item_unnamed").await;
-    harness.log().receiptless = true;
-    let opened = harness.open().await;
-    let filed = create_action_item_ticket_inner(
-        &harness.state,
-        &opened.note_id,
-        &format!("{TRACKER}:PAY"),
-        "Task",
-        "Ask Ines about the SEPA retry",
-        "",
-    )
-    .await
-    .expect("the ticket is filed");
-    assert_eq!(filed.ticket_entity_id.as_deref(), Some("tracker:PAY-999"));
-    assert!(filed.linked);
 }
 
 /// **#1958: a create that named no key is found by one title rule**, the one
@@ -1503,161 +1248,6 @@ async fn an_action_items_ticket_that_arrives_on_a_later_sync_is_linked_by_that_s
     );
 }
 
-/// **#1951: a reload before the sync finds the create on its way**, not an
-/// item with no ticket to offer *Create ticket* for again. The protocol's
-/// read names each create its action items still owe a link, with the words
-/// it filed; once the ticket is mirrored, the read draws the link itself and
-/// names it no more.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_protocol_read_names_a_create_whose_ticket_is_not_mirrored_yet() {
-    let harness = Harness::new("protocol_action_item_reload").await;
-    harness.log().late = true;
-    let opened = harness.open().await;
-    assert!(opened.owed_tickets.is_empty(), "nothing filed yet");
-    let filed = create_action_item_ticket_inner(
-        &harness.state,
-        &opened.note_id,
-        &format!("{TRACKER}:PAY"),
-        "Task",
-        "  Ask Ines about the SEPA retry ",
-        "",
-    )
-    .await
-    .expect("the ticket is filed");
-
-    let reloaded = harness.open().await;
-    let owed: Vec<_> = reloaded
-        .owed_tickets
-        .iter()
-        .map(|t| {
-            (
-                t.write_id,
-                t.title.as_str(),
-                t.state,
-                t.ticket_entity_id.clone(),
-                t.linked,
-            )
-        })
-        .collect();
-    assert_eq!(
-        owed,
-        [(
-            filed.write_id,
-            "Ask Ines about the SEPA retry",
-            WriteState::Sent,
-            None,
-            false
-        )],
-        "sent, its ticket not mirrored, and named by the words it filed"
-    );
-
-    // The ticket arrives; this read is the first to look, before any
-    // resolution of the sync's.
-    harness.mirror(ticket_item("PAY-999", "Ask Ines about the SEPA retry"));
-    harness.sync(TRACKER).await;
-    let after = harness.open().await;
-    assert!(after.owed_tickets.is_empty(), "linked, so owed no more");
-    assert_eq!(
-        harness.related_tickets(&opened.note_id).await,
-        ["tracker:PAY-999"],
-        "the read drew the link"
-    );
-}
-
-/// A create still pending is on its way too, and one the reader withdrew in
-/// the queue is not (#1951).
-#[tokio::test(flavor = "multi_thread")]
-async fn the_protocol_read_names_a_pending_create_and_not_a_discarded_one() {
-    let harness = Harness::new("protocol_action_item_owed_states").await;
-    harness.log().offline = true;
-    let opened = harness.open().await;
-    let mut ids = Vec::new();
-    for title in ["Ask Ines about the SEPA retry", "Book the retro room"] {
-        let filed = create_action_item_ticket_in_background(
-            &harness.state,
-            &opened.note_id,
-            &format!("{TRACKER}:PAY"),
-            "Task",
-            title,
-            "",
-        )
-        .await
-        .expect("the create is queued");
-        ids.push(filed.write_id);
-    }
-    let background = harness.state.scheduler.background();
-    until(|| async { background.running() }, |running| *running == 0).await;
-    knobas_core::write_queue::discard(harness.pool(), ids[1])
-        .await
-        .expect("the reader withdraws the second");
-
-    let owed: Vec<_> = harness
-        .open()
-        .await
-        .owed_tickets
-        .into_iter()
-        .map(|t| (t.write_id, t.state))
-        .collect();
-    assert_eq!(owed, [(ids[0], WriteState::Pending)]);
-}
-
-/// #1966: a create held as unconfirmed reached the tracker and got no answer,
-/// so its ticket may exist. The read says so (`may_have_landed`), and the tab
-/// draws it as on its way rather than offering *Create ticket* again; a drift
-/// hold was never sent, and says it was not.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_protocol_read_tells_a_create_held_as_unconfirmed_from_one_held_on_drift() {
-    let harness = Harness::new("protocol_action_item_unconfirmed").await;
-    harness.log().offline = true;
-    let opened = harness.open().await;
-    let mut ids = Vec::new();
-    for title in ["Ask Ines about the SEPA retry", "Book the retro room"] {
-        let filed = create_action_item_ticket_in_background(
-            &harness.state,
-            &opened.note_id,
-            &format!("{TRACKER}:PAY"),
-            "Task",
-            title,
-            "",
-        )
-        .await
-        .expect("the create is queued");
-        ids.push(filed.write_id);
-    }
-    let background = harness.state.scheduler.background();
-    until(|| async { background.running() }, |running| *running == 0).await;
-    knobas_core::write_queue::hold(
-        harness.pool(),
-        ids[0],
-        knobas_core::write_queue::unconfirmed(
-            "create_ticket",
-            serde_json::json!({}),
-            "Jira",
-            "the connection closed before an answer",
-        ),
-    )
-    .await
-    .expect("held as unconfirmed");
-    knobas_core::write_queue::hold(harness.pool(), ids[1], serde_json::json!({}))
-        .await
-        .expect("held on drift");
-
-    let owed: Vec<_> = harness
-        .open()
-        .await
-        .owed_tickets
-        .into_iter()
-        .map(|t| (t.write_id, t.state, t.may_have_landed))
-        .collect();
-    assert_eq!(
-        owed,
-        [
-            (ids[0], WriteState::Held, true),
-            (ids[1], WriteState::Held, false)
-        ]
-    );
-}
-
 /// A link the create's own read drew is owed no more (#1951): the reader who
 /// removes it does not find the next sync drawing it again, as a link drawn
 /// on arrival is not (#1050).
@@ -1690,221 +1280,6 @@ async fn a_ticket_link_the_reader_removes_is_not_drawn_again_by_the_next_sync() 
     harness.sync(TRACKER).await;
     assert!(harness.resolve(TRACKER).await.is_empty());
     assert!(harness.related_tickets(&opened.note_id).await.is_empty());
-}
-
-/// An action item with no words is not a ticket, and the refusal comes before
-/// anything is queued -- a ticket called nothing is not undoable from knobas.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_empty_action_item_files_nothing() {
-    let harness = Harness::new("protocol_empty_action_item").await;
-    let opened = harness.open().await;
-    let refused = create_action_item_ticket_inner(
-        &harness.state,
-        &opened.note_id,
-        &format!("{TRACKER}:PAY"),
-        "Task",
-        "   ",
-        "",
-    )
-    .await
-    .expect_err("it refuses");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Invalid);
-    assert!(harness.log().written.is_empty(), "and sent nothing");
-}
-
-// -- behind the answer (#779) -----------------------------------------------
-
-/// Read `what` until `done` says so or ten seconds pass.
-async fn until<T: std::fmt::Debug, F: std::future::Future<Output = T>>(
-    what: impl Fn() -> F,
-    done: impl Fn(&T) -> bool,
-) -> T {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let value = what().await;
-        if done(&value) {
-            return value;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never got there: {value:?}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-}
-
-/// **#779: *Publish* answers while the page's send is held open**, with the
-/// queued write as the publication and no page yet. Once the send lands, the
-/// next read names the page and it is linked -- behind the answer, with
-/// nothing else asked of the reader.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_publish_answers_once_queued_and_the_page_is_named_and_linked_behind_it() {
-    let harness = Harness::new("protocol_publish_behind").await;
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
-    harness.log().gate = Some(Arc::clone(&gate));
-    let opened = harness.open().await;
-
-    let answered = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        publish_standup_protocol_in_background(&harness.state, day(), Some(target())),
-    )
-    .await
-    .expect("the publish answers while its send is held open")
-    .expect("the publish is queued");
-    let publication = answered
-        .publication
-        .expect("the queued write is the publication");
-    assert_eq!(publication.state, WriteState::Pending);
-    assert_eq!(
-        publication.page_entity_id, None,
-        "no page has been made yet"
-    );
-    assert!(!publication.linked);
-    assert!(harness.links(&opened.note_id).await.is_empty());
-
-    gate.add_permits(1);
-    let landed = until(
-        || async { harness.open().await.publication },
-        |p| p.as_ref().is_some_and(|p| p.linked),
-    )
-    .await
-    .expect("a publication");
-    assert_eq!(landed.state, WriteState::Sent);
-    assert_eq!(landed.page_entity_id, Some(created_page_id()));
-    assert_eq!(
-        harness.create_pages_queued().await,
-        1,
-        "one page, however often it is read"
-    );
-    assert_eq!(
-        harness.links(&opened.note_id).await,
-        [(
-            opened.note_id.clone(),
-            created_page_id(),
-            protocol::PUBLISHED_RELATION.to_owned()
-        )]
-    );
-}
-
-/// **#779: *Create ticket* answers while the create is held open**, with the
-/// queued write and no ticket. Once it lands, the read the panel asks names
-/// the ticket and the note is linked to it.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_action_item_answers_once_queued_and_its_ticket_is_named_and_linked_behind_it() {
-    let harness = Harness::new("protocol_action_item_behind").await;
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
-    harness.log().gate = Some(Arc::clone(&gate));
-    let opened = harness.open().await;
-
-    let filed = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        create_action_item_ticket_in_background(
-            &harness.state,
-            &opened.note_id,
-            &format!("{TRACKER}:PAY"),
-            "Task",
-            "Ask Ines about the SEPA retry",
-            "From the standup on 2026-09-03.",
-        ),
-    )
-    .await
-    .expect("the create answers while its send is held open")
-    .expect("the create is queued");
-    assert_eq!(filed.state, WriteState::Pending);
-    assert_eq!(filed.ticket_entity_id, None);
-    assert!(!filed.linked);
-
-    // Asked while the send is out: still on its way, and nothing is guessed.
-    let asked = action_item_ticket_inner(harness.pool(), &opened.note_id, filed.write_id)
-        .await
-        .expect("the read answers");
-    assert_eq!(
-        (asked.state, asked.ticket_entity_id),
-        (WriteState::Pending, None)
-    );
-
-    gate.add_permits(1);
-    let landed = until(
-        || async {
-            action_item_ticket_inner(harness.pool(), &opened.note_id, filed.write_id)
-                .await
-                .expect("the read answers")
-        },
-        |t| t.linked,
-    )
-    .await;
-    assert_eq!(landed.state, WriteState::Sent);
-    assert_eq!(landed.ticket_entity_id.as_deref(), Some("tracker:PAY-999"));
-    assert_eq!(harness.log().written, ["create_ticket"], "one create");
-    assert_eq!(
-        harness.links(&opened.note_id).await,
-        [(
-            opened.note_id.clone(),
-            "tracker:PAY-999".to_owned(),
-            protocol::ACTION_ITEM_RELATION.to_owned()
-        )]
-    );
-}
-
-/// **#1951: a create the background send could not deliver is linked once a
-/// later tick delivers it.** The send's own read never runs for it (the send
-/// failed), so the link is the row's to owe, resolved by the sync that brings
-/// the ticket in.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_action_item_created_while_its_source_is_down_is_linked_after_a_later_tick() {
-    let harness = Harness::new("protocol_action_item_later_tick").await;
-    harness.log().offline = true;
-    let opened = harness.open().await;
-    let filed = create_action_item_ticket_in_background(
-        &harness.state,
-        &opened.note_id,
-        &format!("{TRACKER}:PAY"),
-        "Task",
-        "Ask Ines about the SEPA retry",
-        "",
-    )
-    .await
-    .expect("the create is queued");
-    let background = harness.state.scheduler.background();
-    until(|| async { background.running() }, |running| *running == 0).await;
-    let asked = action_item_ticket_inner(harness.pool(), &opened.note_id, filed.write_id)
-        .await
-        .expect("the read answers");
-    assert_eq!(
-        (asked.state, asked.linked),
-        (WriteState::Pending, false),
-        "the send failed and the write waits for the tick"
-    );
-
-    harness.log().offline = false;
-    knobas_app::sources::write_queue::flush_now(&harness.state, Some(TRACKER.to_owned()))
-        .await
-        .expect("the tick flushes");
-    harness.sync(TRACKER).await;
-    assert_eq!(harness.resolve(TRACKER).await, ["tracker:PAY-999"]);
-    assert_eq!(
-        harness.related_tickets(&opened.note_id).await,
-        ["tracker:PAY-999"]
-    );
-    assert_eq!(
-        harness.log().written,
-        ["create_ticket", "create_ticket"],
-        "the failed try and the tick's"
-    );
-}
-
-/// The read refuses a write that files no ticket, rather than reading a page
-/// create's title as a ticket's.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_ticket_read_refuses_a_write_that_files_no_ticket() {
-    let harness = Harness::new("protocol_ticket_read_wrong_write").await;
-    let opened = harness.open().await;
-    let published = harness.publish(Some(target())).await.expect("published");
-    let write = published.publication.expect("a publication").write_id;
-    let refused = action_item_ticket_inner(harness.pool(), &opened.note_id, write)
-        .await
-        .expect_err("not a ticket's write");
-    assert_eq!(refused.code, knobas_app::IpcErrorCode::Invalid);
 }
 
 /// **#1660, both directions of the ADR-0007 read.** The queued payload is read

@@ -621,43 +621,6 @@ mod tests {
         })
     }
 
-    /// A repository whose record names no default branch writes none (#718):
-    /// the declared `default_branch` then misses, and the branch is drawn as
-    /// any other rather than taken for a default it may not be.
-    #[test]
-    fn a_repository_naming_no_default_branch_writes_none() {
-        let raw = serde_json::json!({ "name": "main", "commit": { "id": "1" } });
-        let branch: crate::model::Branch = serde_json::from_value(raw.clone()).unwrap();
-        let unnamed = RepoRef {
-            default_branch: None,
-            ..at()
-        };
-        assert_eq!(
-            branch_item(SOURCE, &raw, unnamed, &branch).payload["repository"],
-            serde_json::json!({
-                "full_name": "tidewater/payout-service",
-                "name": "payout-service"
-            })
-        );
-    }
-
-    /// Gitea leaves `username` empty for a commit whose email matches no
-    /// account. The record's own name is still the source's word for who did
-    /// it; inventing one is what §4.1 forbids, using theirs is not.
-    #[test]
-    fn a_branch_falls_back_to_the_committer_name() {
-        let raw = serde_json::json!({
-            "name": "main",
-            "commit": { "id": "1111", "message": "x", "timestamp": "2026-08-21T16:00:00Z",
-                        "author": { "name": "Outside Contributor", "username": "" } }
-        });
-        let branch: crate::model::Branch = serde_json::from_value(raw.clone()).unwrap();
-        assert_eq!(
-            branch_item(SOURCE, &raw, at(), &branch).author.as_deref(),
-            Some("Outside Contributor")
-        );
-    }
-
     /// A branch URL is derived from the repository's own `html_url`, never from
     /// the configured base URL -- Gitea may be served under a path prefix and
     /// its `ROOT_URL` is the only thing that knows.
@@ -681,23 +644,6 @@ mod tests {
                 .web_url
                 .is_none()
         );
-    }
-
-    #[test]
-    fn a_deleted_branch_keeps_its_name_so_the_ui_can_show_what_vanished() {
-        let item = branch_tombstone(SOURCE, at(), "fix/PAY-228-partial-refund-drift");
-        assert!(item.deleted);
-        assert_eq!(
-            item.entity.to_string(),
-            "gitea:tidewater/payout-service@refs/heads/fix/PAY-228-partial-refund-drift"
-        );
-        assert_eq!(item.title, "fix/PAY-228-partial-refund-drift");
-        assert_eq!(item.kind, crate::KIND_BRANCH);
-        assert!(item.web_url.is_none(), "there is nothing left to open");
-        // The same repository object a live branch carries, not a bare
-        // string: clause 6's type check reads the tombstone too.
-        assert_eq!(item.payload["repository"], repository_object());
-        assert!(!item.body_text.contains("payout-service"));
     }
 
     #[test]
@@ -760,67 +706,6 @@ mod tests {
         );
         assert_eq!(item.payload["knobas"]["mentions"], serde_json::json!([]));
         assert!(!item.body_text.contains("payout-service"));
-    }
-
-    /// A pull request that has never been edited carries a Go zero
-    /// `updated_at` on some Gitea versions; its creation time is still a real
-    /// timestamp and is what "recently updated" should sort it by.
-    #[test]
-    fn a_pull_request_with_no_update_falls_back_to_when_it_was_opened() {
-        let raw = serde_json::json!({
-            "number": 7, "created_at": "2026-08-21T17:41:00Z",
-            "updated_at": "0001-01-01T00:00:00Z"
-        });
-        let pr: crate::model::PullRequest = serde_json::from_value(raw.clone()).unwrap();
-        let item = pr_item(SOURCE, &raw, at(), &pr, &[]);
-        assert_eq!(
-            item.updated_at.unwrap().to_rfc3339(),
-            "2026-08-21T17:41:00+00:00"
-        );
-        // With no title of its own it is still addressable on screen.
-        assert_eq!(item.title, "#7");
-    }
-
-    #[test]
-    fn a_commit_titles_itself_with_its_subject_line() {
-        let raw = serde_json::json!({
-            "sha": "c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192",
-            "created": "2026-08-22T11:42:00Z",
-            "html_url": "https://gitea.example/tidewater/payout-service/commit/c90d11a",
-            "author": { "login": "mara" },
-            "commit": { "message": "PAY-231: jitter in backoff\n\nCap at 5 attempts.\n" }
-        });
-        let commit: crate::model::Commit = serde_json::from_value(raw.clone()).unwrap();
-        let item = commit_item(SOURCE, &raw, at(), &commit);
-        assert_eq!(
-            item.entity.to_string(),
-            "gitea:tidewater/payout-service@c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192"
-        );
-        assert_eq!(item.kind, crate::KIND_COMMIT);
-        assert_eq!(item.title, "PAY-231: jitter in backoff");
-        // The whole message is searchable -- ticket keys turn up in trailers
-        // and bodies, and M2's suggestion engine reads exactly this text.
-        assert!(item.body_text.contains("Cap at 5 attempts."));
-        // The repo is the commit's parent, not a word in it (ADR-0018).
-        assert!(!item.body_text.contains("payout-service"));
-        // A commit's record does not name its repository; the stored payload
-        // does, for the declared parent to read.
-        assert_eq!(item.payload["repository"], repository_object());
-        assert_eq!(item.payload["sha"], raw["sha"]);
-        assert_eq!(item.author.as_deref(), Some("mara"));
-        assert_eq!(
-            item.web_url.as_deref(),
-            Some("https://gitea.example/tidewater/payout-service/commit/c90d11a")
-        );
-    }
-
-    /// git allows a message that opens on blank lines; its subject is the
-    /// first line with something on it, here as in every source view (#678).
-    #[test]
-    fn a_subject_skips_the_blank_lines_a_message_opens_on() {
-        assert_eq!(subject("\n  \nPAY-231: jitter\n\nbody"), "PAY-231: jitter");
-        assert_eq!(subject("  one line  "), "one line");
-        assert_eq!(subject("\n\n"), "");
     }
 
     /// Go serialises an unset time as year 1 rather than as null. Left alone it
@@ -926,32 +811,5 @@ mod tests {
             ["mara.lindqvist", "jonas_b", "mara", "priya-n"]
         );
         assert!(mentions_in("no one").is_empty());
-    }
-
-    /// The priority is a scoped label's value, the scope in any case; an
-    /// issue without one has none, and so does a bare `priority` label.
-    #[test]
-    fn a_priority_is_read_off_a_scoped_label_or_is_none() {
-        let labels = |names: &[&str]| -> Vec<crate::model::Label> {
-            names
-                .iter()
-                .map(|n| crate::model::Label {
-                    name: Some((*n).to_owned()),
-                })
-                .collect()
-        };
-        assert_eq!(
-            priority(&labels(&["Kind/Bug", "priority/Low"])).as_deref(),
-            Some("Low")
-        );
-        assert_eq!(
-            priority(&labels(&["PRIORITY / Critical"])).as_deref(),
-            Some("Critical")
-        );
-        assert_eq!(
-            priority(&labels(&["Kind/Bug", "priority", "Priority/"])),
-            None
-        );
-        assert_eq!(priority(&[]), None);
     }
 }

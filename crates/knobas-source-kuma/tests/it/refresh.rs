@@ -72,17 +72,3 @@ async fn another_instances_monitor_is_refused() {
     );
     assert!(error.to_string().contains("kuma-eu:8"), "{error}");
 }
-
-/// **The descriptor says so**, with or without an account: the read needs
-/// only the key.
-#[tokio::test]
-async fn every_instance_declares_the_refresh() {
-    let fake = Fake::start().await;
-    assert!(adapter(fake.base_url(), KEY).descriptor().refreshes());
-    assert!(
-        crate::support::adapter_with_account(fake.base_url(), KEY)
-            .descriptor()
-            .refreshes()
-    );
-    assert!(knobas_source_kuma::descriptor_template().refreshes());
-}

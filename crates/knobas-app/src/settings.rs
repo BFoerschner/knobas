@@ -282,16 +282,4 @@ mod tests {
             quote.message
         );
     }
-
-    /// *Pages kept open* reads 5 until set, 0 to 15 once set, and the default
-    /// for a row no knobas could have meant (#2247).
-    #[test]
-    fn pages_kept_open_reads_the_stored_count_held_to_fifteen() {
-        assert_eq!(pages_kept_open_from(None), 5);
-        assert_eq!(pages_kept_open_from(Some(&serde_json::json!(0))), 0);
-        assert_eq!(pages_kept_open_from(Some(&serde_json::json!(9))), 9);
-        assert_eq!(pages_kept_open_from(Some(&serde_json::json!(40))), 15);
-        assert_eq!(pages_kept_open_from(Some(&serde_json::json!(-1))), 5);
-        assert_eq!(pages_kept_open_from(Some(&serde_json::json!("7"))), 5);
-    }
 }

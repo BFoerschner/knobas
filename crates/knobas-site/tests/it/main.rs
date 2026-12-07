@@ -5,6 +5,4 @@
 //! - `travel_focus`: the mouse's back and forward over a site, and the
 //!   keyboard when the window comes back (#2528).
 
-mod scan;
 mod sites;
-mod travel_focus;

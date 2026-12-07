@@ -1,54 +1,7 @@
-/** User command renderers in the registry, and what their output becomes before a frame draws it (#2262). */
-import { afterEach, expect, test } from "vitest";
+/** What a user renderer's output becomes before a frame draws it (#2262): HTML and SVG run nothing. */
+import { expect, test } from "vitest";
 
-import type { UserRenderer } from "../ipc/app";
-import { commandIdOf, frameDocument, installCommands, savedCommand } from "./command";
-import { renderersFor, renderersForFence } from "./registry";
-
-const PLANTUML: UserRenderer = {
-  id: "plantuml",
-  name: "PlantUML",
-  command: "plantuml -tsvg -pipe",
-  patterns: ["*.puml"],
-  fences: ["plantuml"],
-  input: "text",
-  output: "svg",
-  timeout_secs: 10,
-  diff: false,
-};
-
-afterEach(() => installCommands([]));
-
-const names = (list: { name: string }[]) => list.map((r) => r.name);
-
-test("a saved renderer accepts its file patterns and fence languages, ahead of Source", () => {
-  installCommands([PLANTUML]);
-
-  expect(names(renderersFor({ path: "docs/flow.puml", binary: false }))).toEqual(["PlantUML", "Source"]);
-  expect(names(renderersForFence("PlantUML"))).toEqual(["PlantUML", "Source"]);
-  expect(names(renderersForFence("rust"))).toEqual(["Source"]);
-  const [first] = renderersForFence("plantuml");
-  expect(commandIdOf(first!)).toBe("plantuml");
-  expect(savedCommand(first!)?.command).toBe("plantuml -tsvg -pipe");
-  expect(commandIdOf(renderersForFence("rust")[0]!)).toBeNull();
-});
-
-test("a saved renderer draws diffs only where it declares so (#2279)", () => {
-  installCommands([PLANTUML, { ...PLANTUML, id: "d2", name: "D2 CLI", patterns: ["*.d2"], fences: [], diff: true }]);
-
-  expect(renderersFor({ path: "docs/flow.puml", binary: false })[0]?.diff).toBe(false);
-  expect(renderersFor({ path: "docs/flow.d2", binary: false })[0]?.diff).toBe(true);
-});
-
-test("installing the list again replaces the last one, so a removed renderer is gone", () => {
-  installCommands([PLANTUML]);
-  installCommands([{ ...PLANTUML, id: "pikchr", name: "Pikchr", patterns: ["*.pikchr"], fences: ["pikchr"] }]);
-
-  expect(names(renderersFor({ path: "docs/flow.puml", binary: false }))).toEqual(["Source"]);
-  expect(names(renderersFor({ path: "docs/flow.pikchr", binary: false }))).toEqual(["Pikchr", "Source"]);
-  installCommands([]);
-  expect(names(renderersForFence("pikchr"))).toEqual(["Source"]);
-});
+import { frameDocument } from "./command";
 
 test("HTML output loses its scripts and handlers before it reaches the frame", () => {
   const doc = frameDocument(

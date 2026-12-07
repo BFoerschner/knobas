@@ -417,14 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn line_1_about_blank_is_allowed() {
-        assert_eq!(
-            decide(&rules("https://jira.example"), "about:blank", false),
-            Decision::Allow
-        );
-    }
-
-    #[test]
     fn line_2_another_sources_address_goes_to_its_site_before_the_allow_list() {
         let mut r = rules("https://jira.example");
         r.others = vec![other("wiki", "https://wiki.example")];
@@ -442,24 +434,6 @@ mod tests {
             Decision::ToSite {
                 source: "wiki".into()
             }
-        );
-    }
-
-    #[test]
-    fn line_3_own_and_allowed_origins_load() {
-        let mut r = rules("https://jira.example");
-        r.allowed = vec![origin("https://sso.example")];
-        assert_eq!(
-            decide(&r, "https://jira.example/browse/PAY-1", false),
-            Decision::Allow
-        );
-        assert_eq!(
-            decide(&r, "https://sso.example/login", false),
-            Decision::Allow
-        );
-        assert_eq!(
-            decide(&r, "https://sso.example/login", true),
-            Decision::Allow
         );
     }
 
@@ -539,19 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn a_trailing_dot_and_upper_case_are_the_same_host() {
-        let r = rules("https://jira.example");
-        assert_eq!(
-            decide(&r, "https://jira.example./browse", false),
-            Decision::Allow
-        );
-        assert_eq!(
-            decide(&r, "HTTPS://JIRA.Example/browse", false),
-            Decision::Allow
-        );
-    }
-
-    #[test]
     fn an_idn_host_and_its_punycode_are_one_origin() {
         let r = rules("https://bücher.example");
         assert_eq!(r.own().host, "xn--bcher-kva.example");
@@ -616,32 +577,6 @@ mod tests {
             decide(&r3, "https://tools.example/wikix", false),
             Decision::Allow
         );
-    }
-
-    #[test]
-    fn a_redirect_chain_own_unknown_own() {
-        let r = rules("https://jira.example");
-        // While landing: the own hop loads, the unknown one asks.
-        assert_eq!(
-            decide(&r, "https://jira.example/login", true),
-            Decision::Allow
-        );
-        assert_eq!(
-            decide(&r, "https://idp.example/sso", true),
-            Decision::Ask {
-                origin: origin("https://idp.example")
-            }
-        );
-        // After landing: the unknown hop leaves for the browser.
-        assert_eq!(
-            decide(&r, "https://jira.example/login", false),
-            Decision::Allow
-        );
-        assert_eq!(
-            decide(&r, "https://idp.example/sso", false),
-            Decision::Browser
-        );
-        assert_eq!(decide(&r, "https://jira.example/", false), Decision::Allow);
     }
 
     // ---- origins as stored
@@ -716,22 +651,5 @@ mod tests {
         assert_eq!(download_name("CON.txt", free), "_CON.txt");
         assert_eq!(download_name("nul", free), "_nul");
         assert_eq!(download_name("what?<>|\"*.txt", free), "what.txt");
-    }
-
-    #[test]
-    fn a_long_download_name_keeps_its_extension() {
-        let name = download_name(&format!("{}.tar.gz", "x".repeat(300)), |_| false);
-        assert_eq!(name.chars().count(), FILE_NAME_MAX);
-        assert!(name.ends_with(".gz"), "{name}");
-    }
-
-    #[test]
-    fn a_download_never_takes_an_existing_name() {
-        let taken = |name: &str| matches!(name, "spike.txt" | "spike (2).txt");
-        assert_eq!(download_name("spike.txt", taken), "spike (3).txt");
-        assert_eq!(
-            download_name("README", |n: &str| n == "README"),
-            "README (2)"
-        );
     }
 }

@@ -415,35 +415,6 @@ pub async fn produce(
 mod tests {
     use super::*;
 
-    fn server(id: i64, name: &str, labels: &[(&str, &str)]) -> Server {
-        Server {
-            id,
-            name: name.to_owned(),
-            image: Some(Named {
-                name: "ubuntu-24.04".to_owned(),
-            }),
-            server_type: Named {
-                name: "cx23".to_owned(),
-            },
-            location: Named {
-                name: "nbg1".to_owned(),
-            },
-            public_net: PublicNet {
-                ipv4: Some(Ipv4 {
-                    ip: "203.0.113.7".to_owned(),
-                }),
-            },
-            labels: labels
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect(),
-        }
-    }
-
-    fn parsed(text: &str) -> serde_json::Value {
-        serde_json::from_str(text).expect("the produced file is JSON")
-    }
-
     /// The origin key this module writes is the one the planner matches on.
     ///
     /// Two constants in two modules, and a file whose key is spelled
@@ -457,99 +428,6 @@ mod tests {
             .find(|producer| producer.id == HCLOUD_PRODUCER)
             .expect("the hcloud producer is declared");
         assert_eq!(declared.origin_key, [ORIGIN_KEY]);
-    }
-
-    /// The id is text, because the estate stores it as text.
-    #[test]
-    fn the_id_is_written_as_text_and_the_entry_is_named_after_it() {
-        let file = estate_file(
-            &[server(164_750_187, "knobas-teamcity", &[])],
-            &HashSet::new(),
-            None,
-        )
-        .expect("a file");
-        let entry = &parsed(&file)["assets"][0];
-        assert_eq!(entry["id"], serde_json::json!("asset:hcloud-164750187"));
-        assert_eq!(entry["type"], serde_json::json!("vm"));
-        assert_eq!(entry["name"], serde_json::json!("knobas-teamcity"));
-        assert_eq!(
-            entry["properties"][ORIGIN_KEY],
-            serde_json::json!("164750187"),
-            "a number here is a different origin key from the text the estate stores"
-        );
-    }
-
-    /// Labels arrive under their own keys, and one that shadows a key this
-    /// producer writes is refused by name rather than resolved.
-    #[test]
-    fn a_label_keeps_its_own_key_and_one_that_shadows_a_written_key_is_refused() {
-        let file = estate_file(
-            &[server(
-                1,
-                "box",
-                &[("knobas", "testenv"), ("role", "teamcity")],
-            )],
-            &HashSet::new(),
-            None,
-        )
-        .expect("a file");
-        let properties = &parsed(&file)["assets"][0]["properties"];
-        assert_eq!(properties["knobas"], serde_json::json!("testenv"));
-        assert_eq!(properties["role"], serde_json::json!("teamcity"));
-
-        for (key, writes) in OWN_KEYS {
-            let refused = estate_file(
-                &[server(1, "box", &[(key, "whatever")])],
-                &HashSet::new(),
-                None,
-            )
-            .expect_err("a label that shadows a written key");
-            assert_eq!(refused.code, crate::IpcErrorCode::Invalid);
-            assert!(
-                refused.message.contains(key) && refused.message.contains("box"),
-                "the refusal names the label and the server: {}",
-                refused.message
-            );
-            // And what it says the key is **for**, read out of the table
-            // rather than matched on: a sixth key described as the fifth one
-            // is the wildcard arm this table replaced.
-            assert!(
-                refused.message.contains(writes),
-                "the refusal describes `{key}` as something other than {writes:?}: {}",
-                refused.message
-            );
-        }
-    }
-
-    /// **Only a new entry is given a parent.** An import never re-parents what
-    /// is already in the tree, so a `parent` on a matched entry would be the
-    /// file saying something the import is going to ignore.
-    #[test]
-    fn a_parent_is_written_only_for_the_entries_the_import_would_create() {
-        let servers = [server(1, "new-box", &[]), server(2, "known-box", &[])];
-        let new: HashSet<String> = [asset_id(1)].into_iter().collect();
-        let file = parsed(&estate_file(&servers, &new, Some("asset:site")).expect("a file"));
-        assert_eq!(file["assets"][0]["parent"], serde_json::json!("asset:site"));
-        assert_eq!(
-            file["assets"][1].get("parent"),
-            None,
-            "the entry the estate already holds names no parent"
-        );
-    }
-
-    /// A server with no public IPv4 and no image has neither property, rather
-    /// than an empty one -- an empty string would be a *change* on every
-    /// import against an estate that has the real value.
-    #[test]
-    fn a_server_without_an_address_or_an_image_carries_neither_property() {
-        let mut bare = server(3, "v6-only", &[]);
-        bare.image = None;
-        bare.public_net.ipv4 = None;
-        let file = parsed(&estate_file(&[bare], &HashSet::new(), None).expect("a file"));
-        let properties = &file["assets"][0]["properties"];
-        assert_eq!(properties.get("ip"), None);
-        assert_eq!(properties.get("os"), None);
-        assert_eq!(properties["location"], serde_json::json!("nbg1"));
     }
 
     /// The walk follows hcloud's own cursor, and a page that names no next

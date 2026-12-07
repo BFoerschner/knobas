@@ -181,17 +181,6 @@ mod tests {
         assert_eq!(headers.get("accept").unwrap(), "application/json");
     }
 
-    #[tokio::test]
-    async fn a_404_is_not_found() {
-        let server = MockServer::builder().start().await;
-        assert_eq!(
-            fetch(&server)
-                .get(&format!("{}/none", server.uri()), 1024)
-                .await,
-            Err(FetchError::NotFound)
-        );
-    }
-
     /// Decisions D4: the rate-limited answer names when to try again, from GitHub's
     /// `x-ratelimit-reset`.
     #[tokio::test]

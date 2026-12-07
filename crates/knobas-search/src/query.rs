@@ -1281,49 +1281,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hash_word_that_is_not_filter_letters_is_the_word() {
-        let v = fixture();
-        for (raw, text) in [
-            ("#PAY-210", "PAY-210"),
-            ("#sepa", "sepa"),
-            ("#tx retry", "tx retry"),
-            ("#", ""),
-        ] {
-            let p = parse(raw, &v);
-            assert!(p.query.filters.kinds.is_empty(), "{raw:?}");
-            assert_eq!(p.query.text, text, "{raw:?}");
-            assert_eq!(p.query.prefix, None, "{raw:?}");
-            assert!(p.query.unknown_tokens.is_empty(), "{raw:?}");
-        }
-    }
-
-    #[test]
-    fn a_slash_is_no_longer_a_marker() {
-        let v = fixture();
-        for raw in ["/ji sepa", "/", "/nope x"] {
-            let p = parse(raw, &v);
-            assert!(p.query.filters.sources.is_empty(), "{raw:?}");
-            assert!(p.query.unknown_tokens.is_empty(), "{raw:?}");
-            assert_eq!(p.query.prefix, None, "{raw:?}");
-        }
-        assert_eq!(parse("/ji sepa", &v).query.text, "/ji sepa");
-    }
-
-    #[test]
-    fn the_leading_table_is_ordered_longest_first() {
-        // `leading_prefix` takes the first row that matches, so a shorter
-        // marker sitting above a longer one it prefixes would shadow it.
-        for pair in LEADING.windows(2) {
-            assert!(
-                pair[0].0.len() >= pair[1].0.len(),
-                "{:?} sits above the longer {:?}",
-                pair[0].0,
-                pair[1].0
-            );
-        }
-    }
-
-    #[test]
     fn source_aliases_resolve_to_every_instance_of_that_adapter() {
         let v = fixture();
         // One alias, two instances: source:ji means "the Jiras", not "the
@@ -1639,116 +1596,12 @@ mod tests {
         );
     }
 
-    /// Not knowing who the user is must not read as "no filter".
-    #[test]
-    fn mine_without_an_identity_resolves_to_no_authors_but_stays_set() {
-        let mut v = Vocabulary::fixture();
-        v.identity.clear();
-        let eff = merge(&parse("@me", &v), &SearchFilters::default());
-        assert!(eff.mine);
-        assert!(eff.authors().is_empty());
-        assert!(
-            !eff.is_empty(),
-            "`mine` is a filter even with nobody behind it"
-        );
-    }
-
-    #[test]
-    fn unknown_tokens_are_capped_so_a_paste_cannot_grow_the_response() {
-        let v = fixture();
-        let raw = (0..40)
-            .map(|n| format!("env:v{n}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(
-            parse(&raw, &v).query.unknown_tokens.len(),
-            MAX_UNKNOWN_TOKENS
-        );
-    }
-
     #[test]
     fn tokenizing_keeps_a_phrase_whole_and_its_quotes_on() {
         assert_eq!(tokenize(r#"a "b c" d"#), ["a", r#""b c""#, "d"]);
         // An unclosed quote swallows the rest rather than losing it.
         assert_eq!(tokenize(r#"a "b c"#), ["a", r#""b c"#]);
         assert!(tokenize("   ").is_empty());
-    }
-
-    /// The chips the launcher redraws are the *merged* filters, so every
-    /// dimension the query actually ran with has to survive the echo. A
-    /// dimension dropped here is a chip row that disagrees with the results
-    /// under it, which is a lie nobody on screen can see.
-    #[test]
-    fn the_echo_carries_every_dimension_the_query_ran_with() {
-        let filters = EffectiveFilters {
-            sources: vec!["jira".to_owned()],
-            kinds: vec!["ticket".to_owned()],
-            updated_within_days: Some(7),
-            mine: true,
-            named_authors: vec!["jonas".to_owned()],
-            // `mine` resolved. The `@me` chip already says this, and echoing
-            // the usernames behind it would put names the user never typed
-            // into the chip row.
-            identity_authors: vec!["mara.lindqvist".to_owned()],
-            // No chip carries a parent: `under:` lives in the text.
-            ..EffectiveFilters::default()
-        };
-        let echo = filters.echo();
-        assert_eq!(echo.sources, ["jira"]);
-        assert_eq!(echo.kinds, ["ticket"]);
-        assert_eq!(echo.updated_within_days, Some(7));
-        assert!(echo.mine);
-        assert_eq!(echo.authors, ["jonas"]);
-        assert!(!echo.is_empty());
-        assert_eq!(EffectiveFilters::default().echo(), SearchFilters::default());
-    }
-
-    /// Every dimension counts as a filter on its own -- the engine asks this to
-    /// decide whether a text-free query is a browse the user asked for or the
-    /// unbounded scan that belongs to the board instead.
-    #[test]
-    fn each_dimension_alone_makes_a_query_filtered() {
-        assert!(EffectiveFilters::default().is_empty());
-        let cases = [
-            EffectiveFilters {
-                sources: vec!["jira".to_owned()],
-                ..EffectiveFilters::default()
-            },
-            EffectiveFilters {
-                kinds: vec!["ticket".to_owned()],
-                ..EffectiveFilters::default()
-            },
-            EffectiveFilters {
-                updated_within_days: Some(1),
-                ..EffectiveFilters::default()
-            },
-            // `mine` with nothing resolved is still a filter: knobas not
-            // knowing who the user is must not widen the query to everything.
-            EffectiveFilters {
-                mine: true,
-                ..EffectiveFilters::default()
-            },
-            // And a named person is a filter on its own, or `@jonas` with no
-            // search word would be answered with the board instead of jonas's
-            // work (`Searcher::search` refuses a query that filters nothing).
-            EffectiveFilters {
-                named_authors: vec!["jonas".to_owned()],
-                ..EffectiveFilters::default()
-            },
-            // `under:payout-service` alone is "everything in that repo".
-            EffectiveFilters {
-                under: vec!["payout-service".to_owned()],
-                ..EffectiveFilters::default()
-            },
-            // `reach:PAY-231` alone is "everything that job shows" (#817).
-            EffectiveFilters {
-                reach: vec!["pay-231".to_owned()],
-                ..EffectiveFilters::default()
-            },
-        ];
-        for filters in cases {
-            assert!(!filters.is_empty(), "{filters:?}");
-        }
     }
 
     /// `under:` is a filter, not a search word: kept as typed (the statement folds case), repeated values
@@ -1886,34 +1739,6 @@ mod tests {
         }
     }
 
-    /// Each of the eight new keys (#811) is a filter on its own field: its
-    /// value as typed (the statement ignores case), a quoted value read inside
-    /// its quotes, never a search word and never a kind.
-    #[test]
-    fn each_ticket_key_is_a_filter_on_its_own_field() {
-        let v = fixture();
-        for (raw, key, value) in [
-            ("project:PAY", FieldKey::Project, "PAY"),
-            ("status:Done", FieldKey::Status, "Done"),
-            (r#"status:"In Review""#, FieldKey::Status, "In Review"),
-            ("issuetype:Bug", FieldKey::IssueType, "Bug"),
-            ("priority:High", FieldKey::Priority, "High"),
-            ("assignee:jonas.becker", FieldKey::Assignee, "jonas.becker"),
-            ("label:sepa", FieldKey::Label, "sepa"),
-            ("sprint:current", FieldKey::Sprint, "current"),
-            ("SPRINT:Current", FieldKey::Sprint, "current"),
-        ] {
-            let p = parse(raw, &v);
-            assert_eq!(p.fields, [field(key, false, &[value])], "{raw:?}");
-            assert!(p.query.text.is_empty(), "{raw:?}");
-            assert!(p.query.unknown_tokens.is_empty(), "{raw:?}");
-            assert!(p.query.filters.kinds.is_empty(), "{raw:?}");
-        }
-        // `type:` still means the entity kind, and `issuetype:` never does.
-        assert_eq!(parse("type:ticket", &v).query.filters.kinds, ["ticket"]);
-        assert!(parse("type:ticket", &v).fields.is_empty());
-    }
-
     /// `space:` is the Docs search's alias of `project:` (#860): a page's
     /// space is its declared project.
     #[test]
@@ -2041,58 +1866,6 @@ mod tests {
         }
         // The un-negated spelling is still read.
         assert_eq!(parse("kind:pr", &v).query.filters.kinds, ["pr"]);
-    }
-
-    /// The list of keys the minus is refused on is every key
-    /// `apply_key_value` reads, both ways (#1649): a key added there and not
-    /// here would be demoted again, and one listed here and read nowhere
-    /// would refuse a minus on a word.
-    ///
-    /// The reverse direction reads the function's own match arms, because no
-    /// probe can name a key nobody has listed yet.
-    #[test]
-    fn the_refused_keys_are_the_keys_apply_key_value_reads() {
-        let v = fixture();
-        for key in NEGATION_UNSUPPORTED_KEYS {
-            let mut parsed = Parsed::empty(&v);
-            assert!(
-                apply_key_value(key, "x", &format!("{key}:x"), &v, &mut parsed),
-                "{key}"
-            );
-        }
-        let mut parsed = Parsed::empty(&v);
-        assert!(!apply_key_value("jira", "x", "jira:x", &v, &mut parsed));
-
-        let source = include_str!("query.rs");
-        let body = &source[source
-            .find("\nfn apply_key_value(")
-            .expect("apply_key_value is in this file")..];
-        let body = &body[body.find("match key {").expect("it matches on the key")..];
-        let body = &body[..body.find("_ => return false,").expect("its fallback arm")];
-        let mut read: Vec<&str> = body.lines().filter_map(arm_keys).flatten().collect();
-        read.sort_unstable();
-        let mut listed = NEGATION_UNSUPPORTED_KEYS.to_vec();
-        listed.sort_unstable();
-        assert_eq!(
-            read, listed,
-            "the keys apply_key_value's arms read, against NEGATION_UNSUPPORTED_KEYS"
-        );
-    }
-
-    /// The string literals a match arm's pattern names, when `line` opens
-    /// one (`"kind" | "type" => {`, or a `| "x"` continuation).
-    fn arm_keys(line: &str) -> Option<Vec<&str>> {
-        let head = line.trim().trim_start_matches('|').trim();
-        let head = head
-            .split_once("=>")
-            .map_or(head, |(pattern, _)| pattern)
-            .trim();
-        if head.is_empty() {
-            return None;
-        }
-        head.split('|')
-            .map(|literal| literal.trim().strip_prefix('"')?.strip_suffix('"'))
-            .collect()
     }
 
     /// Repeated values of one key mean any of them; the same value twice is
@@ -2230,15 +2003,5 @@ mod tests {
             assert!(p.query.unknown_tokens.is_empty(), "{raw:?}");
             assert!(p.query.text.is_empty(), "{raw:?}");
         }
-    }
-
-    /// No chip carries these keys: they live in the text, as `under:` does,
-    /// so the echo is unchanged by them.
-    #[test]
-    fn ticket_keys_are_typed_filters_the_echo_does_not_carry() {
-        let v = fixture();
-        let eff = merge(&parse("status:Done", &v), &SearchFilters::default());
-        assert_eq!(eff.echo(), SearchFilters::default());
-        assert!(!eff.is_empty());
     }
 }

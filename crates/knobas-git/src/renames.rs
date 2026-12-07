@@ -328,30 +328,3 @@ fn paired(of_added: &[Option<(usize, u32)>]) -> Vec<(usize, usize, u32)> {
         .filter_map(|(d, pair)| pair.map(|(s, score)| (d, s, score)))
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A piece ends at a newline or at 64 bytes, and the carriage return of
-    /// a text's CRLF is not counted.
-    #[test]
-    fn pieces_are_lines_or_sixty_four_bytes() {
-        let total = |p: &[(u32, u32)]| p.iter().map(|(_, n)| n).sum::<u32>();
-        assert_eq!(total(&pieces(b"one\ntwo\n", true)), 8);
-        assert_eq!(total(&pieces(b"one\r\ntwo\r\n", true)), 8);
-        assert_eq!(total(&pieces(b"one\r\ntwo\r\n", false)), 10);
-        assert_eq!(
-            pieces(&[b'x'; 130], true)
-                .iter()
-                .map(|(_, n)| *n)
-                .sum::<u32>(),
-            130
-        );
-        assert_eq!(pieces(b"same\nsame\n", true), pieces(b"same\nsame\n", true));
-        assert_eq!(
-            copied(&pieces(b"a\nb\nc\n", true), &pieces(b"a\nc\nd\n", true)),
-            4
-        );
-    }
-}

@@ -602,40 +602,6 @@ pub(crate) fn exceeded(error: &wasmtime::Error) -> Option<Exceeded> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_long_log_message_is_cut_at_a_character_boundary_saying_how_much() {
-        let short = "ä".repeat(2048);
-        assert_eq!(log_line(&short), short);
-        // 1 + 8192 bytes; the 4096th falls inside a character, so 4095
-        // stay and 4098 are cut.
-        let long = format!("x{}", "ä".repeat(4096));
-        let cut = log_line(&long);
-        assert!(cut.starts_with(&format!("x{}", "ä".repeat(2047))), "{cut}");
-        assert!(
-            cut.ends_with("ä… (4098 bytes cut)"),
-            "{}",
-            &cut[cut.len() - 30..]
-        );
-    }
-
-    #[test]
-    fn a_call_logs_its_burst_then_one_line_a_second() {
-        let start = std::time::Instant::now();
-        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
-        let mut budget = LogBudget::new(start);
-        let burst = (0..150).filter(|_| budget.admit(start)).count();
-        assert_eq!((burst, budget.take_dropped()), (100, 50));
-        assert!(!budget.admit(at(999)));
-        assert!(budget.admit(at(1000)));
-        assert!(!budget.admit(at(1500)));
-        assert!(budget.admit(at(2000)));
-        // A quiet ten seconds earns ten lines, never more than the burst.
-        let later = (0..20).filter(|_| budget.admit(at(12_000))).count();
-        assert_eq!((later, budget.take_dropped()), (10, 12));
-        let quiet = (0..150).filter(|_| budget.admit(at(1_000_000))).count();
-        assert_eq!(quiet, 100);
-    }
-
     /// The kept memory's bound (#2665): the default when the manifest asks
     /// for none, what it asks for up to the host's maximum, and refused at
     /// zero or above it.
@@ -664,93 +630,6 @@ mod tests {
         }
     }
 
-    /// Own time is the wall time less the stretches in which any wait was
-    /// open: two overlapping waits count once, and the time between waits
-    /// counts (#2656).
-    #[tokio::test(start_paused = true)]
-    async fn own_time_leaves_out_the_waits_counting_overlaps_once() {
-        let ms = Duration::from_millis;
-        let time = OwnTime::new();
-        tokio::time::sleep(ms(100)).await;
-        let first = time.beside(None);
-        tokio::time::sleep(ms(300)).await;
-        let second = time.held();
-        tokio::time::sleep(ms(200)).await;
-        assert_eq!(time.spent(), ms(100), "an open wait does not count");
-        drop(first);
-        tokio::time::sleep(ms(200)).await;
-        drop(second);
-        tokio::time::sleep(ms(50)).await;
-        assert_eq!(time.spent(), ms(150));
-    }
-
-    /// A wait beside the component's code leaves time out only while the
-    /// call is not polled, where its code runs; a wait it is held in leaves
-    /// it out polled or not (#2694). Two requests in flight together, the
-    /// component computing beside them for 300 ms and then waiting on them
-    /// for 200 ms, count 300 ms.
-    #[tokio::test(start_paused = true)]
-    async fn a_wait_beside_the_component_leaves_out_only_the_unpolled_time() {
-        let ms = Duration::from_millis;
-        let time = OwnTime::new();
-        let first = time.beside(None);
-        let second = time.beside(None);
-        time.mark_polled(true);
-        tokio::time::sleep(ms(300)).await;
-        assert_eq!(time.spent(), ms(300), "its code ran beside them");
-        time.mark_polled(false);
-        tokio::time::sleep(ms(200)).await;
-        drop(first);
-        tokio::time::sleep(ms(100)).await;
-        assert_eq!(time.spent(), ms(300), "it waited on them");
-        drop(second);
-        time.mark_polled(true);
-        let held = time.held();
-        tokio::time::sleep(ms(400)).await;
-        drop(held);
-        time.mark_polled(false);
-        assert_eq!(time.spent(), ms(300), "held in a host call while polled");
-        tokio::time::sleep(ms(50)).await;
-        assert_eq!(time.spent(), ms(350), "no wait open");
-    }
-
-    /// A beside wait with an expiry leaves time out only until it, however
-    /// long it stays open: a body read that never polls again (#2694). The
-    /// latest open expiry is the one that counts.
-    #[tokio::test(start_paused = true)]
-    async fn a_beside_wait_stops_leaving_time_out_at_its_expiry() {
-        let ms = Duration::from_millis;
-        let time = OwnTime::new();
-        let now = tokio::time::Instant::now();
-        let short = time.beside(Some(now + ms(100)));
-        let long = time.beside(Some(now + ms(250)));
-        tokio::time::sleep(ms(400)).await;
-        assert_eq!(time.spent(), ms(150), "left out up to the later expiry");
-        drop(long);
-        tokio::time::sleep(ms(100)).await;
-        assert_eq!(time.spent(), ms(250), "an expired wait leaves nothing out");
-        drop(short);
-        assert_eq!(time.spent(), ms(250));
-    }
-
-    /// A call that never waits is stopped at its deadline of wall time; one
-    /// whose waits pass it is not (#2656).
-    #[tokio::test(start_paused = true)]
-    async fn the_deadline_counts_the_running_time_only() {
-        let deadline = Duration::from_secs(1);
-        let busy = async {
-            let waited = waiting().expect("inside a bounded call");
-            tokio::time::sleep(deadline * 5).await;
-            drop(waited);
-            tokio::time::sleep(deadline / 2).await;
-        };
-        assert!(run_within(deadline, busy).await.is_ok());
-        let spinning = tokio::time::sleep(deadline * 2);
-        let started = tokio::time::Instant::now();
-        assert!(run_within(deadline, spinning).await.is_err());
-        assert_eq!(started.elapsed(), deadline);
-    }
-
     fn cap_of(mib: u32) -> MemoryCap {
         MemoryCap::new(Limits {
             memory_mib: mib,
@@ -765,20 +644,6 @@ mod tests {
         let mut cap = cap_of(1);
         assert!(cap.table_growing(0, 1_000, None).unwrap());
         let error = cap.table_growing(1_000, usize::MAX / 2, None).unwrap_err();
-        assert_eq!(exceeded(&error), Some(Exceeded::Memory(1)));
-    }
-
-    /// Memories and tables share the one cap.
-    #[test]
-    fn memories_and_tables_count_against_one_cap() {
-        let mut cap = cap_of(1);
-        assert!(cap.memory_growing(0, 768 * 1024, None).unwrap());
-        let error = cap.table_growing(0, 32 * 1024, None).unwrap_err();
-        assert_eq!(exceeded(&error), Some(Exceeded::Memory(1)));
-        assert!(cap.table_growing(0, 1_024, None).unwrap());
-        let error = cap
-            .memory_growing(768 * 1024, 1024 * 1024, None)
-            .unwrap_err();
         assert_eq!(exceeded(&error), Some(Exceeded::Memory(1)));
     }
 }

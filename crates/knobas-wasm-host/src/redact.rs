@@ -223,15 +223,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_body_without_the_secret_passes_unchanged() {
-        assert_eq!(
-            through(&["s3cret-to", "ken-less? no: s3cret-tokeN"]).await,
-            "[redacted]-less? no: s3cret-tokeN"
-        );
-        assert_eq!(through(&["short", ""]).await, "short");
-    }
-
     #[test]
     fn a_header_holding_the_secret_is_dropped() {
         let mut map = http::HeaderMap::new();

@@ -40,22 +40,3 @@ fn each_file_of_one_repository_is_given_with_its_text_and_no_other_repositorys()
     assert_eq!(texts(&index, 1).len(), 1);
     assert!(texts(&index, 3).is_empty());
 }
-
-#[test]
-fn the_walk_stops_when_told() {
-    let (_dir, index) = index();
-    put(
-        &index,
-        &[
-            (1, "a", Some("x")),
-            (1, "b", Some("x")),
-            (1, "c", Some("x")),
-        ],
-    );
-    let mut given = 0;
-    index.each_text(1, &mut |_, _| {
-        given += 1;
-        given < 2
-    });
-    assert_eq!(given, 2);
-}

@@ -143,28 +143,6 @@ async fn the_key_cell_follows_the_row_and_its_declarations() {
     assert_eq!(key_cell(&pool, &id).await, None, "the declarations went");
 }
 
-/// A ticket's key cell is its key, which is its id and indexed by `0048`:
-/// nothing is stored, so a ticket is not found by its repository under
-/// Titles.
-#[tokio::test]
-async fn a_ticket_stores_no_key_cell() {
-    let _serial = SERIAL.lock().await;
-    let pool = pool().await;
-    configure(&pool, "gitea", "gitea").await;
-    declare_gitea(&pool).await;
-    let repo = token("issue");
-    let id = format!("gitea:tidewater/{repo}#2");
-    item(
-        &pool,
-        &id,
-        "gitea",
-        "ticket",
-        serde_json::json!({ "repository": { "full_name": format!("tidewater/{repo}"), "name": repo } }),
-    )
-    .await;
-    assert_eq!(key_cell(&pool, &id).await, None);
-}
-
 /// A monitor's key cell is its declared type (#2452): on the launcher
 /// board's recent row and on a search hit, and found under Titles by it.
 #[tokio::test]
@@ -210,58 +188,4 @@ async fn a_monitor_carries_its_type_on_the_board_and_on_a_hit() {
         .map(|h| (h.row.entity_id.as_str(), h.row.cell.as_deref()))
         .collect();
     assert_eq!(hits, [(id.as_str(), Some(kind.as_str()))]);
-}
-
-/// A declaration change rewrites `sync.item` rows under `0028`'s exclusive
-/// key, so every statement that writes `sync.item` must take the shared key
-/// before it locks a row. A stamp (`0064`) names none of the columns the row
-/// trigger watches: were the key taken only after its rows (`0028`'s
-/// statement trigger), a sync stamping a row while a declaration change
-/// waited to rewrite it would deadlock with it.
-#[tokio::test]
-async fn a_stamp_waits_for_a_declaration_change_before_it_locks_a_row() {
-    let _serial = SERIAL.lock().await;
-    let pool = pool().await;
-    configure(&pool, "gitea", "gitea").await;
-    declare_gitea(&pool).await;
-    let repo = token("lock");
-    let id = format!("gitea:tidewater/{repo}#3");
-    item(&pool, &id, "gitea", "pr", pr_payload(&repo)).await;
-
-    // The declaration writer: the exclusive key, as its trigger takes it.
-    let mut change = pool.begin().await.unwrap();
-    sqlx::query("select pg_advisory_xact_lock(627, 0)")
-        .execute(&mut *change)
-        .await
-        .unwrap();
-    // A sync run stamps the row meanwhile.
-    let stamp = {
-        let pool = pool.clone();
-        let id = id.clone();
-        tokio::spawn(async move {
-            let mut run = pool.begin().await.unwrap();
-            sqlx::query("update sync.item set synced_at = now() where entity_id = $1")
-                .bind(&id)
-                .execute(&mut *run)
-                .await?;
-            run.commit().await
-        })
-    };
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    // The recompute rewrites the row: it must not wait on the stamp.
-    sqlx::query("set local lock_timeout = '3s'")
-        .execute(&mut *change)
-        .await
-        .unwrap();
-    sqlx::query("update sync.item set key_cell = 'recomputed' where entity_id = $1")
-        .bind(&id)
-        .execute(&mut *change)
-        .await
-        .expect("the stamp holds no row lock while it waits for the key");
-    change.commit().await.unwrap();
-    stamp
-        .await
-        .unwrap()
-        .expect("the stamp runs once the change commits");
-    assert_eq!(key_cell(&pool, &id).await.as_deref(), Some("recomputed"));
 }

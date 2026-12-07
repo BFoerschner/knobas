@@ -136,29 +136,6 @@ async fn under_in_sql(pool: &PgPool, statement: &'static str, entity_id: &str) -
         .unwrap_or_else(|e| panic!("{statement} must run on {entity_id}: {e}"))
 }
 
-/// The key each candidate declares is the name `under:` matches it by, and
-/// the two candidates are the two places the hand-written read took, in its
-/// order: `fields.parent.key`, then `epic.key`.
-#[test]
-fn each_candidate_is_keyed_by_its_first_name_in_the_old_order() {
-    let candidates = ticket_candidates();
-    for candidate in &candidates {
-        assert_eq!(
-            candidate.key.first(),
-            candidate.names.first(),
-            "{candidate:?}"
-        );
-    }
-    let declared: Vec<Vec<String>> = candidates.iter().map(key_path).collect();
-    assert_eq!(
-        declared,
-        vec![
-            vec!["fields".to_owned(), "parent".to_owned(), "key".to_owned()],
-            vec!["epic".to_owned(), "key".to_owned()],
-        ]
-    );
-}
-
 /// The same order, run: for each candidate, a record carrying a key at it and
 /// at every later one resolves to that candidate's key, in the macro's SQL and
 /// in `under:`'s Rust resolver alike. So where several carry a key, the

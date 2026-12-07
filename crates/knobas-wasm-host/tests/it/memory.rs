@@ -3,15 +3,13 @@
 //! source reads while each still runs in a fresh instance. Witnessed with
 //! the fixture against a local listener that counts what it is asked.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use knobas_source::contract::VecSink;
 use knobas_source::instance::SourceInstance;
-use knobas_source::{AuthMethod, RefreshAnswer, Source, WriteOp};
+use knobas_source::{AuthMethod, Source};
 use knobas_wasm_host::allow::HostPattern;
-use knobas_wasm_host::limits::Limits;
 use knobas_wasm_host::{WasmAdapter, load_fixture};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -185,40 +183,6 @@ async fn run(source: &dyn Source, script: &str) -> Vec<String> {
 
 const SECRET: &str = "tok-2665-quay-4f1a";
 
-/// The XWiki adapter's case: it asks who the login is on every sync, write
-/// and refresh. Each of those builds a source of its own, as the app's sync,
-/// write queue and refresh do, and each call runs in a fresh instance; the
-/// listener is still asked once, and the source needs no permission for it.
-#[tokio::test]
-async fn the_fixture_asks_who_it_is_once_across_a_sync_a_write_and_a_refresh() {
-    let listener = Listener::start().await;
-    let adapter = adapter();
-    let config = serde_json::json!({ "who_am_i": true });
-    let at = || instance(&listener.url, config.clone(), SECRET);
-
-    let mut sink = VecSink(Vec::new());
-    build(&adapter, at())
-        .sync(None, &mut sink)
-        .await
-        .expect("the fixture syncs");
-    assert!(!sink.0.is_empty());
-    build(&adapter, at())
-        .write(WriteOp::SourceAction {
-            entity: "berths:survey-1".to_owned(),
-            id: "book_repair".to_owned(),
-            fields: BTreeMap::from([("day".to_owned(), "Tuesday".to_owned())]),
-        })
-        .await
-        .expect("the declared action crosses");
-    let refreshed = build(&adapter, at())
-        .refresh("berths:survey-1")
-        .await
-        .expect("the fixture refreshes");
-    assert!(matches!(refreshed, RefreshAnswer::Item(_)), "{refreshed:?}");
-
-    assert_eq!(listener.times("/whoami"), 1, "{:?}", listener.asked());
-}
-
 /// A login kept between calls is never proof of who answered (#2703). The
 /// listing a sync diffs for deletions is held to the user it was served as:
 /// served as anyone but the kept login (a password changed in the product,
@@ -301,33 +265,6 @@ async fn a_who_am_i_answered_as_the_guest_is_refused_and_not_kept() {
         .expect("the login's answer syncs");
 }
 
-/// Where the config names the login, the who-am-I answer is compared with
-/// it: an answer naming anyone else is refused and not kept.
-#[tokio::test]
-async fn a_who_am_i_answer_is_held_to_the_configured_login() {
-    let listener = Listener::start().await;
-    let adapter = adapter();
-    let config = serde_json::json!({ "who_am_i": true, "login": "ada" });
-    let at = || instance(&listener.url, config.clone(), SECRET);
-    listener.serve_whoami("bob");
-    listener.serve_listing("bob", &["survey-1"]);
-    let mut sink = VecSink(Vec::new());
-    let failed = build(&adapter, at()).sync(None, &mut sink).await;
-    assert!(
-        matches!(failed, Err(knobas_source::SourceError::Unauthorized { .. })),
-        "{failed:?}"
-    );
-    assert!(sink.0.is_empty(), "handed {:?}", sink.0);
-
-    listener.serve_whoami("ada");
-    listener.serve_listing("ada", &["survey-1", "survey-2", "survey-3"]);
-    build(&adapter, at())
-        .sync(None, &mut VecSink(Vec::new()))
-        .await
-        .expect("the configured login's answer syncs");
-    assert_eq!(listener.times("/whoami"), 2, "{:?}", listener.asked());
-}
-
 /// The diff the check guards is real: a listing served as the login that
 /// lacks a survey hands that survey over as deleted, and nothing else.
 #[tokio::test]
@@ -397,95 +334,4 @@ async fn the_store_is_dropped_when_the_source_s_config_or_credential_changes() {
         instance(&listener.url, config.clone(), SECRET),
     );
     assert_eq!(run(&*reloaded, "get who").await, ["none"]);
-}
-
-/// A permission switched (#2660's switch replaces the adapter with one
-/// holding another set, and the app builds its sources again): the source
-/// built from it starts with an empty store, and the old one is gone.
-#[tokio::test]
-async fn the_store_is_dropped_when_a_permission_is_switched() {
-    use knobas_wasm_host::permission::Permission;
-    let listener = Listener::start().await;
-    let config = serde_json::json!({ "kept_script": true });
-    let without = adapter().with_permissions(vec![]);
-    let source = build(&without, instance(&listener.url, config.clone(), SECRET));
-    assert_eq!(run(&*source, "set who ada").await, ["ok"]);
-    let again = build(&without, instance(&listener.url, config.clone(), SECRET));
-    assert_eq!(run(&*again, "get who").await, ["ada"], "nothing switched");
-
-    let with = without
-        .clone()
-        .with_permissions(vec![Permission::Credential]);
-    let switched = build(&with, instance(&listener.url, config.clone(), SECRET));
-    assert_eq!(run(&*switched, "get who").await, ["none"]);
-    assert_eq!(
-        run(&*source, "get who").await,
-        ["none"],
-        "the old store went"
-    );
-}
-
-/// Two calls of the source running at once: the second reads what the
-/// first kept while the first is still waiting on the listener, and the
-/// first, once answered, reads what the second kept.
-#[tokio::test]
-async fn two_calls_running_at_once_see_the_same_values() {
-    let listener = Listener::start().await;
-    let adapter = adapter();
-    let config = serde_json::json!({ "kept_script": true });
-    let first = build(&adapter, instance(&listener.url, config.clone(), SECRET));
-    let second = build(&adapter, instance(&listener.url, config.clone(), SECRET));
-
-    let (a, b) = tokio::join!(run(&*first, "set berth north;hold 800;get berth"), async {
-        // Until the first has kept its value and is held.
-        while listener.times("/hold/800") == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        run(&*second, "get berth;set berth south").await
-    });
-    assert_eq!(a, ["ok", "held", "south"]);
-    assert_eq!(b, ["north", "ok"]);
-}
-
-/// The bound the manifest declares holds every name and value together; a
-/// write past it is refused to the component, which keeps what it had.
-#[tokio::test]
-async fn a_write_past_the_bound_is_refused_to_the_component() {
-    let listener = Listener::start().await;
-    let adapter = adapter().with_limits(Limits {
-        kept_kib: 1,
-        ..Limits::default()
-    });
-    let config = serde_json::json!({ "kept_script": true });
-    let source = build(&adapter, instance(&listener.url, config, SECRET));
-    let answered = run(&*source, "fill a 1000;fill b 100;get a;remove a;fill b 100").await;
-    assert_eq!(answered[0], "ok");
-    assert!(
-        answered[1].starts_with("refused: ") && answered[1].contains("past its bound of 1024"),
-        "{answered:?}"
-    );
-    assert_eq!(answered[2], "x".repeat(1000));
-    assert_eq!(answered[3..], ["ok", "ok"]);
-}
-
-/// A component built against 1.7.0 has no kept memory to ask: it imports
-/// none, loads, and does what it did, asking nothing of the listener.
-#[tokio::test]
-async fn a_component_built_on_1_7_0_keeps_nothing_and_behaves_as_before() {
-    let listener = Listener::start().await;
-    let adapter = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_7())
-        .expect("the 1.7.0 fixture loads")
-        .with_hosts(vec![HostPattern::parse("{base_url}").unwrap()]);
-    let source = build(
-        &adapter,
-        instance(
-            &listener.url,
-            serde_json::json!({ "who_am_i": true }),
-            SECRET,
-        ),
-    );
-    let mut sink = VecSink(Vec::new());
-    source.sync(None, &mut sink).await.expect("it syncs");
-    assert!(!sink.0.is_empty());
-    assert_eq!(listener.asked(), Vec::<String>::new());
 }

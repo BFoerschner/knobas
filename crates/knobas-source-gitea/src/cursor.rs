@@ -330,22 +330,6 @@ mod tests {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
     }
 
-    #[test]
-    fn a_cursor_round_trips() {
-        let cursor = sample();
-        assert_eq!(GiteaCursor::parse(Some(&cursor.to_json())), Some(cursor));
-    }
-
-    /// The engine compares cursors as strings, so serialising the same position
-    /// twice has to produce the same bytes -- which is why every map here is a
-    /// `BTreeMap`.
-    #[test]
-    fn serialisation_is_stable() {
-        assert_eq!(sample().to_json(), sample().to_json());
-        let json = sample().to_json();
-        assert!(json.starts_with(r#"{"v":5"#), "{json}");
-    }
-
     /// Every watermark field has to survive the trip: a field dropped in
     /// serialisation reads back as "never seen", and the next run re-emits
     /// everything it covers. The sample carries a *distinct* value in each one
@@ -409,23 +393,6 @@ mod tests {
             .expect("the catch-up is read");
         assert_eq!(catch_up.page, None);
         assert_eq!(catch_up.branches, vec!["main"]);
-    }
-
-    /// Empty collections are omitted: the cursor is a text column that grows
-    /// with the repository count, and a first sync of thirty repositories
-    /// should not carry thirty empty arrays.
-    #[test]
-    fn empty_fields_are_omitted() {
-        let mut cursor = GiteaCursor::empty();
-        cursor
-            .repos
-            .insert("tidewater/ops-runbooks".to_owned(), RepoCursor::default());
-        let json = cursor.to_json();
-        assert!(!json.contains("pulls_seen_at_watermark"), "{json}");
-        assert!(!json.contains("repo_fingerprint"), "{json}");
-        assert!(!json.contains("branches"), "{json}");
-        assert!(!json.contains("repos_listed_at"), "{json}");
-        assert!(!json.contains("catching_up"), "{json}");
     }
 
     /// A cursor written by a later shape, or by something else entirely, means

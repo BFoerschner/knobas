@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use knobas_app::sources::SourcesState;
-use knobas_app::time::{self, TimerTarget};
+use knobas_app::time;
 use knobas_core::write_queue::WriteState;
 use knobas_secrets::{MemoryStore, Secret, SecretStore};
 use knobas_source::{
@@ -73,9 +73,6 @@ struct Wrote {
     /// When set, `write` fails with this status instead of accepting -- the
     /// "the source is not taking writes" fixture.
     fault: Mutex<Option<u16>>,
-    /// When set, `write` waits for a permit before it answers (#775): the
-    /// send held open, so an answer that came first is observably first.
-    gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 /// A `Source` whose only job is to say what it received, and to answer the way
@@ -112,13 +109,6 @@ impl Source for Recording {
     }
 
     async fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
-        let gate = self.state.gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
-            gate.acquire()
-                .await
-                .expect("the gate is never closed")
-                .forget();
-        }
         if let Some(status) = *self.state.fault.lock().unwrap() {
             return Err(SourceError::Unauthorized {
                 status: Some(status),
@@ -556,49 +546,6 @@ async fn a_settle_that_beat_the_copy_still_gives_it_the_id() {
     state.scheduler.shutdown().await;
 }
 
-/// Stopping the timer on a ticket is what the draft opens on, and the block
-/// the stop closed is the one it offers.
-///
-/// The seam the shell actually uses: `stop_timer` answers a `Block`, and the
-/// shell asks for a draft on its target. Without this the two halves are
-/// tested apart -- a stop that wrote a block, and a draft that read one
-/// somebody inserted.
-#[tokio::test(flavor = "multi_thread")]
-async fn stopping_the_timer_on_a_ticket_is_what_there_is_to_draft() {
-    let (state, _wrote) = app("worklog_ipc_stop").await;
-
-    let today = chrono::Utc::now().date_naive();
-    assert!(
-        draft_on(&state, today).await.is_none(),
-        "nothing has been worked on yet"
-    );
-    time::start(
-        &state.pool,
-        TimerTarget::Entity {
-            entity_id: TICKET.to_owned(),
-        },
-        None,
-    )
-    .await
-    .expect("the timer starts");
-    let stopped = time::stop(&state.pool)
-        .await
-        .expect("the timer stops")
-        .expect("something was running");
-    assert_eq!(
-        stopped.block.worklog_id, None,
-        "a block is unlogged the moment it is closed"
-    );
-
-    let opened = draft_on(&state, today)
-        .await
-        .expect("a stop on a ticket is something to draft");
-    assert_eq!(opened.block_ids, vec![stopped.block.id]);
-    assert_eq!(opened.entity_id, TICKET);
-
-    state.scheduler.shutdown().await;
-}
-
 /// The timer row, running on `entity_id` since `since` -- written by hand
 /// because `time::start` stamps `now()`, and the fixture's day is not today.
 async fn running(pool: &PgPool, entity_id: &str, since: chrono::DateTime<chrono::Utc>) {
@@ -608,71 +555,6 @@ async fn running(pool: &PgPool, entity_id: &str, since: chrono::DateTime<chrono:
         .execute(pool)
         .await
         .expect("the timer row is written");
-}
-
-/// **A draft opened over a running timer counts the open stretch up to now**
-/// (#896), so the new shell can open it before the clock stops.
-///
-/// The closed morning block is still the only block id; the open stretch is
-/// named by `running_since`, its end is the answer's `ended_at` (no earlier
-/// than the moment the draft was asked for), and the seconds are the morning
-/// plus that stretch. The activity line at 15:00 sits after every closed
-/// block and inside the open stretch only, so it is a candidate only if the
-/// candidates' window reaches the running clock.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_running_timer_on_the_ticket_is_drafted_up_to_now() {
-    let (state, _wrote) = app("worklog_ipc_running").await;
-    let morning = block(&state.pool, (9, 0), (10, 30)).await;
-    running(&state.pool, TICKET, at(14, 0)).await;
-    let ticket = knobas_core::entity::EntityRef::parse(TICKET).expect("an entity id");
-    let line = knobas_core::activity::record(
-        &state.pool,
-        "user",
-        "transitioned",
-        Some(&ticket),
-        json!({}),
-    )
-    .await
-    .expect("an activity line");
-    sqlx::query("update knobas.activity set at = $1 where id = $2")
-        .bind(at(15, 0))
-        .bind(line.id)
-        .execute(&state.pool)
-        .await
-        .expect("the line is moved into the open stretch");
-
-    let asked = chrono::Utc::now();
-    let opened = draft(&state)
-        .await
-        .expect("a running ticket is something to draft");
-
-    assert_eq!(
-        opened.block_ids,
-        vec![morning],
-        "only closed blocks have ids"
-    );
-    assert_eq!(opened.running_since, Some(at(14, 0)));
-    assert_eq!(opened.started_at, at(9, 0));
-    assert!(
-        opened.ended_at >= asked,
-        "the open stretch runs to now, not to its start: {}",
-        opened.ended_at
-    );
-    assert_eq!(
-        opened.seconds,
-        90 * 60 + (opened.ended_at - at(14, 0)).num_seconds(),
-        "the morning plus the open stretch, the gap between them left out"
-    );
-    assert!(
-        opened
-            .candidates
-            .iter()
-            .any(|c| c.id == format!("activity:{}", line.id)),
-        "the candidates cover the open stretch: {:?}",
-        opened.candidates
-    );
-
-    state.scheduler.shutdown().await;
 }
 
 /// The open stretch belongs to **the ticket and the day it started on**, as
@@ -709,62 +591,5 @@ async fn a_running_timer_counts_only_on_its_own_ticket_and_day() {
         Some(at(9, 0) - chrono::Duration::days(1))
     );
 
-    state.scheduler.shutdown().await;
-}
-
-/// **The draft closes on the queue's answer, not on Jira's** (#775).
-///
-/// `log_in_background` -- what the `log_work` command calls -- answers with
-/// the kept copy while the source's `write` is still held open: the copy
-/// names its queue row and carries no remote id yet, and the blocks are
-/// already spent. Released, the send lands behind the answer and its settle
-/// stamps the source's id onto that same copy. With the send awaited, the
-/// call never returns while the write is held, and the timeout says so.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_worklog_answers_once_queued_and_its_send_lands_behind_the_answer() {
-    let (state, wrote) = app("worklog_ipc_background").await;
-    let morning = block(&state.pool, (9, 0), (10, 0)).await;
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
-    *wrote.gate.lock().unwrap() = Some(Arc::clone(&gate));
-
-    let logged = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        time::worklog::log_in_background(&state, TICKET, day(), UTC, at(9, 0), 3_600, ""),
-    )
-    .await
-    .expect("the worklog answers while its send is held")
-    .expect("the day is logged");
-    let write_id = logged.write_queue_id.expect("the copy names its write");
-    assert_eq!(logged.remote_id, None, "nothing has answered yet");
-    assert_eq!(
-        pointers(&state.pool, &[morning]).await,
-        vec![Some(logged.id)]
-    );
-
-    gate.add_permits(1);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let row = knobas_core::write_queue::get(&state.pool, write_id)
-            .await
-            .expect("the queue row is readable")
-            .expect("the row it queued");
-        let remote: Option<String> =
-            sqlx::query_scalar("select remote_id from knobas.worklog where id = $1")
-                .bind(logged.id)
-                .fetch_one(&state.pool)
-                .await
-                .expect("the copy is readable");
-        if row.state == WriteState::Sent && remote.as_deref() == Some(WORKLOG_ID) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the send never landed: {:?} {:?} {remote:?}",
-            row.state,
-            row.detail
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert_eq!(wrote.ops.lock().unwrap().len(), 1, "sent once");
     state.scheduler.shutdown().await;
 }

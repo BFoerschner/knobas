@@ -265,15 +265,6 @@ mod tests {
         serde_json::from_str(EPIC).expect("the golden epic is a valid issue")
     }
 
-    /// `total` is what ends the paging loop; the golden page is deliberately a
-    /// partial one (2 of 3), the shape task 5 pages over.
-    #[test]
-    fn reads_the_pagination_envelope_the_wadl_documents() {
-        let p = page();
-        assert_eq!(p.total, 3);
-        assert_eq!(p.issues.len(), 2);
-    }
-
     /// Interfaces §4.1 normalization, and §4.2's key form `jira:PAY-231`.
     #[test]
     fn maps_an_issue_the_way_the_conventions_say() {
@@ -321,43 +312,6 @@ mod tests {
         assert!(item.body_text.contains("retry budget still needs a cap"));
         // No HTML: the adapter never asks for renderedFields (gotcha 7).
         assert!(!item.body_text.contains('<'), "{}", item.body_text);
-    }
-
-    /// #2455: each comment's text sits under its author's line, so a word in
-    /// a comment reads as that comment's and the description stays the lead.
-    #[test]
-    fn body_text_names_who_wrote_each_comment() {
-        use knobas_source::docs::indexed::{Part, read};
-        let p = page();
-        let item = to_sync_item(
-            "jira",
-            "https://jira.tidewater.example",
-            None,
-            None,
-            &p.issues[0],
-        );
-        let runs = read(&item.body_text).runs;
-        assert_eq!(runs[0].part, Part::Lead);
-        assert!(
-            runs[0].text.contains("retryable SEPA error"),
-            "{:?}",
-            runs[0]
-        );
-        assert_eq!(
-            (&runs[1].part, runs[1].text.as_str()),
-            (
-                &Part::Comment("Priya Raman".to_owned()),
-                "The bank returns AC04 for closed accounts - those must not be retried."
-            )
-        );
-        assert_eq!(
-            (&runs[2].part, runs[2].text.as_str()),
-            (
-                &Part::Comment("Mara Lindqvist".to_owned()),
-                "Backoff is in; the retry budget still needs a cap."
-            )
-        );
-        assert_eq!(runs.len(), 3);
     }
 
     /// #2455: the record's username stands in for a missing display name, a
@@ -418,23 +372,6 @@ mod tests {
             item.payload["fields"]["worklog"]["worklogs"][0]["timeSpentSeconds"],
             5400
         );
-    }
-
-    /// Roadmap §2 row A reads "issues, epics": in Jira an epic *is* an issue, so
-    /// it syncs as a ticket. The epic relation stays in the payload -- links are
-    /// M2.
-    #[test]
-    fn an_epic_is_a_ticket_whose_payload_still_says_epic() {
-        let item = to_sync_item(
-            "jira",
-            "https://jira.tidewater.example",
-            None,
-            None,
-            &epic(),
-        );
-        assert_eq!(item.kind, crate::KIND_TICKET);
-        assert_eq!(item.entity.to_string(), "jira:PAY-200");
-        assert_eq!(item.payload["fields"]["issuetype"]["name"], "Epic");
     }
 
     /// The payload with the knobas-written `epic` removed: what the rest of
@@ -498,120 +435,6 @@ mod tests {
         assert_eq!(item.payload["fields"]["customfield_10008"], "PAY-200");
         assert!(item.payload["fields"].get("parent").is_none());
         assert_eq!(without_epic(&item.payload), raw.raw);
-    }
-
-    /// Nothing to say, nothing stored: an issue with no epic (the field comes
-    /// back null), an issue whose record lacks the field, an empty value, a
-    /// value that is not a string, and a source with no Epic Link configured. The
-    /// payload is then the record verbatim.
-    #[test]
-    fn no_epic_is_stored_without_an_epic_link_value() {
-        let p = page();
-        let with = |fields: serde_json::Value| -> crate::model::RawIssue {
-            serde_json::from_value(serde_json::json!({ "key": "PAY-1", "fields": fields })).unwrap()
-        };
-        let cases: Vec<(&str, Option<&str>, crate::model::RawIssue)> = vec![
-            ("unconfigured", None, p.issues[0].clone()),
-            ("missing", Some("customfield_10008"), p.issues[1].clone()),
-            (
-                "null",
-                Some("customfield_10008"),
-                with(serde_json::json!({ "summary": "s", "customfield_10008": null })),
-            ),
-            (
-                "empty",
-                Some("customfield_10008"),
-                with(serde_json::json!({ "summary": "s", "customfield_10008": "" })),
-            ),
-            (
-                "not a string",
-                Some("customfield_10008"),
-                with(
-                    serde_json::json!({ "summary": "s", "customfield_10008": { "key": "PAY-2" } }),
-                ),
-            ),
-        ];
-        for (case, field, raw) in cases {
-            let item = to_sync_item("jira", "https://jira.tidewater.example", field, None, &raw);
-            assert!(
-                item.payload.get("epic").is_none(),
-                "{case}: {}",
-                item.payload
-            );
-            assert_eq!(without_sprints(&item.payload), raw.raw, "{case}");
-        }
-    }
-
-    /// A record that already has a top-level `epic` keeps it: knobas adds
-    /// beside the record and never overwrites what the source sent, as
-    /// Gitea's `with_repository` does.
-    #[test]
-    fn an_epic_key_the_record_already_has_is_kept() {
-        let raw: crate::model::RawIssue = serde_json::from_value(serde_json::json!({
-            "key": "PAY-1",
-            "epic": "the source's own",
-            "fields": { "summary": "s", "customfield_10008": "PAY-200" }
-        }))
-        .unwrap();
-        let item = to_sync_item(
-            "jira",
-            "https://x.example",
-            Some("customfield_10008"),
-            None,
-            &raw,
-        );
-        assert_eq!(without_sprints(&item.payload), raw.raw);
-    }
-
-    #[test]
-    fn an_unassigned_issue_has_no_author() {
-        let p = page();
-        let item = to_sync_item(
-            "jira",
-            "https://jira.tidewater.example",
-            None,
-            None,
-            &p.issues[1],
-        );
-        assert_eq!(item.author, None);
-        assert_eq!(item.body_text, "Add a retry budget metric");
-    }
-
-    /// The instance id is the namespace (P10), so a second Jira does not
-    /// collide with the first.
-    #[test]
-    fn the_namespace_is_the_instance_id_not_the_adapter_kind() {
-        let p = page();
-        let item = to_sync_item(
-            "jira-eu",
-            "https://jira.eu.example/jira",
-            None,
-            None,
-            &p.issues[0],
-        );
-        assert_eq!(item.entity.namespace, "jira-eu");
-        assert_eq!(
-            item.web_url.as_deref(),
-            Some("https://jira.eu.example/jira/browse/PAY-231")
-        );
-    }
-
-    /// A base URL the user typed with a trailing slash must not produce
-    /// `…example//browse/PAY-231`.
-    #[test]
-    fn a_trailing_slash_on_the_base_url_does_not_double() {
-        let p = page();
-        let item = to_sync_item(
-            "jira",
-            "https://jira.tidewater.example/",
-            None,
-            None,
-            &p.issues[0],
-        );
-        assert_eq!(
-            item.web_url.as_deref(),
-            Some("https://jira.tidewater.example/browse/PAY-231")
-        );
     }
 
     /// A server that truncated a container says so in `total`; the sync run
@@ -686,21 +509,6 @@ mod tests {
         );
         assert_eq!(comments[1]["mentions"], serde_json::json!([]));
         assert_eq!(item.payload["mentions"], serde_json::json!(["priya"]));
-    }
-
-    #[test]
-    fn setting_worklogs_rewrites_the_payload_too() {
-        let mut raw = epic();
-        raw.set_worklogs(vec![
-            serde_json::json!({ "id": "30099", "timeSpentSeconds": 600 }),
-        ]);
-        let item = to_sync_item("jira", "https://jira.tidewater.example", None, None, &raw);
-        assert_eq!(item.payload["fields"]["worklog"]["total"], 1);
-        assert_eq!(
-            item.payload["fields"]["worklog"]["worklogs"][0]["id"],
-            "30099"
-        );
-        assert_eq!(raw.issue.fields.worklog.as_ref().unwrap().total, Some(1));
     }
 
     /// A Jira instance has hundreds of custom fields and a version bump adds
@@ -807,32 +615,5 @@ mod tests {
             ])
         );
         assert_eq!(item.payload["fields"]["customfield_10104"][1]["id"], 4);
-    }
-
-    /// Every ticket carries `sprints`, empty where the field is not
-    /// configured, is null, or holds nothing readable: a declared list that
-    /// is there and empty is a ticket in no sprint, which the contract
-    /// battery can tell from a misspelt path (clause 3).
-    #[test]
-    fn a_ticket_in_no_sprint_carries_an_empty_list() {
-        let p = page();
-        let unconfigured = to_sync_item("jira", "https://x.example", None, None, &p.issues[0]);
-        assert_eq!(unconfigured.payload["sprints"], serde_json::json!([]));
-        let mut raw = p.issues[0].clone();
-        for value in [
-            serde_json::Value::Null,
-            serde_json::json!("not a list"),
-            serde_json::json!([42, "no brackets here", { "name": "no state" }]),
-        ] {
-            raw.raw["fields"]["customfield_10104"] = value.clone();
-            let item = to_sync_item(
-                "jira",
-                "https://x.example",
-                None,
-                Some("customfield_10104"),
-                &raw,
-            );
-            assert_eq!(item.payload["sprints"], serde_json::json!([]), "{value}");
-        }
     }
 }

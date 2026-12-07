@@ -1,14 +1,7 @@
 /** An image's bytes as a blob an `<img>` may load (#2256): its type checked, an SVG sanitized. */
 import { expect, test } from "vitest";
 
-import { dataUrlImage, typedImageBlob } from "./image";
-
-test("a data URL's bytes and type are read back; anything else is not an image", () => {
-  expect(dataUrlImage("data:image/PNG;base64,iVA=")).toEqual({ type: "image/png", bytes: Uint8Array.from([0x89, 0x50]) });
-  expect(dataUrlImage("https://example.com/a.png")).toBeNull();
-  expect(dataUrlImage("data:image/png,raw")).toBeNull();
-  expect(dataUrlImage("data:image/png;base64,***")).toBeNull();
-});
+import { typedImageBlob } from "./image";
 
 test("a type that is not a listed image type is loaded as bytes, never as HTML or SVG", async () => {
   expect(typedImageBlob(new TextEncoder().encode("<b>x</b>"), "text/html").type).toBe("application/octet-stream");

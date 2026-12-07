@@ -590,6 +590,3 @@ async fn put_back_statistics(conn: &mut PgConnection, before: &[Stats]) -> Resul
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

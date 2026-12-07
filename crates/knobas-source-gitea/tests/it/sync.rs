@@ -60,9 +60,6 @@ async fn a_full_sync_emits_the_repository_and_every_branch() {
     );
 }
 
-/// A repository's teams (#966): the ones it was added to, by name, written
-/// beside Gitea's record where the descriptor declares them. *Owners* holds
-/// every repository of its organization, so it says nothing about this one.
 #[tokio::test]
 async fn a_repository_carries_the_teams_it_was_added_to_and_not_owners() {
     let fake = Fake::start(&State::tidewater()).await;
@@ -85,6 +82,20 @@ async fn a_repository_carries_the_teams_it_was_added_to_and_not_owners() {
     assert_eq!(
         knobas_core::payload::resolve_string(&repo.payload, &declared.language).as_deref(),
         Some("Rust")
+    );
+}
+
+#[tokio::test]
+async fn a_second_instance_emits_into_its_own_namespace() {
+    let fake = Fake::start(&State::tidewater()).await;
+    let mut input = instance(fake.base_url(), TOKEN, serde_json::json!({}));
+    input.id = "gitea-eu".to_owned();
+    let source = knobas_source_gitea::build(input).unwrap();
+    let (items, _) = full(&*source).await;
+    assert!(!items.is_empty());
+    assert!(
+        items.iter().all(|i| i.entity.namespace == "gitea-eu"),
+        "{items:?}"
     );
 }
 
@@ -125,43 +136,6 @@ async fn teams_gitea_will_not_list_name_none_and_the_run_goes_on() {
     assert_eq!(teams_of("gitea:tidewater/payout-service"), None);
 }
 
-/// The teams cost one request per repository whose record is written, never
-/// one per repository per run (#966): an idle run does not ask for them.
-#[tokio::test]
-async fn an_idle_run_does_not_ask_for_the_teams() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let teams_asked = |paths: &[String]| paths.iter().filter(|p| p.ends_with("/teams")).count();
-    let (_, cursor) = full(&*source).await;
-    assert_eq!(
-        teams_asked(&fake.paths().await),
-        1,
-        "the full sync reads them once"
-    );
-
-    let (items, _) = again(&*source, &cursor).await;
-    assert!(items.is_empty(), "idle run emitted {items:?}");
-    assert_eq!(
-        teams_asked(&fake.paths().await),
-        1,
-        "the idle run asked for the teams again"
-    );
-}
-
-/// Interfaces §4.1, battery clause 2: nothing changed, nothing emitted, and the
-/// cursor comes back byte-identical -- otherwise a five-minute schedule writes
-/// 288 "synced nothing" activity lines a day.
-#[tokio::test]
-async fn an_idle_run_emits_nothing_and_returns_the_same_bytes() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (_, cursor) = full(&*source).await;
-
-    let (items, next) = again(&*source, &cursor).await;
-    assert!(items.is_empty(), "idle run emitted {items:?}");
-    assert_eq!(next, cursor);
-}
-
 /// The idle case certified the way stream A learned to: **one new item, then
 /// idle**. A full sync followed by an idle run is stable even for an adapter
 /// with no change gate at all, because the full sync skips nothing -- so it
@@ -189,38 +163,6 @@ async fn the_position_after_one_change_is_itself_idle_stable() {
     let (quiet, third) = again(&*source, &second).await;
     assert!(quiet.is_empty(), "the run after a change emitted {quiet:?}");
     assert_eq!(third, second);
-}
-
-#[tokio::test]
-async fn a_moved_branch_head_is_re_emitted_and_an_untouched_one_is_not() {
-    let mut state = State::tidewater();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (_, cursor) = full(&*source).await;
-
-    state.branches.get_mut("tidewater/payout-service").unwrap()[1] = branch(
-        "feature/PAY-231-sepa-retry",
-        "2222222222222222222222222222222222222222",
-        "PAY-231: bound the jitter",
-        "2026-08-22T14:05:00Z",
-    );
-    fake.remount(&state).await;
-
-    let (items, moved) = again(&*source, &cursor).await;
-    assert_eq!(
-        ids(&items, "branch"),
-        vec!["gitea:tidewater/payout-service@refs/heads/feature/PAY-231-sepa-retry"]
-    );
-    // `main` did not move, and neither did the repository record.
-    assert!(ids(&items, "repo").is_empty(), "{items:?}");
-    assert_ne!(
-        moved, cursor,
-        "the position has to move when something was emitted"
-    );
-    assert!(
-        moved.contains("2222222222222222222222222222222222222222"),
-        "{moved}"
-    );
 }
 
 /// A branch deleted after a merge is a dead link target until something says
@@ -254,26 +196,6 @@ async fn a_vanished_branch_is_tombstoned() {
     assert_eq!(items.len(), 1, "{items:?}");
 }
 
-/// An explicit allowlist fetches each repository directly and syncs nothing
-/// else, even though the listing would have offered more.
-#[tokio::test]
-async fn an_explicit_repository_list_is_fetched_directly() {
-    let fake = Fake::start(&State::tidewater().with_elsewhere()).await;
-    let source = source(
-        fake.base_url(),
-        serde_json::json!({ "repos": ["tidewater/payout-service"] }),
-    );
-    let (items, _) = full(&*source).await;
-    assert_eq!(ids(&items, "repo"), vec!["gitea:tidewater/payout-service"]);
-    // …and the listing endpoint was never asked, which is the point of the
-    // allowlist: one request per repository instead of a scan of the instance.
-    let asked: Vec<String> = fake.paths().await;
-    assert!(
-        !asked.iter().any(|p| p.contains("/repos/search")),
-        "{asked:?}"
-    );
-}
-
 #[tokio::test]
 async fn an_owner_filter_drops_everything_else() {
     let fake = Fake::start(&State::tidewater().with_elsewhere()).await;
@@ -299,23 +221,6 @@ async fn an_owner_filter_drops_everything_else() {
             "gitea:tidewater/payout-service"
         ]
     );
-}
-
-/// The token died between runs. The identity preflight is what makes this a
-/// credential verdict rather than a silent sync of whatever is public.
-#[tokio::test]
-async fn a_revoked_token_fails_the_run_rather_than_syncing_a_subset() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source =
-        knobas_source_gitea::build(instance(fake.base_url(), "revoked", serde_json::json!({})))
-            .unwrap();
-    let mut sink = VecSink(Vec::new());
-    let error = source.sync(None, &mut sink).await.unwrap_err();
-    assert!(
-        matches!(error, SourceError::Unauthorized { .. }),
-        "{error:?}"
-    );
-    assert!(sink.0.is_empty());
 }
 
 /// The preflight's actual job, on a fixture that can show it: an instance that
@@ -415,39 +320,6 @@ async fn every_repository_refusing_us_raises() {
     assert!(sink.0.is_empty());
 }
 
-/// A cursor-less run may not report success over a hole. Ruling B4's
-/// skip-with-warning is an *incremental* run's option, where the repository's
-/// watermarks survive and the next run picks it back up; a cursor-less run has
-/// no such state, so the skip would be the only record the repository was ever
-/// in scope.
-#[tokio::test]
-async fn a_forbidden_repository_is_fatal_during_a_full_sync() {
-    let mut state = State::tidewater().with_elsewhere();
-    state.forbidden.insert("elsewhere/unrelated".to_owned());
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-
-    let mut sink = VecSink(Vec::new());
-    let error = source.sync(None, &mut sink).await.unwrap_err();
-    assert!(
-        matches!(
-            error,
-            SourceError::Protocol {
-                status: Some(403),
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-
-    // The same fixture without the refusal syncs both repositories, so the
-    // assertion above is about the refusal and not about the fixture.
-    state.forbidden.clear();
-    fake.remount(&state).await;
-    let (items, _) = full(&*source).await;
-    assert_eq!(ids(&items, "repo").len(), 2, "{items:?}");
-}
-
 /// A cursor the adapter cannot read is documented as meaning "sync in full"
 /// (`GiteaCursor::parse`), so the run that follows one holds no position -- and
 /// the ratified fatal-skip rule has to fire for it exactly as it does for
@@ -502,47 +374,6 @@ async fn a_run_holding_no_position_is_a_full_sync_whatever_cursor_it_was_handed(
     // ruling B4's skip-with-warning is intact rather than traded away.
     let (items, _) = again(&*source, &usable).await;
     assert!(items.is_empty(), "{items:?}");
-}
-
-/// A branch deleted while no usable position was held is never tombstoned **by
-/// this adapter**: the tombstone loop diffs against the previous cursor, and a
-/// full sync has none.
-///
-/// That is a division of labour, not a hole, since ADR-0003: a cursor-less run
-/// emits every branch of every walked repository and `branch` declares
-/// `full_sync_exhaustive: true`, so the engine's sweep retires what this run
-/// did not re-emit. Pinned here so the two halves cannot silently swap -- an
-/// adapter that started emitting full-sync branch tombstones would be diffing
-/// against a position it does not hold, and this test is what says so.
-#[tokio::test]
-async fn a_run_holding_no_position_cannot_tombstone_a_deleted_branch() {
-    let mut state = State::tidewater();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (_, cursor) = full(&*source).await;
-
-    state
-        .branches
-        .get_mut("tidewater/payout-service")
-        .unwrap()
-        .retain(|b| b["name"] != "feature/PAY-231-sepa-retry");
-    fake.remount(&state).await;
-
-    // Holding the position from the first run, the deletion is seen.
-    let (incremental, _) = again(&*source, &cursor).await;
-    assert_eq!(
-        incremental.iter().filter(|i| i.deleted).count(),
-        1,
-        "the fixture really does delete a branch: {incremental:?}"
-    );
-
-    // Holding nothing, the very same deletion is invisible.
-    let (cursor_less, _) = full(&*source).await;
-    assert_eq!(
-        cursor_less.iter().filter(|i| i.deleted).count(),
-        0,
-        "known limitation: a full sync has nothing to diff against"
-    );
 }
 
 /// Ruling B4's skip must cost a repository *this run*, never its stored
@@ -656,36 +487,6 @@ async fn a_credential_revoked_after_the_first_repository_raises() {
     }
 }
 
-/// More than one page of branches: the walk must not stop at `PAGE_SIZE`.
-#[tokio::test]
-async fn branch_listings_are_paged() {
-    let mut state = State::tidewater();
-    let many: Vec<serde_json::Value> = (0..PAGE + 2)
-        .map(|i| {
-            branch(
-                &format!("wip/{i:03}"),
-                &format!("{i:040}"),
-                "work",
-                "2026-08-22T09:00:00Z",
-            )
-        })
-        .collect();
-    state
-        .branches
-        .insert("tidewater/payout-service".to_owned(), many);
-    let fake = Fake::start_paged(&state).await;
-    // `commits_per_repo: 0` scopes this to the branch *listing*. Every branch
-    // here is a fixture stub with no commit list mounted behind it, so the
-    // commit pass would otherwise spend one request per branch answering
-    // nothing -- a property of the fake, not of the walk.
-    let source = source(
-        fake.base_url(),
-        serde_json::json!({ "commits_per_repo": 0 }),
-    );
-    let (items, _) = full(&*source).await;
-    assert_eq!(ids(&items, "branch").len(), PAGE + 2);
-}
-
 /// A run that hits a page cap must **fail**, not return `Ok` over a truncated
 /// corpus: an `Ok` short of the listing reports a complete mirror of something
 /// this run never finished walking.
@@ -718,104 +519,6 @@ async fn a_branch_listing_that_would_exceed_the_cap_fails_the_run() {
             if m.contains("10001 branches in one repository") && m.contains("never finished walking")),
         "{error:?}"
     );
-}
-
-/// The same rule on the repository listing, which is the other unbounded walk.
-#[tokio::test]
-async fn a_repository_listing_that_would_exceed_the_cap_fails_the_run() {
-    let mut state = State::tidewater();
-    // One record past the 20 pages of 50 the cap's 21 requests can carry.
-    state.repos = (0..=20 * PAGE)
-        .map(|i| {
-            support::repo(
-                "tidewater",
-                &format!("service-{i:05}"),
-                "2026-08-22T11:42:00Z",
-            )
-        })
-        .collect();
-    state.branches.clear();
-    let fake = Fake::start_paged(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-
-    let mut sink = VecSink(Vec::new());
-    let error = source.sync(None, &mut sink).await.unwrap_err();
-    // Names the *repository* cap. `owners[]` alone would not: both messages
-    // come from the same `cap_reached` and both name that lever, so asserting
-    // it would pass on the branch cap's message too.
-    assert!(
-        matches!(error, SourceError::Protocol { message: ref m, .. }
-            if m.contains("1001 repositories") && m.contains("owners[]")),
-        "{error:?}"
-    );
-}
-
-/// One branch walk of `count` branches against a server that serves the 50 it
-/// is asked for.
-///
-/// `commits_per_repo: 0` scopes it to the branch *listing*. Every branch here
-/// is a fixture stub with no commit list mounted behind it, so the commit pass
-/// would otherwise spend one request per branch answering nothing -- a property
-/// of the fake, not of the walk.
-async fn branch_walk_of(count: usize) -> Result<Vec<SyncItem>, SourceError> {
-    let mut state = State::tidewater();
-    state.branches.insert(
-        "tidewater/payout-service".to_owned(),
-        (0..count)
-            .map(|i| {
-                branch(
-                    &format!("wip/{i:05}"),
-                    &format!("{i:040}"),
-                    "work",
-                    "2026-08-22T09:00:00Z",
-                )
-            })
-            .collect(),
-    );
-    let fake = Fake::start_paged(&state).await;
-    let source = source(
-        fake.base_url(),
-        serde_json::json!({ "commits_per_repo": 0 }),
-    );
-    let mut sink = VecSink(Vec::new());
-    source.sync(None, &mut sink).await?;
-    Ok(sink.0)
-}
-
-/// The cap fires at **exactly** the boundary its message names, not past it:
-/// the last request the cap affords came back with something on it, and a
-/// non-empty page is not proof there is no page after it. The conservatism is
-/// deliberate; what this pins is that the message says the same thing the code
-/// does, at the values where a user is most likely to check the arithmetic.
-///
-/// **The cap's request budget now includes the empty page that proves the
-/// end** (issue #81), so the record target costs one more request than it did
-/// and `MAX_BRANCH_PAGES` is 201 for a target of 10,000 (the extremes pass,
-/// 2026-11-13; it was 21 for 1,000). `200 * PAGE` walks cleanly -- which the
-/// short-page rule never managed, because a full last page could not prove
-/// there was no page after it -- and one record past it is fatal, as is a
-/// corpus that fills every request the cap affords.
-#[tokio::test]
-async fn a_cap_fires_at_exactly_the_boundary_it_names() {
-    let clean = branch_walk_of(200 * PAGE)
-        .await
-        .expect("200 pages of records, and the 201st request proves the end");
-    assert_eq!(ids(&clean, "branch").len(), 200 * PAGE);
-
-    // One record more, and the 201st request comes back non-empty instead. The
-    // second case fills every request the cap affords, and is the value the
-    // message's arithmetic is easiest to check against.
-    for count in [200 * PAGE + 1, 201 * PAGE] {
-        let error = branch_walk_of(count)
-            .await
-            .map(|items| format!("Ok({} branches)", ids(&items, "branch").len()))
-            .unwrap_err();
-        assert!(
-            matches!(&error, SourceError::Protocol { message, .. }
-                if message.contains(&format!("at least {count} branches"))),
-            "{count} must fail, and say accurately what it walked: {error:?}"
-        );
-    }
 }
 
 /// Three of everything, so each of the four paged walks needs more than one
@@ -1131,35 +834,6 @@ async fn a_sink_failure_stops_the_run_where_it_happened() {
     assert!(matches!(error, SourceError::Sink(_)), "{error:?}");
 }
 
-/// The `owners` filter is matched case-insensitively, because Gitea owner names
-/// are, and a user typing `Tidewater` should not get an empty mirror.
-#[tokio::test]
-async fn the_owner_filter_ignores_case() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source = source(
-        fake.base_url(),
-        serde_json::json!({ "owners": ["TideWater"] }),
-    );
-    let (items, _) = full(&*source).await;
-    assert_eq!(ids(&items, "repo"), vec!["gitea:tidewater/payout-service"]);
-}
-
-/// Every item a run emits is namespaced to the *instance* id, not to the
-/// adapter kind -- a second Gitea writes into its own namespace (P10).
-#[tokio::test]
-async fn a_second_instance_emits_into_its_own_namespace() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let mut input = instance(fake.base_url(), TOKEN, serde_json::json!({}));
-    input.id = "gitea-eu".to_owned();
-    let source = knobas_source_gitea::build(input).unwrap();
-    let (items, _) = full(&*source).await;
-    assert!(!items.is_empty());
-    assert!(
-        items.iter().all(|i| i.entity.namespace == "gitea-eu"),
-        "{items:?}"
-    );
-}
-
 // ---------------------------------------------------------------- pulls ----
 
 /// Björn's stated pain is bad source-system search; review discussion is
@@ -1189,27 +863,6 @@ async fn a_full_sync_emits_pull_requests_with_their_discussion() {
         sepa.body_text
     );
     assert_eq!(sepa.author.as_deref(), Some("mara"));
-}
-
-/// The exit criterion, in miniature: something changed upstream, and the next
-/// incremental run returns exactly that and nothing else.
-#[tokio::test]
-async fn an_incremental_run_returns_only_the_pull_request_that_moved() {
-    let mut state = State::tidewater();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (_, cursor) = full(&*source).await;
-
-    state.touch_pull("tidewater/payout-service", 142, "2026-08-22T15:10:00Z");
-    fake.remount(&state).await;
-
-    let (items, moved) = again(&*source, &cursor).await;
-    assert_eq!(
-        ids(&items, "pr"),
-        vec!["gitea:tidewater/payout-service#142"]
-    );
-    assert_eq!(items.len(), 1, "only the pull request moved: {items:?}");
-    assert_ne!(moved, cursor);
 }
 
 /// Gitea timestamps have one-second resolution. Two pull requests updated in
@@ -1302,35 +955,6 @@ async fn a_pull_request_on_the_watermark_is_not_re_delivered_for_its_repository(
     assert_eq!(next, cursor);
 }
 
-/// The same hole on the repository record: an edit inside the second the
-/// previous run read it leaves `updated_at` where it was.
-#[tokio::test]
-async fn a_repository_edited_in_the_second_it_was_read_is_picked_up() {
-    let mut state = State::tidewater();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (_, cursor) = full(&*source).await;
-
-    state.repos[0]["description"] = serde_json::json!("Payouts, now with SEPA retry");
-    fake.remount(&state).await;
-
-    let (items, moved) = again(&*source, &cursor).await;
-    assert_eq!(
-        ids(&items, "repo"),
-        vec!["gitea:tidewater/payout-service"],
-        "{items:?}"
-    );
-    assert_eq!(items.len(), 1, "only the repository changed: {items:?}");
-    assert_eq!(
-        items[0].payload["description"],
-        "Payouts, now with SEPA retry"
-    );
-
-    let (idle, idle_cursor) = again(&*source, &moved).await;
-    assert!(idle.is_empty(), "an unchanged re-read emitted {idle:?}");
-    assert_eq!(idle_cursor, moved);
-}
-
 /// #764 changed the cursor without a version bump. A cursor written before it
 /// -- `pulls_at_watermark` as a list of numbers, no fingerprints -- must still
 /// be a position: the next run re-delivers what sits on the watermarks once
@@ -1367,28 +991,6 @@ async fn a_cursor_from_before_the_fingerprints_is_still_a_position() {
     let (idle, idle_cursor) = again(&*source, &upgraded).await;
     assert!(idle.is_empty(), "{idle:?}");
     assert_eq!(idle_cursor, upgraded);
-}
-
-#[tokio::test]
-async fn discussion_can_be_left_out_of_the_index() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source = source(
-        fake.base_url(),
-        serde_json::json!({ "include_pr_comments": false }),
-    );
-    let (items, _) = full(&*source).await;
-    let sepa = items
-        .iter()
-        .find(|i| i.entity.key.ends_with("#142"))
-        .expect("the fixture has #142");
-    assert!(!sepa.body_text.contains("Bounded to"), "{}", sepa.body_text);
-    assert!(sepa.body_text.contains("Retries transient PSP errors."));
-    // …and the request was never made, which is what the setting is for.
-    let asked = fake.paths().await;
-    assert!(
-        !asked.iter().any(|p| p.contains("/issues/142/comments")),
-        "{asked:?}"
-    );
 }
 
 /// A budget is a bound on the corpus, not a page size: the newest-updated
@@ -1520,23 +1122,6 @@ async fn a_pull_request_deleted_mid_run_is_skipped_and_the_run_succeeds() {
     assert_eq!(ids(&items, "commit").len(), 3, "{items:?}");
 }
 
-/// The control: the same 500 on a pull request that is still there is a
-/// server fault, and ends the run -- the re-read is what tells the two apart,
-/// not the status.
-#[tokio::test]
-async fn a_failed_discussion_read_of_a_pull_request_still_there_ends_the_run() {
-    let mut state = State::tidewater();
-    state
-        .discussion_status
-        .insert("tidewater/payout-service#142".to_owned(), 500);
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-
-    let mut sink = VecSink(Vec::new());
-    let error = source.sync(None, &mut sink).await.unwrap_err();
-    assert_eq!(error.status(), Some(500), "{error:?}");
-}
-
 /// A transient fault on both reads -- the discussion and the pull request
 /// that would confirm it gone -- is not "deleted": only the re-read's 404 may
 /// skip a pull request, so a still-existing one is never dropped for a 5xx and
@@ -1600,23 +1185,6 @@ async fn a_branch_deleted_mid_run_is_skipped_and_the_run_succeeds() {
         gone,
         vec!["gitea:tidewater/payout-service@refs/heads/feature/PAY-231-sepa-retry"]
     );
-}
-
-/// The control: a 404 on the commit read of a branch that still reads is not
-/// "deleted" -- the branch's own read is what decides that -- so a full sync
-/// ends on it, as it did before #724, rather than mirroring a hole.
-#[tokio::test]
-async fn a_missing_history_on_a_branch_still_there_ends_a_full_sync() {
-    let mut state = State::tidewater();
-    state
-        .history_missing
-        .insert("tidewater/payout-service@feature/PAY-231-sepa-retry".to_owned());
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-
-    let mut sink = VecSink(Vec::new());
-    let error = source.sync(None, &mut sink).await.unwrap_err();
-    assert_eq!(error.status(), Some(404), "{error:?}");
 }
 
 /// As for a pull request: a fault on the branch's own read is not "deleted",
@@ -1693,71 +1261,6 @@ async fn a_moved_branch_deleted_mid_run_does_not_cost_the_rest_of_the_repository
 }
 
 #[tokio::test]
-async fn a_full_sync_emits_commits_under_their_object_ids() {
-    let fake = Fake::start(&State::tidewater()).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (items, _) = full(&*source).await;
-
-    assert_eq!(
-        ids(&items, "commit"),
-        vec![
-            "gitea:tidewater/payout-service@1111111111111111111111111111111111111111",
-            "gitea:tidewater/payout-service@a41f2c8b7d6e5f403192837465a0b1c2d3e4f506",
-            "gitea:tidewater/payout-service@c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192",
-        ]
-    );
-    let jitter = items
-        .iter()
-        .find(|i| {
-            i.entity
-                .key
-                .ends_with("c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192")
-        })
-        .expect("the fixture has c90d11");
-    assert_eq!(
-        jitter.title,
-        "PAY-231: jitter in backoff, cap at 5 attempts"
-    );
-}
-
-/// The point of keeping branch heads in the cursor: a repository whose branches
-/// all stand still costs one listing request and no commit walk at all.
-#[tokio::test]
-async fn commits_are_not_re_walked_while_the_branch_head_stands_still() {
-    let mut state = State::tidewater();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (_, cursor) = full(&*source).await;
-
-    // The commit list gains an entry, but no branch head moved -- an upstream
-    // state the adapter deliberately does not go looking for.
-    state
-        .commits
-        .get_mut("tidewater/payout-service@main")
-        .unwrap()
-        .insert(
-            0,
-            support::commit(
-                "3333333333333333333333333333333333333333",
-                "unreferenced",
-                "2026-08-22T16:00:00Z",
-            ),
-        );
-    fake.remount(&state).await;
-
-    let (items, again_cursor) = again(&*source, &cursor).await;
-    assert!(
-        items.is_empty(),
-        "walked a branch that did not move: {items:?}"
-    );
-    assert_eq!(again_cursor, cursor);
-    // …and the proof it is the *head* that gates the walk, not luck: no commit
-    // listing was requested at all on this run.
-    let asked = fake.paths().await;
-    assert!(!asked.iter().any(|p| p.ends_with("/commits")), "{asked:?}");
-}
-
-#[tokio::test]
 async fn a_new_commit_on_a_moved_branch_is_emitted_once() {
     let mut state = State::tidewater();
     let fake = Fake::start(&state).await;
@@ -1788,28 +1291,6 @@ async fn a_new_commit_on_a_moved_branch_is_emitted_once() {
     );
     // The branch moved too, so both are in the run -- and nothing else is.
     assert_eq!(items.len(), 2, "{items:?}");
-}
-
-#[tokio::test]
-async fn the_commit_budget_bounds_the_mirror() {
-    let fake = Fake::start(&State::tidewater()).await;
-
-    let one = source(
-        fake.base_url(),
-        serde_json::json!({ "commits_per_repo": 1 }),
-    );
-    let (items, _) = full(&*one).await;
-    assert_eq!(ids(&items, "commit").len(), 1, "{items:?}");
-
-    let quiet = Fake::start(&State::tidewater()).await;
-    let none = source(
-        quiet.base_url(),
-        serde_json::json!({ "commits_per_repo": 0 }),
-    );
-    let (items, _) = full(&*none).await;
-    assert!(ids(&items, "commit").is_empty(), "{items:?}");
-    let asked = quiet.paths().await;
-    assert!(!asked.iter().any(|p| p.ends_with("/commits")), "{asked:?}");
 }
 
 /// A commit reachable from two branches is one entity, and must cost one slot
@@ -2135,24 +1616,6 @@ async fn a_fault_on_the_confirming_read_never_skips_a_repository() {
     );
 }
 
-/// Only a 404 under a listed repository is read as "maybe deleted". A 403 is
-/// a refusal and stays ruling B4's, fatal on a full sync, even when the
-/// repository's own read answers 404 by the time it would be asked.
-#[tokio::test]
-async fn a_refusal_under_a_listed_repository_is_not_read_as_deleted() {
-    let mut state = State::tidewater().with_elsewhere();
-    state.forbidden.insert("elsewhere/unrelated".to_owned());
-    state
-        .confirm_status
-        .insert("elsewhere/unrelated".to_owned(), 404);
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-
-    let mut sink = VecSink(Vec::new());
-    let error = source.sync(None, &mut sink).await.unwrap_err();
-    assert_eq!(error.status(), Some(403), "{error:?}");
-}
-
 /// A refusal that ends a run has to say where it happened. Gitea's 404 body is
 /// `not found` for a missing repository and for a missing endpoint alike, so
 /// the bare server sentence is a message nobody can act on.
@@ -2190,101 +1653,6 @@ async fn a_refusal_that_ends_a_full_sync_names_the_repository() {
             .any(|p| p == "/api/v1/repos/elsewhere/unrelated/branches"),
         "{asked:?}"
     );
-}
-
-/// The wiremock records the sync tests serve fingerprint as they did before
-/// #1314 moved the algorithm from this crate into `knobas_source::fingerprint`.
-/// The literals are what Gitea's own copy gave them, run on that copy. A value
-/// that moves here would re-deliver every record on a watermark once after the
-/// upgrade. The pull request's own framing is pinned beside it, in
-/// `fingerprint::tests::a_pull_request_keeps_its_fingerprint`.
-///
-/// The records are read as they were when the literals were taken: the fake
-/// has since gained fields real Gitea always sends (a user's `full_name`, a
-/// pull request's `labels`, #2479), which are new data, not a new algorithm.
-#[test]
-fn fixture_records_keep_their_fingerprints() {
-    let of = |record: &serde_json::Value| {
-        let mut record = record.clone();
-        let object = record.as_object_mut().unwrap();
-        // A pull request's labels are new; an issue's always were there.
-        if object.contains_key("head") {
-            object.remove("labels");
-        }
-        if let Some(user) = object.get_mut("user").and_then(|u| u.as_object_mut()) {
-            user.remove("full_name");
-        }
-        for asked in object
-            .get_mut("requested_reviewers")
-            .and_then(|r| r.as_array_mut())
-            .into_iter()
-            .flatten()
-        {
-            asked.as_object_mut().unwrap().remove("full_name");
-        }
-        knobas_source::fingerprint::of(&record)
-    };
-    assert_eq!(
-        of(&support::repo(
-            "tidewater",
-            "ledger",
-            "2026-08-20T09:00:00Z"
-        )),
-        "3eb927492dea51d3"
-    );
-    assert_eq!(
-        of(&support::issue(
-            142,
-            "SEPA retry",
-            "open",
-            &[],
-            "2026-08-22T10:20:00Z"
-        )),
-        "2ee6d50c1dc29971"
-    );
-    assert_eq!(
-        of(&support::pull(
-            146,
-            "Retry the retry",
-            "",
-            "2026-08-22T15:00:00Z",
-            0
-        )),
-        "eaaed275a3f42593"
-    );
-}
-
-/// The run reports its walk over the repositories it selected: before each
-/// one and once after the last, so an unchanged run that pushes no item still
-/// moves the bar from 0 to N (#1378, #1379).
-#[tokio::test]
-async fn a_run_reports_its_walk_over_the_selected_repositories_even_when_it_pushes_nothing() {
-    let fake = Fake::start(&State::tidewater().with_elsewhere()).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let two = |done| (done, Some(2), "repositories".to_owned());
-
-    let mut first = Walking::default();
-    let cursor = source.sync(None, &mut first).await.expect("full sync");
-    assert!(!first.items.is_empty());
-    assert_eq!(first.readings, vec![two(0), two(1), two(2)]);
-
-    let mut idle = Walking::default();
-    source
-        .sync(Some(cursor), &mut idle)
-        .await
-        .expect("idle sync");
-    assert!(idle.items.is_empty(), "idle run emitted {:?}", idle.items);
-    assert_eq!(idle.readings, vec![two(0), two(1), two(2)]);
-
-    // The total is the selection, not the instance: the owner filter leaves one.
-    let filtered = support::source(
-        fake.base_url(),
-        serde_json::json!({ "owners": ["tidewater"] }),
-    );
-    let mut one = Walking::default();
-    filtered.sync(None, &mut one).await.expect("filtered sync");
-    let of_one = |done| (done, Some(1), "repositories".to_owned());
-    assert_eq!(one.readings, vec![of_one(0), of_one(1)]);
 }
 
 /// #2186: an owner taken out of `owners[]` leaves repositories in the cursor

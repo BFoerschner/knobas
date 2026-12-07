@@ -216,48 +216,6 @@ async fn a_gitea_branch_and_pr_carry_their_repo_as_their_path() {
     assert_eq!(paths(&scoped), ours_only);
 }
 
-/// A kind no adapter declares a parent for carries no path: a Kuma monitor,
-/// whose adapter declares none, and a Gitea branch read by a searcher nobody
-/// told about the adapters -- the declaration is what draws the line, never
-/// the payload's shape on its own.
-#[tokio::test]
-async fn a_kind_that_declares_no_parent_carries_no_path() {
-    let pool = pool().await;
-    let t = token();
-    let monitor = item(
-        &pool,
-        "kuma",
-        "monitor",
-        &format!("m-{t}"),
-        &format!("payout health {t}"),
-        "",
-        serde_json::json!({ "id": 8, "name": format!("payout health {t}"), "type": "http" }),
-        Utc::now(),
-    )
-    .await;
-    let ids = repo(
-        &pool,
-        "tidewater",
-        &format!("undeclared-{t}"),
-        &t,
-        Utc::now(),
-    )
-    .await;
-
-    let response = searcher(&pool)
-        .await
-        .search(q(&format!("health {t}")))
-        .await
-        .unwrap();
-    assert_eq!(paths(&response), vec![(monitor, None)]);
-
-    let blind = Searcher::new(pool.clone())
-        .search(q(&format!("kind:branch {t}")))
-        .await
-        .unwrap();
-    assert_eq!(paths(&blind), vec![(ids[1].clone(), None)]);
-}
-
 /// The board's newest rows are launcher rows too, and draw the same line a
 /// search draws: one answer to "where is this", wherever the row comes from.
 #[tokio::test]

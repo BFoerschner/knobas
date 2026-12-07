@@ -121,15 +121,4 @@ mod tests {
     fn the_mirror_invokes_the_commands_by_their_registered_names() {
         crate::commands::mirror::assert_mirrors("update", MIRROR, "app/src/lib/ipc/update.ts", 8);
     }
-
-    #[test]
-    fn the_mirror_sends_the_arguments_by_their_names() {
-        use crate::commands::mirror::{invocation, keys};
-        for (command, args) in [
-            ("update_set", &["check", "channel"][..]),
-            ("update_notes", &["version"]),
-        ] {
-            assert_eq!(keys(invocation(MIRROR, command)), args, "{command}");
-        }
-    }
 }

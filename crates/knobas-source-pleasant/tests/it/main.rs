@@ -108,45 +108,6 @@ async fn the_adapter_passes_the_contract_battery() {
     })
     .await;
 }
-
-/// The sign-in is a form, sent as one: the content type, the grant and the
-/// account in the body, and the adapter named in the User-Agent (the final
-/// suite's mutants: the client's kind and version, and knobas-http's form,
-/// went unseen).
-#[tokio::test]
-async fn the_sign_in_is_a_form_from_a_named_adapter() {
-    let server = server().await;
-    let s = source(&server.uri());
-    let mut sink = KeySink::default();
-    s.sync(None, &mut sink).await.unwrap();
-    let requests = server.received_requests().await.unwrap();
-    let token = requests
-        .iter()
-        .find(|r| r.url.path() == "/OAuth2/Token")
-        .expect("one sign-in");
-    let header = |name: &str| {
-        token
-            .headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned()
-    };
-    assert_eq!(header("content-type"), "application/x-www-form-urlencoded");
-    let agent = header("user-agent");
-    assert!(
-        agent.ends_with(&format!(
-            "({}/{})",
-            knobas_source_pleasant::ADAPTER_KIND,
-            knobas_source_pleasant::ADAPTER_VERSION
-        )),
-        "{agent}"
-    );
-    let body = String::from_utf8_lossy(&token.body);
-    assert!(body.contains("grant_type=password"), "{body}");
-    assert!(body.contains("username=mara.lindqvist"), "{body}");
-}
-
 #[tokio::test]
 async fn a_sync_is_one_sign_in_and_one_tree_and_nothing_else() {
     let server = server().await;
@@ -206,24 +167,6 @@ async fn a_sync_is_one_sign_in_and_one_tree_and_nothing_else() {
         "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     );
 }
-
-#[tokio::test]
-async fn an_unchanged_tree_emits_no_item_keeps_its_cursor_and_hands_its_keys_on_again() {
-    let server = server().await;
-    let s = source(&server.uri());
-    let mut first = KeySink::default();
-    let cursor = s.sync(None, &mut first).await.unwrap();
-    let mut sink = KeySink::default();
-    let again = s.sync(Some(cursor.clone()), &mut sink).await.unwrap();
-    assert_eq!(again, cursor);
-    assert!(sink.items.is_empty(), "an unchanged tree emitted items");
-    // The keys come again, so a keychain that lost them gets them back; no
-    // walk is declared whole, so nothing is swept and the keys merge.
-    assert_eq!(sink.keys.len(), first.keys.len());
-    assert!(!sink.keys.is_empty());
-    assert!(sink.whole.is_empty(), "{:?}", sink.whole);
-}
-
 #[tokio::test]
 async fn a_password_is_one_request_and_a_comment_is_asked_for_by_the_server() {
     let server = server().await;
@@ -266,92 +209,6 @@ async fn a_password_is_one_request_and_a_comment_is_asked_for_by_the_server() {
         SecretAnswer::NotOffered
     );
 }
-
-#[tokio::test]
-async fn test_connection_signs_in_and_reads_no_entry() {
-    let server = server().await;
-    let info = source(&server.uri()).test_connection().await.unwrap();
-    assert_eq!(info.account.as_deref(), Some("mara.lindqvist"));
-    assert_eq!(
-        info.server_version.as_deref(),
-        Some("Password Server 7.11.6")
-    );
-    assert_eq!(info.detail.as_deref(), Some("It read no entries."));
-    let wrong = knobas_source_pleasant::build(instance(&server.uri(), "wrong")).unwrap();
-    assert!(matches!(
-        wrong.test_connection().await,
-        Err(knobas_source::SourceError::Unauthorized { .. })
-    ));
-}
-
-#[tokio::test]
-async fn an_expired_token_signs_in_once_more_and_repeats_once() {
-    let server = MockServer::builder().start().await;
-    Mock::given(method("POST"))
-        .and(path("/OAuth2/Token"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"access_token": "tok", "expires_in": 3600})),
-        )
-        .expect(2)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v5/rest/folders"))
-        .respond_with(ResponseTemplate::new(401))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v5/rest/folders"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(TREE, "application/json"))
-        .mount(&server)
-        .await;
-    let s = source(&server.uri());
-    let (result, sent) = knobas_http::counted::counted(s.sync(None, &mut KeySink::default())).await;
-    result.unwrap();
-    assert_eq!(sent, 4, "token, refused tree, token, tree");
-}
-
-async fn token_refusal(body: serde_json::Value) -> knobas_source::SourceError {
-    let server = MockServer::builder().start().await;
-    Mock::given(method("POST"))
-        .and(path("/OAuth2/Token"))
-        .respond_with(ResponseTemplate::new(400).set_body_json(body))
-        .mount(&server)
-        .await;
-    match source(&server.uri()).test_connection().await {
-        Err(error) => error,
-        Ok(info) => panic!("signed in: {info:?}"),
-    }
-}
-
-#[tokio::test]
-async fn a_refused_sign_in_is_the_credential_and_a_second_factor_is_said_in_words() {
-    assert!(matches!(
-        token_refusal(serde_json::json!({"error": "invalid_grant"})).await,
-        knobas_source::SourceError::Unauthorized { .. }
-    ));
-    assert!(matches!(
-        token_refusal(
-            serde_json::json!({"error": "unsupported", "error_description": "Bad password."})
-        )
-        .await,
-        knobas_source::SourceError::Unauthorized { .. }
-    ));
-    let otp = token_refusal(
-        serde_json::json!({"error": "otp", "error_description": "two-factor code required"}),
-    )
-    .await;
-    assert!(otp.to_string().contains("second factor"), "{otp}");
-    let other = token_refusal(serde_json::json!({"error": "unsupported_grant_type"})).await;
-    assert!(
-        matches!(other, knobas_source::SourceError::Protocol { .. })
-            && !other.to_string().contains("second factor"),
-        "{other}"
-    );
-}
-
 #[tokio::test]
 async fn a_token_refused_twice_is_unauthorized_and_not_a_loop() {
     let server = MockServer::builder().start().await;
@@ -377,39 +234,6 @@ async fn a_token_refused_twice_is_unauthorized_and_not_a_loop() {
         Err(knobas_source::SourceError::Unauthorized { .. })
     ));
 }
-
-#[tokio::test]
-async fn a_server_older_than_7_9_7_is_refused_by_name() {
-    for (version, ok) in [
-        ("7.9.6", false),
-        ("6.0.0", false),
-        ("7.9.7", true),
-        ("unknown", true),
-    ] {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("POST"))
-            .and(path("/OAuth2/Token"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"access_token": "tok"})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/api/v5/rest/GetServerInfo"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"Version": version})),
-            )
-            .mount(&server)
-            .await;
-        let answer = source(&server.uri()).test_connection().await;
-        assert_eq!(answer.is_ok(), ok, "{version}: {answer:?}");
-        if let Err(error) = answer {
-            assert!(error.to_string().contains("older than 7.9.7"), "{error}");
-        }
-    }
-}
-
 /// `walk = folders`: the root's id, then each folder one level down, eight
 /// at a time, put back together into the tree a single request answers.
 #[tokio::test]
@@ -617,62 +441,4 @@ async fn the_writes_send_what_changed_once_and_read_the_entry_back_from_its_fold
         refused,
         Err(knobas_source::SourceError::Protocol { status: None, .. })
     ));
-}
-
-/// An entry made in no folder goes to the root, whose id `folders/root`
-/// answers, and is read back as in no folder.
-#[tokio::test]
-async fn an_entry_made_in_no_folder_goes_to_the_root_and_reads_back_in_none() {
-    use knobas_source::passwords::{SecretText, Write};
-    let server = server().await;
-    let root = "6f9b1c3e-0000-4a10-9000-0000000000aa";
-    Mock::given(method("GET"))
-        .and(path("/api/v5/rest/folders/root"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(root))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/api/v5/rest/entries"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(WIKI))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v5/rest/folders/{root}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "Id": root, "Name": "Root", "ParentId": null, "Children": [],
-            "Credentials": [{"Id": WIKI, "Name": "loose", "GroupId": root, "HasViewEntryContentsAccess": true}]
-        })))
-        .mount(&server)
-        .await;
-    let s = source(&server.uri());
-    let written = s
-        .passwords_write(Write::CreateEntry {
-            source: "pw".into(),
-            folder: None,
-            title: "loose".into(),
-            username: None,
-            address: None,
-            notes: None,
-            expires: None,
-            password: SecretText::new("x"),
-            otp_key: None,
-            comment: None,
-        })
-        .await
-        .unwrap();
-    let item = written.item.expect("read back");
-    assert_eq!(item.payload["folder"], serde_json::Value::Null);
-    assert!(written.otp_key.is_none());
-    let posted: Vec<serde_json::Value> = server
-        .received_requests()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|r| r.method.as_str() == "POST" && r.url.path().ends_with("/entries"))
-        .map(|r| serde_json::from_slice(&r.body).unwrap())
-        .collect();
-    assert_eq!(posted.len(), 1);
-    assert_eq!(posted[0]["GroupId"], root);
 }

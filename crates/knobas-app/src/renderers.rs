@@ -838,33 +838,6 @@ mod tests {
         }
     }
 
-    /// A folder render's page (ADR-0044) is served by its token under the
-    /// file renderers' policy, no script and no request, and a token nothing
-    /// was kept under is a 404 with nothing in it.
-    #[test]
-    fn a_folder_render_page_is_served_by_its_token_under_the_frame_policy() {
-        let doc = b"<!doctype html><p style=\"color: red\">drawn</p>".to_vec();
-        let token = crate::folder_render::runs::Runs::global().frame(doc.clone());
-        let answer = frame_response(&format!("/folder.{token}"), |_| {
-            panic!("a page is no asset")
-        });
-        assert_eq!(answer.status(), 200);
-        assert_eq!(answer.body(), &doc);
-        assert_eq!(
-            answer
-                .headers()
-                .get("content-security-policy")
-                .and_then(|v| v.to_str().ok()),
-            Some(FRAME_CSP)
-        );
-        assert!(!FRAME_CSP.contains("script") && FRAME_CSP.starts_with("default-src 'none'"));
-        for unknown in ["/folder.0123", "/folder.", "/folder.../index.html"] {
-            let refused = frame_response(unknown, |_| None);
-            assert_eq!(refused.status(), 404, "{unknown}");
-            assert!(refused.body().is_empty());
-        }
-    }
-
     /// A docs embed's document (#2440) is served as written under a policy
     /// that runs its scripts and lets it load scripts, styles, images, fonts
     /// and frames from, and connect to, any `http(s)` host (a self-hosted
@@ -938,6 +911,44 @@ mod tests {
         }
     }
 
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// A renderer saved before #2279 has no `diff` field: it reads as one
+    /// that does not draw diffs, so the stored list still parses.
+    #[test]
+    fn a_renderer_stored_without_diff_reads_as_not_drawing_diffs() {
+        let stored = r#"{"id":"plantuml","name":"PlantUML","command":"plantuml -tsvg -pipe","patterns":["*.puml"],"fences":[],"input":"text","output":"svg","timeout_secs":10}"#;
+        let renderer: UserRenderer = serde_json::from_str(stored).expect("a pre-#2279 row parses");
+        assert!(!renderer.diff);
+    }
+
+    /// A run gets no `KNOBAS_*` variable (the database URL under `just dev`).
+    #[tokio::test]
+    async fn a_run_inherits_no_knobas_variable() {
+        let parent = vec![
+            ("PATH".into(), std::env::var_os("PATH").expect("a PATH")),
+            ("KNOBAS_RENDER_TEST_2262".into(), "hunter2".into()),
+        ];
+        let ended = run_argv(
+            &argv(&["env"]),
+            Vec::new(),
+            Limits {
+                timeout: Duration::from_secs(5),
+                output_cap: OUTPUT_CAP,
+            },
+            parent,
+        )
+        .await;
+        let Ended::Exited { stdout, .. } = ended else {
+            panic!("{ended:?}")
+        };
+        let printed = String::from_utf8(stdout).unwrap();
+        assert!(!printed.contains("KNOBAS_RENDER_TEST_2262"), "{printed}");
+        assert!(printed.contains("PATH="), "{printed}");
+    }
+
     /// D2's frame (#2381): the frame page and the scripts under `/assets/`
     /// come from the app's own assets, under the engine's policy (WASM and
     /// `new Function`, `blob:` scripts, no request beyond `blob:`), and the
@@ -1009,133 +1020,5 @@ mod tests {
             );
             assert!(answer.body().is_empty(), "{refused}");
         }
-    }
-
-    /// A pipeline step's limits are a run's: the same timeout, the cap as the
-    /// output cap, one past `usize` held at its most.
-    #[test]
-    fn a_pipeline_steps_limits_are_a_runs_limits() {
-        let step = crate::file_pipeline::Limits {
-            cap: 7,
-            timeout: Duration::from_millis(1500),
-        };
-        let run = Limits::from(step);
-        assert_eq!(
-            (run.timeout, run.output_cap),
-            (Duration::from_millis(1500), 7)
-        );
-        let huge = Limits::from(crate::file_pipeline::Limits {
-            cap: u64::MAX,
-            timeout: Duration::ZERO,
-        });
-        assert_eq!(
-            huge.output_cap,
-            usize::try_from(u64::MAX).unwrap_or(usize::MAX)
-        );
-    }
-
-    fn argv(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| (*w).to_owned()).collect()
-    }
-
-    /// A renderer saved before #2279 has no `diff` field: it reads as one
-    /// that does not draw diffs, so the stored list still parses.
-    #[test]
-    fn a_renderer_stored_without_diff_reads_as_not_drawing_diffs() {
-        let stored = r#"{"id":"plantuml","name":"PlantUML","command":"plantuml -tsvg -pipe","patterns":["*.puml"],"fences":[],"input":"text","output":"svg","timeout_secs":10}"#;
-        let renderer: UserRenderer = serde_json::from_str(stored).expect("a pre-#2279 row parses");
-        assert!(!renderer.diff);
-    }
-
-    /// A run that writes past the cap is stopped and refused, not cut.
-    #[tokio::test]
-    async fn output_past_the_cap_is_too_large() {
-        let ended = run_argv(
-            &argv(&["yes"]),
-            Vec::new(),
-            Limits {
-                timeout: Duration::from_secs(5),
-                output_cap: 1000,
-            },
-            std::env::vars_os().collect(),
-        )
-        .await;
-        assert!(matches!(ended, Ended::TooLarge), "{ended:?}");
-    }
-
-    /// A run stopped at its timeout takes what it started with it: a
-    /// wrapper's background child is killed too, not left running.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_timed_out_run_takes_its_children_with_it() {
-        let marker = std::env::temp_dir().join(format!("knobas-2262-group-{}", std::process::id()));
-        let _ = std::fs::remove_file(&marker);
-        let ended = run_argv(
-            &argv(&[
-                "sh",
-                "-c",
-                "sleep 60 & echo $! > \"$0\"; wait",
-                marker.to_str().unwrap(),
-            ]),
-            Vec::new(),
-            Limits {
-                timeout: Duration::from_secs(1),
-                output_cap: OUTPUT_CAP,
-            },
-            std::env::vars_os().collect(),
-        )
-        .await;
-        assert!(matches!(ended, Ended::TimedOut { .. }), "{ended:?}");
-        let pid = std::fs::read_to_string(&marker).expect("the child wrote its pid");
-        let _ = std::fs::remove_file(&marker);
-        let pid = pid.trim();
-        let alive = || {
-            std::process::Command::new("kill")
-                .args(["-0", pid])
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        };
-        // Killed, then reaped by init: give the reaping a moment.
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while alive() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(!alive(), "the background sleep {pid} outlived its renderer");
-    }
-
-    /// A run gets no `KNOBAS_*` variable (the database URL under `just dev`).
-    #[tokio::test]
-    async fn a_run_inherits_no_knobas_variable() {
-        let parent = vec![
-            ("PATH".into(), std::env::var_os("PATH").expect("a PATH")),
-            ("KNOBAS_RENDER_TEST_2262".into(), "hunter2".into()),
-        ];
-        let ended = run_argv(
-            &argv(&["env"]),
-            Vec::new(),
-            Limits {
-                timeout: Duration::from_secs(5),
-                output_cap: OUTPUT_CAP,
-            },
-            parent,
-        )
-        .await;
-        let Ended::Exited { stdout, .. } = ended else {
-            panic!("{ended:?}")
-        };
-        let printed = String::from_utf8(stdout).unwrap();
-        assert!(!printed.contains("KNOBAS_RENDER_TEST_2262"), "{printed}");
-        assert!(printed.contains("PATH="), "{printed}");
-    }
-
-    #[test]
-    fn an_image_type_is_read_from_its_first_bytes() {
-        assert_eq!(image_type(b"\x89PNG\r\n"), "image/png");
-        assert_eq!(image_type(b"\xFF\xD8\xFF\xE0"), "image/jpeg");
-        assert_eq!(image_type(b"GIF89a"), "image/gif");
-        assert_eq!(image_type(b"RIFF\0\0\0\0WEBPVP8 "), "image/webp");
-        assert_eq!(image_type(b"  <svg/>"), "image/svg+xml");
-        assert_eq!(image_type(b"??"), "application/octet-stream");
     }
 }

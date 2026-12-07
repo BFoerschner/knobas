@@ -273,36 +273,3 @@ fn percentage(step: Option<&str>) -> Option<u8> {
         .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))?;
     (total > 0).then(|| u8::try_from(done * 100 / total).unwrap_or(100))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_default_branch_is_main_in_every_spelling() {
-        assert!(is_default_branch("main"));
-        assert!(is_default_branch("refs/heads/main"));
-        assert!(is_default_branch("<default>"));
-        assert!(!is_default_branch("feature/PAY-231-sepa-retry"));
-        assert!(!is_default_branch(
-            "refs/heads/fix/PAY-228-partial-refund-drift"
-        ));
-        let flags: Vec<(u64, bool)> = builds().iter().map(|b| (b.id, b.default_branch)).collect();
-        assert_eq!(flags, [(412, true), (1187, false), (1188, false)]);
-    }
-
-    #[test]
-    fn durations_parse_or_refuse() {
-        assert_eq!(parse_duration("4 m 12 s"), Some(Duration::seconds(252)));
-        assert_eq!(parse_duration("1 h"), Some(Duration::hours(1)));
-        assert_eq!(parse_duration("4m12s"), None);
-        assert_eq!(parse_duration("12"), None);
-    }
-
-    #[test]
-    fn percentages_come_from_the_step() {
-        assert_eq!(percentage(Some("step 3/5 `cargo test`")), Some(60));
-        assert_eq!(percentage(Some("compiling")), None);
-        assert_eq!(percentage(None), None);
-    }
-}

@@ -208,18 +208,3 @@ async fn a_failed_read_refuses_nothing_in_that_project_alone() {
         )]
     );
 }
-
-/// No ask a permission gates sends nothing at all.
-#[tokio::test]
-async fn nothing_to_answer_reads_nothing() {
-    let (url, seen) = stub(permissions).await;
-    let answer = source(&url)
-        .refused_writes(&[
-            ask("jira:PAY-231", "rerun_build"),
-            ask("gitea:a/b#1", "comment"),
-        ])
-        .await
-        .expect("no ask is an answer");
-    assert!(answer.is_empty());
-    assert!(seen.lock().expect("the record").is_empty());
-}

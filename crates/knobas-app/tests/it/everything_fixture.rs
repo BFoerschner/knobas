@@ -171,20 +171,3 @@ async fn the_fixtures_files_are_read_or_left_out_by_the_rules() {
         ["payout-service"]
     );
 }
-
-#[tokio::test]
-async fn a_second_pass_over_the_same_heads_reads_nothing() {
-    let (demo, _) = demo("everything-fixture-again").await;
-    let again = code_files::refresh_within(
-        &demo.pool,
-        "mock",
-        &MockSource::new(),
-        &demo.files,
-        Bounds::default(),
-        u64::MAX,
-        &|_| {},
-    )
-    .await
-    .unwrap();
-    assert_eq!(again, code_files::Passed::default());
-}

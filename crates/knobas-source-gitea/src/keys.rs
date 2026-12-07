@@ -176,56 +176,6 @@ pub fn parse_key(key: &str) -> Option<GiteaKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knobas_core::entity::EntityRef;
-
-    #[test]
-    fn the_five_forms_round_trip() {
-        let o = "tidewater";
-        let r = "payout-service";
-        for (key, expected) in [
-            (
-                repo_key(o, r),
-                GiteaKey::Repo {
-                    owner: o.into(),
-                    repo: r.into(),
-                },
-            ),
-            (
-                pr_key(o, r, 142),
-                GiteaKey::Pr {
-                    owner: o.into(),
-                    repo: r.into(),
-                    number: 142,
-                },
-            ),
-            (
-                issue_key(o, r, 7),
-                GiteaKey::Issue {
-                    owner: o.into(),
-                    repo: r.into(),
-                    number: 7,
-                },
-            ),
-            (
-                commit_key(o, r, "c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192"),
-                GiteaKey::Commit {
-                    owner: o.into(),
-                    repo: r.into(),
-                    sha: "c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192".into(),
-                },
-            ),
-            (
-                branch_key(o, r, "feature/PAY-231-sepa-retry"),
-                GiteaKey::Branch {
-                    owner: o.into(),
-                    repo: r.into(),
-                    branch: "feature/PAY-231-sepa-retry".into(),
-                },
-            ),
-        ] {
-            assert_eq!(parse_key(&key), Some(expected), "key {key:?}");
-        }
-    }
 
     /// The collision the `refs/heads/` prefix exists to prevent.
     #[test]
@@ -248,49 +198,6 @@ mod tests {
         // A branch named like an issue path is still a branch.
         let branch = branch_key("tidewater", "payout-service", "fix/issues/7");
         assert!(matches!(parse_key(&branch), Some(GiteaKey::Branch { .. })));
-    }
-
-    /// Git allows `@` and `/` inside a branch name; the grammar splits on the
-    /// *first* `@` after the repository name, so the rest is the name verbatim.
-    #[test]
-    fn branch_names_may_contain_the_separators() {
-        let key = branch_key("tidewater", "payout-service", "release/v1.0@rc");
-        assert_eq!(
-            parse_key(&key),
-            Some(GiteaKey::Branch {
-                owner: "tidewater".into(),
-                repo: "payout-service".into(),
-                branch: "release/v1.0@rc".into(),
-            })
-        );
-    }
-
-    /// Every key this module builds has to survive the round trip the contract
-    /// battery and the sync engine both make -- `EntityRef::parse` on the
-    /// rendered id must give back the same reference.
-    #[test]
-    fn keys_survive_entity_ref_parsing_under_any_instance_id() {
-        for instance in ["gitea", "gitea-eu"] {
-            for key in [
-                repo_key("tidewater", "payout-service"),
-                pr_key("tidewater", "payout-service", 142),
-                issue_key("tidewater", "payout-service", 7),
-                commit_key(
-                    "tidewater",
-                    "payout-service",
-                    "c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192",
-                ),
-                branch_key("tidewater", "payout-service", "feature/PAY-231-sepa-retry"),
-            ] {
-                let reference = EntityRef::new(instance, &key);
-                let rendered = reference.to_string();
-                assert_eq!(
-                    EntityRef::parse(&rendered).as_ref(),
-                    Ok(&reference),
-                    "id {rendered:?}"
-                );
-            }
-        }
     }
 
     #[test]

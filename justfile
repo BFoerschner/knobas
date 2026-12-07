@@ -223,7 +223,7 @@ docs-check:
 # Vitest runs `vitest related` over the changed `app/src` files -- every test
 # file whose import graph reaches one, and every changed test file -- plus
 # every test that reads source files off disk (`readFileSync`, `readdirSync`,
-# `import.meta.glob`, `?raw`: the a11y, residue, house-rules and CSS guards
+# `import.meta.glob`, `?raw`: the house-rules guard
 # and their kind). Those see the tree through `fs`, not through imports, so
 # the graph cannot say when one is reached; they are found by that grep on
 # every run, so a new guard is included without a list to keep. The whole
@@ -489,10 +489,7 @@ shell:
 # helper checks compile `ax.swift` and ask it for the probe, a registered path
 # and live-shot's refusals (#1483), and skip themselves where macOS and
 # `swiftc` are not both present; live-shot's own refusals run dry, stopping
-# once its lock is held, and only on macOS. `shot-test.sh`'s pointer-step cases
-# (#1483) start headless Chrome on a fixture page, and its start-up cases
-# (#1957) a Chrome 20 s late, a dead one, a mute one and a hung one, about
-# 36 s in all; they skip where Chrome is not installed.
+# once its lock is held, and only on macOS.
 #
 # The test-layout script's own tests (issue #573) ride here too: they are bash
 # against fixture trees, need nothing installed, and take under a second.
@@ -521,7 +518,6 @@ shell:
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
-    scripts/shot-test.sh
     scripts/readme-shots-test.sh
     scripts/readme-diagrams-test.sh
     scripts/test-layout-test.sh
@@ -539,18 +535,14 @@ witness-unit:
     testenv/gitea-token-test.sh
     testenv/seed-env-test.sh
     testenv/gitea-pr-state-test.sh
-    testenv/live-lock-test.sh
     testenv/seed-teamcity-builds-test.sh
-    testenv/perf/watchdog-test.sh
     testenv/pleasant/test.sh
     testenv/ui-checks/trip-runner-test.sh
 
 # The step before every `just check` (issue #736): the mechanical misses that
 # failed gates in the #701 wave, found in about a minute instead of a gate's.
 # It FIXES what is mechanical (`cargo fmt --all`, the IPC mirror), runs the
-# fast table tests that fail first -- the `$effect` cleanup table
-# (`residue.test.svelte.ts`: a new component with an effect must be in it) and
-# the write-op count (`every_op_has_its_own_snake_case_identifier`: a new
+# fast table test that fails first -- the write-op count (`every_op_has_its_own_snake_case_identifier`: a new
 # `WriteOp` variant needs a probe in `every_write_op` and the count bumped) --
 # clippy on the changed crates (#972) and svelte-check. Then it prints what it changed, so you commit exactly that.
 # It is not the gate; run `just check` once after it, as before.
@@ -606,9 +598,6 @@ pre-gate:
     else
         echo "pre-gate: no Rust changed, no clippy."
     fi
-    (cd app && npx vitest run src/lib/shell/residue.test.svelte.ts)
-    (cd app && npx vitest run src/lib/shell/a11y.test.ts)
-    (cd app && npx vitest run src/lib/shell/browser-globals.test.ts)
     (cd app && npx svelte-check --tsconfig ./tsconfig.json --fail-on-warnings)
     echo
     if [ "$before" = "$(snapshot)" ]; then

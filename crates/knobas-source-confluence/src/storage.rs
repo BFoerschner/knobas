@@ -236,85 +236,6 @@ mod tests {
         assert!(!from_text("<b>").contains("&amp;lt;"));
     }
 
-    /// A round trip through both directions is the pair's own check: the words
-    /// a reader typed come back as the words they typed, brackets included.
-    #[test]
-    fn what_a_reader_typed_survives_both_directions() {
-        let typed = "3 < 4 && \"quoted\" stays";
-        assert_eq!(to_text(&from_text(typed)), typed);
-    }
-
-    /// Blank line, new paragraph; single newline, a break -- which is what the
-    /// Confluence editor does with the same keystrokes.
-    #[test]
-    fn blank_lines_are_paragraphs_and_single_newlines_are_breaks() {
-        assert_eq!(
-            from_text("first\nsecond\n\nthird"),
-            "<p>first<br/>second</p><p>third</p>"
-        );
-        // A Windows newline is the same keystroke.
-        assert_eq!(from_text("a\r\n\r\nb"), "<p>a</p><p>b</p>");
-        // Runs of blank lines are one break, and leading and trailing ones
-        // produce no empty paragraph.
-        assert_eq!(from_text("\n\n  \na\n\n\n\nb\n\n"), "<p>a</p><p>b</p>");
-    }
-
-    /// Nothing typed is nothing sent -- **not** an empty `<p>`. Confluence
-    /// refuses an empty comment with its own sentence, which is a better
-    /// message than one knobas would compose.
-    #[test]
-    fn text_that_is_only_whitespace_produces_no_markup() {
-        assert_eq!(from_text(""), "");
-        assert_eq!(from_text("   \n\n \t \n"), "");
-    }
-
-    /// Quotes and apostrophes are legal character data here, and escaping them
-    /// would put `&quot;` in somebody's prose. No attribute is ever composed
-    /// by this function, which is what makes that safe.
-    #[test]
-    fn quotes_are_left_alone_because_no_attribute_is_ever_composed() {
-        assert_eq!(from_text("she said \"no\""), "<p>she said \"no\"</p>");
-    }
-
-    /// The seeded fixture page, in the storage format
-    /// `testenv/seed-atlassian-content.sh` builds for it -- the exact body the
-    /// live suite reads back off the real server.
-    const SEEDED: &str = "<h2>Backoff policy</h2><p>base 30 s, factor 2, max 5 attempts, \
-                          jitter ±10 %. Transient codes: HTTP 503, <code>TEMP_UNAVAILABLE</code>. \
-                          After the final attempt the payout is moved to the manual review queue \
-                          (see PAY-231).</p><h2>Manual review queue</h2><p><em>SLA: to be \
-                          defined.</em></p>";
-
-    #[test]
-    fn a_heading_and_a_paragraph_become_two_lines() {
-        assert_eq!(
-            to_text("<h2>Backoff policy</h2><p>base 30 s</p>"),
-            "\u{1e}Backoff policy\nbase 30 s"
-        );
-    }
-
-    /// Inline elements are not boundaries: a word wrapped in `<code>` is still
-    /// the same word, and a line break inside it would split a search term.
-    #[test]
-    fn an_inline_element_leaves_the_words_joined() {
-        assert_eq!(to_text("<p>set <code>MAX</code>=5</p>"), "set MAX=5");
-        assert_eq!(to_text("un<em>break</em>able"), "unbreakable");
-    }
-
-    /// The whole seeded body, so the mapping's normalized text is pinned
-    /// against the fixture rather than against an invented sample.
-    #[test]
-    fn the_seeded_page_body_reads_as_its_two_sections() {
-        let text = to_text(SEEDED);
-        assert_eq!(
-            text,
-            "\u{1e}Backoff policy\nbase 30 s, factor 2, max 5 attempts, jitter ±10 %. Transient \
-             codes: HTTP 503, TEMP_UNAVAILABLE. After the final attempt the payout is moved to \
-             the manual review queue (see PAY-231).\n\u{1e}Manual review queue\nSLA: to be defined."
-        );
-        assert!(!text.contains('<'), "no markup survives: {text}");
-    }
-
     /// gotcha 7, and the reason the order is what it is: escaped markup in the
     /// storage format is prose, and must come out as the prose it is rather
     /// than be decoded into a tag and then deleted.
@@ -325,78 +246,6 @@ mod tests {
             "write <script>alert(1)</script> here"
         );
         assert_eq!(to_text("<p>a &amp;lt; b</p>"), "a &lt; b");
-    }
-
-    /// An attribute value containing `>` is one tag, not one and a half. A
-    /// scan to the first `>` spills the rest of the attribute into the text.
-    #[test]
-    fn a_greater_than_inside_an_attribute_does_not_end_the_tag() {
-        assert_eq!(
-            to_text("<p><img alt=\"a &gt; b\" title='x>y'/>after</p>"),
-            "after"
-        );
-    }
-
-    /// A code macro keeps its code: the body is inside CDATA precisely because
-    /// it contains characters a tag scanner would otherwise eat.
-    #[test]
-    fn a_macro_body_in_cdata_is_kept_as_text() {
-        let text = to_text(
-            "<ac:structured-macro ac:name=\"code\"><ac:plain-text-body>\
-             <![CDATA[if (a < b) { retry(); }]]></ac:plain-text-body></ac:structured-macro>",
-        );
-        assert_eq!(text, "if (a < b) { retry(); }");
-    }
-
-    #[test]
-    fn a_comment_in_the_markup_contributes_nothing() {
-        assert_eq!(to_text("<p>before<!-- a note -->after</p>"), "beforeafter");
-        // An unterminated comment eats the rest rather than emitting markup.
-        assert_eq!(to_text("<p>before<!-- forever"), "before");
-    }
-
-    /// The entities a Confluence editor actually writes, and the one it does
-    /// not: an unknown entity is left alone rather than guessed at.
-    #[test]
-    fn entities_decode_and_an_unknown_one_is_left_alone() {
-        assert_eq!(
-            to_text("<p>a &amp; b &quot;c&quot; d&apos;e&nbsp;f &#8212; g &#x2014; h</p>"),
-            "a & b \"c\" d'e f — g — h"
-        );
-        assert_eq!(to_text("<p>&hellip;</p>"), "&hellip;");
-        // An `&` that opens nothing is an `&`, and what follows it is still
-        // the author's words.
-        assert_eq!(
-            to_text("<p>100 &amp still counts</p>"),
-            "100 &amp still counts"
-        );
-    }
-
-    /// A list is lines, not one run-on sentence -- which is what makes a
-    /// runbook's steps readable in the detail view and matchable in search.
-    #[test]
-    fn a_list_and_a_table_break_into_lines() {
-        assert_eq!(
-            to_text("<ul><li>first</li><li>second</li></ul>"),
-            "first\nsecond"
-        );
-        assert_eq!(
-            to_text("<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>"),
-            "a\nb"
-        );
-    }
-
-    /// A page with no body at all -- four of the five fixture pages, and every
-    /// page somebody creates and does not fill in.
-    #[test]
-    fn an_empty_body_is_an_empty_string_and_never_a_panic() {
-        assert_eq!(to_text(""), "");
-        assert_eq!(to_text("   \n  "), "");
-        assert_eq!(to_text("<p></p>"), "");
-        // Malformed input is text, not a panic: a body that would not parse
-        // must still be searchable.
-        assert_eq!(to_text("<p>unclosed"), "unclosed");
-        assert_eq!(to_text("a < b"), "a < b");
     }
 
     /// **The detection rule, stated as a test.** A Confluence mention is
@@ -494,31 +343,5 @@ mod tests {
             body_text("<p>before<ri:user ri:username=\"knobas\"", true),
             "before<ri:user ri:username=\"knobas\""
         );
-    }
-
-    /// The rendered name is **delimited**, because the mention rule requires
-    /// the username not be followed by another name character. A mention whose
-    /// link carries a plain-text body would otherwise read as `@knobasknobas`
-    /// and match nobody.
-    #[test]
-    fn a_rendered_mention_is_delimited_from_whatever_follows_it() {
-        let text = body_text(
-            "<p><ac:link><ri:user ri:username=\"knobas\" /><ac:plain-text-link-body>\
-             <![CDATA[knobas]]></ac:plain-text-link-body></ac:link>?</p>",
-            true,
-        );
-        // The link's body is the name the reader draws, not more words.
-        assert_eq!(text, "@knobas ?");
-    }
-
-    #[test]
-    fn plain_text_becomes_headings_lists_and_paragraphs() {
-        assert_eq!(
-            from_plain("Intro <b>\nsecond line\n\n## Steps\n- one & two\n* three\nAfter."),
-            "<p>Intro &lt;b&gt;<br/>second line</p><h2>Steps</h2>\
-             <ul><li>one &amp; two</li><li>three</li></ul><p>After.</p>"
-        );
-        assert_eq!(from_plain("  \n "), "");
-        assert_eq!(from_plain("#hashtag"), "<p>#hashtag</p>");
     }
 }

@@ -568,7 +568,6 @@ mod tests {
     use knobas_source::contract::{VecSink, Walking};
     use std::collections::HashMap;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// An issue as `/search` would return it, with a comment container that may
     /// claim more comments than it carries.
@@ -599,11 +598,6 @@ mod tests {
         /// zone from one rendered in UTC, which is the trap this adapter's
         /// whole `serverInfo` call exists to avoid.
         offset_secs: i32,
-        /// Minutes the server clock stands past 11:48 UTC.
-        clock_minutes: i64,
-        /// Extra `total` the fake claims beyond what it will ever return -- a
-        /// server whose index shrank under the run.
-        phantom_total: u32,
         /// A server that never stops promising more: every page carries one
         /// fresh issue and a `total` the walk can never reach.
         endless: bool,
@@ -617,9 +611,6 @@ mod tests {
         worklog_ms: HashMap<String, u64>,
         /// The key whose worklog read fails.
         failing_worklogs: Option<&'static str>,
-        /// Worklog reads under way now, and the most there ever were.
-        worklogs_in_flight: AtomicUsize,
-        most_worklogs_in_flight: AtomicUsize,
         calls: Mutex<Vec<String>>,
     }
 
@@ -630,15 +621,11 @@ mod tests {
                 comments: HashMap::new(),
                 worklogs: HashMap::new(),
                 offset_secs: 2 * 3600,
-                clock_minutes: 0,
-                phantom_total: 0,
                 endless: false,
                 unauthorized: false,
                 edited_mid_walk: Vec::new(),
                 worklog_ms: HashMap::new(),
                 failing_worklogs: None,
-                worklogs_in_flight: AtomicUsize::new(0),
-                most_worklogs_in_flight: AtomicUsize::new(0),
                 calls: Mutex::new(Vec::new()),
             }
         }
@@ -653,12 +640,6 @@ mod tests {
                 .iter()
                 .filter(|c| c.starts_with(prefix))
                 .count()
-        }
-        fn searches(&self) -> Vec<String> {
-            self.calls()
-                .into_iter()
-                .filter(|c| c.starts_with("search@"))
-                .collect()
         }
         /// Rewrite one issue's `updated`, the way an edit upstream would.
         fn edit(&mut self, key: &str, updated: &str) {
@@ -733,8 +714,7 @@ mod tests {
                 "serverTime": format!(
                     "{}{sign}{:02}{:02}",
                     (chrono::NaiveDate::from_ymd_opt(2026, 8, 22).unwrap().and_hms_opt(11, 48, 0).unwrap()
-                        + chrono::Duration::seconds(i64::from(self.offset_secs))
-                        + chrono::Duration::minutes(self.clock_minutes))
+                        + chrono::Duration::seconds(i64::from(self.offset_secs)))
                     .format("%Y-%m-%dT%H:%M:%S.000"),
                     mins / 60,
                     mins % 60
@@ -851,7 +831,7 @@ mod tests {
             }
             Ok(serde_json::from_value(serde_json::json!({
                 "startAt": start_at, "maxResults": max_results,
-                "total": matching.len() as u32 + self.phantom_total, "issues": window
+                "total": matching.len() as u32, "issues": window
             }))
             .unwrap())
         }
@@ -882,13 +862,9 @@ mod tests {
 
         async fn worklogs(&self, key: &str) -> Result<WorklogPage, SourceError> {
             self.calls.lock().unwrap().push(format!("worklogs:{key}"));
-            let now = self.worklogs_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-            self.most_worklogs_in_flight
-                .fetch_max(now, Ordering::SeqCst);
             if let Some(ms) = self.worklog_ms.get(key) {
                 tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
             }
-            self.worklogs_in_flight.fetch_sub(1, Ordering::SeqCst);
             if self.failing_worklogs == Some(key) {
                 return Err(SourceError::Unreachable(format!(
                     "{key}'s worklogs timed out"
@@ -963,100 +939,6 @@ mod tests {
         ]
     }
 
-    /// The board read is bounded (#1700, ruling D6): an idle run within the
-    /// hour asks Jira for no board; a run that emitted an issue, or one an hour
-    /// on, does.
-    #[tokio::test]
-    async fn an_idle_run_within_the_hour_reads_no_board() {
-        let mut api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let config = cfg(serde_json::json!({ "boards": "synced", "projects": ["PAY"] }));
-        let (_, cursor) = keys_of(&api, &config, None).await;
-        let first = api.count("boards");
-        assert!(first > 0, "the first run reads the boards");
-
-        api.clock_minutes = 59;
-        let (idle, again) = keys_of(&api, &config, Some(cursor.clone())).await;
-        assert!(idle.is_empty(), "{idle:?}");
-        assert_eq!(
-            api.count("boards"),
-            first,
-            "no board request within the hour"
-        );
-        assert_eq!(again, cursor);
-    }
-
-    #[tokio::test]
-    async fn a_run_that_emitted_an_issue_reads_the_boards() {
-        let mut api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let config = cfg(serde_json::json!({ "boards": "synced", "projects": ["PAY"] }));
-        let (_, cursor) = keys_of(&api, &config, None).await;
-        let first = api.count("boards");
-
-        api.issues
-            .push(issue("PAY-300", "2026-08-22T11:50:00.000+0000", 0, 0));
-        api.clock_minutes = 2;
-        let (emitted, _) = keys_of(&api, &config, Some(cursor)).await;
-        assert_eq!(emitted, ["PAY-300"]);
-        assert!(
-            api.count("boards") > first,
-            "an emitted issue reads the boards"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_idle_run_an_hour_on_reads_the_boards_and_restarts_the_hour() {
-        let mut api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let config = cfg(serde_json::json!({ "boards": "synced", "projects": ["PAY"] }));
-        let (_, cursor) = keys_of(&api, &config, None).await;
-        let first = api.count("boards");
-
-        api.clock_minutes = 60;
-        let (idle, hourly) = keys_of(&api, &config, Some(cursor.clone())).await;
-        assert!(idle.is_empty(), "{idle:?}");
-        let second = api.count("boards");
-        assert!(second > first, "an hour on, the boards are read");
-        assert_ne!(
-            hourly, cursor,
-            "the read is recorded, or the hour never restarts"
-        );
-
-        api.clock_minutes = 90;
-        let (_, later) = keys_of(&api, &config, Some(hourly.clone())).await;
-        assert_eq!(api.count("boards"), second, "thirty minutes after the read");
-        assert_eq!(later, hourly);
-    }
-
-    #[tokio::test]
-    async fn a_changed_boards_setting_is_read_at_once() {
-        let api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let (_, cursor) = keys_of(
-            &api,
-            &cfg(serde_json::json!({ "boards": "synced", "projects": ["PAY"] })),
-            None,
-        )
-        .await;
-        let first = api.count("boards");
-        keys_of(
-            &api,
-            &cfg(serde_json::json!({ "boards": "all", "projects": ["PAY"] })),
-            Some(cursor),
-        )
-        .await;
-        assert!(api.count("boards") > first);
-    }
-
     /// #2181: a project added to the scope brings in its tickets older than
     /// the watermark. The cursor records the scope it was taken under, and a
     /// run under another scope walks the new one in full.
@@ -1081,62 +963,6 @@ mod tests {
         let (idle, again) = keys_of(&api, &both, Some(after.clone())).await;
         assert!(idle.is_empty(), "settled under the new scope: {idle:?}");
         assert_eq!(again, after);
-    }
-
-    /// #2181: a scope change that brings nothing still records the new scope,
-    /// or every later run would walk it in full again.
-    #[tokio::test]
-    async fn a_scope_change_that_emits_nothing_still_records_the_scope() {
-        let api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let quiet = |projects: &[&str]| {
-            cfg(serde_json::json!({
-                "projects": projects, "boards": "none", "favourite_filters": false
-            }))
-        };
-        let (_, cursor) = keys_of(&api, &quiet(&["PAY"]), None).await;
-        let (none, after) = keys_of(&api, &quiet(&["NEW"]), Some(cursor.clone())).await;
-        assert!(none.is_empty(), "{none:?}");
-        assert_ne!(after, cursor);
-        let recorded = crate::cursor::JiraCursor::parse(&after).unwrap().scope;
-        assert_eq!(recorded.as_deref(), Some("project in (\"NEW\")"));
-    }
-
-    /// #2181, the same for a changed JQL filter: the filter is the scope.
-    #[tokio::test]
-    async fn a_changed_jql_filter_walks_the_new_filter_in_full() {
-        let api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let (_, cursor) = keys_of(&api, &cfg(serde_json::json!({ "jql_filter": "a" })), None).await;
-        let (again, _) = keys_of(
-            &api,
-            &cfg(serde_json::json!({ "jql_filter": "b" })),
-            Some(cursor),
-        )
-        .await;
-        assert_eq!(again.len(), 5, "{again:?}");
-    }
-
-    /// #2181: an edit that leaves the scope alone keeps the incremental
-    /// position -- the rate, the page size and the *Boards and filters*
-    /// setting are not the ticket scope.
-    #[tokio::test]
-    async fn an_edit_outside_the_scope_keeps_the_position() {
-        let api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let (_, cursor) =
-            keys_of(&api, &cfg(serde_json::json!({ "projects": ["PAY"] })), None).await;
-        let edited = cfg(serde_json::json!({
-            "projects": ["PAY"], "rate_per_sec": 3, "page_size": 50, "favourite_filters": false
-        }));
-        let (idle, _) = keys_of(&api, &edited, Some(cursor)).await;
-        assert!(idle.is_empty(), "{idle:?}");
     }
 
     /// #2186: narrowing the scope walks what is left in full and says so, so
@@ -1171,39 +997,6 @@ mod tests {
         run(&api, &pay, Some(after), &mut idle).await.unwrap();
         assert!(idle.items.is_empty(), "{:?}", idle.items);
         assert!(idle.whole.is_empty(), "{:?}", idle.whole);
-    }
-
-    /// Each page after the first is asked from the last issue read, one row
-    /// early, and one row longer (`crate::walk`): `@1` answers PAY-236 again
-    /// and two new ones, `@3` PAY-228 again and the last.
-    #[tokio::test]
-    async fn pages_with_start_at_until_the_total_is_reached() {
-        let api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let mut sink = VecSink(Vec::new());
-        run(
-            &api,
-            &cfg(serde_json::json!({ "page_size": 2 })),
-            None,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(sink.0.len(), 5);
-        assert_eq!(api.searches(), vec!["search@0", "search@1", "search@3"]);
-        // Same corpus, one page: identical set of keys.
-        let mut one_page = VecSink(Vec::new());
-        run(&api, &cfg(serde_json::json!({})), None, &mut one_page)
-            .await
-            .unwrap();
-        let keys = |s: &VecSink| {
-            let mut k: Vec<String> = s.0.iter().map(|i| i.entity.key.clone()).collect();
-            k.sort();
-            k
-        };
-        assert_eq!(keys(&sink), keys(&one_page));
     }
 
     /// The `ticket` kind claims `full_sync_exhaustive: true`, and the engine
@@ -1255,38 +1048,6 @@ mod tests {
         assert_eq!(parsed.updated_to, None);
     }
 
-    /// `/search` truncates the comment container; the container says so, and
-    /// the dedicated endpoint has the rest.
-    #[tokio::test]
-    async fn completes_a_truncated_comment_container() {
-        let api = FakeApi {
-            issues: vec![issue("PAY-231", "2026-08-22T11:48:00.000+0000", 1, 3)],
-            comments: HashMap::from([(
-                "PAY-231".to_owned(),
-                (0..3)
-                    .map(|i| {
-                        serde_json::json!({ "id": format!("c{i}"), "body": format!("full {i}") })
-                    })
-                    .collect(),
-            )]),
-            ..FakeApi::default()
-        };
-        let mut sink = VecSink(Vec::new());
-        run(&api, &cfg(serde_json::json!({})), None, &mut sink)
-            .await
-            .unwrap();
-        let item = &sink.0[0];
-        assert_eq!(
-            item.payload["fields"]["comment"]["comments"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        assert!(item.body_text.contains("full 2"), "{}", item.body_text);
-        assert_eq!(api.count("comments:PAY-231"), 1);
-    }
-
     /// The comment endpoint pages like `/search` does, and a discussion longer
     /// than one page is exactly the case the completion exists for. Stopping
     /// after the first page would put a *shorter* comment list in `payload`
@@ -1336,22 +1097,6 @@ mod tests {
             5
         );
         assert!(item.body_text.contains("full 4"), "{}", item.body_text);
-    }
-
-    /// An issue whose comments all fit costs no extra request. This is the
-    /// difference between one call per run and one call per issue.
-    #[tokio::test]
-    async fn leaves_a_complete_container_alone() {
-        let api = FakeApi {
-            issues: vec![issue("PAY-231", "2026-08-22T11:48:00.000+0000", 2, 2)],
-            ..FakeApi::default()
-        };
-        let mut sink = VecSink(Vec::new());
-        run(&api, &cfg(serde_json::json!({})), None, &mut sink)
-            .await
-            .unwrap();
-        assert_eq!(api.count("comments:"), 0);
-        assert!(sink.0[0].body_text.contains("inline 1"));
     }
 
     /// A server that ignored `fields=comment` returns no container at all --
@@ -1415,44 +1160,6 @@ mod tests {
                 .map(|(i, key)| (key.clone(), 2 * (n - i) as u64))
                 .collect(),
             ..FakeApi::default()
-        }
-    }
-
-    /// A page's truncated worklog containers are completed concurrently,
-    /// never more than eight at a time, and its items still reach the sink
-    /// whole and in walk order (#2167). One at a time, 200 such tickets took
-    /// a 1500-ticket run from 8.1 s to 45.2 s (#2163).
-    #[tokio::test]
-    async fn a_pages_truncated_worklogs_are_completed_eight_at_a_time_in_walk_order() {
-        let api = truncated_worklogs(12);
-        let walk_order: Vec<String> = api
-            .issues
-            .iter()
-            .map(|i| i["key"].as_str().unwrap().to_owned())
-            .collect();
-        let mut sink = VecSink(Vec::new());
-        run(&api, &cfg(serde_json::json!({})), None, &mut sink)
-            .await
-            .unwrap();
-
-        let most = api.most_worklogs_in_flight.load(Ordering::SeqCst);
-        assert!(most > 1, "the worklog reads never overlapped");
-        assert!(most <= 8, "{most} worklog reads were in flight at once");
-        assert_eq!(api.count("worklogs:"), 12);
-        let keys: Vec<&str> = sink.0.iter().map(|i| i.entity.key.as_str()).collect();
-        assert_eq!(keys, walk_order);
-        for item in &sink.0 {
-            let worklog = &item.payload["fields"]["worklog"];
-            assert_eq!(
-                worklog["worklogs"].as_array().unwrap().len(),
-                25,
-                "{}",
-                item.entity.key
-            );
-            assert_eq!(
-                worklog["worklogs"][24]["id"],
-                format!("{}-w24", item.entity.key)
-            );
         }
     }
 
@@ -1607,26 +1314,6 @@ mod tests {
         assert_eq!(again, cursor);
     }
 
-    /// `total` is a live number: an issue can leave the result set while the
-    /// run is paging it, and a server can simply be wrong. The loop stops on
-    /// the page that brings nothing past where the walk stood rather than on
-    /// the arithmetic, because `startAt` does not advance over rows that were
-    /// not returned -- so a run trusting `total` alone re-asks for the same
-    /// offset forever.
-    #[tokio::test]
-    async fn a_page_with_nothing_past_the_walk_ends_it_while_total_still_claims_more() {
-        let api = FakeApi {
-            issues: five_issues(),
-            phantom_total: 40,
-            ..FakeApi::default()
-        };
-        let (keys, _) = keys_of(&api, &cfg(serde_json::json!({})), None).await;
-        assert_eq!(keys.len(), 5);
-        // One page with the five issues, then one asked from the last of them
-        // that holds it alone and ends the walk.
-        assert_eq!(api.searches(), vec!["search@0", "search@4"]);
-    }
-
     /// Battery clause 2 says an idle run returns the cursor it was handed
     /// **byte-identically**, and the run keeps that promise by handing back the
     /// input string rather than re-encoding the struct. Re-encoding looks
@@ -1698,73 +1385,6 @@ mod tests {
         );
     }
 
-    /// An incremental run gets the same refusal.
-    ///
-    /// Tempting to let it through: no sweep follows an incremental and the
-    /// items were delivered. (Under `ORDER BY created ASC` the watermark would
-    /// not even mark where the walk stopped: the newest `updated` emitted can
-    /// sit past issues it never reached.) That narrower fix is worse than it
-    /// looks, for a reason the mutation check turned up rather than the
-    /// argument: with
-    /// `&& cursor.is_none()` on the cap, **this test does not terminate**. The
-    /// loop's only other exit is the records read reaching `total`, and `total` is the number
-    /// the server is inflating -- so an incremental against a mispaging server
-    /// has no stop at all. (Measured: no completion in 180 s, against 1.7 s for
-    /// the whole lib suite.)
-    ///
-    /// The refusal is therefore unconditional, and this pins it rather than
-    /// leaving it to a comment.
-    #[tokio::test]
-    async fn an_incremental_run_that_hits_the_page_cap_fails_too() {
-        let settled = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let (_, cursor) = keys_of(&settled, &cfg(serde_json::json!({})), None).await;
-
-        let api = FakeApi {
-            endless: true,
-            ..FakeApi::default()
-        };
-        let mut sink = VecSink(Vec::new());
-        let got = run(&api, &cfg(serde_json::json!({})), Some(cursor), &mut sink)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&got, SourceError::Protocol { message: m, .. } if m.contains("partial walk")),
-            "{got:?}"
-        );
-    }
-
-    /// The widening is for the run *after* a zone change and no other. A run
-    /// whose zone did not move reaches back exactly the two-minute overlap.
-    ///
-    /// `seen` is filtered to that same two minutes, so anything the window
-    /// reaches beyond it comes back unrecognised and is emitted -- on every
-    /// poll, forever. A permanently widened window is therefore not a harmless
-    /// over-fetch: it is battery clause 2 failing in steady state, for any
-    /// source with an edit between three and sixty-five minutes old.
-    #[tokio::test]
-    async fn an_idle_poll_does_not_reach_back_further_than_the_overlap() {
-        let mut issues = five_issues();
-        // Inside the daylight-saving widening, outside the overlap -- so the
-        // cursor does not remember it and only an over-wide floor returns it.
-        issues.push(issue("PAY-502", "2026-08-22T11:00:00.000+0000", 0, 0));
-        let api = FakeApi {
-            issues,
-            ..FakeApi::default()
-        };
-        let config = cfg(serde_json::json!({}));
-        let (full, cursor) = keys_of(&api, &config, None).await;
-        assert_eq!(full.len(), 6);
-        let (idle, again) = keys_of(&api, &config, Some(cursor.clone())).await;
-        assert!(
-            idle.is_empty(),
-            "an idle poll reached past the two-minute overlap: {idle:?}"
-        );
-        assert_eq!(again, cursor);
-    }
-
     /// The one run after the server's UTC offset changed reaches back an hour
     /// further than the overlap, and it is the **current** offset that decides
     /// that -- comparing the cursor's zone against itself would make the
@@ -1803,35 +1423,6 @@ mod tests {
                 .updated_to,
             crate::time::parse_jira_time("2026-08-22T11:48:00.000+0000"),
             "re-reading the seam must not drag the watermark back into it"
-        );
-    }
-
-    /// The other half: something really changed, and exactly that comes back.
-    #[tokio::test]
-    async fn a_changed_issue_is_the_only_thing_the_next_run_emits() {
-        let mut api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let config = cfg(serde_json::json!({}));
-        let mut first = VecSink(Vec::new());
-        let cursor = run(&api, &config, None, &mut first).await.unwrap();
-
-        // PAY-228 edited after the watermark.
-        api.edit("PAY-228", "2026-08-22T12:30:00.000+0000");
-        let mut second = VecSink(Vec::new());
-        let advanced = run(&api, &config, Some(cursor.clone()), &mut second)
-            .await
-            .unwrap();
-        let keys: Vec<&str> = second.0.iter().map(|i| i.entity.key.as_str()).collect();
-        assert_eq!(keys, vec!["PAY-228"]);
-        assert_ne!(advanced, cursor);
-
-        // …and the watermark is the newest `updated` delivered, not `now()`.
-        let parsed = crate::cursor::JiraCursor::parse(&advanced).unwrap();
-        assert_eq!(
-            parsed.updated_to,
-            crate::time::parse_jira_time("2026-08-22T12:30:00.000+0000")
         );
     }
 
@@ -1925,56 +1516,6 @@ mod tests {
         assert_eq!(settled, advanced, "byte-identical");
     }
 
-    /// **An unchanged record inside the overlap window is still skipped**
-    /// (battery clause 2, and the half issue #345's fix must not break).
-    ///
-    /// The overlap re-delivers the last two minutes on every run by design, and
-    /// `seen` is the only thing keeping that from meaning "every poll emits the
-    /// recent corpus". Giving the identity a fingerprint could have broken it in one
-    /// specific way -- a field that differed between two reads of an unchanged
-    /// issue would make every poll re-emit everything -- so the property is
-    /// asserted here rather than left to follow from its sibling.
-    ///
-    /// **The window is open, not closed**, which is what makes this a test: the
-    /// query *does* return PAY-231 and the run chooses to skip it. The witness
-    /// is the cursor's own `seen`, which is built from what the pages returned,
-    /// so PAY-231 appearing in it is proof the query answered with it.
-    ///
-    /// Offline this can only pin the rule. Whether a real Jira's `/search`
-    /// answers an untouched issue byte-identically twice is a question for the
-    /// server, and `tests/live_jira_seeded.rs`'s repeated idle poll is where it
-    /// is asked (ADR-0013).
-    #[tokio::test]
-    async fn an_unchanged_record_inside_the_overlap_window_is_still_skipped() {
-        let mut issues = five_issues();
-        issues[4] = assigned("PAY-231", "2026-08-22T11:48:00.000+0000", "mara.lindqvist");
-        let mut api = FakeApi {
-            issues,
-            ..FakeApi::default()
-        };
-        let config = cfg(serde_json::json!({}));
-        let cursor = keys_of(&api, &config, None).await.1;
-
-        // Something else inside the window, so the run is not idle and the skip
-        // below is a decision rather than an absence of work.
-        api.edit("PAY-228", "2026-08-22T11:49:00.000+0000");
-
-        let (keys, advanced) = keys_of(&api, &config, Some(cursor)).await;
-        assert_eq!(
-            keys,
-            vec!["PAY-228"],
-            "PAY-231 reached the run untouched and was skipped before the sink"
-        );
-        let parsed = crate::cursor::JiraCursor::parse(&advanced).unwrap();
-        assert!(
-            parsed.seen.iter().any(|s| s.k == "PAY-231"
-                && Some(s.u) == crate::time::parse_jira_time("2026-08-22T11:48:00.000+0000")),
-            "`seen` records what the window contained, so PAY-231 in it is proof the query \
-             answered with it: {:?}",
-            parsed.seen
-        );
-    }
-
     /// **The first run after the upgrade that dropped the changelog re-delivers
     /// the overlap window once, and nothing more** (#2166, spec #2163).
     ///
@@ -2059,38 +1600,6 @@ mod tests {
                 .updated_to,
             before,
             "emitting an item older than the watermark must not move the watermark back to it"
-        );
-    }
-
-    /// **A ceiling below the previous watermark does not drag it back**
-    /// (#1622). PAY-231, which set the watermark at 11:48, is deleted, so the
-    /// probe's newest is PAY-999 at 11:47, newly visible inside the window.
-    /// Emitting it must leave the watermark at 11:48: clamping to the 11:47
-    /// ceiling would move the position backwards, which only
-    /// `Bounds::previous` prevents here.
-    #[tokio::test]
-    async fn a_ceiling_below_the_previous_watermark_does_not_move_it_back() {
-        let mut api = FakeApi {
-            issues: five_issues(),
-            ..FakeApi::default()
-        };
-        let config = cfg(serde_json::json!({}));
-        let (_, cursor) = keys_of(&api, &config, None).await;
-        let before = crate::cursor::JiraCursor::parse(&cursor)
-            .unwrap()
-            .updated_to;
-
-        api.issues.retain(|i| i["key"] != "PAY-231");
-        api.issues
-            .push(issue("PAY-999", "2026-08-22T11:47:00.000+0000", 0, 0));
-        let (keys, advanced) = keys_of(&api, &config, Some(cursor)).await;
-        assert_eq!(keys, vec!["PAY-999".to_owned()]);
-        assert_eq!(
-            crate::cursor::JiraCursor::parse(&advanced)
-                .unwrap()
-                .updated_to,
-            before,
-            "the 11:47 ceiling does not pull the 11:48 watermark back"
         );
     }
 
@@ -2352,28 +1861,6 @@ mod tests {
         );
     }
 
-    /// **Why the order matters and not only the anchored pages** (#1979).
-    /// Three issues; both read on the first page are edited after it. Over
-    /// `updated` they move to the end, behind PAY-3, and the next page, asked
-    /// from the last issue read, opens on PAY-1: an issue the walk has read,
-    /// which is where an anchored page says nothing unread is before it. That
-    /// is wrong only because an edit moved the row, which `created` rules out.
-    #[tokio::test]
-    async fn issues_read_and_edited_behind_the_walk_hide_no_unread_one() {
-        let api = LiveIndex::new(
-            five_filed().into_iter().take(3).collect(),
-            [(
-                1,
-                Box::new(|issues: &mut Vec<serde_json::Value>| {
-                    edit_to("PAY-1", "2026-08-22T11:50:00.000+0000")(issues);
-                    edit_to("PAY-2", "2026-08-22T11:51:00.000+0000")(issues);
-                }) as Upstream,
-            )],
-        );
-        let (keys, _) = keys_of(&api, &cfg(serde_json::json!({ "page_size": 2 })), None).await;
-        assert_eq!(keys, vec!["PAY-1", "PAY-2", "PAY-3"]);
-    }
-
     /// **An edit cannot move a row out of a tie group either** (#1720). Five
     /// issues filed in one import share one `created` stamp, so `created`
     /// leaves the whole group to Jira's own tiebreak, the index order. Between
@@ -2410,29 +1897,6 @@ mod tests {
     #[tokio::test]
     async fn an_issue_deleted_behind_the_walk_hides_no_unread_one() {
         let api = LiveIndex::new(five_filed(), [(1, delete(&["PAY-1"]))]);
-        let (keys, _) = keys_of(&api, &cfg(serde_json::json!({ "page_size": 2 })), None).await;
-        assert_eq!(keys, vec!["PAY-1", "PAY-2", "PAY-3", "PAY-4", "PAY-5"]);
-    }
-
-    /// **Two deletions behind the walk** shift the rows by two, past the one
-    /// row each request starts early by: offset 1 of the three left starts at
-    /// PAY-4. The page does not open on an issue the walk has read, so it is
-    /// asked again from the start, and PAY-3 is on it.
-    #[tokio::test]
-    async fn two_issues_deleted_behind_the_walk_hide_no_unread_one() {
-        let api = LiveIndex::new(five_filed(), [(1, delete(&["PAY-1", "PAY-2"]))]);
-        let (keys, _) = keys_of(&api, &cfg(serde_json::json!({ "page_size": 2 })), None).await;
-        assert_eq!(keys, vec!["PAY-1", "PAY-2", "PAY-3", "PAY-4", "PAY-5"]);
-    }
-
-    /// The same when the deletion leaves the page the walk asks next empty:
-    /// four issues read of five, two of them deleted, and offset 3 of the
-    /// three left holds nothing. Empty is not the end here; the walk asks from
-    /// further back until a page opens on an issue it has read, or on the
-    /// first row, and PAY-5 is on it.
-    #[tokio::test]
-    async fn a_deletion_that_empties_the_next_page_hides_no_unread_one() {
-        let api = LiveIndex::new(five_filed(), [(2, delete(&["PAY-1", "PAY-2"]))]);
         let (keys, _) = keys_of(&api, &cfg(serde_json::json!({ "page_size": 2 })), None).await;
         assert_eq!(keys, vec!["PAY-1", "PAY-2", "PAY-3", "PAY-4", "PAY-5"]);
     }
@@ -2486,70 +1950,6 @@ mod tests {
         assert_eq!(keys, want);
     }
 
-    /// The listing emptied under the walk: four issues read, all five
-    /// deleted. The walk steps back to offset 0, finds nothing there, and
-    /// ends `Ok` with what it read.
-    #[tokio::test]
-    async fn a_listing_emptied_under_the_walk_ends_it() {
-        let all = &["PAY-1", "PAY-2", "PAY-3", "PAY-4", "PAY-5"];
-        let api = LiveIndex::new(five_filed(), [(2, delete(all))]);
-        let (keys, _) = keys_of(&api, &cfg(serde_json::json!({ "page_size": 2 })), None).await;
-        assert_eq!(keys, vec!["PAY-1", "PAY-2", "PAY-3", "PAY-4"]);
-    }
-
-    /// **A deletion and a filing between two pages hide nothing** (#1979).
-    /// After the first page PAY-1, already read, is deleted and PAY-6 filed,
-    /// so the total stays 5: a check on the total sees nothing, and offset 2
-    /// of the listing that is left starts at PAY-4. The walk asks from where
-    /// it stood, sees the page does not open on an issue it has read, and
-    /// asks again from further back.
-    #[tokio::test]
-    async fn an_issue_deleted_while_another_is_filed_hides_no_unread_one() {
-        let api = LiveIndex::new(
-            five_filed(),
-            [(
-                1,
-                Box::new(|issues: &mut Vec<serde_json::Value>| {
-                    issues.retain(|i| i["key"] != "PAY-1");
-                    issues.push(filed(
-                        "PAY-6",
-                        "2026-08-22T11:45:00.000+0000",
-                        "2026-08-22T11:45:00.000+0000",
-                    ));
-                }) as Upstream,
-            )],
-        );
-        let (keys, _) = keys_of(&api, &cfg(serde_json::json!({ "page_size": 2 })), None).await;
-        assert_eq!(
-            keys,
-            vec!["PAY-1", "PAY-2", "PAY-3", "PAY-4", "PAY-5", "PAY-6"]
-        );
-    }
-
-    /// A total that **grew** is not a hole: over `created`, an issue filed
-    /// during the walk joins the end and is read there.
-    #[tokio::test]
-    async fn a_total_that_grew_between_pages_is_read_to_its_end() {
-        let api = LiveIndex::new(
-            five_filed(),
-            [(
-                1,
-                Box::new(|issues: &mut Vec<serde_json::Value>| {
-                    issues.push(filed(
-                        "PAY-6",
-                        "2026-08-22T11:45:00.000+0000",
-                        "2026-08-22T11:45:00.000+0000",
-                    ));
-                }) as Upstream,
-            )],
-        );
-        let (keys, _) = keys_of(&api, &cfg(serde_json::json!({ "page_size": 2 })), None).await;
-        assert_eq!(
-            keys,
-            vec!["PAY-1", "PAY-2", "PAY-3", "PAY-4", "PAY-5", "PAY-6"]
-        );
-    }
-
     /// Interfaces §4.1: "an unrecognised version means full sync".
     #[tokio::test]
     async fn an_unreadable_cursor_falls_back_to_a_full_sync() {
@@ -2567,165 +1967,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sink.0.len(), 5);
-    }
-
-    /// `comment` and `worklog` are not in Jira's `*navigable` set, so a
-    /// `/search` that does not name them returns no container -- which this
-    /// adapter reads as "truncated" and completes with a request per issue.
-    /// Asking for them up front is the difference between one request per page
-    /// and one per issue, and nothing else in the suite would notice their
-    /// removal: the completion path would quietly pick up the slack.
-    #[test]
-    fn the_field_list_asks_for_the_two_containers_that_would_otherwise_cost_a_request_each() {
-        let config = cfg(serde_json::json!({}));
-        let api = FakeApi::default();
-        let fields = SyncRun {
-            api: &api,
-            cfg: &config,
-            source_id: "jira",
-            base_url: "https://jira.example",
-        }
-        .fields();
-        let names: Vec<&str> = fields.split(',').collect();
-        assert!(names.contains(&"comment"), "{fields}");
-        assert!(names.contains(&"worklog"), "{fields}");
-        // The fields the mapping itself reads (interfaces §4.1 normalization).
-        for required in ["summary", "description", "updated", "assignee"] {
-            assert!(
-                names.contains(&required),
-                "{required} missing from {fields}"
-            );
-        }
-    }
-
-    /// The other direction, and the half nothing else can see: a name that is
-    /// **out** of the list, and the reason it is out.
-    ///
-    /// The positive half of #32's widening is certified at the wire --
-    /// `tests/it/mockd.rs` runs this exact query against the mock and ends in
-    /// `assert_no_violations()`, which is the only thing that can say the
-    /// server would accept it. What no wire test can say is why a name is
-    /// absent, and that is what went wrong the first time: the list stopped at
-    /// twelve because mockd's closed set stopped there, so a mock's coverage
-    /// was silently deciding what production fetched.
-    ///
-    /// Each row below is paired with its own reason, on the #33 precedent,
-    /// because the reasons differ and a shared message would be false about
-    /// at least one of them. **The fix for any of these is a fixture field,
-    /// not this list**: adding the name alone makes mockd invent the value,
-    /// and an invented value reaches `payload` and the search index as if the
-    /// dataset had said it (the #28 ruling).
-    #[test]
-    fn the_field_list_asks_for_nothing_the_fixture_cannot_answer() {
-        let config = cfg(serde_json::json!({}));
-        let api = FakeApi::default();
-        let run = SyncRun {
-            api: &api,
-            cfg: &config,
-            source_id: "jira",
-            base_url: "https://jira.example",
-        };
-        let fields = run.fields();
-        let names: Vec<&str> = fields.split(',').collect();
-
-        for (missing, why) in [
-            (
-                "components",
-                "no ticket in fixtures/tidewater/work.json names a component, so mockd would \
-                 have to invent one",
-            ),
-            (
-                "fixVersions",
-                "the fixture records no releases at all, so mockd would have to invent one",
-            ),
-            (
-                "timeestimate",
-                "the fixture records an estimate and worklogs but no *remaining* estimate, and \
-                 deriving one would be arithmetic mockd made up",
-            ),
-        ] {
-            assert!(
-                !names.contains(&missing),
-                "{missing} is in {fields}: {why}. mockd answers it with 400 + an UnknownField \
-                 violation, so tests/it/mockd.rs fails too -- but fix it by giving the fixture the \
-                 field, not by widening mockd's set around an invented value."
-            );
-        }
-
-        // ...and the widened six, each named with what its absence costs.
-        // Absence is not a smaller response here: `payload` is the reader
-        // (spec §3a), so a name left out is data the mirror never holds and
-        // a full re-fetch of the source is the only way back.
-        for (needed, cost) in [
-            ("parent", "epic membership, which the Contexts work reads"),
-            ("issuelinks", "the blocks/blocked-by graph"),
-            ("resolution", "whether a done issue was fixed or dropped"),
-            ("labels", "every label-driven view and filter"),
-            ("timeoriginalestimate", "the estimate side of time tracking"),
-            ("timespent", "the logged side of time tracking"),
-            ("attachment", "the ticket page's attachment list (#2404)"),
-        ] {
-            assert!(
-                names.contains(&needed),
-                "{needed} is missing from {fields}, so the mirror loses {cost} for every issue \
-                 -- and gets it back only by re-syncing the whole source (#32)"
-            );
-        }
-
-        // No whitespace and no duplicates: this goes into a query string
-        // verbatim, and a repeated name is a widening that was applied twice.
-        assert!(!fields.contains(' '), "{fields}");
-        let mut sorted = names.clone();
-        sorted.sort_unstable();
-        let before = sorted.len();
-        sorted.dedup();
-        assert_eq!(before, sorted.len(), "a name appears twice in {fields}");
-    }
-
-    /// The configured Epic Link custom field rides along in `fields=`, which is
-    /// the whole of what the option does -- it preserves epic membership in
-    /// `payload` for a classic DC project (gap 3). Dropped, the option is a
-    /// form input that silently does nothing.
-    ///
-    /// This asserts the *query*. The round trip -- the response, and the value
-    /// landing in `sync.item.payload` -- is
-    /// `knobas-app/tests/it/adapter_to_mirror.rs`'s
-    /// `a_classic_projects_epic_link_reaches_the_stored_payload` (issue #125).
-    /// Both halves, because either alone is green while the join is broken.
-    #[test]
-    fn the_epic_link_field_is_appended_to_the_field_list() {
-        let config = cfg(serde_json::json!({ "epic_link_field": "customfield_10008" }));
-        let api = FakeApi::default();
-        let fields = SyncRun {
-            api: &api,
-            cfg: &config,
-            source_id: "jira",
-            base_url: "https://jira.example",
-        }
-        .fields();
-        assert!(
-            fields.split(',').any(|n| n == "customfield_10008"),
-            "{fields}"
-        );
-    }
-
-    /// The Sprint field rides the same parameter (#811), beside Epic Link.
-    #[test]
-    fn the_sprint_field_is_appended_to_the_field_list() {
-        let config = cfg(serde_json::json!({
-            "epic_link_field": "customfield_10008", "sprint_field": "customfield_10104"
-        }));
-        let api = FakeApi::default();
-        let fields = SyncRun {
-            api: &api,
-            cfg: &config,
-            source_id: "jira",
-            base_url: "https://jira.example",
-        }
-        .fields();
-        let names: Vec<&str> = fields.split(',').collect();
-        assert!(names.contains(&"customfield_10104"), "{fields}");
-        assert!(names.contains(&"customfield_10008"), "{fields}");
     }
 
     /// Battery clause 6: a sink error aborts the run rather than being

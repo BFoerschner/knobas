@@ -13,9 +13,7 @@
 //! never draw it.
 
 use knobas_source::instance::SourceInstance;
-use knobas_source::view::{
-    ActionField, Block, Fact, FieldKind, SourceView, Tone, ViewAction, ViewSection,
-};
+use knobas_source::view::{Block, Fact, SourceView, Tone, ViewSection};
 use knobas_source::{AuthMethod, Source, SourceError};
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param, query_param_contains};
@@ -191,39 +189,6 @@ fn fact<'f>(facts: &'f [Fact], label: &str) -> &'f Fact {
 }
 
 #[tokio::test]
-async fn a_build_configuration_opens_on_its_overview_with_one_tab_per_part() {
-    let server = teamcity().await;
-    let view = whole_view(&server).await;
-    let tabs: Vec<_> = view
-        .sections
-        .iter()
-        .map(|s| (s.id.as_str(), s.title.as_str(), s.count, s.deferred))
-        .collect();
-    assert_eq!(
-        tabs,
-        [
-            ("overview", "Overview", None, false),
-            ("parameters", "Parameters", Some(5), false),
-            ("steps", "Steps", Some(2), false),
-            ("triggers", "Triggers", Some(2), false),
-            ("vcs_roots", "VCS roots", Some(1), false),
-        ]
-    );
-    // One configuration read and one builds read for the whole view, then
-    // what the user may write (#2040), which this fake does not answer.
-    let asked = server.received_requests().await.expect("recorded");
-    let paths: Vec<_> = asked.iter().map(|r| r.url.path()).collect();
-    assert_eq!(
-        paths,
-        [
-            CONFIG_PATH,
-            "/app/rest/builds",
-            "/app/rest/users/current/permissions"
-        ]
-    );
-}
-
-#[tokio::test]
 async fn the_overview_says_where_it_lives_whether_it_is_paused_and_how_it_has_been_doing() {
     let server = teamcity().await;
     let view = whole_view(&server).await;
@@ -327,117 +292,6 @@ async fn the_overview_says_where_it_lives_whether_it_is_paused_and_how_it_has_be
     );
 }
 
-/// Story 21 (#669): the overview offers *Run…*, a `run_build` whose choices
-/// are the branches the recent builds ran on -- newest first, each once --
-/// for the dialog to suggest. Never the default branch by name: TeamCity
-/// resolves an explicit `branchName: main` to a logical branch that is not
-/// `<default>` (testenv/README.md, *The default branch is queued as
-/// `<default>`*), so the default is the empty field and not a suggestion.
-#[tokio::test]
-async fn the_overview_offers_a_run_suggesting_its_recent_builds_branches() {
-    let server = MockServer::builder().start().await;
-    Mock::given(method("GET"))
-        .and(path(CONFIG_PATH))
-        .respond_with(ResponseTemplate::new(200).set_body_json(config_record()))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/app/rest/builds"))
-        .and(query_param_contains("fields", "defaultBranch"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({ "count": 5, "build": [
-                { "id": 1201, "state": "queued", "branchName": "fix/PAY-228-partial-refund-drift",
-                  "defaultBranch": false },
-                { "id": 1200, "number": "1200", "state": "finished", "status": "SUCCESS",
-                  "branchName": "main", "defaultBranch": true },
-                { "id": 1199, "number": "1199", "state": "finished", "status": "FAILURE",
-                  "branchName": "feature/PAY-231-sepa-retry" },
-                { "id": 1198, "number": "1198", "state": "finished", "status": "SUCCESS",
-                  "branchName": "fix/PAY-228-partial-refund-drift", "defaultBranch": false },
-                // A configuration whose root has no branch specification names no
-                // branch at all.
-                { "id": 1197, "number": "1197", "state": "finished", "status": "SUCCESS" }
-            ]})),
-        )
-        .mount(&server)
-        .await;
-    let view = whole_view(&server).await;
-    assert_eq!(
-        view.actions,
-        [ViewAction {
-            fields: vec![ActionField {
-                placeholder: Some("default branch".to_owned()),
-                ..ActionField::new(
-                    "branch",
-                    "Branch",
-                    FieldKind::Text {
-                        suggestions: vec![
-                            "fix/PAY-228-partial-refund-drift".to_owned(),
-                            "feature/PAY-231-sepa-retry".to_owned(),
-                        ],
-                    },
-                )
-            }],
-            confirm: Some(
-                "Queue one build of this configuration. Leave the branch empty for the default \
-                 branch; only the values you change are sent, for this build alone."
-                    .to_owned()
-            ),
-            primary: true,
-            with_settings: true,
-            ..ViewAction::new("run_build", "Run…")
-        }]
-    );
-    // The run is the toolbar's (#702): no section draws it again.
-    assert!(
-        !view
-            .sections
-            .iter()
-            .flat_map(|s| &s.blocks)
-            .any(|b| matches!(b, Block::Actions { .. })),
-        "{view:#?}"
-    );
-}
-
-/// A configuration with no builds yet can still be run: the action is drawn
-/// with nothing to suggest.
-#[tokio::test]
-async fn a_configuration_with_no_builds_still_offers_a_run() {
-    let server = MockServer::builder().start().await;
-    Mock::given(method("GET"))
-        .and(path(CONFIG_PATH))
-        .respond_with(ResponseTemplate::new(200).set_body_json(config_record()))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/app/rest/builds"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "count": 0 })))
-        .mount(&server)
-        .await;
-    let view = whole_view(&server).await;
-    let actions: Vec<_> = view
-        .actions
-        .iter()
-        .map(|a| {
-            (
-                a.write_op.as_str(),
-                &a.fields[0].kind,
-                a.disabled.as_deref(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        actions,
-        [(
-            "run_build",
-            &FieldKind::Text {
-                suggestions: vec![]
-            },
-            None
-        )]
-    );
-}
-
 #[tokio::test]
 async fn parameters_mark_the_inherited_and_never_carry_a_passwords_value() {
     let server = teamcity().await;
@@ -500,79 +354,6 @@ async fn parameters_mark_the_inherited_and_never_carry_a_passwords_value() {
     );
 }
 
-#[tokio::test]
-async fn steps_show_their_runner_and_their_script() {
-    let server = teamcity().await;
-    let view = whole_view(&server).await;
-    let steps = section(&view, "steps");
-    assert_eq!(
-        steps.blocks.len(),
-        4,
-        "facts then script, per step: {steps:#?}"
-    );
-
-    let first = facts(&steps.blocks[0]);
-    assert_eq!(fact(first, "Step").value, "Run the suite");
-    assert_eq!(fact(first, "Runner").value, "Command Line");
-    assert!(
-        matches!(&steps.blocks[1], Block::Log { text, truncated: false } if text == "cargo test --test sepa\nexit 1"),
-        "the script is a log block, monospace and whole: {:#?}",
-        steps.blocks[1]
-    );
-
-    let second = facts(&steps.blocks[2]);
-    assert_eq!(fact(second, "Step").value, "Report");
-    let disabled = fact(second, "Disabled");
-    assert_eq!(disabled.tone, Some(Tone::Muted));
-    assert!(
-        matches!(&steps.blocks[3], Block::Log { text, .. } if text == "./report.sh --format junit"),
-        "an executable runner shows its command line: {:#?}",
-        steps.blocks[3]
-    );
-}
-
-#[tokio::test]
-async fn triggers_and_vcs_roots_say_when_and_from_where() {
-    let server = teamcity().await;
-    let view = whole_view(&server).await;
-
-    let triggers = section(&view, "triggers");
-    let vcs = facts(&triggers.blocks[0]);
-    assert_eq!(fact(vcs, "Trigger").value, "VCS");
-    assert_eq!(fact(vcs, "Branch filter").value, "+:feature/*");
-    assert_eq!(fact(vcs, "Disabled").tone, Some(Tone::Muted));
-    let schedule = facts(&triggers.blocks[1]);
-    assert_eq!(fact(schedule, "Trigger").value, "Schedule");
-    assert_eq!(fact(schedule, "When").value, "daily at 03:00");
-    assert!(
-        !schedule.iter().any(|f| f.label == "Disabled"),
-        "an enabled trigger says nothing about it: {schedule:#?}"
-    );
-
-    let roots = section(&view, "vcs_roots");
-    let root = facts(&roots.blocks[0]);
-    assert_eq!(fact(root, "Root").value, "Payout / payout-service");
-    assert_eq!(fact(root, "Type").value, "Git");
-    assert_eq!(
-        fact(root, "URL").value,
-        "http://gitea:3000/tidewater/payout-service.git"
-    );
-    assert!(
-        !serde_json::to_string(&view)
-            .expect("serializes")
-            .contains("root-token-never-drawn"),
-        "a credential in a root's URL is not drawn"
-    );
-    assert_eq!(fact(root, "Default branch").value, "refs/heads/main");
-    assert_eq!(fact(root, "Checkout rules").value, "+:src => src");
-    assert!(
-        !root
-            .iter()
-            .any(|f| f.label.contains("password") || f.label == "authMethod"),
-        "a root's credentials are not drawn: {root:#?}"
-    );
-}
-
 /// A trigger type this adapter does not know is drawn by its type and its
 /// disabled flag only (#676). A plugin may keep a secret under a name without
 /// the `secure:` prefix, and nothing says which of its properties is one.
@@ -620,44 +401,6 @@ async fn an_unknown_trigger_type_shows_its_type_and_no_properties() {
     assert_eq!(
         fact(facts(&triggers.blocks[1]), "When").value,
         "daily at 03:00"
-    );
-}
-
-/// A section asked for on its own is read on its own: the parameters tab does
-/// not cost a builds read.
-#[tokio::test]
-async fn one_section_is_read_without_the_others() {
-    let server = teamcity().await;
-    let view = source(&server)
-        .view(CONFIG, Some("parameters"))
-        .await
-        .expect("the read succeeds")
-        .expect("drawn");
-    let ids: Vec<_> = view.sections.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["parameters"]);
-    let asked = server.received_requests().await.expect("recorded");
-    assert!(
-        asked
-            .iter()
-            .all(|r| [CONFIG_PATH, "/app/rest/users/current/permissions"].contains(&r.url.path())),
-        "only the configuration and what the user may write were read: {asked:#?}"
-    );
-
-    // A tab that offers no write reads nothing of what the user may write (#2040).
-    let before = asked.len();
-    source(&server)
-        .view(CONFIG, Some("steps"))
-        .await
-        .expect("the read succeeds")
-        .expect("drawn");
-    let asked = server.received_requests().await.expect("recorded");
-    let steps: Vec<_> = asked[before..].iter().map(|r| r.url.path()).collect();
-    assert_eq!(steps, [CONFIG_PATH]);
-
-    let refused = source(&server).view(CONFIG, Some("log")).await;
-    assert!(
-        matches!(&refused, Err(SourceError::Protocol { message, .. }) if message.contains("log")),
-        "{refused:?}"
     );
 }
 

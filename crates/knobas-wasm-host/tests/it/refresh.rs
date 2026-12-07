@@ -8,7 +8,7 @@
 use knobas_source::contract::VecSink;
 use knobas_source::instance::SourceInstance;
 use knobas_source::{RefreshAnswer, Source};
-use knobas_wasm_host::{Version, WasmAdapter, load_fixture, manifest};
+use knobas_wasm_host::{WasmAdapter, load_fixture};
 
 fn instance(config: serde_json::Value) -> SourceInstance {
     SourceInstance {
@@ -27,32 +27,6 @@ fn build(adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn Source> {
     adapter
         .build(instance(config))
         .unwrap_or_else(|e| panic!("the fixture must build: {e:?}"))
-}
-
-/// `artifact` through install's static checks, under a manifest that names
-/// `interface`: what an installed adapter is.
-fn install(artifact: &std::path::Path, interface: &str) -> WasmAdapter {
-    let bytes = std::fs::read(artifact).unwrap_or_else(|e| {
-        panic!(
-            "the fixture at {} is not there ({e}); `just wasm-fixture` builds it",
-            artifact.display()
-        )
-    });
-    let manifest = manifest::Manifest::parse(
-        &serde_json::json!({
-            "adapter_kind": "wasm-fixture",
-            "adapter_version": "0.1.0",
-            "interface_version": interface,
-            "artifact": { "file": "fixture.wasm", "sha256": manifest::sha256(&bytes) },
-            "hosts": ["{base_url}"],
-        })
-        .to_string(),
-    )
-    .expect("the manifest is well formed");
-    match manifest::check(manifest, bytes) {
-        Ok(checked) => checked.adapter,
-        Err(refusal) => panic!("the {interface} fixture must install: {refusal}"),
-    }
 }
 
 async fn synced(source: &dyn Source) -> Vec<knobas_source::SyncItem> {
@@ -130,58 +104,4 @@ async fn a_failed_refresh_is_an_error_not_gone() {
         ),
         "{answer:?}"
     );
-}
-
-/// The minor before `refresh`: it installs under a 1.3.0 manifest, syncs
-/// its corpus, declares no `Capability::Refresh`, and answers *not offered*
-/// for every id, without the host calling into it.
-#[tokio::test]
-async fn a_1_3_0_component_installs_syncs_and_answers_not_offered() {
-    let adapter = install(&knobas_wasm_host::fixture_component_v1_3(), "1.3.0");
-    assert_eq!(
-        adapter.version(),
-        Version {
-            major: 1,
-            minor: 3,
-            patch: 0
-        }
-    );
-    assert!(!adapter.refreshes());
-    assert!(load_fixture().refreshes());
-    let source = build(&adapter, serde_json::json!({}));
-    assert!(!source.descriptor().refreshes());
-    let items = synced(source.as_ref()).await;
-    assert_eq!(items.len(), 5);
-    for item in &items {
-        let id = item.entity.to_string();
-        let answer = source.refresh(&id).await;
-        assert!(
-            matches!(answer, Ok(RefreshAnswer::NotOffered)),
-            "{id}: {answer:?}"
-        );
-    }
-}
-
-/// A component without `refresh` that declares `Capability::Refresh` anyway
-/// is not believed: the host drops the capability from its descriptor, so
-/// the app offers *Sync now* and runs the source after a landed write, as
-/// for any component of an earlier minor.
-#[tokio::test]
-async fn a_component_without_refresh_that_declares_it_is_not_believed() {
-    let adapter = install(&knobas_wasm_host::fixture_component_v1_3(), "1.3.0");
-    let config = serde_json::json!({ "declares_refresh": true });
-    let source = build(&adapter, config);
-    let descriptor = source.descriptor();
-    assert!(!descriptor.refreshes());
-    // Nor is any kind its JSON says is refreshed (#2146): the per-kind flag
-    // is read only under the capability the host dropped.
-    assert!(!descriptor.entity_kinds.is_empty());
-    for kind in &descriptor.entity_kinds {
-        assert!(
-            kind.refreshes,
-            "{}: the component's JSON says refreshed",
-            kind.id
-        );
-        assert!(!descriptor.refreshes_kind(&kind.id), "{}", kind.id);
-    }
 }

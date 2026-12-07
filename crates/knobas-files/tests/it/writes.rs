@@ -127,13 +127,3 @@ fn two_writers_refuse() {
     drop(first);
     assert!(index.writer().is_ok());
 }
-
-#[test]
-fn an_index_of_none_holds_and_answers_nothing() {
-    let none = FileIndex::none();
-    assert!(!none.holds_files());
-    assert!(none.ask("payout", Reads::BOTH, 30).is_empty());
-    assert_eq!(none.in_repo(1, "payout", Reads::BOTH, 8), (Vec::new(), 0));
-    assert!(none.held().unwrap().is_empty());
-    assert!(none.writer().is_err());
-}

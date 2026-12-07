@@ -104,7 +104,6 @@ an SSH tunnel.
 | `moment.mjs` | the same moment under a Chrome trace (the inner-6x pass, 2026-11-15): each long task after `--act` split into script, style, layout and paint, and each style or layout pass in it with its elements or objects and, where script forced it, the frame that did. A profile's "(program)" is this |
 | `serve.mjs` | serves a built app on 127.0.0.1 where there is no Python (Windows) |
 | `cdp.mjs` | the DevTools-protocol client: `launch()` a headless Chrome of its own, or `attach(port)` to one listening; every wait has a deadline and each case runs under `runCase()` (*No probe waits for good*, below) |
-| `test/fake-chrome.mjs`, `test/watchdog.test.mjs`, `test/colour.test.mjs`, `watchdog-test.sh` | a stand-in Chrome that leaves a chosen call unanswered, dies or never opens its socket, and the tests that every probe with cases ends, retries and reports against it, and that `colour.mjs` reads each space's alpha (`just witness-unit`) |
 | `frame-budget.sh` | what `just frame-budget` runs |
 | `open.mjs`, `open-probe.js` | how long a press takes to show a page's content, first visit to after a sync (below) |
 | `budget-open.json`, `open-budget.sh` | the opens' lines and what `just open-budget` runs (`--inner`, `--forge`: below) |
@@ -156,9 +155,7 @@ check, and the probe goes on with the next case. Calls from the attempt that was
 cannot act on the fresh page, and so does every later call of an attempt that stalled, so a probe that catches the
 error and goes on cannot wait out each deadline in turn. A soak's lap is not tried again (a fresh page would not read
 what the session grew): the soak ends failed-to-run. `compare.mjs` keeps its own way, a fresh Chrome for the next step.
-`KNOBAS_PERF_WATCHDOG_SCALE` multiplies every limit; `watchdog-test.sh` runs the tests at 0.01 in about 12 s, with the
-launch and connect limits at 60 s (`KNOBAS_PERF_START_MS`): a loaded machine takes longer than 300 ms to start a
-process and 150 ms for it to list its page (#2546).
+`KNOBAS_PERF_WATCHDOG_SCALE` multiplies every limit.
 
 ## A layer over a list (the ux24 pass, 2026-11-20)
 

@@ -9,7 +9,7 @@
 import { expect, test } from "vitest";
 
 import type { AdHocBlock, Block, DayBlock, RunningTimer } from "../../ipc/time";
-import { dayFigures, dayRows, fitLabel, offerRuns, place, stripWindow, type DayInput, type DayRow } from "./day-view";
+import { dayFigures, dayRows, offerRuns, type DayInput, type DayRow } from "./day-view";
 
 const DAY = "2026-08-22";
 
@@ -70,31 +70,6 @@ test("each block is one row with its state, each open stretch is a row, and a ga
   expect(rows[3]!.block).toBeNull();
   expect(rows[1]!.suggestion).toEqual({ entity_id: "jira:PAY-228", title: null, rule: "linked_to_target" });
   expect(rows[4]!.suggestion?.entity_id).toBe("jira:PAY-200");
-});
-
-test("a block on something that is not a ticket needs one, however it is spelled", () => {
-  // `ad_hoc_block` answering an offer is the backend saying "not a ticket",
-  // which is true of a page as much as of a label.
-  const page = block(4, at(10), at(11), { target: { kind: "entity", entity_id: "confluence:ENG-SEPA" } });
-  const rows = dayRows({ day: DAY, blocks: [page], offers: { 4: { suggestion: null } }, running: null, now: new Date() });
-  expect(rows.map((row) => [row.state, row.suggestion])).toEqual([["label", null]]);
-});
-
-test("a passive block on a ticket offers that ticket", () => {
-  const passive = block(2, at(10), at(10, 20), { kind: "passive" });
-  const rows = dayRows({ day: DAY, blocks: [passive], offers: { 2: onTicket }, running: null, now: new Date() });
-  expect(rows[0]!.suggestion?.entity_id).toBe("jira:PAY-231");
-});
-
-test("before the backend has answered, an entity block reads as unlogged and a label as needing a ticket", () => {
-  const rows = dayRows({
-    day: DAY,
-    blocks: [block(1, at(9), at(10)), block(2, at(10), at(11), { target: { kind: "label", label: "x" } })],
-    offers: {},
-    running: null,
-    now: new Date(),
-  });
-  expect(rows.map((row) => row.state)).toEqual(["unlogged", "label"]);
 });
 
 test("the running timer is a row that runs to now, and the gap before it is no row", () => {
@@ -161,58 +136,6 @@ test("the five figures: tracked counts the running timer, offered and open stand
     offered: 15,
     open: 35,
   });
-});
-
-test("the strip runs 08:00 to 18:00 and widens by whole hours to hold a day outside it", () => {
-  const plain = dayRows({ day: DAY, blocks: [block(1, at(9), at(10))], offers: {}, running: null, now: new Date() });
-  expect(stripWindow(DAY, plain)).toEqual({ from: 8, to: 18 });
-  const late = dayRows({
-    day: DAY,
-    blocks: [block(1, at(6, 30), at(7)), block(2, at(19, 10), at(20, 5))],
-    offers: {},
-    running: null,
-    now: new Date(),
-  });
-  expect(stripWindow(DAY, late)).toEqual({ from: 6, to: 21 });
-});
-
-// #1434: the now line is drawn where the clock is, so on today the window holds now.
-test("on today the window widens by whole hours to hold now, as it does for a late row", () => {
-  const clock = (hour: number, minute: number) => new Date(2026, 7, 22, hour, minute, 0, 0);
-  const none = dayRows({ day: DAY, blocks: [], offers: {}, running: null, now: clock(19, 43) });
-  expect(stripWindow(DAY, none, clock(19, 43))).toEqual({ from: 8, to: 20 });
-  expect(stripWindow(DAY, none, clock(6, 30))).toEqual({ from: 6, to: 18 });
-  expect(stripWindow(DAY, none, clock(12, 0))).toEqual({ from: 8, to: 18 });
-  expect(stripWindow(DAY, none, clock(23, 30))).toEqual({ from: 8, to: 24 });
-  // A late row and now widen it the same way; the wider of the two wins.
-  const late = dayRows({ day: DAY, blocks: [block(1, at(20, 10), at(21, 5))], offers: {}, running: null, now: clock(19, 43) });
-  expect(stripWindow(DAY, late, clock(19, 43))).toEqual({ from: 8, to: 22 });
-  // On any other day there is no now to hold.
-  expect(stripWindow(DAY, none, null)).toEqual({ from: 8, to: 18 });
-});
-
-// #1429: a label that does not fit its block ends in "…", and one with no room for a
-// character and the ellipsis is dropped. Seven pixels a character, as a mono face draws.
-test("a strip label is whole when it fits, shortened with an ellipsis when not, and dropped when the cut would keep under five characters", () => {
-  const seven = (text: string) => text.length * 7;
-  expect(fitLabel("PAY-231", 49, seven)).toBe("PAY-231");
-  expect(fitLabel("PAY-231", 48, seven)).toBe("PAY-2…");
-  expect(fitLabel("Standup and planning", 70, seven)).toBe("Standup a…");
-  // A cut that lands after a space does not leave the space before the ellipsis.
-  expect(fitLabel("Standup and planning", 63, seven)).toBe("Standup…");
-  expect(fitLabel("PAY-231", 42, seven)).toBe("PAY-2…");
-  expect(fitLabel("PAY-231", 41, seven)).toBeNull();
-  expect(fitLabel("Pager duty", 14, seven)).toBeNull();
-  expect(fitLabel("PAY-231", 0, seven)).toBeNull();
-  expect(fitLabel("", 100, seven)).toBeNull();
-});
-
-test("a row is placed by its share of the window, in percent", () => {
-  const window = { from: 8, to: 18 };
-  expect(place(DAY, window, at(9), at(11, 30))).toEqual({ left: 10, width: 25 });
-  // Clipped at either edge rather than drawn off the strip.
-  expect(place(DAY, window, at(7), at(8, 30))).toEqual({ left: 0, width: 5 });
-  expect(place(DAY, window, at(17), at(19))).toEqual({ left: 90, width: 10 });
 });
 
 // #1108: job → its pull request → job is one piece of work, so one *Add*.

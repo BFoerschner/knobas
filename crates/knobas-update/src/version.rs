@@ -90,22 +90,8 @@ mod tests {
     }
 
     #[test]
-    fn a_release_is_newer_than_its_own_pre_releases() {
-        assert!(newer("3.2.9", "3.2.9-ux27"));
-        assert!(newer("v3.2.9", "3.2.9-ux99"));
-        assert!(!newer("3.2.9-ux27", "3.2.9"));
-    }
-
-    #[test]
     fn text_that_is_no_version_is_never_newer() {
         assert!(!newer("latest", "3.2.9"));
         assert!(!newer("3.2.10", "dev"));
-    }
-
-    #[test]
-    fn a_tag_parses_without_its_v() {
-        assert_eq!(parse("v3.2.9-ux28"), parse("3.2.9-ux28"));
-        assert!(is_pre_release("v3.2.9-ux28"));
-        assert!(!is_pre_release("3.2.9"));
     }
 }

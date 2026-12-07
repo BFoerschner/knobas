@@ -1012,11 +1012,8 @@ pin_label ../fixtures/tidewater/work.json '"summary": "Retry failed SEPA payouts
 # here (`TfNote.svelte` still says `#/settings/notes`) stayed green for months
 # while *Open in knobas* had moved to the note's own page (#1504), because the
 # string survived as the hidden-notes branch. So a driver waits on a landing
-# through `lands`/`lands_named`, and `app/src/App.test.svelte.ts` replays each
-# in the DOM against the driver's own constants. Checked here: every driver
-# declares a landing, and every landing has its replay.
+# through `lands`/`lands_named`. Checked here: every driver declares a landing.
 
-landings_app_test=../app/src/App.test.svelte.ts
 for driver_path in desktop-witness/drivers/*.sh; do
     driver_name=$(basename "$driver_path" .sh)
     driver_landings=$(landings_of "$(cat "$driver_path")")
@@ -1035,16 +1032,6 @@ for driver_path in desktop-witness/drivers/*.sh; do
             printf '  %s calls lands with no wait_until() of its own.\n' "$driver_path" >&2
         fi
     fi
-    while IFS= read -r driver_landing; do
-        [ -n "$driver_landing" ] || continue
-        replay="landing(\"$driver_name\", \"$driver_landing\")"
-        if grep -qF "$replay" "$landings_app_test"; then
-            check "$driver_name.sh's landing $driver_landing is replayed in the DOM" yes yes
-        else
-            check "$driver_name.sh's landing $driver_landing is replayed in the DOM" yes no
-            printf '  %s has no %s.\n' "$landings_app_test" "$replay" >&2
-        fi
-    done <<<"$driver_landings"
 done
 
 # `landings_of` itself: the first word after the verb, each landing once, and

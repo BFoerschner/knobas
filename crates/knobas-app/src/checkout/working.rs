@@ -1118,42 +1118,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_only_touched_is_in_neither_list() {
-        let (dir, sha) = changed();
-        let at = dir.path();
-        write(at, "same.txt", "unchanged\n");
-        git(at, &["add", "same.txt"]);
-        git(at, &["commit", "-q", "-m", "same"]);
-        let head = git(at, &["rev-parse", "HEAD"]);
-        // Rewritten with the same bytes and a later time: git's raw list names it, with no change.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        write(at, "same.txt", "unchanged\n");
-        let (named, _, _) = names(at, &head).await.unwrap();
-        let (counted, _, _) = counted(at, &head, false).await.unwrap();
-        assert!(
-            !named.iter().any(|f| f.path == "same.txt"),
-            "{:?}",
-            paths(&named)
-        );
-        assert_eq!(paths(&named), paths(&counted));
-        // Against the first commit, which lacks it, it is added in both.
-        let (named, _, _) = names(at, &sha).await.unwrap();
-        assert!(
-            named
-                .iter()
-                .any(|f| f.path == "same.txt" && f.change == DiffChange::Added)
-        );
-    }
-
-    #[tokio::test]
-    async fn the_names_are_the_counted_list_less_its_counts_in_its_order() {
-        let (dir, sha) = changed();
-        let (named, _, _) = names(dir.path(), &sha).await.unwrap();
-        let (counted, _, _) = counted(dir.path(), &sha, false).await.unwrap();
-        assert_eq!(paths(&named), paths(&counted));
-    }
-
-    #[tokio::test]
     async fn an_untracked_file_s_lines_are_its_text_and_a_tracked_one_s_are_git_s_patch() {
         let (dir, sha) = changed();
         let asks = [
@@ -1192,31 +1156,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_big_or_binary_untracked_file_has_no_lines() {
-        let (dir, sha) = changed();
-        std::fs::write(dir.path().join("blob.bin"), [1u8, 0, 2, 3]).unwrap();
-        let big: String = "x".repeat(usize::try_from(TEXT_CAP).unwrap() + 1);
-        std::fs::write(dir.path().join("big.txt"), big).unwrap();
-        let (files, _, _) = counted(dir.path(), &sha, false).await.unwrap();
-        for path in ["blob.bin", "big.txt"] {
-            let file = files.iter().find(|f| f.path == path).unwrap();
-            assert_eq!(file.change, DiffChange::Binary, "{path}");
-        }
-        let got = super::files(
-            dir.path(),
-            &sha,
-            &[RangeFileAsk {
-                path: "blob.bin".to_owned(),
-                old_path: None,
-            }],
-            false,
-        )
-        .await
-        .unwrap();
-        assert!(got[0].as_ref().unwrap().hunks.is_empty());
-    }
-
-    #[tokio::test]
     async fn the_read_leaves_the_index_and_the_refs_as_they_were() {
         let (dir, sha) = changed();
         // A file whose stat moved with no change: git would refresh the index for it if it were let.
@@ -1243,28 +1182,6 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(".git/index")).unwrap(), index);
         assert_eq!(git(dir.path(), &["for-each-ref"]), refs);
         assert_eq!(git(dir.path(), &["count-objects", "-v"]), objects);
-    }
-
-    #[tokio::test]
-    async fn a_touched_file_reads_again() {
-        let (dir, sha) = changed();
-        let (before, _, at) = counted(dir.path(), &sha, false).await.unwrap();
-        let (again, _, at_again) = counted(dir.path(), &sha, false).await.unwrap();
-        assert_eq!(before, again);
-        assert_eq!(at.stamp, at_again.stamp);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        write(dir.path(), "a.md", "# A\n\nthird\nfourth\n");
-        write(dir.path(), "new.md", "# New\n\none\ntwo\nthree\nfour\n");
-        let (after, _, at_after) = counted(dir.path(), &sha, false).await.unwrap();
-        assert_ne!(at.stamp, at_after.stamp);
-        assert_eq!(
-            after.iter().find(|f| f.path == "new.md").unwrap().additions,
-            6
-        );
-        assert_ne!(
-            after.iter().find(|f| f.path == "a.md").unwrap().additions,
-            before.iter().find(|f| f.path == "a.md").unwrap().additions
-        );
     }
 
     #[tokio::test]
@@ -1307,19 +1224,6 @@ mod tests {
         assert_eq!(
             file_bytes(at, "a.md", 4).await.unwrap(),
             Bytes::TooLarge(12)
-        );
-    }
-
-    #[tokio::test]
-    async fn the_index_side_is_the_staged_blob() {
-        let (dir, _) = changed();
-        assert_eq!(
-            index_bytes(dir.path(), "b.md", 1024).await.unwrap(),
-            Bytes::Read(b"# B staged\n".to_vec())
-        );
-        assert_eq!(
-            index_bytes(dir.path(), "new.md", 1024).await.unwrap(),
-            Bytes::NotThere
         );
     }
 

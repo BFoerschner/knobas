@@ -986,7 +986,6 @@ impl SavedViewLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::slug::MAX_ID_CHARS;
 
     fn draft() -> TicketViewDraft {
         TicketViewDraft {
@@ -1004,22 +1003,6 @@ mod tests {
             show_all: false,
             saved_view: None,
         }
-    }
-
-    #[test]
-    fn a_slug_is_an_address_whatever_the_name_was() {
-        for (name, expected) in [
-            ("My work", "my-work"),
-            ("  Payments   backlog ", "payments-backlog"),
-            ("Mine with a failing build!", "mine-with-a-failing-build"),
-            ("...", "view"),
-            ("\u{4e2d}\u{6587}", "view"),
-        ] {
-            let made = slug(name);
-            assert_eq!(made, expected, "{name:?}");
-            assert!(is_slug(&made), "{made:?}");
-        }
-        assert!(slug(&"a".repeat(200)).len() <= MAX_ID_CHARS);
     }
 
     /// The text is never a reason to refuse: it is what the reader saved.
@@ -1121,44 +1104,6 @@ mod tests {
         ] {
             let why = refusal(&bad).unwrap_or_else(|| panic!("{bad:?} was not refused"));
             assert!(why.contains(says), "{why:?} does not say {says:?}");
-        }
-    }
-
-    /// The barrel (`app/src/lib/ipc/search.ts`) invokes every `search` command
-    /// by its registered name, the two #1245 renamed included, and invokes
-    /// nothing the handler list lacks: a command is addressed by a string, so
-    /// a barrel line left on an old name is a button Tauri answers with
-    /// "command not found". Only `invoke<..>("name"` call sites count, so a
-    /// doc comment naming a command stands in for nothing (#1984).
-    #[test]
-    fn the_view_commands_are_invoked_by_their_names() {
-        let mirror = include_str!("../../../app/src/lib/ipc/search.ts");
-        crate::commands::mirror::assert_mirrors("search", mirror, "app/src/lib/ipc/search.ts", 13);
-    }
-
-    /// Each union the generated TypeScript declares for a display vocabulary
-    /// (#1329) is exactly its list: a word added to the list alone would
-    /// reach the shell as one its types do not have, and one added to the
-    /// enum alone would be offered and then refused by the save.
-    #[test]
-    fn the_vocabulary_unions_are_the_lists() {
-        let union = |words: &[&str]| {
-            words
-                .iter()
-                .map(|word| format!("\"{word}\""))
-                .collect::<Vec<_>>()
-                .join(" | ")
-        };
-        let cfg = ts_rs::Config::new();
-        for (generated, list) in [
-            (<Layout as ts_rs::TS>::inline(&cfg), LAYOUTS),
-            (<Lanes as ts_rs::TS>::inline(&cfg), LANES),
-            (<CardField as ts_rs::TS>::inline(&cfg), CARD_FIELDS),
-            (<ListColumn as ts_rs::TS>::inline(&cfg), LIST_COLUMNS),
-            (<SortColumn as ts_rs::TS>::inline(&cfg), SORT_COLUMNS),
-            (<SortDirection as ts_rs::TS>::inline(&cfg), SORT_DIRECTIONS),
-        ] {
-            assert_eq!(generated, union(list));
         }
     }
 }

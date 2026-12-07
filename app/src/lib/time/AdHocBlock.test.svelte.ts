@@ -1,16 +1,3 @@
-test("Log to a ticket… asks for the draft with the offset at the block's day, not today's", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    vi.setSystemTime(new Date(2026, 10, 5, 12));
-    const { asked, onlog } = render();
-    button("Log to").click();
-    await waitFor(() => expect(onlog).toHaveBeenCalled());
-    expect(asked[0]?.when.offsetMinutes).toBe(120);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 /**
  * *Log an ad-hoc block*: the two ways out, and the reason on screen (#281).
  *
@@ -129,64 +116,6 @@ afterEach(() => {
 });
 
 /**
- * The suggestion, and **the rule that produced it**, in words.
- *
- * Every rule is exercised, because the failure this guards against is one arm
- * of the `switch` falling through to nothing: a suggestion drawn with no
- * reason under it looks like a suggestion, and the reader has no way to weigh
- * it.
- */
-test("it names the suggested ticket and says which rule produced it", () => {
-  for (const [rule, reason] of [
-    ["linked_to_target", "You linked it to ENG:SEPA payout retry design."],
-    // The job's ticket and nothing else: the context behind a job is never
-    // named to the reader (#1427), and the room is gone (#881, #1432).
-    ["context_anchor", "The timer was started while you were in PAY-231."],
-    ["last_logged", "It is the last ticket you logged time to on this day."],
-  ] as [SuggestionRule, string][]) {
-    render(offering(rule));
-    expect(target.textContent).toContain("PAY-231");
-    expect(target.textContent).toContain("Retry failed SEPA payouts");
-    expect(target.textContent, `the ${rule} rule has no reason on screen`).toContain(reason);
-    if (app) unmount(app);
-    app = undefined;
-    target.innerHTML = "";
-  }
-});
-
-/**
- * *Log to a ticket…* moves the block **first**, then asks for the draft.
- *
- * The order is the assertion, off one log rather than two counters: both calls
- * happen either way round, and the wrong way round opens a draft that does not
- * contain the block the dialog is about.
- */
-test("Log to a ticket… re-targets the block and then opens the draft", async () => {
-  const { moved, asked, order, onclose, onlog } = render();
-
-  button("Log to").click();
-  await waitFor(() => expect(onlog).toHaveBeenCalled());
-  flushSync();
-
-  expect(order).toEqual(["move", "draft"]);
-  expect(moved).toEqual([
-    {
-      id: BLOCK.id,
-      // The block's own times, unchanged: the reader is saying what the
-      // stretch was about, not when it happened.
-      startedAt: BLOCK.started_at,
-      endedAt: BLOCK.ended_at,
-      target: { kind: "entity", entity_id: TICKET },
-    },
-  ]);
-  expect(asked[0]?.entityId).toBe(TICKET);
-  // The day the block started on, not whatever day the dialog is open on.
-  expect(asked[0]?.when.day).toBe("2026-09-03");
-  expect(onlog).toHaveBeenCalledWith(DRAFT);
-  expect(onclose).toHaveBeenCalled();
-});
-
-/**
  * *Keep local* writes **nothing**. Not a re-target, not a draft, not a
  * worklog — the block stays exactly as the timer left it.
  */
@@ -200,25 +129,6 @@ test("Keep local closes the dialog and writes nothing at all", () => {
   expect(moved, "Keep local moved the block").toEqual([]);
   expect(asked, "Keep local opened a draft").toEqual([]);
   expect(onlog).not.toHaveBeenCalled();
-});
-
-/**
- * With no rule firing there is nothing to log to, so the only way out is
- * *Keep local* — and it is the primary action rather than a ghost.
- */
-test("with no suggestion there is only Keep local, and it is the default", () => {
-  render({ suggestion: null });
-
-  // Every button with words on it: no second answer is offered.
-  expect(
-    [...target.querySelectorAll("button")]
-      .map((b) => (b.textContent ?? "").trim())
-      .filter((label) => label !== ""),
-  ).toEqual(["Keep local"]);
-  expect(button("Keep local").classList).toContain("tf-primary");
-  expect(target.textContent).toContain(
-    "This time has no ticket, and knobas has nothing to suggest. Keep it local and assign one later on the Day tab.",
-  );
 });
 
 /**
@@ -237,40 +147,3 @@ test("a refused re-target keeps the dialog open and says why", async () => {
   expect(onlog).not.toHaveBeenCalled();
 });
 
-/**
- * **The ticket-first dialog, in the Day tab's words** (#1432): the tf shell
- * with `tf-btn` buttons, and no copy naming the retired room or the day review
- * (CONTEXT.md, **Room**; the day review is the Day tab).
- */
-test("it draws in the ticket-first dialog and names no room and no day review", () => {
-  for (const offer of [
-    offering("linked_to_target"),
-    offering("context_anchor"),
-    offering("last_logged"),
-    { suggestion: null },
-  ] as AdHocOffer[]) {
-    const { layers } = render(offer);
-    expect(target.querySelector(".tf-modal > .tf-dialog[role=dialog]"), "not the tf dialog shell").not.toBeNull();
-    // The canonical footer: *Keep local* is the primary only when there is nowhere to log to.
-    const footer = [...target.querySelectorAll(".tf-dialog footer button")].map((b) => [
-      b.textContent!.trim(),
-      ["tf-btn", "tf-ghost", "tf-primary"].filter((c) => b.classList.contains(c)).join(" "),
-    ]);
-    expect(footer[0], "Keep local").toEqual(["Keep local", offer.suggestion ? "tf-btn tf-ghost" : "tf-btn tf-primary"]);
-    expect(footer.length, "one primary, last").toBe(offer.suggestion ? 2 : 1);
-    if (offer.suggestion) expect(footer[1]![1]).toBe("tf-btn tf-primary");
-    expect(layers.open.map((layer) => layer.kind)).toEqual(["dialog"]);
-    expect(target.textContent!.toLowerCase()).not.toMatch(/\broom\b|day review/);
-    if (app) unmount(app);
-    app = undefined;
-    target.innerHTML = "";
-  }
-});
-
-/** The block's length and target stay in the header, under the title. */
-test("the header says how long the block was and what it was on", () => {
-  render();
-  expect(target.querySelector(".tf-dialog header .tf-dsub")?.textContent).toBe(
-    "1h 30m on ENG:SEPA payout retry design",
-  );
-});

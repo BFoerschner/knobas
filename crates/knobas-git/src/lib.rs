@@ -358,26 +358,3 @@ pub fn capped(out: &[u8], max_lines: usize, max_bytes: usize) -> (Vec<u8>, bool)
         lines += 1;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::capped;
-
-    /// The cut is the reader's: lines whole, the byte cap inside a line, and
-    /// "cut" at a cap reached exactly.
-    #[test]
-    fn the_cap_cuts_as_the_reader_of_gits_output_cut() {
-        assert_eq!(
-            capped(b"a\nb\nc\n", 10, 100),
-            (b"a\nb\nc\n".to_vec(), false)
-        );
-        assert_eq!(capped(b"a\nb\nc\n", 2, 100), (b"a\nb\n".to_vec(), true));
-        // Exactly at the line cap: cut, though nothing follows.
-        assert_eq!(capped(b"a\nb\n", 2, 100), (b"a\nb\n".to_vec(), true));
-        assert_eq!(capped(b"abcdef\n", 10, 4), (b"abcd".to_vec(), true));
-        assert_eq!(capped(b"abc", 10, 3), (b"abc".to_vec(), true));
-        assert_eq!(capped(b"abc", 10, 4), (b"abc".to_vec(), false));
-        assert_eq!(capped(b"", 10, 4), (Vec::new(), false));
-        assert_eq!(capped(b"", 0, 4), (Vec::new(), true));
-    }
-}

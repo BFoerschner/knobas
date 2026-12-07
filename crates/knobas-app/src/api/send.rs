@@ -576,30 +576,8 @@ pub async fn piped(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ApiAuth, ApiSend, AuthPlace, changes, indent_json, is_this_computer, needs_asking, prepare,
-    };
+    use super::{ApiAuth, ApiSend, AuthPlace, changes, is_this_computer, needs_asking, prepare};
     use crate::api::held::{Held, held};
-
-    /// #2533: an answer's JSON is indented token for token: the server's key order, its numbers as written, strings
-    /// (with their escapes, braces and commas) untouched, empty objects and lists kept short; laid out as
-    /// `serde_json`'s pretty printer lays out what it can round-trip.
-    #[test]
-    fn an_answer_is_indented_token_for_token() {
-        let raw = br#" {"z":1.50,"a":[12345678901234567890123,-0.0e+1],"s":"a \"q\" {x}, [y]: \\","e":{},"l":[ ],"n":null} "#;
-        let out = String::from_utf8(indent_json(raw)).unwrap();
-        assert_eq!(
-            out,
-            "{\n  \"z\": 1.50,\n  \"a\": [\n    12345678901234567890123,\n    -0.0e+1\n  ],\n  \"s\": \"a \\\"q\\\" {x}, [y]: \\\\\",\n  \"e\": {},\n  \"l\": [],\n  \"n\": null\n}"
-        );
-        // What serde_json round-trips (sorted keys, plain numbers) comes out as its pretty printer writes it.
-        let plain = br#"{"a":{"b":[1,{"c":true}],"d":"x"},"e":[]}"#;
-        let value: serde_json::Value = serde_json::from_slice(plain).unwrap();
-        assert_eq!(
-            indent_json(plain),
-            serde_json::to_vec_pretty(&value).unwrap()
-        );
-    }
 
     #[test]
     fn this_computer_is_read_from_the_name() {

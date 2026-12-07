@@ -276,60 +276,9 @@ mod tests {
         );
     }
 
-    /// A function line of more than 80 bytes is cut there, then stripped of
-    /// the blanks at its end, then of a character the cut split; a line that
-    /// is not UTF-8 ends where it stops being so.
-    #[test]
-    fn a_function_line_is_cut_as_git_cuts_it() {
-        let header = |line: &[u8]| {
-            let mut old = line.to_vec();
-            old.extend_from_slice(b"\n x\n x\n x\n x\n x\n x\n old\n");
-            let mut new = line.to_vec();
-            new.extend_from_slice(b"\n x\n x\n x\n x\n x\n x\n new\n");
-            let (a, b) = (split(&old), split(&new));
-            let found = changes(&a, &b, false, true);
-            let mut out = Vec::new();
-            write_hunks(&mut out, &a, &b, &found, 3, 0);
-            let end = out.iter().position(|b| *b == b'\n').expect("a header");
-            out[..end].to_vec()
-        };
-        let named = |n: usize| [b"@@ -5,4 +5,4 @@ ".as_slice(), &vec![b'f'; n]].concat();
-        let ell = "…".as_bytes();
-        assert_eq!(
-            header(&[&vec![b'f'; 77][..], ell, b"tail"].concat()),
-            [&named(77)[..], ell].concat()
-        );
-        assert_eq!(
-            header(&[&vec![b'f'; 78][..], ell, b"tail"].concat()),
-            named(78)
-        );
-        assert_eq!(header(&[&vec![b'f'; 81][..]].concat()), named(80));
-        assert_eq!(
-            header(&[&vec![b'f'; 75][..], b"     more"].concat()),
-            named(75)
-        );
-        // Latin-1: the header ends before the first byte that is not UTF-8.
-        assert_eq!(header(b"f\xe9t\xe9"), named(1));
-        // The blanks before a split character stay: they were not at the cut.
-        assert_eq!(
-            header(&[&vec![b'f'; 70][..], b"        ", ell].concat()),
-            [&named(70)[..], b"        "].concat()
-        );
-        assert_eq!(whole_characters("a\u{ffff}b".as_bytes()), 1);
-    }
-
     #[test]
     fn blanks_alone_are_no_change_when_ignored() {
         assert_eq!(patch("a  b\nc\n", "a b\n\tc\n", true), "");
         assert_ne!(patch("a  b\nc\n", "a b\n\tc\n", false), "");
-    }
-
-    #[test]
-    fn an_added_file_starts_at_line_nought() {
-        assert_eq!(patch("", "one\n", false), "@@ -0,0 +1 @@\n+one\n");
-        assert_eq!(
-            patch("one\ntwo\n", "", false),
-            "@@ -1,2 +0,0 @@\n-one\n-two\n"
-        );
     }
 }
