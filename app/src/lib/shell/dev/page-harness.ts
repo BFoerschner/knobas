@@ -1,0 +1,192 @@
+/**
+ * The harness for the adapter page over the fake backend (spec #2784, #2788): the app's own mount over the whole fake
+ * IPC, the fixture installed and three sources of it added, so a test opens the fixture's page at an address, presses,
+ * advances the watch under a fake clock, and reads what is drawn. Restored slim from the tests the purge of #2781
+ * deleted (`0b9cf5861^:app/src/lib/shell/dev/adapter-page.test.svelte.ts`).
+ *
+ * A test file calls {@link usePageHarness} once at its top, so each test is unmounted and put back after it; each test
+ * then opens the page with {@link openPage}, which installs the fake.
+ * The page's data is the fake's (`fake/views/adapter-page.ts`); a test that needs other data passes its own handlers
+ * to {@link openPage}.
+ */
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, vi } from "vitest";
+
+import App from "../../../App.svelte";
+import type { PageAddress } from "../../ipc/entity";
+import { viewStateQuery } from "../../tf/adapter-page/address";
+import { colourBlind } from "../../tf/colour-blind.svelte";
+import { zoom } from "../../tf/zoom.svelte";
+import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { until as waitUntil } from "../test-wait";
+import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
+
+/** The fixture's page, as its nav entry addresses it. */
+export const PAGE = "#/wasm-fixture.survey-desk";
+/** The yard: the first address of the source whose config sets `"lanes": true`. */
+export const YARD = `${PAGE}/a-yard`;
+/** Noon on the fake's day, in the reader's own zone. */
+export const NOON = new Date(2026, 11, 1, 12, 0, 0).getTime();
+
+export type Handlers = Record<string, Handler>;
+
+/** Every `page_view` the app sent since the page opened, as `<source> <path>`, and `?<view state>` when one is set. */
+export const reads: string[] = [];
+
+let target: HTMLDivElement | undefined;
+let app: Record<string, unknown> | undefined;
+
+/** The fake's commands with the fixture installed from its manifest and three sources of it: the yard, one with none, one down. */
+export function withFixture(handlers: Handlers = demoHandlers()): Handlers {
+  const manifest = "/releases/harbour/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  const add = (id: string, display_name: string, config: Record<string, unknown>) =>
+    handlers["add_source"]!({
+      input: { id, display_name, config, adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", sync_interval_secs: 900, enabled: true },
+    });
+  add("a-yard", "Harbour yard", { lanes: true });
+  add("b-quay", "Quay", {});
+  add("c-down", "Harbour down", { fault: "unreachable" });
+  return handlers;
+}
+
+/** `handlers` with every `page_view` written to {@link reads}. */
+function counted(handlers: Handlers): Handlers {
+  const pageView = handlers["page_view"]!;
+  return {
+    ...handlers,
+    page_view: (args) => {
+      const address = args["address"] as PageAddress;
+      const state = viewStateQuery(address.state);
+      reads.push(`${String(args["sourceId"])} ${address.path}${state === "" ? "" : `?${state}`}`);
+      return pageView(args);
+    },
+  };
+}
+
+/**
+ * Mounts the app at `hash` over the fake with the fixture installed and waits for the page's nav entry. `change` may
+ * swap or wrap the fake's commands first (another `page_view` answer, a write that fails).
+ */
+export async function openPage(hash: string = YARD, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
+  reads.length = 0;
+  installFakeTauri(counted(change(withFixture())));
+  target = document.createElement("div");
+  document.body.append(target);
+  location.hash = hash;
+  app = mount(App, { target, props: {} });
+  await until(() => [...target!.querySelectorAll(".tf-nav a")].some((a) => a.firstChild?.textContent?.trim() === "Survey desk"), "the page's nav entry never came");
+}
+
+/** Unmounts the app and puts back what a test of the page dirties. */
+export function closePage(): void {
+  if (app) unmount(app);
+  app = undefined;
+  target?.remove();
+  target = undefined;
+  colourBlind.reset();
+  zoom.reset();
+  vi.useRealTimers();
+  forgetWalk();
+  // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
+  Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
+/** Runs {@link closePage} after each test of the calling file. */
+export function usePageHarness(): void {
+  afterEach(closePage);
+}
+
+/**
+ * Fakes the clock from `now`: `Date`, the timeouts and the intervals, so the watch reads only when
+ * {@link advanceWatch} moves time. Call it before {@link openPage}, and wait with this file's {@link until}.
+ */
+export function fakeClock(now: number = NOON): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now });
+}
+
+/** The real `setTimeout`, taken when this file loads, before any test fakes the clock. */
+const realSetTimeout = globalThis.setTimeout;
+
+/**
+ * Waits for `condition` as `test-wait`'s `until` does, but under {@link fakeClock} the clock stands still while it
+ * waits. Vitest's `waitFor`, which that `until` uses, moves a faked clock on by its poll interval at every look (5 ms),
+ * so a draw slowed by a loaded machine would let the watch read and the running times count on between two
+ * {@link advanceWatch} calls. Here each look runs only the timers already due and the wait itself is on the real clock.
+ */
+export async function until(
+  condition: () => boolean,
+  whatWasWaitedFor: string,
+  { timeout = 3_000, interval = 5 }: { timeout?: number; interval?: number } = {},
+): Promise<void> {
+  if (!vi.isFakeTimers()) return waitUntil(condition, whatWasWaitedFor, { timeout, interval });
+  const start = performance.now();
+  for (;;) {
+    vi.advanceTimersByTime(0);
+    flushSync();
+    if (condition()) return;
+    if (performance.now() - start >= timeout) throw new Error(`${whatWasWaitedFor} (waited ${timeout} ms with the fake clock held at ${new Date().toISOString()})`);
+    await new Promise<void>((resolve) => realSetTimeout(resolve, interval));
+  }
+}
+
+/** Moves the fake clock on by `ms`, running the watch's reads and the counts on the way, then flushes the draw. */
+export async function advanceWatch(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+  flushSync();
+}
+
+// -- Reading what is drawn.
+
+/** An element's words, its whitespace folded. */
+export const text = (el: Element | null | undefined): string => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+/** The shown page. */
+export const shown = (): HTMLElement | null => target?.querySelector<HTMLElement>(".tf-kept:not([hidden])") ?? null;
+/** The shown page's title. */
+export const title = (): string => text(shown()?.querySelector("h1"));
+/** The shown page's table. */
+export const table = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-vt") ?? null;
+/** The table's header, column by column. */
+export const headers = (): string[] => [...(table()?.querySelectorAll("[role=columnheader]") ?? [])].map(text);
+/** The table's drawn rows. */
+export const drawnRows = (): HTMLElement[] => [...(table()?.querySelectorAll<HTMLElement>(".tf-vt-body > [role=row]") ?? [])];
+/** A row's cells. */
+export const cells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>("[role=gridcell]")];
+/** An element's words piece by piece as drawn: each innermost element's words, the empty ones left out (a key cell reads `["reefer-89806319", "Reefer lane"]`). */
+export const lines = (el: Element | null | undefined): string[] =>
+  [...(el?.querySelectorAll("*") ?? [])].filter((one) => one.childElementCount === 0).map(text).filter((words) => words !== "");
+/** The filter bar's pill buttons. */
+const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])];
+/** The filter bar's pills, as their words and counts, a pressed one marked `*`. */
+export const pills = (): string[] =>
+  pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
+
+// -- Pressing.
+
+/** The pill whose words start with `name`. */
+export function pill(name: string): HTMLButtonElement {
+  const found = pillButtons().find((b) => text(b).startsWith(name));
+  if (!found) throw new Error(`no pill "${name}" among ${JSON.stringify(pills())}`);
+  return found;
+}
+
+/** The shown page's button whose words are `words`. */
+export function button(words: string): HTMLButtonElement {
+  const found = [...(shown()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b) === words);
+  if (!found) throw new Error(`no button "${words}" on the shown page`);
+  return found;
+}
+
+/** A click on `el`, then the draw flushed. */
+export function press(el: HTMLElement): void {
+  el.click();
+  flushSync();
+}
+
+/** A key pressed on the window, as the shell's keys hear it. */
+export function key(name: string, mods: KeyboardEventInit = {}): void {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...mods }));
+  flushSync();
+}
