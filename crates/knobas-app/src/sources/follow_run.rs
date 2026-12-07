@@ -396,7 +396,15 @@ fn to_its_end(
     at_once: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
-        let gone = follow(&scheduler, &source, &item.entity, &item.stop, began, at_once).await;
+        let gone = follow(
+            &scheduler,
+            &source,
+            &item.entity,
+            &item.stop,
+            began,
+            at_once,
+        )
+        .await;
         follows.end(&source, &item.stop);
         if gone && at_once {
             follows.gone(&item.entity);
