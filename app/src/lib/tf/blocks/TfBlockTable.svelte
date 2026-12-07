@@ -37,6 +37,12 @@
   range from the box last pressed, and `x` picks the focused row. The picks are the table's, by row key, never in the
   address: `Esc` clears them before it does anything else, another address drawn (the reader's filter) clears them,
   and a read that lands keeps them. While a row is picked the reader is on the list, so new rows wait.
+
+  While a row is picked, the bulk bar (#2800, `bulk.ts`) stands over the header's labels, so nothing under it moves, and
+  the header holds at the top while the list scrolls. It says how many are picked and offers each bulk-able action they
+  carry, each acting on the picked rows whose own action is enabled, in the table's order, and saying how many it leaves
+  out. A press asks first (`host.bulk`); once the writes are queued the picks clear. A table whose host offers no bulk
+  (an item's detail) draws no boxes.
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
@@ -89,6 +95,7 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
   import { Picks, picking } from "./picks.svelte";
+  import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
 
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
@@ -148,8 +155,11 @@
   }
   /** Whether the table draws its rows' actions: a column of its own at the end, when any row has one. */
   const acting = $derived(rows.some((row) => (row.actions ?? []).length > 0));
-  /** Whether the table draws its pick boxes (#2799): a column of its own at the start, when a row's action is bulk-able. */
-  const bulking = $derived(picking(rows));
+  /**
+   * Whether the table draws its pick boxes (#2799): a column of its own at the start, when a row's action is bulk-able
+   * and the table stands where a bulk can be taken (#2800).
+   */
+  const bulking = $derived(host.bulk !== undefined && picking(rows));
   const tracksOf = $derived<(Size | null)[]>([
     ...(bulking ? [{ type: "pixels" as const, px: PICK_PX }] : []),
     ...columns.map((column) => column.width ?? null),
@@ -211,6 +221,20 @@
     const drawn = bulking ? order : [];
     untrack(() => picks.keep(drawn));
   });
+  /** The picked rows the table draws, in its order (#2800): what the bulk bar counts and a bulk acts on. */
+  const pickedRows = $derived(bulking ? picks.of(rows) : []);
+  /** What the bulk bar offers for them. */
+  const offers = $derived(bulkOffers(pickedRows));
+  /** A bulk action pressed: the host asks, and the picks clear once the writes are queued. */
+  function bulkPress(offer: BulkOffer) {
+    if (offer.taking.length === 0) return;
+    host.bulk?.(
+      offer.action,
+      offer.taking.map(({ action, row }) => ({ action, on: onRow(row) })),
+      pickedRows.length,
+      () => picks.clear(),
+    );
+  }
   /** The header box's tick and dash: every drawn row picked, or only some. */
   const standing = $derived(bulking ? picks.standing(order) : { all: false, some: false });
   /** A row's box pressed: picks or unpicks it, or with shift picks the range from the box last pressed. */
@@ -472,7 +496,7 @@
   onfocusout={(event) => (focusIn = event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))}
 >
   <div role="grid" aria-rowcount={rows.length + 1}>
-    <div class="tf-vt-row tf-vt-head" role="row" aria-rowindex={1}>
+    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} class:tf-vt-bulking={pickedRows.length > 0} role="row" aria-rowindex={1}>
       {#if bulking}
         <div class="tf-vt-cell tf-vt-pick" role="columnheader">
           <input
@@ -491,6 +515,27 @@
         <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
       {/each}
       {#if acting}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Actions</span></div>{/if}
+      {#if pickedRows.length > 0}
+        <!-- Over the header's labels, from the pick column on: drawn, it moves nothing. -->
+        <div class="tf-vt-bulk" role="toolbar" aria-label="Picked rows">
+          <b>{pickedRows.length} picked</b>
+          {#each offers as offer (offer.key)}
+            {@const why = offerDisabled(offer)}
+            {@const left = leftWords(offer)}
+            <span class="tf-vt-offer"
+              ><button
+                type="button"
+                class="tf-btn tf-sm"
+                class:tf-danger={offer.action.danger}
+                aria-disabled={why !== null ? "true" : undefined}
+                title={why ?? undefined}
+                onclick={() => bulkPress(offer)}>{offerLabel(offer)}</button
+              >{#if left !== null}{" "}<span class="tf-dim tf-cut">{left}</span>{/if}</span
+            >
+          {/each}
+          <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => picks.clear()}>Clear <kbd>Esc</kbd></button>
+        </div>
+      {/if}
     </div>
     {#if rows.length > 0}
       <div class="tf-vt-body" role="rowgroup" bind:this={body} {@attach win.list}>

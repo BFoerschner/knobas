@@ -49,6 +49,12 @@
     place: string;
   }
 
+  /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
+  export interface BulkItem {
+    action: ViewAction;
+    on: ActOn;
+  }
+
   /** What a block may ask of where it stands. */
   export interface BlockHost {
     /** The address an entity row opens, as its link's `href`. */
@@ -79,6 +85,13 @@
      * sent*, until a read shows the state itself; `null` for none. Absent on a detail, which draws no echo of an action.
      */
     echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
+    /**
+     * A bulk action pressed on a table's bulk bar (spec #2784, #2800): `action` as the bar draws it, and the picked rows
+     * it acts on, each with its own action and where it stands, in the table's order, out of `picked` rows picked. It
+     * always asks; `queued` is called once the writes are queued, and not when the reader cancels. Absent on a detail,
+     * which offers no bulk, so its tables draw no pick boxes.
+     */
+    bulk?: (action: ViewAction, items: readonly BulkItem[], picked: number, queued: () => void) => void;
     /**
      * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
      * them, which of them was pressed, and the table's `id` (#2773). The page goes to that row's address, where `J` and

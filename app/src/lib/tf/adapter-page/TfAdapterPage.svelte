@@ -30,7 +30,7 @@
   and keeps the counts of its last sync. Builds' rail: it drags in width, and under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { submitWrite } from "../../ipc/entity";
+  import { submitWrite, submitWrites } from "../../ipc/entity";
   import { pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
@@ -42,7 +42,7 @@
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
   export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, submitWrite: (payload) => submitWrite(payload) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
@@ -461,6 +461,7 @@
     },
     act: (action, on) => writes.act(action, on),
     echo: (actions, on) => writes.echoAt(actions, on),
+    bulk: (action, items, picked, queued) => writes.actAll(action, items, picked, queued),
     openRow: (rows, at, table) => {
       const row = rows[at];
       if (page === undefined || source === undefined || row === undefined) return;
@@ -612,5 +613,23 @@
     submitWrite={ports.submitWrite}
     onqueued={(write) => writes.queued(open, write)}
     onclose={() => (writes.dialog = null)}
+  />
+{/if}
+
+{#if writes.bulk !== null}
+  {@const open = writes.bulk}
+  {@const ask = writes.bulkAsk(open)}
+  <!-- A bulk always asks (#2800), in the shell's sentence with the count; confirmed, its writes queue in one command. -->
+  <TfEntityAction
+    action={open.action}
+    entityId={open.items[0]!.target.id}
+    title={ask.title}
+    what=""
+    primary="{actionName(open.action.label)} {open.items.length}"
+    source={source ?? null}
+    submitWrite={ports.submitWrite}
+    queue={(values) => writes.sendAll(open, values)}
+    sentences={ask.sentences}
+    onclose={() => (writes.bulk = null)}
   />
 {/if}

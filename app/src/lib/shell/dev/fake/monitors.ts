@@ -493,6 +493,8 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
     // the button beside it is -- a control that answers "command not found"
     // in red is worse than no control.
     submit_write: (args: Record<string, unknown>) => fakeQueuedWrite(args),
+    // A bulk's writes (#2797, #2800): one queued row for each payload, in the order given, as `submit_write` answers each.
+    submit_writes: (args: Record<string, unknown>) => ((args.payloads ?? []) as unknown[]).map((payload) => fakeQueuedWrite({ payload })),
     // The estate's open alerts (#444), derived from the same roster so the
     // strip a browser draws agrees with the tab beside it. Added with #446
     // because #444 left it out and the two surfaces it feeds -- the Assets
