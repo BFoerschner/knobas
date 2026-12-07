@@ -8,7 +8,15 @@
 //! answers crosses as `sink.item`'s does (`WasmSource::crossed`). A
 //! component that does not export it, any built against 1.9.0 or earlier,
 //! is asked `refresh.refresh` instead and never sees the payload.
+//!
+//! `payload-views` (1.11.0, #2808) are the views handed it, each read as
+//! its counterpart is (`source.view`, `views.view-with-standing`,
+//! `page-views.page-view`) and its answer decoded as that one's. A
+//! component that does not export them, any built against 1.10.0 or
+//! earlier, is asked the counterparts instead.
 
+use knobas_source::page::PageAddress;
+use knobas_source::view::{SourceView, WithStanding};
 use knobas_source::{RefreshAnswer, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
 
@@ -18,14 +26,30 @@ use crate::{LoadError, convert, wit};
 /// The interface the refresh handed a payload is in.
 const PAYLOAD_REFRESH_EXPORT: &str = "knobas:adapter/payload-refresh";
 
+/// The interface the views handed a payload are in (1.11.0, #2808).
+const PAYLOAD_VIEWS_EXPORT: &str = "knobas:adapter/payload-views";
+
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
 pub(crate) struct Exports {
     /// `payload-refresh.refresh-with-payload` (1.10.0, #2778).
     refresh_with_payload: Option<ComponentExportIndex>,
+    /// `payload-views.view-with-payload` (1.11.0, #2808).
+    view_with_payload: Option<ComponentExportIndex>,
+    /// `payload-views.view-with-standing-and-payload` (1.11.0, #2808).
+    view_with_standing_and_payload: Option<ComponentExportIndex>,
+    /// `payload-views.page-view-with-payload` (1.11.0, #2808).
+    page_view_with_payload: Option<ComponentExportIndex>,
 }
 
 impl Exports {
+    /// Whether the component exports every call of `payload-views`.
+    pub(crate) fn views(&self) -> bool {
+        self.view_with_payload.is_some()
+            && self.view_with_standing_and_payload.is_some()
+            && self.page_view_with_payload.is_some()
+    }
+
     /// Find the family's exports in `component` (`crate::optional_export`).
     pub(crate) fn lookup(component: &Component) -> Result<Self, LoadError> {
         Ok(Self {
@@ -33,6 +57,21 @@ impl Exports {
                 component,
                 PAYLOAD_REFRESH_EXPORT,
                 "refresh-with-payload",
+            )?,
+            view_with_payload: crate::optional_export(
+                component,
+                PAYLOAD_VIEWS_EXPORT,
+                "view-with-payload",
+            )?,
+            view_with_standing_and_payload: crate::optional_export(
+                component,
+                PAYLOAD_VIEWS_EXPORT,
+                "view-with-standing-and-payload",
+            )?,
+            page_view_with_payload: crate::optional_export(
+                component,
+                PAYLOAD_VIEWS_EXPORT,
+                "page-view-with-payload",
             )?,
         })
     }
@@ -66,6 +105,104 @@ pub(crate) async fn refresh_with_payload(
         source
             .refresh_answer(answer.map_err(convert::error_from(source.needles()))?)
             .await
+    };
+    Some(read.await)
+}
+
+/// `payload-views.view-with-payload` of `entity` at `section`, handed
+/// `payload`, where the component exports it (#2808), its answer decoded as
+/// `source.view`'s; `None` where it does not: the caller then asks
+/// `source.view`.
+pub(crate) async fn view_with_payload(
+    source: &WasmSource,
+    entity: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+) -> Option<Result<Option<SourceView>, SourceError>> {
+    let index = source.adapter().inner.families.payloads.view_with_payload?;
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let (entity, section) = (entity.to_owned(), section.map(str::to_owned));
+    let payload = convert::to_json(payload);
+    let read = async {
+        let answer = source
+            .optional_read::<(wit::Instance, String, Option<String>, String), Answer>(
+                index,
+                |instance| (instance, entity, section, payload),
+            )
+            .await?;
+        source.decode_named(
+            answer.map_err(convert::error_from(source.needles()))?,
+            "view",
+        )
+    };
+    Some(read.await)
+}
+
+/// `payload-views.view-with-standing-and-payload` of `entity` at `section`,
+/// handed `payload`, where the component exports it (#2808), its answer
+/// decoded as `views.view-with-standing`'s; `None` where it does not: the
+/// caller then asks `views.view-with-standing`.
+pub(crate) async fn view_with_standing_and_payload(
+    source: &WasmSource,
+    entity: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+) -> Option<Result<WithStanding<Option<SourceView>>, SourceError>> {
+    let index = source
+        .adapter()
+        .inner
+        .families
+        .payloads
+        .view_with_standing_and_payload?;
+    type Answer = (Result<String, wit::SourceError>,);
+    let (entity, section) = (entity.to_owned(), section.map(str::to_owned));
+    let payload = convert::to_json(payload);
+    let read = async {
+        let answer = source
+            .optional_read::<(wit::Instance, String, Option<String>, String), Answer>(
+                index,
+                |instance| (instance, entity, section, payload),
+            )
+            .await?;
+        source
+            .decode_named(
+                Some(answer.map_err(convert::error_from(source.needles()))?),
+                "view",
+            )
+            .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(None)))
+    };
+    Some(read.await)
+}
+
+/// `payload-views.page-view-with-payload` of `address`, handed `payload`,
+/// where the component exports it (#2808), its answer decoded and held to
+/// the rules `page-views.page-view`'s is; `None` where it does not: the
+/// caller then asks `page-views.page-view`.
+pub(crate) async fn page_view_with_payload(
+    source: &WasmSource,
+    address: &PageAddress,
+    payload: &serde_json::Value,
+) -> Option<Result<Option<SourceView>, SourceError>> {
+    let index = source
+        .adapter()
+        .inner
+        .families
+        .payloads
+        .page_view_with_payload?;
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let (path, address) = (&address.path, convert::to_json(address));
+    let payload = convert::to_json(payload);
+    let read = async {
+        let answer = source
+            .optional_read::<(wit::Instance, String, String), Answer>(index, |instance| {
+                (instance, address, payload)
+            })
+            .await?;
+        let view: Option<SourceView> = source.decode_named(
+            answer.map_err(convert::error_from(source.needles()))?,
+            "page view",
+        )?;
+        crate::family::pages::tables_apart(source, path, view)
     };
     Some(read.await)
 }

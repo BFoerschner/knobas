@@ -106,6 +106,109 @@ pub(crate) fn page_view(
     Ok(Some(decoded(view)))
 }
 
+/// The view of `address` handed `payload`, the record knobas keeps of the
+/// transfer it shows (#2808, 1.11.0): a transfer the yard's log no longer
+/// reaches is drawn from that record, its head saying the yard no longer
+/// has it and its trace the one the record draws ([`lanes::as_kept`]). Any
+/// other address, and a transfer the log still reaches, as [`page_view`]
+/// answers it. A faulted fixture fails the read.
+#[cfg(since_1_11)]
+pub(crate) fn page_view_with_payload(
+    fixture: &Fixture,
+    address: &PageAddress,
+    payload: &Value,
+) -> Result<Option<SourceView>, SourceError> {
+    if address.page == ROLE
+        && let Some(key) = address.path.strip_prefix(TRANSFER)
+        && let Some(now) = fixture.lanes
+        && lanes::logged(key, now).is_none()
+        && let Some((kept, trace)) = lanes::as_kept(payload)
+        && kept.key == key
+    {
+        fixture.healthy()?;
+        return Ok(Some(decoded(dropped(&kept, &trace))));
+    }
+    page_view(fixture, address)
+}
+
+/// The view of transfer `entity` handed `payload`, the record knobas keeps
+/// of it (#2808, 1.11.0), where the yard no longer holds it: its facts as
+/// the record has them, under a line saying the yard let it go. `None` for
+/// an entity that is no such transfer, and for a section other than the
+/// view's one: the caller answers as `view` does.
+#[cfg(since_1_11)]
+pub(crate) fn kept_view(
+    fixture: &Fixture,
+    entity: &str,
+    section: Option<&str>,
+    payload: &Value,
+) -> Option<SourceView> {
+    let key = fixture.key(entity)?;
+    let now = fixture.lanes?;
+    if !matches!(section, None | Some(KEPT)) || lanes::read(&fixture.id, key, now)?.is_some() {
+        return None;
+    }
+    let (t, _) = lanes::as_kept(payload).filter(|(t, _)| t.key == key)?;
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    let mut facts = vec![
+        json!({ "label": "State", "value": t.state, "tone": tone(t.state) }),
+        fact(
+            "Step",
+            format!("{} ({} of {})", t.step_name, t.step, t.steps),
+        ),
+        fact("Lane", t.lane.to_owned()),
+        fact("Flow", t.flow.to_owned()),
+        fact("Container", t.container.clone()),
+        fact("Started", lanes::spelled(t.started)),
+    ];
+    facts.extend(t.finished.map(|at| fact("Finished", lanes::spelled(at))));
+    Some(decoded(json!({
+        "sections": [{
+            "id": KEPT,
+            "title": format!("{} {}", t.flow, t.container),
+            "count": null,
+            "deferred": false,
+            "blocks": [
+                { "type": "text", "text": GONE, "markdown": false },
+                { "type": "facts", "facts": facts },
+            ],
+        }],
+        "actions": [],
+    })))
+}
+
+/// The one section of a kept transfer's view (#2808).
+#[cfg(since_1_11)]
+const KEPT: &str = "kept";
+
+/// What a transfer drawn from knobas' record says first (#2808).
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas kept.";
+
+/// The transfer address of `t`, which the yard no longer has, drawn from the
+/// record knobas kept (#2808): its head with no action and no pace, since
+/// nothing of it moves, saying so, and `trace` as the table its live
+/// address draws.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+fn dropped(t: &lanes::Held, trace: &[lanes::Entry]) -> Value {
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    page(vec![
+        json!({
+            "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
+            "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
+            "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
+            "facts": [
+                fact("Lane", t.lane.to_owned()),
+                fact("Flow", t.flow.to_owned()),
+                fact("Container", t.container.clone()),
+                fact("Bay", t.bay.to_string()),
+            ],
+            "actions": [],
+        }),
+        trace_table(trace),
+    ])
+}
+
 /// The transfers of the yard's table after the row keyed `before`, read
 /// from the yard's log (#2747): what the table lists past what the mirror
 /// keeps, narrowed by the view state as the table is, newest first, at most

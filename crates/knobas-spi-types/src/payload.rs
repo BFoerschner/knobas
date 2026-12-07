@@ -924,6 +924,17 @@ impl OpensAt {
         let (before, after) = self.path.split_once(Self::KEY)?;
         Some(format!("{before}{key}{after}"))
     }
+
+    /// The key of the item `path` opens (#2808), the inverse of
+    /// [`path_of`](Self::path_of): what stands in place of `{key}` where
+    /// `path` is the template's with a key filled in. `None` for a path the
+    /// template does not match, or one that leaves the key empty.
+    #[must_use]
+    pub fn key_of<'p>(&self, path: &'p str) -> Option<&'p str> {
+        let (before, after) = self.path.split_once(Self::KEY)?;
+        let key = path.strip_prefix(before)?.strip_suffix(after)?;
+        (!key.is_empty()).then_some(key)
+    }
 }
 
 /// Where a record keeps **the links its source records** to other records

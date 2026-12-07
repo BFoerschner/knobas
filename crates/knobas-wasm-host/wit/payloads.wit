@@ -3,6 +3,7 @@ package knobas:adapter@1.11.0;
 /// Payloads, a family of `knobas:adapter@1.10.0` (#2778): the reads handed
 /// the payload the mirror holds for an item, the payload the last sync or
 /// refresh wrote, for a source that drops an item the mirror is to keep.
+/// The views handed it (`payload-views`) joined in 1.11.0 (#2808).
 ///
 /// Its interfaces are declared in this file, and its functions join the two
 /// worlds below.
@@ -18,6 +19,7 @@ world payloads-imports {
 /// 1.0 to 1.9 still loads.
 world payloads-exports {
     export payload-refresh;
+    export payload-views;
 }
 
 /// A refresh handed the payload the mirror holds (#2778, ADR-0031):
@@ -42,4 +44,42 @@ interface payload-refresh {
     /// error with `sync`'s fault classification. Left out, knobas asks
     /// `refresh.refresh`.
     refresh-with-payload: func(instance: instance, entity: string, payload: json) -> result<refresh-answer, source-error>;
+}
+
+/// The views handed the payload the mirror holds (#2808, 1.11.0): the
+/// counterparts of `source.view`, `views.view-with-standing` and
+/// `page-views.page-view`, as `payload-refresh` is `refresh.refresh`'s.
+/// knobas asks one of these in place of its counterpart whenever it holds
+/// the item live, handed `payload`, the item's payload as the last sync or
+/// refresh wrote it into the mirror; for an id it holds nothing live of
+/// (never held, tombstoned or expired), it asks the counterpart. A
+/// component that does not export them, any built against 1.10.0 or
+/// earlier, is asked the counterparts and never sees the payload.
+///
+/// A source that no longer has the item draws its view from `payload`,
+/// saying so, rather than a view that can only say it no longer has it.
+/// One that still has it answers as the counterpart does. Each is a read
+/// of the source, with the counterpart's HTTP allowance and answer; a
+/// failed read is an error.
+interface payload-views {
+    use types.{json, instance, source-error};
+
+    /// `source.view` of `entity` at `section`, handed `payload`:
+    /// `knobas_source::Source::view_with_payload`. A `SourceView`'s JSON, or
+    /// none for no view.
+    view-with-payload: func(instance: instance, entity: string, section: option<string>, payload: json) -> result<option<json>, source-error>;
+
+    /// `views.view-with-standing` of `entity` at `section`, handed
+    /// `payload`: `knobas_source::Source::view_with_standing_and_payload`.
+    /// Its answer JSON as `views.view-with-standing`'s:
+    /// `{"answer": SourceView | null, "standing": "live" | "fixed" | "moving"}`.
+    /// What knobas' kept reads ask.
+    view-with-standing-and-payload: func(instance: instance, entity: string, section: option<string>, payload: json) -> result<json, source-error>;
+
+    /// `page-views.page-view` of `address`, handed `payload`, the payload of
+    /// the item the address shows: `knobas_source::Source::page_view_with_payload`.
+    /// An address shows an item where its path is the one the item's kind
+    /// opens at (the descriptor's `opens_at`), the item's key in place of
+    /// `{key}`. A `SourceView`'s JSON, or none for no page.
+    page-view-with-payload: func(instance: instance, address: json, payload: json) -> result<option<json>, source-error>;
 }
