@@ -379,13 +379,20 @@ pub async fn statuses_on_their_way(
     Ok(rows
         .iter()
         .filter(|row| row.state != WriteState::Held || row.may_have_landed())
-        .filter_map(|row| {
-            row.payload
-                .pointer("/Transition/status")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
+        .filter_map(|row| status_of(&row.payload))
         .collect())
+}
+
+/// The status one queued `Transition` is going to set: what
+/// [`statuses_on_their_way`] gathers from each open move, and what a bulk
+/// adds for a move it queues ahead in the same command (#2797). `None` for
+/// any other write.
+#[must_use]
+pub fn status_of(payload: &serde_json::Value) -> Option<String> {
+    payload
+        .pointer("/Transition/status")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// One queued write by id, or `None` if nothing carries it.

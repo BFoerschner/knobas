@@ -650,7 +650,7 @@ pub(crate) async fn queue(
     Ok((queued, source_id))
 }
 
-/// Several writes queued **as one** (#2797): what the `submit_writes`
+/// Several writes queued **in one command** (#2797): what the `submit_writes`
 /// command does, before the sends. A bulk action is one write for each item,
 /// and a bulk of fifty is never half queued.
 ///
@@ -698,7 +698,7 @@ pub async fn queue_all(
         }
         let write = knobas_sync::write_queue::check(deps, &source_id, &op, &checked)
             .await
-            .map_err(|error| placed(IpcError::internal(error).with_source(source_id.clone())))?;
+            .map_err(|error| placed(IpcError::internal(error)))?;
         checked.push(write);
     }
     knobas_sync::write_queue::queue_checked(deps, checked)

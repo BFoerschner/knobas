@@ -921,12 +921,7 @@ async fn snapshot(
     let (mut snapshot, _) = project_now(deps, op, entity, payload).await?;
     if op.delivery().projection.reads_declared_status() {
         let mut after = store::statuses_on_their_way(&deps.pool, entity, amended).await?;
-        after.extend(ahead.iter().filter_map(|queued| {
-            queued
-                .pointer("/Transition/status")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        }));
+        after.extend(ahead.iter().copied().filter_map(store::status_of));
         if let (false, Some(fields)) = (after.is_empty(), snapshot.as_object_mut()) {
             fields.insert("after".to_owned(), serde_json::json!(after));
         }

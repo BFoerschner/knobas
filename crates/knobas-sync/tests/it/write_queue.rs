@@ -2101,6 +2101,22 @@ async fn writes_queued_in_one_command_are_all_queued_or_none() {
     assert_eq!(rows, 0, "the first write is not left queued alone");
 }
 
+/// **No writes in one command is no rows** (#2797): the empty list answers
+/// nothing and queues nothing.
+#[tokio::test]
+async fn no_writes_queued_in_one_command_are_no_rows() {
+    let h = harness().await;
+    let queued = flusher::queue_checked(&h.deps, Vec::new()).await.unwrap();
+    assert!(queued.is_empty(), "{queued:?}");
+    let rows: i64 =
+        sqlx::query_scalar("select count(*) from knobas.write_queue where source_id = $1")
+            .bind(&h.source)
+            .fetch_one(h.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, 0);
+}
+
 /// A ticket whose declared status resolves nothing: the move compares the
 /// whole record (ADR-0007), so a comment holds it, as before ADR-0054.
 #[tokio::test]

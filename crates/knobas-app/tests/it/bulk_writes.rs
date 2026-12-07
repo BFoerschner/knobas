@@ -1,4 +1,4 @@
-//! **Several writes queued as one** (#2797, spec #2784): a bulk queues one
+//! **Several writes queued in one command** (#2797, spec #2784): a bulk queues one
 //! write for each item in one command, in the order given, all or none. Each
 //! is its own row of the queue, so it is sent, held and echoed as a write
 //! queued alone would be. Over the fixture's page, as `page_writes` runs it.
@@ -66,6 +66,7 @@ async fn mirrored(state: &SourcesState) {
     .expect("the sync ends");
 }
 
+/// How many rows the write queue holds, whatever their state.
 async fn queued_rows(state: &SourcesState) -> i64 {
     sqlx::query_scalar("select count(*) from knobas.write_queue")
         .fetch_one(&state.pool)
