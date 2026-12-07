@@ -326,6 +326,35 @@ impl LiveSources {
         self.0.store.lock().expect("the store").clone()
     }
 
+    /// The view of `entity` at `section` read from `source`, build
+    /// `generation`, with its standing: handed the payload the mirror holds
+    /// live for the item where it holds one (#2808,
+    /// `Source::view_with_standing_and_payload`), so a source that dropped
+    /// the item draws it from there; asked without it otherwise, and where
+    /// this holds no store.
+    async fn read_view(
+        &self,
+        source: &dyn Source,
+        generation: u64,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<WithStanding<Option<SourceView>>, SourceError> {
+        let payload = match (self.store(), self.recipe_of(generation)) {
+            (Some(pool), Some((source_id, _))) => {
+                live_payload(&pool, &source_id, entity, None).await
+            }
+            _ => None,
+        };
+        match payload {
+            Some(payload) => {
+                source
+                    .view_with_standing_and_payload(entity, section, &payload)
+                    .await
+            }
+            None => source.view_with_standing(entity, section).await,
+        }
+    }
+
     /// The source id and recipe build `generation` was made from.
     fn recipe_of(&self, generation: u64) -> Option<(String, serde_json::Value)> {
         self.0
@@ -514,7 +543,9 @@ impl LiveSources {
             // A live answer a page's read kept (ADR-0042) is not this read's.
             _ => {}
         }
-        let fresh = lent.source.view_with_standing(entity, section).await?;
+        let fresh = self
+            .read_view(lent.source.as_ref(), lent.generation, entity, section)
+            .await?;
         let (view, standing) = view_verdict(fresh, lent.source.as_ref(), entity, section);
         if standing != Standing::Live {
             self.reads().put(key, Answer::View(view.clone(), standing));
@@ -714,7 +745,9 @@ impl LiveSources {
             self.read_behind(&lent.source, vec![key]);
             return Ok((Some(view), Some(synced_at), unkept));
         }
-        let fresh = lent.source.view_with_standing(entity, section).await?;
+        let fresh = self
+            .read_view(lent.source.as_ref(), lent.generation, entity, section)
+            .await?;
         let read_at = Utc::now();
         let said = fresh.standing;
         let (view, standing) = view_verdict(fresh, lent.source.as_ref(), entity, section);
@@ -1294,8 +1327,13 @@ impl LiveSources {
                     .reads()
                     .at_of(key)
                     .is_some_and(|at| Utc::now() - at > HELD_AFTER);
-                match source
-                    .view_with_standing(&key.entity, section.as_deref())
+                match this
+                    .read_view(
+                        source.as_ref(),
+                        key.generation,
+                        &key.entity,
+                        section.as_deref(),
+                    )
                     .await
                 {
                     Ok(fresh) => {
@@ -1892,4 +1930,32 @@ mod tests {
         );
         assert_eq!(held_view(serde_json::json!({ "sections": 3 })), None);
     }
+}
+
+/// The payload the mirror holds live for `entity` of source `source_id`,
+/// of `kind` where it names one (#2808): as the last sync or refresh wrote
+/// it, read as a refresh reads it (`knobas_sync::refresh`, #2778). `None`
+/// for an id it holds nothing live of: never held, tombstoned or expired. A
+/// failed read is logged and is `None`, so the view is asked as before.
+pub(crate) async fn live_payload(
+    pool: &PgPool,
+    source_id: &str,
+    entity: &str,
+    kind: Option<&str>,
+) -> Option<serde_json::Value> {
+    sqlx::query_scalar(
+        "select i.payload
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.entity_id = $1 and i.source_id = $2 and e.deleted_at is null
+            and ($3::text is null or i.kind = $3)",
+    )
+    .bind(entity)
+    .bind(source_id)
+    .bind(kind)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::debug!(%entity, %error, "the mirror's payload did not read; the view is asked without it");
+        None
+    })
 }

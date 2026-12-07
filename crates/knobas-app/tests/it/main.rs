@@ -134,6 +134,7 @@ mod ui_pool_probe;
 mod unauthorized_write;
 mod uncommitted_diff;
 mod url_resolve;
+mod view_payload;
 mod week_ipc;
 mod wiring;
 mod working_reads;
