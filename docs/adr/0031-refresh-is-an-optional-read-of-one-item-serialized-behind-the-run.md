@@ -54,11 +54,11 @@ Spec #2719, #2746, [ADR-0067](0067-a-shown-page-is-watched-and-a-watch-may-write
 
 ## Amended 2026-12-07: a written item is followed until it rests
 
-#2786, spec #2784. The read-back of 2026-11-25 followed only a run, so a write to an item of any other kind, such as an integration server's process recovered and walking its steps again, was read once and then waited for the next sync.
+#2786, spec #2784. The read-back of 2026-11-25 followed only a run, so a write to an item of any other kind, such as an integration server's process recovered and walking its steps again, was read once and then waited for the source's next scheduled run.
 
 - **The read-back follows any kind that declares the states its items rest in**, not only a kind whose frame is a run. The declaration is the one expiry already reads ([ADR-0068](0068-a-kind-may-declare-that-its-items-expire.md)). After a write's refresh, an item whose state is none of its kind's resting states is read again on the schedule above (every 2 s for 30 s, every 5 s up to 5 min, every 15 s after) until it rests, whether its page is shown or not.
 - **Whether an item rests is decided by its state alone.** Expiry's own test also wants a finished instant; the follow does not use that test.
-- **The ends and the cap stay.** It ends when the item rests or is gone, after 2 h, after 5 failed reads in a row, when the source is turned off or removed, or at the quit. A source follows at most 5 items at once, and a newer follow still stops the oldest: after a bulk *Recover* of 50, the last five whose writes landed are followed, and the rest catch up through the watch while the page is shown and through the sync otherwise.
+- **The ends and the cap stay.** It ends when the item rests or is gone, after 2 h, after 5 failed reads in a row, when the source is turned off or removed, or at the quit. A source follows at most 5 items at once, runs and other items together, and a newer follow still stops the oldest: after a bulk *Recover* of 50, the last five whose writes landed are followed, and the rest catch up through the watch while the page is shown and through the sync otherwise.
 - **A run is followed as before.** The run rule is tried first, so a run kind that also declares resting states is followed once.
 
 ## Rejected
