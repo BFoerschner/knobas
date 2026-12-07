@@ -1021,8 +1021,9 @@ fn role_writes(descriptor: &knobas_source::SourceDescriptor) -> Vec<String> {
 /// **began after the write**, waited for ([`Scheduler::sync_after_write`]),
 /// for what the write changed elsewhere (story 15); a run already in flight,
 /// which began before the write, does not stand in for it. Where the item
-/// read back is a run in flight (a build the write queued), it is read on to
-/// its end beside that run ([`super::follow_run`], the TeamCity run fix).
+/// read back has not come to rest (a build the write queued), it is read on
+/// until it rests beside that run ([`super::follow_run`], the TeamCity run
+/// fix).
 ///
 /// A failure of either is logged and dropped: the write **landed**, and
 /// reporting the follow-up read's failure as the write's would tell the user
@@ -1078,12 +1079,12 @@ pub(crate) async fn after_landing(
         );
     }
     let item = super::effects::EffectAnswer::of(refreshed);
-    // A run it started (or any run in flight it was read back by) is read on
-    // to its end, beside the run that follows the write (the TeamCity run
-    // fix, 2026-11-25): that run catches the build where it stands then, and
-    // the next scheduled one is minutes away.
+    // An item it was read back by that has not come to rest (a build it
+    // started) is read on until it rests, beside the run that follows the
+    // write (the TeamCity run fix, 2026-11-25): that run catches the item
+    // where it stands then, and the next scheduled one is minutes away.
     let followed =
-        super::follow_run::follow_if_in_flight(scheduler, &write.source_id, &entity).await;
+        super::follow_run::follow_if_unrested(scheduler, &write.source_id, &entity).await;
     // What else the write moved, as its op declares it, each read at its own
     // source before the run (ADR-0064): the run reads only the write's own
     // source, takes minutes at size, and stands aside for a later write.
@@ -1200,10 +1201,10 @@ pub(crate) struct FollowLandings {
     /// The landed writes whose [`after_landing`] has not ended, counted per
     /// source: what [`sync_after_write`] waits out (#2115).
     following: Following,
-    /// The runs started in knobas being read to their end
+    /// The written items being read until they rest
     /// ([`super::follow_run`], the TeamCity run fix). Not counted in
-    /// `following`: a run that follows a write does not wait out a build.
-    runs: super::follow_run::RunFollows,
+    /// `following`: the run after a write does not wait for an item to rest.
+    follows: super::follow_run::ItemFollows,
     /// The scopes looked at again after a branch moved
     /// ([`super::look_again`], #2585).
     lookouts: super::look_again::Lookouts,
@@ -1300,7 +1301,7 @@ impl FollowLandings {
                 inner,
                 scheduler_slot,
                 following: Following::default(),
-                runs: super::follow_run::RunFollows::default(),
+                follows: super::follow_run::ItemFollows::default(),
                 lookouts: super::look_again::Lookouts::default(),
             },
             slot,
@@ -1309,9 +1310,9 @@ impl FollowLandings {
 }
 
 impl FollowLandings {
-    /// The runs being followed ([`super::follow_run`]).
-    pub(crate) fn runs(&self) -> super::follow_run::RunFollows {
-        self.runs.clone()
+    /// The items being followed ([`super::follow_run`]).
+    pub(crate) fn follows(&self) -> super::follow_run::ItemFollows {
+        self.follows.clone()
     }
 
     /// The scopes looked at again ([`super::look_again`]).
