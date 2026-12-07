@@ -4,7 +4,8 @@
  * advances the watch under a fake clock, and reads what is drawn. Restored slim from the tests the purge of #2781
  * deleted (`0b9cf5861^:app/src/lib/shell/dev/adapter-page.test.svelte.ts`).
  *
- * A test file calls {@link usePageHarness} once at its top; it installs the fake before each test and unmounts after.
+ * A test file calls {@link usePageHarness} once at its top, so each test is unmounted and put back after it; each test
+ * then opens the page with {@link openPage}, which installs the fake.
  * The page's data is the fake's (`fake/views/adapter-page.ts`); a test that needs other data passes its own handlers
  * to {@link openPage}.
  */
@@ -14,6 +15,8 @@ import { afterEach, vi } from "vitest";
 import App from "../../../App.svelte";
 import type { PageAddress } from "../../ipc/entity";
 import { viewStateQuery } from "../../tf/adapter-page/address";
+import { colourBlind } from "../../tf/colour-blind.svelte";
+import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { until as waitUntil } from "../test-wait";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
@@ -82,12 +85,16 @@ export function closePage(): void {
   app = undefined;
   target?.remove();
   target = undefined;
+  colourBlind.reset();
+  zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
+  Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
   history.replaceState(null, "", location.pathname + location.search);
 }
 
-/** Opens nothing; installs {@link closePage} after each test of the calling file. */
+/** Runs {@link closePage} after each test of the calling file. */
 export function usePageHarness(): void {
   afterEach(closePage);
 }
@@ -150,15 +157,17 @@ export const cells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorA
 /** An element's words piece by piece as drawn: each innermost element's words, the empty ones left out (a key cell reads `["reefer-89806319", "Reefer lane"]`). */
 export const lines = (el: Element | null | undefined): string[] =>
   [...(el?.querySelectorAll("*") ?? [])].filter((one) => one.childElementCount === 0).map(text).filter((words) => words !== "");
+/** The filter bar's pill buttons. */
+const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])];
 /** The filter bar's pills, as their words and counts, a pressed one marked `*`. */
 export const pills = (): string[] =>
-  [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])].map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
+  pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
 
 // -- Pressing.
 
 /** The pill whose words start with `name`. */
 export function pill(name: string): HTMLButtonElement {
-  const found = [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])].find((b) => text(b).startsWith(name));
+  const found = pillButtons().find((b) => text(b).startsWith(name));
   if (!found) throw new Error(`no pill "${name}" among ${JSON.stringify(pills())}`);
   return found;
 }
