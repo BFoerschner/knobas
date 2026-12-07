@@ -3595,6 +3595,10 @@ mod tests {
         /// the mirror holds, answers it with another status, as one the
         /// source dropped (#2778), though the source still has it.
         RefreshesWithThePayloadAsDropped,
+        /// Draws its item's view, but handed the payload the mirror holds,
+        /// draws it as one the source dropped (#2808), in a section of its
+        /// own, though the source still has it.
+        ViewsWithThePayloadAsDropped,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -4582,6 +4586,29 @@ mod tests {
 
         /// The conforming adapter draws an overview and a deferred log, so the
         /// happy path walks both halves of clause 9.
+        async fn view_with_payload(
+            &self,
+            entity: &str,
+            section: Option<&str>,
+            payload: &serde_json::Value,
+        ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            use crate::view::{Block, SourceView, ViewSection};
+            if self.behavior != Behavior::ViewsWithThePayloadAsDropped {
+                let _ = payload;
+                return self.view(entity, section).await;
+            }
+            Ok(Some(SourceView::new(vec![ViewSection {
+                id: "kept".into(),
+                title: "Kept".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Text {
+                    text: "the source no longer has it".into(),
+                    markdown: false,
+                }],
+            }])))
+        }
+
         async fn view(
             &self,
             _entity: &str,
@@ -6304,6 +6331,19 @@ mod tests {
         rejects(
             Behavior::RefreshesWithThePayloadAsDropped,
             "refresh_with_payload of test:1 disagrees with the sync at the declared path",
+        )
+        .await;
+    }
+
+    /// What the app asks once the mirror holds the item (#2808, clause
+    /// 34): handed the payload the sync wrote for an item the source still
+    /// has, the view is the one `view` draws, not one drawn as dropped.
+    #[tokio::test]
+    async fn rejects_a_view_with_the_payload_that_draws_a_live_item_as_dropped() {
+        rejects(
+            Behavior::ViewsWithThePayloadAsDropped,
+            "view_with_payload of test:1, an item the source still has, must draw the sections \
+             view draws",
         )
         .await;
     }
