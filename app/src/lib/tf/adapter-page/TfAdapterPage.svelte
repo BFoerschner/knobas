@@ -52,7 +52,7 @@
   import TfEntityAction from "../TfEntityAction.svelte";
   import { actionName } from "../../detail/view/actions";
   import { PageWrites } from "./writes.svelte";
-  import { pageCrumbs } from "../blocks/page-head";
+  import { headHoldsSteps, pageCrumbs } from "../blocks/page-head";
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
@@ -587,7 +587,7 @@
             <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
             <!-- A *Steps* block right after the head is the head's (#2792): drawn with it, above its tabs and the held line. -->
             {#each shown.blocks as block, b (b)}
-              {@const headSteps = n === 0 && headed && shown.blocks[1]?.type === "steps"}
+              {@const headSteps = n === 0 && headed && headHoldsSteps(shown.blocks, 0)}
               {#if !(headSteps && b === 1)}
                 <div class="tf-blk" data-block={b}><TfBlocks blocks={headSteps && b === 0 ? shown.blocks.slice(0, 2) : [block]} host={b === 0 && n === 0 && headed ? host : below} /></div>
               {/if}

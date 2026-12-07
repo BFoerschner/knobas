@@ -28,7 +28,7 @@
      */
     contextFirst?: boolean;
     /** The block's buttons and links, drawn in one row. */
-    actions?: Snippet;
+    actions?: Snippet | undefined;
   } = $props();
 </script>
 

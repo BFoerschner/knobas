@@ -192,6 +192,9 @@ export const steps = Object.assign(
   (): { tip: string; pressable: boolean }[] =>
     segments().map((segment) => ({ tip: segment.getAttribute("aria-label") ?? "", pressable: segment.tagName.toLowerCase() === "a" })),
   {
+    /** The state each segment is drawn in, from its `tf-<state>` class: `ok`, `err`, `run`, `warn` or `muted`. */
+    drawn: (): string[] =>
+      segments().map((segment) => [...(segment.querySelector(".tf-sbseg")?.classList ?? [])].find((name) => name !== "tf-sbseg")?.replace(/^tf-/, "") ?? ""),
     /** The steps bar's segment `at`, to press. */
     segment: (at: number): Element => {
       const found = segments()[at];
