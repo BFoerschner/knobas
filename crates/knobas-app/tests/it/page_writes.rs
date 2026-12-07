@@ -119,6 +119,99 @@ async fn a_row_s_action_is_queued_against_its_item_and_the_next_read_shows_it() 
     state.scheduler.shutdown().await;
 }
 
+/// One source of the fixture, `yard`, its yard on at the wall clock's second
+/// and its clock movable (#2790): a transfer that comes to rest is kept, as
+/// the mirror's expiry reads the wall clock.
+async fn movable(name: &str) -> SourcesState {
+    let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
+    let registry = knobas_app::sources::Registry::default();
+    registry.add(adapter).expect("the fixture's kind is free");
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (state, _heard) = scheduled(
+        name,
+        registry,
+        "wasm-fixture",
+        &[(
+            "yard",
+            json!({ "lanes": true, "now": now, "kept_script": true }),
+        )],
+    )
+    .await;
+    state
+}
+
+/// Move the yard's clock `secs` seconds past its pinned instant, through
+/// the app's own command: the fixture keeps the lead in its kept memory,
+/// which a changed `"now"` would start anew, and the writes with it.
+async fn ahead(state: &SourcesState, secs: i64) {
+    let kept = knobas_app::sources::crud::reachable_transitions(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &format!("yard:kept:set yard-ahead {secs}"),
+    )
+    .await
+    .expect("the script runs");
+    assert_eq!(kept, ["ok"]);
+}
+
+async fn mirrored(state: &SourcesState, entity: &str) -> Option<String> {
+    sqlx::query_scalar("select payload->>'state' from sync.live_item where entity_id = $1")
+        .bind(entity)
+        .fetch_optional(&state.pool)
+        .await
+        .unwrap()
+}
+
+/// **A retried transfer walks on and rests** (#2790): the write keeps its
+/// instant, not a state, so as the clock moves the transfer walks its
+/// steps from there and comes to rest `done`, through the page, a run and a
+/// refresh alike. Before, it stayed `running` for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_transfer_walks_on_by_the_clock_and_comes_to_rest() {
+    let state = movable("page_writes_walk").await;
+    let first = PageAddress::new(PAGE, "");
+    let failed = rows(&read(&state, &first).await)
+        .into_iter()
+        .find(|r| state_of(r) == "failed")
+        .expect("a failed transfer now");
+    let entity = failed.entity.clone().unwrap();
+    let queued = write_queue::submit_in_background(&state, act(&failed, 0))
+        .await
+        .expect("queued");
+    assert_eq!(settled(&state, queued.id).await, WriteState::Sent);
+    run_after(&state.pool, "yard", queued.id).await;
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
+
+    ahead(&state, 120).await;
+    let row = rows(&read(&state, &first).await)
+        .into_iter()
+        .find(|r| r.key == failed.key)
+        .expect("still held");
+    assert_eq!(state_of(&row), "done", "the page shows it rested");
+    state
+        .scheduler
+        .sync_after_write("yard")
+        .await
+        .expect("a run");
+    assert_eq!(
+        mirrored(&state, &entity).await.as_deref(),
+        Some("done"),
+        "a run from the cursor hands it rested"
+    );
+    knobas_app::sources::refresh::refresh(
+        &state.scheduler,
+        &entity,
+        None,
+        knobas_sync::refresh::Lock::Wait,
+    )
+    .await
+    .expect("the refresh answers");
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("done"));
+    state.scheduler.shutdown().await;
+}
+
 /// **An action the source cannot take now** is refused by the adapter, and
 /// the queue records the refusal, as for any write (battery clause 11's
 /// sibling): a *Resume* on a running transfer.

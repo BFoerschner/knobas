@@ -29,9 +29,16 @@
 //! each a source action. *Pause* a running one and *Resume* a paused one
 //! ask nothing; *Retry…* a failed one asks in a sentence. A waiting one's
 //! *Pause* is drawn disabled with the fixture's reason, and a done one has
-//! none. A write that lands is kept in the source's kept memory
-//! ([`HOLD`]), so the next read of the page, a refresh of the transfer and
-//! the sync all show the state it set.
+//! none. A write that lands is kept in the source's kept memory as what it
+//! did and its instant (`lanes::land`, #2790), and the transfer walks on by
+//! the clock from there: the next read of the page, a refresh of the
+//! transfer and the sync all show where it stands, and a retried or resumed
+//! one comes to rest `done`.
+//!
+//! **A transfer's trace** (#2790): its address answers the trace the
+//! fixture derives from the clock (`lanes::trace`) as a table after its
+//! head, in the current build alone. The *Steps* and *Timeline* blocks of
+//! 1.11.0 draw it in their place once they land.
 //!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
@@ -70,7 +77,12 @@ pub(crate) fn page_view(
                     .cloned()
                     .or_else(|| lanes::logged(key, now))
             });
-            transfer(&fixture.id, found.as_ref(), key)
+            // Its trace (#2790), in the current build alone.
+            #[cfg(since_1_11)]
+            let trace = fixture.lanes.and_then(|now| lanes::trace(key, now));
+            #[cfg(not(since_1_11))]
+            let trace: Option<Vec<lanes::Entry>> = None;
+            transfer(&fixture.id, found.as_ref(), key, trace.as_deref())
         }
         // Two tables that name no `id` (#2773): a view the host refuses.
         (TWO_UNNAMED, None) => {
@@ -115,11 +127,7 @@ pub(crate) fn page_older(
             .into_iter()
             .filter(|(t, _)| narrow.keeps(t, now))
             .take(usize::try_from(count).unwrap_or(usize::MAX))
-            .map(|(_, mut item)| {
-                // As the sync would emit it: with the state a landed write set (#2748).
-                hold_item(&mut item);
-                item
-            })
+            .map(|(_, item)| item)
             .collect(),
     ))
 }
@@ -181,7 +189,7 @@ pub(crate) fn page_draw(
             &address.state,
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
-            transfer(&fixture.id, held.iter().find(|t| t.key == key), key)
+            transfer(&fixture.id, held.iter().find(|t| t.key == key), key, None)
         }
         _ => return None,
     };
@@ -297,19 +305,15 @@ const TWO_UNNAMED: &str = "two-unnamed-tables";
 
 /// The source actions on a transfer's row (#2748), declared in the
 /// descriptor beside [`crate::BOOK_REPAIR`]: what each is called, the state
-/// it may be taken in, and the state it sets.
+/// it may be taken in, and what it does to the transfer's walk (#2790).
 pub(crate) const PAUSE: &str = "pause_transfer";
 pub(crate) const RESUME: &str = "resume_transfer";
 pub(crate) const RETRY: &str = "retry_transfer";
-const ACTS: [(&str, &str, &str); 3] = [
-    (PAUSE, "running", "paused"),
-    (RESUME, "paused", "running"),
-    (RETRY, "failed", "running"),
+const ACTS: [(&str, &str, lanes::Act); 3] = [
+    (PAUSE, "running", lanes::Act::Pause),
+    (RESUME, "paused", lanes::Act::Resume),
+    (RETRY, "failed", lanes::Act::Retry),
 ];
-
-/// What a transfer's kept state is kept under in the source's kept
-/// memory; its key follows.
-const HOLD: &str = "yard-hold:";
 
 /// The yard's gate (#2749): source actions on the yard's address, which is
 /// no item, and what a closed gate is kept under in the kept memory.
@@ -333,41 +337,17 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
         .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
 }
 
-/// The state a landed write set on transfer `key`, if one did.
-fn kept_state(key: &str) -> Option<&'static str> {
-    let kept = memory::get_text(&format!("{HOLD}{key}"))?;
-    ["paused", "running"].into_iter().find(|s| *s == kept)
-}
-
-/// Every transfer the yard holds at `now`, with the state a landed write
-/// set on it in place of the clock's: a running one has no end yet.
+/// Every transfer the yard holds at `now`, the writes that landed on each
+/// folded in (#2790).
 fn held(now: i64) -> Vec<lanes::Held> {
-    let mut all = lanes::held(now);
-    for t in &mut all {
-        if let Some(state) = kept_state(&t.key) {
-            t.state = state;
-            t.finished = None;
-        }
-    }
-    all
-}
-
-/// A transfer's item (a sync's, a refresh's) with the state a landed write
-/// set on it, as the page draws it.
-pub(crate) fn hold_item(item: &mut SyncItem) {
-    if item.kind != lanes::TRANSFER {
-        return;
-    }
-    if let Some(state) = kept_state(&item.entity.key) {
-        item.payload["state"] = json!(state);
-        item.payload["finished"] = Value::Null;
-    }
+    lanes::held(now)
 }
 
 /// Perform source action `id` on `entity` (#2748): `None` for an action
 /// that is not a row's, so the caller goes on. A transfer the yard does
 /// not hold, or one not in the state the action is taken in, is refused
-/// with the fixture's reason; a landed one keeps the state it set.
+/// with the fixture's reason; a landed one is kept with its instant, and the
+/// transfer walks on from there (#2790).
 pub(crate) fn write(
     fixture: &Fixture,
     entity: &str,
@@ -377,14 +357,16 @@ pub(crate) fn write(
     if id == CLOSE_GATE || id == OPEN_GATE {
         return Some(gate(fixture, id, address));
     }
-    let (_, from, to) = ACTS.iter().find(|(act, _, _)| *act == id)?;
+    let (_, from, act) = ACTS.iter().find(|(name, _, _)| *name == id)?;
     Some((|| {
         fixture.healthy()?;
         let key = fixture.key(entity).unwrap_or_default();
-        let Some(t) = fixture
-            .lanes
-            .and_then(|now| held(now).into_iter().find(|t| t.key == key))
-        else {
+        let Some((now, t)) = fixture.lanes.and_then(|now| {
+            held(now)
+                .into_iter()
+                .find(|t| t.key == key)
+                .map(|t| (now, t))
+        }) else {
             return Err(SourceError::protocol(format!(
                 "the yard holds no transfer {entity:?}"
             )));
@@ -395,7 +377,7 @@ pub(crate) fn write(
                 t.state
             )));
         }
-        memory::set_text(&format!("{HOLD}{key}"), to).map_err(SourceError::protocol)?;
+        lanes::land(key, *act, now).map_err(SourceError::protocol)?;
         Ok(WriteReceipt { remote_id: None })
     })())
 }
@@ -780,7 +762,13 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// of says so.
 /// A transfer's address names a pace of its own (#2743): every 2 seconds, a
 /// running thing followed closely, over the reader's choice for the source.
-fn transfer(source: &str, found: Option<&lanes::Held>, key: &str) -> Value {
+/// Its `trace` (#2790), where there is one, is a table after the head.
+fn transfer(
+    source: &str,
+    found: Option<&lanes::Held>,
+    key: &str,
+    trace: Option<&[lanes::Entry]>,
+) -> Value {
     let Some(t) = found else {
         return page(vec![json!({
             "type": "page_head", "crumbs": [{ "name": key, "path": null }], "title": "No such transfer",
@@ -789,7 +777,7 @@ fn transfer(source: &str, found: Option<&lanes::Held>, key: &str) -> Value {
         })]);
     };
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
-    page(vec![json!({
+    let mut blocks = vec![json!({
         "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
         "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
         "sub": format!("At {}, step {} of {}", t.step_name, t.step, t.steps),
@@ -801,7 +789,41 @@ fn transfer(source: &str, found: Option<&lanes::Held>, key: &str) -> Value {
         ],
         "actions": head_actions(source, t),
         "pace": "2s",
-    })])
+    })];
+    blocks.extend(trace.map(trace_table));
+    page(blocks)
+}
+
+/// A transfer's trace as a table (#2790): a row per entry, its instant to
+/// the millisecond, its step toned, and what happened. A step's heading
+/// says which step of how many.
+fn trace_table(trace: &[lanes::Entry]) -> Value {
+    let px = |px: u32| json!({ "type": "pixels", "px": px });
+    let rows: Vec<Value> = trace
+        .iter()
+        .enumerate()
+        .map(|(at, entry)| {
+            json!({
+                "key": at.to_string(),
+                "cells": [
+                    { "type": "instant", "at": lanes::spelled_ms(entry.at_ms) },
+                    { "type": "state", "word": entry.step_name, "tone": entry.tone },
+                    { "type": "text", "text": entry.text },
+                ],
+            })
+        })
+        .collect();
+    json!({
+        "type": "table",
+        "columns": [
+            { "label": "At", "kind": "instant", "width": px(120) },
+            { "label": "Step", "kind": "state", "width": px(96) },
+            { "label": "What", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
+        ],
+        "rows": rows,
+        "empty": "Nothing has happened yet.",
+        "no_match": null,
+    })
 }
 
 /// A transfer's toolbar on its own address: its row's actions, each naming

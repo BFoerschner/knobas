@@ -191,7 +191,9 @@
 //!   sync diffs the listener's survey listing for deletions only once that
 //!   answer names the kept login (#2703);
 //!   `"kept_script": true` runs a script against the kept memory through
-//!   `reachable_transitions`. Only the 1.8.0 build has either.
+//!   `reachable_transitions` of `kept:<script>` or `<source>:kept:<script>`;
+//!   `set yard-ahead <seconds>` moves the yard's clock on (#2790). Only the
+//!   1.8.0 build and later have either.
 //! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
 //!   reads a survey's view from the listener unless a follow-up kept it, and
 //!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
@@ -1260,18 +1262,14 @@ impl Adapter for Fixture {
         #[cfg_attr(not(since_1_8), allow(unused_mut))]
         let mut walk = self.sink_notes.walk(corpus, from);
         // The yard's transfers (#2724): what a full sync keeps, or what moved
-        // since the instant the cursor was read.
+        // since the instant the cursor was read, the landed row actions
+        // folded in (#2790).
         #[cfg(since_1_8)]
         if let Some(now) = self.lanes {
-            #[allow(unused_mut)]
-            let mut yard = match read_at {
+            walk.extend(match read_at {
                 Some(at) => lanes::since(&self.id, at, now),
                 None => lanes::full(&self.id, now),
-            };
-            // With the state a landed row action set (#2748).
-            #[cfg(since_1_9)]
-            yard.iter_mut().for_each(family::pages::hold_item);
-            walk.extend(yard);
+            });
         }
         let of = walk.len() as u64;
         #[cfg_attr(not(since_1_8), allow(unused_variables))]
@@ -1399,8 +1397,9 @@ impl Adapter for Fixture {
     /// A berth ticket's workflow (ADR-0054); every other entity has none.
     fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
         #[cfg(since_1_8)]
+        // Under the source's own id too, as the app's command hands it (#2790).
         if self.kept_script
-            && let Some(script) = entity.strip_prefix("kept:")
+            && let Some(script) = self.key(entity).unwrap_or(entity).strip_prefix("kept:")
         {
             return Ok(family::memory::script(&self.base_url, script));
         }
@@ -1798,15 +1797,10 @@ impl Adapter for Fixture {
         if key == builds::OLDER_RUN {
             return Ok(RefreshAnswer::Item(self.run(builds::OLDER_RUN, "41")));
         }
-        // A lane or a transfer of the yard, as it stands now (#2724).
+        // A lane or a transfer of the yard, as it stands now (#2724), the
+        // landed row actions folded in (#2790).
         #[cfg(since_1_8)]
         if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
-            // With the state a landed row action set (#2748).
-            #[cfg(since_1_9)]
-            let found = found.map(|mut item| {
-                family::pages::hold_item(&mut item);
-                item
-            });
             return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
         }
         // A vault's kinds are not refreshed (`passwords::kind_infos`).
