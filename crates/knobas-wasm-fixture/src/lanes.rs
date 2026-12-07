@@ -982,6 +982,13 @@ pub fn logged_before(
 }
 
 /// The transfer a key names: its lane and number.
+/// The words for where the transfer keyed `key` stopped (#2793): why its step
+/// failed, or what it waits for. `None` for a key of no transfer.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+pub fn stopped_words(key: &str) -> Option<&'static str> {
+    transfer_of(key).map(|transfer| transfer.stopped_words())
+}
+
 fn transfer_of(key: &str) -> Option<Transfer> {
     let (lane, number) = key.rsplit_once('-')?;
     Some(Transfer {

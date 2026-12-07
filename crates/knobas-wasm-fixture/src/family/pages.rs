@@ -36,9 +36,11 @@
 //! one comes to rest `done`.
 //!
 //! **A transfer's trace** (#2790): its address answers the trace the
-//! fixture derives from the clock (`lanes::trace`) as a table after its
-//! head, in the current build alone. The *Steps* and *Timeline* blocks of
-//! 1.11.0 draw it in their place once they land.
+//! fixture derives from the clock (`lanes::trace`), in the current build
+//! alone. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
+//! *Steps* block after it, a segment per step the trace reached (#2792); a
+//! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
+//! draws the trace as a table, until the *Timeline* block of 1.11.0 lands.
 //!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
@@ -82,7 +84,15 @@ pub(crate) fn page_view(
             let trace = fixture.lanes.and_then(|now| lanes::trace(key, now));
             #[cfg(not(since_1_11))]
             let trace: Option<Vec<lanes::Entry>> = None;
-            transfer(&fixture.id, found.as_ref(), key, trace.as_deref())
+            let tab = address.state.get("tab").and_then(|tab| tab.first());
+            transfer(
+                &fixture.id,
+                found.as_ref(),
+                key,
+                trace.as_deref(),
+                tab.map(String::as_str),
+                held.map_or(&[][..], |(_, held)| held),
+            )
         }
         // Two tables that name no `id` (#2773): a view the host refuses.
         (TWO_UNNAMED, None) => {
@@ -292,7 +302,15 @@ pub(crate) fn page_draw(
             &address.state,
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
-            transfer(&fixture.id, held.iter().find(|t| t.key == key), key, None)
+            let tab = address.state.get("tab").and_then(|tab| tab.first());
+            transfer(
+                &fixture.id,
+                held.iter().find(|t| t.key == key),
+                key,
+                None,
+                tab.map(String::as_str),
+                &held,
+            )
         }
         _ => return None,
     };
@@ -860,11 +878,20 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// A transfer's address names a pace of its own (#2743): every 2 seconds, a
 /// running thing followed closely, over the reader's choice for the source.
 /// Its `trace` (#2790), where there is one, is a table after the head.
+///
+/// In the 1.11.0 build (#2792) the head has two tabs, *Overview* (`tab`
+/// unset) and *Trace* (`tab=trace`), and a *Steps* block after it drawn from
+/// the trace ([`steps`]); the trace's table is the *Trace* tab's alone.
+/// *Overview* opens with a *Problem* block where the transfer stopped
+/// ([`problem`], #2793), then its facts, which an older build draws in the
+/// head. `yard` is what the yard holds, which the problem counts.
 fn transfer(
     source: &str,
     found: Option<&lanes::Held>,
     key: &str,
     trace: Option<&[lanes::Entry]>,
+    tab: Option<&str>,
+    yard: &[lanes::Held],
 ) -> Value {
     let Some(t) = found else {
         return page(vec![json!({
@@ -887,8 +914,92 @@ fn transfer(
         "actions": head_actions(source, t),
         "pace": "2s",
     })];
-    blocks.extend(trace.map(trace_table));
+    if cfg!(since_1_11) {
+        blocks[0]["tabs"] = json!([
+            { "name": "Overview", "key": "tab", "value": null },
+            { "name": "Trace", "key": "tab", "value": TRACE_TAB },
+        ]);
+        let facts = blocks[0]["facts"].take();
+        blocks[0]["facts"] = json!([]);
+        blocks.extend(trace.map(steps));
+        if tab == Some(TRACE_TAB) {
+            blocks.extend(trace.map(trace_table));
+        } else {
+            blocks.extend(problem(source, t, yard));
+            blocks.push(json!({ "type": "facts", "facts": facts }));
+        }
+    } else {
+        blocks.extend(trace.map(trace_table));
+    }
     page(blocks)
+}
+
+/// A stopped transfer's *Problem* block (#2793): `None` for one that has not
+/// stopped. A failed or a waiting one is headed by the step it stopped at,
+/// the fixture's words for why as the detail, and how many other transfers
+/// of its lane the yard holds stopped at the same step as the context; a
+/// failed one's action is *Retry…*, as its row's is. A paused one was held,
+/// and a done one finished: neither is a problem.
+fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held]) -> Option<Value> {
+    let stopped = |state: &str| matches!(state, "failed" | "waiting");
+    if !stopped(t.state) {
+        return None;
+    }
+    let others = yard
+        .iter()
+        .filter(|o| o.key != t.key && o.lane_key == t.lane_key && o.step_name == t.step_name)
+        .filter(|o| stopped(o.state))
+        .count();
+    let (lane, step) = (t.lane, t.step_name);
+    let context = match others {
+        0 => format!("No other transfer of the {lane} waits at {step}."),
+        1 => format!("1 other transfer of the {lane} waits at {step}."),
+        n => format!("{n} other transfers of the {lane} wait at {step}."),
+    };
+    let actions = if t.state == "failed" {
+        head_actions(source, t)
+    } else {
+        json!([])
+    };
+    Some(json!({
+        "type": "problem", "heading": step, "detail": lanes::stopped_words(&t.key),
+        "context": context, "actions": actions,
+    }))
+}
+
+/// The value of key `tab` that opens a transfer's *Trace* (#2792).
+const TRACE_TAB: &str = "trace";
+
+/// A transfer's steps bar (#2792): a segment for each step its trace
+/// reached, in trace order (a step a resume or a retry walks again is
+/// reached again), and no tail of steps to come. Each before the last
+/// passed; the last takes the tone of how the trace ends after it (failed,
+/// waiting, paused, done), or `info` while it runs. A press opens *Trace*
+/// at the step's entry, `entry` being its index in the trace.
+fn steps(trace: &[lanes::Entry]) -> Value {
+    let headings: Vec<(usize, &lanes::Entry)> = trace
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.heading)
+        .collect();
+    let last = headings.last().map(|(at, _)| *at);
+    let ends = last.and_then(|at| trace[at + 1..].last());
+    let steps: Vec<Value> = headings
+        .iter()
+        .map(|(at, entry)| {
+            let place = format!("{}, {}", entry.step_name, entry.text.to_lowercase());
+            let (tone, tip) = match ends {
+                _ if Some(*at) != last => ("ok", place),
+                Some(end) => (end.tone, format!("{place}. {}", end.text)),
+                None => ("info", format!("{place}. Running")),
+            };
+            json!({
+                "name": entry.step_name, "tone": tone, "tip": tip,
+                "state": { "tab": [TRACE_TAB], "entry": [at.to_string()] },
+            })
+        })
+        .collect();
+    json!({ "type": "steps", "steps": steps })
 }
 
 /// A transfer's trace as a table (#2790): a row per entry, its instant to

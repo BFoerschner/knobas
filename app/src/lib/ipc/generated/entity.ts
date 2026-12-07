@@ -5264,6 +5264,17 @@ export type StartWorkStepKind = "create_branch" | "create_pull_request" | "link_
 export type StateChip = { text: string, tone: Tone | null, };
 
 /**
+ * One step of a [`Block::Steps`] (spec #2784, #2792): its name drawn in
+ * its segment, the segment's tone, and the tip said on hover and to a
+ * screen reader. `state` is the view state a press goes to, on the same
+ * page, source and path, in place of the address's own: every key it names
+ * is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+ * clause 34). `None` draws a step no press reaches. Left out when `None`.
+ */
+export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, };
+
+/**
  * One proposal, as the tray draws it: the row, and **both** its ends.
  *
  * Both, unlike [`crate::link::LinkEntry`], which resolves the end the reader is
@@ -6032,6 +6043,20 @@ line_comments: LineComments, };
  *   watch, the entries drawn keep their place and new ones join at the end.
  *   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
  *   says how many it holds in `total`. `knobas:adapter@1.11.0` and later.
+ * - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
+ *   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
+ *   segment each, the names fitted to the bar's width. A step that names a
+ *   view state is pressed to go there, the same page, source and path with
+ *   that view state, so the adapter decides where a step leads (an entry of
+ *   a trace, a tab); one that names none is not pressable. Drawn right after
+ *   a page head, it is part of that head, above its tabs, as the run page's
+ *   bar is. `knobas:adapter@1.11.0` and later.
+ * - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
+ *   why, the one loud thing on a page. `heading` names it, drawn in the
+ *   error colour; `detail` is the source's own words, drawn preformatted;
+ *   `context` a quiet line (how many others stopped there); `actions`
+ *   the writes that answer it, each queued as an actions block's is.
+ *   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6218,7 +6243,23 @@ entries: Array<TimelineEntry>,
  * `None`, the default, is a timeline whose entries are all of it.
  * Left out when `None`.
  */
-total?: number, };
+total?: number, } | { "type": "steps", 
+/**
+ * In the order drawn, the first at the bar's start.
+ */
+steps: Array<Step>, } | { "type": "problem", 
+/**
+ * Not blank (battery clause 35).
+ */
+heading: string, 
+/**
+ * Absent on the wire reads as `None`.
+ */
+detail: string | null, 
+/**
+ * Absent on the wire reads as `None`.
+ */
+context: string | null, actions: Array<ViewAction>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell
