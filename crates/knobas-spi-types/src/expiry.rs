@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::payload::{PayloadPath, StatePath, at, parse_instant, resolve_string};
+use crate::payload::{KindPaths, PayloadPath, StatePath, at, parse_instant, resolve_string};
 
 /// How long an item resting in a state is kept: the reader's six choices,
 /// which are also what an adapter may suggest.
@@ -161,6 +161,33 @@ pub fn resolve_instant(
         .find_map(|path| parse_instant(at(payload, path)?.as_str()?))
 }
 
+/// Whether an item rests, by its state alone ([`rests`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rests {
+    /// Its state is one of its kind's resting states.
+    Rests,
+    /// Its kind declares resting states, and its state is none of them, or
+    /// it has no state its kind's map names.
+    DoesNotRest,
+    /// Its kind declares no resting states.
+    Undeclared,
+}
+
+/// Whether `payload`, an item of `paths.kind`, rests: its state against the
+/// kind's declared resting states. Unlike [`Expiry::resting`], it asks for no
+/// finished instant, so an item that has just come to rest and does not say
+/// when yet rests all the same.
+#[must_use]
+pub fn rests(paths: &KindPaths, payload: &serde_json::Value) -> Rests {
+    let Some(expiry) = &paths.expiry else {
+        return Rests::Undeclared;
+    };
+    match state_value(payload, &paths.state) {
+        Some(value) if expiry.suggested(&value).is_some() => Rests::Rests,
+        _ => Rests::DoesNotRest,
+    }
+}
+
 impl Expiry {
     /// The keep time the adapter suggests for `value`, or `None` for a state
     /// that does not rest.
@@ -253,6 +280,29 @@ mod tests {
         // A value the state map does not name is no state at all.
         let unknown = serde_json::json!({ "state": "gone", "finished": "2026-12-01T12:00:00Z" });
         assert_eq!(expiry().resting(&state(), &unknown), None);
+    }
+
+    #[test]
+    fn an_item_rests_by_its_state_alone_and_a_kind_may_declare_no_resting_states() {
+        let paths = KindPaths {
+            kind: "transfer".into(),
+            state: state(),
+            expiry: Some(expiry()),
+            ..KindPaths::default()
+        };
+        // No finished instant, and still at rest: the state alone decides.
+        let done = serde_json::json!({ "state": "done" });
+        assert_eq!(rests(&paths, &done), Rests::Rests);
+        let running = serde_json::json!({ "state": "running", "finished": "2026-12-01T12:00:00Z" });
+        assert_eq!(rests(&paths, &running), Rests::DoesNotRest);
+        // No state its map names is no resting state either.
+        let unknown = serde_json::json!({ "state": "gone" });
+        assert_eq!(rests(&paths, &unknown), Rests::DoesNotRest);
+        let undeclared = KindPaths {
+            expiry: None,
+            ..paths
+        };
+        assert_eq!(rests(&undeclared, &done), Rests::Undeclared);
     }
 
     #[test]
