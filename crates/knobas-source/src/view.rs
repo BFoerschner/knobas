@@ -311,8 +311,8 @@ impl SourceView {
 
     /// Whether only the view's table rows carry a bulk-able action (spec
     /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
-    /// on the toolbar, an actions block, a page head or a note it means
-    /// nothing. Battery clause 35.
+    /// on the toolbar, an actions block, a page head, a note or a problem
+    /// block (#2793) it means nothing. Battery clause 35.
     ///
     /// # Errors
     ///

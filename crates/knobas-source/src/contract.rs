@@ -1059,8 +1059,8 @@ where
     check_payload_views(&*s, &d, &sink.0).await;
     // 35. Only a table row's action is bulk-able (spec #2784, #2799): a
     //     bulk-able action makes its table draw a box on every row, so on
-    //     the toolbar, an actions block, a page head or a note it means
-    //     nothing -- see `SourceView::check_bulk`. Held on the addresses
+    //     the toolbar, an actions block, a page head, a note or a problem
+    //     block (#2793) it means nothing -- see `SourceView::check_bulk`. Held on the addresses
     //     clause 33 reads, in its loop above, and on every item's detail
     //     (`check_views`).
 }
