@@ -143,12 +143,12 @@ fn chain_run(key: &str, state: &str, waits: &[String]) -> SyncItem {
     }
 }
 
-/// The transfer MOVE-1 in `state`: a done one says when it finished.
+/// The transfer MOVE-1 in `state`. A done one names no finished instant:
+/// the follow decides by the state alone, where expiry's own test would also
+/// want one (spec #2784), so a follow that asked expiry's test would never
+/// see it rest.
 fn transfer(state: &str) -> SyncItem {
-    let mut payload = json!({ "state": state });
-    if state == "done" {
-        payload["finished"] = json!("2026-12-07T10:00:00Z");
-    }
+    let payload = json!({ "state": state });
     SyncItem {
         entity: EntityRef::new(SOURCE, "MOVE-1"),
         kind: "transfer".to_owned(),
