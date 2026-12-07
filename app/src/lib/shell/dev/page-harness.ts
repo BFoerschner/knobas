@@ -20,6 +20,7 @@ import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { until as waitUntil } from "../test-wait";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
+import { attach as attachMoves } from "./fake/moves";
 
 /** The fixture's page, as its nav entry addresses it. */
 export const PAGE = "#/wasm-fixture.survey-desk";
@@ -32,6 +33,8 @@ export type Handlers = Record<string, Handler>;
 
 /** Every `page_view` the app sent since the page opened, as `<source> <path>`, and `?<view state>` when one is set. */
 export const reads: string[] = [];
+/** Every write the app queued since the page opened, as the payload `submit_write` was handed. */
+export const writes: unknown[] = [];
 
 let target: HTMLDivElement | undefined;
 let app: Record<string, unknown> | undefined;
@@ -51,11 +54,16 @@ export function withFixture(handlers: Handlers = demoHandlers()): Handlers {
   return handlers;
 }
 
-/** `handlers` with every `page_view` written to {@link reads}. */
+/** `handlers` with every `page_view` written to {@link reads} and every `submit_write` to {@link writes}. */
 function counted(handlers: Handlers): Handlers {
   const pageView = handlers["page_view"]!;
+  const submit = handlers["submit_write"]!;
   return {
     ...handlers,
+    submit_write: (args) => {
+      writes.push(args["payload"]);
+      return submit(args);
+    },
     page_view: (args) => {
       const address = args["address"] as PageAddress;
       const state = viewStateQuery(address.state);
@@ -71,7 +79,9 @@ function counted(handlers: Handlers): Handlers {
  */
 export async function openPage(hash: string = YARD, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
   reads.length = 0;
-  installFakeTauri(counted(change(withFixture())));
+  writes.length = 0;
+  // The fake queue tells a write's movement on the bridge, queued to sent, as the dev server attaches it.
+  attachMoves(installFakeTauri(counted(change(withFixture()))));
   target = document.createElement("div");
   document.body.append(target);
   location.hash = hash;
@@ -157,6 +167,14 @@ export const cells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorA
 /** An element's words piece by piece as drawn: each innermost element's words, the empty ones left out (a key cell reads `["reefer-89806319", "Reefer lane"]`). */
 export const lines = (el: Element | null | undefined): string[] =>
   [...(el?.querySelectorAll("*") ?? [])].filter((one) => one.childElementCount === 0).map(text).filter((words) => words !== "");
+/** The shown page's head: its title, the echo of a write to the address after it, and its actions. */
+export const head = (): HTMLElement | null => shown()?.querySelector("h1")?.closest<HTMLElement>("header") ?? null;
+/** A row's *Actions* cell, its last: its actions' buttons, or the echo of a write pressed there. */
+export const actions = (row: HTMLElement | undefined): HTMLElement | undefined => (row === undefined ? undefined : cells(row).at(-1));
+/** The drawn row whose key is `key`. */
+export const rowOf = (key: string): HTMLElement | undefined => drawnRows().find((row) => lines(cells(row)[1])[0] === key);
+/** The open dialog, wherever the app put it. */
+export const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>("[role=dialog]");
 /** The filter bar's pill buttons. */
 const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])];
 /** The filter bar's pills, as their words and counts, a pressed one marked `*`. */
@@ -176,6 +194,13 @@ export function pill(name: string): HTMLButtonElement {
 export function button(words: string): HTMLButtonElement {
   const found = [...(shown()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b) === words);
   if (!found) throw new Error(`no button "${words}" on the shown page`);
+  return found;
+}
+
+/** The open dialog's button whose words are `words`. */
+export function dialogButton(words: string): HTMLButtonElement {
+  const found = [...(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b) === words);
+  if (!found) throw new Error(`no button "${words}" in ${dialog() === null ? "no dialog" : `the dialog: ${text(dialog())}`}`);
   return found;
 }
 
