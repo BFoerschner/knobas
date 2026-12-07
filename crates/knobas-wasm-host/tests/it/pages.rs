@@ -172,7 +172,7 @@ async fn a_row_carries_its_item_and_the_actions_its_state_may_take() {
 
 /// A row's actions are bulk-able in the 1.11.0 build (spec #2784, #2799),
 /// typed as they cross; the transfer's toolbar, which copies them, is not
-/// (battery clause 34). The 1.10.0 build marks none: what 1.11.0 adds stays
+/// (battery clause 35). The 1.10.0 build marks none: what 1.11.0 adds stays
 /// off an older world's page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_row_s_actions_cross_bulk_able_in_1_11_and_not_before() {

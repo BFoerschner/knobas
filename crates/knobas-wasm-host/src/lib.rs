@@ -543,6 +543,15 @@ impl WasmAdapter {
         self.inner.refresh.is_some()
     }
 
+    /// Whether the component exports the views handed the payload the
+    /// mirror holds (`payload-views`, 1.11.0, #2808). A source of one that
+    /// does not is asked `view`, `views.view-with-standing` and
+    /// `page-views.page-view` in their place, and never sees the payload.
+    #[must_use]
+    pub fn views_with_payload(&self) -> bool {
+        self.inner.families.payloads.views()
+    }
+
     /// Whether the host reads the descriptor's `web_sign_in` (1.7.0,
     /// ADR-0050): where the source's own website shows its sign-in form, so
     /// a saved web sign-in is filled there by itself. A component built

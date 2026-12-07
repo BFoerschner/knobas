@@ -2751,6 +2751,50 @@ pub trait Source: Send + Sync {
             self.view(entity, section).await?,
         ))
     }
+    /// A [`view`](Source::view) of an item the mirror holds live, handed
+    /// `payload`, the item's payload as the last sync or refresh wrote it
+    /// into the mirror (#2808): the view counterpart of
+    /// [`refresh_with_payload`](Source::refresh_with_payload). knobas asks
+    /// this in place of `view` whenever it holds such a payload; for an id
+    /// it holds nothing live of (never held, tombstoned or expired), it asks
+    /// `view`.
+    ///
+    /// For a source that drops an item the mirror is to keep: the adapter
+    /// draws the view from `payload`, saying the source no longer has it,
+    /// rather than a view that can only say so. An item the source still
+    /// has is drawn as `view` draws it.
+    ///
+    /// The default asks [`view`](Source::view) and ignores `payload`.
+    /// [`contract::battery`] clause 34 asks it for every live item the sync
+    /// emitted, handed the payload the sync emitted.
+    async fn view_with_payload(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = payload;
+        self.view(entity, section).await
+    }
+    /// [`view_with_standing`](Source::view_with_standing) of an item the
+    /// mirror holds live, handed `payload` as
+    /// [`view_with_payload`](Source::view_with_payload) is (#2808): what the
+    /// app's kept-read layer asks in place of `view_with_standing` whenever
+    /// it holds such a payload.
+    ///
+    /// The default asks [`view_with_standing`](Source::view_with_standing)
+    /// and ignores `payload`, so an adapter that says a standing keeps it.
+    /// An adapter that draws from the payload overrides both this and
+    /// `view_with_payload`.
+    async fn view_with_standing_and_payload(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<view::WithStanding<Option<view::SourceView>>, SourceError> {
+        let _ = payload;
+        self.view_with_standing(entity, section).await
+    }
     /// The view of `entity` at `section` as far as the mirror's own record of
     /// it can draw it, reading nothing (ADR-0042, the second smoothness pass
     /// on PR #2479): what a page shows the first time it is opened, before
@@ -3200,6 +3244,31 @@ pub trait Source: Send + Sync {
     ) -> Result<Option<view::SourceView>, SourceError> {
         let _ = address;
         Ok(None)
+    }
+
+    /// A [`page_view`](Source::page_view) of an address that shows an item
+    /// the mirror holds live, handed `payload`, that item's payload as the
+    /// last sync or refresh wrote it (#2808). The address shows an item
+    /// where its path is the one a kind's
+    /// [`opens_at`](KindPaths::opens_at) names on `address.page`, its key
+    /// in place of `{key}`: the item `<source>:<key>` of that kind. knobas
+    /// asks this in place of `page_view` whenever it holds that item live,
+    /// and `page_view` otherwise.
+    ///
+    /// For a source that drops an item the mirror is to keep: the adapter
+    /// draws the address from `payload`, saying the source no longer has
+    /// it. An item the source still has is drawn as `page_view` draws it.
+    ///
+    /// The default asks [`page_view`](Source::page_view) and ignores
+    /// `payload`. [`contract::battery`] clause 34 asks it for each address
+    /// clause 31 opens.
+    async fn page_view_with_payload(
+        &self,
+        address: &page::PageAddress,
+        payload: &serde_json::Value,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = payload;
+        self.page_view(address).await
     }
 
     /// The rail of this source's page `page`, the custom role whose claim

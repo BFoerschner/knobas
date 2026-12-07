@@ -1782,6 +1782,21 @@ impl Adapter for Fixture {
         family::code_reads::view_with_standing(self, entity, section)
     }
 
+    /// A transfer the yard no longer holds drawn from the record knobas
+    /// keeps of it (#2808); anything else as `view_with_standing` answers.
+    #[cfg(since_1_11)]
+    fn view_with_payload(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<view::WithStanding<Option<view::SourceView>>, SourceError> {
+        match family::pages::kept_view(self, entity, section, payload) {
+            Some(view) => Ok(view::WithStanding::unsaid(Some(view))),
+            None => self.view_with_standing(entity, section),
+        }
+    }
+
     #[cfg(since_1_5)]
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
         use knobas_adapter_sdk::RefreshAnswer;
@@ -1849,6 +1864,18 @@ impl Adapter for Fixture {
         address: &knobas_adapter_sdk::spi::page::PageAddress,
     ) -> Result<Option<view::SourceView>, SourceError> {
         family::pages::page_view(self, address)
+    }
+
+    /// The page's view of an address handed the record knobas keeps of the
+    /// transfer it shows (#2808): one the yard's log no longer reaches is
+    /// drawn from it.
+    #[cfg(since_1_11)]
+    fn page_view_with_payload(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        payload: &serde_json::Value,
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        family::pages::page_view_with_payload(self, address, payload)
     }
 
     /// The rail of the yard's page (#2735).

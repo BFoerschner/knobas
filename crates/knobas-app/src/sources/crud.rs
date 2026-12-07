@@ -1769,7 +1769,16 @@ pub async fn page_view(
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
     let read_at = chrono::Utc::now();
-    let Some(view) = lent.source.page_view(&address).await? else {
+    let shown = shown_payload(pool, lent.source.as_ref(), source_id, &address).await;
+    let view = match &shown {
+        Some(payload) => {
+            lent.source
+                .page_view_with_payload(&address, payload)
+                .await?
+        }
+        None => lent.source.page_view(&address).await?,
+    };
+    let Some(view) = view else {
         return Ok(None);
     };
     if let Ok(answer) = serde_json::to_value(&view) {
@@ -1785,6 +1794,36 @@ pub async fn page_view(
     finish(pool, registry, view)
         .await
         .map(|(view, _)| Some(view))
+}
+
+/// The payload the mirror holds live of the item `address` shows on source
+/// `source_id` (#2808): the item whose kind opens at `address`'s path on
+/// its page (`KindPaths::opens_at`), its key in place of `{key}`, of that
+/// kind. `None` where the address shows no item, or the mirror holds
+/// nothing live of the one it shows; the page is then asked without it.
+async fn shown_payload(
+    pool: &PgPool,
+    source: &dyn knobas_source::Source,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+) -> Option<serde_json::Value> {
+    for paths in source.descriptor().payload_paths {
+        let Some(key) = paths
+            .opens_at
+            .as_ref()
+            .filter(|opens| opens.page == address.page)
+            .and_then(|opens| opens.key_of(&address.path))
+        else {
+            continue;
+        };
+        let entity = knobas_core::entity::EntityRef::new(source_id, key).to_string();
+        if let Some(payload) =
+            super::live::live_payload(pool, source_id, &entity, Some(&paths.kind)).await
+        {
+            return Some(payload);
+        }
+    }
+    None
 }
 
 /// The rail of source `source_id`'s page `page` (spec #2719, #2735,

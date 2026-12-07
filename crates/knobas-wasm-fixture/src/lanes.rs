@@ -842,13 +842,19 @@ fn newest_first(all: &mut [Held]) {
 /// number, so its flow, container, bay and manifest; its state, step and
 /// finish are the record's.
 fn of_record(payload: &Value) -> Option<Held> {
+    record(payload, &["running", "done", "waiting", "failed", "paused"]).map(|(_, held)| held)
+}
+
+/// One transfer's record in one of `states`, and the transfer it is of.
+fn record(payload: &Value, states: &[&'static str]) -> Option<(Transfer, Held)> {
     let (lane, number) = payload.get("key")?.as_str()?.rsplit_once('-')?;
     let transfer = Transfer {
         lane: LANES.iter().position(|l| l.0 == lane)?,
         number: number.parse().ok()?,
     };
-    let state = ["running", "done", "waiting", "failed", "paused"]
-        .into_iter()
+    let state = states
+        .iter()
+        .copied()
         .find(|state| payload.get("state").and_then(Value::as_str) == Some(*state))?;
     let steps = transfer.flow().1.len();
     let step = payload
@@ -861,7 +867,41 @@ fn of_record(payload: &Value) -> Option<Held> {
         .and_then(Value::as_str)
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.timestamp());
-    Some(transfer.shown(state, step, finished))
+    let held = transfer.shown(state, step, finished);
+    Some((transfer, held))
+}
+
+/// A transfer the yard no longer has, as knobas kept it (#2808): `payload`,
+/// the record the mirror holds, in any state it can hold ([`REMOVED`] among
+/// them), and the trace that record can draw. The record keeps where the
+/// transfer stood, not the steps it took, so the trace is the clock's: a
+/// heading for each step it reached, a step every [`STEP_SECS`] from its
+/// start, and how it came to rest at its finish. `None` for a payload that
+/// is no transfer's.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+pub fn as_kept(payload: &Value) -> Option<(Held, Vec<Entry>)> {
+    let states = ["running", "done", "waiting", "failed", "paused", REMOVED];
+    let (transfer, held) = record(payload, &states)?;
+    let mut trace = Trace::new(&transfer);
+    let until = held.finished.unwrap_or(i64::MAX);
+    for step in 1..=held.step {
+        let at = held.started + i64::try_from(step - 1).unwrap_or(0) * STEP_SECS;
+        trace.heading(at.min(until), step);
+    }
+    let name = held.step_name;
+    let rest = match held.state {
+        "done" => Some(("ok", "Done".to_owned())),
+        "failed" => Some((
+            "err",
+            format!("{name} failed. {}", transfer.stopped_words()),
+        )),
+        REMOVED => Some(("muted", format!("Let go by the yard at {name}."))),
+        _ => None,
+    };
+    if let (Some((tone, text)), Some(finished)) = (rest, held.finished) {
+        trace.rested(finished, tone, held.step, text);
+    }
+    Some((held, trace.entries))
 }
 
 impl Transfer {
