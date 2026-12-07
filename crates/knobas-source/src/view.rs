@@ -268,7 +268,7 @@ impl SourceView {
     /// never before the one before it, and each chip worded and naming only
     /// keys of `keys`, the view state its page names (a key the page does not
     /// name is dropped from the address, so such a chip leads nowhere new).
-    /// Battery clause 35.
+    /// Battery clause 36.
     ///
     /// # Errors
     ///
@@ -821,7 +821,7 @@ pub enum Block {
         actions: Vec<ViewAction>,
     },
     Timeline {
-        /// Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 35).
+        /// Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 36).
         entries: Vec<TimelineEntry>,
         /// How many entries the source holds, where it holds more than it
         /// sent: the shell says the first are shown and how many there are.
@@ -955,7 +955,7 @@ pub struct TimelineEntry {
     /// When it happened, in RFC 3339 to the millisecond
     /// (`2026-12-01T11:59:40.250Z`); the shell says it as a clock time with
     /// its milliseconds. Never before the entry before it (battery clause
-    /// 35).
+    /// 36).
     pub at: String,
     /// The entry's mark: `err` and `warn` are what the *Problems* filter
     /// keeps.
@@ -981,7 +981,7 @@ pub struct TimelineEntry {
 /// address on the same page and source, its path and its view state, as a
 /// rail's row does. Every key the state names is one the page names
 /// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
-/// clause 35).
+/// clause 36).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct TimelineChip {
@@ -2138,7 +2138,7 @@ mod tests {
         );
     }
 
-    /// #2794, battery clause 35: a timeline holds at most
+    /// #2794, battery clause 36: a timeline holds at most
     /// [`TIMELINE_ENTRIES`], says a `total` only past what it sent, keeps its
     /// instants RFC 3339 and oldest first, and its chips worded and on the
     /// page's keys; the check finds a timeline inside an arrangement.

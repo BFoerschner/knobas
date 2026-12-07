@@ -1022,9 +1022,32 @@ where
     //     see `SourceView::check_steps`. Held on the same addresses as 33.
     // 35. A problem block names what stopped (#2793): its heading is not
     //     blank -- see `SourceView::check_problems`. On the same addresses.
-    for address in addresses {
+    // 36. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
+    //     entries and a `total` only past what it sent, instants RFC 3339
+    //     and oldest first, and chips worded and naming only keys its page
+    //     names -- see `SourceView::check_timelines`. On the same addresses,
+    //     and from 36 on 33 to 36 hold on every tab a page head of those
+    //     addresses names too (a trace stands on its item's *Trace* tab).
+    let mut seen: Vec<crate::page::PageAddress> = Vec::new();
+    while let Some(address) = addresses.pop() {
+        if seen.contains(&address) {
+            continue;
+        }
+        seen.push(address.clone());
         match s.page_view(&address).await {
             Ok(Some(view)) => {
+                for block in view.every_block() {
+                    let crate::view::Block::PageHead { tabs, .. } = block else {
+                        continue;
+                    };
+                    for tab in tabs {
+                        let mut open = crate::page::PageAddress::new(address.page.clone(), address.path.clone());
+                        if let Some(value) = &tab.value {
+                            open.state.insert(tab.key.clone(), vec![value.clone()]);
+                        }
+                        addresses.push(open);
+                    }
+                }
                 if let Err(error) = view.check_tables() {
                     panic!("page_view of {address:?}: {error}");
                 }
@@ -1040,6 +1063,9 @@ where
                 }
                 if let Err(error) = view.check_problems() {
                     panic!("page_view of {address:?}: clause 35: {error}");
+                }
+                if let Err(error) = view.check_timelines(keys) {
+                    panic!("page_view of {address:?}: clause 36: {error}");
                 }
             }
             Ok(None) => {}

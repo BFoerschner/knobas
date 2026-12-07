@@ -1,0 +1,151 @@
+/**
+ * A *Timeline* block over the fake (#2794): a transfer's *Trace* tab lists its entries with their times to the
+ * millisecond, a step's start drawn as a heading, and a chip that opens its address. Its filter is its own and reads
+ * nothing; under the watch new entries join at the end and the drawn ones stay; past the source's limit it says it shows
+ * the first and how many there are.
+ */
+import { expect, test } from "vitest";
+
+import type { SourceView, TimelineEntry } from "../../ipc/entity";
+import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, text, timeline, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+
+usePageHarness();
+
+/** The yard's only failed transfer, a *Restow* (Unlash, Lift, Lash) that failed at *Lift*, in the Rail lane. */
+const FAILED = "rail-89806311";
+/** Its address, and its address on the *Trace* tab. */
+const AT = `${YARD}/transfer/${FAILED}`;
+const TRACE = `${AT}?tab=trace`;
+
+const FAILURE = "Lift failed. The crane did not answer within 30 s.";
+
+/** The tabs the shown page's head draws, the open one marked `*`. */
+const tabs = () => [...(shown()?.querySelectorAll('nav:has(a[href$="tab=trace"]) a') ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
+
+test("a transfer has two tabs, Overview and Trace, and its trace stands on Trace alone", async () => {
+  await openPage(AT);
+  await until(() => tabs().length > 0, "the tabs never drew");
+  expect(tabs()).toEqual(["Overview*", "Trace"]);
+  expect(timeline()).toEqual([]);
+  press(shown()!.querySelector('nav a[href$="tab=trace"]')!);
+  await until(() => timeline().length > 0, "the trace never drew");
+  expect(tabs()).toEqual(["Overview", "Trace*"]);
+});
+
+test("Trace lists a transfer's entries oldest first to the millisecond, a step's start drawn as a heading", async () => {
+  fakeClock();
+  await openPage(TRACE);
+  await until(() => timeline().length > 0, "the trace never drew");
+  const entries = timeline();
+  expect(entries.map(({ heading, words }) => [heading, ...words])).toEqual([
+    [true, "Unlash", "Step 1 of 3"],
+    [true, "Lift", "Step 2 of 3"],
+    [false, "Lift", FAILURE, "Rail lane"],
+  ]);
+  // The fake's clock stands at noon: each step's heading 120 ms into its second, the failure 600 ms into its own.
+  expect(entries.map((entry) => entry.at.replace(/^\d\d:\d\d:\d\d/, "hh:mm:ss"))).toEqual(["hh:mm:ss.120", "hh:mm:ss.120", "hh:mm:ss.600"]);
+  expect(entries[1]!.at > entries[0]!.at && entries[2]!.at > entries[1]!.at, "oldest first").toBe(true);
+  expect(Date.now()).toBe(NOON);
+});
+
+test("a chip opens its address: the failure's lane opens the yard's table scoped to the lane", async () => {
+  await openPage(TRACE);
+  await until(() => timeline().length === 3, "the trace never drew");
+  const [failure] = timeline().slice(-1);
+  expect(failure!.opens).toEqual([`${YARD}?scope=rail`]);
+  reads.length = 0;
+  press(shown()!.querySelector(`a[href="${YARD}?scope=rail"]`)!);
+  await until(() => reads.includes("a-yard ?scope=rail"), "the chip's address was never read");
+  expect(location.hash).toBe(`${YARD}?scope=rail`);
+});
+
+test("the filter answers in the frame after the press and reads nothing: Steps keeps the headings, Problems the problem under its heading", async () => {
+  await openPage(TRACE);
+  await until(() => timeline().length === 3, "the trace never drew");
+  expect(timeline.shows()).toEqual(["Everything*", "Steps", "Problems"]);
+  expect(timeline.line()).toBe("");
+  reads.length = 0;
+
+  press(timeline.show("Steps"));
+  expect(timeline().map((entry) => entry.words[1])).toEqual(["Step 1 of 3", "Step 2 of 3"]);
+  expect(timeline.shows()).toEqual(["Everything", "Steps*", "Problems"]);
+  expect(timeline.line()).toBe("2 of 3 entries.");
+
+  press(timeline.show("Problems"));
+  expect(timeline().map((entry) => entry.words[1])).toEqual(["Step 2 of 3", FAILURE]);
+  expect(timeline.line()).toBe("2 of 3 entries.");
+
+  press(timeline.show("Everything"));
+  expect(timeline()).toHaveLength(3);
+  expect(timeline.line()).toBe("");
+  expect(reads, "the filter is the block's own").toEqual([]);
+});
+
+/** A view of a head and a timeline of `entries`, holding `total` where given. */
+function traced(entries: TimelineEntry[], total?: number): SourceView {
+  return {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Yard",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
+          { type: "timeline", entries, ...(total === undefined ? {} : { total }) },
+        ],
+      },
+    ],
+  };
+}
+
+/** Entry `n` of a running thing's trace: a step's heading every tenth, a warning every seventh, one a second from noon. */
+const entry = (n: number): TimelineEntry => ({
+  at: new Date(NOON + n * 1000 + 250).toISOString(),
+  tone: n % 7 === 6 ? "warn" : "info",
+  ...(n % 10 === 0 ? { heading: true } : {}),
+  label: `Step ${Math.floor(n / 10) + 1}`,
+  text: `Entry ${n}`,
+});
+
+/** The fake's handlers with `page_view` answering `view(n)` at the n-th read of the address `path` (from 0). */
+const answering = (path: string, view: (n: number) => SourceView) => (handlers: Handlers) => {
+  const orig = handlers["page_view"]!;
+  let n = 0;
+  return {
+    ...handlers,
+    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === path ? view(n++) : orig(args)),
+  };
+};
+
+test("under the watch new entries join at the end, the drawn ones stay where they are, and the filter holds", async () => {
+  fakeClock();
+  // Each read of the address finds two more entries than the one before.
+  await openPage(`${YARD}/long`, answering("long", (n) => traced(Array.from({ length: 12 + 2 * n }, (_, i) => entry(i)))));
+  await until(() => timeline().length === 12, "the trace never drew");
+  const drawn = timeline.elements();
+
+  await advanceWatch(2_000);
+  await until(() => timeline().length === 14, "the watch never brought the next entries");
+  expect(timeline().map((e) => e.words[1])).toEqual(Array.from({ length: 14 }, (_, i) => `Entry ${i}`));
+  expect(timeline.elements().slice(0, 12), "the drawn entries are the same, not drawn anew").toEqual(drawn);
+
+  // Entries 0 and 10 head steps; 6 and 13 are warnings.
+  press(timeline.show("Problems"));
+  expect(timeline().map((e) => e.words[1])).toEqual(["Entry 0", "Entry 6", "Entry 10", "Entry 13"]);
+  await advanceWatch(2_000);
+  await until(() => reads.filter((one) => one === "a-yard long").length >= 3, "the watch never read again");
+  await until(() => timeline.line() === "4 of 16 entries.", "the third read never drew");
+  expect(timeline.shows(), "the filter holds across a read").toEqual(["Everything", "Steps", "Problems*"]);
+  expect(timeline().map((e) => e.words[1])).toEqual(["Entry 0", "Entry 6", "Entry 10", "Entry 13"]);
+});
+
+test("a trace past the source's limit shows the first entries and says how many there are", async () => {
+  await openPage(`${YARD}/long`, answering("long", () => traced(Array.from({ length: 500 }, (_, i) => entry(i)), 1204)));
+  await until(() => timeline().length === 500, "the trace never drew");
+  expect(timeline.line()).toBe("Showing the first 500 of 1,204 entries.");
+  press(timeline.show("Steps"));
+  expect(timeline()).toHaveLength(50);
+  expect(timeline.line()).toBe("50 of the first 500 of 1,204 entries.");
+});
