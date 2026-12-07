@@ -56,6 +56,7 @@ const ONE_OF_EACH: { [T in ViewBlock["type"]]: Extract<ViewBlock, { type: T }> }
   stack: { type: "stack", blocks: [] },
   side_panel: { type: "side_panel", width: null, panel: { type: "text", text: "p", markdown: false }, main: { type: "text", text: "m", markdown: false } },
   note: { type: "note", text: "Stopped", tone: null, actions: [PRESS] },
+  steps: { type: "steps", steps: [{ name: "Load", tone: "err", tip: "Load failed", state: { tab: ["trace"] } }] },
 };
 
 const held = { ...PRESS, disabled: FROM_SYNC };
@@ -117,11 +118,14 @@ type NamesWrite<T, D extends Depth = []> = D["length"] extends 6
     : T extends readonly (infer E)[]
       ? NamesWrite<E, [...D, 0]>
       : T extends object
-        ? "write_op" extends keyof T
-          ? true
-          : true extends { [K in keyof T]-?: NamesWrite<T[K], [...D, 0]> }[keyof T]
+        ? // A map by any key (a step's view state, #2792) names no field: only what it maps to can name a write.
+          string extends keyof T
+          ? NamesWrite<T[string], [...D, 0]>
+          : "write_op" extends keyof T
             ? true
-            : false
+            : true extends { [K in keyof T]-?: NamesWrite<T[K], [...D, 0]> }[keyof T]
+              ? true
+              : false
         : false;
 // The block's own fields, so it is not taken for a block it arranges.
 type CarriesWrite<B> = NamesWrite<Omit<B, "type">>;

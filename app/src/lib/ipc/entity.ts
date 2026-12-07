@@ -373,6 +373,7 @@ export type {
   StartWorkStep,
   StartWorkStepKind,
   StateChip,
+  Step,
   SuggestionEntry,
   SuggestionMore,
   SuggestionPage,

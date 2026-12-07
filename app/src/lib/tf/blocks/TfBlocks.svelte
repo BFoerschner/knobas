@@ -18,6 +18,7 @@
 <script module lang="ts">
   import type { Snippet } from "svelte";
   import type { TableRow, ViewAction } from "../../ipc/entity";
+  import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
   import type { OlderState } from "../adapter-page/older.svelte";
   import type { LeftOutRow } from "../adapter-page/left-out.svelte";
@@ -35,6 +36,8 @@
     href: (key: string, values: readonly string[]) => string;
     go: (key: string, values: readonly string[], replace?: boolean) => void;
     enter: (key: string, values: readonly string[], replace?: boolean) => void;
+    /** The address with view state `state` in place of its own, as a link's `href`: a *Steps* block's step (#2792). */
+    hrefAt: (state: ViewState) => string;
   }
 
   /**
@@ -148,7 +151,9 @@
 </script>
 
 <script lang="ts">
-  import type { Fact, ViewBlock } from "../../ipc/entity";
+  import type { Fact, Step, ViewBlock } from "../../ipc/entity";
+  import TfStepsBar from "../TfStepsBar.svelte";
+  import { blockSegments } from "../steps-bar";
   import TfStateChip from "../TfStateChip.svelte";
   import { toneClass } from "../tone";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
@@ -171,6 +176,17 @@
       <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
     {/each}
   </dl>
+{/snippet}
+
+<!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
+     address with that state; one that names none, or one on a detail, which has no view state, draws no press. -->
+{#snippet stepsBar(steps: Step[])}
+  {@const state = host.viewState}
+  <TfStepsBar
+    segments={blockSegments(steps)}
+    link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
+    empty="No steps yet."
+  />
 {/snippet}
 
 {#each blocks as block, n (n)}
@@ -215,6 +231,9 @@
       {/if}
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
+    <!-- A *Steps* block right after the head is the head's (#2792), drawn above its tabs as the run page's bar is. -->
+    {@const next = blocks[n + 1]}
+    {#if next?.type === "steps"}{@render stepsBar(next.steps)}{/if}
     {#if block.tabs !== undefined && block.tabs.length > 0 && host.viewState !== null}
       <!-- Its tabs are addresses (#2729): each sets one key of the view state, and the one the address holds is open. -->
       {@const state = host.viewState}
@@ -259,6 +278,9 @@
       <div class="tf-bside-panel" data-block="0"><TfBlocks blocks={[block.panel]} {host} /></div>
       <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
     </div>
+  {:else if block.type === "steps"}
+    <!-- Right after a page head it is drawn in that head, above the tabs; anywhere else, where it stands. -->
+    {#if blocks[n - 1]?.type !== "page_head"}{@render stepsBar(block.steps)}{/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

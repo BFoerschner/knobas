@@ -181,6 +181,21 @@ const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HT
 export const pills = (): string[] =>
   pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
 
+/** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
+export const steps = Object.assign(
+  (): { tip: string; pressable: boolean }[] =>
+    segments().map((segment) => ({ tip: segment.getAttribute("aria-label") ?? "", pressable: segment.tagName.toLowerCase() === "a" })),
+  {
+    /** The steps bar's segment `at`, to press. */
+    segment: (at: number): Element => {
+      const found = segments()[at];
+      if (!found) throw new Error(`no step ${at} among ${JSON.stringify(steps())}`);
+      return found;
+    },
+  },
+);
+const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="Steps"] > :is(a, [role=img])') ?? [])];
+
 // -- Pressing.
 
 /** The pill whose words start with `name`. */
@@ -204,9 +219,17 @@ export function dialogButton(words: string): HTMLButtonElement {
   return found;
 }
 
-/** A click on `el`, then the draw flushed. */
-export function press(el: HTMLElement): void {
-  el.click();
+/**
+ * A click on `el`, then the draw flushed. An SVG element (a steps bar's segment) has no `click()`: it gets the event,
+ * and an SVG link that nothing cancelled is followed as a browser follows it, which jsdom does not.
+ */
+export function press(el: Element): void {
+  if (el instanceof HTMLElement) el.click();
+  else {
+    const followed = el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    const href = el.tagName.toLowerCase() === "a" ? el.getAttribute("href") : null;
+    if (followed && href !== null) location.hash = href;
+  }
   flushSync();
 }
 

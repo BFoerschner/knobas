@@ -37,7 +37,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry"];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -180,6 +180,9 @@ interface Transfer {
   /** Its lane's key (`reefer`), which the rail's `scope` names (#2735). */
   lane: string;
   head: { title: string; chip: State; sub: string; facts: [string, string][] };
+  /** Its flow's steps, and the one it stands at, from 1 (#2792). */
+  steps: string[];
+  step: number;
 }
 
 /** The states a landed row action set (#2748), by transfer key: the fixture keeps them in its kept memory. */
@@ -328,7 +331,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
-    return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase() };
+    return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), steps, step };
   });
 }
 
@@ -355,21 +358,105 @@ export function fakeYardEntries(sources: readonly SourceSummary[], now = Date.no
     );
 }
 
+/** One entry of a transfer's trace, as the fixture's `lanes::Entry` (#2790): what its steps bar is drawn from. */
+interface Entry {
+  at: number;
+  tone: Tone;
+  heading: boolean;
+  stepName: string;
+  text: string;
+}
+
+/** The fixture's words for where a transfer stopped, by its state. */
+const STOPPED: Partial<Record<State, string>> = {
+  failed: "The crane did not answer within 30 s.",
+  waiting: "Waits for a free straddle carrier.",
+  paused: "Paused by the yard's planner.",
+};
+
+/**
+ * A transfer's trace, as the fixture derives it from the clock (`lanes::trace`): a heading for each step it reached,
+ * 10 s apart, then how it came to rest, if it has.
+ */
+function traceOf(one: Transfer): Entry[] {
+  const n = one.steps.length;
+  const entries: Entry[] = one.steps.slice(0, one.step).map((stepName, i) => ({ at: one.started + i * 10_000 + 120, tone: "info", heading: true, stepName, text: `Step ${i + 1} of ${n}` }));
+  const at = one.started + (one.step - 1) * 10_000 + 5_600;
+  const name = one.steps[one.step - 1]!;
+  const rest: Record<State, [Tone, string] | null> = {
+    done: ["ok", "Done"],
+    failed: ["err", `${name} failed. ${STOPPED.failed}`],
+    waiting: ["warn", `Waits at ${name}. ${STOPPED.waiting}`],
+    paused: ["muted", `Paused at ${name}. ${STOPPED.paused}`],
+    running: null,
+  };
+  const ends = rest[one.state];
+  return ends === null ? entries : [...entries, { at, tone: ends[0], heading: false, stepName: name, text: ends[1] }];
+}
+
+/**
+ * A transfer's steps bar (#2792), as the fixture's `steps`: a segment per step its trace reached, each before the last
+ * passed, the last toned by how the trace ends after it (or running), each opening *Trace* at its entry.
+ */
+function stepsOf(trace: Entry[]): ViewBlock {
+  const headings = trace.flatMap((entry, at) => (entry.heading ? [{ entry, at }] : []));
+  const last = headings.at(-1)?.at;
+  const ends = last === undefined ? undefined : trace.slice(last + 1).at(-1);
+  return {
+    type: "steps",
+    steps: headings.map(({ entry, at }) => {
+      const place = `${entry.stepName}, ${entry.text.toLowerCase()}`;
+      const [tone, tip]: [Tone, string] = at !== last ? ["ok", place] : ends !== undefined ? [ends.tone, `${place}. ${ends.text}`] : ["info", `${place}. Running`];
+      return { name: entry.stepName, tone, tip, state: { tab: ["trace"], entry: [String(at)] } };
+    }),
+  };
+}
+
+/** A transfer's trace as a table (#2790), as the fixture's `trace_table`: until the *Timeline* block lands (#2794). */
+function traceTable(trace: Entry[]): ViewBlock {
+  const px = (n: number): Size => ({ type: "pixels", px: n });
+  const column = (label: string, kind: TableColumn["kind"], width: Size): TableColumn => ({ label, kind, width });
+  return {
+    type: "table",
+    columns: [column("At", "instant", px(120)), column("Step", "state", px(96)), column("What", "text", { type: "fraction", fr: 1 })],
+    rows: trace.map((entry, at) => ({
+      key: String(at),
+      path: null,
+      cells: [
+        { type: "instant", at: new Date(entry.at).toISOString() },
+        { type: "state", word: entry.stepName, tone: entry.tone },
+        { type: "text", text: entry.text },
+      ],
+    })),
+    empty: "Nothing has happened yet.",
+    no_match: null,
+  };
+}
+
 /**
  * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
- * as a row read past the mirror does; a key the log does not hold says so.
+ * as a row read past the mirror does; a key the log does not hold says so. Its head has the tabs *Overview* and *Trace*
+ * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
+ * (#2792); *Trace* draws the trace.
  */
-function transferPage(key: string, lanes: boolean, sourceId: string, held: Transfer[] = logged(Date.now(), sourceId)): SourceView {
+function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
   if (found === undefined) {
     return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
   }
   const { title, chip, sub, facts } = found.head;
+  const trace = traced ? traceOf(found) : null;
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
     head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], facts: facts.map(([label, value]) => ({ label, value, tone: null })), pace: "2s",
       // Its row's actions, each naming the transfer, since the address is no item (#2748).
-      actions: (found.row.actions ?? []).map((one) => ({ ...one, entity: found.row.entity ?? null })) }),
+      actions: (found.row.actions ?? []).map((one) => ({ ...one, entity: found.row.entity ?? null })),
+      tabs: [
+        { name: "Overview", key: "tab", value: null },
+        { name: "Trace", key: "tab", value: "trace" },
+      ] }),
+    ...(trace === null ? [] : [stepsOf(trace)]),
+    ...(trace !== null && tab === "trace" ? [traceTable(trace)] : []),
   ]);
 }
 
@@ -563,7 +650,7 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
-  if (address.path.startsWith("transfer/")) return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId);
+  if (address.path.startsWith("transfer/")) return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId, address.state["tab"]?.[0]);
   const state = Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key)));
   if (address.path !== "") {
     const facts = Object.entries(state).map(([label, values]) => ({ label, value: values.join(", "), tone: null }));
@@ -614,7 +701,7 @@ export function fakePageDraw(source: SourceSummary | undefined, address: PageAdd
   const mirror = mirrored(source.id);
   if (address.path.startsWith("transfer/")) {
     const key = address.path.slice("transfer/".length);
-    return mirror.some((one) => one.row.key === key) ? transferPage(key, true, source.id, mirror) : null;
+    return mirror.some((one) => one.row.key === key) ? transferPage(key, true, source.id, address.state["tab"]?.[0], mirror, false) : null;
   }
   if (address.path !== "") return null;
   return yard(Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key))), source.id, mirror);

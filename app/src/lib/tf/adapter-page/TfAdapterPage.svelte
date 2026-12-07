@@ -447,6 +447,7 @@
       values: (key) => place.state[key] ?? [],
       href: (key, values) => pageHash(section, source?.id ?? sourceId ?? "", place.path, withState(place.state, key, values)),
       go: (key, values, replace = false) => go(withState(place.state, key, values), replace),
+      hrefAt: (state) => pageHash(section, source?.id ?? sourceId ?? "", place.path, state),
       enter: (key, values, replace = false) => {
         const state = withState(place.state, key, values);
         if (page !== undefined && source !== undefined) entered = JSON.stringify([source.id, { page: page.role, path: place.path, state }]);
@@ -584,8 +585,12 @@
         {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
           <section aria-label={shown.title} data-section={shown.id}>
             <!-- Each block in a box that draws nothing (`display: contents`), so a read can keep the one that holds a field the reader is typing in. -->
+            <!-- A *Steps* block right after the head is the head's (#2792): drawn with it, above its tabs and the held line. -->
             {#each shown.blocks as block, b (b)}
-              <div class="tf-blk" data-block={b}><TfBlocks blocks={[block]} host={b === 0 && n === 0 && headed ? host : below} /></div>
+              {@const headSteps = n === 0 && headed && shown.blocks[1]?.type === "steps"}
+              {#if !(headSteps && b === 1)}
+                <div class="tf-blk" data-block={b}><TfBlocks blocks={headSteps && b === 0 ? shown.blocks.slice(0, 2) : [block]} host={b === 0 && n === 0 && headed ? host : below} /></div>
+              {/if}
               {#if b === 0 && n === 0 && headed}<TfHeldNote {...note} />{/if}
             {/each}
           </section>
