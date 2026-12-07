@@ -5650,6 +5650,53 @@ export type TicketFieldKind = { "type": "text" } | { "type": "choice", options: 
 export type TicketFields = { fields: Array<TicketField>, };
 
 /**
+ * A chip of a [`TimelineEntry`] (spec #2784, #2794): words that open an
+ * address on the same page and source, its path and its view state, as a
+ * rail's row does. Every key the state names is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+ * clause 35).
+ */
+export type TimelineChip = { label: string, path: string, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, };
+
+/**
+ * One entry of a [`Block::Timeline`] (spec #2784, #2794). Every string is
+ * source text, interpolated.
+ */
+export type TimelineEntry = { 
+/**
+ * When it happened, in RFC 3339 to the millisecond
+ * (`2026-12-01T11:59:40.250Z`); the shell says it as a clock time with
+ * its milliseconds. Never before the entry before it (battery clause
+ * 35).
+ */
+at: string, 
+/**
+ * The entry's mark: `err` and `warn` are what the *Problems* filter
+ * keeps.
+ */
+tone: Tone, 
+/**
+ * Whether it heads the entries after it, up to the next heading (a
+ * step's start): drawn as a heading, and what the *Steps* filter keeps.
+ * Left out when `false`.
+ */
+heading?: boolean, 
+/**
+ * What the entry is of, in a column of its own: the step it falls in,
+ * the part that wrote it.
+ */
+label: string, text: string, 
+/**
+ * Addresses the entry names, each drawn as a chip after its text. Left
+ * out when empty.
+ */
+chips?: Array<TimelineChip>, };
+
+/**
  * What a value means to a reader, in the shell's five words.
  *
  * * `ok`: done and good (a merged pull request, a passing build).
@@ -5974,6 +6021,17 @@ line_comments: LineComments, };
  *   reads it again: the adapter answers the narrowed view. Drawn as a filter
  *   bar; `/` outside a field goes to its search field. On a detail, which
  *   has no view state, it draws nothing.
+ * - `timeline`: What a source records of one item as it happens, entry by
+ *   entry (spec #2784, #2794; CONTEXT.md *timeline*): an ordered list of
+ *   [`TimelineEntry`]s, each an instant to the millisecond, a tone, whether
+ *   it heads the entries after it, a label, a text and chips that open an
+ *   address. The shell says the instant and draws the tone in its own way,
+ *   and filters the entries itself, calling nobody: *Everything*, *Steps*
+ *   (the headings) and *Problems* (the entries in the `err` and `warn`
+ *   tones, each under the heading it falls under). Read again by the
+ *   watch, the entries drawn keep their place and new ones join at the end.
+ *   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
+ *   says how many it holds in `total`. `knobas:adapter@1.11.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6149,7 +6207,18 @@ note: string | null, } | { "type": "columns", columns: Array<Column>, } | { "typ
 /**
  * The panel's track; `None` is the shell's own width for a panel.
  */
-width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, };
+width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, } | { "type": "timeline", 
+/**
+ * Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 35).
+ */
+entries: Array<TimelineEntry>, 
+/**
+ * How many entries the source holds, where it holds more than it
+ * sent: the shell says the first are shown and how many there are.
+ * `None`, the default, is a timeline whose entries are all of it.
+ * Left out when `None`.
+ */
+total?: number, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

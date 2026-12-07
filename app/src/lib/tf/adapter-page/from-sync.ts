@@ -56,6 +56,8 @@ function holdBlock(block: ViewBlock): ViewBlock {
     case "tree":
     case "file":
     case "filters":
+    // A chip opens an address; it writes nothing.
+    case "timeline":
     // What it arranges is walked on its own.
     case "columns":
     case "stack":
