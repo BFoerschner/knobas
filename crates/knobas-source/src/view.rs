@@ -264,7 +264,7 @@ impl SourceView {
     /// arrangement holds too, names only keys of `keys`, the view state its
     /// page names (#2792): a press goes to the view state a step names, and a
     /// key the page does not name is dropped from the address, so such a step
-    /// leads nowhere new. Battery clause 34.
+    /// leads nowhere new. Battery clause 36.
     ///
     /// # Errors
     ///
@@ -289,7 +289,7 @@ impl SourceView {
 
     /// Whether every [`Block::Problem`] of the view, those an arrangement
     /// holds too, names what stopped (#2793): its heading is the loud line
-    /// a reader reads first, so a blank one says nothing. Battery clause 35.
+    /// a reader reads first, so a blank one says nothing. Battery clause 37.
     ///
     /// # Errors
     ///
@@ -304,6 +304,56 @@ impl SourceView {
                 return Err(format!(
                     "a problem block's heading is blank (its detail: {detail:?}): it names what stopped"
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether only the view's table rows carry a bulk-able action (spec
+    /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
+    /// on the toolbar, an actions block, a page head or a note it means
+    /// nothing. Battery clause 35.
+    ///
+    /// # Errors
+    ///
+    /// The first action marked bulk-able outside a table row, in words.
+    pub fn check_bulk(&self) -> Result<(), String> {
+        let outside = |place: &str, actions: &[ViewAction]| {
+            actions.iter().find(|action| action.bulk).map(|action| {
+                format!(
+                    "{place}'s action {:?} is marked bulk-able: only a table row's action is",
+                    action.label
+                )
+            })
+        };
+        if let Some(error) = outside("the toolbar", &self.actions) {
+            return Err(error);
+        }
+        for block in self.every_block() {
+            // No wildcard arm, as in `refuse_writes`: a block that comes to
+            // carry an action is a decision here.
+            let found = match block {
+                Block::Actions { actions } => outside("an actions block", actions),
+                Block::PageHead { actions, .. } => outside("the page head", actions),
+                Block::Note { actions, .. } => outside("a note", actions),
+                Block::Problem { actions, .. } => outside("a problem block", actions),
+                Block::Table { .. }
+                | Block::Settings { .. }
+                | Block::Diff { .. }
+                | Block::Facts { .. }
+                | Block::Text { .. }
+                | Block::Entities { .. }
+                | Block::Log { .. }
+                | Block::Tree { .. }
+                | Block::File { .. }
+                | Block::Filters { .. }
+                | Block::Columns { .. }
+                | Block::Stack { .. }
+                | Block::SidePanel { .. }
+                | Block::Steps { .. } => None,
+            };
+            if let Some(error) = found {
+                return Err(error);
             }
         }
         Ok(())
@@ -751,7 +801,7 @@ pub enum Block {
         steps: Vec<Step>,
     },
     Problem {
-        /// Not blank (battery clause 35).
+        /// Not blank (battery clause 37).
         heading: String,
         /// Absent on the wire reads as `None`.
         #[serde(default)]
@@ -860,7 +910,7 @@ pub struct PageTab {
 /// page, source and path, in place of the address's own: every key it names
 /// is one the page names
 /// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
-/// clause 34). `None` draws a step no press reaches. Left out when `None`.
+/// clause 36). `None` draws a step no press reaches. Left out when `None`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct Step {
@@ -1017,6 +1067,16 @@ pub struct ViewAction {
     /// the wire reads as [`LineComments::None`].
     #[serde(default)]
     pub line_comments: LineComments,
+    /// The action may be taken on several rows at once (spec #2784, #2799):
+    /// a [`TableRow`](crate::table::TableRow)'s action marked so makes its
+    /// table draw a box on every row, and the rows the reader picks take it
+    /// together, one write for each (CONTEXT.md *bulk action*). Only a table
+    /// row's action is bulk-able. Off by default; left out of the wire when
+    /// off, so a view that marks none reads as before. Interface 1.11.0 and
+    /// newer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub bulk: bool,
 }
 
 /// What a [`ViewAction`] does with the reader's pending line comments (issue
@@ -1129,6 +1189,7 @@ impl ViewAction {
             values: std::collections::BTreeMap::new(),
             entity: None,
             line_comments: LineComments::None,
+            bulk: false,
         }
     }
 }
@@ -1747,6 +1808,7 @@ mod tests {
                         )]),
                         entity: None,
                         line_comments: LineComments::None,
+                        bulk: false,
                     }],
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
@@ -1937,6 +1999,65 @@ mod tests {
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
         assert_eq!(view.sections[0].blocks.len(), 18, "a block lost its probe");
+    }
+
+    /// Spec #2784, #2799: a bulk-able action stands on a table's row; on
+    /// the toolbar, an actions block, a page head or a note it is a fault.
+    #[test]
+    fn only_a_table_row_s_action_is_bulk_able() {
+        let bulk = serde_json::json!({
+            "write_op": "source_action", "label": "Pause", "confirm": null, "bulk": true,
+        });
+        let block = |wire: serde_json::Value| serde_json::from_value::<Block>(wire).unwrap();
+        let view = |blocks: Vec<Block>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks,
+            }])
+        };
+        let row = block(serde_json::json!({
+            "type": "table", "columns": [], "empty": "",
+            "rows": [{ "key": "k", "cells": [], "actions": [bulk] }],
+        }));
+        assert_eq!(view(vec![row]).check_bulk(), Ok(()));
+        let said = "action \"Pause\" is marked bulk-able: only a table row's action is";
+        let mut toolbar = view(vec![]);
+        toolbar.actions = vec![serde_json::from_value(bulk.clone()).unwrap()];
+        assert_eq!(toolbar.check_bulk(), Err(format!("the toolbar's {said}")));
+        assert_eq!(
+            view(vec![block(
+                serde_json::json!({ "type": "actions", "actions": [bulk] })
+            )])
+            .check_bulk(),
+            Err(format!("an actions block's {said}"))
+        );
+        assert_eq!(
+            view(vec![block(
+                serde_json::json!({ "type": "note", "text": "", "actions": [bulk] })
+            )])
+            .check_bulk(),
+            Err(format!("a note's {said}"))
+        );
+        assert_eq!(
+            view(vec![block(serde_json::json!({
+                "type": "page_head", "crumbs": [], "title": "Yard", "chip": null,
+                "tone": null, "sub": null, "actions": [bulk],
+            }))])
+            .check_bulk(),
+            Err(format!("the page head's {said}"))
+        );
+        let mut plain = bulk.clone();
+        plain["bulk"] = false.into();
+        assert_eq!(
+            view(vec![block(
+                serde_json::json!({ "type": "actions", "actions": [plain] })
+            )])
+            .check_bulk(),
+            Ok(())
+        );
     }
 
     /// #2773: a read by key or past the mirror names the table it is of, so
@@ -2537,6 +2658,24 @@ mod tests {
         );
     }
 
+    /// Spec #2784, #2799: off by default, absent on the wire when off, so a
+    /// view of a component before 1.11.0 reads as it did.
+    #[test]
+    fn a_bulk_able_action_says_so_and_one_that_is_not_says_nothing() {
+        let plain = ViewAction::new("source_action", "Pause");
+        assert!(!plain.bulk);
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("bulk").is_none(), "{wire}");
+        assert_eq!(serde_json::from_value::<ViewAction>(wire).unwrap(), plain);
+        let bulk = ViewAction {
+            bulk: true,
+            ..ViewAction::new("source_action", "Pause")
+        };
+        let wire = serde_json::to_value(&bulk).unwrap();
+        assert_eq!(wire["bulk"], serde_json::json!(true));
+        assert_eq!(serde_json::from_value::<ViewAction>(wire).unwrap(), bulk);
+    }
+
     /// A refused-writes answer as an external adapter writes it (#2652,
     /// the author guide's `refusals` example): the standing spelled in
     /// lower case, and one left out is none.
@@ -2793,5 +2932,14 @@ mod tests {
         }]);
         let error = blank.check_problems().unwrap_err();
         assert!(error.contains("heading is blank"), "{error}");
+        // Only a table row's action is bulk-able (#2799): a problem's is not.
+        let mut bulk = blank;
+        bulk.each_block_mut(|block| {
+            if let Block::Problem { actions, .. } = block {
+                actions[0].bulk = true;
+            }
+        });
+        let error = bulk.check_bulk().unwrap_err();
+        assert!(error.starts_with("a problem block's action"), "{error}");
     }
 }

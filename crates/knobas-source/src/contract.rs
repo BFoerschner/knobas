@@ -1016,11 +1016,11 @@ where
             addresses.push(crate::page::PageAddress::new(opens.page.clone(), path));
         }
     }
-    // 34. A step of a steps block names only keys its page names (#2792): a
+    // 36. A step of a steps block names only keys its page names (#2792): a
     //     press goes to the view state the step names, and a key the page
     //     does not name is dropped, so the press would lead nowhere new --
     //     see `SourceView::check_steps`. Held on the same addresses as 33.
-    // 35. A problem block names what stopped (#2793): its heading is not
+    // 37. A problem block names what stopped (#2793): its heading is not
     //     blank -- see `SourceView::check_problems`. On the same addresses.
     for address in addresses {
         match s.page_view(&address).await {
@@ -1036,10 +1036,13 @@ where
                     .map(|page| page.state_keys.as_slice())
                     .unwrap_or_default();
                 if let Err(error) = view.check_steps(keys) {
-                    panic!("page_view of {address:?}: clause 34: {error}");
+                    panic!("page_view of {address:?}: clause 36: {error}");
                 }
                 if let Err(error) = view.check_problems() {
-                    panic!("page_view of {address:?}: clause 35: {error}");
+                    panic!("page_view of {address:?}: clause 37: {error}");
+                }
+                if let Err(error) = view.check_bulk() {
+                    panic!("page_view of {address:?}: {error}");
                 }
             }
             Ok(None) => {}
@@ -1054,6 +1057,12 @@ where
     //     it: a view where they draw one, with the same sections, and the
     //     same standing.
     check_payload_views(&*s, &d, &sink.0).await;
+    // 35. Only a table row's action is bulk-able (spec #2784, #2799): a
+    //     bulk-able action makes its table draw a box on every row, so on
+    //     the toolbar, an actions block, a page head or a note it means
+    //     nothing -- see `SourceView::check_bulk`. Held on the addresses
+    //     clause 33 reads, in its loop above, and on every item's detail
+    //     (`check_views`).
 }
 
 /// Clause 34: the reads handed the payload agree with the reads without it
@@ -2212,7 +2221,8 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// A drawn view is held to the two things the shell depends on: its section
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
-/// tab makes when it is first opened.
+/// tab makes when it is first opened. It is held to clause 35 too: no action
+/// on it is bulk-able outside a table's row (`SourceView::check_bulk`).
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2225,6 +2235,9 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
+        if let Err(error) = view.check_bulk() {
+            panic!("the source view of {id}: {error}");
+        }
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -3590,19 +3603,28 @@ mod tests {
         /// The same two tables behind the external host, which fails the
         /// read of such a view (clause 33).
         DrawsTwoTablesNamingNoneBehindTheHost,
+        /// Claims `test:thing` with a page whose first address answers a
+        /// table whose row carries a bulk-able action: conforming (clause
+        /// 35, #2799).
+        DrawsABulkAbleRowAction,
+        /// The same page with the bulk-able action on its toolbar (clause
+        /// 35).
+        DrawsABulkAbleToolbarAction,
+        /// Marks its item detail's toolbar action bulk-able (clause 35).
+        MarksItsDetailToolbarBulkAble,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Claims `test:thing` with a page that names the key `tab`, whose
         /// first address draws a steps block: one step sets `tab`, one sets
-        /// nothing. Conforming (clause 34, #2792).
+        /// nothing. Conforming (clause 36, #2792).
         DrawsStepsOnItsKeys,
         /// The same steps block, one step setting `at`, a key the page does
-        /// not name (clause 34).
+        /// not name (clause 36).
         DrawsAStepOnAKeyItsPageLacks,
         /// Claims `test:thing` with a page whose first address draws a
-        /// problem block headed `Lift`: conforming (clause 35, #2793).
+        /// problem block headed `Lift`: conforming (clause 37, #2793).
         DrawsAProblem,
-        /// The same problem block with a blank heading (clause 35).
+        /// The same problem block with a blank heading (clause 37).
         DrawsAProblemWithABlankHeading,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
@@ -3759,6 +3781,8 @@ mod tests {
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
+                        | Behavior::DrawsABulkAbleRowAction
+                        | Behavior::DrawsABulkAbleToolbarAction
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -4317,6 +4341,33 @@ mod tests {
                      view but one names itself",
                 ));
             }
+            if matches!(
+                self.behavior,
+                Behavior::DrawsABulkAbleRowAction | Behavior::DrawsABulkAbleToolbarAction
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let pause = serde_json::json!({
+                    "write_op": "source_action", "label": "Pause", "confirm": null,
+                    "values": { "id": "pause" }, "bulk": true,
+                });
+                let table = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "table", "columns": [], "empty": "",
+                    "rows": [{ "key": "one", "cells": [], "actions": [pause] }],
+                }))
+                .expect("a table");
+                let mut view = crate::view::SourceView::new(vec![crate::view::ViewSection {
+                    id: "page".into(),
+                    title: "Things".into(),
+                    count: None,
+                    deferred: false,
+                    blocks: vec![table],
+                }]);
+                if self.behavior == Behavior::DrawsABulkAbleToolbarAction {
+                    view.actions = vec![serde_json::from_value(pause).expect("an action")];
+                }
+                return Ok(Some(view));
+            }
             let two = match self.behavior {
                 Behavior::DrawsTwoTablesNamedApart => Some("steps"),
                 Behavior::DrawsTwoTablesNamingNone => Some(""),
@@ -4744,6 +4795,13 @@ mod tests {
                     actions: vec![],
                     sections: vec![overview("overview")],
                 })),
+                (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
+                    actions: vec![crate::view::ViewAction {
+                        bulk: true,
+                        ..crate::view::ViewAction::new("source_action", "Pause")
+                    }],
+                    sections: vec![overview("overview")],
+                })),
                 (_, None) => Ok(Some(SourceView {
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
@@ -5100,7 +5158,7 @@ mod tests {
         .await;
     }
 
-    // -- clause 34: a step names only its page's keys (#2792) ---------------
+    // -- clause 36: a step names only its page's keys (#2792) ---------------
 
     #[tokio::test]
     async fn accepts_a_page_whose_steps_name_its_keys() {
@@ -5113,12 +5171,12 @@ mod tests {
     async fn rejects_a_step_that_sets_a_key_its_page_does_not_name() {
         rejects(
             Behavior::DrawsAStepOnAKeyItsPageLacks,
-            "clause 34: step \"Load\" sets key \"at\", which its page does not name",
+            "clause 36: step \"Load\" sets key \"at\", which its page does not name",
         )
         .await;
     }
 
-    // -- clause 35: a problem block names what stopped (#2793) --------------
+    // -- clause 37: a problem block names what stopped (#2793) --------------
 
     #[tokio::test]
     async fn accepts_a_page_whose_problem_names_what_stopped() {
@@ -5131,7 +5189,34 @@ mod tests {
     async fn rejects_a_problem_block_with_a_blank_heading() {
         rejects(
             Behavior::DrawsAProblemWithABlankHeading,
-            "clause 35: a problem block's heading is blank",
+            "clause 37: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    // -- clause 35: only a table row's action is bulk-able (#2799) --------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_row_action_is_bulk_able() {
+        run(Behavior::DrawsABulkAbleRowAction)
+            .await
+            .expect("a row's action marked bulk-able");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_page_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::DrawsABulkAbleToolbarAction,
+            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_item_detail_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::MarksItsDetailToolbarBulkAble,
+            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
         )
         .await;
     }

@@ -31,6 +31,12 @@
   neither grows nor moves the columns. A write pressed there is drawn as its echo in the same place, *Pause queued* then
   *Pause sent*, until a read shows the state itself (`host.echo`). A press or `Enter` on an action is the action's, never
   the row's.
+
+  A table one of whose rows carries a bulk-able action (spec #2784, #2799) draws a box at the start of every row and one
+  in its header (`picks.svelte.ts`). A box picks its row, the header's picks every drawn row, a shift-click picks the
+  range from the box last pressed, and `x` picks the focused row. The picks are the table's, by row key, never in the
+  address: `Esc` clears them before it does anything else, another address drawn (the reader's filter) clears them,
+  and a read that lands keeps them. While a row is picked the reader is on the list, so new rows wait.
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
@@ -52,6 +58,9 @@
    * actions or echo are, and two small buttons or an echo's words fit.
    */
   export const ACTIONS_PX = 156;
+
+  /** The width of a table's column of pick boxes (#2799): a box and the room around it. */
+  export const PICK_PX = 32;
 
   /** What mark `i` (from 0) of a run of steps at `step` is: passed, the one it is at in its tone, or to come. */
   export function stepMark(i: number, step: number, tone: Tone): string {
@@ -78,6 +87,8 @@
   import { nearEnd } from "../tickets/near-end";
   import { HeldOrder } from "../held-order.svelte";
   import { pageVisible } from "../kept-pages.svelte";
+  import { layers } from "../layers.svelte";
+  import { Picks, picking } from "./picks.svelte";
 
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
@@ -137,7 +148,13 @@
   }
   /** Whether the table draws its rows' actions: a column of its own at the end, when any row has one. */
   const acting = $derived(rows.some((row) => (row.actions ?? []).length > 0));
-  const tracksOf = $derived<(Size | null)[]>([...columns.map((column) => column.width ?? null), ...(acting ? [{ type: "pixels" as const, px: ACTIONS_PX }] : [])]);
+  /** Whether the table draws its pick boxes (#2799): a column of its own at the start, when a row's action is bulk-able. */
+  const bulking = $derived(picking(rows));
+  const tracksOf = $derived<(Size | null)[]>([
+    ...(bulking ? [{ type: "pixels" as const, px: PICK_PX }] : []),
+    ...columns.map((column) => column.width ?? null),
+    ...(acting ? [{ type: "pixels" as const, px: ACTIONS_PX }] : []),
+  ]);
   /** Where a row's action is pressed: its item, what it is called (its key), and its place, which its echo stands in. */
   const onRow = (row: TableRow): ActOn => ({ entity: row.entity ?? null, title: row.key, place: `row:${row.key}` });
 
@@ -167,8 +184,50 @@
     pointerOn = false;
     focusIn = false;
   });
-  /** The reader is on the list: new rows wait. */
-  const onList = $derived(pointerOn || (picked !== null && focusIn));
+  /** The rows the reader picked to act on together (#2799), by key. */
+  const picks = new Picks();
+  /** The reader is on the list: new rows wait. A row picked keeps them on it, wherever the pointer and the focus are. */
+  const onList = $derived(pointerOn || (picked !== null && focusIn) || picks.size > 0);
+  // Another address drawn, the reader's filter, clears the picks; a read of the same one keeps them.
+  let pickedUnder: string | null | undefined;
+  $effect(() => {
+    const at = basis;
+    untrack(() => {
+      if (pickedUnder !== undefined && pickedUnder !== at) picks.clear();
+      pickedUnder = at;
+    });
+  });
+  // While a row is picked on the shown page, `Esc` clears the picks before it does anything else.
+  const anyPicked = $derived(picks.size > 0);
+  $effect(() => {
+    if (!anyPicked || !shown()) return;
+    return untrack(() => layers.add({ kind: "panel", close: () => picks.clear() }));
+  });
+  /** The drawn rows' keys in the table's order: what the header box picks and a shift-click's range runs over. */
+  const order = $derived(rows.map((row) => row.key));
+  // A pick of a row no longer drawn, or on a table that no longer draws boxes, goes: nobody can see it or act on it, and
+  // it would hold new rows back with nothing picked on screen.
+  $effect(() => {
+    const drawn = bulking ? order : [];
+    untrack(() => picks.keep(drawn));
+  });
+  /** The header box's tick and dash: every drawn row picked, or only some. */
+  const standing = $derived(bulking ? picks.standing(order) : { all: false, some: false });
+  /** A row's box pressed: picks or unpicks it, or with shift picks the range from the box last pressed. */
+  function pickBox(event: MouseEvent & { currentTarget: HTMLInputElement }, key: string) {
+    if (event.shiftKey) picks.stretch(order, key);
+    else picks.flip(key);
+    // The box toggled itself; one whose pick did not change (a range over it) is set back to the pick.
+    flushSync();
+    event.currentTarget.checked = picks.has(key);
+  }
+  /** The header's box pressed: picks every drawn row, or clears the picks when each is picked. */
+  function pickEvery(event: MouseEvent & { currentTarget: HTMLInputElement }) {
+    picks.every(order);
+    flushSync();
+    event.currentTarget.checked = standing.all;
+    event.currentTarget.indeterminate = standing.some;
+  }
   // Off the list, the rows that waited join where they sort; the rows that left stay until the reader filters.
   $effect(() => {
     if (placed !== null && placed.waiting > 0 && !onList) untrack(() => hold.settle({ keepLeft: true }));
@@ -273,8 +332,9 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    // A key on one of the row's actions is the action's.
-    if (event.target !== event.currentTarget) return;
+    // A key on one of the row's actions is the action's. `x` on the row's box is the row's: a press on the box focuses it.
+    const onBox = event.target instanceof Element && event.target.closest(".tf-vt-pick") !== null;
+    if (event.target !== event.currentTarget && !(onBox && event.key === "x")) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
     const at = rows.findIndex((row) => row.key === focusKey);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -283,6 +343,12 @@
     } else if (event.key === "Enter" && at >= 0) {
       event.preventDefault();
       open(rows[at]!);
+    } else if (event.key === "x" && !event.shiftKey && bulking && event.currentTarget instanceof HTMLElement) {
+      // The row the key landed on: the focused row, or the row whose box has the focus.
+      const key = event.currentTarget.dataset["key"];
+      if (key === undefined) return;
+      event.preventDefault();
+      picks.flip(key);
     }
   }
 
@@ -366,7 +432,7 @@
     aria-selected={row.key === picked}
     data-key={row.key}
     onclick={(event) => {
-      if (event.target instanceof Element && event.target.closest(".tf-vt-acts") !== null) return;
+      if (event.target instanceof Element && event.target.closest(".tf-vt-acts, .tf-vt-pick") !== null) return;
       picked = row.key;
       open(row);
     }}
@@ -374,6 +440,12 @@
     onanimationend={(event) => played(event, row.key)}
     {@attach attach}
   >
+    {#if bulking}
+      <!-- A press on the box is the box's: it neither picks the row for the arrows nor opens it. -->
+      <div class="tf-vt-cell tf-vt-pick" role="gridcell">
+        <input type="checkbox" tabindex={-1} checked={picks.has(row.key)} aria-label="Pick {row.key}" onclick={(event) => pickBox(event, row.key)} />
+      </div>
+    {/if}
     {#each columns as column, c (c)}
       <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c])}</div>
     {/each}
@@ -401,6 +473,20 @@
 >
   <div role="grid" aria-rowcount={rows.length + 1}>
     <div class="tf-vt-row tf-vt-head" role="row" aria-rowindex={1}>
+      {#if bulking}
+        <div class="tf-vt-cell tf-vt-pick" role="columnheader">
+          <input
+            type="checkbox"
+            tabindex={-1}
+            checked={standing.all}
+            aria-label="Pick every row"
+            {@attach (box) => {
+              box.indeterminate = standing.some;
+            }}
+            onclick={pickEvery}
+          />
+        </div>
+      {/if}
       {#each columns as column, c (c)}
         <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
       {/each}
