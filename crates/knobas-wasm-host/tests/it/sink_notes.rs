@@ -7,7 +7,6 @@
 
 use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, Sink, Source, SourceError, SyncItem};
-use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
 
 /// The source's secret, which a line the component hands must not carry
@@ -117,8 +116,7 @@ async fn older_components_import_neither_and_sync_as_before() {
             &["surveys:page-handbook", "surveys:page-rules"][..],
         ),
     ] {
-        let source = WasmAdapter::load(&path)
-            .expect("an older 1.x loads")
+        let source = knobas_wasm_host::load_fixture_at(&path)
             .build(instance(config.clone()))
             .expect("it builds");
         assert_eq!(

@@ -1413,6 +1413,63 @@ mod tests {
         crate::commands::mirror::assert_mirrors("app", mirror, "app/src/lib/ipc/app.ts", 17);
     }
 
+    /// The mirror sends each argument by its Rust name (#2262).
+    #[test]
+    fn the_mirror_sends_the_renderer_arguments() {
+        let mirror = include_str!("../../../../app/src/lib/ipc/app.ts");
+        for (command, args) in [
+            ("set_user_renderers", &["renderers"][..]),
+            ("run_renderer", &["id", "content"][..]),
+            ("set_renderer_defaults", &["defaults"][..]),
+            ("set_command_steps", &["steps"][..]),
+            ("set_named_pipelines", &["pipelines"][..]),
+            ("source_link_handoff", &["id"][..]),
+            ("set_source_link_handoff", &["id", "enabled", "scope"][..]),
+            ("record_browser_bypass", &["url"][..]),
+        ] {
+            let invocation = crate::commands::mirror::invocation(mirror, command);
+            let keys = crate::commands::mirror::keys(invocation);
+            for arg in args {
+                assert!(keys.contains(arg), "{command} without {arg}: {invocation}");
+            }
+        }
+    }
+
+    /// The mirror sends `count`, the argument's name: a mirror sending
+    /// anything else arrives with the value missing (#2247).
+    #[test]
+    fn the_mirror_sends_the_count_of_pages_kept_open() {
+        let mirror = include_str!("../../../../app/src/lib/ipc/app.ts");
+        let invocation = crate::commands::mirror::invocation(mirror, "set_pages_kept_open");
+        assert!(
+            crate::commands::mirror::keys(invocation).contains(&"count"),
+            "the mirror calls set_pages_kept_open without passing count: {invocation}"
+        );
+    }
+
+    /// The mirror sends `on`, the argument's name (review of spec #2234,
+    /// Standards 6).
+    #[test]
+    fn the_mirror_sends_whether_pipelines_run_on_diffs() {
+        let mirror = include_str!("../../../../app/src/lib/ipc/app.ts");
+        let invocation = crate::commands::mirror::invocation(mirror, "set_diff_pipelines");
+        assert!(
+            crate::commands::mirror::keys(invocation).contains(&"on"),
+            "the mirror calls set_diff_pipelines without passing on: {invocation}"
+        );
+    }
+
+    /// The mirror sends `on` to `set_smooth_scrolling`, the argument's name.
+    #[test]
+    fn the_mirror_sends_whether_scrolling_is_smooth() {
+        let mirror = include_str!("../../../../app/src/lib/ipc/app.ts");
+        let invocation = crate::commands::mirror::invocation(mirror, "set_smooth_scrolling");
+        assert!(
+            crate::commands::mirror::keys(invocation).contains(&"on"),
+            "the mirror calls set_smooth_scrolling without passing on: {invocation}"
+        );
+    }
+
     /// The carry-over, discharged: a call that beats bring-up gets a code the
     /// frontend can branch on, and not Tauri's bare `"state not managed"`.
     #[test]

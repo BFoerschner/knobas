@@ -1241,20 +1241,40 @@ pub fn fixture_component_v1_3() -> std::path::PathBuf {
 #[cfg(feature = "test-util")]
 #[must_use]
 pub fn load_fixture() -> WasmAdapter {
-    static LOADED: std::sync::OnceLock<WasmAdapter> = std::sync::OnceLock::new();
-    LOADED
-        .get_or_init(|| {
-            let path = fixture_component();
-            WasmAdapter::load(&path).unwrap_or_else(|e| {
-                panic!(
-                    "the fixture component at {} does not load ({e}); `just wasm-fixture` \
-                     builds it",
-                    path.display()
-                )
-            })
+    load_fixture_at(&fixture_component())
+}
+
+/// The fixture component built at `path` (one of the `fixture_component*`
+/// builds, an older world's included), compiled once per test binary and
+/// cloned after, as [`load_fixture`] is: each older world used to be
+/// compiled again by every test that loaded it. Each path has a cell of its
+/// own, so two worlds compile side by side.
+#[cfg(feature = "test-util")]
+#[must_use]
+pub fn load_fixture_at(path: &Path) -> WasmAdapter {
+    type Cell = Arc<std::sync::OnceLock<WasmAdapter>>;
+    static LOADED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Cell>>,
+    > = std::sync::OnceLock::new();
+    let cell = Arc::clone(
+        LOADED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(path.to_owned())
+            .or_default(),
+    );
+    cell.get_or_init(|| {
+        WasmAdapter::load(path).unwrap_or_else(|e| {
+            panic!(
+                "the fixture component at {} does not load ({e}); `just wasm-fixture` \
+                 builds it",
+                path.display()
+            )
         })
-        .clone()
-        .with_fresh_memory()
+    })
+    .clone()
+    .with_fresh_memory()
 }
 
 #[cfg(test)]

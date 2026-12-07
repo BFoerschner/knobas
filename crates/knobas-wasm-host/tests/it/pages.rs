@@ -44,7 +44,7 @@ fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not(
         (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
         (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
     ] {
-        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version} loads: {e}"));
+        let adapter = knobas_wasm_host::load_fixture_at(&path);
         assert_eq!(expiring(&adapter), [], "{version}: its JSON declares one");
     }
 }
@@ -82,7 +82,7 @@ fn a_1_9_component_opens_its_transfers_on_its_page_and_an_older_one_does_not() {
         (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
         (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
     ] {
-        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version} loads: {e}"));
+        let adapter = knobas_wasm_host::load_fixture_at(&path);
         assert_eq!(opening(&adapter), [], "{version}: its JSON declares one");
     }
 }
@@ -608,7 +608,7 @@ async fn the_rail_of_a_source_s_page_crosses_and_a_lane_scopes_the_table() {
         down.page_rail(PAGE).await,
         Err(SourceError::Unreachable(_))
     ));
-    let older = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_8()).unwrap();
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_8());
     assert_eq!(
         yard(&older, at_noon())
             .page_rail(PAGE)
@@ -710,7 +710,7 @@ async fn an_older_component_answers_no_page() {
         (knobas_wasm_host::fixture_component_v1_8(), "1.8.0"),
         (knobas_wasm_host::fixture_component_v1_0(), "1.0.0"),
     ] {
-        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version} loads: {e}"));
+        let adapter = knobas_wasm_host::load_fixture_at(&path);
         let config = if version == "1.8.0" {
             at_noon()
         } else {

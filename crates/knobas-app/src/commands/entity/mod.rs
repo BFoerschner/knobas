@@ -80,3 +80,94 @@ pub use standup::*;
 pub use start_work::*;
 pub use suggestions::*;
 pub use viewed::*;
+
+#[cfg(test)]
+mod tests {
+    use crate::commands::mirror::{invocation, keys};
+
+    const MIRROR: &str = include_str!("../../../../../app/src/lib/ipc/entity.ts");
+
+    /// Every command this module registers is invoked by that name from the
+    /// mirror, and every command the mirror invokes is registered.
+    ///
+    /// A `#[tauri::command]` is addressed by a *string*, so a rename on one
+    /// side is not a compile error anywhere -- it is a button that rejects with
+    /// Tauri's own "command not found" the first time somebody presses it. The
+    /// list is read off `lib.rs`'s handler barrel rather than written out here,
+    /// so a command registered and never mirrored fails this too.
+    #[test]
+    fn the_mirror_invokes_the_commands_by_their_registered_names() {
+        crate::commands::mirror::assert_mirrors("entity", MIRROR, "entity.ts", 9);
+    }
+
+    /// `entity.ts` reads `list_entities` in reads of the ceiling the backend
+    /// clamps to (#1643): a ceiling raised or lowered on one side only would
+    /// have the views ask for rows that never come, or stop paging early.
+    #[test]
+    fn the_mirror_pages_by_the_backends_row_ceiling() {
+        let declared = format!(
+            "export const ROW_CEILING = {};",
+            crate::commands::ROW_CEILING
+        );
+        assert!(
+            MIRROR.lines().any(|line| line.trim() == declared),
+            "entity.ts does not declare `{declared}`"
+        );
+    }
+
+    /// `mini_board`'s saved-view argument (#1245) is the one `entity.ts` sends.
+    /// Tauri reads a command's arguments by name, camel-cased, so a rename on
+    /// one side alone is no compile error: the board would quietly answer the
+    /// room instead of the view. Read off both sources, the way
+    /// [`the_mirror_invokes_the_commands_by_their_registered_names`] reads the
+    /// barrel.
+    #[test]
+    fn mini_board_takes_the_saved_view_the_mirror_sends() {
+        let own = include_str!("board.rs");
+        let signature = own
+            .split_once(concat!("pub async fn ", "mini_board(")) // split, or it finds this line
+            .and_then(|(_, rest)| rest.split_once(") ->"))
+            .map(|(arguments, _)| arguments)
+            .expect("mini_board's signature");
+        assert!(
+            signature.contains("saved_view: Option<String>,"),
+            "mini_board takes no `saved_view`: {signature}"
+        );
+        let sent = keys(invocation(MIRROR, "mini_board"));
+        assert!(
+            sent.contains(&"savedView"),
+            "entity.ts sends mini_board no `savedView`: {sent:?}"
+        );
+    }
+
+    /// `mini_board` takes a role and no source list (#1299), and `entity.ts`
+    /// sends exactly that: a `sources` left on the mirror would be dropped by
+    /// Tauri unread, and the board would quietly answer every source. Read
+    /// off both sources, as the saved-view test above reads them.
+    #[test]
+    fn mini_board_takes_the_role_the_mirror_sends() {
+        let own = include_str!("board.rs");
+        let signature = own
+            .split_once(concat!("pub async fn ", "mini_board(")) // split, or it finds this line
+            .and_then(|(_, rest)| rest.split_once(") ->"))
+            .map(|(arguments, _)| arguments)
+            .expect("mini_board's signature");
+        assert!(
+            signature.contains("role: Option<String>,"),
+            "mini_board takes no `role`: {signature}"
+        );
+        assert!(
+            !signature.contains("sources"),
+            "mini_board still takes `sources`: {signature}"
+        );
+        let sent = keys(invocation(MIRROR, "mini_board"));
+        assert!(
+            sent.contains(&"role"),
+            "entity.ts sends mini_board no `role`: {sent:?}"
+        );
+        assert!(
+            !sent.contains(&"sources"),
+            "entity.ts still sends mini_board `sources`: {sent:?}"
+        );
+    }
+}

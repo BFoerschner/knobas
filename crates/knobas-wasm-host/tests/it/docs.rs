@@ -250,7 +250,7 @@ fn the_editor_path_and_the_aliases_are_read_from_1_8_and_dropped_before() {
         (knobas_wasm_host::fixture_component_v1_5(), "1.5.0"),
         (knobas_wasm_host::fixture_component_v1_7(), "1.7.0"),
     ] {
-        let older = WasmAdapter::load(&path).unwrap();
+        let older = knobas_wasm_host::load_fixture_at(&path);
         for d in [
             older.template(),
             older.build(instance()).unwrap().descriptor(),

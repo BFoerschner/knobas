@@ -52,6 +52,7 @@ const LONG_RUNS: i32 = 10_000;
 /// still reads every pipeline's runs, as one range each. The timings are
 /// printed for the PR, not asserted.
 #[tokio::test]
+#[ignore = "seeds a full mirror's history for its plan; run deliberately with `just builds-perf`"]
 async fn the_list_reads_no_history() {
     let pool = knobas_db::test_util::scratch_database("builds-history-plan")
         .await

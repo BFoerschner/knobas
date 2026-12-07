@@ -1445,6 +1445,20 @@ mod tests {
     /// The frontend mirror of this module's commands, read at compile time.
     const MIRROR: &str = include_str!("../../../../app/src/lib/ipc/sources.ts");
 
+    /// The mirror sends the source's `id` and `on`, the arguments' names
+    /// (#2440): a mirror sending anything else arrives with a value missing.
+    #[test]
+    fn the_mirror_sends_which_source_runs_embedded_html() {
+        let set = crate::commands::mirror::invocation(MIRROR, "set_run_embedded_html");
+        let keys = crate::commands::mirror::keys(set);
+        assert!(keys.contains(&"id") && keys.contains(&"on"), "{set}");
+        let read = crate::commands::mirror::invocation(MIRROR, "run_embedded_html");
+        assert!(
+            crate::commands::mirror::keys(read).contains(&"id"),
+            "{read}"
+        );
+    }
+
     /// **`delete_source` tells the scheduler the source is gone** (#119).
     ///
     /// A source scan for the same reason as the one above: a

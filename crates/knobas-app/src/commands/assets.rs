@@ -1105,3 +1105,67 @@ async fn read_monitoring(pool: &sqlx::PgPool) -> Result<MonitoringSettings, IpcE
         response_time_warn_ms: narrowed(samples::threshold_ms(pool).await?),
     })
 }
+
+#[cfg(test)]
+mod tests {
+
+    const MIRROR: &str = include_str!("../../../../app/src/lib/ipc/assets.ts");
+
+    /// The commands below are invoked from the mirror by the names they
+    /// are registered under, and registered under the names they are declared
+    /// with.
+    ///
+    /// `tests/it/wiring.rs` proves every declared command is in the handler list;
+    /// this proves the *frontend* calls them by those names. A typo on either
+    /// side is a call that fails only at run time, with "command not found"
+    /// and nothing else in the tree noticing.
+    #[test]
+    fn the_mirror_invokes_the_commands_by_their_registered_names() {
+        crate::commands::mirror::assert_mirrors("assets", MIRROR, "app/src/lib/ipc/assets.ts", 21);
+    }
+
+    /// Tauri renames a command's *arguments* to camelCase and leaves struct
+    /// fields alone. Both spellings are on this surface at once -- the
+    /// `assetId` argument and the `parent_id` field inside the row it answers
+    /// with -- and getting either wrong is a call that arrives with the value
+    /// missing and no error anywhere. Read off the call's keys, not its text:
+    /// a name on the value side is not sent, so `changes: edits` sends no
+    /// `edits` (#2008).
+    #[test]
+    fn the_mirror_sends_the_argument_names_tauri_expects() {
+        for (call, argument) in [
+            ("asset_tree", "parentId"),
+            ("get_asset", "assetId"),
+            ("create_asset", "typeId"),
+            ("create_asset", "parentId"),
+            ("edit_asset", "edits"),
+            ("move_asset", "newParentId"),
+            ("delete_asset", "assetId"),
+            ("get_route", "routeId"),
+            ("create_route", "assetId"),
+            ("create_route", "targetId"),
+            ("create_route", "visibility"),
+            ("edit_route", "edits"),
+            ("delete_route", "routeId"),
+            ("preview_estate_import", "file"),
+            ("preview_estate_import", "producer"),
+            ("apply_estate_import", "file"),
+            ("apply_estate_import", "producer"),
+            ("produce_estate_file", "producer"),
+            ("produce_estate_file", "token"),
+            ("produce_estate_file", "landUnder"),
+            ("set_monitoring_settings", "settings"),
+            ("ack_alert", "monitorId"),
+            ("unack_alert", "monitorId"),
+            ("set_monitor_hidden", "monitorId"),
+            ("set_monitor_hidden", "hidden"),
+            ("monitor_roster", "withSamples"),
+        ] {
+            let body = crate::commands::mirror::invocation(MIRROR, call);
+            assert!(
+                crate::commands::mirror::keys(body).contains(&argument),
+                "{call} does not send {argument}: {body}"
+            );
+        }
+    }
+}

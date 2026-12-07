@@ -59,7 +59,7 @@ async fn a_wiki_claim_without_the_docs_export_fails_the_export_check() {
     let breach = docs_contract::check(&without, &descriptor, &items)
         .expect_err("a wiki claim needs the export");
     assert_eq!(breach.check, Check::Export, "{breach}");
-    let v1_3 = WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_3()).unwrap();
+    let v1_3 = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_3());
     let (descriptor, items) = synced(&v1_3, json!({})).await;
     assert_eq!(docs_contract::check(&v1_3, &descriptor, &items), Ok(()));
 }

@@ -1201,7 +1201,7 @@ search-perf:
 
 # Like `search-perf` it takes a gate slot (it starts a postmaster), prints the
 # head and the load average before and after, and goes red when the harness
-# ran other than the one pinned test -- a renamed or un-ignored test is a green
+# ran other than the two pinned tests -- a renamed or un-ignored test is a green
 # over nothing measured otherwise.
 #
 # The builds-of-a-commit reading (#732): `knobas-app`'s one ignored test in
@@ -1210,11 +1210,16 @@ search-perf:
 # runs held to 5 ms. Ignored, and so here rather than in `check`, for the
 # reason `search-perf` is: a wall-clock budget inside the gate measures the
 # machine. The gate keeps the plan assertion, at 3,000 builds.
+#
+# And the Builds list's plan (`tests/it/builds_list_plan.rs`,
+# `the_list_reads_no_history`, #2630): no node of the list's `explain analyze`
+# reads a pipeline's history. It seeds a long history to show that, 15 s of the
+# gate for a plan nothing else touches, so it runs here.
 # Take the builds-of-a-commit reading at 50,000 builds.
 builds-perf:
     #!/usr/bin/env bash
     set -euo pipefail
-    expected=1
+    expected=2
     log=
     # shellcheck source=scripts/gate-slot.sh disable=SC1091
     . ./scripts/gate-slot.sh
@@ -1233,8 +1238,8 @@ builds-perf:
     }
     mark before
     status=0
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test it builds_of_a_commit_perf \
-      -- --ignored --nocapture --test-threads=1 2>&1 | tee "$log" || status=$?
+    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test it \
+      -- --ignored --nocapture --test-threads=1 builds_of_a_commit_perf builds_list_plan 2>&1 | tee "$log" || status=$?
     mark after
     ran=$(awk '/^test result:/ { for (i = 1; i < NF; i++) {
                    if ($(i+1) == "passed;") p += $i

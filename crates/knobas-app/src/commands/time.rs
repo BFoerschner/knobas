@@ -475,4 +475,61 @@ mod tests {
     fn the_mirror_invokes_the_commands_by_their_registered_names() {
         crate::commands::mirror::assert_mirrors("time", MIRROR, "app/src/lib/ipc/time.ts", 16);
     }
+
+    /// Tauri renames a command's *arguments* to camelCase and leaves struct
+    /// fields alone. Both spellings are on this surface at once -- the
+    /// `foreground` argument and the `entity_id` field inside it -- and
+    /// getting either wrong is a call that arrives with the value missing and
+    /// no error anywhere. Read off the call's keys, not its text: a name on
+    /// the value side is not sent, so `offset: when.offsetMinutes` sends no
+    /// `offsetMinutes` (#2008).
+    #[test]
+    fn the_mirror_sends_the_argument_names_tauri_expects() {
+        for (call, argument) in [
+            ("start_timer", "target"),
+            ("timer_heartbeat", "foreground"),
+            ("day_blocks", "from"),
+            ("day_blocks", "to"),
+            // camelCase, and the whole reason this test exists: the Rust
+            // parameter is `started_at` and Tauri renames it. A mirror sending
+            // `started_at` arrives with the value missing and no error
+            // anywhere -- while `target`, a *field* inside the payload, keeps
+            // its snake_case. Both spellings are on this one call.
+            ("update_block", "startedAt"),
+            ("update_block", "endedAt"),
+            ("update_block", "target"),
+            ("delete_block", "id"),
+            ("dismiss_block", "id"),
+            // The same camelCase rename, on the command that carries no id --
+            // which is the one place a wrong spelling would arrive as a block
+            // starting at the Unix epoch rather than as a refusal.
+            ("create_block", "startedAt"),
+            ("create_block", "endedAt"),
+            ("create_block", "target"),
+            ("set_passive_attribution", "enabled"),
+            ("worklog_draft", "entityId"),
+            ("worklog_draft", "offsetMinutes"),
+            ("log_work", "startedAt"),
+            ("log_work", "offsetMinutes"),
+            // The room, on the command that has taken a target since #278: a
+            // start that sent the target and dropped this would record every
+            // block as having run nowhere, and rule two would simply stop
+            // firing -- with nothing on screen to say so.
+            ("start_timer", "inRoom"),
+            ("ad_hoc_block", "blockId"),
+            ("ad_hoc_block", "offsetMinutes"),
+            // One argument on both, and it is a *list of structs*: Tauri
+            // renames the argument and leaves the fields inside it alone, so
+            // `days` here and `day`, `from`, `to` inside each entry.
+            ("week_timesheet", "days"),
+            ("log_all_preview", "days"),
+        ] {
+            let invocation = crate::commands::mirror::invocation(MIRROR, call);
+            assert!(
+                crate::commands::mirror::keys(invocation).contains(&argument),
+                "the mirror calls {call} without passing {argument}, so the \
+                 command receives nothing: {invocation}"
+            );
+        }
+    }
 }

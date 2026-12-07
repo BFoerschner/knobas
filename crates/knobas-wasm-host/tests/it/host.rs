@@ -246,6 +246,12 @@ fn a_component_built_against_another_major_version_is_refused_at_load() {
     );
 }
 
+#[test]
+fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
+    let error = load_error(&exporting("1.11.0"));
+    assert!(matches!(error, LoadError::Unsupported { .. }), "{error:?}");
+}
+
 /// The fixture is built against every frozen world as well as the current
 /// one, and each build loads as the version it was built against (#2648).
 #[test]
@@ -260,7 +266,7 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
         (knobas_wasm_host::fixture_component_v1_9(), "1.9.0"),
         (knobas_wasm_host::fixture_component(), "1.10.0"),
     ] {
-        let adapter = WasmAdapter::load(&path).unwrap_or_else(|e| panic!("{version}: {e}"));
+        let adapter = knobas_wasm_host::load_fixture_at(&path);
         assert_eq!(adapter.version().to_string(), version);
         assert_eq!(adapter.kind(), "wasm-fixture", "{version}");
     }

@@ -254,8 +254,7 @@ async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_payload() {
     ));
 
     let config = json!({ "lanes": true, "now": an_hour_on.to_rfc3339() });
-    let older = knobas_wasm_host::WasmAdapter::load(&knobas_wasm_host::fixture_component_v1_9())
-        .expect("the 1.9.0 build loads")
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_9())
         .build(instance(config))
         .expect("the 1.9.0 build builds");
     assert!(matches!(
