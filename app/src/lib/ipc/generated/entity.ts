@@ -5665,7 +5665,7 @@ export type TicketFields = { fields: Array<TicketField>, };
  * address on the same page and source, its path and its view state, as a
  * rail's row does. Every key the state names is one the page names
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
- * clause 35).
+ * clause 36).
  */
 export type TimelineChip = { label: string, path: string, 
 /**
@@ -5682,7 +5682,7 @@ export type TimelineEntry = {
  * When it happened, in RFC 3339 to the millisecond
  * (`2026-12-01T11:59:40.250Z`); the shell says it as a clock time with
  * its milliseconds. Never before the entry before it (battery clause
- * 35).
+ * 36).
  */
 at: string, 
 /**
@@ -6234,7 +6234,7 @@ note: string | null, } | { "type": "columns", columns: Array<Column>, } | { "typ
  */
 width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, } | { "type": "timeline", 
 /**
- * Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 35).
+ * Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 36).
  */
 entries: Array<TimelineEntry>, 
 /**
