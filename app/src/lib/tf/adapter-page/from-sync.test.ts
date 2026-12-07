@@ -57,6 +57,7 @@ const ONE_OF_EACH: { [T in ViewBlock["type"]]: Extract<ViewBlock, { type: T }> }
   side_panel: { type: "side_panel", width: null, panel: { type: "text", text: "p", markdown: false }, main: { type: "text", text: "m", markdown: false } },
   note: { type: "note", text: "Stopped", tone: null, actions: [PRESS] },
   steps: { type: "steps", steps: [{ name: "Load", tone: "err", tip: "Load failed", state: { tab: ["trace"] } }] },
+  problem: { type: "problem", heading: "Lift", detail: "The crane did not answer.", context: null, actions: [PRESS, REFUSED] },
 };
 
 const held = { ...PRESS, disabled: FROM_SYNC };
@@ -66,6 +67,7 @@ const HELD: { [T in (typeof BLOCKS_WITH_WRITES)[number]]: ViewBlock } = {
   page_head: { ...ONE_OF_EACH.page_head, actions: [held] },
   actions: { type: "actions", actions: [held, REFUSED] },
   note: { ...ONE_OF_EACH.note, actions: [held] },
+  problem: { ...ONE_OF_EACH.problem, actions: [held, REFUSED] },
   table: {
     ...ONE_OF_EACH.table,
     no_match: null,
@@ -135,5 +137,5 @@ const agree: Same<(typeof BLOCKS_WITH_WRITES)[number], WithWrites> = true;
 
 test("the shell and the source crate agree on which blocks carry a write", () => {
   expect(agree).toBe(true);
-  expect([...BLOCKS_WITH_WRITES].sort()).toEqual(["actions", "diff", "note", "page_head", "settings", "table"]);
+  expect([...BLOCKS_WITH_WRITES].sort()).toEqual(["actions", "diff", "note", "page_head", "problem", "settings", "table"]);
 });

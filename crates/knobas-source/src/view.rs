@@ -168,7 +168,8 @@ impl SourceView {
             match block {
                 Block::Actions { actions }
                 | Block::PageHead { actions, .. }
-                | Block::Note { actions, .. } => {
+                | Block::Note { actions, .. }
+                | Block::Problem { actions, .. } => {
                     disable(actions, &mut refused);
                 }
                 Block::Settings {
@@ -281,6 +282,28 @@ impl SourceView {
                         step.name
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every [`Block::Problem`] of the view, those an arrangement
+    /// holds too, names what stopped (#2793): its heading is the loud line
+    /// a reader reads first, so a blank one says nothing. Battery clause 35.
+    ///
+    /// # Errors
+    ///
+    /// The first problem block whose heading is blank, in words.
+    pub fn check_problems(&self) -> Result<(), String> {
+        for block in self.every_block() {
+            if let Block::Problem {
+                heading, detail, ..
+            } = block
+                && heading.trim().is_empty()
+            {
+                return Err(format!(
+                    "a problem block's heading is blank (its detail: {detail:?}): it names what stopped"
+                ));
             }
         }
         Ok(())
@@ -504,6 +527,12 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   a trace, a tab); one that names none is not pressable. Drawn right after
 ///   a page head, it is part of that head, above its tabs, as the run page's
 ///   bar is. `knobas:adapter@1.11.0` and later.
+/// - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
+///   why, the one loud thing on a page. `heading` names it, drawn in the
+///   error colour; `detail` is the source's own words, drawn preformatted;
+///   `context` a quiet line (how many others stopped there); `actions`
+///   the writes that answer it, each queued as an actions block's is.
+///   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -721,6 +750,18 @@ pub enum Block {
         /// In the order drawn, the first at the bar's start.
         steps: Vec<Step>,
     },
+    Problem {
+        /// Not blank (battery clause 35).
+        heading: String,
+        /// Absent on the wire reads as `None`.
+        #[serde(default)]
+        detail: Option<String>,
+        /// Absent on the wire reads as `None`.
+        #[serde(default)]
+        context: Option<String>,
+        #[serde(default)]
+        actions: Vec<ViewAction>,
+    },
 }
 
 impl Block {
@@ -748,7 +789,8 @@ impl Block {
             | Block::Table { .. }
             | Block::Filters { .. }
             | Block::Note { .. }
-            | Block::Steps { .. } => Vec::new(),
+            | Block::Steps { .. }
+            | Block::Problem { .. } => Vec::new(),
         }
     }
 
@@ -773,7 +815,8 @@ impl Block {
             | Block::Table { .. }
             | Block::Filters { .. }
             | Block::Note { .. }
-            | Block::Steps { .. } => Vec::new(),
+            | Block::Steps { .. }
+            | Block::Problem { .. } => Vec::new(),
         }
     }
 
@@ -1798,10 +1841,20 @@ mod tests {
                     },
                 ],
             },
+            Block::Problem {
+                heading: "Lift".into(),
+                detail: Some("The crane did not answer within 30 s.".into()),
+                context: Some("2 other transfers of the Rail lane wait at Lift.".into()),
+                actions: vec![ViewAction {
+                    confirm: Some("Retry rail-1 from Lift?".into()),
+                    ..ViewAction::new(crate::SOURCE_ACTION, "Retry…")
+                }],
+            },
         ];
         for block in &probes {
             match block {
-                Block::Steps { .. }
+                Block::Problem { .. }
+                | Block::Steps { .. }
                 | Block::Note { .. }
                 | Block::Stack { .. }
                 | Block::Columns { .. }
@@ -1883,7 +1936,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 17, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 18, "a block lost its probe");
     }
 
     /// #2773: a read by key or past the mirror names the table it is of, so
@@ -2684,5 +2737,61 @@ mod tests {
             wire,
             serde_json::json!({ "name": "Weigh", "tone": "ok", "tip": "Weigh, step" })
         );
+    }
+
+    /// #2793: a problem block reads with its detail, context and actions
+    /// left out, a refused write is disabled on it as on a toolbar, and a
+    /// blank heading is refused.
+    #[test]
+    fn a_problem_block_names_what_stopped_and_its_writes_are_refusable() {
+        let bare: Block = serde_json::from_value(serde_json::json!({
+            "type": "problem", "heading": "Lift",
+        }))
+        .unwrap();
+        assert_eq!(
+            bare,
+            Block::Problem {
+                heading: "Lift".into(),
+                detail: None,
+                context: None,
+                actions: Vec::new(),
+            }
+        );
+        let problem = |heading: &str| Block::Problem {
+            heading: heading.into(),
+            detail: Some("The crane did not answer.".into()),
+            context: None,
+            actions: vec![ViewAction::new(crate::SOURCE_ACTION, "Retry…")],
+        };
+        let mut view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![Block::Stack {
+                blocks: vec![problem("Lift")],
+            }],
+        }]);
+        assert_eq!(view.check_problems(), Ok(()));
+        view.refuse_writes(|op| (op == crate::SOURCE_ACTION).then(|| "No write scope".to_owned()));
+        let refused: Vec<Option<String>> = view
+            .every_block()
+            .into_iter()
+            .flat_map(|b| match b {
+                Block::Problem { actions, .. } => actions.clone(),
+                _ => Vec::new(),
+            })
+            .map(|a| a.disabled)
+            .collect();
+        assert_eq!(refused, [Some("No write scope".to_owned())]);
+        let blank = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![problem(" ")],
+        }]);
+        let error = blank.check_problems().unwrap_err();
+        assert!(error.contains("heading is blank"), "{error}");
     }
 }

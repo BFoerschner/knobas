@@ -153,6 +153,7 @@
 <script lang="ts">
   import type { Fact, Step, ViewBlock } from "../../ipc/entity";
   import TfStepsBar from "../TfStepsBar.svelte";
+  import TfProblem from "../TfProblem.svelte";
   import { blockSegments } from "../steps-bar";
   import TfStateChip from "../TfStateChip.svelte";
   import { toneClass } from "../tone";
@@ -281,6 +282,18 @@
   {:else if block.type === "steps"}
     <!-- Right after a page head it is drawn in that head, above the tabs; anywhere else, where it stands. -->
     {#if blocks[n - 1]?.type !== "page_head"}{@render stepsBar(block.steps)}{/if}
+  {:else if block.type === "problem"}
+    <!-- Builds' problem block (#2793), the shared one: the heading, the source's words, its actions, the quiet line. Its
+         actions press as an actions block's do, so a write to the item echoes on the page head. -->
+    {#if block.actions.length > 0}
+      <TfProblem heading={block.heading} detail={block.detail} context={block.context}>
+        {#snippet actions()}
+          <TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />
+        {/snippet}
+      </TfProblem>
+    {:else}
+      <TfProblem heading={block.heading} detail={block.detail} context={block.context} />
+    {/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

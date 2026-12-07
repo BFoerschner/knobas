@@ -401,7 +401,7 @@ async fn steps_of(
         .expect("the read crosses")
         .expect("the fixture has the page");
     let blocks = &view.sections[0].blocks;
-    let [Block::PageHead { tabs, .. }, Block::Steps { steps }] = &blocks[..] else {
+    let [Block::PageHead { tabs, .. }, Block::Steps { steps }, ..] = &blocks[..] else {
         panic!("a head, then its steps: {view:?}");
     };
     let tabs: Vec<_> = tabs
@@ -473,6 +473,90 @@ async fn a_transfer_s_head_draws_its_steps_each_opening_its_trace_entry() {
             &knobas_wasm_host::fixture_component_v1_10()
         ))
         .contains(&"entry".to_owned())
+    );
+}
+
+/// A *Problem* block crosses typed (#2793, 1.11.0): a failed transfer's
+/// *Overview* opens with one after its head and steps, headed by the step it
+/// failed at, the fixture's words as the detail, how many others of its
+/// lane stopped there as the context, and *Retry…* naming the transfer; then
+/// its facts. A running one has none, nor has its *Trace* tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
+    let source = movable_yard("2026-12-01T12:00:00Z");
+    let read = |address: PageAddress| {
+        let source = &source;
+        async move {
+            source
+                .page_view(&address)
+                .await
+                .expect("the read crosses")
+                .expect("the fixture has the page")
+        }
+    };
+    let failed = first_in(source.as_ref(), "failed").await;
+    let view = read(PageAddress::new(PAGE, format!("transfer/{}", failed.key))).await;
+    let blocks = &view.sections[0].blocks;
+    let [
+        Block::PageHead {
+            facts: head_facts, ..
+        },
+        Block::Steps { .. },
+        Block::Problem {
+            heading,
+            detail,
+            context,
+            actions,
+        },
+        Block::Facts { facts },
+    ] = &blocks[..]
+    else {
+        panic!("a head, its steps, a problem, then its facts: {view:?}");
+    };
+    assert!(head_facts.is_empty(), "the facts are the Overview's");
+    assert_eq!(*heading, word(&failed, 5), "the step it failed at");
+    let detail = detail.as_deref().expect("the fixture's words");
+    assert!(
+        trace_of(source.as_ref(), &failed.key)
+            .await
+            .last()
+            .is_some_and(|(.., what)| what.ends_with(detail)),
+        "the words the trace ends with: {detail}"
+    );
+    let context = context.as_deref().expect("how many others stopped there");
+    assert!(
+        context.contains("of the ") && context.ends_with(&format!("at {heading}.")),
+        "{context}"
+    );
+    let labels: Vec<(&str, Option<&str>)> = actions
+        .iter()
+        .map(|a| (a.label.as_str(), a.entity.as_deref()))
+        .collect();
+    let entity = failed.entity.clone().unwrap();
+    assert_eq!(labels, [("Retry…", Some(entity.as_str()))]);
+    let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(labels, ["Lane", "Flow", "Container", "Bay"]);
+
+    let traced = read(trace_tab(&failed.key)).await;
+    assert!(
+        !traced
+            .every_block()
+            .iter()
+            .any(|b| matches!(b, Block::Problem { .. })),
+        "the Trace tab has no problem: {traced:?}"
+    );
+    let running = first_in(source.as_ref(), "running").await;
+    let view = read(PageAddress::new(PAGE, format!("transfer/{}", running.key))).await;
+    assert!(
+        matches!(
+            view.sections[0].blocks[..],
+            [
+                Block::PageHead { .. },
+                Block::Steps { .. },
+                Block::Facts { .. }
+            ]
+        ),
+        "a running one has no problem: {view:?}"
     );
 }
 

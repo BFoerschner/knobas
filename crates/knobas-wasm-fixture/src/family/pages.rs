@@ -91,6 +91,7 @@ pub(crate) fn page_view(
                 key,
                 trace.as_deref(),
                 tab.map(String::as_str),
+                held.map_or(&[][..], |(_, held)| held),
             )
         }
         // Two tables that name no `id` (#2773): a view the host refuses.
@@ -205,6 +206,7 @@ pub(crate) fn page_draw(
                 key,
                 None,
                 tab.map(String::as_str),
+                &held,
             )
         }
         _ => return None,
@@ -777,12 +779,16 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// In the 1.11.0 build (#2792) the head has two tabs, *Overview* (`tab`
 /// unset) and *Trace* (`tab=trace`), and a *Steps* block after it drawn from
 /// the trace ([`steps`]); the trace's table is the *Trace* tab's alone.
+/// *Overview* opens with a *Problem* block where the transfer stopped
+/// ([`problem`], #2793), then its facts, which an older build draws in the
+/// head. `yard` is what the yard holds, which the problem counts.
 fn transfer(
     source: &str,
     found: Option<&lanes::Held>,
     key: &str,
     trace: Option<&[lanes::Entry]>,
     tab: Option<&str>,
+    yard: &[lanes::Held],
 ) -> Value {
     let Some(t) = found else {
         return page(vec![json!({
@@ -810,14 +816,52 @@ fn transfer(
             { "name": "Overview", "key": "tab", "value": null },
             { "name": "Trace", "key": "tab", "value": TRACE_TAB },
         ]);
+        let facts = blocks[0]["facts"].take();
+        blocks[0]["facts"] = json!([]);
         blocks.extend(trace.map(steps));
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(trace_table));
+        } else {
+            blocks.extend(problem(source, t, yard));
+            blocks.push(json!({ "type": "facts", "facts": facts }));
         }
     } else {
         blocks.extend(trace.map(trace_table));
     }
     page(blocks)
+}
+
+/// A stopped transfer's *Problem* block (#2793): `None` for one that has not
+/// stopped. A failed or a waiting one is headed by the step it stopped at,
+/// the fixture's words for why as the detail, and how many other transfers
+/// of its lane the yard holds stopped at the same step as the context; a
+/// failed one's action is *Retry…*, as its row's is. A paused one was held,
+/// and a done one finished: neither is a problem.
+fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held]) -> Option<Value> {
+    let stopped = |state: &str| matches!(state, "failed" | "waiting");
+    if !stopped(t.state) {
+        return None;
+    }
+    let others = yard
+        .iter()
+        .filter(|o| o.key != t.key && o.lane_key == t.lane_key && o.step_name == t.step_name)
+        .filter(|o| stopped(o.state))
+        .count();
+    let (lane, step) = (t.lane, t.step_name);
+    let context = match others {
+        0 => format!("No other transfer of the {lane} waits at {step}."),
+        1 => format!("1 other transfer of the {lane} waits at {step}."),
+        n => format!("{n} other transfers of the {lane} wait at {step}."),
+    };
+    let actions = if t.state == "failed" {
+        head_actions(source, t)
+    } else {
+        json!([])
+    };
+    Some(json!({
+        "type": "problem", "heading": step, "detail": lanes::stopped_words(&t.key),
+        "context": context, "actions": actions,
+    }))
 }
 
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).

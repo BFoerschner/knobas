@@ -434,10 +434,26 @@ function traceTable(trace: Entry[]): ViewBlock {
 }
 
 /**
+ * A stopped transfer's problem block (#2793), as the fixture's `problem`: a failed or a waiting one is headed by the step
+ * it stopped at, the fixture's words as the detail, and how many other transfers of its lane in `held` stopped at that
+ * step as the context; a failed one's action is its row's *Retry…*. `null` for one that has not stopped.
+ */
+function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[]): ViewBlock | null {
+  const stopped = (state: State) => state === "failed" || state === "waiting";
+  if (!stopped(one.state)) return null;
+  const step = one.steps[one.step - 1]!;
+  const others = held.filter((o) => o.row.key !== one.row.key && o.lane === one.lane && o.steps[o.step - 1] === step && stopped(o.state)).length;
+  const lane = one.head.facts[0]![1];
+  const context =
+    others === 0 ? `No other transfer of the ${lane} waits at ${step}.` : others === 1 ? `1 other transfer of the ${lane} waits at ${step}.` : `${others} other transfers of the ${lane} wait at ${step}.`;
+  return { type: "problem", heading: step, detail: STOPPED[one.state] ?? null, context, actions: one.state === "failed" ? actions : [] };
+}
+
+/**
  * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
  * as a row read past the mirror does; a key the log does not hold says so. Its head has the tabs *Overview* and *Trace*
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
- * (#2792); *Trace* draws the trace.
+ * (#2792); *Trace* draws the trace. *Overview* opens with a problem block where it stopped (#2793), then its facts.
  */
 function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
@@ -446,17 +462,21 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   }
   const { title, chip, sub, facts } = found.head;
   const trace = traced ? traceOf(found) : null;
+  // Its row's actions, each naming the transfer, since the address is no item (#2748).
+  const actions = (found.row.actions ?? []).map((one) => ({ ...one, entity: found.row.entity ?? null }));
+  // The others it counts are what the yard holds, or on a draw from the mirror what the mirror keeps.
+  const problem = problemOf(found, traced ? transfers(Date.now(), sourceId) : held, actions);
+  const overview: ViewBlock[] = [...(problem === null ? [] : [problem]), { type: "facts", facts: facts.map(([label, value]) => ({ label, value, tone: null })) }];
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
-    head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], facts: facts.map(([label, value]) => ({ label, value, tone: null })), pace: "2s",
-      // Its row's actions, each naming the transfer, since the address is no item (#2748).
-      actions: (found.row.actions ?? []).map((one) => ({ ...one, entity: found.row.entity ?? null })),
+    head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], pace: "2s",
+      actions,
       tabs: [
         { name: "Overview", key: "tab", value: null },
         { name: "Trace", key: "tab", value: "trace" },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace)]),
-    ...(trace !== null && tab === "trace" ? [traceTable(trace)] : []),
+    ...(tab === "trace" ? (trace === null ? [] : [traceTable(trace)]) : overview),
   ]);
 }
 

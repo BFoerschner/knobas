@@ -5993,6 +5993,12 @@ line_comments: LineComments, };
  *   a trace, a tab); one that names none is not pressable. Drawn right after
  *   a page head, it is part of that head, above its tabs, as the run page's
  *   bar is. `knobas:adapter@1.11.0` and later.
+ * - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
+ *   why, the one loud thing on a page. `heading` names it, drawn in the
+ *   error colour; `detail` is the source's own words, drawn preformatted;
+ *   `context` a quiet line (how many others stopped there); `actions`
+ *   the writes that answer it, each queued as an actions block's is.
+ *   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6172,7 +6178,19 @@ width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", tex
 /**
  * In the order drawn, the first at the bar's start.
  */
-steps: Array<Step>, };
+steps: Array<Step>, } | { "type": "problem", 
+/**
+ * Not blank (battery clause 35).
+ */
+heading: string, 
+/**
+ * Absent on the wire reads as `None`.
+ */
+detail: string | null, 
+/**
+ * Absent on the wire reads as `None`.
+ */
+context: string | null, actions: Array<ViewAction>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

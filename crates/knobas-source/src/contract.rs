@@ -1020,6 +1020,8 @@ where
     //     press goes to the view state the step names, and a key the page
     //     does not name is dropped, so the press would lead nowhere new --
     //     see `SourceView::check_steps`. Held on the same addresses as 33.
+    // 35. A problem block names what stopped (#2793): its heading is not
+    //     blank -- see `SourceView::check_problems`. On the same addresses.
     for address in addresses {
         match s.page_view(&address).await {
             Ok(Some(view)) => {
@@ -1035,6 +1037,9 @@ where
                     .unwrap_or_default();
                 if let Err(error) = view.check_steps(keys) {
                     panic!("page_view of {address:?}: clause 34: {error}");
+                }
+                if let Err(error) = view.check_problems() {
+                    panic!("page_view of {address:?}: clause 35: {error}");
                 }
             }
             Ok(None) => {}
@@ -3489,6 +3494,11 @@ mod tests {
         /// The same steps block, one step setting `at`, a key the page does
         /// not name (clause 34).
         DrawsAStepOnAKeyItsPageLacks,
+        /// Claims `test:thing` with a page whose first address draws a
+        /// problem block headed `Lift`: conforming (clause 35, #2793).
+        DrawsAProblem,
+        /// The same problem block with a blank heading (clause 35).
+        DrawsAProblemWithABlankHeading,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3635,6 +3645,8 @@ mod tests {
                         }
                         Behavior::ClaimsItsCustomRole => vec![RoleClaim::new("test:thing", [])],
                         Behavior::DeclaresAPage
+                        | Behavior::DrawsAProblem
+                        | Behavior::DrawsAProblemWithABlankHeading
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
@@ -4250,6 +4262,29 @@ mod tests {
                         blocks: vec![crate::view::Block::Stack {
                             blocks: vec![steps],
                         }],
+                    },
+                ])));
+            }
+            let heading = match self.behavior {
+                Behavior::DrawsAProblem => Some("Lift"),
+                Behavior::DrawsAProblemWithABlankHeading => Some(" "),
+                _ => None,
+            };
+            if let Some(heading) = heading
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let problem = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "problem", "heading": heading, "detail": "The crane did not answer.",
+                }))
+                .expect("a problem block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![problem],
                     },
                 ])));
             }
@@ -4945,6 +4980,24 @@ mod tests {
         rejects(
             Behavior::DrawsAStepOnAKeyItsPageLacks,
             "clause 34: step \"Load\" sets key \"at\", which its page does not name",
+        )
+        .await;
+    }
+
+    // -- clause 35: a problem block names what stopped (#2793) --------------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_problem_names_what_stopped() {
+        run(Behavior::DrawsAProblem)
+            .await
+            .expect("a problem block headed by the step that stopped");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_problem_block_with_a_blank_heading() {
+        rejects(
+            Behavior::DrawsAProblemWithABlankHeading,
+            "clause 35: a problem block's heading is blank",
         )
         .await;
     }
