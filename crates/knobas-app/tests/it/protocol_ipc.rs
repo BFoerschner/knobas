@@ -40,8 +40,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use knobas_app::commands::entity::{
-    action_item_ticket_inner, create_action_item_ticket_inner,
-    publish_standup_protocol_again_inner, publish_standup_protocol_inner, standup_protocol_inner,
+    action_item_ticket_inner, create_action_item_ticket_in_background,
+    create_action_item_ticket_inner, publish_standup_protocol_again_inner,
+    publish_standup_protocol_inner, standup_protocol_inner,
 };
 use knobas_app::protocol::{self, PublishTarget};
 use knobas_app::sources::SourcesState;
@@ -1248,6 +1249,63 @@ async fn an_action_items_ticket_that_arrives_on_a_later_sync_is_linked_by_that_s
     );
 }
 
+/// #1966: a create held as unconfirmed reached the tracker and got no answer,
+/// so its ticket may exist. The read says so (`may_have_landed`), and the tab
+/// draws it as on its way rather than offering *Create ticket* again; a drift
+/// hold was never sent, and says it was not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_protocol_read_tells_a_create_held_as_unconfirmed_from_one_held_on_drift() {
+    let harness = Harness::new("protocol_action_item_unconfirmed").await;
+    harness.log().offline = true;
+    let opened = harness.open().await;
+    let mut ids = Vec::new();
+    for title in ["Ask Ines about the SEPA retry", "Book the retro room"] {
+        let filed = create_action_item_ticket_in_background(
+            &harness.state,
+            &opened.note_id,
+            &format!("{TRACKER}:PAY"),
+            "Task",
+            title,
+            "",
+        )
+        .await
+        .expect("the create is queued");
+        ids.push(filed.write_id);
+    }
+    let background = harness.state.scheduler.background();
+    until(|| async { background.running() }, |running| *running == 0).await;
+    knobas_core::write_queue::hold(
+        harness.pool(),
+        ids[0],
+        knobas_core::write_queue::unconfirmed(
+            "create_ticket",
+            serde_json::json!({}),
+            "Jira",
+            "the connection closed before an answer",
+        ),
+    )
+    .await
+    .expect("held as unconfirmed");
+    knobas_core::write_queue::hold(harness.pool(), ids[1], serde_json::json!({}))
+        .await
+        .expect("held on drift");
+
+    let owed: Vec<_> = harness
+        .open()
+        .await
+        .owed_tickets
+        .into_iter()
+        .map(|t| (t.write_id, t.state, t.may_have_landed))
+        .collect();
+    assert_eq!(
+        owed,
+        [
+            (ids[0], WriteState::Held, true),
+            (ids[1], WriteState::Held, false)
+        ]
+    );
+}
+
 /// A link the create's own read drew is owed no more (#1951): the reader who
 /// removes it does not find the next sync drawing it again, as a link drawn
 /// on arrival is not (#1050).
@@ -1280,6 +1338,25 @@ async fn a_ticket_link_the_reader_removes_is_not_drawn_again_by_the_next_sync() 
     harness.sync(TRACKER).await;
     assert!(harness.resolve(TRACKER).await.is_empty());
     assert!(harness.related_tickets(&opened.note_id).await.is_empty());
+}
+
+/// Read `what` until `done` says so or ten seconds pass.
+async fn until<T: std::fmt::Debug, F: std::future::Future<Output = T>>(
+    what: impl Fn() -> F,
+    done: impl Fn(&T) -> bool,
+) -> T {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let value = what().await;
+        if done(&value) {
+            return value;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never got there: {value:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 /// **#1660, both directions of the ADR-0007 read.** The queued payload is read

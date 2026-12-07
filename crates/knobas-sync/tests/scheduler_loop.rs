@@ -19,8 +19,8 @@ use knobas_sync::config::{self, AuthKind, InsertConfig};
 use knobas_sync::progress::{ProgressSink, SyncPhase, SyncProgress};
 use knobas_sync::run_log::{self, SyncTrigger};
 use knobas_sync::scheduler::{
-    AdapterRegistry, Purge, RunConnections, Scheduler, SchedulerDeps, SchedulerTiming,
-    SourceSyncStatus, SyncEvents,
+    AdapterRegistry, Purge, RunConnections, SYNC_CONCURRENCY, Scheduler, SchedulerDeps,
+    SchedulerTiming, SourceSyncStatus, SyncEvents,
 };
 use sqlx::PgPool;
 
@@ -333,23 +333,6 @@ async fn await_ending(heard: &Arc<Heard>) -> SyncProgress {
     );
 }
 
-/// Wait until `sinks` callers are enrolled in `source`'s run in flight: the
-/// positive sign that a caller has joined the run, which nothing it returns
-/// shows while the run is still going (#1927).
-async fn await_watching(scheduler: &Scheduler, source: &str, sinks: usize) {
-    // A hang guard, as in `await_inside_count`.
-    for _ in 0..3000 {
-        if scheduler.watching(source).await >= sinks {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!(
-        "{} of {sinks} callers joined {source}'s run in thirty seconds",
-        scheduler.watching(source).await
-    );
-}
-
 /// A pool for the test's own reads, and a scheduler pool the scheduler will
 /// close on shutdown. Two, because `Scheduler::shutdown` closes the one it was
 /// given and a closed pool cannot serve the assertions afterwards.
@@ -468,7 +451,7 @@ struct Held {
 /// loaded gate the run committed before the delete did.
 async fn held_deps(pool: PgPool) -> (SchedulerDeps, Held) {
     let door = Door::shut();
-    let (deps, _, inside) = slow_deps(pool, Duration::ZERO, Some(Arc::clone(&door))).await;
+    let (deps, _peak, inside) = slow_deps(pool, Duration::ZERO, Some(Arc::clone(&door))).await;
     (deps, Held { door, inside })
 }
 
@@ -499,6 +482,65 @@ async fn slow_deps(
         peak,
         inside,
     )
+}
+
+/// Six due sources whose runs block: five run, and the sixth starts only when
+/// one of them finishes (#1189). The literal five, not `SYNC_CONCURRENCY`, so
+/// a change of the constant has to change this too.
+///
+/// Also the restated pool invariant: the five held runs take no connection from
+/// the scheduler's bookkeeping pool, so all of it is still free to acquire.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn six_blocked_runs_five_go_and_the_sixth_waits() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed(&pool, 6).await;
+    let bookkeeping = sched_pool.clone();
+    let (deps, parked) = held_deps(sched_pool).await;
+    let inside = &parked.inside;
+    assert_eq!(SYNC_CONCURRENCY, 5);
+
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    for id in &ids {
+        scheduler
+            .trigger(id, SyncTrigger::Manual, None)
+            .await
+            .unwrap();
+    }
+    // Blocked at the door until the end of the test (#1920), not for a 1.5 s
+    // dwell that had to outlast the waits below on a loaded machine.
+    await_inside_count(inside, 5).await;
+    // The sixth found the cap full and waits for a permit (#1927), so it
+    // cannot reach the adapter while the five are held: the count below is
+    // final until the door opens, not a look taken before a late sixth.
+    await_waiting_for_a_permit(&scheduler, 1).await;
+    assert_eq!(
+        inside.load(Ordering::SeqCst),
+        5,
+        "the sixth waits while five are blocked"
+    );
+
+    let mut held = Vec::new();
+    for _ in 0..knobas_sync::scheduler::SYNC_POOL_SIZE {
+        held.push(
+            tokio::time::timeout(Duration::from_secs(10), bookkeeping.acquire())
+                .await
+                .expect("the runs hold no bookkeeping connection")
+                .unwrap(),
+        );
+    }
+    drop(held);
+    parked.door.open();
+
+    for id in &ids {
+        await_source_idle(&pool, id).await;
+    }
+    scheduler.shutdown().await;
+    for id in &ids {
+        let row = &run_log::list(&pool, Some(id), 1).await.unwrap()[0];
+        assert!(row.finished_at.is_some(), "{id} never finished");
+    }
+    retire(&pool, &ids).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -563,6 +605,116 @@ async fn the_ticker_runs_a_due_source_by_itself() {
     assert_eq!(runs[0].trigger, SyncTrigger::FirstRun);
     // And it is not due again: the interval runs from the finish.
     assert!(config::due(&pool).await.unwrap().iter().all(|d| d.id != id));
+    retire(&pool, &ids).await;
+}
+
+/// Carry-over: "quitting mid-sync stalls on `pool.close()` until the run's
+/// transaction drains". A 30-second Jira page would be a 30-second hang on
+/// Cmd-Q. Shutdown must be bounded, and the interrupted run must not be left
+/// looking like it is still going.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_during_a_long_run_returns_promptly_and_leaves_no_open_run() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed(&pool, 1).await;
+    let id = ids[0].clone();
+    // Held at the door for good: the run never finishes on its own, so only
+    // the cancellation can end it.
+    let (mut deps, held) = held_deps(sched_pool).await;
+    // A grace far past the wait on `shutdown` below (#1920). A run stopped by
+    // the abort at the grace's end would hold the quit for an hour, so a quit
+    // that returns at all is one whose run **noticed** the cancellation at
+    // its next await point. The old witness was a 2 s bound against the 3 s
+    // grace, which a loaded gate overran on correct code.
+    deps.timing.shutdown_grace = PATIENT_GRACE;
+    // A stored `unreachable` the run will not get to re-witness, and the rung
+    // the ladder stands on before it: neither is the cancelled run's to move
+    // (#1629, spec #1618 ruling A8).
+    config::set_health(
+        &pool,
+        &id,
+        config::AuthState::Unreachable,
+        Some("connection refused"),
+        None,
+    )
+    .await
+    .unwrap();
+    let rung_before = run_log::failures_since_last_ok(&pool, &id).await.unwrap();
+
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    scheduler
+        .trigger(&id, SyncTrigger::Manual, None)
+        .await
+        .unwrap();
+    // The run is inside its transaction, holding the connection the stall was
+    // about -- a condition rather than a 200 ms guess (#307).
+    await_inside(&held.inside).await;
+
+    // The grace above is an hour, so a run that is waited out rather than
+    // stopped fails here.
+    tokio::time::timeout(HANG_GUARD, scheduler.shutdown())
+        .await
+        .expect(
+            "the quit waited out its grace: a cancelled run stops at its next \
+             await, it is not waited out",
+        );
+
+    // And it closed its **own** row on the way out. The next start's
+    // `reconcile_abandoned` is the backstop for a process that was killed, not
+    // the normal path: a clean quit must not leave the diagnostics view showing
+    // a run as still going until the app is launched again.
+    let row = &run_log::list(&pool, Some(&id), 1).await.unwrap()[0];
+    assert!(
+        row.finished_at.is_some(),
+        "the cancelled run left its log row open"
+    );
+    assert_eq!(
+        row.outcome,
+        Some(knobas_sync::run_log::SyncOutcome::Error),
+        "an interrupted run is an error in the diagnostics view, not a gap"
+    );
+    assert!(
+        row.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cancelled"),
+        "the row should say why it stopped: {:?}",
+        row.error
+    );
+    assert_eq!(
+        run_log::reconcile_abandoned(&pool).await.unwrap(),
+        0,
+        "nothing was left for the reconciler to close"
+    );
+
+    // The quit was the reader's act, not the source's fault (#1629, spec
+    // #1618 ruling A8): the source is not backed off for it, the ladder's rung
+    // does not move, and the health the run never re-witnessed stays. A large
+    // first sync quit twice would otherwise be held off 1 and then 2 minutes.
+    let source = config::get(&pool, &id).await.unwrap().unwrap();
+    assert_eq!(
+        source.backoff_until, None,
+        "a cancelled run backed the source off"
+    );
+    assert_eq!(
+        run_log::failures_since_last_ok(&pool, &id).await.unwrap(),
+        rung_before,
+        "a cancelled run counted as a failure"
+    );
+    assert_eq!(
+        source.health.state,
+        config::AuthState::Unreachable,
+        "a cancelled run says nothing about the far end"
+    );
+
+    // The write itself never landed: the run was cancelled inside its
+    // transaction, so the rollback is what the store saw.
+    let (items,): (i64,) = sqlx::query_as("select count(*) from sync.item where source_id = $1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(items, 0);
     retire(&pool, &ids).await;
 }
 
@@ -793,6 +945,90 @@ async fn await_finish(pool: &PgPool, run_id: i64) {
 // -- ADR-0005: a run id always comes with an ending ---------------------------
 
 // -- #358: a sync after a write waits for a run that could have seen it -----
+
+/// **A sync after a write is not satisfied by a run that was already going.**
+///
+/// The dedupe the test above is about -- a second caller handed the run in
+/// flight -- is right for *Sync now* and wrong for the caller
+/// `sync_after_write` serves:
+/// one that has just written something and is about to look for it. A run that
+/// began before the write cannot carry it, however faithfully its ending is
+/// delivered. That is the start-work link step's flake (#358): the branch
+/// write's own refresh was still going when the flow, having since opened a
+/// pull request, asked for a sync and looked.
+///
+/// The run this ends up waiting on must therefore have **started after the
+/// stale one finished**, which is the only reading under which it could have
+/// seen a write made before the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sync_after_a_write_waits_for_a_run_that_began_after_it_asked() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let id = ids[0].clone();
+    let (deps, held) = held_deps(sched_pool).await;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+
+    // The run `write_queue::after_landing` leaves behind after every write that lands.
+    // It is going before the caller below writes the thing it will look for,
+    // and it stays going, held at the door, until that caller has joined it
+    // (#1927). Before, a 600 ms dwell and a 100 ms margin stood for that, and
+    // a load that saw the dwell out first left `sync_after_write` starting
+    // the one run itself: every assertion below still passed, and the join
+    // this test is about never happened.
+    let stale = scheduler
+        .trigger(&id, SyncTrigger::Manual, None)
+        .await
+        .unwrap();
+    await_inside_count(&held.inside, 1).await;
+    let asked = tokio::spawn({
+        let scheduler = scheduler.clone();
+        let id = id.clone();
+        async move { scheduler.sync_after_write(&id).await }
+    });
+    // Its sink is enrolled in the stale run: the trigger above enrolled none.
+    await_watching(&scheduler, &id, 1).await;
+    held.door.open();
+
+    let waited_on = tokio::time::timeout(Duration::from_secs(30), asked)
+        .await
+        .expect("the sync after the write answers once its run ends")
+        .unwrap()
+        .unwrap()
+        .expect("a scheduled source runs after a write");
+    scheduler.shutdown().await;
+
+    assert_ne!(
+        waited_on, stale,
+        "it settled for the run that was already going, whose ending says \
+         nothing about a write made after it started"
+    );
+    let stale_row = run_log::get(&pool, stale).await.unwrap().expect("the run");
+    let waited_row = run_log::get(&pool, waited_on)
+        .await
+        .unwrap()
+        .expect("the run");
+    assert!(
+        waited_row.started_at >= stale_row.finished_at.expect("the stale run ended"),
+        "the run it waited on overlapped the stale one, so it is not one \
+         that could have seen a write made after the call: {stale_row:?} \
+         then {waited_row:?}"
+    );
+    // **Two, and not more.** The bound is the whole of story 11's side of this:
+    // a step that gives up after one effective sync stays distinguishable from
+    // one that spins, and an implementation that looped until it liked what it
+    // saw would pass every assertion above. Asserted as a count rather than as
+    // `finished_at.is_some()` on the run it named, which would witness nothing
+    // -- `shutdown` settles a cancelled run too, so that field is set whether
+    // this waited or not.
+    let runs = run_log::list(&pool, Some(&id), 10).await.unwrap();
+    assert_eq!(
+        runs.len(),
+        2,
+        "one run waited out and one asked for is the whole budget: {runs:?}"
+    );
+    retire(&pool, &ids).await;
+}
 
 /// **…and it costs one run when there was nothing to wait out.**
 ///
@@ -1089,6 +1325,46 @@ async fn await_inside(inside: &AtomicUsize) {
     await_inside_count(inside, 1).await;
 }
 
+/// Wait until `runs` runs found the concurrency cap full and wait for a
+/// permit (#1927): the positive sign that the cap is holding them, where an
+/// adapter count alone cannot tell a held run from one not yet arrived.
+async fn await_waiting_for_a_permit(scheduler: &Scheduler, runs: usize) {
+    // A hang guard, as in `await_inside_count`.
+    for _ in 0..3000 {
+        if scheduler.waiting_for_a_permit() >= runs {
+            assert_eq!(
+                scheduler.waiting_for_a_permit(),
+                runs,
+                "more runs wait for a permit than were triggered past the cap"
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "{} of {runs} runs waited for a permit in thirty seconds: the cap let them in, \
+         or they never asked",
+        scheduler.waiting_for_a_permit()
+    );
+}
+
+/// Wait until `sinks` callers are enrolled in `source`'s run in flight: the
+/// positive sign that a caller has joined the run, which nothing it returns
+/// shows while the run is still going (#1927).
+async fn await_watching(scheduler: &Scheduler, source: &str, sinks: usize) {
+    // A hang guard, as in `await_inside_count`.
+    for _ in 0..3000 {
+        if scheduler.watching(source).await >= sinks {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "{} of {sinks} callers joined {source}'s run in thirty seconds",
+        scheduler.watching(source).await
+    );
+}
+
 /// Wait until at least `runs` runs are inside the adapter at once.
 async fn await_inside_count(inside: &AtomicUsize, runs: usize) {
     // A deadline on a machine that may be running six other test binaries,
@@ -1200,6 +1476,68 @@ async fn a_purge_survives_the_run_that_was_in_flight_when_the_source_was_deleted
     assert!(
         tombstoned,
         "the purged source's entity is tombstoned, not deleted"
+    );
+    retire(&pool, &ids).await;
+}
+
+/// **A source added back under the id wins: the purge armed for the source
+/// that is gone does not fire over the new one's mirror** (#127).
+///
+/// The intent is in memory and keyed by id, so between arming it and applying
+/// it the id can change hands -- `add_source` under a deleted source's id is a
+/// real user action, and it is the one #119 exists for. A purge that still
+/// fired then would delete the *new* source's first sync, which is worse than
+/// the defect it is there to fix and would arrive with no error anywhere.
+///
+/// What this deliberately does **not** assert away is the residual: the old
+/// run's late commit merges into the re-added source's mirror. That is the
+/// accepted cost of letting the newest instruction about an id win, and it is
+/// documented where the intent is cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adding_a_source_back_under_the_id_voids_the_purge_armed_for_the_old_one() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let id = ids[0].clone();
+    let (deps, held) = held_deps(sched_pool).await;
+    let inside = &held.inside;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+
+    let watcher = Heard::new();
+    scheduler
+        .trigger(&id, SyncTrigger::Manual, Some(watcher.sink()))
+        .await
+        .unwrap();
+    await_inside(inside).await;
+
+    // Delete with the purge, then think better of it -- all while the run is
+    // still fetching.
+    config::delete(&pool, &id, true).await.unwrap();
+    assert!(
+        inside.load(Ordering::SeqCst) > 0,
+        "the delete has to commit while the run is still fetching. If the run \
+         had already committed, the delete's own purge would tidy up after it \
+         and this test would be green over a scheduler that purges nothing"
+    );
+    scheduler.forget_source(&id, Purge::Items).await;
+    re_add(&pool, &id).await;
+    scheduler.source_added(&id).await;
+    held.door.open();
+
+    let ending = await_ending(&watcher).await;
+    assert_eq!(
+        (ending.phase, ending.items),
+        (SyncPhase::Finished, 1),
+        "the run has to have committed after the delete, or the purge it \
+         arms has nothing to fire over: {ending:?}"
+    );
+    scheduler.shutdown().await;
+
+    assert_eq!(
+        mirrored(&pool, &id).await,
+        (1, 1),
+        "the purge was armed for the source the user deleted; firing it after \
+         they added one back under the same id takes the new source's mirror"
     );
     retire(&pool, &ids).await;
 }
@@ -1583,215 +1921,71 @@ async fn await_count(counter: &Arc<AtomicUsize>, n: usize) {
     panic!("the source was asked for {n} writes in five seconds, not {counter:?}");
 }
 
-/// #1932: a write the flush task still has at its source when the quit's
-/// grace runs out is aborted and held as one the source may have, naming the
-/// source to check, so the next launch does not send it again blind. The
-/// writes behind it were never started and stay owed.
+/// SYNC-2 (#1629): a write that takes ten seconds does not hold off a
+/// source that falls due one second in. The flush runs on its own task, so
+/// the ticker goes on looking while a write is on the wire.
 ///
-/// Red before #1932: the abort left the row pending, and the next launch's
-/// flush sent the comment again. The door stays shut until the quit is over,
-/// so the grace's length decides nothing here.
+/// Red with the flush inline in the tick: the ticker sits in the write until
+/// it returns, and the due source's run starts after it. The write here is
+/// held at its door until the run has started (#1920), so "after it" is
+/// never: the inline flush fails at the hang guard below rather than at a
+/// clock reading.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_write_on_the_wire_when_the_grace_ends_is_held_not_sent_again() {
-    use knobas_core::write_queue::{self as store, WriteState};
+async fn a_slow_write_does_not_hold_off_a_source_that_falls_due() {
+    /// The ticket's: a source due one second in.
+    const DUE_IN: Duration = Duration::from_secs(1);
 
     let _serial = serially().await;
     let (pool, sched_pool) = pools().await;
+    // Off the sync schedule: only its write is owed, and the flush does not
+    // read the backoff.
     let writing = seed_quiet(&pool, 1).await;
+    let due_soon = seed(&pool, 1).await;
+    let (due_at,): (chrono::DateTime<chrono::Utc>,) = sqlx::query_as(
+        "update knobas.source_config set backoff_until = now() + make_interval(secs => $2)
+          where id = $1 returning backoff_until",
+    )
+    .bind(&due_soon[0])
+    .bind(DUE_IN.as_secs_f64())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let door = Door::shut();
-    let (mut deps, started, finished) = writer_deps(sched_pool, &door, &writing[0]).await;
-    deps.timing.shutdown_grace = Duration::from_millis(100);
+    let (deps, started, finished) = writer_deps(sched_pool, &door, &writing[0]).await;
 
     let scheduler = Scheduler::start(deps).await.unwrap();
-    let mut owed = Vec::new();
-    for key in ["C-1", "C-2"] {
-        owed.push(owe_a_comment(scheduler.deps(), &writing[0], key).await);
-    }
+    owe_a_comment(scheduler.deps(), &writing[0], "W-1").await;
     await_count(&started, 1).await;
-    tokio::time::timeout(HANG_GUARD, scheduler.shutdown())
-        .await
-        .expect("the quit ends at its grace");
-    door.open();
 
+    // The write stays on the wire until the run has started.
+    let run = tokio::time::timeout(HANG_GUARD, async {
+        loop {
+            if let Some(run) = run_log::list(&pool, Some(&due_soon[0]), 1)
+                .await
+                .unwrap()
+                .pop()
+            {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the due source's run did not start while the write was on the wire");
     assert_eq!(
         finished.load(Ordering::SeqCst),
         0,
-        "the write was let finish"
+        "the write is still on the wire"
     );
-    let mut rows = Vec::new();
-    for write in &owed {
-        rows.push(store::get(&pool, write.id).await.unwrap().unwrap());
-    }
-    let cut: Vec<_> = rows
-        .iter()
-        .filter(|r| r.state == WriteState::Held)
-        .collect();
-    assert_eq!(
-        cut.len(),
-        1,
-        "the write the grace cut is held, and no other: {:?}",
-        rows.iter().map(|r| r.state).collect::<Vec<_>>()
+    assert!(
+        run.started_at >= due_at,
+        "the run is the one its falling due started: {run:?}"
     );
-    assert_eq!(
-        cut[0].held_snapshot.as_ref().unwrap()["unconfirmed"]["source"],
-        serde_json::json!("Slow"),
-        "held as one the source may have, naming the source to check"
-    );
-    assert_eq!(
-        rows.iter()
-            .filter(|r| r.state == WriteState::Pending)
-            .count(),
-        1,
-        "the write behind it stays owed"
-    );
+    door.open();
+
+    scheduler.shutdown().await;
     drop_owed(&pool, &writing).await;
-    retire(&pool, &writing).await;
-}
-
-/// **A sync after a write is not satisfied by a run that was already going.**
-///
-/// The dedupe the test above is about -- a second caller handed the run in
-/// flight -- is right for *Sync now* and wrong for the caller
-/// `sync_after_write` serves:
-/// one that has just written something and is about to look for it. A run that
-/// began before the write cannot carry it, however faithfully its ending is
-/// delivered. That is the start-work link step's flake (#358): the branch
-/// write's own refresh was still going when the flow, having since opened a
-/// pull request, asked for a sync and looked.
-///
-/// The run this ends up waiting on must therefore have **started after the
-/// stale one finished**, which is the only reading under which it could have
-/// seen a write made before the call.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_sync_after_a_write_waits_for_a_run_that_began_after_it_asked() {
-    let _serial = serially().await;
-    let (pool, sched_pool) = pools().await;
-    let ids = seed_quiet(&pool, 1).await;
-    let id = ids[0].clone();
-    let (deps, held) = held_deps(sched_pool).await;
-    let scheduler = Scheduler::start(deps).await.unwrap();
-
-    // The run `write_queue::after_landing` leaves behind after every write that lands.
-    // It is going before the caller below writes the thing it will look for,
-    // and it stays going, held at the door, until that caller has joined it
-    // (#1927). Before, a 600 ms dwell and a 100 ms margin stood for that, and
-    // a load that saw the dwell out first left `sync_after_write` starting
-    // the one run itself: every assertion below still passed, and the join
-    // this test is about never happened.
-    let stale = scheduler
-        .trigger(&id, SyncTrigger::Manual, None)
-        .await
-        .unwrap();
-    await_inside_count(&held.inside, 1).await;
-    let asked = tokio::spawn({
-        let scheduler = scheduler.clone();
-        let id = id.clone();
-        async move { scheduler.sync_after_write(&id).await }
-    });
-    // Its sink is enrolled in the stale run: the trigger above enrolled none.
-    await_watching(&scheduler, &id, 1).await;
-    held.door.open();
-
-    let waited_on = tokio::time::timeout(Duration::from_secs(30), asked)
-        .await
-        .expect("the sync after the write answers once its run ends")
-        .unwrap()
-        .unwrap()
-        .expect("a scheduled source runs after a write");
-    scheduler.shutdown().await;
-
-    assert_ne!(
-        waited_on, stale,
-        "it settled for the run that was already going, whose ending says \
-         nothing about a write made after it started"
-    );
-    let stale_row = run_log::get(&pool, stale).await.unwrap().expect("the run");
-    let waited_row = run_log::get(&pool, waited_on)
-        .await
-        .unwrap()
-        .expect("the run");
-    assert!(
-        waited_row.started_at >= stale_row.finished_at.expect("the stale run ended"),
-        "the run it waited on overlapped the stale one, so it is not one \
-         that could have seen a write made after the call: {stale_row:?} \
-         then {waited_row:?}"
-    );
-    // **Two, and not more.** The bound is the whole of story 11's side of this:
-    // a step that gives up after one effective sync stays distinguishable from
-    // one that spins, and an implementation that looped until it liked what it
-    // saw would pass every assertion above. Asserted as a count rather than as
-    // `finished_at.is_some()` on the run it named, which would witness nothing
-    // -- `shutdown` settles a cancelled run too, so that field is set whether
-    // this waited or not.
-    let runs = run_log::list(&pool, Some(&id), 10).await.unwrap();
-    assert_eq!(
-        runs.len(),
-        2,
-        "one run waited out and one asked for is the whole budget: {runs:?}"
-    );
-    retire(&pool, &ids).await;
-}
-
-/// **A source added back under the id wins: the purge armed for the source
-/// that is gone does not fire over the new one's mirror** (#127).
-///
-/// The intent is in memory and keyed by id, so between arming it and applying
-/// it the id can change hands -- `add_source` under a deleted source's id is a
-/// real user action, and it is the one #119 exists for. A purge that still
-/// fired then would delete the *new* source's first sync, which is worse than
-/// the defect it is there to fix and would arrive with no error anywhere.
-///
-/// What this deliberately does **not** assert away is the residual: the old
-/// run's late commit merges into the re-added source's mirror. That is the
-/// accepted cost of letting the newest instruction about an id win, and it is
-/// documented where the intent is cleared.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn adding_a_source_back_under_the_id_voids_the_purge_armed_for_the_old_one() {
-    let _serial = serially().await;
-    let (pool, sched_pool) = pools().await;
-    let ids = seed_quiet(&pool, 1).await;
-    let id = ids[0].clone();
-    let (deps, held) = held_deps(sched_pool).await;
-    let inside = &held.inside;
-    let scheduler = Scheduler::start(deps).await.unwrap();
-
-    let watcher = Heard::new();
-    scheduler
-        .trigger(&id, SyncTrigger::Manual, Some(watcher.sink()))
-        .await
-        .unwrap();
-    await_inside(inside).await;
-
-    // Delete with the purge, then think better of it -- all while the run is
-    // still fetching.
-    config::delete(&pool, &id, true).await.unwrap();
-    assert!(
-        inside.load(Ordering::SeqCst) > 0,
-        "the delete has to commit while the run is still fetching. If the run \
-         had already committed, the delete's own purge would tidy up after it \
-         and this test would be green over a scheduler that purges nothing"
-    );
-    scheduler.forget_source(&id, Purge::Items).await;
-    re_add(&pool, &id).await;
-    scheduler.source_added(&id).await;
-    held.door.open();
-
-    let ending = await_ending(&watcher).await;
-    assert_eq!(
-        (ending.phase, ending.items),
-        (SyncPhase::Finished, 1),
-        "the run has to have committed after the delete, or the purge it \
-         arms has nothing to fire over: {ending:?}"
-    );
-    scheduler.shutdown().await;
-
-    assert_eq!(
-        mirrored(&pool, &id).await,
-        (1, 1),
-        "the purge was armed for the source the user deleted; firing it after \
-         they added one back under the same id takes the new source's mirror"
-    );
-    retire(&pool, &ids).await;
+    retire(&pool, &[writing, due_soon].concat()).await;
 }
 
 /// SYNC-2 (#1629): a quit during a flush stops it between writes. The write
@@ -1868,6 +2062,71 @@ async fn a_quit_during_a_flush_stops_it_between_writes() {
         states.iter().filter(|s| **s == WriteState::Pending).count(),
         2,
         "the writes behind the quit stay owed: {states:?}"
+    );
+    drop_owed(&pool, &writing).await;
+    retire(&pool, &writing).await;
+}
+
+/// #1932: a write the flush task still has at its source when the quit's
+/// grace runs out is aborted and held as one the source may have, naming the
+/// source to check, so the next launch does not send it again blind. The
+/// writes behind it were never started and stay owed.
+///
+/// Red before #1932: the abort left the row pending, and the next launch's
+/// flush sent the comment again. The door stays shut until the quit is over,
+/// so the grace's length decides nothing here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_on_the_wire_when_the_grace_ends_is_held_not_sent_again() {
+    use knobas_core::write_queue::{self as store, WriteState};
+
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let writing = seed_quiet(&pool, 1).await;
+    let door = Door::shut();
+    let (mut deps, started, finished) = writer_deps(sched_pool, &door, &writing[0]).await;
+    deps.timing.shutdown_grace = Duration::from_millis(100);
+
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    let mut owed = Vec::new();
+    for key in ["C-1", "C-2"] {
+        owed.push(owe_a_comment(scheduler.deps(), &writing[0], key).await);
+    }
+    await_count(&started, 1).await;
+    tokio::time::timeout(HANG_GUARD, scheduler.shutdown())
+        .await
+        .expect("the quit ends at its grace");
+    door.open();
+
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        0,
+        "the write was let finish"
+    );
+    let mut rows = Vec::new();
+    for write in &owed {
+        rows.push(store::get(&pool, write.id).await.unwrap().unwrap());
+    }
+    let cut: Vec<_> = rows
+        .iter()
+        .filter(|r| r.state == WriteState::Held)
+        .collect();
+    assert_eq!(
+        cut.len(),
+        1,
+        "the write the grace cut is held, and no other: {:?}",
+        rows.iter().map(|r| r.state).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        cut[0].held_snapshot.as_ref().unwrap()["unconfirmed"]["source"],
+        serde_json::json!("Slow"),
+        "held as one the source may have, naming the source to check"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.state == WriteState::Pending)
+            .count(),
+        1,
+        "the write behind it stays owed"
     );
     drop_owed(&pool, &writing).await;
     retire(&pool, &writing).await;

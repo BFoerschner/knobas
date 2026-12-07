@@ -12,6 +12,9 @@ import { sessionFilter, sessionValue } from "../filter/filter-state.svelte";
 import TfBuilds, { type BuildsPorts } from "./TfBuilds.svelte";
 import { runsRead } from "./runs-read.svelte";
 import { railOf } from "./builds";
+import { echoEvents } from "../echo-events.fixture";
+import { echoWrite, forgetEchoes } from "../queued.svelte";
+import { QUEUED_RUN } from "./pipeline";
 
 // Only the default *This job* read (#1537) reaches these; the other tests pass `ports.jobPipelines`.
 vi.mock("../../ipc/sources", async (original) => ({
@@ -206,3 +209,49 @@ test("This job reads the pipelines of the ticket the reader opened, not the firs
   expect(entityIpc.jobPipelines).toHaveBeenCalledWith("tidewater:PAY-231");
   expect(entityIpc.jobPipelines).not.toHaveBeenCalledWith("jira:PAY-231");
 });
+
+test("a run queued here says queued on the rail at once; its row is read again when its read-back or a drawn run's refresh lands", async () => {
+  const events = echoEvents(settle);
+  /** The rail's own `item:refreshed` handler, which the test calls as the follow's refresh event would. */
+  const heard: ((event: { payload: unknown }) => void)[] = [];
+  let list = LIST;
+  let reads = 0;
+  const ports: BuildsPorts = {
+    pipelines: () => Promise.resolve(list),
+    // Payout_Lint's runs are read only for its rail row: the page on the right is Payout_IntegrationTests'.
+    runs: (id) => (id === "teamcity:buildType:Payout_Lint" && reads++, Promise.resolve(list.find((p) => p.entity_id === id)?.recent ?? [])),
+    listen: (event, handler) => {
+      if (event === "item:refreshed") heard.push(handler);
+      return events.listen(event, handler);
+    },
+  };
+  page = mount(TfBuilds, { target, props: { ready: true, head: "builds", rest: [], job: null, ports } });
+  await settle();
+  const lint = () => rows().find((row) => row.querySelector(".tf-pi-nm")?.textContent === "Payout_Lint")!;
+  expect(lint().querySelector(".tf-rg")?.getAttribute("aria-label")).toBe("Passed");
+  // *Run* on Payout_Lint (its page, or a run page): the queue's answer draws it queued on the rail.
+  echoWrite("teamcity:buildType:Payout_Lint", QUEUED_RUN, "", { write: { id: 51 }, base: "teamcity:build:904", many: true });
+  flushSync();
+  expect(lint().querySelector(".tf-rg")?.getAttribute("aria-label")).toBe("Queued");
+  expect(lint().querySelector(".tf-pi-when")?.textContent).toBe("queued");
+  // Its read-back names the write: its row's runs again, at once (not the whole list).
+  const queued = run("teamcity:build:905", "ok", { started: null, finished: null, duration_seconds: null, trigger: "person", state: { text: "queued", tone: "info" } });
+  list = LIST.map((p) => (p.name === "Payout_Lint" ? { ...p, recent: [queued, ...p.recent] } : p));
+  await events.refreshed("teamcity:build:905", 51);
+  expect(reads).toBe(1);
+  expect(lint().querySelector(".tf-rg")?.getAttribute("aria-label")).toBe("Queued");
+  // The follow reads it running: the rail reads its row again, once the wait from the last read allows (how long that
+  // is, is `runs-in-flight`'s), and draws it running.
+  list = LIST.map((p) => (p.name === "Payout_Lint" ? { ...p, recent: [{ ...queued, started: "2026-08-22T10:06:00Z", state: { text: "running", tone: "info" } }, ...p.recent] } : p));
+  heard.forEach((handler) => handler({ payload: { entity_id: "teamcity:build:905", write_id: null, ended: "refreshed" } }));
+  await vi.waitFor(
+    () => {
+      flushSync();
+      expect(lint().querySelector(".tf-rg")?.getAttribute("aria-label"), "the row read again, running").toBe("Running");
+    },
+    { timeout: 12_000, interval: 50 },
+  );
+  expect(reads).toBe(2);
+  forgetEchoes();
+});
+

@@ -110,6 +110,17 @@ struct Fake {
     receipts: Mutex<std::collections::HashMap<i64, String>>,
     log: Mutex<Recorded>,
     next_write_id: Mutex<i64>,
+    /// When set, every dispatch waits for a permit: a send held open (#779).
+    gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// When set, every branch read waits for a permit: a run held while the
+    /// step it is about to take is still pending (#779).
+    look_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// How many branch reads have begun.
+    looks: Mutex<usize>,
+    /// When set, the next landing read first lets another stepper press this
+    /// step's *Check again* and then its *Retry*: a step moved on between a
+    /// retry's read of it and its settle (#2015).
+    between: Mutex<Option<(PgPool, i64)>>,
 }
 
 impl Fake {
@@ -125,7 +136,23 @@ impl Fake {
             receipts: Mutex::new(std::collections::HashMap::new()),
             log: Mutex::new(Recorded::default()),
             next_write_id: Mutex::new(1),
+            gate: None,
+            look_gate: None,
+            looks: Mutex::new(0),
+            between: Mutex::new(None),
         }
+    }
+
+    /// Every branch read waits on `gate` for a permit before it answers.
+    fn looking_through(mut self, gate: &std::sync::Arc<tokio::sync::Semaphore>) -> Self {
+        self.look_gate = Some(std::sync::Arc::clone(gate));
+        self
+    }
+
+    /// Every dispatch waits on `gate` for a permit before it answers.
+    fn held_by(mut self, gate: &std::sync::Arc<tokio::sync::Semaphore>) -> Self {
+        self.gate = Some(std::sync::Arc::clone(gate));
+        self
     }
 
     fn answering(self, op: &str, answer: Answer) -> Self {
@@ -227,6 +254,9 @@ impl Steps for Fake {
     ) -> Result<(i64, Landing), knobas_app::IpcError> {
         let op = identifier(payload);
         self.log.lock().unwrap().dispatched.push(op.clone());
+        if let Some(gate) = &self.gate {
+            gate.acquire().await.expect("the gate stays open").forget();
+        }
         let answer = self
             .answers
             .lock()
@@ -252,6 +282,15 @@ impl Steps for Fake {
     }
 
     async fn landing_of(&self, write_id: i64) -> Result<Landing, knobas_app::IpcError> {
+        let between = self.between.lock().unwrap().take();
+        if let Some((pool, step_id)) = between {
+            start_work::ready_retry(&pool, self, step_id)
+                .await
+                .expect("the other stepper's Check again");
+            start_work::ready_retry(&pool, self, step_id)
+                .await
+                .expect("the other stepper's Retry");
+        }
         Ok(self
             .landings
             .lock()
@@ -283,6 +322,10 @@ impl Steps for Fake {
         repo: &EntityRef,
         name: &str,
     ) -> Result<Option<String>, knobas_app::IpcError> {
+        *self.looks.lock().unwrap() += 1;
+        if let Some(gate) = &self.look_gate {
+            gate.acquire().await.expect("the gate stays open").forget();
+        }
         Ok(self
             .branches
             .lock()
@@ -530,6 +573,7 @@ async fn a_failed_branch_never_produces_a_pull_request() {
         "a permanent failure has to be reportable, not merely counted"
     );
 }
+
 /// **Story 13.** Retrying the step that failed does not redo the ones that
 /// succeeded: `create_branch` appears once across both runs.
 #[tokio::test]
@@ -625,6 +669,7 @@ async fn a_retry_whose_effect_already_landed_sends_nothing() {
         "story 22: a pull request that is already open is reported, not duplicated"
     );
 }
+
 /// A transition **sent and never answered** (#1125) may already be at Jira, so
 /// the step is on its way, not failed (Björn's #1966 ruling; #1973): it reads
 /// *queued*, says to check Jira, and a retry re-reads the write and sends no
@@ -931,6 +976,59 @@ async fn a_retry_of_a_step_that_already_succeeded_is_refused_and_sends_nothing()
         "the stale retry ran the branch step a second time"
     );
     let flow = start_work::flow(&pool, &ticket()).await.unwrap();
+    assert_eq!(outcome(&flow, Step::CreateBranch), StepOutcome::Succeeded);
+}
+
+/// A send is held open, the step is interrupted underneath it,
+/// then the send lands. The landing may not leave a step that is no longer
+/// running, so the interruption stands -- but the write it made is kept on the
+/// step, and the retry adopts that write rather than sending a second.
+#[tokio::test]
+async fn a_landing_that_loses_to_an_interrupt_keeps_its_write_for_the_retry() {
+    let pool = corpus("sw_land_after_intr").await;
+    let flow = planned(&pool).await;
+    let branch = step_of(&flow, Step::CreateBranch).id;
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let fake = std::sync::Arc::new(
+        Fake::new()
+            .held_by(&gate)
+            .revealing_on_refresh(&proposed_branch(&flow)),
+    );
+
+    let run = tokio::spawn({
+        let (pool, fake) = (pool.clone(), std::sync::Arc::clone(&fake));
+        async move { start_work::run(&pool, &*fake, &ticket()).await }
+    });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while fake.ops().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "the run never sent");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        knobas_core::start_work::interrupt(&pool, branch, start_work::INTERRUPTED)
+            .await
+            .unwrap(),
+        "the send is out, so the step is running"
+    );
+    gate.add_permits(10);
+    let flow = run.await.unwrap().unwrap();
+
+    let step = step_of(&flow, Step::CreateBranch);
+    assert_eq!(
+        step.outcome,
+        StepOutcome::Failed,
+        "the landing overwrote the interruption"
+    );
+    assert_eq!(step.detail.as_deref(), Some(start_work::INTERRUPTED));
+    assert_eq!(step.write_id, Some(1), "the write the send made was lost");
+    assert_eq!(fake.ops(), ["create_branch"]);
+
+    let flow = start_work::retry(&pool, &*fake, branch).await.unwrap();
+    assert_eq!(
+        fake.ops(),
+        ["create_branch", "create_pull_request", "transition"],
+        "the retry sent the branch a second time instead of adopting its write"
+    );
     assert_eq!(outcome(&flow, Step::CreateBranch), StepOutcome::Succeeded);
 }
 
@@ -1430,6 +1528,152 @@ async fn skipping_a_step_that_already_happened_is_refused() {
         .await
         .expect_err("a succeeded step must not be skippable");
     assert_eq!(refusal.code, IpcErrorCode::Conflict);
+}
+
+// -- behind the answer (#779) ----------------------------------------------
+
+/// The flow as it stands, read until `done` says so or ten seconds pass.
+async fn read_until(pool: &PgPool, done: impl Fn(&[FlowStep]) -> bool) -> Vec<FlowStep> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let flow = start_work::flow(pool, &ticket())
+            .await
+            .expect("the flow reads");
+        if done(&flow) {
+            return flow;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the flow never got there: {:?}",
+            flow.iter().map(|s| (s.step, s.outcome)).collect::<Vec<_>>()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// **#779: *Run* answers before the first send has, and the steps land behind
+/// it in their order.** The fake's dispatch is held open on a semaphore, so an
+/// answer that waited for the send would not come back at all. A second *Run*
+/// while the first is still out starts nothing: each op is dispatched once.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_answers_before_the_first_send_and_the_steps_land_behind_it() {
+    let pool = corpus("start_work_behind").await;
+    let background = knobas_sync::background::Background::new();
+    let flow = planned(&pool).await;
+    let branch = proposed_branch(&flow);
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let fake = std::sync::Arc::new(Fake::new().revealing_on_refresh(&branch).held_by(&gate));
+
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        start_work::run_in_background(&pool, std::sync::Arc::clone(&fake), &ticket(), &background),
+    )
+    .await
+    .expect("the run answers while its first send is held open")
+    .expect("the run starts");
+    assert!(
+        answered
+            .iter()
+            .all(|step| step.outcome != StepOutcome::Succeeded),
+        "nothing has landed yet"
+    );
+
+    // The branch's send is out: the step reads as running, and a second ask
+    // while it is out starts no second loop.
+    read_until(&pool, |f| {
+        outcome(f, Step::CreateBranch) == StepOutcome::Running
+    })
+    .await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        start_work::run_in_background(&pool, std::sync::Arc::clone(&fake), &ticket(), &background),
+    )
+    .await
+    .expect("a second ask answers, and does not wait on the first")
+    .expect("a second ask reads the flow");
+
+    gate.add_permits(10);
+    let flow = read_until(&pool, |f| {
+        f.iter().all(|step| step.outcome == StepOutcome::Succeeded)
+    })
+    .await;
+    assert_eq!(outcome(&flow, Step::Transition), StepOutcome::Succeeded);
+    assert_eq!(
+        fake.ops(),
+        ["create_branch", "create_pull_request", "transition"],
+        "each op once, in the flow's order"
+    );
+    assert_eq!(fake.links(), [(PR.to_owned(), TICKET.to_owned())]);
+}
+
+/// **One run per ticket behind the answer.** The first run is held while the
+/// branch step it is about to take is still pending -- the one moment a second
+/// loop over the same flow would be handed the same step. A second *Run* then
+/// must start nothing: the branch is dispatched once, not twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_run_while_one_is_behind_starts_no_second_loop() {
+    let pool = corpus("start_work_behind_once").await;
+    let background = knobas_sync::background::Background::new();
+    let flow = planned(&pool).await;
+    let branch = proposed_branch(&flow);
+    let look = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let fake = std::sync::Arc::new(
+        Fake::new()
+            .revealing_on_refresh(&branch)
+            .looking_through(&look),
+    );
+
+    start_work::run_in_background(&pool, std::sync::Arc::clone(&fake), &ticket(), &background)
+        .await
+        .expect("the run starts");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while *fake.looks.lock().unwrap() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the run never looked"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let held = start_work::flow(&pool, &ticket())
+        .await
+        .expect("the flow reads");
+    assert_eq!(
+        outcome(&held, Step::CreateBranch),
+        StepOutcome::Pending,
+        "held before it ran"
+    );
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        start_work::run_in_background(&pool, std::sync::Arc::clone(&fake), &ticket(), &background),
+    )
+    .await
+    .expect("a second ask answers at once")
+    .expect("a second ask reads the flow");
+    // The second ask found the flow's claim held and spawned nothing: the set
+    // holds the first run alone (#1927). A loop is in the set from the ask
+    // that spawns it, so one started now would be counted here, however late
+    // it reached the look. Before, a 200 ms wait for it to reach the look
+    // stood for this.
+    assert_eq!(
+        background.running(),
+        1,
+        "a second ask started a second loop"
+    );
+    look.add_permits(10);
+    read_until(&pool, |f| {
+        f.iter().all(|step| step.outcome == StepOutcome::Succeeded)
+    })
+    .await;
+    // And nothing is left running to dispatch anything after the look below.
+    background
+        .close(tokio::time::Instant::now() + std::time::Duration::from_secs(20))
+        .await;
+    assert_eq!(
+        fake.ops(),
+        ["create_branch", "create_pull_request", "transition"],
+        "the branch once: one loop took the flow"
+    );
 }
 
 /// **#790.** A quit while a step was being sent leaves it `running`. The

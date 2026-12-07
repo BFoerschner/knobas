@@ -273,4 +273,45 @@ mod tests {
         }
         assert!(files(dir.path()).is_empty());
     }
+
+    #[tokio::test]
+    async fn cancel_leaves_no_part_file() {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/releases/download/v3.2.9-ux28/{FILE}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(BODY.to_vec())
+                    .set_delay(Duration::from_secs(3600)),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        // The answer is held for an hour, so only the cancel can end the
+        // download: cancel once the request is at the server.
+        let cancelling = async {
+            while server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            cancel.cancel();
+        };
+        let release = bound(&server, SIG);
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(run(&release, dir.path(), &cancel), cancelling)
+        })
+        .await
+        .expect("the download outlived its cancel");
+        assert_eq!(outcome, Err(DownloadError::Cancelled));
+        assert!(
+            files(dir.path())
+                .iter()
+                .all(|name| !name.ends_with(".part"))
+        );
+    }
 }

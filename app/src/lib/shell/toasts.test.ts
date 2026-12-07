@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { heldWrite, toasts } from "./toasts.svelte";
+import { heldWrite, toasts, dismiss } from "./toasts.svelte";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -9,6 +9,18 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+test("heldWrite on Undo puts back and never sends", () => {
+  const send = vi.fn();
+  const undo = vi.fn();
+  const id = heldWrite("Dismissed.", send, undo);
+  toasts.items[0]!.action!.run();
+  dismiss(id);
+  // Whatever the hold, nothing left to run sends it.
+  vi.runAllTimers();
+  expect(undo).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
 });
 
 test("heldWrite repeated: both are sent, or both put back", () => {

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use knobas_app::suggestion_pass::SuggestionPass;
+use knobas_sync::scheduler::RunConnections;
 use sqlx::PgPool;
 
 /// A database of this test's own, behind a UI-sized pool.
@@ -21,6 +22,68 @@ async fn scratch(label: &str, ui_connections: u32) -> (knobas_db::embedded::Conn
     let connector = knobas_db::test_util::scratch_database(label).await;
     let pool = connector.pool(ui_connections).await.unwrap();
     (connector, pool)
+}
+
+/// `items` mirrored tickets that all read alike, so a pass proposes every
+/// pair and its similarity batches take real time.
+async fn corpus(pool: &PgPool, items: i32) {
+    sqlx::query(
+        "insert into knobas.entity (id, kind, title)
+         select 'jira:PAY-' || g, 'ticket', 'payout retry storm ' || g
+           from generate_series(1, $1) g",
+    )
+    .bind(items)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
+         select id, 'jira', 'ticket', title,
+                'the payout retry storm floods the ledger with duplicate transfers', '{}'
+           from knobas.entity",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A statement that runs past the pass's limit is cancelled by the server:
+/// the pass gives up and says why, the UI pool is untouched, and the next pass
+/// under a sane limit finishes the work.
+#[tokio::test]
+async fn a_pass_past_its_statement_timeout_is_cancelled_and_the_next_one_finishes() {
+    let (connector, pool) = scratch("pass_timeout", 1).await;
+    corpus(&pool, 300).await;
+    let held = pool.acquire().await.unwrap();
+
+    struct Direct(knobas_db::embedded::Connector);
+    #[async_trait::async_trait]
+    impl RunConnections for Direct {
+        async fn open(&self) -> Result<sqlx::PgConnection, sqlx::Error> {
+            self.0.connect().await
+        }
+    }
+    let hurried = SuggestionPass::new(
+        Arc::new(Direct(connector.clone())),
+        Duration::from_millis(1),
+    );
+    let refusal = tokio::time::timeout(Duration::from_secs(20), hurried.run())
+        .await
+        .expect("a cancelled pass answers rather than hangs")
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("ran past its"),
+        "the refusal names the limit: {}",
+        refusal.message
+    );
+    assert_eq!(pool.size(), 1, "the UI pool is untouched");
+    drop(held);
+
+    let patient = SuggestionPass::new(Arc::new(Direct(connector)), Duration::from_secs(60));
+    patient
+        .run()
+        .await
+        .expect("the same corpus under a sane limit");
 }
 
 /// A mock source added under `config`, the engine brought up the way the app

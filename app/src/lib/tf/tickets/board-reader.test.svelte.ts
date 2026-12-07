@@ -65,6 +65,49 @@ function fakes() {
   return { reader, reads, sessions, view, asked };
 }
 
+const ALL = { key: "", base: "", savedView: null };
+
+const NO_WORDS = { query: "", words: false };
+
+/** A column named `status`; its cards stand in `own`, the name's status unless a view's column gathers another. */
+function column(status: string, total: number, drawn = total, own: string = status): MiniBoardColumn {
+  return {
+    status,
+    cards: Array.from({ length: Math.min(total, drawn) }, (_, i) => card(`${status[0]}-${i + 1}`, null, own)),
+    total,
+  };
+}
+
+/** Twelve To Do (eight sent) and five Done (eight sent): the board an uncapped first read answers. */
+const FIRST = board(column("To Do", 12, 8), column("Done", 5));
+
+test("an older answer never lands: not one a later read overtook, nor one out when the next key was typed", async () => {
+  // On the reader's own clock: the read for a typed key goes when its pause allows, and the test waits for it.
+  vi.useRealTimers();
+  /** A task later: every answer given so far has landed or been dropped. */
+  const landed = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const { reader, reads } = fakes();
+  reader.open(ALL, NO_WORDS);
+  reader.refresh();
+  // The second read answers first; the first answers late and is dropped.
+  reads[1]!.answer(board(column("Done", 1)));
+  reads[0]!.answer(FIRST);
+  await landed();
+  expect(reader.board?.columns.map((c) => c.status)).toEqual(["Done"]);
+
+  reader.setFilter({ query: "x", words: true });
+  await vi.waitFor(() => expect(reads, "the read for the typed key").toHaveLength(3), { timeout: 10_000, interval: 10 });
+  // A key typed while the read for "x" is out: that answer never draws.
+  reader.setFilter({ query: "xy", words: true });
+  reads[2]!.answer(board(column("To Do", 7)));
+  await landed();
+  expect(reader.board?.columns.map((c) => c.status)).toEqual(["Done"]);
+  reads[2]!.fail(new Error("too late"));
+  await landed();
+  expect(reader.failed).toBeNull();
+  reader.close();
+});
+
 test("a ticket's sub-tasks read every card and leave the ticket out, so its count is theirs (the live run, 2026-11-09)", async () => {
   const { reader, reads, asked } = fakes();
   reader.open({ key: "", base: "under:PAY-219", savedView: null, without: "PAY-219" }, { query: "under:PAY-219", words: false });

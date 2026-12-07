@@ -4,7 +4,7 @@
  * Artifacts panels, and the Changes and Parameters tabs.
  */
 import { createRawSnippet, flushSync, mount, unmount, type Snippet } from "svelte";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunRow, SourceView } from "../../ipc/entity";
 import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
@@ -367,6 +367,16 @@ test("filing queues a CreateTicket in the picked project, linked to the run, and
   expect(button("Create ticket…")).toBeUndefined();
   expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket queued");
   expect(echoesOn("teamcity:build:1187", "ticket").map((m) => m.text)).toEqual([FILED_TITLE]);
+});
+
+// Which runs are in flight, so that a finished one is not refreshed, is `inFlight`'s, held in `runs-in-flight.test.ts`.
+test("a run in flight is refreshed at the source once the page has drawn", async () => {
+  const asked: string[] = [];
+  draw("teamcity:build:1188", undefined, { follow: (id) => (asked.push(id), Promise.resolve({ outcome: "refreshed" })) });
+  await settle();
+  await vi.waitFor(() => expect(asked, "the run in flight refreshed at its source").toEqual(["teamcity:build:1188"]), {
+    timeout: 10_000,
+  });
 });
 
 // -- A reload before the ticket's sync (#1953) ---------------------------------

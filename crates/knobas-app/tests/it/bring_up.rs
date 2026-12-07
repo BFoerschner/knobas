@@ -400,6 +400,217 @@ async fn shutdown_stops_the_scheduler_before_the_database_and_a_second_does_noth
     );
 }
 
+/// The port the server serving `root_dir` recorded in `postmaster.pid` (line 4).
+fn port_of(root_dir: &std::path::Path) -> u16 {
+    let pid_file = std::fs::read_to_string(root_dir.join("data").join("postmaster.pid"))
+        .expect("a running server's postmaster.pid");
+    pid_file.lines().nth(3).unwrap().trim().parse().unwrap()
+}
+
+fn port_answers(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(500),
+    )
+    .is_ok()
+}
+
+/// `profile`'s own server, started, migrated and left as `then` says.
+async fn provisioned(
+    profile: &Profile,
+    then: impl AsyncFnOnce(&knobas_db::EmbeddedDb),
+) -> knobas_db::EmbeddedDb {
+    let db = knobas_db::EmbeddedDb::start(profile.db_config(None))
+        .await
+        .expect("the profile's server starts");
+    knobas_db::migrate::run(db.pool())
+        .await
+        .expect("the schema is applied");
+    then(&db).await;
+    db
+}
+
+/// LIFE-5 (spec #1619): Cmd-Q while bring-up is migrating stops the server.
+/// Until the shared state is installed the server lived in the bring-up task
+/// alone, so the exit handler found nothing to stop and the postmaster
+/// outlived the quit, against `docs/development.md`'s *Shutting down*.
+///
+/// The migration waits on a signal: the migrations table, locked by a
+/// connection of the test's. The server is the profile's own, orphaned the
+/// way a `kill -9` leaves it, so bring-up adopts it and takes ownership: the
+/// one way a test holds a connection on it before bring-up's migration runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quit_while_migrating_stops_the_server() {
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    let root = profile.db_config(None).root_dir;
+    let orphan = provisioned(&profile, async |_| {}).await;
+    let connector = orphan.connector();
+    orphan.abandon();
+    let port = port_of(&root);
+
+    let mut holder = connector
+        .connect()
+        .await
+        .expect("a connection of the test's");
+    sqlx::query("begin").execute(&mut holder).await.unwrap();
+    sqlx::query("lock table _sqlx_migrations in access exclusive mode")
+        .execute(&mut holder)
+        .await
+        .expect("the migrations table is locked");
+
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    let bringing = tokio::spawn({
+        let handle = app.handle().clone();
+        let profile = profile.clone();
+        async move { knobas_app::bring_up(&handle, &profile, None, registry).await }
+    });
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while app.state::<Lifecycle>().get() != DbState::Migrating {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("bring-up reaches the migration");
+    // The migration is parked on the lock: the server lists its request for
+    // the migrations table, not granted (#1927). Before, a 500 ms margin stood
+    // for this, and a migration slower to reach the lock was quit before it
+    // got there.
+    crate::support::await_lock_waiter(&mut holder, "_sqlx_migrations").await;
+
+    shutdown(&app);
+    let still_up = port_answers(port);
+
+    // Whatever happened: the lock goes, bring-up ends, and a second quit
+    // stops a server a red run left behind.
+    drop(holder);
+    tokio::time::timeout(Duration::from_secs(60), bringing)
+        .await
+        .expect("bring-up ends")
+        .unwrap();
+    shutdown(&app);
+
+    assert!(
+        !still_up,
+        "the server answered on its port after a quit during the migration"
+    );
+    assert!(
+        matches!(app.state::<Lifecycle>().get(), DbState::Failed { .. }),
+        "a bring-up whose server was stopped under it ends failed, not ready"
+    );
+}
+
+/// Runs the app's exit handler when dropped, so a failed assertion still
+/// stops the server the mock app holds. A second run is a no-op.
+struct QuitsOnDrop<'a>(&'a tauri::App<MockRuntime>);
+
+impl Drop for QuitsOnDrop<'_> {
+    fn drop(&mut self) {
+        shutdown(self.0);
+    }
+}
+
+/// How long the window may take to notice: the watch looks every few seconds.
+const NOTICED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Wait until `app`'s lifecycle satisfies `done`, or panic naming `what`.
+async fn until(
+    app: &tauri::App<MockRuntime>,
+    what: &str,
+    done: impl Fn(&DbState) -> bool,
+) -> DbState {
+    tokio::time::timeout(NOTICED_WITHIN, async {
+        loop {
+            let state = app.state::<Lifecycle>().get();
+            if done(&state) {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "{what}: still {:?} after {NOTICED_WITHIN:?}",
+            app.state::<Lifecycle>().get()
+        )
+    })
+}
+
+/// #1779: the window's own postmaster dies after bring-up reached `ready`.
+/// The window used to stay `ready` over a port that no longer answered, and
+/// *Retry* is only offered from `failed`, so a quit was the only way out.
+/// Now the window notices and moves to `failed`, a second launch is still
+/// refused because the window still owns the profile, and *Retry* starts
+/// the server again on the same data directory and port, where the pool the
+/// commands use reaches it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_dies_after_ready_fails_the_window_and_retry_restarts_it() {
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    let root = profile.db_config(None).root_dir;
+    let registry = Registry::default();
+    let app = mock_app(&profile, &registry);
+    let _quits = QuitsOnDrop(&app);
+    knobas_app::bring_up(app.handle(), &profile, None, registry).await;
+    assert_eq!(app.state::<Lifecycle>().get(), DbState::Ready);
+    let port = port_of(&root);
+
+    knobas_db::test_util::kill_server(&root);
+    let failed = until(&app, "the window notices its server died", |state| {
+        matches!(state, DbState::Failed { .. })
+    })
+    .await;
+    let DbState::Failed { message, .. } = failed else {
+        unreachable!()
+    };
+    assert!(
+        message.contains("stopped"),
+        "the message says the server stopped: {message}"
+    );
+    let refused = app
+        .state::<Lifecycle>()
+        .pool()
+        .expect_err("no pool while the server is down");
+    assert_eq!(
+        refused.message, message,
+        "a command is told the server stopped, not that it never started"
+    );
+
+    match knobas_db::EmbeddedDb::start(profile.db_config(None)).await {
+        Err(knobas_db::DbError::AlreadyRunning { reason, .. }) => assert!(
+            reason.contains(&format!("knobas process {} ", std::process::id())),
+            "the refusal names the failed window: {reason}"
+        ),
+        Err(other) => panic!("a second launch is refused while the window is failed, not {other}"),
+        Ok(_) => panic!("a second launch was let in beside the failed window"),
+    }
+
+    knobas_app::commands::app::retry_database(app.handle().clone()).expect("retry");
+    until(&app, "retry brings the server back", |state| {
+        *state == DbState::Ready
+    })
+    .await;
+    assert_eq!(port_of(&root), port, "on the same port");
+    let pool = app
+        .state::<Lifecycle>()
+        .pool()
+        .expect("the commands' pool is back");
+    let (serving,): (String,) = sqlx::query_as("show data_directory")
+        .fetch_one(&pool)
+        .await
+        .expect("the commands' pool reaches the restarted server");
+    assert_eq!(
+        std::fs::canonicalize(serving).unwrap(),
+        std::fs::canonicalize(root.join("data")).unwrap(),
+        "on the same data directory"
+    );
+
+    shutdown(&app);
+    assert!(!port_answers(port), "the quit stops the restarted server");
+}
+
 // -- a trigger racing the quit (#1633) --------------------------------------
 
 /// Events that hold the first `running` announcement -- the one a trigger

@@ -117,6 +117,10 @@ async fn run(
     (sink, started)
 }
 
+fn alive(pid: i32) -> bool {
+    rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap()).is_ok()
+}
+
 #[tokio::test]
 async fn an_evil_file_name_reaches_the_program_whole() {
     let pool = scratch("oneoff_evil").await;
@@ -238,6 +242,76 @@ async fn pwd_and_env_as_the_run_sees_them() {
         Ended::Exit { code: 0 }
     );
     assert_eq!(sink.texts(), ["found-through-add-to-path"]);
+}
+
+/// A script that starts a child which sleeps, and says the child's pid.
+fn sleeper(dir: &Path) -> String {
+    let script = dir.join("sleeper.sh");
+    std::fs::write(&script, "#!/bin/sh\nsleep 300 &\necho child=$!\nwait\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    script.to_string_lossy().into_owned()
+}
+
+async fn child_of(sink: &Collect) -> i32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(pid) = sink
+            .texts()
+            .iter()
+            .find_map(|l| l.strip_prefix("child=")?.parse().ok())
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "the script never said its child");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_timeout_and_a_stop_kill_the_child_it_started() {
+    let pool = scratch("oneoff_kill").await;
+    let dir = tempfile::tempdir().unwrap();
+    let script = sleeper(dir.path());
+    let id = repo(&pool, dir.path(), "kill").await;
+    knobas_app::oneoff::save(
+        &pool,
+        &[
+            Draft {
+                timeout_secs: Some(1),
+                ..draft("slow", &script)
+            },
+            draft("long", &script),
+        ],
+    )
+    .await
+    .unwrap();
+    let runs = Arc::new(Runs::new());
+
+    let (sink, _) = run(&runs, &pool, &id, "slow", Target::Repository).await;
+    let child = child_of(&sink).await;
+    assert_eq!(
+        sink.wait(Duration::from_secs(20)).await,
+        Ended::TimedOut { seconds: 1 }
+    );
+    gone(child, "the timed-out run's child").await;
+
+    let (sink, started) = run(&runs, &pool, &id, "long", Target::Repository).await;
+    let child = child_of(&sink).await;
+    runs.stop(&started.run);
+    assert_eq!(sink.wait(Duration::from_secs(20)).await, Ended::Stopped);
+    gone(child, "the stopped run's child").await;
+}
+
+/// Wait until process `pid` is gone, or fail naming `what`: the run ends
+/// before its child is reaped, so the child may outlive the ending a moment.
+async fn gone(pid: i32, what: &str) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while alive(pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} {pid} still runs"));
 }
 
 #[tokio::test]

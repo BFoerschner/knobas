@@ -13,6 +13,7 @@
 //! name (`test-layout-exceptions.txt`). `live_digest/` is theirs.
 
 mod adapter_to_mirror;
+mod after_landing;
 mod api_send;
 mod assets_ipc;
 mod attachments_ipc;
@@ -80,7 +81,9 @@ mod link_handoff;
 mod link_on_arrival_ipc;
 mod link_set_patterns_ipc;
 mod link_sets_ipc;
+mod live_reads;
 mod live_sources;
+mod look_again;
 mod monitor_on_its_way_ipc;
 mod notes_export_ipc;
 mod notes_search_ipc;

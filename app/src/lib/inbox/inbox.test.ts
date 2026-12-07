@@ -10,6 +10,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 
 import type { InboxEntry, InboxShelf } from "../ipc/entity";
+import { waitFor } from "../shell/test-wait";
 
 const calls: string[] = [];
 let stream: InboxEntry[] = [];
@@ -220,6 +221,45 @@ test("the subject of a key is everything after the first colon", () => {
   expect(subjectOf("alert:kuma:7")).toBe("kuma:7");
   expect(subjectOf("review_request:gitea:acme/payouts#144")).toBe("gitea:acme/payouts#144");
   expect(subjectOf("credential_expiry:jira")).toBe("jira");
+});
+
+/**
+ * A run that is starting has moved nothing: the store re-read on both of a
+ * run's `sync:state` events, so six sources on a five-minute interval cost
+ * twelve derivations where six say everything. The run's end still re-reads.
+ */
+test("a sync that is starting re-reads nothing, and its end does", async () => {
+  const handlers = new Map<string, (payload?: unknown) => void>();
+  let reads = 0;
+  const store = createInbox({
+    inboxItems: () => Promise.resolve([]),
+    inboxCount: () => Promise.resolve(0),
+    inboxShelves: () => {
+      reads += 1;
+      return Promise.resolve({ stream: [], snoozed: [], count: 0 });
+    },
+    snoozeInboxItem: () => Promise.resolve(),
+    completeInboxItem: () => Promise.resolve(),
+    ackAlert: () => Promise.resolve(),
+    unackAlert: () => Promise.resolve(),
+    listen: (event, handler) => {
+      handlers.set(event, handler);
+      return Promise.resolve(() => {});
+    },
+  });
+  const stop = store.start();
+  const patience = { timeout: 10_000 };
+  await waitFor(() => expect(handlers.has("sync:state")).toBe(true), patience);
+  // Two starts, then the end: the end's is the one read. A start that read would have counted before it, so the count
+  // would be past one before the wait below begins.
+  handlers.get("sync:state")!({ source_id: "jira", running: true });
+  handlers.get("sync:state")!({ source_id: "jira", running: true });
+  handlers.get("sync:state")!({ source_id: "jira", running: false });
+  await waitFor(() => expect(reads, "the end's one read").toBe(1), patience);
+  // An event with no payload, as a port that hands none over sends it, re-reads.
+  handlers.get("sync:state")!();
+  await waitFor(() => expect(reads, "the payload-less event's read").toBe(2), patience);
+  stop();
 });
 
 // -- answered at once (#775) ---------------------------------------------------

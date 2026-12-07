@@ -160,3 +160,36 @@ impl Background {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A hang guard: generous, and named for the step it guards.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    #[tokio::test]
+    async fn what_outlives_the_grace_is_aborted() {
+        let background = Background::new();
+        let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel::<()>();
+        assert!(background.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            let _ = tell.send(());
+        }));
+        tokio::time::timeout(
+            PATIENCE,
+            background.close(Instant::now() + Duration::from_millis(20)),
+        )
+        .await
+        .expect("close waited for the task instead of aborting it at the grace's end");
+        let ended = tokio::time::timeout(PATIENCE, heard.recv())
+            .await
+            .expect("the task outlived the grace: close did not abort it");
+        assert!(
+            ended.is_none(),
+            "the aborted task dropped its sender without sending"
+        );
+    }
+}
