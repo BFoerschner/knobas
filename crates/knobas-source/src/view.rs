@@ -212,6 +212,8 @@ impl SourceView {
                 | Block::Tree { .. }
                 | Block::File { .. }
                 | Block::Filters { .. }
+                // A chip opens an address; it writes nothing.
+                | Block::Timeline { .. }
                 // What it arranges is walked on its own.
                 | Block::Columns { .. }
                 | Block::Stack { .. }
@@ -252,6 +254,67 @@ impl SourceView {
                 } else {
                     format!("two tables are named {id:?}: each table of a view names itself apart")
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every [`Block::Timeline`] of the view, those an arrangement
+    /// holds too, keeps its shape (#2794): at most [`TIMELINE_ENTRIES`]
+    /// entries and a `total` past what it sent, each instant RFC 3339 and
+    /// never before the one before it, and each chip worded and naming only
+    /// keys of `keys`, the view state its page names (a key the page does not
+    /// name is dropped from the address, so such a chip leads nowhere new).
+    /// Battery clause 35.
+    ///
+    /// # Errors
+    ///
+    /// The first entry or count that breaks it, in words.
+    pub fn check_timelines(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Timeline { entries, total } = block else {
+                continue;
+            };
+            if entries.len() > TIMELINE_ENTRIES {
+                return Err(format!(
+                    "a timeline sends {} entries, past the {TIMELINE_ENTRIES} it holds: send the first \
+                     {TIMELINE_ENTRIES} and the count in `total`",
+                    entries.len()
+                ));
+            }
+            if let Some(total) = total
+                && *total <= entries.len() as u64
+            {
+                return Err(format!(
+                    "a timeline's `total` is {total} beside {} entries: it is set only where the source \
+                     holds more than it sent",
+                    entries.len()
+                ));
+            }
+            let mut before: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+            for (n, entry) in entries.iter().enumerate() {
+                let at = chrono::DateTime::parse_from_rfc3339(&entry.at).map_err(|error| {
+                    format!("timeline entry {n} ({:?}) is at {:?}, not RFC 3339: {error}", entry.text, entry.at)
+                })?;
+                if before.is_some_and(|before| at < before) {
+                    return Err(format!(
+                        "timeline entry {n} ({:?}) at {} is before the entry before it: entries are oldest first",
+                        entry.text, entry.at
+                    ));
+                }
+                before = Some(at);
+                for chip in &entry.chips {
+                    if chip.label.trim().is_empty() {
+                        return Err(format!("a chip of timeline entry {n} ({:?}) has no words", entry.text));
+                    }
+                    if let Some(key) = chip.state.keys().find(|key| !keys.contains(key)) {
+                        return Err(format!(
+                            "chip {:?} of timeline entry {n} sets key {key:?}, which its page does not name \
+                             in `state_keys` ({keys:?})",
+                            chip.label
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -467,6 +530,17 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   reads it again: the adapter answers the narrowed view. Drawn as a filter
 ///   bar; `/` outside a field goes to its search field. On a detail, which
 ///   has no view state, it draws nothing.
+/// - `timeline`: What a source records of one item as it happens, entry by
+///   entry (spec #2784, #2794; CONTEXT.md *timeline*): an ordered list of
+///   [`TimelineEntry`]s, each an instant to the millisecond, a tone, whether
+///   it heads the entries after it, a label, a text and chips that open an
+///   address. The shell says the instant and draws the tone in its own way,
+///   and filters the entries itself, calling nobody: *Everything*, *Steps*
+///   (the headings) and *Problems* (the entries in the `err` and `warn`
+///   tones, each under the heading it falls under). Read again by the
+///   watch, the entries drawn keep their place and new ones join at the end.
+///   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
+///   says how many it holds in `total`. `knobas:adapter@1.11.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -680,6 +754,17 @@ pub enum Block {
         #[serde(default)]
         actions: Vec<ViewAction>,
     },
+    Timeline {
+        /// Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 35).
+        entries: Vec<TimelineEntry>,
+        /// How many entries the source holds, where it holds more than it
+        /// sent: the shell says the first are shown and how many there are.
+        /// `None`, the default, is a timeline whose entries are all of it.
+        /// Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        total: Option<u64>,
+    },
 }
 
 impl Block {
@@ -706,7 +791,8 @@ impl Block {
             | Block::PageHead { .. }
             | Block::Table { .. }
             | Block::Filters { .. }
-            | Block::Note { .. } => Vec::new(),
+            | Block::Note { .. }
+            | Block::Timeline { .. } => Vec::new(),
         }
     }
 
@@ -730,7 +816,8 @@ impl Block {
             | Block::PageHead { .. }
             | Block::Table { .. }
             | Block::Filters { .. }
-            | Block::Note { .. } => Vec::new(),
+            | Block::Note { .. }
+            | Block::Timeline { .. } => Vec::new(),
         }
     }
 
@@ -766,6 +853,58 @@ pub struct PageTab {
     pub key: String,
     #[serde(default)]
     pub value: Option<String>,
+}
+
+/// The most entries one [`Block::Timeline`] holds (spec #2784, #2794): a
+/// timeline is read whole up to it, and past it the source sends the first
+/// this many and says in `total` how many it holds. 500, the first limit;
+/// paging past it is a later slice's.
+pub const TIMELINE_ENTRIES: usize = 500;
+
+/// One entry of a [`Block::Timeline`] (spec #2784, #2794). Every string is
+/// source text, interpolated.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct TimelineEntry {
+    /// When it happened, in RFC 3339 to the millisecond
+    /// (`2026-12-01T11:59:40.250Z`); the shell says it as a clock time with
+    /// its milliseconds. Never before the entry before it (battery clause
+    /// 35).
+    pub at: String,
+    /// The entry's mark: `err` and `warn` are what the *Problems* filter
+    /// keeps.
+    pub tone: Tone,
+    /// Whether it heads the entries after it, up to the next heading (a
+    /// step's start): drawn as a heading, and what the *Steps* filter keeps.
+    /// Left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub heading: bool,
+    /// What the entry is of, in a column of its own: the step it falls in,
+    /// the part that wrote it.
+    pub label: String,
+    pub text: String,
+    /// Addresses the entry names, each drawn as a chip after its text. Left
+    /// out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<TimelineChip>>", optional)]
+    pub chips: Vec<TimelineChip>,
+}
+
+/// A chip of a [`TimelineEntry`] (spec #2784, #2794): words that open an
+/// address on the same page and source, its path and its view state, as a
+/// rail's row does. Every key the state names is one the page names
+/// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+/// clause 35).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct TimelineChip {
+    pub label: String,
+    pub path: String,
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string[]>", optional)]
+    pub state: crate::page::ViewState,
 }
 
 /// One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
@@ -1715,10 +1854,36 @@ mod tests {
                     actions: vec![],
                 }),
             },
+            Block::Timeline {
+                entries: vec![
+                    TimelineEntry {
+                        at: "2026-12-01T11:59:40.250Z".into(),
+                        tone: Tone::Info,
+                        heading: true,
+                        label: "Lift".into(),
+                        text: "Step 1 of 3".into(),
+                        chips: vec![],
+                    },
+                    TimelineEntry {
+                        at: "2026-12-01T11:59:41.007Z".into(),
+                        tone: Tone::Err,
+                        heading: false,
+                        label: "Lift".into(),
+                        text: "Lift failed. The crane did not answer.".into(),
+                        chips: vec![TimelineChip {
+                            label: "crane-4".into(),
+                            path: "crane/crane-4".into(),
+                            state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                        }],
+                    },
+                ],
+                total: Some(1204),
+            },
         ];
         for block in &probes {
             match block {
-                Block::Note { .. }
+                Block::Timeline { .. }
+                | Block::Note { .. }
                 | Block::Stack { .. }
                 | Block::Columns { .. }
                 | Block::SidePanel { .. }
@@ -1799,7 +1964,102 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 16, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 17, "a block lost its probe");
+    }
+
+    /// #2794: a timeline entry's `heading` and `chips`, a chip's `state` and
+    /// the block's `total` are left out on the wire when unset, and read
+    /// back as unset when absent.
+    #[test]
+    fn a_timeline_leaves_out_what_is_unset() {
+        let wire = serde_json::json!({
+            "type": "timeline",
+            "entries": [{ "at": "2026-12-01T11:59:40.250Z", "tone": "ok", "label": "Load", "text": "Done" }],
+        });
+        let block: Block = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            block,
+            Block::Timeline {
+                entries: vec![TimelineEntry {
+                    at: "2026-12-01T11:59:40.250Z".into(),
+                    tone: Tone::Ok,
+                    heading: false,
+                    label: "Load".into(),
+                    text: "Done".into(),
+                    chips: vec![],
+                }],
+                total: None,
+            }
+        );
+        assert_eq!(serde_json::to_value(&block).unwrap(), wire);
+        let chip: TimelineChip =
+            serde_json::from_value(serde_json::json!({ "label": "crane-4", "path": "crane/crane-4" })).unwrap();
+        assert!(chip.state.is_empty());
+        assert_eq!(
+            serde_json::to_value(&chip).unwrap(),
+            serde_json::json!({ "label": "crane-4", "path": "crane/crane-4" })
+        );
+    }
+
+    /// #2794, battery clause 35: a timeline holds at most
+    /// [`TIMELINE_ENTRIES`], says a `total` only past what it sent, keeps its
+    /// instants RFC 3339 and oldest first, and its chips worded and on the
+    /// page's keys; the check finds a timeline inside an arrangement.
+    #[test]
+    fn a_timeline_keeps_its_shape() {
+        let entry = |at: &str, chips: Vec<TimelineChip>| TimelineEntry {
+            at: at.into(),
+            tone: Tone::Info,
+            heading: false,
+            label: "Lift".into(),
+            text: format!("at {at}"),
+            chips,
+        };
+        let view = |entries: Vec<TimelineEntry>, total: Option<u64>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![Block::Timeline { entries, total }],
+                }],
+            }])
+        };
+        let chip = |label: &str, key: &str| TimelineChip {
+            label: label.into(),
+            path: "crane/crane-4".into(),
+            state: [(key.to_owned(), vec!["trace".to_owned()])].into(),
+        };
+        let keys = ["tab".to_owned()];
+        let same_ms = "2026-12-01T11:59:40.250Z";
+        let fine = view(
+            vec![
+                entry(same_ms, vec![chip("crane-4", "tab")]),
+                entry(same_ms, vec![]),
+                entry("2026-12-01T12:59:40.251+01:00", vec![]),
+            ],
+            None,
+        );
+        assert_eq!(fine.check_timelines(&keys), Ok(()));
+        let failure = |v: SourceView| v.check_timelines(&keys).unwrap_err();
+        let back = failure(view(
+            vec![entry(same_ms, vec![]), entry("2026-12-01T11:59:40.249Z", vec![])],
+            None,
+        ));
+        assert!(back.contains("entry 1") && back.contains("before"), "{back}");
+        let unparsed = failure(view(vec![entry("11:59:40", vec![])], None));
+        assert!(unparsed.contains("RFC 3339"), "{unparsed}");
+        let full: Vec<TimelineEntry> = (0..TIMELINE_ENTRIES).map(|_| entry(same_ms, vec![])).collect();
+        assert_eq!(view(full.clone(), Some(1204)).check_timelines(&keys), Ok(()));
+        let over = failure(view([full.clone(), vec![entry(same_ms, vec![])]].concat(), None));
+        assert!(over.contains("501 entries"), "{over}");
+        let total = failure(view(vec![entry(same_ms, vec![])], Some(1)));
+        assert!(total.contains("`total` is 1"), "{total}");
+        let stray = failure(view(vec![entry(same_ms, vec![chip("crane-4", "at")])], None));
+        assert!(stray.contains("\"crane-4\"") && stray.contains("\"at\""), "{stray}");
+        let blank = failure(view(vec![entry(same_ms, vec![chip(" ", "tab")])], None));
+        assert!(blank.contains("no words"), "{blank}");
     }
 
     /// #2773: a read by key or past the mirror names the table it is of, so
