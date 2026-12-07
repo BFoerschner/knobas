@@ -2032,6 +2032,91 @@ async fn two_moves_queued_while_the_source_is_away_both_go() {
     assert_eq!(h.reload(second.id).await.state, WriteState::Sent);
 }
 
+/// Two moves of one ticket queued **in one command** (#2797) are as two
+/// queued back to back: the second carries the first's status as `after`,
+/// though the first was not a row when the second was checked, and both go
+/// in order.
+#[tokio::test]
+async fn two_moves_of_one_ticket_queued_in_one_command_both_go() {
+    let h = harness().await;
+    let ticket = mirror_ticket(&h, "PAY-63", "To Do", "").await;
+    h.answer(Answer::Unreachable);
+    let mut checked = Vec::new();
+    for status in ["In Progress", "In Review"] {
+        let op = WriteOp::Transition {
+            entity: ticket.to_string(),
+            status: status.to_owned(),
+        };
+        let write = flusher::check(&h.deps, &h.source, &op, &checked)
+            .await
+            .unwrap();
+        checked.push(write);
+    }
+    let queued = flusher::queue_checked(&h.deps, checked).await.unwrap();
+    assert_eq!(queued[0].target_snapshot.get("after"), None);
+    assert_eq!(
+        queued[1].target_snapshot["after"],
+        serde_json::json!(["In Progress"])
+    );
+
+    h.answer(Answer::Accept);
+    *h.interrupt.lock().unwrap() = Some(Interrupt::Lands(None));
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+
+    assert_eq!(
+        h.delivered(),
+        vec!["move: In Progress".to_owned(), "move: In Review".to_owned()],
+        "both moves go, in order"
+    );
+}
+
+/// Writes queued in one command are **all queued or none** (#2797): an
+/// insert that fails part-way leaves no row of the ones before it. The
+/// second write's source id carries a NUL, which a PostgreSQL `text` column
+/// refuses, so its insert fails after the first one's.
+#[tokio::test]
+async fn writes_queued_in_one_command_are_all_queued_or_none() {
+    let h = harness().await;
+    let ticket = mirror_ticket(&h, "PAY-64", "To Do", "").await;
+    let mut checked = Vec::new();
+    for source in [h.source.clone(), format!("{}\u{0}", h.source)] {
+        let op = WriteOp::Comment {
+            entity: ticket.to_string(),
+            body: "a comment".to_owned(),
+        };
+        let write = flusher::check(&h.deps, &source, &op, &checked)
+            .await
+            .unwrap();
+        checked.push(write);
+    }
+    flusher::queue_checked(&h.deps, checked)
+        .await
+        .expect_err("the second insert fails");
+    let rows: i64 =
+        sqlx::query_scalar("select count(*) from knobas.write_queue where entity_id = $1")
+            .bind(ticket.to_string())
+            .fetch_one(h.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, 0, "the first write is not left queued alone");
+}
+
+/// **No writes in one command is no rows** (#2797): the empty list answers
+/// nothing and queues nothing.
+#[tokio::test]
+async fn no_writes_queued_in_one_command_are_no_rows() {
+    let h = harness().await;
+    let queued = flusher::queue_checked(&h.deps, Vec::new()).await.unwrap();
+    assert!(queued.is_empty(), "{queued:?}");
+    let rows: i64 =
+        sqlx::query_scalar("select count(*) from knobas.write_queue where source_id = $1")
+            .bind(&h.source)
+            .fetch_one(h.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, 0);
+}
+
 /// A ticket whose declared status resolves nothing: the move compares the
 /// whole record (ADR-0007), so a comment holds it, as before ADR-0054.
 #[tokio::test]

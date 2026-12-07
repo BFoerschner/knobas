@@ -650,6 +650,82 @@ pub(crate) async fn queue(
     Ok((queued, source_id))
 }
 
+/// Several writes queued **in one command** (#2797): what the `submit_writes`
+/// command does, before the sends. A bulk action is one write for each item,
+/// and a bulk of fifty is never half queued.
+///
+/// Every write is checked first, in the order given, as [`queue`] checks one
+/// ([`submittable`], then `knobas_sync::write_queue::check`); then all are
+/// queued in one transaction (`knobas_sync::write_queue::queue_checked`).
+/// Each is its own row against its own target, so it is ordered, held,
+/// withdrawn and sent as a write queued alone. Two writes to one target in
+/// the same command are as two queued back to back: the second counts the
+/// first as on its way, and a second create of one monitor is refused as
+/// [`submittable`] refuses one already queued (#1959).
+///
+/// No writes is no rows.
+///
+/// # Errors
+///
+/// The first write that fails its check refuses the whole command, with its
+/// own code and reason, the message led by its place in the list
+/// (`write 2 of 3: …`), and nothing is queued. `internal` if the queue's own
+/// writes fail, and then nothing is queued either.
+pub async fn queue_all(
+    state: &crate::sources::SourcesState,
+    payloads: Vec<serde_json::Value>,
+) -> Result<Vec<QueuedWrite>, IpcError> {
+    let count = payloads.len();
+    let deps = state.scheduler.deps();
+    let mut checked = Vec::with_capacity(count);
+    let mut creates: Vec<(String, String)> = Vec::new();
+    for (at, payload) in payloads.into_iter().enumerate() {
+        let placed = |error: IpcError| IpcError {
+            message: format!("write {} of {count}: {}", at + 1, error.message),
+            ..error
+        };
+        let (op, source_id) = submittable(&state.pool, &state.secrets, &state.registry, payload)
+            .await
+            .map_err(placed)?;
+        if let WriteOp::CreateMonitor { name, .. } = &op {
+            let create = (source_id.clone(), name.clone());
+            if creates.contains(&create) {
+                return Err(placed(IpcError::conflict(format!(
+                    "a monitor named {name:?} is created earlier in the same command"
+                ))));
+            }
+            creates.push(create);
+        }
+        let write = knobas_sync::write_queue::check(deps, &source_id, &op, &checked)
+            .await
+            .map_err(|error| placed(IpcError::internal(error)))?;
+        checked.push(write);
+    }
+    knobas_sync::write_queue::queue_checked(deps, checked)
+        .await
+        .map_err(IpcError::internal)
+}
+
+/// [`queue_all`], then each write sent in the background as
+/// [`submit_in_background`] sends one, answering once the rows exist: the
+/// `submit_writes` command. Each send is its write's own, so each row echoes
+/// on its own on `activity:new` (`detail.write_id`): *queued*, then *sent*,
+/// *held*, *waiting* or *refused*.
+///
+/// # Errors
+///
+/// As [`queue_all`], all of them before anything is sent.
+pub async fn submit_all_in_background(
+    state: &crate::sources::SourcesState,
+    payloads: Vec<serde_json::Value>,
+) -> Result<Vec<QueuedWrite>, IpcError> {
+    let queued = queue_all(state, payloads).await?;
+    for write in &queued {
+        send_in_background(state, write.source_id.clone(), write.id);
+    }
+    Ok(queued)
+}
+
 /// *Flush now* from the queue panel: what the `flush_writes` command does.
 /// One source, or every source when `source_id` is `None`.
 ///

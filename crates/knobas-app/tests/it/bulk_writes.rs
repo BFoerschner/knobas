@@ -1,0 +1,177 @@
+//! **Several writes queued in one command** (#2797, spec #2784): a bulk queues one
+//! write for each item in one command, in the order given, all or none. Each
+//! is its own row of the queue, so it is sent, held and echoed as a write
+//! queued alone would be. Over the fixture's page, as `page_writes` runs it.
+
+use knobas_app::IpcErrorCode;
+use knobas_app::sources::{SourcesState, write_queue};
+use knobas_core::write_queue::WriteState;
+use knobas_source::page::PageAddress;
+use knobas_source::table::TableRow;
+use serde_json::json;
+
+use crate::page_writes::{PAGE, act, read, rows, yard};
+use crate::refresh::settled;
+
+/// Three rows whose first action the page offers enabled, in the table's
+/// order.
+async fn three(state: &SourcesState) -> Vec<TableRow> {
+    let picked: Vec<TableRow> = rows(&read(state, &PageAddress::new(PAGE, "")).await)
+        .into_iter()
+        .filter(|row| {
+            row.entity.is_some() && row.actions.first().is_some_and(|a| a.disabled.is_none())
+        })
+        .take(3)
+        .collect();
+    assert_eq!(picked.len(), 3, "three rows with an action at noon");
+    picked
+}
+
+/// The verbs the activity stream holds for write `id`, oldest first: its
+/// echo.
+async fn echoes(state: &SourcesState, id: i64) -> Vec<String> {
+    sqlx::query_scalar(
+        "select verb from knobas.activity where (detail->>'write_id')::bigint = $1 order by id",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap()
+}
+
+/// Sync the yard once and wait for the run to end, so the mirror holds the
+/// items a write is queued against.
+async fn mirrored(state: &SourcesState) {
+    let run = state
+        .scheduler
+        .trigger("yard", knobas_sync::SyncTrigger::Manual, None)
+        .await
+        .expect("a run");
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let finished: bool = sqlx::query_scalar(
+                "select finished_at is not null from knobas.sync_run where id = $1",
+            )
+            .bind(run)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+            if finished {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the sync ends");
+}
+
+/// How many rows the write queue holds, whatever their state.
+async fn queued_rows(state: &SourcesState) -> i64 {
+    sqlx::query_scalar("select count(*) from knobas.write_queue")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap()
+}
+
+/// **Three writes in one command are three rows, in the order given**, each
+/// against its own item, each sent and echoed on its own: *queued*, then
+/// *sent*.
+#[tokio::test(flavor = "multi_thread")]
+async fn three_writes_queued_in_one_command_are_three_rows_each_sent_and_echoed() {
+    let state = yard("bulk_writes_three").await;
+    let picked = three(&state).await;
+    let payloads: Vec<_> = picked.iter().map(|row| act(row, 0)).collect();
+
+    let queued = write_queue::submit_all_in_background(&state, payloads)
+        .await
+        .expect("queued");
+
+    let targets: Vec<_> = queued.iter().map(|w| w.entity_id.clone()).collect();
+    let given: Vec<_> = picked.iter().map(|r| r.entity.clone().unwrap()).collect();
+    assert_eq!(targets, given, "one row for each write, in the order given");
+    assert!(
+        queued.windows(2).all(|pair| pair[0].id < pair[1].id),
+        "queued in that order: {queued:?}"
+    );
+    for write in &queued {
+        assert_eq!(settled(&state, write.id).await, WriteState::Sent);
+        let echoed = echoes(&state, write.id).await;
+        assert_eq!(
+            echoed.first().map(String::as_str),
+            Some("queued"),
+            "write {} echoes its own queuing first: {echoed:?}",
+            write.id
+        );
+        assert!(
+            echoed.iter().any(|verb| verb == "sent"),
+            "write {} echoes its own send: {echoed:?}",
+            write.id
+        );
+    }
+    state.scheduler.shutdown().await;
+}
+
+/// **One write that fails its check refuses the command**, with that write's
+/// reason and its place in the list, and no row is queued: not the writes
+/// before it, not the ones after.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_write_that_fails_its_check_refuses_the_command_and_queues_nothing() {
+    let state = yard("bulk_writes_refused").await;
+    let picked = three(&state).await;
+    let mut wrong = act(&picked[1], 0);
+    wrong["SourceAction"]["entity"] = json!("nowhere:transfer/1");
+    let payloads = vec![act(&picked[0], 0), wrong, act(&picked[2], 0)];
+
+    let refused = write_queue::submit_all_in_background(&state, payloads)
+        .await
+        .expect_err("refused whole");
+
+    assert_eq!(refused.code, IpcErrorCode::NotFound, "{refused:?}");
+    assert!(
+        refused.message.starts_with("write 2 of 3: ") && refused.message.contains("nowhere"),
+        "names the write and its reason: {}",
+        refused.message
+    );
+    assert_eq!(queued_rows(&state).await, 0, "nothing queued");
+    state.scheduler.shutdown().await;
+}
+
+/// **A write whose target changed between queuing and sending is held, and
+/// the others still go**: each write is held on its own target, as a write
+/// queued alone is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_whose_target_changed_is_held_and_the_others_still_go() {
+    let state = yard("bulk_writes_held").await;
+    mirrored(&state).await;
+    let picked = three(&state).await;
+    let payloads: Vec<_> = picked.iter().map(|row| act(row, 0)).collect();
+
+    let queued = write_queue::queue_all(&state, payloads)
+        .await
+        .expect("queued, nothing sent yet");
+    assert!(queued.iter().all(|w| w.state == WriteState::Pending));
+    let moved = sqlx::query(
+        "update sync.item set payload = payload || '{\"moved\": true}'::jsonb where entity_id = $1",
+    )
+    .bind(&queued[1].entity_id)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(moved.rows_affected(), 1, "the mirror holds the target");
+
+    write_queue::flush_now(&state, Some("yard".to_owned()))
+        .await
+        .expect("flushed");
+
+    let mut states = Vec::new();
+    for write in &queued {
+        states.push(settled(&state, write.id).await);
+    }
+    assert_eq!(
+        states,
+        [WriteState::Sent, WriteState::Held, WriteState::Sent],
+        "only the moved target is held"
+    );
+    state.scheduler.shutdown().await;
+}

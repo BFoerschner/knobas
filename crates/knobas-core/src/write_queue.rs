@@ -310,17 +310,23 @@ pub struct UnconfirmedSend<'a> {
 /// `id` and `queued_at` are the database's to choose, and the caller has to
 /// announce what it queued.
 ///
+/// **On a pool or in a transaction** (#2797): a bulk queues its writes in one
+/// transaction, so they are all queued or none is.
+///
 /// # Errors
 ///
 /// [`CoreError::Db`] if the insert fails.
-pub async fn queue(
-    pool: &PgPool,
+pub async fn queue<'e, E>(
+    executor: E,
     source_id: &str,
     entity: &EntityRef,
     op: &str,
     payload: serde_json::Value,
     target_snapshot: serde_json::Value,
-) -> Result<QueuedWrite, CoreError> {
+) -> Result<QueuedWrite, CoreError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let row = sqlx::query_as::<_, QueuedWrite>(concat!(
         "insert into knobas.write_queue
            (source_id, entity_id, op, payload, target_snapshot)
@@ -333,7 +339,7 @@ pub async fn queue(
     .bind(op)
     .bind(payload)
     .bind(target_snapshot)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     Ok(row)
 }
@@ -373,13 +379,20 @@ pub async fn statuses_on_their_way(
     Ok(rows
         .iter()
         .filter(|row| row.state != WriteState::Held || row.may_have_landed())
-        .filter_map(|row| {
-            row.payload
-                .pointer("/Transition/status")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
+        .filter_map(|row| status_of(&row.payload))
         .collect())
+}
+
+/// The status one queued `Transition` is going to set: what
+/// [`statuses_on_their_way`] gathers from each open move, and what a bulk
+/// adds for a move it queues ahead in the same command (#2797). `None` for
+/// any other write.
+#[must_use]
+pub fn status_of(payload: &serde_json::Value) -> Option<String> {
+    payload
+        .pointer("/Transition/status")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// One queued write by id, or `None` if nothing carries it.
@@ -984,8 +997,13 @@ pub async fn fields_on_their_way(
     Ok(after)
 }
 
-/// One queued `EditTicket`'s values into `after`, by field.
-fn after_of(payload: &serde_json::Value, after: &mut serde_json::Map<String, serde_json::Value>) {
+/// One queued `EditTicket`'s values into `after`, by field: what
+/// [`fields_on_their_way`] gathers from each open edit, and what a bulk adds
+/// for an edit it queues ahead in the same command (#2797).
+pub fn after_of(
+    payload: &serde_json::Value,
+    after: &mut serde_json::Map<String, serde_json::Value>,
+) {
     let Some(edit) = payload.get("EditTicket") else {
         return;
     };
