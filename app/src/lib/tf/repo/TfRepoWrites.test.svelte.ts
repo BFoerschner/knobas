@@ -445,6 +445,29 @@ test("a sent pull request the source refuses gives the form back, with what was 
   expect(target.querySelector<HTMLInputElement>(".tf-compare input[type=text]")!.value).toBe("My own words");
 });
 
+test("two sent with one title are two rows, and the tab stays drawn (F-257)", async () => {
+  let n = 40;
+  const io = ports({
+    submitWrite: async (payload: WriteOpPayload) => {
+      writes.push(payload);
+      return { id: ++n, state: "pending" } as never;
+    },
+  });
+  for (const branch of ["spike/sepa-instant", "release/1.9"]) {
+    view = mount(TfRepo, { target, props: { ready: true, rest: COMPARE(branch), job: null, ports: io } });
+    await settle();
+    type(target.querySelector<HTMLInputElement>(".tf-compare input[type=text]")!, "Same words");
+    button("Create pull request", target)!.click();
+    await settle();
+    unmount(view);
+    view = null;
+  }
+  view = mount(TfRepo, { target, props: { ready: true, rest: ["gitea:tidewater/payout-service", "prs"], job: null, ports: io } });
+  await settle();
+  expect([...target.querySelectorAll(".tf-rsent")].map(text)).toEqual(["Same wordsOpenQueued", "Same wordsOpenQueued"]);
+  expect(target.querySelector(".tf-rprs")).not.toBeNull();
+});
+
 test("a branch made, a branch deleted and a file commit the queue refuses each drop their echo and say why (#2105)", async () => {
   const queue = echoFollower();
   followed.follower = queue.follower;

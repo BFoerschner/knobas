@@ -16,7 +16,7 @@ import type { Candidate, DayRecord, Draft, LoggedWork, ReaderDay, Worklog } from
 import { createLayers, type Layers } from "./layers.svelte";
 import TfWorklogDraft from "./TfWorklogDraft.svelte";
 import { waitFor } from "../shell/test-wait";
-import type { RefusedWritesPort } from "../shell/refused-writes";
+import type { RefusedWritesPort, WriteAsk } from "../shell/refused-writes";
 
 const TICKET = "jira:PAY-231";
 
@@ -125,7 +125,6 @@ function button(name: string): HTMLButtonElement | undefined {
   return [...target.querySelectorAll<HTMLButtonElement>("button")].find((b) => (b.textContent ?? "").trim() === name);
 }
 
-
 beforeEach(() => {
   target = document.createElement("div");
   document.body.append(target);
@@ -137,6 +136,9 @@ afterEach(() => {
   app = undefined;
   target.remove();
 });
+
+/** The dialog's text with template whitespace folded, as a reader sees it. */
+const text = () => (target.textContent ?? "").replace(/\s+/g, " ");
 
 test("Log sends the offset at the draft day's midnight, not today's", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -158,5 +160,35 @@ test("a 163 s draft reads Log 2m and sends 120 s, never the 163", async () => {
   button("Log 2m to PAY-231")!.click();
   await waitFor(() => expect(outcomes).toEqual(["logged"]));
   expect(sent[0]!.seconds).toBe(120);
+});
+
+test("Log stops the clock before it sends, so the running stretch is a block log_work can find", async () => {
+  const { order, outcomes } = render();
+  button("Log 2h 44m to PAY-231")!.click();
+  await waitFor(() => expect(outcomes).toEqual(["logged"]));
+  expect(order).toEqual(["stop", "log"]);
+});
+
+test("a worklog the source's credential cannot make draws Log disabled saying why, and sends nothing (#2052)", async () => {
+  const asked: WriteAsk[][] = [];
+  const reason = "This Jira user cannot log work in PAY: it lacks the Work On Issues permission";
+  const { sent, order, outcomes } = render({
+    refusedWrites: (asks) => {
+      asked.push(asks);
+      return Promise.resolve([{ entity: TICKET, op: "log_work", reason }]);
+    },
+  });
+  await waitFor(() => expect(button("Log 2h 44m to PAY-231")?.getAttribute("aria-disabled")).toBe("true"));
+  expect(asked).toEqual([[{ entity: TICKET, op: "log_work" }]]);
+  expect(button("Log 2h 44m to PAY-231")?.title).toBe(reason);
+  expect(text()).toContain(reason);
+  button("Log 2h 44m to PAY-231")!.click();
+  await Promise.resolve();
+  flushSync();
+  // Neither the clock stopped for it nor a worklog sent; the other answers stay.
+  expect(order).toEqual([]);
+  expect(sent).toEqual([]);
+  button("Stop, log later")!.click();
+  expect(outcomes).toEqual(["later"]);
 });
 

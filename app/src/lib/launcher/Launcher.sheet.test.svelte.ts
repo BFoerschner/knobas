@@ -216,6 +216,63 @@ afterEach(() => {
   resetToasts();
 });
 
+const labels = () => [...(sheet()?.querySelectorAll(".tf-ln-nm") ?? [])].map((el) => el.textContent?.trim());
+
+const lastToast = () => toasts.items.at(-1)?.text;
+
+const modeLabel = () => target.querySelector(".tf-ln-mode")?.textContent ?? null;
+
+const sheet = () => target.querySelector<HTMLElement>('[aria-label="Actions on the selected result"]');
+
+/** A source's declared merge, as Gitea's `land.rs` declares it: three styles, the branch deleted, squash's message prefilled. */
+function declaredMerge(disabled: string | null = null): ViewAction {
+  return {
+    write_op: "merge_pull_request",
+    label: "Merge…",
+    fields: [
+      {
+        name: "style",
+        label: "Style",
+        kind: { type: "choice", options: [{ value: "merge", label: "Merge" }, { value: "rebase", label: "Rebase" }, { value: "squash", label: "Squash" }] },
+        value: "merge",
+        required: true,
+        placeholder: null,
+      },
+      { name: "delete_branch", label: "Delete branch", kind: { type: "flag" }, value: "true", required: false, placeholder: null },
+      { name: "message", label: "Message", kind: { type: "long_text" }, value: "Backoff (#142)", required: false, placeholder: null },
+    ],
+    confirm: null,
+    primary: true,
+    danger: false,
+    disabled,
+    with_settings: false,
+    values: {},
+    entity: null,
+  } as unknown as ViewAction;
+}
+
+test("a pull request: the files, the conversation, Approve queued as a write", async () => {
+  const calls = mountIt();
+  await settle();
+  await sheetOn("pr");
+  expect(labels()).toEqual(["Review the files", "Conversation", "Approve", "Link to PAY-999", "Open in VS Code", "Open in IntelliJ", "Favourite", "Copy title"]);
+  narrow("approve");
+  press("Enter");
+  await settle();
+  expect(calls.submitWrite).toHaveBeenCalledWith({ Approve: { entity: "gitea:acme/svc#142", body: "" } });
+  expect(lastToast()).toBe("Queued: approve Backoff.");
+});
+
+test("a pipeline runs, queued as a write", async () => {
+  const calls = mountIt();
+  await settle();
+  await sheetOn("pipeline");
+  narrow("run");
+  press("Enter");
+  await settle();
+  expect(calls.submitWrite).toHaveBeenCalledWith({ TriggerBuild: { entity: "teamcity:Pay_Build" } });
+});
+
 test("a second Enter while a write is out sends nothing", async () => {
   const calls = mountIt();
   await settle();
@@ -225,6 +282,36 @@ test("a second Enter while a write is out sends nothing", async () => {
   press("Enter");
   await settle();
   expect(calls.submitWrite).toHaveBeenCalledTimes(1);
+});
+
+test("a saved list applies its text, renames in the box and deletes", async () => {
+  const calls = mountIt();
+  await settle();
+  await sheetOn("list");
+  expect(labels()).toEqual(["Apply", "Rename", "Delete", "Favourite", "Assign key…"]);
+  press("ArrowDown");
+  press("Enter");
+  await settle();
+  expect(modeLabel()).toBe("New name");
+  expect(input().value).toBe("sepa payouts");
+  narrow("SEPA out");
+  press("Enter");
+  await settle();
+  expect(calls.renameSmartList).toHaveBeenCalledWith("sepa-payouts", "SEPA out");
+  expect(lastToast()).toBe("Renamed to SEPA out");
+  expect(modeLabel()).toBeNull();
+
+  await sheetOn("list");
+  narrow("delete");
+  press("Enter");
+  await settle();
+  expect(calls.deleteSmartList).toHaveBeenCalledWith("sepa-payouts");
+
+  await sheetOn("list");
+  press("Enter");
+  await settle();
+  expect(input().value).toBe("#t sepa ");
+  expect(sheet()).toBeNull();
 });
 
 test("a failed write says why in a toast and keeps the sheet", async () => {
@@ -238,3 +325,26 @@ test("a failed write says why in a toast and keeps the sheet", async () => {
   expect(toasts.items.at(-1)?.tone).toBe("err");
   expect(target.querySelector('[role="dialog"]')).not.toBeNull();
 });
+
+test("Merge… follows the source's declared merge: picks the style and queues the write with the source's other answers", async () => {
+  const calls = mountIt();
+  calls.mergeAction.mockImplementation(async () => declaredMerge());
+  await settle();
+  await sheetOn("pr");
+  expect(calls.mergeAction).toHaveBeenCalledWith("gitea:acme/svc#142");
+  expect(labels()).toContain("Merge…");
+  narrow("merge");
+  press("Enter");
+  await settle();
+  expect(modeLabel()).toBe("Merge as");
+  expect(labels()).toEqual(["Merge commit", "Rebase", "Squash"]);
+  narrow("squ");
+  press("Enter");
+  await settle();
+  expect(calls.submitWrite).toHaveBeenCalledWith({
+    // No tick to untick here, so the branch stays: nothing that removes data is preselected (F-028).
+    MergePullRequest: { entity: "gitea:acme/svc#142", style: "squash", delete_branch: false, message: "Backoff (#142)" },
+  });
+  expect(lastToast()).toBe("Queued: merge Backoff.");
+});
+

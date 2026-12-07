@@ -294,6 +294,30 @@ test("send mine anyway releases exactly that write", async () => {
   screen.done();
 });
 
+/** Stories 7 and 14 — the same act on the same row, from either section. */
+test("discard and cancel both withdraw the write", async () => {
+  rows = [held(), write()];
+  counts = { pending: 1, held: 1, refused: 0 };
+  const screen = await render();
+  calls.length = 0;
+
+  screen.button("Discard")!.click();
+  await waitFor(() => expect(calls.some((c) => c.command === "discard_write")).toBe(true));
+  expect(calls.find((c) => c.command === "discard_write")!.args).toEqual({ id: 2 });
+
+  // The panel refuses a second action while the first is in flight, so the
+  // buttons are disabled until it settles. Waiting for that is not test
+  // ceremony -- it *is* the guard against a double-fired discard.
+  await waitFor(() => expect(screen.queue.busy).toBe(false));
+  flushSync();
+
+  calls.length = 0;
+  screen.button("Cancel")!.click();
+  await waitFor(() => expect(calls.some((c) => c.command === "discard_write")).toBe(true));
+  expect(calls.find((c) => c.command === "discard_write")!.args).toEqual({ id: 1 });
+  screen.done();
+});
+
 // -- withdrawing a worklog (issue #331) ---------------------------------------
 
 /**
@@ -388,6 +412,27 @@ test("discarding a queued worklog asks first, and cancelling leaves it queued", 
   screen.done();
 });
 
+/** …and consent given is the discard that was asked for, on that row. */
+test("confirming the withdrawal discards the worklog", async () => {
+  rows = [worklog()];
+  counts = { pending: 1, held: 0, refused: 0 };
+  const screen = await render();
+  calls.length = 0;
+
+  screen.button("Cancel")!.click();
+  flushSync();
+  screen.button("Discard the worklog")!.click();
+
+  await waitFor(() => expect(calls.some((c) => c.command === "discard_write")).toBe(true));
+  expect(calls.find((c) => c.command === "discard_write")!.args).toEqual({ id: 4 });
+  await waitFor(() => expect(screen.queue.busy).toBe(false));
+  flushSync();
+
+  expect(screen.dialogs()).toHaveLength(1);
+  expect(screen.text()).toContain("Nothing is queued");
+  screen.done();
+});
+
 /** Story 15: the reader merges the two intentions themselves. */
 test("editing a held write sends the words the reader typed", async () => {
   rows = [held()];
@@ -409,6 +454,42 @@ test("editing a held write sends the words the reader typed", async () => {
     id: 2,
     payload: { Comment: { entity: "jira:PAY-231", body: "thanks jonas — adding the trace" } },
   });
+  screen.done();
+});
+
+/**
+ * A write that reached its source and was never answered (#1125) is held
+ * with both possibilities stated: it may have arrived, so the reader checks
+ * the source by name, then sends it again or discards it. *Send again* is the
+ * release the backend calls `apply_held_write`.
+ */
+test("a write the source never answered says to check the source, then send again", async () => {
+  rows = [
+    held({
+      op: "create_ticket",
+      payload: { CreateTicket: { entity: "jira:PAY", title: "t", body: "b", ticket_type: "Task" } } as never,
+      held_snapshot: {
+        op: "create_ticket",
+        live: false,
+        unconfirmed: { source: "Jira (Tidewater)", detail: "unconfirmed: operation timed out" },
+      },
+    }),
+  ];
+  counts = { pending: 0, held: 1, refused: 0 };
+  const screen = await render();
+
+  const text = screen.text();
+  expect(text).toContain("Jira (Tidewater) did not answer, so it may have arrived");
+  expect(text).toContain("Check Jira (Tidewater), then send it again or discard it");
+  expect(text).toContain("unconfirmed: operation timed out");
+  expect(text).not.toContain("The target changed");
+  expect(screen.button("Send mine anyway")).toBeUndefined();
+  expect(screen.button("Discard")).toBeDefined();
+
+  calls.length = 0;
+  screen.button("Send again")!.click();
+  await waitFor(() => expect(calls.some((c) => c.command === "apply_held_write")).toBe(true));
+  expect(calls.find((c) => c.command === "apply_held_write")!.args).toEqual({ id: 2 });
   screen.done();
 });
 

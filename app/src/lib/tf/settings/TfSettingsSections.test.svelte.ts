@@ -195,6 +195,12 @@ const listedFiles = () =>
 const pickFor = (file: string) =>
   target.querySelector<HTMLInputElement>(`[role="dialog"] [role="radiogroup"] input[type="radio"][value="${file}"]`)!;
 
+/** The section's status with one more archive in the folder, as a later read finds it. */
+function statusWith(file: string, share: boolean): BackupStatus {
+  const first = status();
+  return { ...first, archives: [...first.archives, { file, bytes: 1024, share }] };
+}
+
 test("Share ticks map to the export's parts, and a part that does not exist is not drawn", async () => {
   const p = await open("backup");
   const ticks = () => [...target.querySelectorAll(".tf-stg-checks label")].map((el) => el.textContent?.trim());
@@ -267,3 +273,24 @@ test("a restore into a knobas that holds data is refused: the dialog stays and s
     ["err", `Restore refused: ${refusal.message}`],
   ]);
 });
+
+test("Restore from a file… is a pick and a footer primary, newest first with nothing picked: restoring replaces what is stored (Björn, 2026-11-06, reversing #2343's first pick)", async () => {
+  const p = await open("backup", sectionPorts({ backupStatus: vi.fn(() => Promise.resolve(statusWith("knobas-20261014-020000.knobas", false))) }));
+  button("Restore from a file…").click();
+  await settle();
+  expect(target.querySelector('[role="dialog"] [role="radiogroup"]')?.getAttribute("aria-label")).toBe("Backups");
+  expect(listedFiles()).toEqual(["knobas-20261015-020000.knobas", "knobas-20261014-020000.knobas"]);
+  expect(listedFiles().map((file) => pickFor(file).checked)).toEqual([false, false]);
+  expect(button("Restore").disabled).toBe(true);
+  expect(target.querySelector('[role="dialog"] .tf-dwhy')?.textContent).toBe("Pick a file.");
+  expect(
+    [...target.querySelectorAll('[role="dialog"] button')].filter((b) => b.textContent!.trim() === "Restore"),
+    "one Restore, the footer's, none per row",
+  ).toHaveLength(1);
+  pickFor("knobas-20261014-020000.knobas").click();
+  flushSync();
+  button("Restore").click();
+  await settle();
+  expect(p.restoreBackup).toHaveBeenCalledExactlyOnceWith("knobas-20261014-020000.knobas");
+});
+

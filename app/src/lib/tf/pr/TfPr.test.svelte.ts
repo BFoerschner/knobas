@@ -25,6 +25,7 @@ import { toasts } from "../../shell/toasts.svelte";
 import type { Hear, WriteFollower } from "../../shell/follow-write";
 import { forgetEchoes } from "../queued.svelte";
 import TfPr, { type PrPorts } from "./TfPr.svelte";
+import { echoFollower } from "../echo-events.fixture";
 
 const REPO = "gitea:tidewater/payout-service";
 const PR = `${REPO}#142`;
@@ -243,6 +244,8 @@ const button = (name: string) =>
   [...target.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name) ??
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name);
 
+const chipRow = () => [...target.querySelectorAll(".tf-tabs .tf-chip")].map((c) => c.textContent?.trim());
+
 test("Edit sends only what changed, and the header says an edit is queued", async () => {
   await draw([PR]);
   button("Edit…")!.click();
@@ -334,3 +337,44 @@ test("a close the queue refuses drops its chip and its holds, and says why", asy
   expect(holdOf("Merge…")).toEqual([null, ""]);
   expect(toasts.items.at(-1)!.text).toBe("Close was refused: 403 Forbidden");
 });
+
+test("the same choice pressed twice is two writes, and the page stays drawn (F-261, the key of F-257)", async () => {
+  const label = action("source_action", "Add label", {
+    values: { id: "add_label" },
+    fields: [{ name: "label", label: "Label", kind: { type: "choice", options: [{ value: "backport", label: "backport" }] }, value: null, required: true, placeholder: null }],
+  });
+  let id = 0;
+  await draw(
+    [PR],
+    ports({
+      pr: prView([EDIT, UPDATE, label, mergeAction(null)]),
+      submitWrite: async (payload) => {
+        writes.push(payload);
+        return { id: ++id } as never;
+      },
+    }),
+    echoFollower().follower,
+  );
+  for (const n of [1, 2]) {
+    button("Add label…")!.click();
+    flushSync();
+    document.querySelector<HTMLInputElement>(".tf-formgrid input[value=backport]")!.click();
+    flushSync();
+    dialogButton("Add label").click();
+    await settle();
+    expect(chipRow()).toEqual(Array.from({ length: n }, () => "Add label backport, queued"));
+  }
+  // The app's own write keeps one chip, whatever was chosen in its dialog.
+  for (const n of [1, 2]) {
+    button("Update branch…")!.click();
+    flushSync();
+    document.querySelector<HTMLInputElement>(".tf-formgrid input[value=merge]")!.click();
+    flushSync();
+    dialogButton("Update branch").click();
+    await settle();
+    expect(chipRow().filter((chip) => chip?.startsWith("Updating branch"))).toEqual(["Updating branch, queued"]);
+    expect(writes.length).toBe(2 + n);
+  }
+  expect(text("h1")).toContain("SEPA retry");
+});
+

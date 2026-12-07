@@ -214,6 +214,20 @@ const panel = () => target.querySelector(".tf-mon-panel")!;
 const button = (tr: Element, label: string) =>
   [...tr.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === label);
 
+const lastCell = (tr: Element) => text([...tr.querySelectorAll("td")].at(-1)!);
+
+/** A row's first cell: the monitor's name and type, or the asset's name. */
+const first = (tr: Element) => tr.querySelector(".tf-mon-name, td");
+
+function syncEnds(source_id = "kuma") {
+  for (const handler of syncListeners) handler({ payload: { source_id, running: false } });
+}
+
+/** Raise the refresh that followed write `write` on `entity` (#2095). */
+function refreshed(entity: string, write: number | null) {
+  for (const handler of refreshes) handler({ payload: { entity_id: entity, write_id: write, ended: "refreshed" } });
+}
+
 test("Pause and Resume queue the source's op for that monitor", async () => {
   await draw(["at", "kuma:1"]);
   button(panel(), "Pause")!.click();
@@ -259,6 +273,30 @@ test("a create the backend refuses stays open and says why", async () => {
   expect(text(document.querySelector(".tf-dialog [role='alert']"))).toContain("no Docker host");
 });
 
+test("a create the queue refuses gives Create monitor back and says why", async () => {
+  let going: QueuedWrite | null = null;
+  const stand = ports({
+    ...withCreate(() => going),
+    submitWrite: async (payload) => {
+      writes.push(payload);
+      going = onItsWay(writes.length, "pending");
+      return going;
+    },
+  });
+  await draw(["unmonitored"], null, stand);
+  button(rows()[0]!, "Create monitor…")!.click();
+  await settle();
+  [...document.querySelectorAll<HTMLButtonElement>(".tf-dialog footer button")].find((b) => text(b) === "Create monitor")!.click();
+  await settle();
+  expect(lastCell(rows()[0]!)).toBe("Monitor queued");
+
+  going = null;
+  heard.get(1)!(onItsWay(1, "refused", "no Docker host"));
+  await settle();
+  expect(button(rows()[0]!, "Create monitor…")).toBeDefined();
+  expect(toasts.items.map((t) => t.text)).toContain("Monitor pg-main was refused: no Docker host");
+});
+
 // -- a create on its way (#1959) ----------------------------------------------
 
 const onItsWay = (id: number, state: QueuedWrite["state"], detail: string | null = null) =>
@@ -281,3 +319,54 @@ test("after a reload, a pending create is followed: held on drift, it gives Crea
   expect(button(rows()[0]!, "Create monitor…")).toBeDefined();
   expect(heard.size).toBe(0);
 });
+
+test("a pause and a resume each draw a row echo queued, then sent, gone once the roster's read shows the new state (#2105)", async () => {
+  let roster = ROSTER;
+  let next = 30;
+  const stand = ports({
+    monitorRoster: async () => roster,
+    submitWrite: async (payload) => {
+      writes.push(payload);
+      return { id: next++, state: "pending" } as QueuedWrite;
+    },
+  });
+  const props = $state({ ready: true, rest: ["at", "kuma:3"], job: null as string | null, ports: stand, now: NOW });
+  view = mount(TfMonitors, { target, props });
+  await settle();
+  const row = (name: string) => rows().find((tr) => text(first(tr)).startsWith(name))!;
+  // In the State cell, after the state chip, because it says the state is changing (F-337, F-349).
+  const echo = (name: string) => row(name).querySelector(".tf-mon-state .tf-queued-mark")?.textContent ?? null;
+  button(panel(), "Resume")!.click();
+  await settle();
+  props.rest = ["at", "kuma:1"];
+  await settle();
+  button(panel(), "Pause")!.click();
+  await settle();
+  expect([echo("payouts /health"), echo("yard-planner")]).toEqual(["Queued", "Queued"]);
+  expect(text(panel().querySelector(".tf-mon-pstate .tf-queued-mark"))).toBe("Queued");
+  // The button stays where it was, turned off, and a second press is nothing.
+  const pause = button(panel(), "Pause")!;
+  expect(pause.getAttribute("aria-disabled")).toBe("true");
+  pause.click();
+  await settle();
+  expect(writes.filter((write) => "PauseMonitor" in write)).toHaveLength(1);
+
+  heard.get(30)!(undefined);
+  heard.get(31)!(undefined);
+  await settle();
+  expect([echo("payouts /health"), echo("yard-planner")]).toEqual(["Sent", "Sent"]);
+
+  // A run's end before Kuma's /metrics moved: still on its way.
+  syncEnds();
+  await settle();
+  expect([echo("payouts /health"), echo("yard-planner")]).toEqual(["Sent", "Sent"]);
+
+  roster = ROSTER.map((one) =>
+    one.entity_id === "kuma:1" ? { ...one, tombstoned: true, actions: ["resume_monitor"] } : one.entity_id === "kuma:3" ? { ...one, tombstoned: false, actions: ["pause_monitor"] } : one,
+  );
+  refreshed("kuma:1", 30);
+  await settle();
+  expect([echo("payouts /health"), echo("yard-planner")]).toEqual([null, null]);
+  expect(button(panel(), "Resume")).toBeDefined();
+});
+

@@ -12,7 +12,7 @@ import type { DayWindow, Draft, LoggedWork, PlannedWorklog, ReaderDay, RunningTi
 import { weekWindows } from "../../time/week";
 import { createLayers } from "../layers.svelte";
 import TfLogAll from "./TfLogAll.svelte";
-import type { RefusedWritesPort } from "../../shell/refused-writes";
+import type { RefusedWritesPort, WriteAsk } from "../../shell/refused-writes";
 
 const DAYS = weekWindows("2026-08-17");
 
@@ -164,5 +164,33 @@ test("a refused worklog does not stop the rest, and is said", async () => {
   await settle();
   expect(logged).toHaveLength(2);
   expect(done).toEqual([{ made: [expect.anything(), expect.anything()], failure: "PAY-200 takes no worklogs." }]);
+});
+
+test("a row whose source's credential cannot log work is drawn unticked and disabled saying why, and is not sent (#2052)", async () => {
+  const asked: WriteAsk[][] = [];
+  const reason = "This Jira user cannot log work in PAY: it lacks the Work On Issues permission";
+  const { logged } = await render({
+    refusedWrites: (asks) => {
+      asked.push(asks);
+      return Promise.resolve([{ entity: "jira:PAY-200", op: "log_work", reason }]);
+    },
+  });
+  await settle();
+  // Each ticket once, whatever the days it is on.
+  expect(asked).toEqual([
+    [
+      { entity: "jira:PAY-231", op: "log_work" },
+      { entity: "jira:PAY-200", op: "log_work" },
+    ],
+  ]);
+  const box = rows()[2]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(box.checked).toBe(false);
+  expect(box.disabled).toBe(true);
+  expect(box.title).toBe(reason);
+  expect(text(rows()[2])).toContain(reason);
+  expect(text(send())).toBe("Log 2 worklogs");
+  send().click();
+  await settle();
+  expect(logged.map(([entity]) => entity)).toEqual(["jira:PAY-231", "jira:PAY-231"]);
 });
 

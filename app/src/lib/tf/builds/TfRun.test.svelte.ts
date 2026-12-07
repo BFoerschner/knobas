@@ -1,0 +1,383 @@
+/**
+ * The run page (#853) over the IPC mirror and the run's view: the header and
+ * its writes, the Overview leading with the first failed test, the Run and
+ * Artifacts panels, and the Changes and Parameters tabs.
+ */
+import { createRawSnippet, flushSync, mount, unmount, type Snippet } from "svelte";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
+import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunRow, SourceView } from "../../ipc/entity";
+import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
+import { toasts } from "../../shell/toasts.svelte";
+
+import { forgetEchoes, echoesOn } from "../queued.svelte";
+import type { RunPorts } from "./pipeline-ports";
+
+import TfRun from "./TfRun.svelte";
+import { runsRead } from "./runs-read.svelte";
+import { detailOf } from "../refresh.fixture";
+
+let target: HTMLElement;
+let page: ReturnType<typeof mount> | null = null;
+
+beforeEach(() => {
+  target = document.createElement("div");
+  document.body.appendChild(target);
+  toasts.items = [];
+});
+
+afterEach(() => {
+  if (page) unmount(page);
+  page = null;
+  target.remove();
+  forgetEchoes();
+  runsRead.forget();
+});
+
+async function settle() {
+  for (let turn = 0; turn < 8; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  flushSync();
+}
+
+const FEATURE = "feature/PAY-231-sepa-retry";
+const PIPE = "teamcity:buildType:Payout_IntegrationTests";
+
+function run(no: number, tone: "ok" | "err" | null, branch: string, extra: Partial<RunRow> = {}): RunRow {
+  return {
+    entity_id: `teamcity:build:${no}`,
+    number: String(no),
+    state: tone === null ? { text: "running", tone: "info" } : { text: tone === "err" ? "FAILURE" : "SUCCESS", tone },
+    branch,
+    started: "2026-10-16T08:01:00Z",
+    finished: tone === null ? null : "2026-10-16T08:05:12Z",
+    duration_seconds: tone === null ? null : 252,
+    updated_at: "2026-10-16T08:05:12Z",
+    web_url: `http://ci.example/build/${no}`,
+    trigger: null,
+    started_by: null,
+    started_by_me: false,
+    revision: null,
+    commit_id: null,
+    agent: null,
+    current_step: null,
+    tests: null,
+    ...extra,
+  };
+}
+
+const RUNS: RunRow[] = [
+  run(1188, null, FEATURE, { agent: "linux-agent-01", current_step: "Step 3 of 5 is running." }),
+  run(1187, "err", FEATURE, {
+    trigger: "change",
+    revision: "a41f2c0e9b8d7c6a",
+    commit_id: "gitea:commit:a41f2c",
+    agent: "linux-agent-03",
+  }),
+  run(1186, "ok", "main", { duration_seconds: 241 }),
+  run(1185, "err", FEATURE, { duration_seconds: 268 }),
+];
+
+const PIPELINE: PipelineRow = {
+  entity_id: PIPE,
+  source_id: "teamcity",
+  source_name: "TeamCity",
+  name: "Payout_IntegrationTests",
+  group: "Payouts",
+  path: ["Payments", "Payouts"],
+  pinned: false,
+  web_url: null,
+  recent: RUNS,
+};
+
+const SETTINGS: PipelineSettings = {
+  repositories: [{ name: "payout-service", url: null, default_branch: "refs/heads/main", entity_id: "gitea:repo:payout-service" }],
+  triggers: [],
+  parameters: [
+    { name: "env", value: "staging", inherited: false, secret: false, editable: true, description: null },
+    { name: "test.filter", value: "", inherited: false, secret: false, editable: true, description: null },
+  ],
+  parameter_write_op: "set_parameter",
+  parameter_specs: [],
+  chain: [],
+  steps: [],
+};
+
+function viewOf(running: boolean): SourceView {
+  return {
+    actions: [],
+    sections: [
+      {
+        id: "overview",
+        title: "Overview",
+        count: null,
+        deferred: false,
+        blocks: [
+          {
+            type: "facts",
+            facts: [
+              // The source's own facts and commit row, which the shell no
+              // longer reads: who started a run, its agent, what it is doing
+              // now and its commit are the run's declared fields (#961, #1004).
+              { label: "Triggered by", value: "the view's own words", tone: null },
+              ...(running ? [{ label: "Now", value: "the view's own step", tone: null }] : []),
+              { label: "Agent", value: "the view's own agent", tone: null },
+            ],
+          },
+          { type: "entities", title: "Configuration", rows: [{ entity_id: PIPE, title: "Payouts / X", meta: null, tone: null, chip: null, url: null }] },
+          { type: "entities", title: "Revision", rows: [{ entity_id: "gitea:commit:view", title: "payout-service", meta: null, tone: null, chip: "view-sha", url: null }] },
+        ],
+      },
+      {
+        id: "changes",
+        title: "Changes",
+        count: 1,
+        deferred: false,
+        blocks: [
+          { type: "entities", title: null, rows: [{ entity_id: "gitea:commit:a41f2c", title: "PAY-231 backoff jitter", meta: "mara", tone: null, chip: "a41f2c", url: null }] },
+        ],
+      },
+      { id: "tests", title: "Tests", count: running ? 0 : 1, deferred: true, blocks: [] },
+      {
+        id: "artifacts",
+        title: "Artifacts",
+        count: 5,
+        deferred: false,
+        blocks: [
+          {
+            type: "entities",
+            title: null,
+            rows: ["a.xml", "b.html", "c.log", "d.log", "e.info"].map((name) => ({ entity_id: null, title: name, meta: "1 KB", tone: null, chip: null, url: `http://ci.example/a/${name}` })),
+          },
+        ],
+      },
+      {
+        id: "parameters",
+        title: "Parameters",
+        count: 2,
+        deferred: false,
+        blocks: [
+          {
+            type: "settings",
+            title: null,
+            entity: "teamcity:build:1187",
+            write_op: "",
+            values: [
+              { name: "env", value: "prod-dryrun", inherited: false, secret: false, editable: false, description: null },
+              { name: "test.filter", value: "", inherited: false, secret: false, editable: false, description: null },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const TESTS: SourceView = {
+  actions: [],
+  sections: [
+    {
+      id: "tests",
+      title: "Tests",
+      count: 1,
+      deferred: false,
+      blocks: [
+        { type: "entities", title: null, rows: [{ entity_id: null, title: "sepa::retry::gives_up_after_max_attempts", meta: null, tone: "err", chip: "new", url: null }] },
+        { type: "text", markdown: false, text: "assertion `left == right` failed\n  left: 6\n right: 5\n  at tests/sepa_retry.rs:14:5" },
+      ],
+    },
+  ],
+};
+
+interface Drawn {
+  downloads: DownloadTarget[];
+  writes: WriteOpPayload[];
+  opened: string[];
+  views: string[];
+  /** Moves the page to another tab of the same run, as the address does. */
+  go: (tab?: string) => void;
+  /** Moves the page to another run of the pipeline. */
+  goRun: (runId: string) => void;
+  /** How many times the pipeline's runs were read. */
+  reads: number;
+  /** What the next runs read answers. */
+  next: RunRow[];
+  /** Fire `sync:state` as the shell hears it, to every listener the page holds. */
+  sync: (payload: unknown) => void;
+  /** How many `sync:state` listeners the page holds. */
+  listening: () => number;
+}
+
+function draw(
+  runId = "teamcity:build:1187",
+  tab?: string,
+  overrides: Partial<RunPorts> = {},
+  runs: RunRow[] = RUNS,
+  sync?: Snippet,
+): Drawn {
+  const props = $state({ rest: [PIPE, runId, ...(tab ? [tab] : [])] });
+  const handlers = new Set<(event: { payload: unknown }) => void>();
+  const drawn: Drawn = {
+    downloads: [],
+    writes: [],
+    opened: [],
+    views: [],
+    go: (to) => (props.rest = [PIPE, props.rest[1]!, ...(to ? [to] : [])]),
+    goRun: (to) => (props.rest = [PIPE, to]),
+    reads: 0,
+    next: runs,
+    sync: (payload) => {
+      for (const handler of [...handlers]) handler({ payload });
+    },
+    listening: () => handlers.size,
+  };
+  const ports: RunPorts = {
+    older: () => Promise.resolve([]),
+    settings: () => Promise.resolve(SETTINGS),
+    adapters: () => Promise.resolve([]),
+    sources: () => Promise.resolve([]),
+    syncStatus: () => Promise.resolve([]),
+    jobBranches: () => Promise.resolve([FEATURE]),
+    submitWrite: (payload) => {
+      drawn.writes.push(payload);
+      return Promise.resolve({ id: 9 } as QueuedWrite);
+    },
+    openExternal: (url) => {
+      drawn.opened.push(url);
+      return Promise.resolve();
+    },
+    presets: () => Promise.resolve([]),
+    savePreset: (preset) => Promise.resolve(preset),
+    deletePreset: () => Promise.resolve(),
+    repoBranches: () => Promise.resolve(["main", FEATURE]),
+    runParameters: () => Promise.resolve([{ name: "env", value: "prod-dryrun" }]),
+    log: () => Promise.resolve(null),
+    tests: () => Promise.resolve(null),
+    history: () => Promise.resolve(null),
+    artifacts: () => Promise.resolve([]),
+    bytes: () => Promise.resolve(null),
+    preview: () => Promise.resolve(null),
+    download: (_runId, target) => {
+      drawn.downloads.push(target);
+      return Promise.resolve(`/Users/mara/Downloads/${target.kind === "file" ? target.path : target.kind}`);
+    },
+    view: (id, section) => {
+      drawn.views.push(section ?? "");
+      if (section === "tests") return Promise.resolve(TESTS);
+      return Promise.resolve(viewOf(id === "teamcity:build:1188"));
+    },
+    listen: (event, handler) => {
+      if (event !== "sync:state") return Promise.resolve(() => {});
+      const mine = (e: { payload: unknown }) => handler(e);
+      handlers.add(mine);
+      return Promise.resolve(() => void handlers.delete(mine));
+    },
+    follower: () => ({ follow: () => () => {} }),
+    projects: () => Promise.resolve(PROJECTS),
+    links: () => Promise.resolve([]),
+    owedTickets: () => Promise.resolve([]),
+    refusedWrites: () => Promise.resolve([]),
+    getEntity: (id) => Promise.resolve(detailOf(id)),
+    ...overrides,
+  };
+  const crumbs = createRawSnippet((parts: () => { name: string }[]) => ({
+    render: () => `<nav class="tf-crumbs"></nav>`,
+    setup: (nav) => {
+      $effect(() => {
+        nav.textContent = parts()
+          .map((p) => p.name)
+          .join(" › ");
+      });
+    },
+  }));
+  page = mount(TfRun, {
+    target,
+    props: {
+      pipeline: PIPELINE,
+      get rest() {
+        return props.rest;
+      },
+      job: "PAY-231",
+      runs: () => {
+        drawn.reads += 1;
+        return Promise.resolve(drawn.next);
+      },
+      crumbs,
+      ports,
+      sync,
+    },
+  });
+  return drawn;
+}
+
+function button(name: string): HTMLButtonElement | undefined {
+  return [...target.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name);
+}
+
+// -- the header (R-9.9) --------------------------------------------------------
+
+// -- Overview (R-9.11) ---------------------------------------------------------
+
+// -- Changes and Parameters (R-9.11) ------------------------------------------
+
+// -- the steps bar (#1003, R-9.10) ---------------------------------------------
+
+// -- a sync finishing reads again (#1450) ---------------------------------------
+
+// -- a run queued here shows on the pipeline page (#1449) -----------------------
+
+// -- Create ticket (R-9.11, #1451) ---------------------------------------------
+
+const PROJECTS: Project[] = [
+  { source_id: "jira", key: "PAY", name: "Payments" },
+  { source_id: "jira", key: "WEB", name: "Web" },
+] as Project[];
+
+const FILED_TITLE = "sepa::retry::gives_up_after_max_attempts fails in Payout_IntegrationTests #1187";
+
+const dialogButton = (name: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>(".tf-dialog button")].find((b) => b.textContent?.trim() === name);
+
+test("filing queues a CreateTicket in the picked project, linked to the run, and the problem block says it is queued", async () => {
+  const linked: (string | undefined)[] = [];
+  const drawn = draw("teamcity:build:1187", undefined, {
+    submitWrite: (payload, linkTo) => {
+      drawn.writes.push(payload);
+      linked.push(linkTo);
+      return Promise.resolve({ id: 41 } as QueuedWrite);
+    },
+  });
+  await settle();
+  button("Create ticket…")!.click();
+  await settle();
+  const select = document.querySelector<HTMLSelectElement>(".tf-dialog select[aria-label='Project the ticket goes in']")!;
+  select.value = "jira:WEB";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(drawn.writes).toHaveLength(1);
+  const create = (drawn.writes[0] as { CreateTicket: Record<string, string> }).CreateTicket;
+  expect(create.entity).toBe("jira:WEB");
+  expect(create.title).toBe(FILED_TITLE);
+  expect(create.ticket_type).toBe("Task");
+  expect(create.body).toContain("assertion `left == right` failed");
+  expect(linked).toEqual(["teamcity:build:1187"]);
+  expect(document.querySelector(".tf-dialog")).toBeNull();
+  expect(toasts.items.at(-1)!.text).toBe(`Queued: ticket ${FILED_TITLE}.`);
+  expect(button("Create ticket…")).toBeUndefined();
+  expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket queued");
+  expect(echoesOn("teamcity:build:1187", "ticket").map((m) => m.text)).toEqual([FILED_TITLE]);
+});
+
+// -- A reload before the ticket's sync (#1953) ---------------------------------
+
+// -- the echo's one lifecycle: queued, sent, gone on the refresh's read (#2104) --
+
+// -- Refresh (#2137) -----------------------------------------------------------
+
+// -- what knobas held (ADR-0042) -----------------------------------------------
+
+// -- Mark builds as read (ux18) -----------------------------------------------
+
+// -- a run in flight moves on (the TeamCity run fix, 2026-11-25) ------------------
+

@@ -60,6 +60,13 @@ beforeEach(() => {
   sourceRoles.take([{ id: "jira", display_name: "Tidewater Jira", roles: [], role_misses: [], write_ops: ["transition"] }]);
 });
 
+test("a rejected submit leaves no echo and one error toast", async () => {
+  const { ports: p } = ports({ submitWrite: () => Promise.reject({ code: "invalid", message: "not a ticket" }) });
+  expect(await moveTicket(ticket, "Done", { ports: p })).toBeNull();
+  expect(echoesOn("jira:PAY-231", "status")).toHaveLength(0);
+  expect(toasts.items.filter((one) => one.tone === "err").map((one) => one.text)).toEqual(["Could not move PAY-231: not a ticket"]);
+});
+
 test("a move the queue still holds open is drawn again from the queue", () => {
   seedTicketEchoes([row({ id: 11 }), row({ id: 12, entity_id: "jira:PAY-1", state: "refused" })]);
   expect(echoOn("jira:PAY-231", "status")).toMatchObject({ text: "Done", write: 11, state: "queued" });

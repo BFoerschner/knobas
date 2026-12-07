@@ -23,6 +23,7 @@ import { GITEA_SCHEMA, JIRA_SCHEMA } from "../../sources/fixtures";
 import { createLayers } from "../layers.svelte";
 import type { SettingsPorts } from "./ports";
 import TfSettings from "./TfSettings.svelte";
+import { createHealth, type Health } from "../../shell/health.svelte";
 
 let target: HTMLElement;
 let view: ReturnType<typeof mount> | null = null;
@@ -267,6 +268,80 @@ function sectionButton(heading: string, text: string): HTMLButtonElement {
   return found;
 }
 
+/** What `install_adapter` answers for [`SURVEYS`]'s manifest. */
+function installAnswer() {
+  return {
+    adapter_kind: "wasm-fixture",
+    adapter_version: "0.1.0",
+    interface_version: "1.0.0",
+    source_url: "/releases/knobas-adapter.json",
+    tag: null,
+    artifact_sha256: "a".repeat(64),
+    hosts: ["{base_url}", "api.example.com", "{mirror}"],
+    template: SURVEYS,
+  };
+}
+
+/** The dialog over Add a source: *Install <name>?* (#2031). */
+function confirmDialog(): HTMLElement {
+  const found = [...target.querySelectorAll<HTMLElement>('.tf-dialog[role="dialog"]')];
+  if (found.length < 2) throw new Error("no dialog over the dialog");
+  return found.at(-1)!;
+}
+
+function confirmButton(text: string): HTMLButtonElement {
+  const found = [...confirmDialog().querySelectorAll("button")].find((el) => el.textContent?.trim() === text);
+  if (!found) throw new Error(`no button "${text}" in the dialog over the dialog`);
+  return found;
+}
+
+function adaptersSection(): HTMLElement {
+  const found = target.querySelector<HTMLElement>('section[aria-labelledby="tf-ext-h"]');
+  if (!found) throw new Error("no Installed adapters section");
+  return found;
+}
+
+/**
+ * Settings over a real health store: its membership is what the shell's
+ * status bar re-reads its source list on, since no event says a source went.
+ */
+async function openLive(rest: string[], p: SettingsPorts) {
+  const store = createHealth({ credentialHealth: () => Promise.resolve([]), listen: () => Promise.resolve(() => {}) });
+  view = mount(TfSettings, {
+    target,
+    props: { rest, job: null, ready: true, ports: p, health: store, layers: createLayers(), now: () => NOW },
+  });
+  await settle();
+  return store;
+}
+
+const members = (store: Health) => store.all.map((row) => row.source_id);
+
+/** The fixture component's template as `list_adapters` answers it once installed (#1202). */
+const SURVEYS = {
+  id: "wasm-fixture",
+  adapter_kind: "wasm-fixture",
+  name: "Harbour surveys",
+  capabilities: [],
+  adapter_version: "0.1.0",
+  auth_methods: ["Pat" as const],
+  accepts_account: false,
+  min_sync_interval_secs: 60,
+  by_hand_by_default: false,
+  roles: [{ role: "wasm-fixture:survey-desk", reads: [] }],
+  source_actions: [],
+  write_ops: [],
+  entity_kinds: [{ id: "survey", label: "Survey", plural: "Surveys", monogram: "SV", full_sync_exhaustive: true }],
+  config_schema: {
+    type: "object",
+    properties: { fault: { type: "string", enum: ["none", "unauthorized", "unreachable", "swallow_sink"] } },
+    additionalProperties: false,
+  },
+  payload_paths: [],
+  clone_from: [],
+  url_forms: [],
+};
+
 test("Save sends what changed in the connection through update_source", async () => {
   const { p } = await open(["source", "jira"]);
   expect(button("Save connection").disabled).toBe(true);
@@ -401,6 +476,57 @@ test("Add a source: the generated form, Test connection's fills, then one add_so
   expect(location.hash).toBe("#/settings/source/jira-2");
 });
 
+test("Add a source shows each permission an adapter asks for beside its hosts, and whose sentence it is (#2659)", async () => {
+  const p = ports({
+    previewInstallAdapter: vi.fn(() =>
+      Promise.resolve({
+        ...previewAnswer(),
+        permissions: [
+          { id: "credential", required: true, without: "Signing in behind SSO fails." },
+          { id: "passwords", required: false, without: "No secret reads." },
+        ],
+      }),
+    ),
+    installAdapter: vi.fn(() => Promise.resolve(installAnswer())),
+  });
+  await open([], p);
+  button("Add a source…").click();
+  await settle();
+  type("#tf-add-manifest", "/releases/knobas-adapter.json");
+  dialogButton("Install…").click();
+  await settle();
+
+  const terms = [...confirmDialog().querySelectorAll(".tf-facts dt")].map((dt) => dt.textContent);
+  expect(terms.slice(4, 6)).toEqual(["Hosts", "Permissions"]);
+  expect([...confirmDialog().querySelectorAll(".tf-ext-perms li")].map((li) => li.textContent)).toEqual([
+    "It sees the password or token you give each of its sources, and the account beside it, so it can sign in by itself. Required. Without it: \u201cSigning in behind SSO fails.\u201d",
+    "It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional. Without it: \u201cNo secret reads.\u201d",
+  ]);
+  expect(confirmDialog().querySelector(".tf-ext-perm-note")?.textContent).toBe(
+    "The quoted sentences are the author's. knobas enforces only a denial: what the adapter does not hold, it cannot use.",
+  );
+  confirmButton("Install").click();
+  await settle();
+  expect(p.installAdapter).toHaveBeenCalledWith("/releases/knobas-adapter.json", "c".repeat(64), []);
+});
+
+test("Cancel on Install <name>? installs nothing and offers nothing new (#2031)", async () => {
+  const p = ports({ previewInstallAdapter: vi.fn(() => Promise.resolve(previewAnswer())) });
+  await open([], p);
+  button("Add a source…").click();
+  await settle();
+  type("#tf-add-manifest", "/releases/knobas-adapter.json");
+  dialogButton("Install…").click();
+  await settle();
+  confirmButton("Cancel").click();
+  await settle();
+
+  expect(p.installAdapter).not.toHaveBeenCalled();
+  expect(target.querySelectorAll('.tf-dialog[role="dialog"]')).toHaveLength(1);
+  expect(dialog().querySelectorAll(".tf-radio label")).toHaveLength(1);
+  expect(dialog().querySelector<HTMLInputElement>("#tf-add-manifest")!.value).toBe("/releases/knobas-adapter.json");
+});
+
 test("Remove asks whether to keep what the source synced, and keeps it unless told otherwise", async () => {
   const { p } = await open(["source", "jira"]);
   button("Remove…").click();
@@ -422,6 +548,29 @@ test("Remove asks whether to keep what the source synced, and keeps it unless to
   button("Remove").click();
   await settle();
   expect(second.p.deleteSource).toHaveBeenLastCalledWith("jira", true);
+});
+
+test("a run held back for removing most of a kind says so on top, and Accept removal accepts it once and syncs (#2702)", async () => {
+  const hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
+  const held = summary("teamcity", "TeamCity", "unauthorized", { health: { ...healthOf("teamcity", "unauthorized"), hold } });
+  const p = ports({ listSources: vi.fn(() => Promise.resolve([SOURCES[0]!, held])) });
+  const { health } = await open(["source", "teamcity"], p);
+  const alert = () => target.querySelector('[role="alert"]')?.textContent ?? "";
+  expect(alert()).toContain(
+    "A sync of TeamCity would have removed 16 of 20 builds, so nothing changed. If the password changed or stopped working, re-enter it; if they were removed in TeamCity, accept the removal.",
+  );
+  expect(alert()).not.toContain("Sign-in failed");
+  expect(button("Re-enter password…")).toBeTruthy();
+
+  button("Accept removal").click();
+  await settle();
+
+  expect(p.acceptTombstones).toHaveBeenCalledTimes(1);
+  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity");
+  expect(p.syncNow).not.toHaveBeenCalled();
+  expect(health.patched.at(-1)).toMatchObject({ source_id: "teamcity", hold: { ...hold, accepted: true } });
+  expect(alert()).toContain("Removal accepted. The next sync of TeamCity removes the 16 builds it no longer finds.");
+  expect([...target.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Accept removal")).toBe(false);
 });
 
 test("Add a source shows a refused install with its reason, and offers nothing new (#1202)", async () => {
@@ -567,6 +716,60 @@ test("Add a source: an adapter whose schema declares a secret is refused, not dr
   expect(dialogButton("Add source").disabled).toBe(true);
 });
 
+test("a password the source refuses keeps the dialog open and says so", async () => {
+  const refuse = ports({ setSourceSecret: vi.fn((id: string) => Promise.resolve(healthOf(id, "unauthorized"))) });
+  await open(["source", "teamcity"], refuse);
+  button("Re-enter password…").click();
+  flushSync();
+  type("#tf-reenter-secret", "wrong");
+  button("Sign in").click();
+  await settle();
+  expect(target.querySelector('[role="dialog"]')?.textContent).toContain("TeamCity refused it.");
+  expect(refuse.syncNow).not.toHaveBeenCalled();
+});
+
+test("an update that may reach more hosts or claims more roles says what changed and waits for Update (#2031)", async () => {
+  const p = ports({
+    listInstalledAdapters: vi.fn(() =>
+      Promise.resolve([adapterRow({ update: { state: "available", tag: "v0.2.0", adapter_version: "0.2.0" } })]),
+    ),
+    previewUpdateAdapter: vi.fn(() =>
+      Promise.resolve(
+        updatePreview({
+          hosts: ["{base_url}", "archive.harbour.example"],
+          roles: [...previewAnswer().roles, { role: "ticket-system", reads: [] }],
+          limits: { deadline_secs: 30, deadline_asked: true, memory_mib: 512, memory_asked: true, kept_kib: 1024, kept_asked: false },
+        }),
+      ),
+    ),
+    updateAdapter: vi.fn(() => Promise.resolve(adapterRow({ tag: "v0.2.0", adapter_version: "0.2.0" }))),
+  });
+  await open([], p);
+  button("Update").click();
+  await settle();
+
+  expect(p.updateAdapter).not.toHaveBeenCalled();
+  expect(dialog().querySelector("header h2")?.textContent).toBe("Update Harbour surveys to v0.2.0?");
+  expect([...dialog().querySelectorAll(".tf-ext-changes li")].map((li) => li.textContent)).toEqual([
+    "It may newly reach archive.harbour.example.",
+    "It newly claims ticket system.",
+    "Each call may use 512 MiB of memory, was 256 MiB.",
+  ]);
+  expect(dialog().textContent).toContain("Harbour surveys stays on v0.1.0 until you press Update.");
+
+  dialogButton("Cancel").click();
+  await settle();
+  expect(p.updateAdapter).not.toHaveBeenCalled();
+  expect(adaptersSection().textContent).toContain("Harbour surveys 0.1.0");
+
+  button("Update").click();
+  await settle();
+  dialogButton("Update").click();
+  await settle();
+  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64), []);
+  expect(adaptersSection().textContent).toContain("Harbour surveys 0.2.0");
+});
+
 /** The adapter's manifest-backed row as `list_installed_adapters` answers it. */
 function adapterRow(over: Partial<AdapterStatus> = {}): AdapterStatus {
   return {
@@ -632,7 +835,6 @@ function updatePreview(release: Partial<AdapterPreview> = {}): UpdatePreview {
   };
 }
 
-
 test("an update that asks for a permission the adapter did not have shows it and waits for Update (#2659)", async () => {
   const credential = { id: "credential", required: true, without: "Signing in behind SSO fails." };
   const p = ports({
@@ -657,3 +859,111 @@ test("an update that asks for a permission the adapter did not have shows it and
   await settle();
   expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64), []);
 });
+
+test("an update asks only about a permission that is new, and keeps the reader's earlier choice (#2660)", async () => {
+  const passwords = { id: "passwords", required: false, without: "No secret reads." };
+  const credential = { id: "credential", required: false, without: "Signing in behind SSO fails." };
+  const p = ports({
+    listInstalledAdapters: vi.fn(() =>
+      Promise.resolve([
+        adapterRow({
+          update: { state: "available", tag: "v0.2.0", adapter_version: "0.2.0" },
+          permissions: [{ ...passwords, held: false }],
+        }),
+      ]),
+    ),
+    previewUpdateAdapter: vi.fn(() =>
+      Promise.resolve({ ...updatePreview({ permissions: [passwords, credential] }), installed: { ...updatePreview().installed, permissions: [passwords] } }),
+    ),
+    updateAdapter: vi.fn(() => Promise.resolve(adapterRow({ tag: "v0.2.0", adapter_version: "0.2.0" }))),
+  });
+  await open([], p);
+  button("Update").click();
+  await settle();
+
+  const [kept, asked] = [...dialog().querySelectorAll<HTMLElement>(".tf-ext-perms li")];
+  expect(kept!.querySelector('[role="switch"]')).toBeNull();
+  expect(kept!.textContent).toBe("It reads passwords from the hosts above, and knobas cannot check what it does with them. Optional, not held. Without it: \u201cNo secret reads.\u201d");
+  const toggle = asked!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  toggle.click();
+  flushSync();
+  dialogButton("Update").click();
+  await settle();
+  expect(p.updateAdapter).toHaveBeenCalledExactlyOnceWith("wasm-fixture", "8".repeat(64), ["credential"]);
+});
+
+test("Uninstall asks once per source and sends each answer (#1210)", async () => {
+  const p = ports({
+    listInstalledAdapters: vi.fn(() =>
+      Promise.resolve([
+        adapterRow({
+          sources: [
+            { id: "quay-a", display_name: "Quay A" },
+            { id: "quay-b", display_name: "Quay B" },
+          ],
+        }),
+      ]),
+    ),
+  });
+  await open([], p);
+  button("Uninstall…").click();
+  flushSync();
+  const groups = [...dialog().querySelectorAll('[role="radiogroup"]')];
+  expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual(["What Quay A synced", "What Quay B synced"]);
+  // Keep is each one's default; delete Quay B's.
+  groups[1]!.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.click();
+  flushSync();
+  dialogButton("Uninstall").click();
+  await settle();
+  expect(p.uninstallAdapter).toHaveBeenCalledWith("wasm-fixture", [
+    { source_id: "quay-a", purge_items: false },
+    { source_id: "quay-b", purge_items: true },
+  ]);
+  expect(target.querySelector('section[aria-labelledby="tf-ext-h"]')).toBeNull();
+  // The sources it removed leave the list.
+  expect(p.listSources).toHaveBeenCalledTimes(2);
+});
+
+test("an uninstall that fails part-way reloads the sources it may have removed (#1210)", async () => {
+  const p = ports({
+    listInstalledAdapters: vi.fn(() =>
+      Promise.resolve([adapterRow({ sources: [{ id: "quay-a", display_name: "Quay A" }] })]),
+    ),
+    uninstallAdapter: vi.fn(() => Promise.reject({ kind: "internal", message: "cannot remove quay-b" })),
+  });
+  await open([], p);
+  button("Uninstall…").click();
+  flushSync();
+  dialogButton("Uninstall").click();
+  await settle();
+  expect(p.listInstalledAdapters).toHaveBeenCalledTimes(2);
+  expect(p.listSources).toHaveBeenCalledTimes(2);
+});
+
+test("Remove, keeping or deleting what it synced, takes the source out of the health store (#2059)", async () => {
+  for (const purge of [false, true]) {
+    let listed = SOURCES;
+    const p = ports({
+      listSources: vi.fn(() => Promise.resolve(listed)),
+      deleteSource: vi.fn(() => {
+        listed = SOURCES.filter((source) => source.id !== "jira");
+        return Promise.resolve();
+      }),
+    });
+    const store = await openLive(["source", "jira"], p);
+    expect(members(store)).toEqual(["jira", "teamcity"]);
+    button("Remove…").click();
+    flushSync();
+    if (purge) target.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="radio"]')[1]!.click();
+    flushSync();
+    button("Remove").click();
+    await settle();
+    expect(p.deleteSource).toHaveBeenLastCalledWith("jira", purge);
+    expect(members(store)).toEqual(["teamcity"]);
+    unmount(view!);
+    view = null;
+    location.hash = "";
+  }
+});
+
