@@ -1062,7 +1062,9 @@ async fn check_payload_views(
             .view_with_payload(&id, None, &item.payload)
             .await
             .unwrap_or_else(|error| {
-                panic!("view_with_payload of {id}, handed the payload the sync emitted, fails: {error}")
+                panic!(
+                    "view_with_payload of {id}, handed the payload the sync emitted, fails: {error}"
+                )
             });
         assert_eq!(
             sections(with.as_ref()),

@@ -130,7 +130,10 @@ pub(crate) async fn view_with_payload(
                 |instance| (instance, entity, section, payload),
             )
             .await?;
-        source.decode_named(answer.map_err(convert::error_from(source.needles()))?, "view")
+        source.decode_named(
+            answer.map_err(convert::error_from(source.needles()))?,
+            "view",
+        )
     };
     Some(read.await)
 }

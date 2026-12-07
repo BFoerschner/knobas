@@ -142,7 +142,10 @@ pub(crate) fn kept_view(
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
     let mut facts = vec![
         json!({ "label": "State", "value": t.state, "tone": tone(t.state) }),
-        fact("Step", format!("{} ({} of {})", t.step_name, t.step, t.steps)),
+        fact(
+            "Step",
+            format!("{} ({} of {})", t.step_name, t.step, t.steps),
+        ),
         fact("Lane", t.lane.to_owned()),
         fact("Flow", t.flow.to_owned()),
         fact("Container", t.container.clone()),

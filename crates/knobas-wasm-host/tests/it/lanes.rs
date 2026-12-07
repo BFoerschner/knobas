@@ -327,7 +327,10 @@ async fn the_view_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_paylo
             .and_then(|facts| facts.iter().find(|f| f["label"] == label))
             .map(|f| f["value"].clone())
     };
-    assert_eq!(fact("Container"), Some(running.payload["container"].clone()));
+    assert_eq!(
+        fact("Container"),
+        Some(running.payload["container"].clone())
+    );
     assert_eq!(fact("State"), Some(json!("running")));
     let standing = gone
         .view_with_standing_and_payload(&id, None, &running.payload)
@@ -415,7 +418,10 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
     let rows = json_of(&kept)["sections"][0]["blocks"][1]["rows"].clone();
     let rows = rows.as_array().expect("the trace's rows");
     let text = |row: &serde_json::Value| row["cells"][2]["text"].as_str().unwrap().to_owned();
-    assert_eq!(text(&rows[0]), format!("Step 1 of {}", running.payload["steps"]));
+    assert_eq!(
+        text(&rows[0]),
+        format!("Step 1 of {}", running.payload["steps"])
+    );
     let last = rows.last().unwrap();
     assert!(text(last).starts_with("Let go by the yard at"), "{last}");
     let instants: Vec<&str> = rows

@@ -1771,7 +1771,11 @@ pub async fn page_view(
     let read_at = chrono::Utc::now();
     let shown = shown_payload(pool, lent.source.as_ref(), source_id, &address).await;
     let view = match &shown {
-        Some(payload) => lent.source.page_view_with_payload(&address, payload).await?,
+        Some(payload) => {
+            lent.source
+                .page_view_with_payload(&address, payload)
+                .await?
+        }
         None => lent.source.page_view(&address).await?,
     };
     let Some(view) = view else {

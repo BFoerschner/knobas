@@ -138,7 +138,9 @@ async fn a_transfer_the_yard_no_longer_has_draws_what_the_mirror_kept() {
     assert_eq!(first(&page)["chip"], "removed");
     let entries = trace(&page);
     assert!(
-        entries.last().is_some_and(|t| t.starts_with("Let go by the yard")),
+        entries
+            .last()
+            .is_some_and(|t| t.starts_with("Let go by the yard")),
         "{entries:?}"
     );
     let _ = shown(&state, &entity).await;

@@ -84,9 +84,13 @@ mod views {
             let address: knobas_source::page::PageAddress =
                 from_json(&address, "page address").map_err(error_to_wit)?;
             let payload = self::payload(&payload)?;
-            Adapter::page_view_with_payload(&A::new(convert::instance(instance)), &address, &payload)
-                .map(|answer| answer.as_ref().map(to_json))
-                .map_err(error_to_wit)
+            Adapter::page_view_with_payload(
+                &A::new(convert::instance(instance)),
+                &address,
+                &payload,
+            )
+            .map(|answer| answer.as_ref().map(to_json))
+            .map_err(error_to_wit)
         }
     }
 }

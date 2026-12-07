@@ -1901,6 +1901,34 @@ pub(crate) async fn records_under(
     ))
 }
 
+/// The payload the mirror holds live for `entity` of source `source_id`,
+/// of `kind` where it names one (#2808): as the last sync or refresh wrote
+/// it, read as a refresh reads it (`knobas_sync::refresh`, #2778). `None`
+/// for an id it holds nothing live of: never held, tombstoned or expired. A
+/// failed read is logged and is `None`, so the view is asked as before.
+pub(crate) async fn live_payload(
+    pool: &PgPool,
+    source_id: &str,
+    entity: &str,
+    kind: Option<&str>,
+) -> Option<serde_json::Value> {
+    sqlx::query_scalar(
+        "select i.payload
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.entity_id = $1 and i.source_id = $2 and e.deleted_at is null
+            and ($3::text is null or i.kind = $3)",
+    )
+    .bind(entity)
+    .bind(source_id)
+    .bind(kind)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::debug!(%entity, %error, "the mirror's payload did not read; the view is asked without it");
+        None
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1930,32 +1958,4 @@ mod tests {
         );
         assert_eq!(held_view(serde_json::json!({ "sections": 3 })), None);
     }
-}
-
-/// The payload the mirror holds live for `entity` of source `source_id`,
-/// of `kind` where it names one (#2808): as the last sync or refresh wrote
-/// it, read as a refresh reads it (`knobas_sync::refresh`, #2778). `None`
-/// for an id it holds nothing live of: never held, tombstoned or expired. A
-/// failed read is logged and is `None`, so the view is asked as before.
-pub(crate) async fn live_payload(
-    pool: &PgPool,
-    source_id: &str,
-    entity: &str,
-    kind: Option<&str>,
-) -> Option<serde_json::Value> {
-    sqlx::query_scalar(
-        "select i.payload
-           from sync.item i join knobas.entity e on e.id = i.entity_id
-          where i.entity_id = $1 and i.source_id = $2 and e.deleted_at is null
-            and ($3::text is null or i.kind = $3)",
-    )
-    .bind(entity)
-    .bind(source_id)
-    .bind(kind)
-    .fetch_optional(pool)
-    .await
-    .unwrap_or_else(|error| {
-        tracing::debug!(%entity, %error, "the mirror's payload did not read; the view is asked without it");
-        None
-    })
 }
