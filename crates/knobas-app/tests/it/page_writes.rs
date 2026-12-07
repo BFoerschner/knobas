@@ -14,10 +14,10 @@ use serde_json::json;
 
 use crate::refresh::{run_after, scheduled, settled};
 
-const PAGE: &str = "wasm-fixture:survey-desk";
+pub(crate) const PAGE: &str = "wasm-fixture:survey-desk";
 
 /// One source of the fixture, `yard`, with its yard on at noon.
-async fn yard(name: &str) -> SourcesState {
+pub(crate) async fn yard(name: &str) -> SourcesState {
     let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     let registry = knobas_app::sources::Registry::default();
     registry.add(adapter).expect("the fixture's kind is free");
@@ -34,7 +34,7 @@ async fn yard(name: &str) -> SourcesState {
     state
 }
 
-async fn read(state: &SourcesState, address: &PageAddress) -> SourceView {
+pub(crate) async fn read(state: &SourcesState, address: &PageAddress) -> SourceView {
     knobas_app::sources::crud::page_view(
         &state.pool,
         &state.secrets,
@@ -48,14 +48,14 @@ async fn read(state: &SourcesState, address: &PageAddress) -> SourceView {
     .expect("the fixture has the page")
 }
 
-fn rows(view: &SourceView) -> Vec<TableRow> {
+pub(crate) fn rows(view: &SourceView) -> Vec<TableRow> {
     match view.sections[0].blocks.last() {
         Some(Block::Table { rows, .. }) => rows.clone(),
         other => panic!("a table last: {other:?}"),
     }
 }
 
-fn state_of(row: &TableRow) -> &str {
+pub(crate) fn state_of(row: &TableRow) -> &str {
     match &row.cells[0] {
         Some(ViewValue::State { word, .. }) => word,
         other => panic!("a state first: {other:?}"),
@@ -64,7 +64,7 @@ fn state_of(row: &TableRow) -> &str {
 
 /// The write a row's action queues, as the shell builds it from the action:
 /// its fixed `id`, against the row's item.
-fn act(row: &TableRow, at: usize) -> serde_json::Value {
+pub(crate) fn act(row: &TableRow, at: usize) -> serde_json::Value {
     let action = &row.actions[at];
     json!({ "SourceAction": {
         "entity": action.entity.clone().or_else(|| row.entity.clone()).expect("an item"),

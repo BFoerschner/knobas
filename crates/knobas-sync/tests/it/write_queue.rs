@@ -2032,6 +2032,44 @@ async fn two_moves_queued_while_the_source_is_away_both_go() {
     assert_eq!(h.reload(second.id).await.state, WriteState::Sent);
 }
 
+/// Two moves of one ticket queued **in one command** (#2797) are as two
+/// queued back to back: the second carries the first's status as `after`,
+/// though the first was not a row when the second was checked, and both go
+/// in order.
+#[tokio::test]
+async fn two_moves_of_one_ticket_queued_in_one_command_both_go() {
+    let h = harness().await;
+    let ticket = mirror_ticket(&h, "PAY-63", "To Do", "").await;
+    h.answer(Answer::Unreachable);
+    let mut checked = Vec::new();
+    for status in ["In Progress", "In Review"] {
+        let op = WriteOp::Transition {
+            entity: ticket.to_string(),
+            status: status.to_owned(),
+        };
+        let write = flusher::check(&h.deps, &h.source, &op, &checked)
+            .await
+            .unwrap();
+        checked.push(write);
+    }
+    let queued = flusher::queue_checked(&h.deps, checked).await.unwrap();
+    assert_eq!(queued[0].target_snapshot.get("after"), None);
+    assert_eq!(
+        queued[1].target_snapshot["after"],
+        serde_json::json!(["In Progress"])
+    );
+
+    h.answer(Answer::Accept);
+    *h.interrupt.lock().unwrap() = Some(Interrupt::Lands(None));
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+
+    assert_eq!(
+        h.delivered(),
+        vec!["move: In Progress".to_owned(), "move: In Review".to_owned()],
+        "both moves go, in order"
+    );
+}
+
 /// A ticket whose declared status resolves nothing: the move compares the
 /// whole record (ADR-0007), so a comment holds it, as before ADR-0054.
 #[tokio::test]

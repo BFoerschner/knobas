@@ -27,6 +27,7 @@ mod builds_ipc;
 mod builds_list_plan;
 mod builds_of_a_commit;
 mod builds_of_a_commit_perf;
+mod bulk_writes;
 mod capture_ipc;
 mod checkout_ipc;
 mod clone_ipc;

@@ -194,25 +194,96 @@ pub async fn queue(
     source_id: &str,
     op: WriteOp,
 ) -> Result<QueuedWrite, FlushError> {
+    let checked = check(deps, source_id, &op, &[]).await?;
+    let mut queued = queue_checked(deps, vec![checked]).await?;
+    Ok(queued.remove(0))
+}
+
+/// A write that [`check`] passed, with the snapshot it is queued with: not a
+/// row yet. [`queue_checked`] makes it one.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    source_id: String,
+    entity: EntityRef,
+    op: &'static str,
+    payload: serde_json::Value,
+    snapshot: serde_json::Value,
+}
+
+/// [`queue`]'s first half (#2797): whether `op` can be queued at all, and the
+/// snapshot of its target it is queued with, **without writing a row**. Split
+/// from the insert so a bulk checks every write before it queues any.
+///
+/// `earlier` are the writes the same command queues ahead of this one,
+/// checked and not yet rows. A write queued after them alone would count
+/// them among its own target's moves and edits on their way (ADR-0054), so
+/// its `after` adds theirs here: a bulk's second write to one target is not
+/// held by the landing of its first.
+///
+/// # Errors
+///
+/// [`FlushError::NotConfigured`] for an op whose target is not an entity id,
+/// [`FlushError::Store`] or [`FlushError::Db`] if a read fails.
+pub async fn check(
+    deps: &SchedulerDeps,
+    source_id: &str,
+    op: &WriteOp,
+    earlier: &[Checked],
+) -> Result<Checked, FlushError> {
     let entity = EntityRef::parse(op.target()).map_err(|e| {
         // An op whose target is not an entity id cannot be ordered or held
         // against anything. It is knobas' own bug, not a source fault.
         FlushError::NotConfigured(e.to_string())
     })?;
-    let payload =
-        serde_json::to_value(&op).map_err(|e| FlushError::NotConfigured(e.to_string()))?;
-    let snapshot = snapshot(deps, &op, &entity, &payload, None).await?;
-
-    let queued = store::queue(
-        &deps.pool,
-        source_id,
-        &entity,
-        op.identifier(),
+    let payload = serde_json::to_value(op).map_err(|e| FlushError::NotConfigured(e.to_string()))?;
+    let ahead: Vec<&serde_json::Value> = earlier
+        .iter()
+        .filter(|write| write.entity == entity)
+        .map(|write| &write.payload)
+        .collect();
+    let snapshot = snapshot(deps, op, &entity, &payload, None, &ahead).await?;
+    Ok(Checked {
+        source_id: source_id.to_owned(),
+        entity,
+        op: op.identifier(),
         payload,
         snapshot,
-    )
-    .await?;
-    announce(deps, "queued", &queued).await;
+    })
+}
+
+/// [`queue`]'s second half (#2797): the writes [`check`] passed, queued in
+/// the order given **in one transaction**, so all are queued or none is,
+/// then each announced as *queued* on its own, as [`queue`] announces one.
+/// Each is its own row against its own target: its order, its hold, its
+/// withdrawal and its send are as for any write.
+///
+/// # Errors
+///
+/// [`FlushError::Store`] or [`FlushError::Db`] if the queue's own writes
+/// fail; nothing is then queued.
+pub async fn queue_checked(
+    deps: &SchedulerDeps,
+    writes: Vec<Checked>,
+) -> Result<Vec<QueuedWrite>, FlushError> {
+    let mut tx = deps.pool.begin().await?;
+    let mut queued = Vec::with_capacity(writes.len());
+    for write in writes {
+        queued.push(
+            store::queue(
+                &mut *tx,
+                &write.source_id,
+                &write.entity,
+                write.op,
+                write.payload,
+                write.snapshot,
+            )
+            .await?,
+        );
+    }
+    tx.commit().await?;
+    for write in &queued {
+        announce(deps, "queued", write).await;
+    }
     Ok(queued)
 }
 
@@ -735,7 +806,7 @@ pub async fn amend(
         EntityRef::parse(op.target()).map_err(|e| FlushError::NotConfigured(e.to_string()))?;
     let payload =
         serde_json::to_value(&op).map_err(|e| FlushError::NotConfigured(e.to_string()))?;
-    let snapshot = snapshot(deps, &op, &entity, &payload, Some(id)).await?;
+    let snapshot = snapshot(deps, &op, &entity, &payload, Some(id), &[]).await?;
 
     let Some(amended) = store::amend(&deps.pool, id, payload, snapshot).await? else {
         return Ok(None);
@@ -833,20 +904,29 @@ async fn project_now(
 /// edits are going to set, by field, so the person's own earlier move landing
 /// before this one is sent does not hold it. Read before the row is written,
 /// so a new move never lists itself; an amended one (`amended`, its id) lists
-/// only the moves queued before it.
+/// only the moves queued before it. `ahead` are the payloads of the writes to
+/// the same target that the same command queues before this one (#2797),
+/// which count as on their way as the queue's own rows do.
 async fn snapshot(
     deps: &SchedulerDeps,
     op: &WriteOp,
     entity: &EntityRef,
     payload: &serde_json::Value,
     amended: Option<i64>,
+    ahead: &[&serde_json::Value],
 ) -> Result<serde_json::Value, FlushError> {
     if let Some(address) = op.address() {
         return Ok(address_snapshot(deps, op, entity, &address).await);
     }
     let (mut snapshot, _) = project_now(deps, op, entity, payload).await?;
     if op.delivery().projection.reads_declared_status() {
-        let after = store::statuses_on_their_way(&deps.pool, entity, amended).await?;
+        let mut after = store::statuses_on_their_way(&deps.pool, entity, amended).await?;
+        after.extend(ahead.iter().filter_map(|queued| {
+            queued
+                .pointer("/Transition/status")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        }));
         if let (false, Some(fields)) = (after.is_empty(), snapshot.as_object_mut()) {
             fields.insert("after".to_owned(), serde_json::json!(after));
         }
@@ -854,7 +934,10 @@ async fn snapshot(
     // An edit of a ticket's fields: the values its earlier open edits are
     // going to set, by field (ADR-0054), where it compares any field at all.
     if matches!(op, WriteOp::EditTicket { .. }) && snapshot.get("fields").is_some() {
-        let after = store::fields_on_their_way(&deps.pool, entity, amended).await?;
+        let mut after = store::fields_on_their_way(&deps.pool, entity, amended).await?;
+        for queued in ahead {
+            store::after_of(queued, &mut after);
+        }
         if let (false, Some(fields)) = (after.is_empty(), snapshot.as_object_mut()) {
             fields.insert("after".to_owned(), serde_json::Value::Object(after));
         }

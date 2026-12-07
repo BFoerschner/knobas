@@ -978,6 +978,22 @@ export function submitWrite(payload: WriteOpPayload, linkTo?: string): Promise<Q
 }
 
 /**
+ * Several writes queued as one — `submit_writes` (#2797): a bulk action's one
+ * write for each item, or an action that names its items. Each payload is what
+ * {@link submitWrite} takes, checked as that checks one; then all are queued
+ * in one transaction, in the order given. Resolves with the rows as queued,
+ * in that order; each is then sent on its own and echoes on its own on
+ * `activity:new` (`detail.write_id`).
+ *
+ * All or none: the first write that fails its check rejects the whole call
+ * with that write's own code and reason, the message led by
+ * `write <n> of <count>: `, and nothing is queued.
+ */
+export function submitWrites(payloads: WriteOpPayload[]): Promise<QueuedWrite[]> {
+  return invoke<QueuedWrite[]>("submit_writes", { payloads });
+}
+
+/**
  * The tickets filed from `entityId` that it does not link yet — `owed_tickets`
  * (#1953): each `CreateTicket` queued with it as its `linkTo` (a failed run's
  * *Create ticket*, #1451) and not withdrawn, oldest first, held and refused
