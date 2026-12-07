@@ -280,7 +280,7 @@ type Drawn = (String, String, Tone, String);
 /// The trace a transfer's address answers, after its head.
 async fn trace_of(source: &dyn Source, key: &str) -> Vec<Drawn> {
     let view = source
-        .page_view(&PageAddress::new(PAGE, &format!("transfer/{key}")))
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{key}")))
         .await
         .expect("the read crosses")
         .expect("the fixture has the page");
